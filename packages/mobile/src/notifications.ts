@@ -49,19 +49,23 @@ export async function sendTestNotification(delaySeconds = 3): Promise<{ ok: bool
       return { ok: false, message: `Permission "${status}". Enable notifications in Android Settings.` };
     }
     await ensureChannel();
-    await LocalNotifications.schedule({
-      notifications: [
-        {
-          id: Math.floor(Date.now() % 2147483647),
-          title: 'Helm · Test',
-          body: 'Notifications are working! You will be alerted when an agent finishes.',
-          channelId: CHANNEL_ID,
-          smallIcon: 'ic_stat_helm',
-          schedule: { at: new Date(Date.now() + delaySeconds * 1000), allowWhileIdle: true },
-        },
-      ],
-    });
-    return { ok: true, message: `Scheduled in ${delaySeconds}s (lock screen or switch apps to see it).` };
+
+    // Use immediate NotificationManager delivery after a JS delay (avoids Android 14+ SCHEDULE_EXACT_ALARM restriction)
+    setTimeout(() => {
+      LocalNotifications.schedule({
+        notifications: [
+          {
+            id: Math.floor(Date.now() % 2147483647),
+            title: 'Helm · Test',
+            body: 'Notifications are working! You will be alerted when an agent finishes.',
+            channelId: CHANNEL_ID,
+            smallIcon: 'ic_stat_helm',
+          },
+        ],
+      }).catch(() => {});
+    }, delaySeconds * 1000);
+
+    return { ok: true, message: `Firing in ${delaySeconds}s — lock screen or switch apps to see it.` };
   } catch (err) {
     return { ok: false, message: (err as Error).message || 'Notification failed' };
   }
@@ -104,7 +108,6 @@ export async function notifyTurnFinished(params: {
           body,
           channelId: CHANNEL_ID,
           smallIcon: 'ic_stat_helm',
-          schedule: { at: new Date(Date.now() + 100), allowWhileIdle: true },
         },
       ],
     });
