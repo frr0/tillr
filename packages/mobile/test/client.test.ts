@@ -104,4 +104,42 @@ describe('ShellGuiClient', () => {
     expect(receivedSeqs).toEqual([1, 2]);
     conn.close();
   });
+
+  it('stops reconnecting and fires onSessionLost on WebSocket close code 1008', async () => {
+    const sockets: { onclose: ((e?: { code?: number }) => void) | null; close: () => void }[] = [];
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({ ticket: 'tkt-1', expiresInMs: 30_000 }),
+    });
+
+    const statuses: string[] = [];
+    const onSessionLost = vi.fn();
+    const client = new ShellGuiClient(
+      { host: '100.64.0.12', port: 7890, token: 'tok-xyz' },
+      {
+        fetchImpl: fetchMock as unknown as typeof fetch,
+        wsFactory: () => {
+          const ws = { onopen: null, onmessage: null, onclose: null, onerror: null, close: vi.fn() };
+          sockets.push(ws);
+          return ws as unknown as WebSocket;
+        },
+        reconnectDelayMs: 5,
+      },
+    );
+
+    client.connectStream('sess-gone', 0, {
+      onEvent: () => {},
+      onStatus: (s) => statuses.push(s),
+      onSessionLost,
+    });
+
+    await new Promise((r) => setTimeout(r, 10));
+    expect(sockets).toHaveLength(1);
+    sockets[0].onclose?.({ code: 1008 });
+
+    await new Promise((r) => setTimeout(r, 25));
+    expect(sockets).toHaveLength(1);
+    expect(onSessionLost).toHaveBeenCalledTimes(1);
+    expect(statuses[statuses.length - 1]).toBe('closed');
+  });
 });

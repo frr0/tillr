@@ -26,6 +26,7 @@ export type StreamConnectionStatus = 'connecting' | 'connected' | 'reconnecting'
 export interface StreamHandlers {
   onEvent: (ev: SequencedEvent) => void;
   onStatus?: (status: StreamConnectionStatus) => void;
+  onSessionLost?: () => void;
 }
 
 export interface ClientOptions {
@@ -232,7 +233,13 @@ export class ShellGuiClient {
         }
       };
 
-      ws.onclose = () => {
+      ws.onclose = (evt) => {
+        if (evt?.code === 1008) {
+          closedByUser = true;
+          handlers.onStatus?.('closed');
+          handlers.onSessionLost?.();
+          return;
+        }
         scheduleReconnect();
       };
 

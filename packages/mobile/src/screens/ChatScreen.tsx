@@ -49,6 +49,10 @@ export function ChatScreen({
   useEffect(() => {
     const conn = client.connectStream(sessionId, lastSeqRef.current, {
       onStatus: setStreamStatus,
+      onSessionLost: () => {
+        setRunning(false);
+        setErrorBanner('Daemon restarted — go back and reopen the chat to resume.');
+      },
       onEvent: (seqEv: SequencedEvent) => {
         if (seqEv.seq <= lastSeqRef.current) return;
         lastSeqRef.current = seqEv.seq;

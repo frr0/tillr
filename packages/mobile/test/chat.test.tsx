@@ -26,6 +26,7 @@ function createMockClient() {
     cancelTurn,
     emit: (ev: SequencedEvent) => act(() => handlers?.onEvent(ev)),
     setStatus: (s: StreamConnectionStatus) => act(() => handlers?.onStatus?.(s)),
+    triggerSessionLost: () => act(() => handlers?.onSessionLost?.()),
   };
 }
 
@@ -100,5 +101,28 @@ describe('ChatScreen', () => {
     // Reconnecting banner appears on disconnect
     mock.setStatus('reconnecting');
     expect(screen.getByText(/reconnecting/i)).toBeInTheDocument();
+  });
+
+  it('clears running state and shows banner when daemon restarts (session lost)', () => {
+    const mock = createMockClient();
+
+    render(
+      <ChatScreen
+        client={mock.client}
+        sessionId="sess-1"
+        agent="agy"
+        projectName="shellgui"
+        title="Test chat"
+        initialMessages={[]}
+        onBack={() => {}}
+      />,
+    );
+
+    mock.emit({ seq: 1, timestamp: '2026-12-14T10:00:00Z', event: { type: 'status_change', status: 'running' } });
+    expect(screen.getByRole('button', { name: /stop/i })).toBeInTheDocument();
+
+    mock.triggerSessionLost();
+    expect(screen.queryByRole('button', { name: /stop/i })).not.toBeInTheDocument();
+    expect(screen.getByText(/daemon restarted/i)).toBeInTheDocument();
   });
 });
