@@ -71,13 +71,13 @@ export function HomeQuotaBar({ quota }: { quota: QuotaResponse | null }) {
               <span className={`text-[11px] font-semibold uppercase tracking-wide ${badgeClass}`}>
                 {agent}
               </span>
-              <span className="text-[10px] text-zinc-500">residuo</span>
+              <span className="text-[10px] text-zinc-500">left</span>
             </div>
             <MeterRow label="5h" value={data.fiveHourRemaining} />
-            <MeterRow label="7g" value={data.weeklyRemaining} />
+            <MeterRow label="7d" value={data.weeklyRemaining} />
             {weeklyReset && (
               <div className="text-[10px] text-zinc-500 truncate pt-0.5">
-                Reset 7g: <span className="text-zinc-400">{weeklyReset}</span>
+                Resets: <span className="text-zinc-400">{weeklyReset}</span>
               </div>
             )}
           </div>
@@ -102,7 +102,7 @@ export function ChatQuotaPill({ quota }: { quota: AgentQuota | null }) {
       </span>
       <span className="text-zinc-700">·</span>
       <span>
-        <span className="text-zinc-500">7g </span>
+        <span className="text-zinc-500">7d </span>
         <span className={textColor(quota.weeklyRemaining)}>
           {quota.weeklyRemaining === null ? '--' : `${quota.weeklyRemaining}%`}
         </span>

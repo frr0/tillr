@@ -48,7 +48,7 @@ describe('ChatScreen', () => {
     // Emit running status + streaming markdown + tool_use + tool_result + question_options
     mock.emit({ seq: 1, timestamp: '2026-12-14T10:00:00Z', event: { type: 'status_change', status: 'running' } });
     expect(screen.getByRole('button', { name: /stop/i })).toBeInTheDocument();
-    expect(screen.getByText(/sta rispondendo/i)).toBeInTheDocument();
+    expect(screen.getByText(/thinking\.\.\./i)).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: /stop/i }));
     expect(mock.cancelTurn).toHaveBeenCalledWith('sess-1');
@@ -83,7 +83,7 @@ describe('ChatScreen', () => {
     });
 
     // Code block copy button present and not nested inside an outer <pre>
-    expect(screen.queryByText(/sta rispondendo/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/thinking\.\.\./i)).not.toBeInTheDocument();
     const copyBtn = screen.getByRole('button', { name: /copy/i });
     expect(copyBtn).toBeInTheDocument();
     expect(copyBtn.closest('pre')).toBeNull();

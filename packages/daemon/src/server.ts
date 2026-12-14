@@ -1,15 +1,18 @@
+import { execFile } from 'node:child_process';
 import Fastify, { type FastifyInstance } from 'fastify';
 import cors from '@fastify/cors';
 import websocket from '@fastify/websocket';
 import type {
   AgentType,
   CreateSessionRequest,
+  ExecRequest,
+  ExecResponse,
   HealthResponse,
   SendMessageRequest,
 } from '@shellgui/shared';
 import type { DaemonConfig } from './config.js';
 import { verifyBearerToken } from './auth.js';
-import { InvalidCwdError, listProjects } from './projects.js';
+import { InvalidCwdError, listProjects, validateProjectCwd } from './projects.js';
 import {
   isValidConversationId,
   listAllConversations,
@@ -58,6 +61,55 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
   app.get('/api/quota', async (request) => {
     const query = request.query as { refresh?: string };
     return quotaService.getQuota(query.refresh === '1' || query.refresh === 'true');
+  });
+
+  app.post('/api/exec', async (request, reply) => {
+    const body = request.body as Partial<ExecRequest> | undefined;
+    if (!body || typeof body.cwd !== 'string' || !body.cwd.trim()) {
+      return reply.code(400).send({ error: 'cwd must be a non-empty string' });
+    }
+    if (typeof body.command !== 'string' || !body.command.trim()) {
+      return reply.code(400).send({ error: 'command is required' });
+    }
+
+    let validCwd: string;
+    try {
+      validCwd = await validateProjectCwd(body.cwd);
+    } catch (err) {
+      if (err instanceof InvalidCwdError) {
+        return reply.code(400).send({ error: err.message });
+      }
+      throw err;
+    }
+
+    const start = Date.now();
+    return new Promise<ExecResponse>((resolve) => {
+      execFile(
+        'bash',
+        ['-lc', body.command!],
+        {
+          cwd: validCwd,
+          timeout: 30_000,
+          maxBuffer: 512 * 1024,
+          env: { ...process.env, FORCE_COLOR: '0' },
+        },
+        (err, stdout, stderr) => {
+          const durationMs = Date.now() - start;
+          const exitCode =
+            err && typeof (err as { code?: unknown }).code === 'number'
+              ? ((err as { code: number }).code)
+              : err
+                ? 1
+                : 0;
+          resolve({
+            stdout: stdout ?? '',
+            stderr: stderr || (err && !stderr ? err.message : ''),
+            exitCode,
+            durationMs,
+          });
+        },
+      );
+    });
   });
 
   app.get('/api/conversations', async (request) => {

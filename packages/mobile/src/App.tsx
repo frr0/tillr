@@ -171,6 +171,7 @@ export function App() {
         client={client}
         sessionId={activeChat.sessionId}
         agent={activeChat.agent}
+        cwd={activeChat.cwd}
         projectName={projectName}
         title={activeChat.title}
         initialMessages={activeChat.initialMessages}

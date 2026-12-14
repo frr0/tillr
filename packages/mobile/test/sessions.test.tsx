@@ -79,7 +79,7 @@ describe('SessionsScreen', () => {
     expect(screen.queryByText('Add unit tests')).not.toBeInTheDocument();
 
     fireEvent.change(projectSelect, { target: { value: '' } });
-    const searchInput = screen.getByPlaceholderText(/cerca chat o progetto/i);
+    const searchInput = screen.getByPlaceholderText(/search chats or projects/i);
     fireEvent.change(searchInput, { target: { value: 'unit tests' } });
     expect(screen.queryByText('Refactor auth middleware')).not.toBeInTheDocument();
     expect(screen.getByText('Add unit tests')).toBeInTheDocument();

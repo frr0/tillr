@@ -1,15 +1,17 @@
 import { useEffect, useRef, useState } from 'react';
 import type { AgentQuota, AgentType, ChatMessage, SequencedEvent } from '@shellgui/shared';
-import { ArrowLeft, WifiOff } from 'lucide-react';
+import { ArrowLeft, Terminal, WifiOff } from 'lucide-react';
 import type { ShellGuiClient, StreamConnectionStatus } from '../api/client';
 import { MessageBubble } from '../components/MessageBubble';
 import { Composer } from '../components/Composer';
 import { ChatQuotaPill } from '../components/QuotaStrip';
+import { QuickTerminalSheet } from '../components/QuickTerminalSheet';
 
 interface ChatScreenProps {
   client: ShellGuiClient;
   sessionId: string;
   agent: AgentType;
+  cwd?: string;
   projectName: string;
   title: string;
   initialMessages: ChatMessage[];
@@ -22,6 +24,7 @@ export function ChatScreen({
   client,
   sessionId,
   agent,
+  cwd = '/home/francesco/Progetti',
   projectName,
   title,
   initialMessages,
@@ -31,6 +34,7 @@ export function ChatScreen({
 }: ChatScreenProps) {
   const [messages, setMessages] = useState<ChatMessage[]>(initialMessages);
   const [running, setRunning] = useState(false);
+  const [showTerminal, setShowTerminal] = useState(false);
   const [streamStatus, setStreamStatus] = useState<StreamConnectionStatus>('connecting');
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
   const listRef = useRef<HTMLDivElement>(null);
@@ -194,6 +198,14 @@ export function ChatScreen({
           <h2 className="text-sm font-medium text-[#f4f3ee] truncate mt-0.5">{title}</h2>
         </div>
         <ChatQuotaPill quota={quota} />
+        <button
+          type="button"
+          onClick={() => setShowTerminal(true)}
+          aria-label="Open terminal"
+          className="w-9 h-9 flex items-center justify-center rounded-full text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.06] active:scale-95 transition-all shrink-0"
+        >
+          <Terminal className="w-4 h-4" />
+        </button>
         <span
           title={streamStatus}
           className={`w-2.5 h-2.5 rounded-full shrink-0 mr-1 ${
@@ -241,7 +253,7 @@ export function ChatScreen({
                   <span className="w-1.5 h-1.5 rounded-full bg-[#d97757] animate-bounce [animation-delay:-0.15s]" />
                   <span className="w-1.5 h-1.5 rounded-full bg-[#d97757] animate-bounce" />
                 </span>
-                <span>Sta rispondendo...</span>
+                <span>Thinking...</span>
               </div>
             )}
           </>
@@ -249,6 +261,15 @@ export function ChatScreen({
       </div>
 
       <Composer running={running} onSend={handleSend} onStop={handleStop} />
+
+      {showTerminal && (
+        <QuickTerminalSheet
+          client={client}
+          cwd={cwd}
+          projectName={projectName}
+          onClose={() => setShowTerminal(false)}
+        />
+      )}
     </div>
   );
 }

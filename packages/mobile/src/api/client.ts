@@ -4,6 +4,8 @@ import type {
   ConversationSummary,
   CreateSessionRequest,
   CreateSessionResponse,
+  ExecRequest,
+  ExecResponse,
   HealthResponse,
   ProjectInfo,
   QuotaResponse,
@@ -109,6 +111,13 @@ export class ShellGuiClient {
 
   getQuota(refresh = false): Promise<QuotaResponse> {
     return this.request<QuotaResponse>(refresh ? '/api/quota?refresh=1' : '/api/quota');
+  }
+
+  execCommand(req: ExecRequest): Promise<ExecResponse> {
+    return this.request<ExecResponse>('/api/exec', {
+      method: 'POST',
+      body: JSON.stringify(req),
+    });
   }
 
   listConversations(params?: { agent?: AgentType; project?: string }): Promise<ConversationSummary[]> {

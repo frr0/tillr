@@ -28,12 +28,12 @@ function formatRelativeTime(iso: string): string {
   const ts = Date.parse(iso);
   if (Number.isNaN(ts)) return '';
   const diffMin = Math.max(0, Math.floor((Date.now() - ts) / 60000));
-  if (diffMin < 1) return 'ora';
+  if (diffMin < 1) return 'now';
   if (diffMin < 60) return `${diffMin}m`;
   const diffHr = Math.floor(diffMin / 60);
   if (diffHr < 24) return `${diffHr}h`;
   const diffDays = Math.floor(diffHr / 24);
-  return `${diffDays}g`;
+  return `${diffDays}d`;
 }
 
 export function SessionsScreen({
@@ -73,7 +73,7 @@ export function SessionsScreen({
       <header className="flex items-center justify-between px-4 pt-3.5 pb-3 border-b border-white/[0.06] bg-[#171715]/90 backdrop-blur-md">
         <div>
           <h1 className="text-xl font-semibold tracking-tight text-[#f4f3ee]">Helm</h1>
-          <p className="text-xs text-zinc-500">Sessioni remote su PC</p>
+          <p className="text-xs text-zinc-500">Remote PC sessions</p>
         </div>
         <div className="flex items-center gap-1">
           <button
@@ -104,7 +104,7 @@ export function SessionsScreen({
             type="text"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Cerca chat o progetto..."
+            placeholder="Search chats or projects..."
             className="w-full rounded-2xl bg-[#21201e] border border-white/[0.06] pl-10 pr-4 py-2.5 text-sm text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-[#d97757]/60 transition-colors"
           />
         </div>
@@ -133,7 +133,7 @@ export function SessionsScreen({
             onChange={(e) => setProjectFilter(e.target.value)}
             className="ml-auto min-w-0 max-w-[160px] truncate rounded-full bg-[#21201e] border border-white/[0.06] px-3 py-1.5 text-xs text-zinc-300 focus:outline-none focus:border-[#d97757]/60"
           >
-            <option value="">Tutti i progetti</option>
+            <option value="">All projects</option>
             {availableProjects.map((name) => (
               <option key={name} value={name}>
                 {name}
@@ -153,10 +153,10 @@ export function SessionsScreen({
         {visible.length === 0 ? (
           <div className="text-center py-20 space-y-2">
             <p className="text-zinc-400 text-sm font-medium">
-              {loading ? 'Caricamento sessioni...' : 'Nessuna sessione trovata'}
+              {loading ? 'Loading sessions...' : 'No sessions found'}
             </p>
             {!loading && (
-              <p className="text-zinc-600 text-xs">Premi New Chat per avviare agy o claude sul PC.</p>
+              <p className="text-zinc-600 text-xs">Tap New Chat to start agy or claude on your PC.</p>
             )}
           </div>
         ) : (

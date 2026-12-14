@@ -95,3 +95,15 @@ export interface QuotaResponse {
   agy: AgentQuota;
   claude: AgentQuota;
 }
+
+export interface ExecRequest {
+  cwd: string;
+  command: string;
+}
+
+export interface ExecResponse {
+  stdout: string;
+  stderr: string;
+  exitCode: number;
+  durationMs: number;
+}

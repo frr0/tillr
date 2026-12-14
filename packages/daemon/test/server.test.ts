@@ -122,6 +122,18 @@ describe('daemon HTTP/WS server', () => {
       headers: { authorization: `Bearer ${token}` },
     });
     expect(traversal.statusCode).toBe(400);
+
+    const execRes = await app.inject({
+      method: 'POST',
+      url: '/api/exec',
+      headers: { authorization: `Bearer ${token}` },
+      payload: { cwd: path.join(tmpDir, 'projA'), command: 'pwd' },
+    });
+    expect(execRes.statusCode).toBe(200);
+    expect(execRes.json()).toMatchObject({
+      exitCode: 0,
+      stdout: expect.stringContaining('projA'),
+    });
   });
 
   it('creates a session, sends a message, and streams events via WebSocket with sinceSeq replay', async () => {
