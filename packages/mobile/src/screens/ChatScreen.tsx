@@ -69,6 +69,18 @@ export function ChatScreen({
             if (last && last.role === 'user' && last.text === ev.text) {
               return prev;
             }
+            // Mid-turn reopen: history already contains [User(ev.text), Assistant(partial)].
+            // Drop the partial assistant tail so the live WebSocket replay replaces it cleanly.
+            const prevUser = prev[prev.length - 2];
+            if (
+              last &&
+              last.role === 'assistant' &&
+              prevUser &&
+              prevUser.role === 'user' &&
+              prevUser.text === ev.text
+            ) {
+              return prev.slice(0, -1);
+            }
             return [
               ...prev,
               {

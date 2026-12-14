@@ -1715,18 +1715,29 @@ pub fn apply_stream_event(
                 .last()
                 .map(|m| m.role == MessageRole::User && m.text == *text)
                 .unwrap_or(false);
-            if !already_last {
-                messages.push(ChatMessage {
-                    id: format!("user-ev-{}", ev.seq),
-                    role: MessageRole::User,
-                    text: text.clone(),
-                    images: images.clone(),
-                    thinking: None,
-                    tool_calls: None,
-                    question_options: None,
-                    created_at: ev.timestamp.clone(),
-                });
+            if already_last {
+                return false;
             }
+            // Mid-turn reopen: history already contains [User(text), Assistant(partial)].
+            // Drop the partial assistant tail so the live replay replaces it cleanly.
+            let mid_turn_partial = messages.len() >= 2
+                && messages.last().map(|m| m.role == MessageRole::Assistant).unwrap_or(false)
+                && messages[messages.len() - 2].role == MessageRole::User
+                && messages[messages.len() - 2].text == *text;
+            if mid_turn_partial {
+                messages.pop();
+                return false;
+            }
+            messages.push(ChatMessage {
+                id: format!("user-ev-{}", ev.seq),
+                role: MessageRole::User,
+                text: text.clone(),
+                images: images.clone(),
+                thinking: None,
+                tool_calls: None,
+                question_options: None,
+                created_at: ev.timestamp.clone(),
+            });
             false
         }
         StreamEventPayload::TextDelta { text } => {
@@ -2079,5 +2090,62 @@ mod tests {
         });
         assert_eq!(app.messages.len(), 1);
         assert_eq!(app.messages[0].text, "hello");
+    }
+
+    #[test]
+    fn mid_turn_replay_replaces_partial_assistant_without_duplicating_user() {
+        let mut messages = vec![
+            ChatMessage {
+                id: "u1".into(),
+                role: MessageRole::User,
+                text: "fallo".into(),
+                images: None,
+                thinking: None,
+                tool_calls: None,
+                question_options: None,
+                created_at: String::new(),
+            },
+            ChatMessage {
+                id: "a1".into(),
+                role: MessageRole::Assistant,
+                text: "partial".into(),
+                images: None,
+                thinking: None,
+                tool_calls: None,
+                question_options: None,
+                created_at: String::new(),
+            },
+        ];
+        let mut start_new = true;
+        apply_stream_event(
+            &mut messages,
+            None,
+            &mut start_new,
+            &SequencedEvent {
+                seq: 10,
+                timestamp: String::new(),
+                event: StreamEventPayload::UserMessage {
+                    text: "fallo".into(),
+                    images: None,
+                },
+            },
+        );
+        apply_stream_event(
+            &mut messages,
+            None,
+            &mut start_new,
+            &SequencedEvent {
+                seq: 11,
+                timestamp: String::new(),
+                event: StreamEventPayload::TextDelta {
+                    text: "full reply".into(),
+                },
+            },
+        );
+        assert_eq!(messages.len(), 2);
+        assert_eq!(messages[0].role, MessageRole::User);
+        assert_eq!(messages[0].text, "fallo");
+        assert_eq!(messages[1].role, MessageRole::Assistant);
+        assert_eq!(messages[1].text, "full reply");
     }
 }
