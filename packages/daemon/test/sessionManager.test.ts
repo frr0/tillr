@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import type { SequencedEvent, StreamEventPayload } from '@shellgui/shared';
 import type { AgentAdapter, AgentProcess, SpawnOptions } from '../src/adapters/types.js';
-import { SessionManager, TooManySessionsError } from '../src/sessions/sessionManager.js';
+import { SessionBusyError, SessionManager, TooManySessionsError } from '../src/sessions/sessionManager.js';
 
 class FakeAdapter implements AgentAdapter {
   readonly agent = 'claude' as const;
@@ -84,12 +84,13 @@ describe('SessionManager', () => {
     adapter.lastProcess!.emit({ type: 'turn_complete', conversationId: 'conv-99' });
 
     unsub();
-    expect(received.map((e) => e.seq)).toEqual([1, 2, 3, 4]);
+    expect(received.map((e) => e.seq)).toEqual([1, 2, 3, 4, 5]);
+    expect(received[0].event).toEqual({ type: 'user_message', text: 'hi' });
 
     const replayed: SequencedEvent[] = [];
     const unsub2 = sm.subscribe(session.sessionId, 2, (ev) => replayed.push(ev));
     unsub2();
-    expect(replayed.map((e) => e.seq)).toEqual([3, 4]);
+    expect(replayed.map((e) => e.seq)).toEqual([3, 4, 5]);
 
     // Re-attaching after turn completes returns resumeFromSeq === latestSeq so history is not duplicated
     const reattachedIdle = await sm.createSession({
@@ -98,8 +99,8 @@ describe('SessionManager', () => {
       conversationId: 'conv-99',
     });
     expect(reattachedIdle.sessionId).toBe(session.sessionId);
-    expect(reattachedIdle.latestSeq).toBe(4);
-    expect(reattachedIdle.resumeFromSeq).toBe(4);
+    expect(reattachedIdle.latestSeq).toBe(5);
+    expect(reattachedIdle.resumeFromSeq).toBe(5);
   });
 
   it('cancels a running turn, escalates to kill if hung, and respawns with conversationId on next message', async () => {
@@ -152,6 +153,45 @@ describe('SessionManager', () => {
 
     void s1;
     void s2;
+    sm.shutdownAll();
+  });
+
+  it('applies model and Chrome changes by respawning with the same conversation', async () => {
+    const adapter = new FakeAdapter();
+    const sm = new SessionManager({ claude: adapter, agy: adapter });
+    const { sessionId } = await sm.createSession({ agent: 'claude', cwd: tmpDir });
+    const received: SequencedEvent[] = [];
+    sm.subscribe(sessionId, 0, (ev) => received.push(ev));
+
+    sm.sendMessage(sessionId, 'first');
+    const oldProc = adapter.lastProcess!;
+    expect(() => sm.updateSession(sessionId, { model: 'haiku' })).toThrow(SessionBusyError);
+    oldProc.emit({ type: 'turn_complete', conversationId: 'conv-1' });
+
+    // A no-op update keeps the process alive
+    sm.updateSession(sessionId, { chrome: false });
+    expect(oldProc.killed).toBe(false);
+
+    expect(sm.updateSession(sessionId, { model: 'haiku' })).toEqual({ model: 'haiku', chrome: false });
+    expect(sm.updateSession(sessionId, { chrome: true })).toEqual({ model: 'haiku', chrome: true });
+    expect(oldProc.killed).toBe(true);
+
+    sm.sendMessage(sessionId, 'second');
+    expect(adapter.spawnCalls[1]).toMatchObject({
+      conversationId: 'conv-1',
+      model: 'haiku',
+      chrome: true,
+    });
+
+    // The replaced process exiting late neither shows an error nor ends the new turn
+    const count = received.length;
+    oldProc.emit({ type: 'error', message: 'claude exited with code 143' });
+    oldProc.triggerExit(143);
+    expect(received).toHaveLength(count);
+    expect(sm.getActiveConversationIds().has('conv-1')).toBe(true);
+
+    const reattached = await sm.createSession({ agent: 'claude', cwd: tmpDir, conversationId: 'conv-1' });
+    expect(reattached).toMatchObject({ sessionId, model: 'haiku', chrome: true });
     sm.shutdownAll();
   });
 });

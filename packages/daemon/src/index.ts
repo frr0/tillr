@@ -3,6 +3,7 @@ import { loadOrCreateConfigWithStatus } from './config.js';
 import { AgyAdapter } from './adapters/agyAdapter.js';
 import { ClaudeAdapter } from './adapters/claudeAdapter.js';
 import { SessionManager } from './sessions/sessionManager.js';
+import { SystemMonitor } from './systemMonitor.js';
 import { buildServer } from './server.js';
 
 async function main() {
@@ -15,7 +16,10 @@ async function main() {
     { projectsRoot: config.projectsRoot },
   );
 
-  const server = buildServer({ config, sessionManager });
+  const systemMonitor = new SystemMonitor();
+  systemMonitor.start();
+
+  const server = buildServer({ config, sessionManager, systemMonitor });
   await server.listen({ host: config.host, port: config.port });
 
   console.log(`ShellGUI daemon listening on http://${config.host}:${config.port}`);

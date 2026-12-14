@@ -10,9 +10,14 @@ import type {
   ExecResponse,
   HealthResponse,
   ImageAttachment,
+  ModelsResponse,
   ProjectInfo,
   QuotaResponse,
   SequencedEvent,
+  SystemMetricsResponse,
+  UpdateEnergySettingsRequest,
+  SessionSettingsResponse,
+  UpdateSessionRequest,
 } from '@shellgui/shared';
 
 export interface ConnectionConfig {
@@ -124,6 +129,17 @@ export class ShellGuiClient {
     return this.request<QuotaResponse>(refresh ? '/api/quota?refresh=1' : '/api/quota');
   }
 
+  getSystemMetrics(): Promise<SystemMetricsResponse> {
+    return this.request<SystemMetricsResponse>('/api/system');
+  }
+
+  updateEnergySettings(req: UpdateEnergySettingsRequest): Promise<SystemMetricsResponse> {
+    return this.request<SystemMetricsResponse>('/api/system/energy', {
+      method: 'PATCH',
+      body: JSON.stringify(req),
+    });
+  }
+
   execCommand(req: ExecRequest): Promise<ExecResponse> {
     return this.request<ExecResponse>('/api/exec', {
       method: 'POST',
@@ -146,6 +162,17 @@ export class ShellGuiClient {
   createSession(req: CreateSessionRequest): Promise<CreateSessionResponse> {
     return this.request<CreateSessionResponse>('/api/sessions', {
       method: 'POST',
+      body: JSON.stringify(req),
+    });
+  }
+
+  listModels(agent: AgentType): Promise<ModelsResponse> {
+    return this.request<ModelsResponse>(`/api/models?agent=${agent}`);
+  }
+
+  updateSession(sessionId: string, req: UpdateSessionRequest): Promise<SessionSettingsResponse> {
+    return this.request<SessionSettingsResponse>(`/api/sessions/${encodeURIComponent(sessionId)}`, {
+      method: 'PATCH',
       body: JSON.stringify(req),
     });
   }

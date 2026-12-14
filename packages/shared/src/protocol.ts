@@ -48,6 +48,7 @@ export interface ChatMessage {
 
 export type StreamEventPayload =
   | { type: 'session_started'; sessionId: string; conversationId?: string }
+  | { type: 'user_message'; text: string; images?: ImageAttachment[] }
   | { type: 'text_delta'; text: string }
   | { type: 'thinking_delta'; text: string }
   | { type: 'tool_use'; id: string; name: string; input: unknown }
@@ -79,6 +80,33 @@ export interface CreateSessionResponse {
   status: 'running' | 'idle';
   latestSeq?: number;
   resumeFromSeq?: number;
+  model?: string;
+  chrome?: boolean;
+}
+
+/** Settings that can change mid-chat; they apply from the next message. */
+export interface UpdateSessionRequest {
+  model?: string;
+  /** Claude only: connects the session to the Claude in Chrome extension. */
+  chrome?: boolean;
+}
+
+export interface SessionSettingsResponse {
+  model?: string;
+  chrome: boolean;
+}
+
+export interface ModelOption {
+  value: string;
+  label: string;
+  description?: string;
+  group: string;
+}
+
+export interface ModelsResponse {
+  agent: AgentType;
+  plan?: string;
+  models: ModelOption[];
 }
 
 export interface SendMessageRequest {
@@ -137,4 +165,60 @@ export interface AuthTicketRequest {
 export interface AuthTicketResponse {
   ticket: string;
   expiresInMs: number;
+}
+
+export type PowerReadingSource = 'battery-discharge' | 'apu-ppt' | 'fallback';
+
+export interface SystemMetricsResponse {
+  timestamp: string;
+  hostname: string;
+  uptimeSeconds: number;
+  cpu: {
+    usagePercent: number | null;
+    cores: number;
+    loadAvg: [number, number, number];
+  };
+  memory: {
+    usedBytes: number;
+    totalBytes: number;
+    usedPercent: number;
+  };
+  temperatures: {
+    cpuC: number | null;
+    gpuC: number | null;
+    nvmeC: number | null;
+  };
+  fanRpm: number | null;
+  battery: {
+    present: boolean;
+    acOnline: boolean | null;
+    status: string | null;
+    capacityPercent: number | null;
+    powerWatts: number | null;
+  };
+  power: {
+    currentWatts: number;
+    apuWatts: number | null;
+    overheadWatts: number;
+    source: PowerReadingSource;
+  };
+  energy: {
+    pricePerKwh: number;
+    todayKey: string;
+    todayKwh: number;
+    todayCostEur: number;
+    todaySeconds: number;
+    monthKey: string;
+    monthKwh: number;
+    monthCostEur: number;
+    monthSeconds: number;
+    projectedDayCostEur: number;
+    projectedMonthCostEur: number;
+  };
+}
+
+export interface UpdateEnergySettingsRequest {
+  pricePerKwh?: number;
+  overheadWatts?: number;
+  reset?: 'today' | 'month' | 'all';
 }
