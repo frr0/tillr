@@ -143,6 +143,19 @@ fn draw_header(frame: &mut Frame, app: &App, area: Rect) {
             q.agy.five_hour_remaining,
             q.agy.weekly_remaining,
         );
+        if let Some(ref sec) = q.agy.secondary
+            && (sec.five_hour_remaining.is_some() || sec.weekly_remaining.is_some())
+        {
+            spans.push(Span::styled(" (+", Style::default().fg(theme::TEXT_DIM)));
+            push_quota_spans(
+                &mut spans,
+                &sec.label,
+                theme::CLAUDE,
+                sec.five_hour_remaining,
+                sec.weekly_remaining,
+            );
+            spans.push(Span::styled(")", Style::default().fg(theme::TEXT_DIM)));
+        }
         spans.push(Span::raw("  "));
         push_quota_spans(
             &mut spans,

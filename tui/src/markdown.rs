@@ -251,17 +251,15 @@ fn parse_inline(text: &str, base: Style) -> Vec<Span<'static>> {
             }
         }
 
-        // Bold: **...**
+        // Bold: **...** (recursively parses inline code/links inside bold)
         if i + 1 < len && chars[i] == '*' && chars[i + 1] == '*' {
             if let Some(end) = (i + 2..len.saturating_sub(1))
                 .find(|&j| chars[j] == '*' && chars[j + 1] == '*')
             {
                 flush(&mut buf, &mut spans);
                 let bold: String = chars[i + 2..end].iter().collect();
-                spans.push(Span::styled(
-                    bold,
-                    base.fg(TEXT_PRIMARY).add_modifier(Modifier::BOLD),
-                ));
+                let bold_style = base.fg(TEXT_PRIMARY).add_modifier(Modifier::BOLD);
+                spans.extend(parse_inline(&bold, bold_style));
                 i = end + 2;
                 continue;
             }

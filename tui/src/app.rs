@@ -630,10 +630,28 @@ impl App {
                 if matches_active {
                     match result {
                         Ok(msgs) => {
-                            // Only replace if we haven't already started streaming newer local messages
-                            if self.messages.is_empty() || msgs.len() >= self.messages.len() {
+                            let is_running = self
+                                .active_session
+                                .as_ref()
+                                .map(|s| s.status == SessionStatus::Running)
+                                .unwrap_or(false);
+                            if self.messages.is_empty() || (!is_running && msgs.len() >= self.messages.len()) {
                                 self.messages = msgs;
                                 self.start_new_assistant = true;
+                                self.auto_scroll = true;
+                            } else if is_running && !msgs.is_empty() {
+                                // Prepend historical messages before live-streamed turn messages
+                                let mut combined = msgs;
+                                for live in self.messages.drain(..) {
+                                    let dup = combined
+                                        .last()
+                                        .map(|m| m.role == live.role && m.text == live.text)
+                                        .unwrap_or(false);
+                                    if !dup {
+                                        combined.push(live);
+                                    }
+                                }
+                                self.messages = combined;
                                 self.auto_scroll = true;
                             }
                         }
@@ -656,7 +674,7 @@ impl App {
                         status: resp.status,
                         model: resp.model,
                         chrome: resp.chrome.unwrap_or(false),
-                        last_seq: resp.latest_seq.unwrap_or(since_seq),
+                        last_seq: since_seq,
                     });
                     self.connect_stream(session_id, since_seq);
                     self.focus = Focus::Composer;
