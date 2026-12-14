@@ -12,6 +12,23 @@ function truncateTitle(text: string): string {
   return clean.length > 80 ? clean.slice(0, 77) + '...' : clean;
 }
 
+export function cleanAgyUserContent(raw: string): string {
+  const matches = [...raw.matchAll(/<USER_REQUEST>([\s\S]*?)<\/USER_REQUEST>/g)];
+  if (matches.length > 0) {
+    return matches
+      .map((m) => m[1].trim())
+      .filter(Boolean)
+      .join('\n\n');
+  }
+  return raw
+    .replace(/<ADDITIONAL_METADATA>[\s\S]*?<\/ADDITIONAL_METADATA>/g, '')
+    .replace(/<SYSTEM_MESSAGE>[\s\S]*?<\/SYSTEM_MESSAGE>/g, '')
+    .replace(/<USER_SETTINGS_CHANGE>[\s\S]*?<\/USER_SETTINGS_CHANGE>/g, '')
+    .replace(/<\/?USER_REQUEST>/g, '')
+    .replace(/The following is a <SYSTEM_MESSAGE>[^\n]*\n?/g, '')
+    .trim();
+}
+
 function parseJsonLines(raw: string): Record<string, unknown>[] {
   const items: Record<string, unknown>[] = [];
   for (const line of raw.split(/\r?\n/)) {
@@ -57,7 +74,10 @@ export async function listAgyConversations(
       ]);
       const lines = parseJsonLines(raw);
       const firstUser = lines.find(
-        (l) => l.type === 'USER_INPUT' && typeof l.content === 'string' && l.content.trim(),
+        (l) =>
+          l.type === 'USER_INPUT' &&
+          typeof l.content === 'string' &&
+          cleanAgyUserContent(l.content).length > 0,
       );
       if (!firstUser) continue;
 
@@ -68,7 +88,7 @@ export async function listAgyConversations(
       summaries.push({
         id: entry.name,
         agent: 'agy',
-        title: truncateTitle(String(firstUser.content)),
+        title: truncateTitle(cleanAgyUserContent(String(firstUser.content))),
         cwd: typeof firstUser.cwd === 'string' ? firstUser.cwd : '',
         updatedAt: String(lastTimestamp),
         running: activeIds.has(entry.name),
@@ -112,11 +132,13 @@ export async function readAgyConversation(
       typeof item.created_at === 'string' ? item.created_at : new Date(0).toISOString();
 
     if (type === 'USER_INPUT' && typeof item.content === 'string') {
+      const cleaned = cleanAgyUserContent(item.content);
+      if (!cleaned) continue;
       currentAssistant = null;
       messages.push({
         id: `agy-u-${i}`,
         role: 'user',
-        text: item.content,
+        text: cleaned,
         createdAt,
       });
       continue;

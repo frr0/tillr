@@ -30,7 +30,8 @@ describe('conversation history readers', () => {
           step_index: 0,
           type: 'USER_INPUT',
           created_at: '2026-12-14T09:00:00Z',
-          content: 'Fix the login bug in auth.ts',
+          content:
+            '<USER_REQUEST>\nFix the login bug in auth.ts\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nThe current local time is: 2026-12-14T09:00:00+01:00.\n</ADDITIONAL_METADATA>',
         }),
         '{not valid json at all',
         JSON.stringify({
