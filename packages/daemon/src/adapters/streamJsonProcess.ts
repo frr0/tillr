@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import type { AgentType, QuestionOption, StreamEventPayload } from '@shellgui/shared';
 import { NdjsonLineSplitter } from './ndjsonLineSplitter.js';
 import type { AgentProcess } from './types.js';
@@ -40,6 +40,8 @@ function extractQuestionOptions(name: string, input: unknown): QuestionOption[] 
   return options.length > 0 ? options : null;
 }
 
+const AGY_CLI_SLASH_CMD = /^\/(usage|models|agents|help|changelog)(\s.*)?$/i;
+
 export function spawnStreamJsonProcess(
   binary: string,
   args: string[],
@@ -60,12 +62,36 @@ export function spawnStreamJsonProcess(
   let sawError = false;
   let closed = false;
   let stderrBuf = '';
+  let lastUserText = '';
 
   const emittedAgyTools = new Set<string>();
 
   const emit = (ev: StreamEventPayload) => {
     if (ev.type === 'error') sawError = true;
     for (const cb of eventListeners) cb(ev);
+  };
+
+  const runAgyOneShotSlash = (cmdText: string) => {
+    execFile(
+      binary,
+      ['--print', cmdText],
+      { cwd, timeout: 15000, env: { ...process.env, FORCE_COLOR: '0' } },
+      (err, stdout, stderr) => {
+        if (err) {
+          emit({
+            type: 'error',
+            message: stderr?.trim() || err.message || `Command ${cmdText} failed`,
+          });
+        } else {
+          const out = stdout.trim();
+          emit({
+            type: 'text_delta',
+            text: out ? `\`\`\`text\n${out}\n\`\`\`` : '(no output)',
+          });
+        }
+        emit({ type: 'turn_complete', conversationId: undefined, costUsd: undefined });
+      },
+    );
   };
 
   const handleAgyEvent = (obj: Record<string, unknown>): boolean => {
@@ -131,6 +157,16 @@ export function spawnStreamJsonProcess(
       const errMsg = typeof res.error === 'string' ? res.error : '';
       const isBenignInterrupt =
         statusStr === 'INTERRUPTED' || errMsg.toLowerCase() === 'interrupted';
+
+      if (
+        errMsg.includes('is answered by the CLI itself') &&
+        lastUserText.trim().startsWith('/')
+      ) {
+        sawTextDelta = false;
+        sawThinkingDelta = false;
+        runAgyOneShotSlash(lastUserText.trim());
+        return true;
+      }
 
       if ((statusStr === 'ERROR' || errMsg) && !isBenignInterrupt) {
         emit({
@@ -298,8 +334,13 @@ export function spawnStreamJsonProcess(
   return {
     sendUserMessage(text: string) {
       if (closed || child.stdin.destroyed || child.stdin.writableEnded) return;
+      lastUserText = text;
       sawTextDelta = false;
       sawThinkingDelta = false;
+      if (protocol === 'agy' && AGY_CLI_SLASH_CMD.test(text.trim())) {
+        runAgyOneShotSlash(text.trim());
+        return;
+      }
       const payload =
         protocol === 'agy'
           ? JSON.stringify({ event: 'user', message: { content: text } })

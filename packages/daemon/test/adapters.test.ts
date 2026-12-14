@@ -189,6 +189,11 @@ rl.on('line', (line) => {
       `#!/usr/bin/env node
 import readline from 'node:readline';
 
+if (process.argv.includes('--print') && process.argv.includes('/usage')) {
+  process.stdout.write('Quota:\\nGemini Models  72%\\n');
+  process.exit(0);
+}
+
 process.stdout.write(JSON.stringify({ event: 'init', conversation_id: 'agy-99', init: { cwd: '/tmp' } }) + '\\n');
 const rl = readline.createInterface({ input: process.stdin });
 rl.on('line', (line) => {
@@ -219,14 +224,30 @@ rl.on('line', (line) => {
 
     proc.sendUserMessage('ping');
     await done;
+    const firstTurnEvents = [...events];
+
+    // CLI-only slash command like /usage runs one-shot --print /usage and streams output
+    const usageEvents: StreamEventPayload[] = [];
+    const usageDone = new Promise<void>((resolve) => {
+      proc.onEvent((ev) => {
+        usageEvents.push(ev);
+        if (ev.type === 'turn_complete') resolve();
+      });
+    });
+    proc.sendUserMessage('/usage');
+    await usageDone;
     proc.kill();
 
-    expect(events).toEqual([
+    expect(firstTurnEvents).toEqual([
       { type: 'session_started', sessionId: 'agy-99', conversationId: 'agy-99' },
       { type: 'tool_use', id: 'agy-step-1', name: 'read_file', input: { Path: 'x.ts' } },
       { type: 'tool_result', id: 'agy-step-1', output: 'file content', isError: false },
       { type: 'text_delta', text: 'Agy: ping' },
       { type: 'turn_complete', conversationId: 'agy-99', costUsd: undefined },
+    ]);
+    expect(usageEvents).toEqual([
+      { type: 'text_delta', text: '```text\nQuota:\nGemini Models  72%\n```' },
+      { type: 'turn_complete', conversationId: undefined, costUsd: undefined },
     ]);
   });
 
