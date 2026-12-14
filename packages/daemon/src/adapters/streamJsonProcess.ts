@@ -57,9 +57,12 @@ export function spawnStreamJsonProcess(
   const splitter = new NdjsonLineSplitter();
   let sawTextDelta = false;
   let sawThinkingDelta = false;
+  let sawError = false;
   let closed = false;
+  let stderrBuf = '';
 
   const emit = (ev: StreamEventPayload) => {
+    if (ev.type === 'error') sawError = true;
     for (const cb of eventListeners) cb(ev);
   };
 
@@ -68,8 +71,8 @@ export function spawnStreamJsonProcess(
     if (typeof evType !== 'string') return false;
 
     if (evType === 'init') {
-      const init = (obj.init ?? obj) as Record<string, unknown>;
-      const cid = String(init.conversation_id ?? init.session_id ?? '');
+      const init = (obj.init ?? {}) as Record<string, unknown>;
+      const cid = String(obj.conversation_id ?? init.conversation_id ?? init.session_id ?? '');
       if (cid) emit({ type: 'session_started', sessionId: cid, conversationId: cid });
       return true;
     }
@@ -255,8 +258,11 @@ export function spawnStreamJsonProcess(
     processLines(splitter.push(chunk));
   });
 
-  child.stderr.on('data', () => {
-    // Stderr diagnostics do not crash the stream.
+  child.stderr.on('data', (chunk: Buffer) => {
+    stderrBuf += chunk.toString('utf8');
+    if (stderrBuf.length > 2048) {
+      stderrBuf = stderrBuf.slice(-2048);
+    }
   });
 
   child.on('error', (err) => {
@@ -266,6 +272,10 @@ export function spawnStreamJsonProcess(
   child.on('close', (code, signal) => {
     closed = true;
     processLines(splitter.flush());
+    if (code && code !== 0 && !sawError) {
+      const msg = stderrBuf.trim() || `${binary} exited with code ${code}`;
+      emit({ type: 'error', message: msg });
+    }
     for (const cb of exitListeners) cb(code, signal);
   });
 

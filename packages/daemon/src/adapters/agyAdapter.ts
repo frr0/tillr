@@ -8,11 +8,11 @@ export class AgyAdapter implements AgentAdapter {
     const args = [
       '--sandbox',
       '--dangerously-skip-permissions',
-      '--print',
       '--input-format',
       'stream-json',
       '--output-format',
       'stream-json',
+      '--print=',
     ];
     if (opts.conversationId) {
       args.push('--conversation', opts.conversationId);

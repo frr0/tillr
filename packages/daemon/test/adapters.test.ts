@@ -34,26 +34,26 @@ describe('NdjsonLineSplitter', () => {
 });
 
 describe('AgentAdapter argument building', () => {
-  it('builds agy args with sandbox and dangerously-skip-permissions', () => {
+  it('builds agy args with sandbox, dangerously-skip-permissions, and --print= after stream-json flags', () => {
     const adapter = new AgyAdapter();
     expect(adapter.buildArgs({ cwd: '/tmp' })).toEqual([
       '--sandbox',
       '--dangerously-skip-permissions',
-      '--print',
       '--input-format',
       'stream-json',
       '--output-format',
       'stream-json',
+      '--print=',
     ]);
 
     expect(adapter.buildArgs({ cwd: '/tmp', conversationId: 'conv-42', model: 'pro' })).toEqual([
       '--sandbox',
       '--dangerously-skip-permissions',
-      '--print',
       '--input-format',
       'stream-json',
       '--output-format',
       'stream-json',
+      '--print=',
       '--conversation',
       'conv-42',
       '--model',
@@ -189,7 +189,7 @@ rl.on('line', (line) => {
       `#!/usr/bin/env node
 import readline from 'node:readline';
 
-process.stdout.write(JSON.stringify({ event: 'init', init: { conversation_id: 'agy-99' } }) + '\\n');
+process.stdout.write(JSON.stringify({ event: 'init', conversation_id: 'agy-99', init: { cwd: '/tmp' } }) + '\\n');
 const rl = readline.createInterface({ input: process.stdin });
 rl.on('line', (line) => {
   const msg = JSON.parse(line);
@@ -265,5 +265,27 @@ setInterval(() => {}, 1000);
     });
     missingProc.sendUserMessage('should not crash');
     await missingClosed;
+
+    // Non-zero exit emits stderr as an error event
+    const failing = path.join(tmpDir, 'failing.mjs');
+    await fs.writeFile(
+      failing,
+      `#!/usr/bin/env node
+process.stderr.write('Error: bad flag combination\\n');
+process.exit(2);
+`,
+      { mode: 0o755 },
+    );
+    const failProc = adapter.spawn({ cwd: tmpDir, binary: failing });
+    const failEvents: StreamEventPayload[] = [];
+    const failClosed = new Promise<void>((resolve) => {
+      failProc.onEvent((ev) => failEvents.push(ev));
+      failProc.onExit(() => resolve());
+    });
+    await failClosed;
+    expect(failEvents).toContainEqual({
+      type: 'error',
+      message: 'Error: bad flag combination',
+    });
   });
 });
