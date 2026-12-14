@@ -62,6 +62,26 @@ export function ChatScreen({
         if (seqEv.seq <= lastSeqRef.current) return;
         lastSeqRef.current = seqEv.seq;
         const ev = seqEv.event;
+        if (ev.type === 'user_message') {
+          startNewAssistantRef.current = true;
+          setMessages((prev) => {
+            const last = prev[prev.length - 1];
+            if (last && last.role === 'user' && last.text === ev.text) {
+              return prev;
+            }
+            return [
+              ...prev,
+              {
+                id: `user-ev-${seqEv.seq}`,
+                role: 'user',
+                text: ev.text,
+                images: ev.images,
+                createdAt: seqEv.timestamp,
+              },
+            ];
+          });
+          return;
+        }
         if (ev.type === 'status_change') {
           setRunning(ev.status === 'running');
           if (ev.status === 'running') {

@@ -48,6 +48,7 @@ export interface ChatMessage {
 
 export type StreamEventPayload =
   | { type: 'session_started'; sessionId: string; conversationId?: string }
+  | { type: 'user_message'; text: string; images?: ImageAttachment[] }
   | { type: 'text_delta'; text: string }
   | { type: 'thinking_delta'; text: string }
   | { type: 'tool_use'; id: string; name: string; input: unknown }

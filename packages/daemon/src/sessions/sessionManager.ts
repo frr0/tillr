@@ -256,6 +256,11 @@ export class SessionManager {
     const proc = this.ensureProcess(session);
     session.currentTurnStartSeq = session.nextSeq;
     session.status = 'running';
+    this.pushEvent(session, {
+      type: 'user_message',
+      text,
+      ...(images && images.length > 0 ? { images } : {}),
+    });
     this.pushEvent(session, { type: 'status_change', status: 'running' });
     proc.sendUserMessage(text, images);
   }
