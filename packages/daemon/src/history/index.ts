@@ -1,0 +1,49 @@
+import type { AgentType, ConversationSummary } from '@shellgui/shared';
+import {
+  defaultAgyBrainDir,
+  listAgyConversations,
+  readAgyConversation,
+} from './agyHistory.js';
+import {
+  defaultClaudeProjectsDir,
+  listClaudeConversations,
+  readClaudeConversation,
+} from './claudeHistory.js';
+
+export {
+  defaultAgyBrainDir,
+  listAgyConversations,
+  readAgyConversation,
+  defaultClaudeProjectsDir,
+  listClaudeConversations,
+  readClaudeConversation,
+};
+
+export interface ListAllConversationsOptions {
+  agent?: AgentType;
+  project?: string;
+  brainDir?: string;
+  claudeProjectsDir?: string;
+  activeIds?: Set<string>;
+}
+
+export async function listAllConversations(
+  options: ListAllConversationsOptions = {},
+): Promise<ConversationSummary[]> {
+  const results: ConversationSummary[] = [];
+
+  if (!options.agent || options.agent === 'agy') {
+    results.push(...(await listAgyConversations(options.brainDir, options.activeIds)));
+  }
+  if (!options.agent || options.agent === 'claude') {
+    results.push(
+      ...(await listClaudeConversations(options.claudeProjectsDir, options.activeIds)),
+    );
+  }
+
+  const filtered = options.project
+    ? results.filter((c) => c.cwd === options.project || c.cwd.endsWith(`/${options.project}`))
+    : results;
+
+  return filtered.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+}

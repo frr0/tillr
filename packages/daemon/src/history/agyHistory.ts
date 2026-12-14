@@ -1,0 +1,168 @@
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import type { ChatMessage, ConversationSummary, ToolCallBlock } from '@shellgui/shared';
+
+export function defaultAgyBrainDir(): string {
+  return path.join(os.homedir(), '.gemini', 'antigravity-cli', 'brain');
+}
+
+function truncateTitle(text: string): string {
+  const clean = text.replace(/\s+/g, ' ').trim();
+  return clean.length > 80 ? clean.slice(0, 77) + '...' : clean;
+}
+
+function parseJsonLines(raw: string): Record<string, unknown>[] {
+  const items: Record<string, unknown>[] = [];
+  for (const line of raw.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    try {
+      const parsed = JSON.parse(trimmed);
+      if (parsed && typeof parsed === 'object') {
+        items.push(parsed as Record<string, unknown>);
+      }
+    } catch {
+      // Skip malformed or truncated lines safely.
+    }
+  }
+  return items;
+}
+
+export async function listAgyConversations(
+  brainDir: string = defaultAgyBrainDir(),
+  activeIds: Set<string> = new Set(),
+): Promise<ConversationSummary[]> {
+  let entries;
+  try {
+    entries = await fs.readdir(brainDir, { withFileTypes: true });
+  } catch {
+    return [];
+  }
+
+  const summaries: ConversationSummary[] = [];
+  for (const entry of entries) {
+    if (!entry.isDirectory()) continue;
+    const transcriptPath = path.join(
+      brainDir,
+      entry.name,
+      '.system_generated',
+      'logs',
+      'transcript.jsonl',
+    );
+    try {
+      const [stat, raw] = await Promise.all([
+        fs.stat(transcriptPath),
+        fs.readFile(transcriptPath, 'utf8'),
+      ]);
+      const lines = parseJsonLines(raw);
+      const firstUser = lines.find(
+        (l) => l.type === 'USER_INPUT' && typeof l.content === 'string' && l.content.trim(),
+      );
+      if (!firstUser) continue;
+
+      const lastTimestamp =
+        [...lines].reverse().find((l) => typeof l.created_at === 'string')?.created_at ??
+        stat.mtime.toISOString();
+
+      summaries.push({
+        id: entry.name,
+        agent: 'agy',
+        title: truncateTitle(String(firstUser.content)),
+        cwd: typeof firstUser.cwd === 'string' ? firstUser.cwd : '',
+        updatedAt: String(lastTimestamp),
+        running: activeIds.has(entry.name),
+      });
+    } catch {
+      // Directory without transcript or unreadable.
+    }
+  }
+
+  return summaries.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+}
+
+export async function readAgyConversation(
+  id: string,
+  brainDir: string = defaultAgyBrainDir(),
+): Promise<ChatMessage[]> {
+  const transcriptPath = path.join(brainDir, id, '.system_generated', 'logs', 'transcript.jsonl');
+  let raw: string;
+  try {
+    raw = await fs.readFile(transcriptPath, 'utf8');
+  } catch {
+    return [];
+  }
+
+  const lines = parseJsonLines(raw);
+  const messages: ChatMessage[] = [];
+  let currentAssistant: ChatMessage | null = null;
+  const toolMap = new Map<string, ToolCallBlock>();
+
+  for (let i = 0; i < lines.length; i++) {
+    const item = lines[i];
+    const type = item.type;
+    const createdAt =
+      typeof item.created_at === 'string' ? item.created_at : new Date(0).toISOString();
+
+    if (type === 'USER_INPUT' && typeof item.content === 'string') {
+      currentAssistant = null;
+      messages.push({
+        id: `agy-u-${i}`,
+        role: 'user',
+        text: item.content,
+        createdAt,
+      });
+      continue;
+    }
+
+    if (type === 'PLANNER_RESPONSE') {
+      if (!currentAssistant) {
+        currentAssistant = {
+          id: `agy-a-${i}`,
+          role: 'assistant',
+          text: '',
+          createdAt,
+        };
+        messages.push(currentAssistant);
+      }
+      if (typeof item.thinking === 'string' && item.thinking.trim()) {
+        currentAssistant.thinking = currentAssistant.thinking
+          ? `${currentAssistant.thinking}\n\n${item.thinking}`
+          : item.thinking;
+      }
+      if (typeof item.content === 'string' && item.content) {
+        currentAssistant.text = currentAssistant.text
+          ? `${currentAssistant.text}\n\n${item.content}`
+          : item.content;
+      }
+      if (Array.isArray(item.tool_calls)) {
+        currentAssistant.toolCalls ??= [];
+        for (const tc of item.tool_calls as Record<string, unknown>[]) {
+          const tcId = String(tc.id ?? `tc-${i}-${currentAssistant.toolCalls.length}`);
+          const block: ToolCallBlock = {
+            id: tcId,
+            name: String(tc.name ?? 'tool'),
+            input: tc.arguments ?? tc.input ?? {},
+            status: 'done',
+          };
+          currentAssistant.toolCalls.push(block);
+          toolMap.set(tcId, block);
+        }
+      }
+      continue;
+    }
+
+    if (type === 'GENERIC' && typeof item.content === 'string') {
+      const tcId = typeof item.tool_call_id === 'string' ? item.tool_call_id : undefined;
+      const target =
+        (tcId ? toolMap.get(tcId) : undefined) ??
+        currentAssistant?.toolCalls?.[currentAssistant.toolCalls.length - 1];
+      if (target) {
+        target.output = item.content;
+        target.status = item.exit_code && Number(item.exit_code) !== 0 ? 'error' : 'done';
+      }
+    }
+  }
+
+  return messages;
+}
