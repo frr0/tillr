@@ -3,6 +3,7 @@ import { parsePairingUri } from '@shellgui/shared';
 import { CheckCircle2, AlertCircle, Wifi, Bell, Download } from 'lucide-react';
 import { ShellGuiClient, type ConnectionConfig } from '../api/client';
 import { getNotificationPermission, sendTestNotification } from '../notifications';
+import { formatAppVersion } from '../version';
 
 interface SetupScreenProps {
   initialConfig: ConnectionConfig | null;
@@ -19,10 +20,32 @@ export function SetupScreen({ initialConfig, onConnected }: SetupScreenProps) {
   const [status, setStatus] = useState<{ ok: boolean; message: string } | null>(null);
   const [notifPerm, setNotifPerm] = useState<string>('...');
   const [notifStatus, setNotifStatus] = useState<{ ok: boolean; message: string } | null>(null);
+  const [daemonVersion, setDaemonVersion] = useState<string | null>(null);
 
   useEffect(() => {
     getNotificationPermission().then(setNotifPerm);
   }, []);
+
+  useEffect(() => {
+    if (!initialConfig?.host || !initialConfig?.token) return;
+    let cancelled = false;
+    try {
+      const client = new ShellGuiClient(initialConfig);
+      client
+        .health()
+        .then((res) => {
+          if (!cancelled) setDaemonVersion(res.version);
+        })
+        .catch(() => {
+          if (!cancelled) setDaemonVersion(null);
+        });
+    } catch {
+      // Ignore invalid host until user connects
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, [initialConfig]);
 
   const handleTestNotification = async () => {
     const res = await sendTestNotification(3);
@@ -57,6 +80,7 @@ export function SetupScreen({ initialConfig, onConnected }: SetupScreenProps) {
       };
       const client = new ShellGuiClient(cfg);
       const res = await client.health();
+      setDaemonVersion(res.version);
       setStatus({ ok: true, message: `Connected (v${res.version})` });
       onConnected(cfg);
     } catch (err) {
@@ -207,6 +231,14 @@ export function SetupScreen({ initialConfig, onConnected }: SetupScreenProps) {
             {downloadingApk ? 'Preparing APK download...' : 'Download Latest APK'}
           </button>
         )}
+
+        <div
+          data-testid="version-info"
+          className="pt-2 flex flex-col items-center gap-0.5 text-[11px] font-mono text-zinc-500"
+        >
+          <span>App {formatAppVersion()}</span>
+          {daemonVersion && <span>Daemon v{daemonVersion}</span>}
+        </div>
       </div>
     </div>
   );
