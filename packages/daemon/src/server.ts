@@ -1,4 +1,7 @@
 import { execFile } from 'node:child_process';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import Fastify, { type FastifyInstance } from 'fastify';
 import cors from '@fastify/cors';
 import websocket from '@fastify/websocket';
@@ -38,9 +41,11 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
   app.register(websocket);
 
   app.addHook('onRequest', async (request, reply) => {
-    const isWsStream = request.url.startsWith('/api/sessions/') && request.url.includes('/stream');
+    const isQueryTokenAllowed =
+      (request.url.startsWith('/api/sessions/') && request.url.includes('/stream')) ||
+      request.url.startsWith('/api/apk');
     const query = request.query as Record<string, unknown>;
-    const headerOrToken = isWsStream
+    const headerOrToken = isQueryTokenAllowed
       ? (request.headers.authorization ?? query?.token)
       : request.headers.authorization;
     if (!verifyBearerToken(config.authToken, headerOrToken)) {
@@ -63,6 +68,23 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
     return quotaService.getQuota(query.refresh === '1' || query.refresh === 'true');
   });
 
+  app.get('/api/apk', async (_request, reply) => {
+    const here = path.dirname(fileURLToPath(import.meta.url));
+    const apkPath = path.resolve(
+      here,
+      '../../../mobile/android/app/build/outputs/apk/debug/app-debug.apk',
+    );
+    try {
+      const data = await fs.readFile(apkPath);
+      return reply
+        .header('Content-Type', 'application/vnd.android.package-archive')
+        .header('Content-Disposition', 'attachment; filename="helm.apk"')
+        .send(data);
+    } catch {
+      return reply.code(404).send({ error: 'APK not built yet on PC' });
+    }
+  });
+
   app.post('/api/exec', async (request, reply) => {
     const body = request.body as Partial<ExecRequest> | undefined;
     if (!body || typeof body.cwd !== 'string' || !body.cwd.trim()) {
@@ -82,6 +104,7 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
       throw err;
     }
 
+    const stripAnsi = (s: string) => s.replace(/\x1b\[[0-9;]*[a-zA-Z]/g, '');
     const start = Date.now();
     return new Promise<ExecResponse>((resolve) => {
       execFile(
@@ -91,7 +114,7 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
           cwd: validCwd,
           timeout: 30_000,
           maxBuffer: 512 * 1024,
-          env: { ...process.env, FORCE_COLOR: '0' },
+          env: { ...process.env, FORCE_COLOR: '0', NO_COLOR: '1', PYTHON_COLORS: '0' },
         },
         (err, stdout, stderr) => {
           const durationMs = Date.now() - start;
@@ -102,8 +125,8 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
                 ? 1
                 : 0;
           resolve({
-            stdout: stdout ?? '',
-            stderr: stderr || (err && !stderr ? err.message : ''),
+            stdout: stripAnsi(stdout ?? ''),
+            stderr: stripAnsi(stderr || (err && !stderr ? err.message : '')),
             exitCode,
             durationMs,
           });

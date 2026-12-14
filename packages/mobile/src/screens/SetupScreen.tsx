@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { parsePairingUri } from '@shellgui/shared';
-import { CheckCircle2, AlertCircle, Wifi, Bell } from 'lucide-react';
+import { CheckCircle2, AlertCircle, Wifi, Bell, Download } from 'lucide-react';
 import { ShellGuiClient, type ConnectionConfig } from '../api/client';
 import { getNotificationPermission, sendTestNotification } from '../notifications';
 
@@ -176,6 +176,18 @@ export function SetupScreen({ initialConfig, onConnected }: SetupScreenProps) {
             For background alerts when the screen is off, set Helm Battery usage to Unrestricted in Android Settings.
           </p>
         </div>
+
+        {host.trim() && token.trim() && (
+          <a
+            href={`http://${host.trim() === '::1' ? '[::1]' : host.trim()}:${Number(port) || 7890}/api/apk?token=${encodeURIComponent(token.trim())}`}
+            target="_blank"
+            rel="noreferrer"
+            className="w-full inline-flex items-center justify-center gap-2 rounded-2xl bg-[#21201e] hover:bg-[#2a2926] border border-white/[0.08] py-3 text-sm font-medium text-zinc-200 transition-colors"
+          >
+            <Download className="w-4 h-4 text-[#d97757]" />
+            Download Latest APK
+          </a>
+        )}
       </div>
     </div>
   );
