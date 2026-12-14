@@ -14,6 +14,12 @@ Claude and GPT models  Five Hour Limit Remaining  100%`;
       weeklyRemaining: 69,
       fiveHourResets: '2026-12-14 13:46 CET',
       weeklyResets: '2026-12-16 11:10 CET',
+      secondary: {
+        label: 'Claude',
+        fiveHourRemaining: 100,
+        weeklyRemaining: 95,
+        weeklyResets: '2026-12-16 14:08 CET',
+      },
     });
   });
 

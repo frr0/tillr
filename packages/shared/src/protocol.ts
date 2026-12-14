@@ -92,11 +92,20 @@ export interface HealthResponse {
   projectsRoot: string;
 }
 
+export interface QuotaBreakdown {
+  label: string;
+  fiveHourRemaining: number | null;
+  weeklyRemaining: number | null;
+  fiveHourResets?: string;
+  weeklyResets?: string;
+}
+
 export interface AgentQuota {
   fiveHourRemaining: number | null;
   weeklyRemaining: number | null;
   fiveHourResets?: string;
   weeklyResets?: string;
+  secondary?: QuotaBreakdown;
   updatedAt: string;
   error?: string;
 }

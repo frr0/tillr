@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import type { AgentQuota, AgentType, QuotaResponse } from '@shellgui/shared';
 
 function barColor(pct: number | null): string {
@@ -80,6 +81,24 @@ export function HomeQuotaBar({ quota }: { quota: QuotaResponse | null }) {
                 Resets: <span className="text-zinc-400">{weeklyReset}</span>
               </div>
             )}
+            {data.secondary &&
+              (data.secondary.fiveHourRemaining !== null || data.secondary.weeklyRemaining !== null) && (
+                <div
+                  className="flex items-center justify-between gap-1 pt-1.5 mt-1 border-t border-white/[0.06] text-[10px]"
+                  title={`${data.secondary.label} (5h / 7d)`}
+                >
+                  <span className="text-[#e8967a]/85 font-medium truncate">+ {data.secondary.label}</span>
+                  <span className="font-mono shrink-0">
+                    <span className={textColor(data.secondary.fiveHourRemaining)}>
+                      {data.secondary.fiveHourRemaining === null ? '--' : `${data.secondary.fiveHourRemaining}%`}
+                    </span>
+                    <span className="text-zinc-600 mx-1">·</span>
+                    <span className={textColor(data.secondary.weeklyRemaining)}>
+                      {data.secondary.weeklyRemaining === null ? '--' : `${data.secondary.weeklyRemaining}%`}
+                    </span>
+                  </span>
+                </div>
+              )}
           </div>
         );
       })}
@@ -88,25 +107,55 @@ export function HomeQuotaBar({ quota }: { quota: QuotaResponse | null }) {
 }
 
 export function ChatQuotaPill({ quota }: { quota: AgentQuota | null }) {
+  const [showSecondary, setShowSecondary] = useState(false);
+
   if (!quota || (quota.fiveHourRemaining === null && quota.weeklyRemaining === null)) {
     return null;
   }
 
-  return (
-    <div className="flex items-center gap-2 px-2.5 py-1 rounded-full bg-[#21201e] border border-white/[0.06] text-[10px] font-mono shrink-0">
+  const hasSecondary = Boolean(
+    quota.secondary &&
+      (quota.secondary.fiveHourRemaining !== null || quota.secondary.weeklyRemaining !== null),
+  );
+  const active = showSecondary && hasSecondary && quota.secondary ? quota.secondary : quota;
+  const isSecondary = showSecondary && hasSecondary && Boolean(quota.secondary);
+
+  const content = (
+    <>
+      {isSecondary && (
+        <span className="text-[#e8967a] font-sans font-semibold mr-0.5">{quota.secondary!.label[0]}</span>
+      )}
       <span>
         <span className="text-zinc-500">5h </span>
-        <span className={textColor(quota.fiveHourRemaining)}>
-          {quota.fiveHourRemaining === null ? '--' : `${quota.fiveHourRemaining}%`}
+        <span className={textColor(active.fiveHourRemaining)}>
+          {active.fiveHourRemaining === null ? '--' : `${active.fiveHourRemaining}%`}
         </span>
       </span>
       <span className="text-zinc-700">·</span>
       <span>
         <span className="text-zinc-500">7d </span>
-        <span className={textColor(quota.weeklyRemaining)}>
-          {quota.weeklyRemaining === null ? '--' : `${quota.weeklyRemaining}%`}
+        <span className={textColor(active.weeklyRemaining)}>
+          {active.weeklyRemaining === null ? '--' : `${active.weeklyRemaining}%`}
         </span>
       </span>
-    </div>
+    </>
   );
+
+  const baseClass =
+    'flex items-center gap-2 px-2.5 py-1 rounded-full bg-[#21201e] border border-white/[0.06] text-[10px] font-mono shrink-0';
+
+  if (hasSecondary) {
+    return (
+      <button
+        type="button"
+        onClick={() => setShowSecondary((v) => !v)}
+        aria-label={isSecondary ? 'Showing Claude quota, tap for Gemini' : 'Showing Gemini quota, tap for Claude'}
+        className={`${baseClass} active:scale-95 transition-transform`}
+      >
+        {content}
+      </button>
+    );
+  }
+
+  return <div className={baseClass}>{content}</div>;
 }

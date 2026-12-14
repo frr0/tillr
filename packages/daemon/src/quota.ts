@@ -6,7 +6,7 @@ const execFileAsync = promisify(execFile);
 
 export type ParsedQuota = Pick<
   AgentQuota,
-  'fiveHourRemaining' | 'weeklyRemaining' | 'fiveHourResets' | 'weeklyResets'
+  'fiveHourRemaining' | 'weeklyRemaining' | 'fiveHourResets' | 'weeklyResets' | 'secondary'
 >;
 
 export function parseAgyUsage(output: string): ParsedQuota {
@@ -15,22 +15,62 @@ export function parseAgyUsage(output: string): ParsedQuota {
   let fiveHourResets: string | undefined;
   let weeklyResets: string | undefined;
 
+  let claudeFiveHour: number | null = null;
+  let claudeWeekly: number | null = null;
+  let claudeFiveResets: string | undefined;
+  let claudeWeeklyResets: string | undefined;
+
   for (const line of output.split(/\r?\n/)) {
-    if (!/Gemini Models/i.test(line)) continue;
+    const isGemini = /Gemini Models/i.test(line);
+    const isClaude = !isGemini && /Claude/i.test(line);
+    if (!isGemini && !isClaude) continue;
+
     const fiveMatch = /Five Hour Limit Remaining\s+(\d+)%(?:\s+(.+))?/i.exec(line);
     if (fiveMatch) {
-      fiveHourRemaining = Math.max(0, Math.min(100, Number(fiveMatch[1])));
-      if (fiveMatch[2]?.trim()) fiveHourResets = fiveMatch[2].trim();
+      const pct = Math.max(0, Math.min(100, Number(fiveMatch[1])));
+      const reset = fiveMatch[2]?.trim() || undefined;
+      if (isGemini) {
+        fiveHourRemaining = pct;
+        if (reset) fiveHourResets = reset;
+      } else {
+        claudeFiveHour = pct;
+        if (reset) claudeFiveResets = reset;
+      }
       continue;
     }
+
     const weekMatch = /Weekly Limit Remaining\s+(\d+)%(?:\s+(.+))?/i.exec(line);
     if (weekMatch) {
-      weeklyRemaining = Math.max(0, Math.min(100, Number(weekMatch[1])));
-      if (weekMatch[2]?.trim()) weeklyResets = weekMatch[2].trim();
+      const pct = Math.max(0, Math.min(100, Number(weekMatch[1])));
+      const reset = weekMatch[2]?.trim() || undefined;
+      if (isGemini) {
+        weeklyRemaining = pct;
+        if (reset) weeklyResets = reset;
+      } else {
+        claudeWeekly = pct;
+        if (reset) claudeWeeklyResets = reset;
+      }
     }
   }
 
-  return { fiveHourRemaining, weeklyRemaining, fiveHourResets, weeklyResets };
+  const secondary =
+    claudeFiveHour !== null || claudeWeekly !== null
+      ? {
+          label: 'Claude',
+          fiveHourRemaining: claudeFiveHour,
+          weeklyRemaining: claudeWeekly,
+          ...(claudeFiveResets ? { fiveHourResets: claudeFiveResets } : {}),
+          ...(claudeWeeklyResets ? { weeklyResets: claudeWeeklyResets } : {}),
+        }
+      : undefined;
+
+  return {
+    fiveHourRemaining,
+    weeklyRemaining,
+    fiveHourResets,
+    weeklyResets,
+    ...(secondary ? { secondary } : {}),
+  };
 }
 
 export function parseClaudeUsage(output: string): ParsedQuota {
