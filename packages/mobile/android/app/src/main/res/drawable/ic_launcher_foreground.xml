@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- 8 minimalist helm spokes (horizontal, vertical, and diagonals) -->
+    <path
+        android:pathData="M54,28 L54,80 M28,54 L80,54 M35.6,35.6 L72.4,72.4 M72.4,35.6 L35.6,72.4"
+        android:strokeWidth="3.4"
+        android:strokeColor="#F4F3EE"
+        android:strokeLineCap="round" />
+
+    <!-- Outer helm ring -->
+    <path
+        android:pathData="M54,36 A18,18 0 1,0 54,72 A18,18 0 1,0 54,36 Z"
+        android:fillColor="#00000000"
+        android:strokeWidth="3.6"
+        android:strokeColor="#F4F3EE" />
+
+    <!-- Inner dark ring cutout for clean hub separation -->
+    <path
+        android:pathData="M54,45.5 A8.5,8.5 0 1,0 54,62.5 A8.5,8.5 0 1,0 54,45.5 Z"
+        android:fillColor="#171715" />
+
+    <!-- Terracotta center hub -->
+    <path
+        android:pathData="M54,48.5 A5.5,5.5 0 1,0 54,59.5 A5.5,5.5 0 1,0 54,48.5 Z"
+        android:fillColor="#D97757" />
+</vector>

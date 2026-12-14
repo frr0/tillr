@@ -60,7 +60,7 @@ export function SetupScreen({ initialConfig, onConnected }: SetupScreenProps) {
             <Wifi className="w-3.5 h-3.5" />
             Tailscale Agent Client
           </div>
-          <h1 className="text-2xl font-semibold tracking-tight text-[#f4f3ee]">ShellGUI</h1>
+          <h1 className="text-2xl font-semibold tracking-tight text-[#f4f3ee]">Helm</h1>
           <p className="text-sm text-zinc-400">
             Connect to your PC daemon over Tailscale to run <span className="text-zinc-200">agy</span> and{' '}
             <span className="text-zinc-200">claude</span> sessions.

@@ -72,7 +72,7 @@ export function SessionsScreen({
     <div className="h-full flex flex-col bg-[#171715] safe-top">
       <header className="flex items-center justify-between px-4 pt-3.5 pb-3 border-b border-white/[0.06] bg-[#171715]/90 backdrop-blur-md">
         <div>
-          <h1 className="text-xl font-semibold tracking-tight text-[#f4f3ee]">ShellGUI</h1>
+          <h1 className="text-xl font-semibold tracking-tight text-[#f4f3ee]">Helm</h1>
           <p className="text-xs text-zinc-500">Sessioni remote su PC</p>
         </div>
         <div className="flex items-center gap-1">
