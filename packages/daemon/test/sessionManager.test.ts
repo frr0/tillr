@@ -90,6 +90,16 @@ describe('SessionManager', () => {
     const unsub2 = sm.subscribe(session.sessionId, 2, (ev) => replayed.push(ev));
     unsub2();
     expect(replayed.map((e) => e.seq)).toEqual([3, 4]);
+
+    // Re-attaching after turn completes returns resumeFromSeq === latestSeq so history is not duplicated
+    const reattachedIdle = await sm.createSession({
+      agent: 'claude',
+      cwd: tmpDir,
+      conversationId: 'conv-99',
+    });
+    expect(reattachedIdle.sessionId).toBe(session.sessionId);
+    expect(reattachedIdle.latestSeq).toBe(4);
+    expect(reattachedIdle.resumeFromSeq).toBe(4);
   });
 
   it('cancels a running turn, escalates to kill if hung, and respawns with conversationId on next message', async () => {

@@ -16,6 +16,7 @@ interface ChatScreenProps {
   projectName: string;
   title: string;
   initialMessages: ChatMessage[];
+  initialSinceSeq?: number;
   quota?: AgentQuota | null;
   onTurnComplete?: () => void;
   onBack: () => void;
@@ -29,6 +30,7 @@ export function ChatScreen({
   projectName,
   title,
   initialMessages,
+  initialSinceSeq = 0,
   quota = null,
   onTurnComplete,
   onBack,
@@ -40,7 +42,7 @@ export function ChatScreen({
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const autoScrollRef = useRef(true);
-  const lastSeqRef = useRef(0);
+  const lastSeqRef = useRef(initialSinceSeq);
   const latestAssistantTextRef = useRef('');
   const startNewAssistantRef = useRef(true);
 

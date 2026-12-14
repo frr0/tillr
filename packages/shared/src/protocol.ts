@@ -77,6 +77,8 @@ export interface CreateSessionResponse {
   cwd: string;
   conversationId?: string;
   status: 'running' | 'idle';
+  latestSeq?: number;
+  resumeFromSeq?: number;
 }
 
 export interface SendMessageRequest {

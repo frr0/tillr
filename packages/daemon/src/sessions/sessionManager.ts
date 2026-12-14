@@ -22,6 +22,7 @@ interface ManagedSession {
   process: AgentProcess | null;
   events: SequencedEvent[];
   nextSeq: number;
+  currentTurnStartSeq: number;
   listeners: Set<(ev: SequencedEvent) => void>;
   cancelTimer?: ReturnType<typeof setTimeout>;
 }
@@ -58,12 +59,19 @@ export class SessionManager {
     if (req.conversationId) {
       for (const existing of this.sessions.values()) {
         if (existing.agent === req.agent && existing.conversationId === req.conversationId) {
+          const latestSeq = existing.nextSeq - 1;
+          const resumeFromSeq =
+            existing.status === 'running'
+              ? Math.max(0, existing.currentTurnStartSeq - 1)
+              : latestSeq;
           return {
             sessionId: existing.sessionId,
             agent: existing.agent,
             cwd: existing.cwd,
             conversationId: existing.conversationId,
             status: existing.status,
+            latestSeq,
+            resumeFromSeq,
           };
         }
       }
@@ -82,6 +90,7 @@ export class SessionManager {
       process: null,
       events: [],
       nextSeq: 1,
+      currentTurnStartSeq: 1,
       listeners: new Set(),
     };
 
@@ -93,6 +102,8 @@ export class SessionManager {
       cwd: session.cwd,
       conversationId: session.conversationId,
       status: session.status,
+      latestSeq: 0,
+      resumeFromSeq: 0,
     };
   }
 
@@ -154,6 +165,7 @@ export class SessionManager {
     const session = this.sessions.get(sessionId);
     if (!session) throw new SessionNotFoundError(sessionId);
     const proc = this.ensureProcess(session);
+    session.currentTurnStartSeq = session.nextSeq;
     session.status = 'running';
     this.pushEvent(session, { type: 'status_change', status: 'running' });
     proc.sendUserMessage(text, images);

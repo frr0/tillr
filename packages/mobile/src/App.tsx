@@ -21,6 +21,7 @@ interface ActiveChat {
   cwd: string;
   title: string;
   initialMessages: ChatMessage[];
+  initialSinceSeq: number;
 }
 
 export function App() {
@@ -132,6 +133,7 @@ export function App() {
         cwd: created.cwd,
         title: `New ${created.agent} chat`,
         initialMessages: [],
+        initialSinceSeq: created.resumeFromSeq ?? 0,
       });
     } catch (err) {
       setError((err as Error).message || 'Failed to start session');
@@ -156,6 +158,7 @@ export function App() {
         cwd: session.cwd,
         title: conv.title,
         initialMessages: history,
+        initialSinceSeq: session.resumeFromSeq ?? 0,
       });
     } catch (err) {
       setError((err as Error).message || 'Failed to open conversation');
@@ -177,6 +180,7 @@ export function App() {
         projectName={projectName}
         title={activeChat.title}
         initialMessages={activeChat.initialMessages}
+        initialSinceSeq={activeChat.initialSinceSeq}
         quota={quota ? quota[activeChat.agent] : null}
         onTurnComplete={() => refreshQuota(client, true)}
         onBack={() => {
