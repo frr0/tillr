@@ -10,6 +10,7 @@ import { ShellGuiClient, type ConnectionConfig } from './api/client';
 import { loadConnectionConfig, saveConnectionConfig } from './store/connectionStore';
 import { SetupScreen } from './screens/SetupScreen';
 import { SessionsScreen } from './screens/SessionsScreen';
+import { ChatScreen } from './screens/ChatScreen';
 
 interface ActiveChat {
   sessionId: string;
@@ -105,17 +106,20 @@ export function App() {
   }
 
   if (activeChat) {
+    const projectName = activeChat.cwd.split('/').filter(Boolean).pop() ?? activeChat.cwd;
     return (
-      <div className="h-full flex flex-col items-center justify-center p-6 text-zinc-400">
-        <p className="mb-4">Chat session ready: {activeChat.title}</p>
-        <button
-          type="button"
-          onClick={() => setActiveChat(null)}
-          className="px-4 py-2 rounded-xl bg-zinc-800 text-zinc-100"
-        >
-          Back
-        </button>
-      </div>
+      <ChatScreen
+        client={client}
+        sessionId={activeChat.sessionId}
+        agent={activeChat.agent}
+        projectName={projectName}
+        title={activeChat.title}
+        initialMessages={activeChat.initialMessages}
+        onBack={() => {
+          setActiveChat(null);
+          refreshData(client);
+        }}
+      />
     );
   }
 

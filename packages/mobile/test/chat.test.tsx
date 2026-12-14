@@ -1,0 +1,100 @@
+import { describe, it, expect, vi } from 'vitest';
+import { render, screen, fireEvent, act } from '@testing-library/react';
+import type { SequencedEvent } from '@shellgui/shared';
+import type { ShellGuiClient, StreamConnectionStatus, StreamHandlers } from '../src/api/client';
+import { ChatScreen } from '../src/screens/ChatScreen';
+
+function createMockClient() {
+  let handlers: StreamHandlers | null = null;
+  const sendMessage = vi.fn().mockResolvedValue({ ok: true });
+  const cancelTurn = vi.fn().mockResolvedValue({ cancelled: true });
+  const close = vi.fn();
+
+  const client = {
+    sendMessage,
+    cancelTurn,
+    connectStream: vi.fn((_sid: string, _since: number, h: StreamHandlers) => {
+      handlers = h;
+      h.onStatus?.('connected');
+      return { close };
+    }),
+  } as unknown as ShellGuiClient;
+
+  return {
+    client,
+    sendMessage,
+    cancelTurn,
+    emit: (ev: SequencedEvent) => act(() => handlers?.onEvent(ev)),
+    setStatus: (s: StreamConnectionStatus) => act(() => handlers?.onStatus?.(s)),
+  };
+}
+
+describe('ChatScreen', () => {
+  it('streams markdown deltas, expands tool cards, renders question chips, and toggles Stop/Send', async () => {
+    const mock = createMockClient();
+
+    render(
+      <ChatScreen
+        client={mock.client}
+        sessionId="sess-1"
+        agent="claude"
+        projectName="shellgui"
+        title="Test chat"
+        initialMessages={[]}
+        onBack={() => {}}
+      />,
+    );
+
+    // Emit running status + streaming markdown + tool_use + tool_result + question_options
+    mock.emit({ seq: 1, timestamp: '2026-12-14T10:00:00Z', event: { type: 'status_change', status: 'running' } });
+    expect(screen.getByRole('button', { name: /stop/i })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /stop/i }));
+    expect(mock.cancelTurn).toHaveBeenCalledWith('sess-1');
+
+    mock.emit({
+      seq: 2,
+      timestamp: '2026-12-14T10:00:01Z',
+      event: { type: 'text_delta', text: 'Here is code:\n```ts\nconst x = 1;\n```' },
+    });
+    mock.emit({
+      seq: 3,
+      timestamp: '2026-12-14T10:00:02Z',
+      event: { type: 'tool_use', id: 't1', name: 'Read', input: { file_path: 'src/app.ts' } },
+    });
+    mock.emit({
+      seq: 4,
+      timestamp: '2026-12-14T10:00:03Z',
+      event: { type: 'tool_result', id: 't1', output: 'export const app = true;' },
+    });
+    mock.emit({
+      seq: 5,
+      timestamp: '2026-12-14T10:00:04Z',
+      event: {
+        type: 'question_options',
+        options: [{ label: 'Option A', value: 'Option A' }],
+      },
+    });
+    mock.emit({
+      seq: 6,
+      timestamp: '2026-12-14T10:00:05Z',
+      event: { type: 'turn_complete', conversationId: 'conv-1' },
+    });
+
+    // Code block copy button present
+    expect(screen.getByRole('button', { name: /copy/i })).toBeInTheDocument();
+
+    // Tool card collapsed by default, expands on click
+    expect(screen.queryByText('export const app = true;')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /Read/i }));
+    expect(screen.getByText('export const app = true;')).toBeInTheDocument();
+
+    // Tapping a question option sends it directly
+    fireEvent.click(screen.getByRole('button', { name: 'Option A' }));
+    expect(mock.sendMessage).toHaveBeenCalledWith('sess-1', 'Option A');
+
+    // Reconnecting banner appears on disconnect
+    mock.setStatus('reconnecting');
+    expect(screen.getByText(/reconnecting/i)).toBeInTheDocument();
+  });
+});

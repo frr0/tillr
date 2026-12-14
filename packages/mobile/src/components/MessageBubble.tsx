@@ -1,0 +1,145 @@
+import { useState } from 'react';
+import ReactMarkdown from 'react-markdown';
+import remarkGfm from 'remark-gfm';
+import hljs from 'highlight.js';
+import { Clipboard } from '@capacitor/clipboard';
+import type { ChatMessage } from '@shellgui/shared';
+import { Check, Copy, ChevronDown, ChevronRight, Brain } from 'lucide-react';
+import { ToolCallCard } from './ToolCallCard';
+
+interface MessageBubbleProps {
+  message: ChatMessage;
+  onSelectOption?: (value: string) => void;
+}
+
+async function copyText(text: string): Promise<void> {
+  try {
+    await Clipboard.write({ string: text });
+  } catch {
+    await navigator.clipboard?.writeText(text);
+  }
+}
+
+function CodeBlock({ className, children }: { className?: string; children?: React.ReactNode }) {
+  const [copied, setCopied] = useState(false);
+  const raw = String(children ?? '').replace(/\n$/, '');
+  const match = /language-(\w+)/.exec(className ?? '');
+  const lang = match?.[1];
+
+  const highlighted =
+    lang && hljs.getLanguage(lang)
+      ? hljs.highlight(raw, { language: lang }).value
+      : hljs.highlightAuto(raw).value;
+
+  const handleCopy = async () => {
+    await copyText(raw);
+    setCopied(true);
+    setTimeout(() => setCopied(false), 1500);
+  };
+
+  return (
+    <div className="my-2.5 rounded-xl overflow-hidden border border-zinc-800 bg-[#0f0f0e]">
+      <div className="flex items-center justify-between px-3 py-1.5 bg-[#1b1b19] border-b border-zinc-800 text-[11px] text-zinc-400">
+        <span className="font-mono">{lang ?? 'code'}</span>
+        <button
+          type="button"
+          onClick={handleCopy}
+          aria-label="Copy code"
+          className="inline-flex items-center gap-1 text-zinc-300 hover:text-white py-0.5 px-1.5 rounded"
+        >
+          {copied ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+          <span>{copied ? 'Copied' : 'Copy'}</span>
+        </button>
+      </div>
+      <pre className="p-3 overflow-x-auto text-xs leading-relaxed font-mono">
+        <code dangerouslySetInnerHTML={{ __html: highlighted }} />
+      </pre>
+    </div>
+  );
+}
+
+export function MessageBubble({ message, onSelectOption }: MessageBubbleProps) {
+  const [showThinking, setShowThinking] = useState(false);
+
+  if (message.role === 'user') {
+    return (
+      <div className="flex justify-end">
+        <div className="max-w-[85%] rounded-2xl rounded-br-sm bg-[#2b2a27] text-[#f5f4ef] px-4 py-2.5 text-[15px] leading-relaxed whitespace-pre-wrap break-words">
+          {message.text}
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-2.5 text-[15px] leading-relaxed text-[#ecebe6]">
+      {message.thinking && (
+        <div className="rounded-xl bg-[#1a1a18] border border-zinc-800/70 text-xs">
+          <button
+            type="button"
+            onClick={() => setShowThinking((v) => !v)}
+            className="w-full flex items-center gap-2 px-3 py-2 text-zinc-400 hover:text-zinc-200"
+          >
+            {showThinking ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
+            <Brain className="w-3.5 h-3.5 text-zinc-500" />
+            <span>Thinking</span>
+          </button>
+          {showThinking && (
+            <div className="px-3 pb-2.5 text-zinc-400 whitespace-pre-wrap border-t border-zinc-800/60 pt-2">
+              {message.thinking}
+            </div>
+          )}
+        </div>
+      )}
+
+      {message.toolCalls && message.toolCalls.length > 0 && (
+        <div className="space-y-1.5">
+          {message.toolCalls.map((tool) => (
+            <ToolCallCard key={tool.id} tool={tool} />
+          ))}
+        </div>
+      )}
+
+      {message.text && (
+        <div className="prose prose-invert prose-sm max-w-none break-words [&_p]:my-1.5 [&_ul]:my-1.5 [&_ol]:my-1.5 [&_li]:my-0.5 [&_a]:text-amber-400">
+          <ReactMarkdown
+            remarkPlugins={[remarkGfm]}
+            components={{
+              code({ className, children, ...rest }) {
+                const isBlock = Boolean(className) || String(children).includes('\n');
+                if (isBlock) {
+                  return <CodeBlock className={className}>{children}</CodeBlock>;
+                }
+                return (
+                  <code
+                    className="rounded bg-zinc-800/90 px-1.5 py-0.5 text-[13px] font-mono text-amber-200"
+                    {...rest}
+                  >
+                    {children}
+                  </code>
+                );
+              },
+            }}
+          >
+            {message.text}
+          </ReactMarkdown>
+        </div>
+      )}
+
+      {message.questionOptions && message.questionOptions.length > 0 && onSelectOption && (
+        <div className="flex flex-wrap gap-2 pt-1">
+          {message.questionOptions.map((opt) => (
+            <button
+              key={opt.value}
+              type="button"
+              onClick={() => onSelectOption(opt.value)}
+              className="rounded-xl bg-amber-600/15 hover:bg-amber-600/25 border border-amber-500/40 px-3.5 py-2 text-xs font-medium text-amber-200 transition-colors"
+            >
+              {opt.label}
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
