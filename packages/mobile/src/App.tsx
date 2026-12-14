@@ -1,0 +1,133 @@
+import { useCallback, useEffect, useState } from 'react';
+import type {
+  AgentType,
+  ChatMessage,
+  ConversationSummary,
+  CreateSessionRequest,
+  ProjectInfo,
+} from '@shellgui/shared';
+import { ShellGuiClient, type ConnectionConfig } from './api/client';
+import { loadConnectionConfig, saveConnectionConfig } from './store/connectionStore';
+import { SetupScreen } from './screens/SetupScreen';
+import { SessionsScreen } from './screens/SessionsScreen';
+
+interface ActiveChat {
+  sessionId: string;
+  agent: AgentType;
+  cwd: string;
+  title: string;
+  initialMessages: ChatMessage[];
+}
+
+export function App() {
+  const [config, setConfig] = useState<ConnectionConfig | null>(null);
+  const [client, setClient] = useState<ShellGuiClient | null>(null);
+  const [showSetup, setShowSetup] = useState(true);
+  const [conversations, setConversations] = useState<ConversationSummary[]>([]);
+  const [projects, setProjects] = useState<ProjectInfo[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [activeChat, setActiveChat] = useState<ActiveChat | null>(null);
+
+  useEffect(() => {
+    loadConnectionConfig().then((saved) => {
+      if (saved) {
+        setConfig(saved);
+        try {
+          setClient(new ShellGuiClient(saved));
+          setShowSetup(false);
+        } catch {
+          setShowSetup(true);
+        }
+      }
+    });
+  }, []);
+
+  const refreshData = useCallback(async (c: ShellGuiClient) => {
+    setLoading(true);
+    try {
+      const [convs, projs] = await Promise.all([c.listConversations(), c.listProjects()]);
+      setConversations(convs);
+      setProjects(projs);
+    } catch {
+      // Keep previous list if offline temporarily.
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (client && !showSetup) {
+      refreshData(client);
+    }
+  }, [client, showSetup, refreshData]);
+
+  const handleConnected = async (nextConfig: ConnectionConfig) => {
+    await saveConnectionConfig(nextConfig);
+    const nextClient = new ShellGuiClient(nextConfig);
+    setConfig(nextConfig);
+    setClient(nextClient);
+    setShowSetup(false);
+  };
+
+  const handleCreateSession = async (req: CreateSessionRequest) => {
+    if (!client) return;
+    const created = await client.createSession(req);
+    setActiveChat({
+      sessionId: created.sessionId,
+      agent: created.agent,
+      cwd: created.cwd,
+      title: `New ${created.agent} chat`,
+      initialMessages: [],
+    });
+  };
+
+  const handleOpenConversation = async (conv: ConversationSummary) => {
+    if (!client) return;
+    const [history, session] = await Promise.all([
+      client.getConversation(conv.agent, conv.id),
+      client.createSession({
+        agent: conv.agent,
+        cwd: conv.cwd || projects[0]?.path || '/home/francesco/Progetti',
+        conversationId: conv.id,
+      }),
+    ]);
+    setActiveChat({
+      sessionId: session.sessionId,
+      agent: conv.agent,
+      cwd: session.cwd,
+      title: conv.title,
+      initialMessages: history,
+    });
+  };
+
+  if (showSetup || !client) {
+    return <SetupScreen initialConfig={config} onConnected={handleConnected} />;
+  }
+
+  if (activeChat) {
+    return (
+      <div className="h-full flex flex-col items-center justify-center p-6 text-zinc-400">
+        <p className="mb-4">Chat session ready: {activeChat.title}</p>
+        <button
+          type="button"
+          onClick={() => setActiveChat(null)}
+          className="px-4 py-2 rounded-xl bg-zinc-800 text-zinc-100"
+        >
+          Back
+        </button>
+      </div>
+    );
+  }
+
+  return (
+    <SessionsScreen
+      conversations={conversations}
+      projects={projects}
+      loading={loading}
+      onRefresh={() => refreshData(client)}
+      onOpenConversation={handleOpenConversation}
+      onCreateSession={handleCreateSession}
+      onOpenSettings={() => setShowSetup(true)}
+    />
+  );
+}

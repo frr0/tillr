@@ -1,0 +1,1 @@
+{"root":["./src/App.tsx","./src/main.tsx","./src/api/client.ts","./src/components/NewChatSheet.tsx","./src/screens/SessionsScreen.tsx","./src/screens/SetupScreen.tsx","./src/store/connectionStore.ts","./test/client.test.ts","./test/sessions.test.tsx","./test/setup.ts"],"version":"5.9.3"}

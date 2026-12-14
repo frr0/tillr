@@ -1,0 +1,89 @@
+import { describe, it, expect, vi } from 'vitest';
+import { ShellGuiClient, isAllowedTailscaleHost } from '../src/api/client';
+
+describe('isAllowedTailscaleHost', () => {
+  it('allows localhost, Tailscale 100.64.0.0/10, and *.ts.net hosts', () => {
+    expect(isAllowedTailscaleHost('127.0.0.1')).toBe(true);
+    expect(isAllowedTailscaleHost('localhost')).toBe(true);
+    expect(isAllowedTailscaleHost('100.64.0.1')).toBe(true);
+    expect(isAllowedTailscaleHost('100.127.255.254')).toBe(true);
+    expect(isAllowedTailscaleHost('my-pc.tail1234.ts.net')).toBe(true);
+    expect(isAllowedTailscaleHost('example.com')).toBe(false);
+    expect(isAllowedTailscaleHost('8.8.8.8')).toBe(false);
+  });
+});
+
+describe('ShellGuiClient', () => {
+  it('sends Bearer authorization header and parses JSON responses', async () => {
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({ ok: true, version: '0.1.0', projectsRoot: '/home/francesco/Progetti' }),
+    });
+
+    const client = new ShellGuiClient(
+      { host: '100.64.0.12', port: 7890, token: 'tok-xyz' },
+      { fetchImpl: fetchMock as unknown as typeof fetch },
+    );
+
+    const health = await client.health();
+    expect(health.ok).toBe(true);
+    expect(fetchMock).toHaveBeenCalledWith(
+      'http://100.64.0.12:7890/api/health',
+      expect.objectContaining({
+        headers: expect.objectContaining({ Authorization: 'Bearer tok-xyz' }),
+      }),
+    );
+  });
+
+  it('reconnects WebSocket with updated sinceSeq and deduplicates repeated seq events', async () => {
+    const sockets: FakeWs[] = [];
+    class FakeWs {
+      url: string;
+      onopen: (() => void) | null = null;
+      onmessage: ((e: { data: string }) => void) | null = null;
+      onclose: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      closed = false;
+      constructor(url: string) {
+        this.url = url;
+        sockets.push(this);
+      }
+      close() {
+        this.closed = true;
+      }
+    }
+
+    const receivedSeqs: number[] = [];
+    const client = new ShellGuiClient(
+      { host: '100.64.0.12', port: 7890, token: 'tok-xyz' },
+      { wsFactory: (url) => new FakeWs(url) as unknown as WebSocket, reconnectDelayMs: 5 },
+    );
+
+    const conn = client.connectStream('sess-1', 0, {
+      onEvent: (ev) => receivedSeqs.push(ev.seq),
+      onStatus: () => {},
+    });
+
+    expect(sockets).toHaveLength(1);
+    expect(sockets[0].url).toContain('sinceSeq=0');
+    sockets[0].onmessage?.({
+      data: JSON.stringify({ seq: 1, timestamp: '2026-12-14T10:00:00Z', event: { type: 'text_delta', text: 'a' } }),
+    });
+    sockets[0].onclose?.();
+
+    await new Promise((r) => setTimeout(r, 20));
+    expect(sockets).toHaveLength(2);
+    expect(sockets[1].url).toContain('sinceSeq=1');
+
+    // Duplicate seq=1 should be ignored, seq=2 accepted
+    sockets[1].onmessage?.({
+      data: JSON.stringify({ seq: 1, timestamp: '2026-12-14T10:00:00Z', event: { type: 'text_delta', text: 'a' } }),
+    });
+    sockets[1].onmessage?.({
+      data: JSON.stringify({ seq: 2, timestamp: '2026-12-14T10:00:01Z', event: { type: 'text_delta', text: 'b' } }),
+    });
+
+    expect(receivedSeqs).toEqual([1, 2]);
+    conn.close();
+  });
+});

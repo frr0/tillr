@@ -1,0 +1,194 @@
+import type {
+  AgentType,
+  ChatMessage,
+  ConversationSummary,
+  CreateSessionRequest,
+  CreateSessionResponse,
+  HealthResponse,
+  ProjectInfo,
+  SequencedEvent,
+} from '@shellgui/shared';
+
+export interface ConnectionConfig {
+  host: string;
+  port: number;
+  token: string;
+}
+
+export type StreamConnectionStatus = 'connecting' | 'connected' | 'reconnecting' | 'closed';
+
+export interface StreamHandlers {
+  onEvent: (ev: SequencedEvent) => void;
+  onStatus?: (status: StreamConnectionStatus) => void;
+}
+
+export interface ClientOptions {
+  fetchImpl?: typeof fetch;
+  wsFactory?: (url: string) => WebSocket;
+  reconnectDelayMs?: number;
+}
+
+export function isAllowedTailscaleHost(host: string): boolean {
+  const h = host.trim().toLowerCase();
+  if (!h) return false;
+  if (h === 'localhost' || h === '127.0.0.1' || h === '::1') return true;
+  if (h.endsWith('.ts.net')) return true;
+
+  // Tailscale CGNAT range: 100.64.0.0/10 (100.64.0.0 – 100.127.255.255)
+  const ipv4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(h);
+  if (ipv4) {
+    const [a, b, c, d] = ipv4.slice(1).map(Number);
+    if (a === 100 && b >= 64 && b <= 127 && c <= 255 && d <= 255) return true;
+  }
+  return false;
+}
+
+export class ShellGuiClient {
+  private readonly fetchImpl: typeof fetch;
+  private readonly wsFactory: (url: string) => WebSocket;
+  private readonly reconnectDelayMs: number;
+
+  constructor(
+    public readonly config: ConnectionConfig,
+    options: ClientOptions = {},
+  ) {
+    if (!isAllowedTailscaleHost(config.host)) {
+      throw new Error(
+        `Host "${config.host}" is not a Tailscale IP (100.64.0.0/10), *.ts.net domain, or localhost`,
+      );
+    }
+    this.fetchImpl = options.fetchImpl ?? ((...args) => fetch(...args));
+    this.wsFactory = options.wsFactory ?? ((url) => new WebSocket(url));
+    this.reconnectDelayMs = options.reconnectDelayMs ?? 1500;
+  }
+
+  private get baseUrl(): string {
+    return `http://${this.config.host}:${this.config.port}`;
+  }
+
+  private get wsBaseUrl(): string {
+    return `ws://${this.config.host}:${this.config.port}`;
+  }
+
+  private async request<T>(path: string, init: RequestInit = {}): Promise<T> {
+    const headers: Record<string, string> = {
+      Authorization: `Bearer ${this.config.token}`,
+      ...(init.body ? { 'Content-Type': 'application/json' } : {}),
+      ...(init.headers as Record<string, string> | undefined),
+    };
+    const res = await this.fetchImpl(`${this.baseUrl}${path}`, { ...init, headers });
+    if (!res.ok) {
+      let msg = `HTTP ${res.status}`;
+      try {
+        const err = (await res.json()) as { error?: string };
+        if (err.error) msg = err.error;
+      } catch {
+        // Ignore non-JSON error body.
+      }
+      throw new Error(msg);
+    }
+    return (await res.json()) as T;
+  }
+
+  health(): Promise<HealthResponse> {
+    return this.request<HealthResponse>('/api/health');
+  }
+
+  listProjects(): Promise<ProjectInfo[]> {
+    return this.request<ProjectInfo[]>('/api/projects');
+  }
+
+  listConversations(params?: { agent?: AgentType; project?: string }): Promise<ConversationSummary[]> {
+    const qs = new URLSearchParams();
+    if (params?.agent) qs.set('agent', params.agent);
+    if (params?.project) qs.set('project', params.project);
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return this.request<ConversationSummary[]>(`/api/conversations${suffix}`);
+  }
+
+  getConversation(agent: AgentType, id: string): Promise<ChatMessage[]> {
+    return this.request<ChatMessage[]>(`/api/conversations/${agent}/${encodeURIComponent(id)}`);
+  }
+
+  createSession(req: CreateSessionRequest): Promise<CreateSessionResponse> {
+    return this.request<CreateSessionResponse>('/api/sessions', {
+      method: 'POST',
+      body: JSON.stringify(req),
+    });
+  }
+
+  sendMessage(sessionId: string, text: string): Promise<{ ok: boolean }> {
+    return this.request<{ ok: boolean }>(`/api/sessions/${encodeURIComponent(sessionId)}/messages`, {
+      method: 'POST',
+      body: JSON.stringify({ text }),
+    });
+  }
+
+  cancelTurn(sessionId: string): Promise<{ cancelled: boolean }> {
+    return this.request<{ cancelled: boolean }>(`/api/sessions/${encodeURIComponent(sessionId)}/cancel`, {
+      method: 'POST',
+    });
+  }
+
+  connectStream(
+    sessionId: string,
+    initialSinceSeq: number,
+    handlers: StreamHandlers,
+  ): { close: () => void } {
+    let lastSeq = initialSinceSeq;
+    let closedByUser = false;
+    let activeSocket: WebSocket | null = null;
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
+    let attempt = 0;
+
+    const open = () => {
+      if (closedByUser) return;
+      handlers.onStatus?.(attempt === 0 ? 'connecting' : 'reconnecting');
+      const url = `${this.wsBaseUrl}/api/sessions/${encodeURIComponent(sessionId)}/stream?sinceSeq=${lastSeq}&token=${encodeURIComponent(this.config.token)}`;
+      const ws = this.wsFactory(url);
+      activeSocket = ws;
+
+      ws.onopen = () => {
+        attempt = 0;
+        handlers.onStatus?.('connected');
+      };
+
+      ws.onmessage = (evt) => {
+        try {
+          const parsed = JSON.parse(String(evt.data)) as SequencedEvent;
+          if (typeof parsed.seq !== 'number' || parsed.seq <= lastSeq) return;
+          lastSeq = parsed.seq;
+          handlers.onEvent(parsed);
+        } catch {
+          // Ignore malformed event frames.
+        }
+      };
+
+      ws.onclose = () => {
+        if (closedByUser) {
+          handlers.onStatus?.('closed');
+          return;
+        }
+        attempt++;
+        handlers.onStatus?.('reconnecting');
+        const delay = Math.min(this.reconnectDelayMs * Math.pow(1.5, attempt - 1), 10000);
+        retryTimer = setTimeout(open, delay);
+      };
+
+      ws.onerror = () => {
+        // onclose will trigger reconnect.
+      };
+    };
+
+    open();
+
+    return {
+      close: () => {
+        closedByUser = true;
+        if (retryTimer) clearTimeout(retryTimer);
+        activeSocket?.close();
+        handlers.onStatus?.('closed');
+      },
+    };
+  }
+}
