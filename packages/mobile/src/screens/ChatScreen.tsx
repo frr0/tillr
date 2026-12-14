@@ -6,6 +6,7 @@ import { MessageBubble } from '../components/MessageBubble';
 import { Composer } from '../components/Composer';
 import { ChatQuotaPill } from '../components/QuotaStrip';
 import { QuickTerminalSheet } from '../components/QuickTerminalSheet';
+import { notifyTurnFinished } from '../notifications';
 
 interface ChatScreenProps {
   client: ShellGuiClient;
@@ -40,6 +41,7 @@ export function ChatScreen({
   const listRef = useRef<HTMLDivElement>(null);
   const autoScrollRef = useRef(true);
   const lastSeqRef = useRef(0);
+  const latestAssistantTextRef = useRef('');
 
   useEffect(() => {
     const conn = client.connectStream(sessionId, lastSeqRef.current, {
@@ -50,17 +52,26 @@ export function ChatScreen({
         const ev = seqEv.event;
         if (ev.type === 'status_change') {
           setRunning(ev.status === 'running');
-          if (ev.status === 'running') setErrorBanner(null);
+          if (ev.status === 'running') {
+            setErrorBanner(null);
+            latestAssistantTextRef.current = '';
+          }
           return;
         }
         if (ev.type === 'error') {
           setRunning(false);
           setErrorBanner(ev.message);
+          notifyTurnFinished({ agent, projectName, preview: ev.message, isError: true });
           return;
         }
         if (ev.type === 'turn_complete') {
           setRunning(false);
           onTurnComplete?.();
+          notifyTurnFinished({
+            agent,
+            projectName,
+            preview: latestAssistantTextRef.current,
+          });
           // Safety net: mark any still-running tool cards on the last assistant message as done
           setMessages((prev) => {
             const last = prev[prev.length - 1];
@@ -97,6 +108,7 @@ export function ChatScreen({
 
           if (ev.type === 'text_delta') {
             last.text += ev.text;
+            latestAssistantTextRef.current = last.text;
           } else if (ev.type === 'thinking_delta') {
             last.thinking = (last.thinking ?? '') + ev.text;
           } else if (ev.type === 'tool_use') {

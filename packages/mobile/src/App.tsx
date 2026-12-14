@@ -13,6 +13,7 @@ import { loadConnectionConfig, saveConnectionConfig } from './store/connectionSt
 import { SetupScreen } from './screens/SetupScreen';
 import { SessionsScreen } from './screens/SessionsScreen';
 import { ChatScreen } from './screens/ChatScreen';
+import { initNotifications } from './notifications';
 
 interface ActiveChat {
   sessionId: string;
@@ -38,6 +39,7 @@ export function App() {
   stateRef.current = { activeChat, showSetup, showNewSheet, client };
 
   useEffect(() => {
+    initNotifications();
     loadConnectionConfig().then((saved) => {
       if (saved) {
         setConfig(saved);
