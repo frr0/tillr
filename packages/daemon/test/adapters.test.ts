@@ -198,9 +198,10 @@ rl.on('line', (line) => {
     return;
   }
   const text = msg.message?.content ?? '';
-  process.stdout.write(JSON.stringify({ event: 'step_update', step_update: { text_delta: 'Agy: ' + text } }) + '\\n');
-  process.stdout.write(JSON.stringify({ event: 'step_update', step_update: { tool_info: { id: 'tc1', name: 'read_file', args: { Path: 'x.ts' } } } }) + '\\n');
-  process.stdout.write(JSON.stringify({ event: 'result', result: { status: 'success', conversation_id: 'agy-99' } }) + '\\n');
+  process.stdout.write(JSON.stringify({ event: 'step_update', step_update: { step_index: 1, state: 'ACTIVE', step_type: 'tool', tool_name: 'read_file', tool_info: { name: 'read_file', parameters: { Path: 'x.ts' } } } }) + '\\n');
+  process.stdout.write(JSON.stringify({ event: 'step_update', step_update: { step_index: 1, state: 'DONE', step_type: 'tool', tool_name: 'read_file', tool_info: { name: 'read_file', parameters: { Path: 'x.ts' }, output: 'file content' } } }) + '\\n');
+  process.stdout.write(JSON.stringify({ event: 'step_update', step_update: { step_index: 2, state: 'DONE', step_type: 'agent_response', text_delta: 'Agy: ' + text } }) + '\\n');
+  process.stdout.write(JSON.stringify({ event: 'result', result: { status: 'SUCCESS', conversation_id: 'agy-99' } }) + '\\n');
 });
 `,
       { mode: 0o755 },
@@ -222,8 +223,9 @@ rl.on('line', (line) => {
 
     expect(events).toEqual([
       { type: 'session_started', sessionId: 'agy-99', conversationId: 'agy-99' },
+      { type: 'tool_use', id: 'agy-step-1', name: 'read_file', input: { Path: 'x.ts' } },
+      { type: 'tool_result', id: 'agy-step-1', output: 'file content', isError: false },
       { type: 'text_delta', text: 'Agy: ping' },
-      { type: 'tool_use', id: 'tc1', name: 'read_file', input: { Path: 'x.ts' } },
       { type: 'turn_complete', conversationId: 'agy-99', costUsd: undefined },
     ]);
   });

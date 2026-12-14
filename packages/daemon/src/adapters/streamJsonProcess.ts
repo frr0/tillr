@@ -61,6 +61,8 @@ export function spawnStreamJsonProcess(
   let closed = false;
   let stderrBuf = '';
 
+  const emittedAgyTools = new Set<string>();
+
   const emit = (ev: StreamEventPayload) => {
     if (ev.type === 'error') sawError = true;
     for (const cb of eventListeners) cb(ev);
@@ -89,20 +91,29 @@ export function spawnStreamJsonProcess(
       }
       if (upd.tool_info && typeof upd.tool_info === 'object') {
         const ti = upd.tool_info as Record<string, unknown>;
-        const id = String(ti.id ?? ti.tool_call_id ?? `agy-tool-${Date.now()}`);
-        const name = String(ti.name ?? 'tool');
-        const input = ti.args ?? ti.arguments ?? ti.input ?? {};
-        if (ti.output !== undefined || ti.result !== undefined) {
-          emit({
-            type: 'tool_result',
-            id,
-            output: stringifyContent(ti.output ?? ti.result),
-            isError: Boolean(ti.is_error ?? ti.error),
-          });
-        } else {
-          emit({ type: 'tool_use', id, name, input });
+        const stepKey =
+          upd.step_index !== undefined
+            ? `agy-step-${String(upd.step_index)}`
+            : String(ti.id ?? ti.tool_call_id ?? `agy-tool-${Date.now()}`);
+        const name = String(ti.name ?? upd.tool_name ?? 'tool');
+        const input = ti.parameters ?? ti.args ?? ti.arguments ?? ti.input ?? {};
+        const state = typeof upd.state === 'string' ? upd.state.toUpperCase() : '';
+        const hasOutput = ti.output !== undefined || ti.result !== undefined;
+
+        if (!emittedAgyTools.has(stepKey)) {
+          emittedAgyTools.add(stepKey);
+          emit({ type: 'tool_use', id: stepKey, name, input });
           const opts = extractQuestionOptions(name, input);
           if (opts) emit({ type: 'question_options', options: opts });
+        }
+
+        if (hasOutput || state === 'DONE' || state === 'ERROR' || state === 'CANCELLED') {
+          emit({
+            type: 'tool_result',
+            id: stepKey,
+            output: stringifyContent(ti.output ?? ti.result ?? ''),
+            isError: Boolean(ti.is_error ?? ti.error) || state === 'ERROR',
+          });
         }
       }
       return true;
@@ -116,10 +127,15 @@ export function spawnStreamJsonProcess(
           : typeof res.session_id === 'string'
             ? res.session_id
             : undefined;
-      if (res.status === 'error' || res.error) {
+      const statusStr = typeof res.status === 'string' ? res.status.toUpperCase() : '';
+      const errMsg = typeof res.error === 'string' ? res.error : '';
+      const isBenignInterrupt =
+        statusStr === 'INTERRUPTED' || errMsg.toLowerCase() === 'interrupted';
+
+      if ((statusStr === 'ERROR' || errMsg) && !isBenignInterrupt) {
         emit({
           type: 'error',
-          message: typeof res.error === 'string' ? res.error : 'Agent turn failed',
+          message: errMsg || 'Agent turn failed',
         });
       } else if (!sawTextDelta && typeof res.response === 'string' && res.response) {
         emit({ type: 'text_delta', text: res.response });

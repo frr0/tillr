@@ -41,6 +41,7 @@ export function ChatScreen({
         const ev = seqEv.event;
         if (ev.type === 'status_change') {
           setRunning(ev.status === 'running');
+          if (ev.status === 'running') setErrorBanner(null);
           return;
         }
         if (ev.type === 'error') {
@@ -50,6 +51,21 @@ export function ChatScreen({
         }
         if (ev.type === 'turn_complete') {
           setRunning(false);
+          // Safety net: mark any still-running tool cards on the last assistant message as done
+          setMessages((prev) => {
+            const last = prev[prev.length - 1];
+            if (!last || last.role !== 'assistant' || !last.toolCalls?.some((t) => t.status === 'running')) {
+              return prev;
+            }
+            const next = [...prev];
+            next[next.length - 1] = {
+              ...last,
+              toolCalls: last.toolCalls.map((t) =>
+                t.status === 'running' ? { ...t, status: 'done' as const } : t,
+              ),
+            };
+            return next;
+          });
           return;
         }
 
