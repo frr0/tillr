@@ -63,6 +63,7 @@ export function spawnStreamJsonProcess(
   let closed = false;
   let stderrBuf = '';
   let lastUserText = '';
+  let lastAgyTextStepIndex: number | null = null;
 
   const emittedAgyTools = new Set<string>();
 
@@ -108,6 +109,11 @@ export function spawnStreamJsonProcess(
     if (evType === 'step_update') {
       const upd = (obj.step_update ?? obj) as Record<string, unknown>;
       if (typeof upd.text_delta === 'string' && upd.text_delta) {
+        const stepIdx = typeof upd.step_index === 'number' ? upd.step_index : null;
+        if (stepIdx !== null && lastAgyTextStepIndex !== null && stepIdx !== lastAgyTextStepIndex) {
+          emit({ type: 'text_delta', text: '\n\n' });
+        }
+        if (stepIdx !== null) lastAgyTextStepIndex = stepIdx;
         sawTextDelta = true;
         emit({ type: 'text_delta', text: upd.text_delta });
       }
@@ -178,6 +184,7 @@ export function spawnStreamJsonProcess(
       }
       sawTextDelta = false;
       sawThinkingDelta = false;
+      lastAgyTextStepIndex = null;
       emit({ type: 'turn_complete', conversationId: cid, costUsd: undefined });
       return true;
     }

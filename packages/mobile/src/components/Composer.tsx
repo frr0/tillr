@@ -39,12 +39,6 @@ export function Composer({ running, disabled, onSend, onStop }: ComposerProps) {
           rows={1}
           value={text}
           onChange={(e) => handleInput(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter' && !e.shiftKey) {
-              e.preventDefault();
-              submit();
-            }
-          }}
           placeholder="Message agent..."
           className="flex-1 bg-transparent resize-none text-[15px] leading-snug text-[#f4f3ee] placeholder:text-zinc-500 focus:outline-none max-h-40 py-2"
         />

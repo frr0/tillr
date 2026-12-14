@@ -42,6 +42,7 @@ export function ChatScreen({
   const autoScrollRef = useRef(true);
   const lastSeqRef = useRef(0);
   const latestAssistantTextRef = useRef('');
+  const startNewAssistantRef = useRef(true);
 
   useEffect(() => {
     const conn = client.connectStream(sessionId, lastSeqRef.current, {
@@ -66,6 +67,7 @@ export function ChatScreen({
         }
         if (ev.type === 'turn_complete') {
           setRunning(false);
+          startNewAssistantRef.current = true;
           onTurnComplete?.();
           notifyTurnFinished({
             agent,
@@ -93,7 +95,8 @@ export function ChatScreen({
         setMessages((prev) => {
           const next = [...prev];
           let last = next[next.length - 1];
-          if (!last || last.role !== 'assistant') {
+          if (startNewAssistantRef.current || !last || last.role !== 'assistant') {
+            startNewAssistantRef.current = false;
             last = {
               id: `asst-${seqEv.seq}`,
               role: 'assistant',
