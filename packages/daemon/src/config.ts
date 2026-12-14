@@ -34,7 +34,15 @@ export function defaultConfigPath(): string {
   return path.join(os.homedir(), '.config', 'shellgui', 'config.json');
 }
 
-export async function loadOrCreateConfig(options: LoadConfigOptions = {}): Promise<DaemonConfig> {
+export interface LoadConfigResult {
+  config: DaemonConfig;
+  created: boolean;
+  configPath: string;
+}
+
+export async function loadOrCreateConfigWithStatus(
+  options: LoadConfigOptions = {},
+): Promise<LoadConfigResult> {
   const configPath = options.configPath ?? defaultConfigPath();
   const detect = options.detectTailscaleIp ?? defaultDetectTailscaleIp;
 
@@ -50,10 +58,14 @@ export async function loadOrCreateConfig(options: LoadConfigOptions = {}): Promi
       typeof parsed.projectsRoot === 'string'
     ) {
       return {
-        host: parsed.host,
-        port: parsed.port,
-        authToken: parsed.authToken,
-        projectsRoot: parsed.projectsRoot,
+        config: {
+          host: parsed.host,
+          port: parsed.port,
+          authToken: parsed.authToken,
+          projectsRoot: parsed.projectsRoot,
+        },
+        created: false,
+        configPath,
       };
     }
   } catch {
@@ -68,7 +80,12 @@ export async function loadOrCreateConfig(options: LoadConfigOptions = {}): Promi
     projectsRoot: process.env.SHELLGUI_PROJECTS_ROOT ?? '/home/francesco/Progetti',
   };
 
-  await fs.mkdir(path.dirname(configPath), { recursive: true });
+  await fs.mkdir(path.dirname(configPath), { recursive: true, mode: 0o700 });
   await fs.writeFile(configPath, JSON.stringify(config, null, 2) + '\n', { mode: 0o600 });
+  return { config, created: true, configPath };
+}
+
+export async function loadOrCreateConfig(options: LoadConfigOptions = {}): Promise<DaemonConfig> {
+  const { config } = await loadOrCreateConfigWithStatus(options);
   return config;
 }

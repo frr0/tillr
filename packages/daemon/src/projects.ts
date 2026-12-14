@@ -36,19 +36,35 @@ export async function createProject(projectsRoot: string, name: string): Promise
   return { name: trimmed, path: fullPath };
 }
 
-export async function validateProjectCwd(cwd: string): Promise<string> {
+export async function validateProjectCwd(cwd: string, projectsRoot?: string): Promise<string> {
   if (!cwd || !cwd.trim()) {
     throw new InvalidCwdError('cwd is required');
   }
   const resolved = path.resolve(cwd);
+  let realCwd: string;
   try {
     const stat = await fs.stat(resolved);
     if (!stat.isDirectory()) {
       throw new InvalidCwdError(`Not a directory: ${resolved}`);
     }
-    return resolved;
+    realCwd = await fs.realpath(resolved);
   } catch (err) {
     if (err instanceof InvalidCwdError) throw err;
     throw new InvalidCwdError(`Directory does not exist: ${resolved}`);
   }
+
+  if (projectsRoot) {
+    let realRoot: string;
+    try {
+      realRoot = await fs.realpath(path.resolve(projectsRoot));
+    } catch {
+      throw new InvalidCwdError(`Projects root does not exist: ${projectsRoot}`);
+    }
+    const rootPrefix = realRoot.endsWith(path.sep) ? realRoot : `${realRoot}${path.sep}`;
+    if (realCwd !== realRoot && !realCwd.startsWith(rootPrefix)) {
+      throw new InvalidCwdError(`cwd must be inside projectsRoot (${realRoot})`);
+    }
+  }
+
+  return realCwd;
 }

@@ -57,10 +57,20 @@ describe('ShellGuiClient', () => {
       }
     }
 
+    let ticketCounter = 0;
+    const fetchMock = vi.fn().mockImplementation(async () => ({
+      ok: true,
+      json: async () => ({ ticket: `tkt-${++ticketCounter}`, expiresInMs: 30_000 }),
+    }));
+
     const receivedSeqs: number[] = [];
     const client = new ShellGuiClient(
       { host: '100.64.0.12', port: 7890, token: 'tok-xyz' },
-      { wsFactory: (url) => new FakeWs(url) as unknown as WebSocket, reconnectDelayMs: 5 },
+      {
+        fetchImpl: fetchMock as unknown as typeof fetch,
+        wsFactory: (url) => new FakeWs(url) as unknown as WebSocket,
+        reconnectDelayMs: 5,
+      },
     );
 
     const conn = client.connectStream('sess-1', 0, {
@@ -68,16 +78,20 @@ describe('ShellGuiClient', () => {
       onStatus: () => {},
     });
 
+    await new Promise((r) => setTimeout(r, 10));
     expect(sockets).toHaveLength(1);
     expect(sockets[0].url).toContain('sinceSeq=0');
+    expect(sockets[0].url).toContain('ticket=tkt-1');
+    expect(sockets[0].url).not.toContain('tok-xyz');
     sockets[0].onmessage?.({
       data: JSON.stringify({ seq: 1, timestamp: '2026-12-14T10:00:00Z', event: { type: 'text_delta', text: 'a' } }),
     });
     sockets[0].onclose?.();
 
-    await new Promise((r) => setTimeout(r, 20));
+    await new Promise((r) => setTimeout(r, 25));
     expect(sockets).toHaveLength(2);
     expect(sockets[1].url).toContain('sinceSeq=1');
+    expect(sockets[1].url).toContain('ticket=tkt-2');
 
     // Duplicate seq=1 should be ignored, seq=2 accepted
     sockets[1].onmessage?.({

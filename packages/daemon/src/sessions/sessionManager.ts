@@ -25,11 +25,16 @@ interface ManagedSession {
   currentTurnStartSeq: number;
   listeners: Set<(ev: SequencedEvent) => void>;
   cancelTimer?: ReturnType<typeof setTimeout>;
+  lastActivityAt: number;
 }
 
 export interface SessionManagerOptions {
   maxBufferSize?: number;
   cancelGraceMs?: number;
+  projectsRoot?: string;
+  maxSessions?: number;
+  idleTtlMs?: number;
+  maxRunningProcesses?: number;
 }
 
 export class SessionNotFoundError extends Error {
@@ -39,10 +44,22 @@ export class SessionNotFoundError extends Error {
   }
 }
 
+export class TooManySessionsError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'TooManySessionsError';
+  }
+}
+
 export class SessionManager {
   private sessions = new Map<string, ManagedSession>();
   private readonly maxBufferSize: number;
   private readonly cancelGraceMs: number;
+  private readonly projectsRoot?: string;
+  private readonly maxSessions: number;
+  private readonly idleTtlMs: number;
+  private readonly maxRunningProcesses: number;
+  private readonly pruneTimer: ReturnType<typeof setInterval>;
 
   constructor(
     private readonly adapters: Record<AgentType, AgentAdapter>,
@@ -50,10 +67,50 @@ export class SessionManager {
   ) {
     this.maxBufferSize = options.maxBufferSize ?? 2000;
     this.cancelGraceMs = options.cancelGraceMs ?? 3000;
+    this.projectsRoot = options.projectsRoot;
+    this.maxSessions = options.maxSessions ?? 50;
+    this.idleTtlMs = options.idleTtlMs ?? 6 * 60 * 60 * 1000;
+    this.maxRunningProcesses = options.maxRunningProcesses ?? 10;
+    this.pruneTimer = setInterval(() => this.pruneIdleSessions(), 10 * 60 * 1000);
+    this.pruneTimer.unref?.();
+  }
+
+  pruneIdleSessions(now: number = Date.now()): number {
+    let removed = 0;
+    for (const [id, s] of this.sessions) {
+      if (
+        s.status === 'idle' &&
+        s.process === null &&
+        s.listeners.size === 0 &&
+        now - s.lastActivityAt >= this.idleTtlMs
+      ) {
+        if (s.cancelTimer) clearTimeout(s.cancelTimer);
+        this.sessions.delete(id);
+        removed++;
+      }
+    }
+    return removed;
+  }
+
+  private evictIfFull(): void {
+    this.pruneIdleSessions();
+    if (this.sessions.size < this.maxSessions) return;
+    const evictable = [...this.sessions.values()]
+      .filter((s) => s.status === 'idle' && s.process === null && s.listeners.size === 0)
+      .sort((a, b) => a.lastActivityAt - b.lastActivityAt);
+    while (this.sessions.size >= this.maxSessions && evictable.length > 0) {
+      const oldest = evictable.shift()!;
+      if (oldest.cancelTimer) clearTimeout(oldest.cancelTimer);
+      this.sessions.delete(oldest.sessionId);
+    }
+  }
+
+  getSessionCount(): number {
+    return this.sessions.size;
   }
 
   async createSession(req: CreateSessionRequest): Promise<CreateSessionResponse> {
-    const validCwd = await validateProjectCwd(req.cwd);
+    const validCwd = await validateProjectCwd(req.cwd, this.projectsRoot);
 
     // Re-attach to an existing active session matching agent + conversationId
     if (req.conversationId) {
@@ -77,6 +134,7 @@ export class SessionManager {
       }
     }
 
+    this.evictIfFull();
     const sessionId = crypto.randomUUID();
 
     const session: ManagedSession = {
@@ -92,6 +150,7 @@ export class SessionManager {
       nextSeq: 1,
       currentTurnStartSeq: 1,
       listeners: new Set(),
+      lastActivityAt: Date.now(),
     };
 
     this.sessions.set(sessionId, session);
@@ -109,6 +168,15 @@ export class SessionManager {
 
   private ensureProcess(session: ManagedSession): AgentProcess {
     if (session.process) return session.process;
+    let activeCount = 0;
+    for (const s of this.sessions.values()) {
+      if (s.process !== null) activeCount++;
+    }
+    if (activeCount >= this.maxRunningProcesses) {
+      throw new TooManySessionsError(
+        `Maximum concurrent agent processes (${this.maxRunningProcesses}) reached`,
+      );
+    }
     const adapter = this.adapters[session.agent];
     const proc = adapter.spawn({
       cwd: session.cwd,
@@ -147,6 +215,7 @@ export class SessionManager {
   }
 
   private pushEvent(session: ManagedSession, event: StreamEventPayload): void {
+    session.lastActivityAt = Date.now();
     const seqEvent: SequencedEvent = {
       seq: session.nextSeq++,
       timestamp: new Date().toISOString(),
@@ -221,6 +290,7 @@ export class SessionManager {
   }
 
   shutdownAll(): void {
+    clearInterval(this.pruneTimer);
     for (const s of this.sessions.values()) {
       if (s.cancelTimer) clearTimeout(s.cancelTimer);
       s.process?.kill();

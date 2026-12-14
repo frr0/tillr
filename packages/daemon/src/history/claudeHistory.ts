@@ -129,7 +129,7 @@ async function findClaudeTranscript(
   id: string,
   claudeProjectsDir: string,
 ): Promise<string | null> {
-  if (!SAFE_CONVERSATION_ID.test(id) || id.includes('..')) return null;
+  if (!SAFE_CONVERSATION_ID.test(id) || id === '.' || id.includes('..')) return null;
   let projectDirs;
   try {
     projectDirs = await fs.readdir(claudeProjectsDir, { withFileTypes: true });

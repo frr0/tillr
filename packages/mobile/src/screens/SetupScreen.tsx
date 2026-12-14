@@ -15,6 +15,7 @@ export function SetupScreen({ initialConfig, onConnected }: SetupScreenProps) {
   const [port, setPort] = useState(String(initialConfig?.port ?? 7890));
   const [token, setToken] = useState(initialConfig?.token ?? '');
   const [testing, setTesting] = useState(false);
+  const [downloadingApk, setDownloadingApk] = useState(false);
   const [status, setStatus] = useState<{ ok: boolean; message: string } | null>(null);
   const [notifPerm, setNotifPerm] = useState<string>('...');
   const [notifStatus, setNotifStatus] = useState<{ ok: boolean; message: string } | null>(null);
@@ -62,6 +63,24 @@ export function SetupScreen({ initialConfig, onConnected }: SetupScreenProps) {
       setStatus({ ok: false, message: (err as Error).message || 'Connection failed' });
     } finally {
       setTesting(false);
+    }
+  };
+
+  const handleDownloadApk = async () => {
+    setDownloadingApk(true);
+    setStatus(null);
+    try {
+      const client = new ShellGuiClient({
+        host: host.trim(),
+        port: Number(port) || 7890,
+        token: token.trim(),
+      });
+      const url = await client.getApkDownloadUrl();
+      window.open(url, '_blank', 'noopener,noreferrer');
+    } catch (err) {
+      setStatus({ ok: false, message: (err as Error).message || 'APK download failed' });
+    } finally {
+      setDownloadingApk(false);
     }
   };
 
@@ -178,15 +197,15 @@ export function SetupScreen({ initialConfig, onConnected }: SetupScreenProps) {
         </div>
 
         {host.trim() && token.trim() && (
-          <a
-            href={`http://${host.trim() === '::1' ? '[::1]' : host.trim()}:${Number(port) || 7890}/api/apk?token=${encodeURIComponent(token.trim())}`}
-            target="_blank"
-            rel="noreferrer"
-            className="w-full inline-flex items-center justify-center gap-2 rounded-2xl bg-[#21201e] hover:bg-[#2a2926] border border-white/[0.08] py-3 text-sm font-medium text-zinc-200 transition-colors"
+          <button
+            type="button"
+            disabled={downloadingApk}
+            onClick={handleDownloadApk}
+            className="w-full inline-flex items-center justify-center gap-2 rounded-2xl bg-[#21201e] hover:bg-[#2a2926] disabled:opacity-50 border border-white/[0.08] py-3 text-sm font-medium text-zinc-200 transition-colors"
           >
             <Download className="w-4 h-4 text-[#d97757]" />
-            Download Latest APK
-          </a>
+            {downloadingApk ? 'Preparing APK download...' : 'Download Latest APK'}
+          </button>
         )}
       </div>
     </div>

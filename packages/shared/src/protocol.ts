@@ -117,3 +117,15 @@ export interface ExecResponse {
   exitCode: number;
   durationMs: number;
 }
+
+export type AuthTicketPurpose = 'stream' | 'apk';
+
+export interface AuthTicketRequest {
+  purpose: AuthTicketPurpose;
+  sessionId?: string;
+}
+
+export interface AuthTicketResponse {
+  ticket: string;
+  expiresInMs: number;
+}

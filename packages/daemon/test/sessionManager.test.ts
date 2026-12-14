@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import type { SequencedEvent, StreamEventPayload } from '@shellgui/shared';
 import type { AgentAdapter, AgentProcess, SpawnOptions } from '../src/adapters/types.js';
-import { SessionManager } from '../src/sessions/sessionManager.js';
+import { SessionManager, TooManySessionsError } from '../src/sessions/sessionManager.js';
 
 class FakeAdapter implements AgentAdapter {
   readonly agent = 'claude' as const;
@@ -126,5 +126,32 @@ describe('SessionManager', () => {
 
     await new Promise((r) => setTimeout(r, 40));
     expect(firstProc.killed).toBe(true);
+    sm.shutdownAll();
+  });
+
+  it('prunes expired idle sessions and enforces maxRunningProcesses', async () => {
+    const adapter = new FakeAdapter();
+    const sm = new SessionManager(
+      { claude: adapter, agy: adapter },
+      { idleTtlMs: 1000, maxSessions: 2, maxRunningProcesses: 1 },
+    );
+
+    const s1 = await sm.createSession({ agent: 'claude', cwd: tmpDir });
+    const s2 = await sm.createSession({ agent: 'claude', cwd: tmpDir });
+    expect(sm.getSessionCount()).toBe(2);
+
+    // Pruning in the future removes idle detached sessions
+    expect(sm.pruneIdleSessions(Date.now() + 2000)).toBe(2);
+    expect(sm.getSessionCount()).toBe(0);
+
+    // Enforces maxRunningProcesses
+    const a = await sm.createSession({ agent: 'claude', cwd: tmpDir });
+    const b = await sm.createSession({ agent: 'claude', cwd: tmpDir });
+    sm.sendMessage(a.sessionId, 'first');
+    expect(() => sm.sendMessage(b.sessionId, 'second')).toThrow(TooManySessionsError);
+
+    void s1;
+    void s2;
+    sm.shutdownAll();
   });
 });

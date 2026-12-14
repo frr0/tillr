@@ -147,7 +147,16 @@ describe('daemon HTTP/WS server', () => {
     const { sessionId } = createRes.json();
 
     const addr = await app.listen({ host: '127.0.0.1', port: 0 });
-    const wsUrl = addr.replace(/^http/, 'ws') + `/api/sessions/${sessionId}/stream?sinceSeq=0&token=${token}`;
+    const ticket1Res = await app.inject({
+      method: 'POST',
+      url: '/api/auth/ticket',
+      headers: { authorization: `Bearer ${token}` },
+      payload: { purpose: 'stream', sessionId },
+    });
+    expect(ticket1Res.statusCode).toBe(201);
+    const { ticket: ticket1 } = ticket1Res.json();
+
+    const wsUrl = addr.replace(/^http/, 'ws') + `/api/sessions/${sessionId}/stream?sinceSeq=0&ticket=${ticket1}`;
 
     const ws1Events: { seq: number; event: StreamEventPayload }[] = [];
     await new Promise<void>((resolve, reject) => {
@@ -173,11 +182,20 @@ describe('daemon HTTP/WS server', () => {
 
     expect(ws1Events.some((e) => e.event.type === 'text_delta' && e.event.text === 'Reply: ping')).toBe(true);
 
-    // Reconnect with sinceSeq=1 and ensure only seq > 1 are replayed
+    // Reconnect with a fresh single-use ticket and sinceSeq=1; ensure only seq > 1 are replayed
+    const ticket2Res = await app.inject({
+      method: 'POST',
+      url: '/api/auth/ticket',
+      headers: { authorization: `Bearer ${token}` },
+      payload: { purpose: 'stream', sessionId },
+    });
+    expect(ticket2Res.statusCode).toBe(201);
+    const { ticket: ticket2 } = ticket2Res.json();
+
     const ws2Events: { seq: number }[] = [];
     await new Promise<void>((resolve, reject) => {
       const ws2 = new WebSocket(
-        addr.replace(/^http/, 'ws') + `/api/sessions/${sessionId}/stream?sinceSeq=1&token=${token}`,
+        addr.replace(/^http/, 'ws') + `/api/sessions/${sessionId}/stream?sinceSeq=1&ticket=${ticket2}`,
       );
       ws2.onmessage = (msg) => {
         const parsed = JSON.parse(String(msg.data));
@@ -192,5 +210,118 @@ describe('daemon HTTP/WS server', () => {
 
     expect(ws2Events.every((e) => e.seq > 1)).toBe(true);
     expect(ws2Events.length).toBe(ws1Events.filter((e) => e.seq > 1).length);
+  });
+
+  it('enforces origin allowlist, single-use scoped tickets, cwd confinement, and image validation', async () => {
+    // Reject untrusted Origin
+    const evilOrigin = await app.inject({
+      method: 'GET',
+      url: '/api/health',
+      headers: {
+        authorization: `Bearer ${token}`,
+        origin: 'https://evil.example',
+      },
+    });
+    expect(evilOrigin.statusCode).toBe(403);
+
+    // Allow Capacitor/localhost Origin
+    const localOrigin = await app.inject({
+      method: 'GET',
+      url: '/api/health',
+      headers: {
+        authorization: `Bearer ${token}`,
+        origin: 'http://localhost',
+      },
+    });
+    expect(localOrigin.statusCode).toBe(200);
+
+    // Reject query-string master token bypass on non-stream and apk routes
+    const queryBypass = await app.inject({
+      method: 'POST',
+      url: `/api/sessions/nonexistent/cancel?x=/stream&token=${token}`,
+    });
+    expect(queryBypass.statusCode).toBe(401);
+
+    const apkWithMasterToken = await app.inject({
+      method: 'GET',
+      url: `/api/apk?token=${token}`,
+    });
+    expect(apkWithMasterToken.statusCode).toBe(401);
+
+    // Single-use APK ticket works once (even if APK file is missing -> 404, not 401) and fails on reuse
+    const apkTicketRes = await app.inject({
+      method: 'POST',
+      url: '/api/auth/ticket',
+      headers: { authorization: `Bearer ${token}` },
+      payload: { purpose: 'apk' },
+    });
+    expect(apkTicketRes.statusCode).toBe(201);
+    const { ticket: apkTicket } = apkTicketRes.json();
+
+    const firstApkUse = await app.inject({ method: 'GET', url: `/api/apk?ticket=${apkTicket}` });
+    expect(firstApkUse.statusCode).not.toBe(401);
+    const secondApkUse = await app.inject({ method: 'GET', url: `/api/apk?ticket=${apkTicket}` });
+    expect(secondApkUse.statusCode).toBe(401);
+
+    // Reject cwd outside projectsRoot on both /api/exec and /api/sessions
+    const outsideExec = await app.inject({
+      method: 'POST',
+      url: '/api/exec',
+      headers: { authorization: `Bearer ${token}` },
+      payload: { cwd: os.tmpdir(), command: 'pwd' },
+    });
+    expect(outsideExec.statusCode).toBe(400);
+
+    const outsideSession = await app.inject({
+      method: 'POST',
+      url: '/api/sessions',
+      headers: { authorization: `Bearer ${token}` },
+      payload: { agent: 'claude', cwd: os.tmpdir() },
+    });
+    expect(outsideSession.statusCode).toBe(400);
+
+    // Reject malformed image attachments
+    const createRes = await app.inject({
+      method: 'POST',
+      url: '/api/sessions',
+      headers: { authorization: `Bearer ${token}` },
+      payload: { agent: 'claude', cwd: path.join(tmpDir, 'projA') },
+    });
+    const { sessionId } = createRes.json();
+
+    const badImg = await app.inject({
+      method: 'POST',
+      url: `/api/sessions/${sessionId}/messages`,
+      headers: { authorization: `Bearer ${token}` },
+      payload: { text: 'hi', images: [{ name: 'a.png', mimeType: 'text/plain', dataBase64: 'abc' }] },
+    });
+    expect(badImg.statusCode).toBe(400);
+
+    // Reject single-dot conversationId
+    const dotConv = await app.inject({
+      method: 'GET',
+      url: '/api/conversations/agy/.',
+      headers: { authorization: `Bearer ${token}` },
+    });
+    expect(dotConv.statusCode).toBe(400);
+  });
+
+  it('rate-limits repeated failed auth attempts with 429', async () => {
+    const adapter = new EchoAdapter();
+    const sm = new SessionManager({ claude: adapter, agy: adapter });
+    const limitedApp = buildServer({
+      config: { host: '127.0.0.1', port: 0, authToken: token, projectsRoot: tmpDir },
+      sessionManager: sm,
+      maxAuthFailuresPerMin: 2,
+    });
+    await limitedApp.ready();
+    try {
+      expect((await limitedApp.inject({ method: 'GET', url: '/api/health' })).statusCode).toBe(401);
+      expect((await limitedApp.inject({ method: 'GET', url: '/api/health' })).statusCode).toBe(401);
+      const blocked = await limitedApp.inject({ method: 'GET', url: '/api/health' });
+      expect(blocked.statusCode).toBe(429);
+    } finally {
+      await limitedApp.close();
+    }
   });
 });

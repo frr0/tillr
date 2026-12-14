@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import type { AuthTicketPurpose } from '@shellgui/shared';
 
 export function verifyBearerToken(expected: string, headerOrToken: unknown): boolean {
   if (!expected || typeof headerOrToken !== 'string' || !headerOrToken) return false;
@@ -10,4 +11,75 @@ export function verifyBearerToken(expected: string, headerOrToken: unknown): boo
   const actualBuf = Buffer.from(raw, 'utf8');
   if (expectedBuf.length !== actualBuf.length) return false;
   return crypto.timingSafeEqual(expectedBuf, actualBuf);
+}
+
+const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
+
+export function isAllowedOrigin(origin: string | undefined): boolean {
+  if (!origin) return true;
+  let parsed: URL;
+  try {
+    parsed = new URL(origin);
+  } catch {
+    return false;
+  }
+  if (parsed.protocol === 'capacitor:' && parsed.hostname === 'localhost') {
+    return true;
+  }
+  if ((parsed.protocol === 'http:' || parsed.protocol === 'https:') && LOCAL_HOSTS.has(parsed.hostname)) {
+    return true;
+  }
+  return false;
+}
+
+interface TicketEntry {
+  purpose: AuthTicketPurpose;
+  sessionId?: string;
+  expiresAt: number;
+}
+
+export class TicketStore {
+  private readonly tickets = new Map<string, TicketEntry>();
+
+  constructor(private readonly ttlMs: number = 30_000) {}
+
+  private prune(now: number): void {
+    for (const [key, entry] of this.tickets) {
+      if (entry.expiresAt <= now) {
+        this.tickets.delete(key);
+      }
+    }
+  }
+
+  issue(purpose: AuthTicketPurpose, sessionId?: string): { ticket: string; expiresInMs: number } {
+    const now = Date.now();
+    this.prune(now);
+    const ticket = crypto.randomBytes(32).toString('hex');
+    this.tickets.set(ticket, {
+      purpose,
+      sessionId,
+      expiresAt: now + this.ttlMs,
+    });
+    return { ticket, expiresInMs: this.ttlMs };
+  }
+
+  consume(
+    ticket: unknown,
+    expectedPurpose: AuthTicketPurpose,
+    expectedSessionId?: string,
+  ): boolean {
+    if (typeof ticket !== 'string' || !ticket) return false;
+    const now = Date.now();
+    this.prune(now);
+    const entry = this.tickets.get(ticket);
+    if (!entry) return false;
+    if (entry.expiresAt <= now) {
+      this.tickets.delete(ticket);
+      return false;
+    }
+    if (entry.purpose !== expectedPurpose) return false;
+    if (expectedPurpose === 'stream' && entry.sessionId !== expectedSessionId) return false;
+    this.tickets.delete(ticket);
+    return true;
+  }
 }

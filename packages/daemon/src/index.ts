@@ -1,29 +1,35 @@
 import { formatPairingUri } from '@shellgui/shared';
-import { loadOrCreateConfig } from './config.js';
+import { loadOrCreateConfigWithStatus } from './config.js';
 import { AgyAdapter } from './adapters/agyAdapter.js';
 import { ClaudeAdapter } from './adapters/claudeAdapter.js';
 import { SessionManager } from './sessions/sessionManager.js';
 import { buildServer } from './server.js';
 
 async function main() {
-  const config = await loadOrCreateConfig();
-  const sessionManager = new SessionManager({
-    agy: new AgyAdapter(),
-    claude: new ClaudeAdapter(),
-  });
+  const { config, created, configPath } = await loadOrCreateConfigWithStatus();
+  const sessionManager = new SessionManager(
+    {
+      agy: new AgyAdapter(),
+      claude: new ClaudeAdapter(),
+    },
+    { projectsRoot: config.projectsRoot },
+  );
 
   const server = buildServer({ config, sessionManager });
   await server.listen({ host: config.host, port: config.port });
 
-  const pairingUri = formatPairingUri({
-    host: config.host,
-    port: config.port,
-    token: config.authToken,
-  });
-
   console.log(`ShellGUI daemon listening on http://${config.host}:${config.port}`);
   console.log(`Projects root: ${config.projectsRoot}`);
-  console.log(`Pairing URI:   ${pairingUri}`);
+  if (created || process.argv.includes('--show-pairing')) {
+    const pairingUri = formatPairingUri({
+      host: config.host,
+      port: config.port,
+      token: config.authToken,
+    });
+    console.log(`Pairing URI:   ${pairingUri}`);
+  } else {
+    console.log(`Config loaded: ${configPath} (pass --show-pairing to print Pairing URI)`);
+  }
 
   const shutdown = async () => {
     await server.close();

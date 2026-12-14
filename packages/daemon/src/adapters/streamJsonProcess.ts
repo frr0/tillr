@@ -341,9 +341,29 @@ export function spawnStreamJsonProcess(
     for (const cb of exitListeners) cb(code, signal);
   });
 
+  const pruneOldUploads = (dir: string, maxAgeMs = 24 * 60 * 60 * 1000) => {
+    try {
+      const now = Date.now();
+      for (const name of fs.readdirSync(dir)) {
+        const filePath = path.join(dir, name);
+        try {
+          const stat = fs.statSync(filePath);
+          if (stat.isFile() && now - stat.mtimeMs > maxAgeMs) {
+            fs.unlinkSync(filePath);
+          }
+        } catch {
+          // Ignore individual file errors during best-effort cleanup.
+        }
+      }
+    } catch {
+      // Ignore cleanup errors.
+    }
+  };
+
   const saveImagesToTmp = (images: ImageAttachment[]): string[] => {
-    const dir = path.join(os.tmpdir(), 'shellgui-uploads');
-    fs.mkdirSync(dir, { recursive: true });
+    const dir = path.join(os.homedir(), '.cache', 'shellgui', 'uploads');
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    pruneOldUploads(dir);
     return images.map((img, idx) => {
       const ext = img.mimeType.includes('png')
         ? '.png'
@@ -353,7 +373,7 @@ export function spawnStreamJsonProcess(
       const safeBase = img.name.replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 40) || `image_${idx}`;
       const filename = `${Date.now()}-${idx}-${safeBase}${safeBase.endsWith(ext) ? '' : ext}`;
       const fullPath = path.join(dir, filename);
-      fs.writeFileSync(fullPath, Buffer.from(img.dataBase64, 'base64'));
+      fs.writeFileSync(fullPath, Buffer.from(img.dataBase64, 'base64'), { mode: 0o600 });
       return fullPath;
     });
   };

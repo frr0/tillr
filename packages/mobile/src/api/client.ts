@@ -1,5 +1,7 @@
 import type {
   AgentType,
+  AuthTicketPurpose,
+  AuthTicketResponse,
   ChatMessage,
   ConversationSummary,
   CreateSessionRequest,
@@ -160,6 +162,18 @@ export class ShellGuiClient {
     });
   }
 
+  createTicket(purpose: AuthTicketPurpose, sessionId?: string): Promise<AuthTicketResponse> {
+    return this.request<AuthTicketResponse>('/api/auth/ticket', {
+      method: 'POST',
+      body: JSON.stringify(sessionId ? { purpose, sessionId } : { purpose }),
+    });
+  }
+
+  async getApkDownloadUrl(): Promise<string> {
+    const { ticket } = await this.createTicket('apk');
+    return `${this.baseUrl}/api/apk?ticket=${encodeURIComponent(ticket)}`;
+  }
+
   connectStream(
     sessionId: string,
     initialSinceSeq: number,
@@ -171,10 +185,34 @@ export class ShellGuiClient {
     let retryTimer: ReturnType<typeof setTimeout> | null = null;
     let attempt = 0;
 
-    const open = () => {
+    const scheduleReconnect = () => {
+      if (closedByUser) {
+        handlers.onStatus?.('closed');
+        return;
+      }
+      attempt++;
+      handlers.onStatus?.('reconnecting');
+      const delay = Math.min(this.reconnectDelayMs * Math.pow(1.5, attempt - 1), 10000);
+      retryTimer = setTimeout(() => {
+        void open();
+      }, delay);
+    };
+
+    const open = async () => {
       if (closedByUser) return;
       handlers.onStatus?.(attempt === 0 ? 'connecting' : 'reconnecting');
-      const url = `${this.wsBaseUrl}/api/sessions/${encodeURIComponent(sessionId)}/stream?sinceSeq=${lastSeq}&token=${encodeURIComponent(this.config.token)}`;
+
+      let ticket: string;
+      try {
+        const res = await this.createTicket('stream', sessionId);
+        ticket = res.ticket;
+      } catch {
+        scheduleReconnect();
+        return;
+      }
+
+      if (closedByUser) return;
+      const url = `${this.wsBaseUrl}/api/sessions/${encodeURIComponent(sessionId)}/stream?sinceSeq=${lastSeq}&ticket=${encodeURIComponent(ticket)}`;
       const ws = this.wsFactory(url);
       activeSocket = ws;
 
@@ -195,14 +233,7 @@ export class ShellGuiClient {
       };
 
       ws.onclose = () => {
-        if (closedByUser) {
-          handlers.onStatus?.('closed');
-          return;
-        }
-        attempt++;
-        handlers.onStatus?.('reconnecting');
-        const delay = Math.min(this.reconnectDelayMs * Math.pow(1.5, attempt - 1), 10000);
-        retryTimer = setTimeout(open, delay);
+        scheduleReconnect();
       };
 
       ws.onerror = () => {
@@ -210,7 +241,7 @@ export class ShellGuiClient {
       };
     };
 
-    open();
+    void open();
 
     return {
       close: () => {

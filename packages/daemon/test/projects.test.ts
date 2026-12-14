@@ -42,9 +42,23 @@ describe('projects', () => {
   it('creates a new project folder and rejects unsafe names', async () => {
     const created = await createProject(tmpDir, 'my-new-app');
     expect(created).toEqual({ name: 'my-new-app', path: path.join(tmpDir, 'my-new-app') });
-    expect(await validateProjectCwd(created.path)).toBe(created.path);
+    expect(await validateProjectCwd(created.path, tmpDir)).toBe(created.path);
 
     await expect(createProject(tmpDir, '../escape')).rejects.toThrow(InvalidCwdError);
     await expect(createProject(tmpDir, '.secret')).rejects.toThrow(InvalidCwdError);
+  });
+
+  it('confines cwd within projectsRoot and blocks symlink escapes', async () => {
+    const outsideDir = await fs.mkdtemp(path.join(os.tmpdir(), 'shellgui-outside-'));
+    try {
+      await expect(validateProjectCwd(outsideDir, tmpDir)).rejects.toThrow(InvalidCwdError);
+      await expect(validateProjectCwd(path.dirname(tmpDir), tmpDir)).rejects.toThrow(InvalidCwdError);
+
+      const linkPath = path.join(tmpDir, 'escape-link');
+      await fs.symlink(outsideDir, linkPath);
+      await expect(validateProjectCwd(linkPath, tmpDir)).rejects.toThrow(InvalidCwdError);
+    } finally {
+      await fs.rm(outsideDir, { recursive: true, force: true });
+    }
   });
 });

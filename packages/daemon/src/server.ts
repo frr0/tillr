@@ -7,14 +7,16 @@ import cors from '@fastify/cors';
 import websocket from '@fastify/websocket';
 import type {
   AgentType,
+  AuthTicketRequest,
   CreateSessionRequest,
   ExecRequest,
   ExecResponse,
   HealthResponse,
+  ImageAttachment,
   SendMessageRequest,
 } from '@shellgui/shared';
 import type { DaemonConfig } from './config.js';
-import { verifyBearerToken } from './auth.js';
+import { isAllowedOrigin, TicketStore, verifyBearerToken } from './auth.js';
 import { InvalidCwdError, createProject, listProjects, validateProjectCwd } from './projects.js';
 import {
   isValidConversationId,
@@ -22,7 +24,7 @@ import {
   readAgyConversation,
   readClaudeConversation,
 } from './history/index.js';
-import { SessionManager, SessionNotFoundError } from './sessions/sessionManager.js';
+import { SessionManager, SessionNotFoundError, TooManySessionsError } from './sessions/sessionManager.js';
 import { QuotaService } from './quota.js';
 
 export interface ServerDeps {
@@ -30,27 +32,95 @@ export interface ServerDeps {
   sessionManager: SessionManager;
   brainDir?: string;
   claudeProjectsDir?: string;
+  maxAuthFailuresPerMin?: number;
+  maxConcurrentExec?: number;
 }
 
 export function buildServer(deps: ServerDeps): FastifyInstance {
   const { config, sessionManager, brainDir, claudeProjectsDir } = deps;
+  const maxAuthFailures = deps.maxAuthFailuresPerMin ?? 20;
+  const maxConcurrentExec = deps.maxConcurrentExec ?? 4;
   const quotaService = new QuotaService();
+  const ticketStore = new TicketStore();
+  const authFailures = new Map<string, number[]>();
+  let activeExecCount = 0;
   const app = Fastify({ logger: false, bodyLimit: 20 * 1024 * 1024 });
 
-  app.register(cors, { origin: true });
+  const isAuthRateLimited = (ip: string): boolean => {
+    const now = Date.now();
+    const recent = (authFailures.get(ip) ?? []).filter((ts) => now - ts < 60_000);
+    if (recent.length === 0) {
+      authFailures.delete(ip);
+      return false;
+    }
+    authFailures.set(ip, recent);
+    return recent.length >= maxAuthFailures;
+  };
+
+  const recordAuthFailure = (ip: string): void => {
+    const now = Date.now();
+    const recent = (authFailures.get(ip) ?? []).filter((ts) => now - ts < 60_000);
+    recent.push(now);
+    authFailures.set(ip, recent);
+  };
+
+  app.register(cors, {
+    origin: (origin, cb) => {
+      cb(null, isAllowedOrigin(origin));
+    },
+  });
   app.register(websocket);
 
   app.addHook('onRequest', async (request, reply) => {
-    const isQueryTokenAllowed =
-      (request.url.startsWith('/api/sessions/') && request.url.includes('/stream')) ||
-      request.url.startsWith('/api/apk');
-    const query = request.query as Record<string, unknown>;
-    const headerOrToken = isQueryTokenAllowed
-      ? (request.headers.authorization ?? query?.token)
-      : request.headers.authorization;
-    if (!verifyBearerToken(config.authToken, headerOrToken)) {
-      return reply.code(401).send({ error: 'Unauthorized' });
+    if (!isAllowedOrigin(request.headers.origin)) {
+      return reply.code(403).send({ error: 'Forbidden origin' });
     }
+
+    const clientIp = request.ip || 'unknown';
+    if (isAuthRateLimited(clientIp)) {
+      return reply.code(429).header('Retry-After', '60').send({ error: 'Too many failed auth attempts' });
+    }
+
+    if (verifyBearerToken(config.authToken, request.headers.authorization)) {
+      return;
+    }
+
+    const pathname = new URL(request.url, 'http://localhost').pathname;
+    const query = request.query as Record<string, unknown>;
+    const streamMatch = /^\/api\/sessions\/([^/]+)\/stream$/.exec(pathname);
+    if (streamMatch) {
+      let sessionId: string;
+      try {
+        sessionId = decodeURIComponent(streamMatch[1]);
+      } catch {
+        recordAuthFailure(clientIp);
+        return reply.code(401).send({ error: 'Unauthorized' });
+      }
+      if (ticketStore.consume(query?.ticket, 'stream', sessionId)) {
+        return;
+      }
+    } else if (pathname === '/api/apk') {
+      if (ticketStore.consume(query?.ticket, 'apk')) {
+        return;
+      }
+    }
+
+    recordAuthFailure(clientIp);
+    return reply.code(401).send({ error: 'Unauthorized' });
+  });
+
+  app.post('/api/auth/ticket', async (request, reply) => {
+    const body = request.body as Partial<AuthTicketRequest> | undefined;
+    if (!body || (body.purpose !== 'stream' && body.purpose !== 'apk')) {
+      return reply.code(400).send({ error: 'Invalid ticket purpose' });
+    }
+    if (body.purpose === 'stream') {
+      if (typeof body.sessionId !== 'string' || !body.sessionId.trim()) {
+        return reply.code(400).send({ error: 'sessionId is required for stream tickets' });
+      }
+      return reply.code(201).send(ticketStore.issue('stream', body.sessionId.trim()));
+    }
+    return reply.code(201).send(ticketStore.issue('apk'));
   });
 
   app.get('/api/health', async (): Promise<HealthResponse> => ({
@@ -112,7 +182,7 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
 
     let validCwd: string;
     try {
-      validCwd = await validateProjectCwd(body.cwd);
+      validCwd = await validateProjectCwd(body.cwd, config.projectsRoot);
     } catch (err) {
       if (err instanceof InvalidCwdError) {
         return reply.code(400).send({ error: err.message });
@@ -120,6 +190,10 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
       throw err;
     }
 
+    if (activeExecCount >= maxConcurrentExec) {
+      return reply.code(429).send({ error: 'Too many concurrent shell commands' });
+    }
+    activeExecCount++;
     const stripAnsi = (s: string) => s.replace(/\x1b\[[0-9;]*[a-zA-Z]/g, '');
     const start = Date.now();
     return new Promise<ExecResponse>((resolve) => {
@@ -133,6 +207,7 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
           env: { ...process.env, FORCE_COLOR: '0', NO_COLOR: '1', PYTHON_COLORS: '0' },
         },
         (err, stdout, stderr) => {
+          activeExecCount = Math.max(0, activeExecCount - 1);
           const durationMs = Date.now() - start;
           const exitCode =
             err && typeof (err as { code?: unknown }).code === 'number'
@@ -206,7 +281,11 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
       return reply.code(400).send({ error: 'Invalid model' });
     }
     try {
-      const session = await sessionManager.createSession(body as CreateSessionRequest);
+      const validCwd = await validateProjectCwd(body.cwd, config.projectsRoot);
+      const session = await sessionManager.createSession({
+        ...(body as CreateSessionRequest),
+        cwd: validCwd,
+      });
       return reply.code(201).send(session);
     } catch (err) {
       if (err instanceof InvalidCwdError) {
@@ -224,12 +303,32 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
     if (!body || (!hasText && !hasImages)) {
       return reply.code(400).send({ error: 'Message text or image is required' });
     }
+    if (body.images !== undefined) {
+      if (!Array.isArray(body.images) || body.images.length > 10) {
+        return reply.code(400).send({ error: 'Invalid images payload' });
+      }
+      for (const img of body.images as Partial<ImageAttachment>[]) {
+        if (
+          !img ||
+          typeof img !== 'object' ||
+          typeof img.name !== 'string' ||
+          typeof img.mimeType !== 'string' ||
+          typeof img.dataBase64 !== 'string' ||
+          !img.mimeType.startsWith('image/')
+        ) {
+          return reply.code(400).send({ error: 'Invalid image attachment' });
+        }
+      }
+    }
     try {
       sessionManager.sendMessage(id, body.text ?? '', body.images);
       return reply.code(202).send({ ok: true });
     } catch (err) {
       if (err instanceof SessionNotFoundError) {
         return reply.code(404).send({ error: err.message });
+      }
+      if (err instanceof TooManySessionsError) {
+        return reply.code(429).send({ error: err.message });
       }
       throw err;
     }
