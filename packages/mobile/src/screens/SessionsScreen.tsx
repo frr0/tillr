@@ -1,11 +1,13 @@
 import { useState } from 'react';
-import type { AgentType, ConversationSummary, CreateSessionRequest, ProjectInfo } from '@shellgui/shared';
+import type { AgentType, ConversationSummary, CreateSessionRequest, ProjectInfo, QuotaResponse } from '@shellgui/shared';
 import { Plus, RefreshCw, Settings, Folder, Search, Sparkles, Terminal } from 'lucide-react';
 import { NewChatSheet } from '../components/NewChatSheet';
+import { HomeQuotaBar } from '../components/QuotaStrip';
 
 interface SessionsScreenProps {
   conversations: ConversationSummary[];
   projects: ProjectInfo[];
+  quota?: QuotaResponse | null;
   loading: boolean;
   error?: string | null;
   showNewSheet?: boolean;
@@ -37,6 +39,7 @@ function formatRelativeTime(iso: string): string {
 export function SessionsScreen({
   conversations,
   projects,
+  quota = null,
   loading,
   error,
   showNewSheet: controlledSheet,
@@ -91,6 +94,8 @@ export function SessionsScreen({
           </button>
         </div>
       </header>
+
+      <HomeQuotaBar quota={quota} />
 
       <div className="px-4 pt-3 pb-2 space-y-2.5">
         <div className="relative">

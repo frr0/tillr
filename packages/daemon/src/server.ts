@@ -17,6 +17,7 @@ import {
   readClaudeConversation,
 } from './history/index.js';
 import { SessionManager, SessionNotFoundError } from './sessions/sessionManager.js';
+import { QuotaService } from './quota.js';
 
 export interface ServerDeps {
   config: DaemonConfig;
@@ -27,6 +28,7 @@ export interface ServerDeps {
 
 export function buildServer(deps: ServerDeps): FastifyInstance {
   const { config, sessionManager, brainDir, claudeProjectsDir } = deps;
+  const quotaService = new QuotaService();
   const app = Fastify({ logger: false });
 
   app.register(cors, { origin: true });
@@ -51,6 +53,11 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
 
   app.get('/api/projects', async () => {
     return listProjects(config.projectsRoot);
+  });
+
+  app.get('/api/quota', async (request) => {
+    const query = request.query as { refresh?: string };
+    return quotaService.getQuota(query.refresh === '1' || query.refresh === 'true');
   });
 
   app.get('/api/conversations', async (request) => {

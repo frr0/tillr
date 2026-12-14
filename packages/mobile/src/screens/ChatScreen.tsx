@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
-import type { AgentType, ChatMessage, SequencedEvent } from '@shellgui/shared';
+import type { AgentQuota, AgentType, ChatMessage, SequencedEvent } from '@shellgui/shared';
 import { ArrowLeft, WifiOff } from 'lucide-react';
 import type { ShellGuiClient, StreamConnectionStatus } from '../api/client';
 import { MessageBubble } from '../components/MessageBubble';
 import { Composer } from '../components/Composer';
+import { ChatQuotaPill } from '../components/QuotaStrip';
 
 interface ChatScreenProps {
   client: ShellGuiClient;
@@ -12,6 +13,8 @@ interface ChatScreenProps {
   projectName: string;
   title: string;
   initialMessages: ChatMessage[];
+  quota?: AgentQuota | null;
+  onTurnComplete?: () => void;
   onBack: () => void;
 }
 
@@ -22,6 +25,8 @@ export function ChatScreen({
   projectName,
   title,
   initialMessages,
+  quota = null,
+  onTurnComplete,
   onBack,
 }: ChatScreenProps) {
   const [messages, setMessages] = useState<ChatMessage[]>(initialMessages);
@@ -51,6 +56,7 @@ export function ChatScreen({
         }
         if (ev.type === 'turn_complete') {
           setRunning(false);
+          onTurnComplete?.();
           // Safety net: mark any still-running tool cards on the last assistant message as done
           setMessages((prev) => {
             const last = prev[prev.length - 1];
@@ -187,6 +193,7 @@ export function ChatScreen({
           </div>
           <h2 className="text-sm font-medium text-[#f4f3ee] truncate mt-0.5">{title}</h2>
         </div>
+        <ChatQuotaPill quota={quota} />
         <span
           title={streamStatus}
           className={`w-2.5 h-2.5 rounded-full shrink-0 mr-1 ${

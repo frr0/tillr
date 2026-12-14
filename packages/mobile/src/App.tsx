@@ -6,6 +6,7 @@ import type {
   ConversationSummary,
   CreateSessionRequest,
   ProjectInfo,
+  QuotaResponse,
 } from '@shellgui/shared';
 import { ShellGuiClient, type ConnectionConfig } from './api/client';
 import { loadConnectionConfig, saveConnectionConfig } from './store/connectionStore';
@@ -27,6 +28,7 @@ export function App() {
   const [showSetup, setShowSetup] = useState(true);
   const [conversations, setConversations] = useState<ConversationSummary[]>([]);
   const [projects, setProjects] = useState<ProjectInfo[]>([]);
+  const [quota, setQuota] = useState<QuotaResponse | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [activeChat, setActiveChat] = useState<ActiveChat | null>(null);
@@ -49,18 +51,30 @@ export function App() {
     });
   }, []);
 
-  const refreshData = useCallback(async (c: ShellGuiClient) => {
-    setLoading(true);
+  const refreshQuota = useCallback(async (c: ShellGuiClient, force = false) => {
     try {
-      const [convs, projs] = await Promise.all([c.listConversations(), c.listProjects()]);
-      setConversations(convs);
-      setProjects(projs);
+      setQuota(await c.getQuota(force));
     } catch {
-      // Keep previous list if offline temporarily.
-    } finally {
-      setLoading(false);
+      // Keep previous quota if fetch fails.
     }
   }, []);
+
+  const refreshData = useCallback(
+    async (c: ShellGuiClient, forceQuota = false) => {
+      setLoading(true);
+      try {
+        const [convs, projs] = await Promise.all([c.listConversations(), c.listProjects()]);
+        setConversations(convs);
+        setProjects(projs);
+      } catch {
+        // Keep previous list if offline temporarily.
+      } finally {
+        setLoading(false);
+      }
+      refreshQuota(c, forceQuota);
+    },
+    [refreshQuota],
+  );
 
   useEffect(() => {
     let handle: { remove: () => Promise<void> } | null = null;
@@ -160,6 +174,8 @@ export function App() {
         projectName={projectName}
         title={activeChat.title}
         initialMessages={activeChat.initialMessages}
+        quota={quota ? quota[activeChat.agent] : null}
+        onTurnComplete={() => refreshQuota(client, true)}
         onBack={() => {
           setActiveChat(null);
           refreshData(client);
@@ -172,11 +188,12 @@ export function App() {
     <SessionsScreen
       conversations={conversations}
       projects={projects}
+      quota={quota}
       loading={loading}
       error={error}
       showNewSheet={showNewSheet}
       onShowNewSheetChange={setShowNewSheet}
-      onRefresh={() => refreshData(client)}
+      onRefresh={() => refreshData(client, true)}
       onOpenConversation={handleOpenConversation}
       onCreateSession={handleCreateSession}
       onOpenSettings={() => setShowSetup(true)}

@@ -81,3 +81,17 @@ export interface HealthResponse {
   version: string;
   projectsRoot: string;
 }
+
+export interface AgentQuota {
+  fiveHourRemaining: number | null;
+  weeklyRemaining: number | null;
+  fiveHourResets?: string;
+  weeklyResets?: string;
+  updatedAt: string;
+  error?: string;
+}
+
+export interface QuotaResponse {
+  agy: AgentQuota;
+  claude: AgentQuota;
+}

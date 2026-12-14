@@ -6,6 +6,7 @@ import type {
   CreateSessionResponse,
   HealthResponse,
   ProjectInfo,
+  QuotaResponse,
   SequencedEvent,
 } from '@shellgui/shared';
 
@@ -104,6 +105,10 @@ export class ShellGuiClient {
 
   listProjects(): Promise<ProjectInfo[]> {
     return this.request<ProjectInfo[]>('/api/projects');
+  }
+
+  getQuota(refresh = false): Promise<QuotaResponse> {
+    return this.request<QuotaResponse>(refresh ? '/api/quota?refresh=1' : '/api/quota');
   }
 
   listConversations(params?: { agent?: AgentType; project?: string }): Promise<ConversationSummary[]> {
