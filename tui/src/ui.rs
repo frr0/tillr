@@ -713,13 +713,18 @@ fn draw_composer(frame: &mut Frame, app: &App, area: Rect) {
 }
 
 fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
+    let mouse_badge = if app.mouse_captured {
+        "Mouse:ON [M]"
+    } else {
+        "Select:ON [M]"
+    };
     let line = Line::from(vec![
         Span::styled(
             format!(" {} ", app.status_banner),
             Style::default().fg(theme::TEXT_PRIMARY),
         ),
         Span::styled(
-            "  │  [n] New  [m] Model  [!] Exec  [s] System  [x] Cancel  [r] Refresh  [?] Help  [q] Quit",
+            format!("  │  [y/Y] Copy  [{mouse_badge}]  [n] New  [m] Model  [!] Exec  [s] Sys  [?] Help  [q] Quit"),
             Style::default().fg(theme::TEXT_DIM),
         ),
     ]);
@@ -1022,6 +1027,8 @@ fn draw_help_modal(frame: &mut Frame) -> Rect {
         Line::from("   Enter / Alt+Enter       Send message / insert newline"),
         Line::from(""),
         Line::from(Span::styled(" Mouse & Actions", Style::default().fg(theme::ACCENT).add_modifier(Modifier::BOLD))),
+        Line::from("   y / Y                   Copy last reply / last code block to clipboard"),
+        Line::from("   M · Shift+Drag          Toggle mouse capture / select text directly"),
         Line::from("   Click / Scroll          Select chats, focus panes, scroll, close modals"),
         Line::from("   n  New chat · f  Filter agent · m  Model · c  Chrome · t  Details"),
         Line::from("   1..9  Quick replies · !  Quick Terminal · s  System/Energy"),

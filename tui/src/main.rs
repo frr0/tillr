@@ -76,7 +76,18 @@ async fn run_loop(
     conv_tick.tick().await;
     quota_tick.tick().await;
 
+    let mut mouse_enabled = app.mouse_captured;
+
     loop {
+        if app.mouse_captured != mouse_enabled {
+            mouse_enabled = app.mouse_captured;
+            if mouse_enabled {
+                let _ = execute!(terminal.backend_mut(), EnableMouseCapture);
+            } else {
+                let _ = execute!(terminal.backend_mut(), DisableMouseCapture);
+            }
+        }
+
         terminal.draw(|frame| ui::draw(frame, &mut app))?;
 
         if app.should_quit {

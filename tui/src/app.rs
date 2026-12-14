@@ -1,5 +1,8 @@
 use crate::client::{DaemonClient, StreamSignal};
-use crate::clipboard::{ClipboardContent, read_clipboard, try_load_image_from_text};
+use crate::clipboard::{
+    ClipboardContent, copy_to_clipboard, extract_last_code_block, read_clipboard,
+    try_load_image_from_text,
+};
 use crate::protocol::*;
 use chrono::Utc;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
@@ -116,10 +119,11 @@ pub enum AppAction {
     QuotaLoaded(Result<QuotaResponse, String>),
     SystemLoaded(Result<SystemMetricsResponse, String>),
     HistoryLoaded {
-        conversation_id: String,
+        req_id: u64,
         result: Result<Vec<ChatMessage>, String>,
     },
     SessionCreated {
+        req_id: u64,
         title: String,
         result: Result<CreateSessionResponse, String>,
     },
@@ -137,6 +141,7 @@ pub struct App {
     stream_handle: Option<JoinHandle<()>>,
 
     pub should_quit: bool,
+    pub mouse_captured: bool,
     pub focus: Focus,
     pub modal: Option<Modal>,
 
@@ -152,6 +157,7 @@ pub struct App {
     pub sidebar_offset: usize,
 
     pub active_session: Option<ActiveSession>,
+    pub open_req_id: u64,
     pub messages: Vec<ChatMessage>,
     pub start_new_assistant: bool,
     pub chat_scroll: usize,
@@ -186,6 +192,7 @@ impl App {
             stream_tx,
             stream_handle: None,
             should_quit: false,
+            mouse_captured: true,
             focus: Focus::Sidebar,
             modal: None,
             daemon_online: false,
@@ -198,6 +205,7 @@ impl App {
             selected_conv_idx: 0,
             sidebar_offset: 0,
             active_session: None,
+            open_req_id: 0,
             messages: Vec::new(),
             start_new_assistant: true,
             chat_scroll: 0,
@@ -312,6 +320,12 @@ impl App {
             return;
         };
 
+        self.open_req_id = self.open_req_id.wrapping_add(1);
+        let req_id = self.open_req_id;
+        if let Some(handle) = self.stream_handle.take() {
+            handle.abort();
+        }
+        self.active_session = None;
         self.messages.clear();
         self.start_new_assistant = true;
         self.auto_scroll = true;
@@ -327,10 +341,7 @@ impl App {
                 .read_conversation(agent, &conv_id)
                 .await
                 .map_err(|e| e.to_string());
-            let _ = tx.send(AppAction::HistoryLoaded {
-                conversation_id: conv_id,
-                result: res,
-            });
+            let _ = tx.send(AppAction::HistoryLoaded { req_id, result: res });
         });
 
         let client2 = self.client.clone();
@@ -345,7 +356,11 @@ impl App {
         };
         tokio::spawn(async move {
             let res = client2.create_session(&req).await.map_err(|e| e.to_string());
-            let _ = tx2.send(AppAction::SessionCreated { title, result: res });
+            let _ = tx2.send(AppAction::SessionCreated {
+                req_id,
+                title,
+                result: res,
+            });
         });
     }
 
@@ -355,6 +370,12 @@ impl App {
         cwd: String,
         permission_mode: Option<ClaudePermissionMode>,
     ) {
+        self.open_req_id = self.open_req_id.wrapping_add(1);
+        let req_id = self.open_req_id;
+        if let Some(handle) = self.stream_handle.take() {
+            handle.abort();
+        }
+        self.active_session = None;
         self.messages.clear();
         self.start_new_assistant = true;
         self.auto_scroll = true;
@@ -383,6 +404,7 @@ impl App {
         tokio::spawn(async move {
             let res = client.create_session(&req).await.map_err(|e| e.to_string());
             let _ = tx.send(AppAction::SessionCreated {
+                req_id,
                 title: format!("New ({project_name})"),
                 result: res,
             });
@@ -550,6 +572,47 @@ impl App {
         });
     }
 
+    pub fn yank_last_assistant_message(&mut self) {
+        let Some(msg) = self
+            .messages
+            .iter()
+            .rev()
+            .find(|m| m.role == MessageRole::Assistant && !m.text.trim().is_empty())
+        else {
+            self.status_banner = "No assistant message to copy".to_string();
+            return;
+        };
+        match copy_to_clipboard(&msg.text) {
+            Ok(()) => {
+                self.status_banner = format!("Copied last reply ({} chars)", msg.text.len());
+            }
+            Err(err) => {
+                self.status_banner = format!("Copy failed: {err}");
+            }
+        }
+    }
+
+    pub fn yank_last_code_block(&mut self) {
+        let found = self
+            .messages
+            .iter()
+            .rev()
+            .filter(|m| m.role == MessageRole::Assistant)
+            .find_map(|m| extract_last_code_block(&m.text));
+        let Some(code) = found else {
+            self.status_banner = "No code block found in assistant replies".to_string();
+            return;
+        };
+        match copy_to_clipboard(&code) {
+            Ok(()) => {
+                self.status_banner = format!("Copied code block ({} chars)", code.len());
+            }
+            Err(err) => {
+                self.status_banner = format!("Copy failed: {err}");
+            }
+        }
+    }
+
     pub fn open_model_picker(&mut self) {
         let Some(ref session) = self.active_session else {
             self.status_banner = "Open or create a session first".to_string();
@@ -617,74 +680,70 @@ impl App {
                 self.system = Some(sys);
             }
             AppAction::SystemLoaded(Err(_)) => {}
-            AppAction::HistoryLoaded {
-                conversation_id,
-                result,
-            } => {
-                let matches_active = self
-                    .active_session
-                    .as_ref()
-                    .and_then(|s| s.conversation_id.as_deref())
-                    == Some(conversation_id.as_str())
-                    || self.active_session.is_none();
-                if matches_active {
-                    match result {
-                        Ok(msgs) => {
-                            let is_running = self
-                                .active_session
-                                .as_ref()
-                                .map(|s| s.status == SessionStatus::Running)
-                                .unwrap_or(false);
-                            if self.messages.is_empty() || (!is_running && msgs.len() >= self.messages.len()) {
-                                self.messages = msgs;
-                                self.start_new_assistant = true;
-                                self.auto_scroll = true;
-                            } else if is_running && !msgs.is_empty() {
-                                // Prepend historical messages before live-streamed turn messages
-                                let mut combined = msgs;
-                                for live in self.messages.drain(..) {
-                                    let dup = combined
-                                        .last()
-                                        .map(|m| m.role == live.role && m.text == live.text)
-                                        .unwrap_or(false);
-                                    if !dup {
-                                        combined.push(live);
-                                    }
+            AppAction::HistoryLoaded { req_id, result } => {
+                if req_id != self.open_req_id {
+                    return;
+                }
+                match result {
+                    Ok(msgs) => {
+                        if self.messages.is_empty() {
+                            self.messages = msgs;
+                            self.start_new_assistant = true;
+                            self.auto_scroll = true;
+                        } else if !msgs.is_empty() {
+                            // Prepend historical messages before any live-streamed turn messages
+                            let mut combined = msgs;
+                            for live in self.messages.drain(..) {
+                                let dup = combined
+                                    .last()
+                                    .map(|m| m.role == live.role && m.text == live.text)
+                                    .unwrap_or(false);
+                                if !dup {
+                                    combined.push(live);
                                 }
-                                self.messages = combined;
-                                self.auto_scroll = true;
                             }
+                            self.messages = combined;
+                            self.auto_scroll = true;
                         }
-                        Err(err) => {
-                            self.status_banner = format!("History error: {err}");
-                        }
+                    }
+                    Err(err) => {
+                        self.status_banner = format!("History error: {err}");
                     }
                 }
             }
-            AppAction::SessionCreated { title, result } => match result {
-                Ok(resp) => {
-                    let since_seq = resp.resume_from_seq.unwrap_or(0);
-                    let session_id = resp.session_id.clone();
-                    self.active_session = Some(ActiveSession {
-                        session_id: resp.session_id,
-                        agent: resp.agent,
-                        cwd: resp.cwd,
-                        conversation_id: resp.conversation_id,
-                        title,
-                        status: resp.status,
-                        model: resp.model,
-                        chrome: resp.chrome.unwrap_or(false),
-                        last_seq: since_seq,
-                    });
-                    self.connect_stream(session_id, since_seq);
-                    self.focus = Focus::Composer;
-                    self.composer_mode = ComposerMode::Insert;
-                    self.status_banner = "Session ready".to_string();
+            AppAction::SessionCreated {
+                req_id,
+                title,
+                result,
+            } => {
+                if req_id != self.open_req_id {
+                    return;
                 }
-                Err(err) => {
-                    self.status_banner = format!("Failed to open session: {err}");
+                match result {
+                    Ok(resp) => {
+                        let since_seq = resp.resume_from_seq.unwrap_or(0);
+                        let session_id = resp.session_id.clone();
+                        self.active_session = Some(ActiveSession {
+                            session_id: resp.session_id,
+                            agent: resp.agent,
+                            cwd: resp.cwd,
+                            conversation_id: resp.conversation_id,
+                            title,
+                            status: resp.status,
+                            model: resp.model,
+                            chrome: resp.chrome.unwrap_or(false),
+                            last_seq: since_seq,
+                        });
+                        self.connect_stream(session_id, since_seq);
+                        self.focus = Focus::Composer;
+                        self.composer_mode = ComposerMode::Insert;
+                        self.status_banner = "Session ready".to_string();
+                    }
+                    Err(err) => {
+                        self.status_banner = format!("Failed to open session: {err}");
+                    }
                 }
-            },
+            }
             AppAction::MessageSent(Ok(())) => {
                 self.status_banner = "Agent running...".to_string();
             }
@@ -1055,6 +1114,16 @@ impl App {
                 }));
             }
             (KeyCode::Char('m'), KeyModifiers::NONE) => self.open_model_picker(),
+            (KeyCode::Char('M'), _) => {
+                self.mouse_captured = !self.mouse_captured;
+                self.status_banner = if self.mouse_captured {
+                    "Mouse capture ON (hold Shift+drag to select text)".to_string()
+                } else {
+                    "Mouse capture OFF (free text selection enabled — press M to restore)".to_string()
+                };
+            }
+            (KeyCode::Char('y'), KeyModifiers::NONE) => self.yank_last_assistant_message(),
+            (KeyCode::Char('Y'), _) => self.yank_last_code_block(),
             (KeyCode::Char('c'), KeyModifiers::NONE) => self.toggle_claude_chrome(),
             (KeyCode::Char('x'), KeyModifiers::NONE) => self.cancel_active_turn(),
             (KeyCode::Char('!'), _) => {
@@ -1971,5 +2040,44 @@ mod tests {
             modifiers: KeyModifiers::NONE,
         });
         assert!(app.modal.is_none());
+    }
+
+    #[test]
+    fn switching_sessions_never_drops_history_regardless_of_arrival_order() {
+        let mut app = mk_app();
+        app.open_req_id = 2;
+
+        // Stale history from request 1 must be ignored
+        app.handle_action(AppAction::HistoryLoaded {
+            req_id: 1,
+            result: Ok(vec![ChatMessage {
+                id: "old".into(),
+                role: MessageRole::User,
+                text: "stale".into(),
+                images: None,
+                thinking: None,
+                tool_calls: None,
+                question_options: None,
+                created_at: String::new(),
+            }]),
+        });
+        assert!(app.messages.is_empty());
+
+        // History for request 2 arrives BEFORE SessionCreated -> must be kept!
+        app.handle_action(AppAction::HistoryLoaded {
+            req_id: 2,
+            result: Ok(vec![ChatMessage {
+                id: "m1".into(),
+                role: MessageRole::User,
+                text: "hello".into(),
+                images: None,
+                thinking: None,
+                tool_calls: None,
+                question_options: None,
+                created_at: String::new(),
+            }]),
+        });
+        assert_eq!(app.messages.len(), 1);
+        assert_eq!(app.messages[0].text, "hello");
     }
 }

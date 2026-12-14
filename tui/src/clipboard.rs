@@ -1,8 +1,9 @@
 use crate::protocol::ImageAttachment;
 use anyhow::{Result, anyhow};
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 const MAX_IMAGE_BYTES: usize = 15 * 1024 * 1024;
 
@@ -229,6 +230,66 @@ pub fn encode_base64(input: &[u8]) -> String {
     out
 }
 
+pub fn copy_to_clipboard(text: &str) -> Result<()> {
+    // 1. Wayland wl-copy
+    if let Ok(mut child) = Command::new("wl-copy")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+    {
+        if let Some(mut stdin) = child.stdin.take() {
+            let _ = stdin.write_all(text.as_bytes());
+        }
+        if child.wait().map(|s| s.success()).unwrap_or(false) {
+            return Ok(());
+        }
+    }
+
+    // 2. X11 xclip fallback
+    if let Ok(mut child) = Command::new("xclip")
+        .args(["-selection", "clipboard"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+    {
+        if let Some(mut stdin) = child.stdin.take() {
+            let _ = stdin.write_all(text.as_bytes());
+        }
+        if child.wait().map(|s| s.success()).unwrap_or(false) {
+            return Ok(());
+        }
+    }
+
+    Err(anyhow!("No clipboard copy tool found (install wl-clipboard or xclip)"))
+}
+
+/// Extracts the last fenced code block (```...```) from a markdown message.
+pub fn extract_last_code_block(md: &str) -> Option<String> {
+    let mut in_block = false;
+    let mut current = Vec::new();
+    let mut last_block: Option<String> = None;
+
+    for line in md.lines() {
+        if line.trim_start().starts_with("```") {
+            if !in_block {
+                in_block = true;
+                current.clear();
+            } else {
+                in_block = false;
+                last_block = Some(current.join("\n"));
+            }
+        } else if in_block {
+            current.push(line);
+        }
+    }
+    if in_block && !current.is_empty() {
+        last_block = Some(current.join("\n"));
+    }
+    last_block
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -262,5 +323,12 @@ mod tests {
         assert_eq!(att2.data_base64, att1.data_base64);
 
         let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn extracts_last_fenced_code_block() {
+        let md = "First:\n```bash\necho 1\n```\nSecond:\n```rust\nfn main() {}\n```\nDone";
+        assert_eq!(extract_last_code_block(md).as_deref(), Some("fn main() {}"));
+        assert_eq!(extract_last_code_block("no code here"), None);
     }
 }
