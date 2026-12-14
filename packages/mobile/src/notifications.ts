@@ -5,25 +5,65 @@ import type { AgentType } from '@shellgui/shared';
 const CHANNEL_ID = 'helm-agent-updates';
 let channelCreated = false;
 
-export async function initNotifications(): Promise<void> {
+async function ensureChannel(): Promise<void> {
+  if (channelCreated) return;
+  await LocalNotifications.createChannel({
+    id: CHANNEL_ID,
+    name: 'Agent Responses',
+    description: 'Notifications when agy or claude finishes a turn',
+    importance: 4,
+    visibility: 1,
+    vibration: true,
+  });
+  channelCreated = true;
+}
+
+export async function getNotificationPermission(): Promise<string> {
   try {
     const perm = await LocalNotifications.checkPermissions();
-    if (perm.display !== 'granted') {
-      await LocalNotifications.requestPermissions();
-    }
-    if (!channelCreated) {
-      await LocalNotifications.createChannel({
-        id: CHANNEL_ID,
-        name: 'Agent Responses',
-        description: 'Notifications when agy or claude finishes a turn',
-        importance: 4,
-        visibility: 1,
-        vibration: true,
-      });
-      channelCreated = true;
-    }
+    return perm.display;
   } catch {
-    // Ignored in browser/test environments where Capacitor native plugin is unavailable.
+    return 'unavailable';
+  }
+}
+
+export async function initNotifications(): Promise<string> {
+  try {
+    let perm = await LocalNotifications.checkPermissions();
+    if (perm.display !== 'granted') {
+      perm = await LocalNotifications.requestPermissions();
+    }
+    if (perm.display === 'granted') {
+      await ensureChannel();
+    }
+    return perm.display;
+  } catch {
+    return 'unavailable';
+  }
+}
+
+export async function sendTestNotification(delaySeconds = 3): Promise<{ ok: boolean; message: string }> {
+  try {
+    const status = await initNotifications();
+    if (status !== 'granted') {
+      return { ok: false, message: `Permission "${status}". Enable notifications in Android Settings.` };
+    }
+    await ensureChannel();
+    await LocalNotifications.schedule({
+      notifications: [
+        {
+          id: Math.floor(Date.now() % 2147483647),
+          title: 'Helm · Test',
+          body: 'Notifications are working! You will be alerted when an agent finishes.',
+          channelId: CHANNEL_ID,
+          smallIcon: 'ic_stat_helm',
+          schedule: { at: new Date(Date.now() + delaySeconds * 1000), allowWhileIdle: true },
+        },
+      ],
+    });
+    return { ok: true, message: `Scheduled in ${delaySeconds}s (lock screen or switch apps to see it).` };
+  } catch (err) {
+    return { ok: false, message: (err as Error).message || 'Notification failed' };
   }
 }
 
@@ -43,6 +83,10 @@ export async function notifyTurnFinished(params: {
     }
     if (inForeground) return;
 
+    const perm = await LocalNotifications.checkPermissions();
+    if (perm.display !== 'granted') return;
+    await ensureChannel();
+
     const title = params.isError
       ? `${params.agent.toUpperCase()} · ${params.projectName} (Error)`
       : `${params.agent.toUpperCase()} · ${params.projectName}`;
@@ -59,6 +103,8 @@ export async function notifyTurnFinished(params: {
           title,
           body,
           channelId: CHANNEL_ID,
+          smallIcon: 'ic_stat_helm',
+          schedule: { at: new Date(Date.now() + 100), allowWhileIdle: true },
         },
       ],
     });

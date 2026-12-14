@@ -11,6 +11,12 @@ const config: CapacitorConfig = {
     androidScheme: 'http',
     cleartext: true,
   },
+  plugins: {
+    LocalNotifications: {
+      smallIcon: 'ic_stat_helm',
+      iconColor: '#D97757',
+    },
+  },
 };
 
 export default config;

@@ -1,7 +1,8 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { parsePairingUri } from '@shellgui/shared';
-import { CheckCircle2, AlertCircle, Wifi } from 'lucide-react';
+import { CheckCircle2, AlertCircle, Wifi, Bell } from 'lucide-react';
 import { ShellGuiClient, type ConnectionConfig } from '../api/client';
+import { getNotificationPermission, sendTestNotification } from '../notifications';
 
 interface SetupScreenProps {
   initialConfig: ConnectionConfig | null;
@@ -15,6 +16,18 @@ export function SetupScreen({ initialConfig, onConnected }: SetupScreenProps) {
   const [token, setToken] = useState(initialConfig?.token ?? '');
   const [testing, setTesting] = useState(false);
   const [status, setStatus] = useState<{ ok: boolean; message: string } | null>(null);
+  const [notifPerm, setNotifPerm] = useState<string>('...');
+  const [notifStatus, setNotifStatus] = useState<{ ok: boolean; message: string } | null>(null);
+
+  useEffect(() => {
+    getNotificationPermission().then(setNotifPerm);
+  }, []);
+
+  const handleTestNotification = async () => {
+    const res = await sendTestNotification(3);
+    setNotifStatus(res);
+    setNotifPerm(await getNotificationPermission());
+  };
 
   const handlePairingPaste = (value: string) => {
     setPairingUri(value);
@@ -138,6 +151,31 @@ export function SetupScreen({ initialConfig, onConnected }: SetupScreenProps) {
             {testing ? 'Connecting...' : 'Test & Connect'}
           </button>
         </form>
+
+        <div className="rounded-2xl bg-[#21201e] border border-white/[0.06] p-4 space-y-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Bell className="w-4 h-4 text-[#d97757]" />
+              <span className="text-sm font-medium text-[#f4f3ee]">Notifications</span>
+              <span className="text-[11px] font-mono text-zinc-400">({notifPerm})</span>
+            </div>
+            <button
+              type="button"
+              onClick={handleTestNotification}
+              className="rounded-full bg-[#2a2926] hover:bg-[#33322e] border border-white/[0.08] px-3 py-1.5 text-xs font-medium text-zinc-200"
+            >
+              Test (3s)
+            </button>
+          </div>
+          {notifStatus && (
+            <p className={`text-xs ${notifStatus.ok ? 'text-emerald-300' : 'text-red-300'}`}>
+              {notifStatus.message}
+            </p>
+          )}
+          <p className="text-[11px] text-zinc-500">
+            For background alerts when the screen is off, set Helm Battery usage to Unrestricted in Android Settings.
+          </p>
+        </div>
       </div>
     </div>
   );
