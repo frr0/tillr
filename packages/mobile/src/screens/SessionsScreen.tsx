@@ -52,6 +52,7 @@ export function SessionsScreen({
   const [filter, setFilter] = useState<'all' | AgentType>('all');
   const [projectFilter, setProjectFilter] = useState('');
   const [query, setQuery] = useState('');
+  const [showAllHistory, setShowAllHistory] = useState(false);
   const [internalSheet, setInternalSheet] = useState(false);
   const showNewSheet = controlledSheet ?? internalSheet;
   const setShowNewSheet = onShowNewSheetChange ?? setInternalSheet;
@@ -61,12 +62,17 @@ export function SessionsScreen({
   ).sort((a, b) => a.localeCompare(b));
 
   const q = query.trim().toLowerCase();
-  const visible = conversations.filter((c) => {
+  const isFiltering = Boolean(q || projectFilter || filter !== 'all');
+  const matched = conversations.filter((c) => {
     if (filter !== 'all' && c.agent !== filter) return false;
     if (projectFilter && projectNameFromCwd(c.cwd) !== projectFilter) return false;
     if (!q) return true;
     return c.title.toLowerCase().includes(q) || c.cwd.toLowerCase().includes(q);
   });
+
+  const RECENT_LIMIT = 15;
+  const visible = isFiltering || showAllHistory ? matched : matched.slice(0, RECENT_LIMIT);
+  const hiddenCount = matched.length - visible.length;
 
   return (
     <div className="h-full flex flex-col bg-[#171715] safe-top">
@@ -204,6 +210,16 @@ export function SessionsScreen({
               </p>
             </button>
           ))
+        )}
+
+        {hiddenCount > 0 && (
+          <button
+            type="button"
+            onClick={() => setShowAllHistory(true)}
+            className="w-full py-2.5 rounded-2xl bg-[#21201e] hover:bg-[#272623] border border-white/[0.06] text-xs font-medium text-zinc-400 transition-colors"
+          >
+            Show older ({hiddenCount} more)
+          </button>
         )}
       </main>
 
