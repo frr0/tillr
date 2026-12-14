@@ -1,18 +1,28 @@
 import { useEffect, useState } from 'react';
 import type { AgentType, ClaudePermissionMode, CreateSessionRequest, ProjectInfo } from '@shellgui/shared';
-import { X, Folder, Search, Sparkles, Terminal, Check } from 'lucide-react';
+import { X, Folder, FolderPlus, Search, Sparkles, Terminal, Check } from 'lucide-react';
 
 interface NewChatSheetProps {
   projects: ProjectInfo[];
   onClose: () => void;
   onCreate: (req: CreateSessionRequest) => void;
+  onCreateProject?: (name: string) => Promise<ProjectInfo>;
 }
 
-export function NewChatSheet({ projects, onClose, onCreate }: NewChatSheetProps) {
+export function NewChatSheet({
+  projects,
+  onClose,
+  onCreate,
+  onCreateProject,
+}: NewChatSheetProps) {
   const [agent, setAgent] = useState<AgentType>('agy');
   const [cwd, setCwd] = useState(projects[0]?.path ?? '');
   const [folderQuery, setFolderQuery] = useState('');
   const [permissionMode, setPermissionMode] = useState<ClaudePermissionMode>('auto');
+  const [showCreateInput, setShowCreateInput] = useState(false);
+  const [newFolderName, setNewFolderName] = useState('');
+  const [creatingFolder, setCreatingFolder] = useState(false);
+  const [folderError, setFolderError] = useState<string | null>(null);
 
   useEffect(() => {
     if (!cwd && projects[0]?.path) {
@@ -24,6 +34,23 @@ export function NewChatSheet({ projects, onClose, onCreate }: NewChatSheetProps)
   const filteredProjects = q
     ? projects.filter((p) => p.name.toLowerCase().includes(q) || p.path.toLowerCase().includes(q))
     : projects;
+
+  const handleCreateFolder = async (nameToCreate: string) => {
+    if (!onCreateProject || !nameToCreate.trim() || creatingFolder) return;
+    setCreatingFolder(true);
+    setFolderError(null);
+    try {
+      const created = await onCreateProject(nameToCreate.trim());
+      setCwd(created.path);
+      setFolderQuery('');
+      setNewFolderName('');
+      setShowCreateInput(false);
+    } catch (err) {
+      setFolderError((err as Error).message || 'Failed to create folder');
+    } finally {
+      setCreatingFolder(false);
+    }
+  };
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -88,7 +115,47 @@ export function NewChatSheet({ projects, onClose, onCreate }: NewChatSheetProps)
           </div>
 
           <div className="space-y-2">
-            <label className="block text-xs font-medium text-zinc-400">Project Folder</label>
+            <div className="flex items-center justify-between">
+              <label className="block text-xs font-medium text-zinc-400">Project Folder</label>
+              {onCreateProject && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowCreateInput((v) => !v);
+                    setFolderError(null);
+                  }}
+                  className="inline-flex items-center gap-1 text-xs font-medium text-[#e8967a] hover:text-[#f0a88f]"
+                >
+                  <FolderPlus className="w-3.5 h-3.5" />
+                  <span>{showCreateInput ? 'Cancel' : 'New folder'}</span>
+                </button>
+              )}
+            </div>
+
+            {showCreateInput && onCreateProject && (
+              <div className="flex items-center gap-2">
+                <input
+                  type="text"
+                  value={newFolderName}
+                  onChange={(e) => setNewFolderName(e.target.value)}
+                  placeholder="my-new-project"
+                  autoCapitalize="none"
+                  autoCorrect="off"
+                  className="flex-1 rounded-xl bg-[#171715] border border-[#d97757]/50 px-3 py-2 text-sm text-zinc-100 placeholder:text-zinc-500 focus:outline-none"
+                />
+                <button
+                  type="button"
+                  disabled={creatingFolder || !newFolderName.trim()}
+                  onClick={() => handleCreateFolder(newFolderName)}
+                  className="rounded-xl bg-[#d97757] hover:bg-[#e08364] disabled:opacity-50 px-3.5 py-2 text-xs font-semibold text-white shrink-0"
+                >
+                  {creatingFolder ? '...' : 'Create'}
+                </button>
+              </div>
+            )}
+
+            {folderError && <p className="text-xs text-red-400">{folderError}</p>}
+
             {projects.length > 0 ? (
               <>
                 <div className="relative">
@@ -103,8 +170,19 @@ export function NewChatSheet({ projects, onClose, onCreate }: NewChatSheetProps)
                 </div>
                 <div className="max-h-44 overflow-y-auto rounded-xl bg-[#171715] border border-white/[0.06] divide-y divide-white/[0.04]">
                   {filteredProjects.length === 0 ? (
-                    <div className="px-3.5 py-4 text-xs text-zinc-500 text-center">
-                      No matching folders
+                    <div className="px-3.5 py-3 text-center space-y-2">
+                      <p className="text-xs text-zinc-500">No matching folders</p>
+                      {onCreateProject && folderQuery.trim() && (
+                        <button
+                          type="button"
+                          disabled={creatingFolder}
+                          onClick={() => handleCreateFolder(folderQuery.trim())}
+                          className="inline-flex items-center gap-1.5 rounded-full bg-[#d97757]/15 border border-[#d97757]/40 px-3 py-1.5 text-xs font-medium text-[#e8967a]"
+                        >
+                          <FolderPlus className="w-3.5 h-3.5" />
+                          Create &quot;{folderQuery.trim()}&quot;
+                        </button>
+                      )}
                     </div>
                   ) : (
                     filteredProjects.map((p) => {

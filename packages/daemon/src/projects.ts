@@ -24,6 +24,18 @@ export async function listProjects(projectsRoot: string): Promise<ProjectInfo[]>
   }
 }
 
+const SAFE_PROJECT_NAME = /^[a-zA-Z0-9._-]+$/;
+
+export async function createProject(projectsRoot: string, name: string): Promise<ProjectInfo> {
+  const trimmed = name.trim();
+  if (!trimmed || !SAFE_PROJECT_NAME.test(trimmed) || trimmed.includes('..') || trimmed.startsWith('.')) {
+    throw new InvalidCwdError('Invalid project folder name (use letters, numbers, -, _, .)');
+  }
+  const fullPath = path.join(projectsRoot, trimmed);
+  await fs.mkdir(fullPath, { recursive: true });
+  return { name: trimmed, path: fullPath };
+}
+
 export async function validateProjectCwd(cwd: string): Promise<string> {
   if (!cwd || !cwd.trim()) {
     throw new InvalidCwdError('cwd is required');

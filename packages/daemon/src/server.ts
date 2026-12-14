@@ -15,7 +15,7 @@ import type {
 } from '@shellgui/shared';
 import type { DaemonConfig } from './config.js';
 import { verifyBearerToken } from './auth.js';
-import { InvalidCwdError, listProjects, validateProjectCwd } from './projects.js';
+import { InvalidCwdError, createProject, listProjects, validateProjectCwd } from './projects.js';
 import {
   isValidConversationId,
   listAllConversations,
@@ -61,6 +61,22 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
 
   app.get('/api/projects', async () => {
     return listProjects(config.projectsRoot);
+  });
+
+  app.post('/api/projects', async (request, reply) => {
+    const body = request.body as { name?: unknown } | undefined;
+    if (!body || typeof body.name !== 'string') {
+      return reply.code(400).send({ error: 'Project name is required' });
+    }
+    try {
+      const created = await createProject(config.projectsRoot, body.name);
+      return reply.code(201).send(created);
+    } catch (err) {
+      if (err instanceof InvalidCwdError) {
+        return reply.code(400).send({ error: err.message });
+      }
+      throw err;
+    }
   });
 
   app.get('/api/quota', async (request) => {

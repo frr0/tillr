@@ -110,6 +110,13 @@ export class ShellGuiClient {
     return this.request<ProjectInfo[]>('/api/projects');
   }
 
+  createProject(name: string): Promise<ProjectInfo> {
+    return this.request<ProjectInfo>('/api/projects', {
+      method: 'POST',
+      body: JSON.stringify({ name }),
+    });
+  }
+
   getQuota(refresh = false): Promise<QuotaResponse> {
     return this.request<QuotaResponse>(refresh ? '/api/quota?refresh=1' : '/api/quota');
   }

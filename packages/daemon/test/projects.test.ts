@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { listProjects, validateProjectCwd, InvalidCwdError } from '../src/projects.js';
+import { createProject, listProjects, validateProjectCwd, InvalidCwdError } from '../src/projects.js';
 
 describe('projects', () => {
   let tmpDir: string;
@@ -37,5 +37,14 @@ describe('projects', () => {
 
     await expect(validateProjectCwd(path.join(tmpDir, 'notes.txt'))).rejects.toThrow(InvalidCwdError);
     await expect(validateProjectCwd(path.join(tmpDir, 'nope', '..', 'missing'))).rejects.toThrow(InvalidCwdError);
+  });
+
+  it('creates a new project folder and rejects unsafe names', async () => {
+    const created = await createProject(tmpDir, 'my-new-app');
+    expect(created).toEqual({ name: 'my-new-app', path: path.join(tmpDir, 'my-new-app') });
+    expect(await validateProjectCwd(created.path)).toBe(created.path);
+
+    await expect(createProject(tmpDir, '../escape')).rejects.toThrow(InvalidCwdError);
+    await expect(createProject(tmpDir, '.secret')).rejects.toThrow(InvalidCwdError);
   });
 });

@@ -122,6 +122,17 @@ export function App() {
     setShowSetup(false);
   };
 
+  const handleCreateProject = async (name: string): Promise<ProjectInfo> => {
+    if (!client) throw new Error('Not connected');
+    const created = await client.createProject(name);
+    setProjects((prev) =>
+      [...prev.filter((p) => p.path !== created.path), created].sort((a, b) =>
+        a.name.localeCompare(b.name),
+      ),
+    );
+    return created;
+  };
+
   const handleCreateSession = async (req: CreateSessionRequest) => {
     if (!client) return;
     setError(null);
@@ -203,6 +214,7 @@ export function App() {
       onRefresh={() => refreshData(client, true)}
       onOpenConversation={handleOpenConversation}
       onCreateSession={handleCreateSession}
+      onCreateProject={handleCreateProject}
       onOpenSettings={() => setShowSetup(true)}
     />
   );

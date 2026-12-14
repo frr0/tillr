@@ -73,12 +73,15 @@ describe('SessionsScreen', () => {
       />,
     );
 
-    const projectSelect = screen.getByLabelText(/filter by project/i);
-    fireEvent.change(projectSelect, { target: { value: 'app1' } });
+    fireEvent.click(screen.getByRole('button', { name: /filter by project/i }));
+    const projectDialog = screen.getByRole('dialog', { name: /filter by project/i });
+    fireEvent.click(within(projectDialog).getByRole('button', { name: 'app1' }));
     expect(screen.getByText('Refactor auth middleware')).toBeInTheDocument();
     expect(screen.queryByText('Add unit tests')).not.toBeInTheDocument();
 
-    fireEvent.change(projectSelect, { target: { value: '' } });
+    fireEvent.click(screen.getByRole('button', { name: /filter by project/i }));
+    const projectDialog2 = screen.getByRole('dialog', { name: /filter by project/i });
+    fireEvent.click(within(projectDialog2).getByRole('button', { name: /all projects/i }));
     const searchInput = screen.getByPlaceholderText(/search chats or projects/i);
     fireEvent.change(searchInput, { target: { value: 'unit tests' } });
     expect(screen.queryByText('Refactor auth middleware')).not.toBeInTheDocument();
