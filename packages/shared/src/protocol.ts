@@ -1,0 +1,83 @@
+export type AgentType = 'agy' | 'claude';
+
+export type ClaudePermissionMode = 'auto' | 'bypassPermissions' | 'plan';
+
+export interface ProjectInfo {
+  name: string;
+  path: string;
+}
+
+export interface ConversationSummary {
+  id: string;
+  agent: AgentType;
+  title: string;
+  cwd: string;
+  updatedAt: string;
+  running: boolean;
+}
+
+export interface ToolCallBlock {
+  id: string;
+  name: string;
+  input: unknown;
+  output?: string;
+  status: 'running' | 'done' | 'error';
+}
+
+export interface QuestionOption {
+  label: string;
+  value: string;
+}
+
+export interface ChatMessage {
+  id: string;
+  role: 'user' | 'assistant';
+  text: string;
+  thinking?: string;
+  toolCalls?: ToolCallBlock[];
+  questionOptions?: QuestionOption[];
+  createdAt: string;
+}
+
+export type StreamEventPayload =
+  | { type: 'session_started'; sessionId: string; conversationId?: string }
+  | { type: 'text_delta'; text: string }
+  | { type: 'thinking_delta'; text: string }
+  | { type: 'tool_use'; id: string; name: string; input: unknown }
+  | { type: 'tool_result'; id: string; output: string; isError?: boolean }
+  | { type: 'question_options'; options: QuestionOption[] }
+  | { type: 'turn_complete'; conversationId?: string; costUsd?: number }
+  | { type: 'error'; message: string }
+  | { type: 'status_change'; status: 'running' | 'idle' };
+
+export interface SequencedEvent {
+  seq: number;
+  timestamp: string;
+  event: StreamEventPayload;
+}
+
+export interface CreateSessionRequest {
+  agent: AgentType;
+  cwd: string;
+  conversationId?: string;
+  permissionMode?: ClaudePermissionMode;
+  model?: string;
+}
+
+export interface CreateSessionResponse {
+  sessionId: string;
+  agent: AgentType;
+  cwd: string;
+  conversationId?: string;
+  status: 'running' | 'idle';
+}
+
+export interface SendMessageRequest {
+  text: string;
+}
+
+export interface HealthResponse {
+  ok: true;
+  version: string;
+  projectsRoot: string;
+}

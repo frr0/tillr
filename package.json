@@ -1,0 +1,19 @@
+{
+  "name": "shellgui",
+  "private": true,
+  "version": "0.1.0",
+  "workspaces": [
+    "packages/*"
+  ],
+  "scripts": {
+    "build": "npm --workspace=@shellgui/shared run build && npm --workspace=@shellgui/daemon run build && npm --workspace=@shellgui/mobile run build",
+    "test": "npm --workspace=@shellgui/shared test && npm --workspace=@shellgui/daemon test && npm --workspace=@shellgui/mobile test",
+    "dev:daemon": "npm --workspace=@shellgui/daemon run dev",
+    "dev:mobile": "npm --workspace=@shellgui/mobile run dev"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "typescript": "^5.7.2",
+    "vitest": "^3.0.5"
+  }
+}

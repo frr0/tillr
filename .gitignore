@@ -1,0 +1,8 @@
+node_modules/
+dist/
+.superpowers/
+*.log
+.DS_Store
+packages/mobile/android/app/build/
+packages/mobile/android/.gradle/
+packages/mobile/android/local.properties
