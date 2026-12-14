@@ -59,4 +59,29 @@ describe('SessionsScreen', () => {
       permissionMode: 'auto',
     });
   });
+
+  it('filters conversations by search text and project selector', () => {
+    render(
+      <SessionsScreen
+        conversations={conversations}
+        projects={projects}
+        loading={false}
+        onRefresh={() => {}}
+        onOpenConversation={() => {}}
+        onCreateSession={() => {}}
+        onOpenSettings={() => {}}
+      />,
+    );
+
+    const projectSelect = screen.getByLabelText(/filter by project/i);
+    fireEvent.change(projectSelect, { target: { value: 'app1' } });
+    expect(screen.getByText('Refactor auth middleware')).toBeInTheDocument();
+    expect(screen.queryByText('Add unit tests')).not.toBeInTheDocument();
+
+    fireEvent.change(projectSelect, { target: { value: '' } });
+    const searchInput = screen.getByPlaceholderText(/cerca chat o progetto/i);
+    fireEvent.change(searchInput, { target: { value: 'unit tests' } });
+    expect(screen.queryByText('Refactor auth middleware')).not.toBeInTheDocument();
+    expect(screen.getByText('Add unit tests')).toBeInTheDocument();
+  });
 });

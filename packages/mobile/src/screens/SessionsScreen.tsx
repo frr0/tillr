@@ -47,14 +47,20 @@ export function SessionsScreen({
   onOpenSettings,
 }: SessionsScreenProps) {
   const [filter, setFilter] = useState<'all' | AgentType>('all');
+  const [projectFilter, setProjectFilter] = useState('');
   const [query, setQuery] = useState('');
   const [internalSheet, setInternalSheet] = useState(false);
   const showNewSheet = controlledSheet ?? internalSheet;
   const setShowNewSheet = onShowNewSheetChange ?? setInternalSheet;
 
+  const availableProjects = Array.from(
+    new Set(conversations.map((c) => projectNameFromCwd(c.cwd)).filter(Boolean)),
+  ).sort((a, b) => a.localeCompare(b));
+
   const q = query.trim().toLowerCase();
   const visible = conversations.filter((c) => {
     if (filter !== 'all' && c.agent !== filter) return false;
+    if (projectFilter && projectNameFromCwd(c.cwd) !== projectFilter) return false;
     if (!q) return true;
     return c.title.toLowerCase().includes(q) || c.cwd.toLowerCase().includes(q);
   });
@@ -99,20 +105,36 @@ export function SessionsScreen({
         </div>
 
         <div className="flex items-center gap-2">
-          {(['all', 'agy', 'claude'] as const).map((chip) => (
-            <button
-              key={chip}
-              type="button"
-              onClick={() => setFilter(chip)}
-              className={`px-3.5 py-1.5 rounded-full text-xs font-medium transition-all ${
-                filter === chip
-                  ? 'bg-[#d97757] text-white shadow-sm shadow-[#d97757]/20'
-                  : 'bg-[#21201e] text-zinc-400 border border-white/[0.06] hover:text-zinc-200'
-              }`}
-            >
-              {chip === 'all' ? 'All' : chip}
-            </button>
-          ))}
+          <div className="flex items-center gap-1.5 shrink-0">
+            {(['all', 'agy', 'claude'] as const).map((chip) => (
+              <button
+                key={chip}
+                type="button"
+                onClick={() => setFilter(chip)}
+                className={`px-3 py-1.5 rounded-full text-xs font-medium transition-all ${
+                  filter === chip
+                    ? 'bg-[#d97757] text-white shadow-sm shadow-[#d97757]/20'
+                    : 'bg-[#21201e] text-zinc-400 border border-white/[0.06] hover:text-zinc-200'
+                }`}
+              >
+                {chip === 'all' ? 'All' : chip}
+              </button>
+            ))}
+          </div>
+
+          <select
+            aria-label="Filter by project"
+            value={projectFilter}
+            onChange={(e) => setProjectFilter(e.target.value)}
+            className="ml-auto min-w-0 max-w-[160px] truncate rounded-full bg-[#21201e] border border-white/[0.06] px-3 py-1.5 text-xs text-zinc-300 focus:outline-none focus:border-[#d97757]/60"
+          >
+            <option value="">Tutti i progetti</option>
+            {availableProjects.map((name) => (
+              <option key={name} value={name}>
+                {name}
+              </option>
+            ))}
+          </select>
         </div>
       </div>
 
