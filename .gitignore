@@ -2,6 +2,7 @@ node_modules/
 dist/
 .superpowers/
 *.log
+*.tsbuildinfo
 .DS_Store
 packages/mobile/android/app/build/
 packages/mobile/android/.gradle/
