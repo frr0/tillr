@@ -138,3 +138,59 @@ export interface AuthTicketResponse {
   ticket: string;
   expiresInMs: number;
 }
+
+export type PowerReadingSource = 'battery-discharge' | 'apu-ppt' | 'fallback';
+
+export interface SystemMetricsResponse {
+  timestamp: string;
+  hostname: string;
+  uptimeSeconds: number;
+  cpu: {
+    usagePercent: number | null;
+    cores: number;
+    loadAvg: [number, number, number];
+  };
+  memory: {
+    usedBytes: number;
+    totalBytes: number;
+    usedPercent: number;
+  };
+  temperatures: {
+    cpuC: number | null;
+    gpuC: number | null;
+    nvmeC: number | null;
+  };
+  fanRpm: number | null;
+  battery: {
+    present: boolean;
+    acOnline: boolean | null;
+    status: string | null;
+    capacityPercent: number | null;
+    powerWatts: number | null;
+  };
+  power: {
+    currentWatts: number;
+    apuWatts: number | null;
+    overheadWatts: number;
+    source: PowerReadingSource;
+  };
+  energy: {
+    pricePerKwh: number;
+    todayKey: string;
+    todayKwh: number;
+    todayCostEur: number;
+    todaySeconds: number;
+    monthKey: string;
+    monthKwh: number;
+    monthCostEur: number;
+    monthSeconds: number;
+    projectedDayCostEur: number;
+    projectedMonthCostEur: number;
+  };
+}
+
+export interface UpdateEnergySettingsRequest {
+  pricePerKwh?: number;
+  overheadWatts?: number;
+  reset?: 'today' | 'month' | 'all';
+}

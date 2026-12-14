@@ -14,6 +14,7 @@ import type {
   HealthResponse,
   ImageAttachment,
   SendMessageRequest,
+  UpdateEnergySettingsRequest,
 } from '@shellgui/shared';
 import type { DaemonConfig } from './config.js';
 import { isAllowedOrigin, TicketStore, verifyBearerToken } from './auth.js';
@@ -26,10 +27,12 @@ import {
 } from './history/index.js';
 import { SessionManager, SessionNotFoundError, TooManySessionsError } from './sessions/sessionManager.js';
 import { QuotaService } from './quota.js';
+import { SystemMonitor } from './systemMonitor.js';
 
 export interface ServerDeps {
   config: DaemonConfig;
   sessionManager: SessionManager;
+  systemMonitor?: SystemMonitor;
   brainDir?: string;
   claudeProjectsDir?: string;
   maxAuthFailuresPerMin?: number;
@@ -41,6 +44,7 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
   const maxAuthFailures = deps.maxAuthFailuresPerMin ?? 20;
   const maxConcurrentExec = deps.maxConcurrentExec ?? 4;
   const quotaService = new QuotaService();
+  const systemMonitor = deps.systemMonitor ?? new SystemMonitor();
   const ticketStore = new TicketStore();
   const authFailures = new Map<string, number[]>();
   let activeExecCount = 0;
@@ -152,6 +156,44 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
   app.get('/api/quota', async (request) => {
     const query = request.query as { refresh?: string };
     return quotaService.getQuota(query.refresh === '1' || query.refresh === 'true');
+  });
+
+  app.get('/api/system', async () => {
+    return systemMonitor.getMetrics();
+  });
+
+  app.patch('/api/system/energy', async (request, reply) => {
+    const body = request.body as Partial<UpdateEnergySettingsRequest> | undefined;
+    if (!body || typeof body !== 'object') {
+      return reply.code(400).send({ error: 'Invalid energy settings payload' });
+    }
+    if (
+      body.pricePerKwh !== undefined &&
+      (typeof body.pricePerKwh !== 'number' ||
+        !Number.isFinite(body.pricePerKwh) ||
+        body.pricePerKwh < 0 ||
+        body.pricePerKwh > 100)
+    ) {
+      return reply.code(400).send({ error: 'Invalid pricePerKwh' });
+    }
+    if (
+      body.overheadWatts !== undefined &&
+      (typeof body.overheadWatts !== 'number' ||
+        !Number.isFinite(body.overheadWatts) ||
+        body.overheadWatts < 0 ||
+        body.overheadWatts > 500)
+    ) {
+      return reply.code(400).send({ error: 'Invalid overheadWatts' });
+    }
+    if (
+      body.reset !== undefined &&
+      body.reset !== 'today' &&
+      body.reset !== 'month' &&
+      body.reset !== 'all'
+    ) {
+      return reply.code(400).send({ error: 'Invalid reset scope' });
+    }
+    return systemMonitor.updateSettings(body);
   });
 
   app.get('/api/apk', async (_request, reply) => {
@@ -373,6 +415,7 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
 
   app.addHook('onClose', async () => {
     sessionManager.shutdownAll();
+    await systemMonitor.stop();
   });
 
   return app;

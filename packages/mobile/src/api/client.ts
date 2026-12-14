@@ -13,6 +13,8 @@ import type {
   ProjectInfo,
   QuotaResponse,
   SequencedEvent,
+  SystemMetricsResponse,
+  UpdateEnergySettingsRequest,
 } from '@shellgui/shared';
 
 export interface ConnectionConfig {
@@ -122,6 +124,17 @@ export class ShellGuiClient {
 
   getQuota(refresh = false): Promise<QuotaResponse> {
     return this.request<QuotaResponse>(refresh ? '/api/quota?refresh=1' : '/api/quota');
+  }
+
+  getSystemMetrics(): Promise<SystemMetricsResponse> {
+    return this.request<SystemMetricsResponse>('/api/system');
+  }
+
+  updateEnergySettings(req: UpdateEnergySettingsRequest): Promise<SystemMetricsResponse> {
+    return this.request<SystemMetricsResponse>('/api/system/energy', {
+      method: 'PATCH',
+      body: JSON.stringify(req),
+    });
   }
 
   execCommand(req: ExecRequest): Promise<ExecResponse> {

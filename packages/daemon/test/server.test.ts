@@ -6,6 +6,7 @@ import type { FastifyInstance } from 'fastify';
 import type { StreamEventPayload } from '@shellgui/shared';
 import type { AgentAdapter, AgentProcess } from '../src/adapters/types.js';
 import { SessionManager } from '../src/sessions/sessionManager.js';
+import { SystemMonitor } from '../src/systemMonitor.js';
 import { buildServer } from '../src/server.js';
 
 class EchoAdapter implements AgentAdapter {
@@ -52,6 +53,7 @@ describe('daemon HTTP/WS server', () => {
         projectsRoot: tmpDir,
       },
       sessionManager,
+      systemMonitor: new SystemMonitor({ statePath: path.join(tmpDir, 'energy.json') }),
       brainDir: path.join(tmpDir, 'brain'),
       claudeProjectsDir: path.join(tmpDir, 'claude'),
     });
@@ -323,5 +325,38 @@ describe('daemon HTTP/WS server', () => {
     } finally {
       await limitedApp.close();
     }
+  });
+
+  it('serves PC metrics on GET /api/system and updates energy settings on PATCH /api/system/energy', async () => {
+    const sysRes = await app.inject({
+      method: 'GET',
+      url: '/api/system',
+      headers: { authorization: `Bearer ${token}` },
+    });
+    expect(sysRes.statusCode).toBe(200);
+    const metrics = sysRes.json();
+    expect(metrics.memory.totalBytes).toBeGreaterThan(0);
+    expect(metrics.power.currentWatts).toBeGreaterThan(0);
+    expect(metrics.energy.pricePerKwh).toBe(0.25);
+
+    const patchRes = await app.inject({
+      method: 'PATCH',
+      url: '/api/system/energy',
+      headers: { authorization: `Bearer ${token}` },
+      payload: { pricePerKwh: 0.35, overheadWatts: 7, reset: 'today' },
+    });
+    expect(patchRes.statusCode).toBe(200);
+    const updated = patchRes.json();
+    expect(updated.energy.pricePerKwh).toBe(0.35);
+    expect(updated.power.overheadWatts).toBe(7);
+    expect(updated.energy.todayKwh).toBe(0);
+
+    const badPatch = await app.inject({
+      method: 'PATCH',
+      url: '/api/system/energy',
+      headers: { authorization: `Bearer ${token}` },
+      payload: { pricePerKwh: -1 },
+    });
+    expect(badPatch.statusCode).toBe(400);
   });
 });

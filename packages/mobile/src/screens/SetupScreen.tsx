@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { parsePairingUri } from '@shellgui/shared';
 import { CheckCircle2, AlertCircle, Wifi, Bell, Download } from 'lucide-react';
 import { ShellGuiClient, type ConnectionConfig } from '../api/client';
+import { SystemStatusCard } from '../components/SystemStatusCard';
 import { getNotificationPermission, sendTestNotification } from '../notifications';
 import { formatAppVersion } from '../version';
 
@@ -109,7 +110,7 @@ export function SetupScreen({ initialConfig, onConnected }: SetupScreenProps) {
   };
 
   return (
-    <div className="min-h-full flex flex-col justify-center px-5 py-8 safe-top safe-bottom bg-[#171715]">
+    <div className="h-full overflow-y-auto px-5 py-8 safe-top safe-bottom bg-[#171715]">
       <div className="max-w-md w-full mx-auto space-y-6">
         <div className="space-y-2">
           <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-[#d97757]/15 text-[#e8967a] text-xs font-medium ring-1 ring-inset ring-[#d97757]/25">
@@ -122,6 +123,10 @@ export function SetupScreen({ initialConfig, onConnected }: SetupScreenProps) {
             <span className="text-zinc-200">claude</span> sessions.
           </p>
         </div>
+
+        {initialConfig?.host && initialConfig?.token && (
+          <SystemStatusCard config={initialConfig} />
+        )}
 
         <form onSubmit={handleConnect} className="space-y-4">
           <div>
