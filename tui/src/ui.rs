@@ -46,14 +46,19 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     app.layout.header = root[0];
     draw_header(frame, app, root[0]);
 
-    let body = Layout::default()
-        .direction(Direction::Horizontal)
-        .constraints([Constraint::Length(34), Constraint::Min(40)])
-        .split(root[1]);
+    if app.show_sidebar {
+        let body = Layout::default()
+            .direction(Direction::Horizontal)
+            .constraints([Constraint::Length(34), Constraint::Min(40)])
+            .split(root[1]);
 
-    app.layout.sidebar = body[0];
-    draw_sidebar(frame, app, body[0]);
-    draw_chat_area(frame, app, body[1]);
+        app.layout.sidebar = body[0];
+        draw_sidebar(frame, app, body[0]);
+        draw_chat_area(frame, app, body[1]);
+    } else {
+        app.layout.sidebar = Rect::default();
+        draw_chat_area(frame, app, root[1]);
+    }
     draw_footer(frame, app, root[2]);
 
     app.layout.modal = None;
@@ -724,7 +729,7 @@ fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
             Style::default().fg(theme::TEXT_PRIMARY),
         ),
         Span::styled(
-            format!("  │  [y/Y] Copy  [{mouse_badge}]  [n] New  [m] Model  [!] Exec  [s] Sys  [?] Help  [q] Quit"),
+            format!("  │  [b] Sidebar  [y/Y] Copy  [{mouse_badge}]  [n] New  [m] Model  [!] Exec  [s] Sys  [?] Help  [q] Quit"),
             Style::default().fg(theme::TEXT_DIM),
         ),
     ]);
@@ -1030,7 +1035,7 @@ fn draw_help_modal(frame: &mut Frame) -> Rect {
         Line::from("   y / Y                   Copy last reply / last code block to clipboard"),
         Line::from("   M · Shift+Drag          Toggle mouse capture / select text directly"),
         Line::from("   Click / Scroll          Select chats, focus panes, scroll, close modals"),
-        Line::from("   n  New chat · f  Filter agent · m  Model · c  Chrome · t  Details"),
+        Line::from("   b  Sidebar · n  New chat · f  Filter agent · m  Model · c  Chrome · t  Details"),
         Line::from("   1..9  Quick replies · !  Quick Terminal · s  System/Energy"),
         Line::from("   x / Ctrl+C  Cancel turn · r  Refresh · q  Quit"),
     ];

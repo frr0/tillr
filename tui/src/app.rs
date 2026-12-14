@@ -142,6 +142,7 @@ pub struct App {
 
     pub should_quit: bool,
     pub mouse_captured: bool,
+    pub show_sidebar: bool,
     pub focus: Focus,
     pub modal: Option<Modal>,
 
@@ -193,6 +194,7 @@ impl App {
             stream_handle: None,
             should_quit: false,
             mouse_captured: true,
+            show_sidebar: true,
             focus: Focus::Sidebar,
             modal: None,
             daemon_online: false,
@@ -1044,15 +1046,35 @@ impl App {
                 self.focus = match self.focus {
                     Focus::Sidebar => Focus::Chat,
                     Focus::Chat => Focus::Composer,
-                    Focus::Composer => Focus::Sidebar,
+                    Focus::Composer => {
+                        if self.show_sidebar {
+                            Focus::Sidebar
+                        } else {
+                            Focus::Chat
+                        }
+                    }
                 };
             }
             (KeyCode::BackTab, _) => {
                 self.focus = match self.focus {
                     Focus::Sidebar => Focus::Composer,
-                    Focus::Chat => Focus::Sidebar,
+                    Focus::Chat => {
+                        if self.show_sidebar {
+                            Focus::Sidebar
+                        } else {
+                            Focus::Composer
+                        }
+                    }
                     Focus::Composer => Focus::Chat,
                 };
+            }
+            (KeyCode::Char('b'), KeyModifiers::NONE) => {
+                self.show_sidebar = !self.show_sidebar;
+                if self.show_sidebar {
+                    self.focus = Focus::Sidebar;
+                } else if self.focus == Focus::Sidebar {
+                    self.focus = Focus::Chat;
+                }
             }
             // Vim insert-mode entry into Composer
             (KeyCode::Char('i'), KeyModifiers::NONE) => {
@@ -1084,6 +1106,7 @@ impl App {
                 self.composer_cursor = self.composer.chars().count();
             }
             (KeyCode::Char('/'), _) => {
+                self.show_sidebar = true;
                 self.searching = true;
                 self.focus = Focus::Sidebar;
             }
@@ -1248,7 +1271,9 @@ impl App {
                 self.pending_key = Some('g');
             }
             (KeyCode::Char('h'), KeyModifiers::NONE) | (KeyCode::Left, _) => {
-                self.focus = Focus::Sidebar;
+                if self.show_sidebar {
+                    self.focus = Focus::Sidebar;
+                }
             }
             (KeyCode::Char('l'), KeyModifiers::NONE) | (KeyCode::Right, _) => {
                 self.focus = Focus::Composer;
