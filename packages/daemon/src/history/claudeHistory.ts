@@ -97,6 +97,15 @@ export async function listClaudeConversations(
         }
 
         if (!firstTitle) continue;
+        // Skip utility /usage polling sessions saved by older claude --print /usage calls
+        if (
+          firstTitle.startsWith('<command-name>/usage</command-name>') ||
+          firstTitle.startsWith('<command-name>/') ||
+          firstTitle.toLowerCase() === 'usage' ||
+          firstTitle.toLowerCase() === '/usage'
+        ) {
+          continue;
+        }
         summaries.push({
           id,
           agent: 'claude',

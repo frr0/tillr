@@ -58,11 +58,12 @@ export function parseClaudeUsage(output: string): ParsedQuota {
 
 async function fetchSingleQuota(
   binary: string,
+  args: string[],
   parser: (out: string) => ParsedQuota,
 ): Promise<AgentQuota> {
   const updatedAt = new Date().toISOString();
   try {
-    const { stdout } = await execFileAsync(binary, ['--print', '/usage'], {
+    const { stdout } = await execFileAsync(binary, args, {
       timeout: 15000,
       env: { ...process.env, FORCE_COLOR: '0' },
     });
@@ -91,8 +92,8 @@ export class QuotaService {
     if (this.inflight) return this.inflight;
 
     this.inflight = Promise.all([
-      fetchSingleQuota('agy', parseAgyUsage),
-      fetchSingleQuota('claude', parseClaudeUsage),
+      fetchSingleQuota('agy', ['--print', '/usage'], parseAgyUsage),
+      fetchSingleQuota('claude', ['--no-session-persistence', '--print', '/usage'], parseClaudeUsage),
     ])
       .then(([agy, claude]) => {
         const value: QuotaResponse = { agy, claude };

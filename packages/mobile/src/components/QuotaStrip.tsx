@@ -31,6 +31,17 @@ function MeterRow({ label, value }: { label: string; value: number | null }) {
   );
 }
 
+function formatShortReset(raw?: string): string | null {
+  if (!raw) return null;
+  // "2026-12-16 11:10 CET" -> "16/12 11:10"
+  const iso = /^(\d{4})-(\d{2})-(\d{2})\s+(\d{2}:\d{2})/.exec(raw.trim());
+  if (iso) {
+    return `${iso[3]}/${iso[2]} ${iso[4]}`;
+  }
+  // "Dec 15, 4am (Europe/Rome)" -> "Dec 15, 4am"
+  return raw.replace(/\s*\([^)]*\)\s*/g, '').replace(/\s+[A-Z]{2,5}$/, '').trim() || null;
+}
+
 export function HomeQuotaBar({ quota }: { quota: QuotaResponse | null }) {
   if (!quota) return null;
 
@@ -49,21 +60,29 @@ export function HomeQuotaBar({ quota }: { quota: QuotaResponse | null }) {
 
   return (
     <div className="grid grid-cols-2 gap-2 px-4 pt-3">
-      {cards.map(({ agent, data, badgeClass }) => (
-        <div
-          key={agent}
-          className="rounded-2xl bg-[#21201e] border border-white/[0.06] px-3 py-2.5 space-y-1.5"
-        >
-          <div className="flex items-center justify-between">
-            <span className={`text-[11px] font-semibold uppercase tracking-wide ${badgeClass}`}>
-              {agent}
-            </span>
-            <span className="text-[10px] text-zinc-500">residuo</span>
+      {cards.map(({ agent, data, badgeClass }) => {
+        const weeklyReset = formatShortReset(data.weeklyResets);
+        return (
+          <div
+            key={agent}
+            className="rounded-2xl bg-[#21201e] border border-white/[0.06] px-3 py-2.5 space-y-1.5"
+          >
+            <div className="flex items-center justify-between">
+              <span className={`text-[11px] font-semibold uppercase tracking-wide ${badgeClass}`}>
+                {agent}
+              </span>
+              <span className="text-[10px] text-zinc-500">residuo</span>
+            </div>
+            <MeterRow label="5h" value={data.fiveHourRemaining} />
+            <MeterRow label="7g" value={data.weeklyRemaining} />
+            {weeklyReset && (
+              <div className="text-[10px] text-zinc-500 truncate pt-0.5">
+                Reset 7g: <span className="text-zinc-400">{weeklyReset}</span>
+              </div>
+            )}
           </div>
-          <MeterRow label="5h" value={data.fiveHourRemaining} />
-          <MeterRow label="7g" value={data.weeklyRemaining} />
-        </div>
-      ))}
+        );
+      })}
     </div>
   );
 }

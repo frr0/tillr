@@ -117,6 +117,20 @@ describe('conversation history readers', () => {
         }),
       ].join('\n') + '\n',
     );
+
+    // Create a utility /usage claude session that must be hidden from the list
+    await fs.writeFile(
+      path.join(claudeProj, 'claude-usage-noise.jsonl'),
+      JSON.stringify({
+        type: 'user',
+        cwd: '/home/francesco/Progetti/shellgui/packages/daemon',
+        timestamp: '2026-12-14T11:00:00Z',
+        message: {
+          role: 'user',
+          content: '<command-name>/usage</command-name> <command-message>usage</command-message>',
+        },
+      }) + '\n',
+    );
   });
 
   afterEach(async () => {
