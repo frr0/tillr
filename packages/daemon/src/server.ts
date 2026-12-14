@@ -32,7 +32,7 @@ export interface ServerDeps {
 export function buildServer(deps: ServerDeps): FastifyInstance {
   const { config, sessionManager, brainDir, claudeProjectsDir } = deps;
   const quotaService = new QuotaService();
-  const app = Fastify({ logger: false });
+  const app = Fastify({ logger: false, bodyLimit: 20 * 1024 * 1024 });
 
   app.register(cors, { origin: true });
   app.register(websocket);
@@ -180,11 +180,13 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
   app.post('/api/sessions/:id/messages', async (request, reply) => {
     const { id } = request.params as { id: string };
     const body = request.body as SendMessageRequest;
-    if (!body || typeof body.text !== 'string' || !body.text.trim()) {
-      return reply.code(400).send({ error: 'Message text is required' });
+    const hasText = typeof body?.text === 'string' && body.text.trim().length > 0;
+    const hasImages = Array.isArray(body?.images) && body.images.length > 0;
+    if (!body || (!hasText && !hasImages)) {
+      return reply.code(400).send({ error: 'Message text or image is required' });
     }
     try {
-      sessionManager.sendMessage(id, body.text);
+      sessionManager.sendMessage(id, body.text ?? '', body.images);
       return reply.code(202).send({ ok: true });
     } catch (err) {
       if (err instanceof SessionNotFoundError) {

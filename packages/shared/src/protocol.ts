@@ -29,10 +29,17 @@ export interface QuestionOption {
   value: string;
 }
 
+export interface ImageAttachment {
+  name: string;
+  mimeType: string;
+  dataBase64: string;
+}
+
 export interface ChatMessage {
   id: string;
   role: 'user' | 'assistant';
   text: string;
+  images?: ImageAttachment[];
   thinking?: string;
   toolCalls?: ToolCallBlock[];
   questionOptions?: QuestionOption[];
@@ -74,6 +81,7 @@ export interface CreateSessionResponse {
 
 export interface SendMessageRequest {
   text: string;
+  images?: ImageAttachment[];
 }
 
 export interface HealthResponse {

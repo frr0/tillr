@@ -4,6 +4,7 @@ import type {
   ClaudePermissionMode,
   CreateSessionRequest,
   CreateSessionResponse,
+  ImageAttachment,
   SequencedEvent,
   StreamEventPayload,
 } from '@shellgui/shared';
@@ -149,13 +150,13 @@ export class SessionManager {
     }
   }
 
-  sendMessage(sessionId: string, text: string): void {
+  sendMessage(sessionId: string, text: string, images?: ImageAttachment[]): void {
     const session = this.sessions.get(sessionId);
     if (!session) throw new SessionNotFoundError(sessionId);
     const proc = this.ensureProcess(session);
     session.status = 'running';
     this.pushEvent(session, { type: 'status_change', status: 'running' });
-    proc.sendUserMessage(text);
+    proc.sendUserMessage(text, images);
   }
 
   cancelTurn(sessionId: string): boolean {

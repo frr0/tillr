@@ -7,6 +7,7 @@ import type {
   ExecRequest,
   ExecResponse,
   HealthResponse,
+  ImageAttachment,
   ProjectInfo,
   QuotaResponse,
   SequencedEvent,
@@ -139,10 +140,10 @@ export class ShellGuiClient {
     });
   }
 
-  sendMessage(sessionId: string, text: string): Promise<{ ok: boolean }> {
+  sendMessage(sessionId: string, text: string, images?: ImageAttachment[]): Promise<{ ok: boolean }> {
     return this.request<{ ok: boolean }>(`/api/sessions/${encodeURIComponent(sessionId)}/messages`, {
       method: 'POST',
-      body: JSON.stringify({ text }),
+      body: JSON.stringify({ text, images }),
     });
   }
 

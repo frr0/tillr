@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import type { AgentQuota, AgentType, ChatMessage, SequencedEvent } from '@shellgui/shared';
+import type { AgentQuota, AgentType, ChatMessage, ImageAttachment, SequencedEvent } from '@shellgui/shared';
 import { ArrowLeft, Terminal, WifiOff } from 'lucide-react';
 import type { ShellGuiClient, StreamConnectionStatus } from '../api/client';
 import { MessageBubble } from '../components/MessageBubble';
@@ -157,7 +157,7 @@ export function ChatScreen({
     autoScrollRef.current = distanceFromBottom < 80;
   };
 
-  const handleSend = async (text: string) => {
+  const handleSend = async (text: string, images?: ImageAttachment[]) => {
     setErrorBanner(null);
     autoScrollRef.current = true;
     const optimisticId = `user-${Date.now()}`;
@@ -167,11 +167,16 @@ export function ChatScreen({
         id: optimisticId,
         role: 'user',
         text,
+        images,
         createdAt: new Date().toISOString(),
       },
     ]);
     try {
-      await client.sendMessage(sessionId, text);
+      if (images && images.length > 0) {
+        await client.sendMessage(sessionId, text, images);
+      } else {
+        await client.sendMessage(sessionId, text);
+      }
     } catch (err) {
       setMessages((prev) => prev.filter((m) => m.id !== optimisticId));
       setErrorBanner((err as Error).message || 'Failed to send message');

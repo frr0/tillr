@@ -1,5 +1,8 @@
 import { execFile, spawn } from 'node:child_process';
-import type { AgentType, QuestionOption, StreamEventPayload } from '@shellgui/shared';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import type { AgentType, ImageAttachment, QuestionOption, StreamEventPayload } from '@shellgui/shared';
 import { NdjsonLineSplitter } from './ndjsonLineSplitter.js';
 import type { AgentProcess } from './types.js';
 
@@ -338,20 +341,61 @@ export function spawnStreamJsonProcess(
     for (const cb of exitListeners) cb(code, signal);
   });
 
+  const saveImagesToTmp = (images: ImageAttachment[]): string[] => {
+    const dir = path.join(os.tmpdir(), 'shellgui-uploads');
+    fs.mkdirSync(dir, { recursive: true });
+    return images.map((img, idx) => {
+      const ext = img.mimeType.includes('png')
+        ? '.png'
+        : img.mimeType.includes('webp')
+          ? '.webp'
+          : '.jpg';
+      const safeBase = img.name.replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 40) || `image_${idx}`;
+      const filename = `${Date.now()}-${idx}-${safeBase}${safeBase.endsWith(ext) ? '' : ext}`;
+      const fullPath = path.join(dir, filename);
+      fs.writeFileSync(fullPath, Buffer.from(img.dataBase64, 'base64'));
+      return fullPath;
+    });
+  };
+
   return {
-    sendUserMessage(text: string) {
+    sendUserMessage(text: string, images?: ImageAttachment[]) {
       if (closed || child.stdin.destroyed || child.stdin.writableEnded) return;
       lastUserText = text;
       sawTextDelta = false;
       sawThinkingDelta = false;
-      if (protocol === 'agy' && AGY_CLI_SLASH_CMD.test(text.trim())) {
+      if (protocol === 'agy' && (!images || images.length === 0) && AGY_CLI_SLASH_CMD.test(text.trim())) {
         runAgyOneShotSlash(text.trim());
         return;
       }
-      const payload =
-        protocol === 'agy'
-          ? JSON.stringify({ event: 'user', message: { content: text } })
-          : JSON.stringify({ type: 'user', message: { role: 'user', content: text } });
+
+      let payload: string;
+      if (protocol === 'agy') {
+        let content = text;
+        if (images && images.length > 0) {
+          const paths = saveImagesToTmp(images);
+          const refs = paths
+            .map((p) => `[Attached image: ${p} — inspect this image file with read_file]`)
+            .join('\n');
+          content = content ? `${content}\n\n${refs}` : refs;
+        }
+        payload = JSON.stringify({ event: 'user', message: { content } });
+      } else if (images && images.length > 0) {
+        const blocks: Record<string, unknown>[] = images.map((img) => ({
+          type: 'image',
+          source: {
+            type: 'base64',
+            media_type: img.mimeType || 'image/jpeg',
+            data: img.dataBase64,
+          },
+        }));
+        if (text.trim()) {
+          blocks.push({ type: 'text', text });
+        }
+        payload = JSON.stringify({ type: 'user', message: { role: 'user', content: blocks } });
+      } else {
+        payload = JSON.stringify({ type: 'user', message: { role: 'user', content: text } });
+      }
       child.stdin.write(payload + '\n');
     },
     cancel() {

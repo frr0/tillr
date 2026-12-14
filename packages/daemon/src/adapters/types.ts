@@ -1,4 +1,4 @@
-import type { AgentType, ClaudePermissionMode, StreamEventPayload } from '@shellgui/shared';
+import type { AgentType, ClaudePermissionMode, ImageAttachment, StreamEventPayload } from '@shellgui/shared';
 
 export interface SpawnOptions {
   cwd: string;
@@ -9,7 +9,7 @@ export interface SpawnOptions {
 }
 
 export interface AgentProcess {
-  sendUserMessage(text: string): void;
+  sendUserMessage(text: string, images?: ImageAttachment[]): void;
   cancel(): void;
   kill(): void;
   onEvent(cb: (ev: StreamEventPayload) => void): void;

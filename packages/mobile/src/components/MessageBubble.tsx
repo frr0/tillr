@@ -64,8 +64,20 @@ export function MessageBubble({ message, onSelectOption }: MessageBubbleProps) {
   if (message.role === 'user') {
     return (
       <div className="flex justify-end">
-        <div className="max-w-[85%] rounded-3xl rounded-br-md bg-[#2a2926] border border-white/[0.06] text-[#f4f3ee] px-4 py-2.5 text-[15px] leading-relaxed whitespace-pre-wrap break-words shadow-xs">
-          {message.text}
+        <div className="max-w-[85%] space-y-2 rounded-3xl rounded-br-md bg-[#2a2926] border border-white/[0.06] text-[#f4f3ee] px-4 py-2.5 text-[15px] leading-relaxed whitespace-pre-wrap break-words shadow-xs">
+          {message.images && message.images.length > 0 && (
+            <div className="flex flex-wrap gap-1.5">
+              {message.images.map((img, i) => (
+                <img
+                  key={`${img.name}-${i}`}
+                  src={`data:${img.mimeType};base64,${img.dataBase64}`}
+                  alt={img.name}
+                  className="max-h-48 rounded-2xl object-cover border border-white/10"
+                />
+              ))}
+            </div>
+          )}
+          {message.text && <div>{message.text}</div>}
         </div>
       </div>
     );
