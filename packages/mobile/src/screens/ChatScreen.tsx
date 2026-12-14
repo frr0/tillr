@@ -162,34 +162,36 @@ export function ChatScreen({
   };
 
   return (
-    <div className="h-full flex flex-col bg-[#141413] safe-top">
-      <header className="flex items-center gap-3 px-3 py-3 border-b border-zinc-800/80">
+    <div className="h-full flex flex-col bg-[#171715] safe-top">
+      <header className="flex items-center gap-2.5 px-3 py-3 border-b border-white/[0.06] bg-[#171715]/90 backdrop-blur-md">
         <button
           type="button"
           onClick={onBack}
           aria-label="Back"
-          className="p-2 rounded-xl text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800/60"
+          className="w-10 h-10 flex items-center justify-center rounded-full text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.06] active:scale-95 transition-all"
         >
           <ArrowLeft className="w-5 h-5" />
         </button>
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-2">
             <span
-              className={`px-1.5 py-0.5 rounded text-[10px] font-semibold uppercase ${
-                agent === 'agy' ? 'bg-sky-500/15 text-sky-300' : 'bg-amber-500/15 text-amber-300'
+              className={`px-2 py-0.5 rounded-full text-[10px] font-semibold uppercase tracking-wide ${
+                agent === 'agy'
+                  ? 'bg-sky-500/15 text-sky-300 ring-1 ring-inset ring-sky-400/20'
+                  : 'bg-[#d97757]/15 text-[#e8967a] ring-1 ring-inset ring-[#d97757]/25'
               }`}
             >
               {agent}
             </span>
             <span className="text-xs text-zinc-400 truncate">{projectName}</span>
           </div>
-          <h2 className="text-sm font-medium text-[#f5f4ef] truncate">{title}</h2>
+          <h2 className="text-sm font-medium text-[#f4f3ee] truncate mt-0.5">{title}</h2>
         </div>
         <span
           title={streamStatus}
-          className={`w-2.5 h-2.5 rounded-full shrink-0 ${
+          className={`w-2.5 h-2.5 rounded-full shrink-0 mr-1 ${
             streamStatus === 'connected'
-              ? 'bg-emerald-400'
+              ? 'bg-emerald-400 shadow-sm shadow-emerald-400/40'
               : streamStatus === 'reconnecting'
                 ? 'bg-amber-400 animate-pulse'
                 : 'bg-zinc-600'
@@ -226,11 +228,11 @@ export function ChatScreen({
               <MessageBubble key={msg.id} message={msg} onSelectOption={handleSend} />
             ))}
             {running && (
-              <div className="flex items-center gap-2.5 py-1 text-xs text-zinc-400">
+              <div className="inline-flex items-center gap-2.5 px-3.5 py-2 rounded-full bg-[#21201e] border border-white/[0.06] text-xs text-zinc-300">
                 <span className="inline-flex items-center gap-1">
-                  <span className="w-1.5 h-1.5 rounded-full bg-amber-400 animate-bounce [animation-delay:-0.3s]" />
-                  <span className="w-1.5 h-1.5 rounded-full bg-amber-400 animate-bounce [animation-delay:-0.15s]" />
-                  <span className="w-1.5 h-1.5 rounded-full bg-amber-400 animate-bounce" />
+                  <span className="w-1.5 h-1.5 rounded-full bg-[#d97757] animate-bounce [animation-delay:-0.3s]" />
+                  <span className="w-1.5 h-1.5 rounded-full bg-[#d97757] animate-bounce [animation-delay:-0.15s]" />
+                  <span className="w-1.5 h-1.5 rounded-full bg-[#d97757] animate-bounce" />
                 </span>
                 <span>Sta rispondendo...</span>
               </div>

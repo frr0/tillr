@@ -35,14 +35,15 @@ export function NewChatSheet({ projects, onClose, onCreate }: NewChatSheetProps)
       aria-label="New Agent Session"
       className="fixed inset-0 z-50 flex items-end bg-black/60 backdrop-blur-xs"
     >
-      <div className="w-full max-w-lg mx-auto rounded-t-3xl bg-[#1c1c1a] border-t border-zinc-800 p-5 safe-bottom space-y-5">
+      <div className="w-full max-w-lg mx-auto rounded-t-3xl bg-[#21201e] border-t border-white/[0.08] px-5 pt-3 pb-6 safe-bottom space-y-5 shadow-2xl">
+        <div className="w-10 h-1 rounded-full bg-zinc-700 mx-auto" />
         <div className="flex items-center justify-between">
-          <h2 className="text-lg font-semibold text-[#f5f4ef]">New Agent Session</h2>
+          <h2 className="text-lg font-semibold text-[#f4f3ee]">New Agent Session</h2>
           <button
             type="button"
             onClick={onClose}
             aria-label="Close"
-            className="p-2 rounded-full text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800"
+            className="w-9 h-9 flex items-center justify-center rounded-full text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.06]"
           >
             <X className="w-5 h-5" />
           </button>
@@ -137,7 +138,7 @@ export function NewChatSheet({ projects, onClose, onCreate }: NewChatSheetProps)
 
           <button
             type="submit"
-            className="w-full rounded-xl bg-amber-600 hover:bg-amber-500 py-3.5 text-sm font-semibold text-white transition-colors"
+            className="w-full rounded-2xl bg-[#d97757] hover:bg-[#e08364] active:scale-[0.99] py-3.5 text-sm font-semibold text-white transition-all"
           >
             Start Chat
           </button>

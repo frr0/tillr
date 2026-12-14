@@ -53,14 +53,14 @@ export function SetupScreen({ initialConfig, onConnected }: SetupScreenProps) {
   };
 
   return (
-    <div className="min-h-full flex flex-col justify-center px-5 py-8 safe-top safe-bottom bg-[#141413]">
+    <div className="min-h-full flex flex-col justify-center px-5 py-8 safe-top safe-bottom bg-[#171715]">
       <div className="max-w-md w-full mx-auto space-y-6">
         <div className="space-y-2">
-          <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-amber-500/15 text-amber-400 text-xs font-medium">
+          <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-[#d97757]/15 text-[#e8967a] text-xs font-medium ring-1 ring-inset ring-[#d97757]/25">
             <Wifi className="w-3.5 h-3.5" />
             Tailscale Agent Client
           </div>
-          <h1 className="text-2xl font-semibold tracking-tight text-[#f5f4ef]">ShellGUI</h1>
+          <h1 className="text-2xl font-semibold tracking-tight text-[#f4f3ee]">ShellGUI</h1>
           <p className="text-sm text-zinc-400">
             Connect to your PC daemon over Tailscale to run <span className="text-zinc-200">agy</span> and{' '}
             <span className="text-zinc-200">claude</span> sessions.
@@ -133,7 +133,7 @@ export function SetupScreen({ initialConfig, onConnected }: SetupScreenProps) {
           <button
             type="submit"
             disabled={testing}
-            className="w-full rounded-xl bg-amber-600 hover:bg-amber-500 active:bg-amber-700 disabled:opacity-50 py-3.5 text-sm font-semibold text-white transition-colors"
+            className="w-full rounded-2xl bg-[#d97757] hover:bg-[#e08364] active:scale-[0.99] disabled:opacity-50 py-3.5 text-sm font-semibold text-white transition-all"
           >
             {testing ? 'Connecting...' : 'Test & Connect'}
           </button>

@@ -64,7 +64,7 @@ export function MessageBubble({ message, onSelectOption }: MessageBubbleProps) {
   if (message.role === 'user') {
     return (
       <div className="flex justify-end">
-        <div className="max-w-[85%] rounded-2xl rounded-br-sm bg-[#2b2a27] text-[#f5f4ef] px-4 py-2.5 text-[15px] leading-relaxed whitespace-pre-wrap break-words">
+        <div className="max-w-[85%] rounded-3xl rounded-br-md bg-[#2a2926] border border-white/[0.06] text-[#f4f3ee] px-4 py-2.5 text-[15px] leading-relaxed whitespace-pre-wrap break-words shadow-xs">
           {message.text}
         </div>
       </div>

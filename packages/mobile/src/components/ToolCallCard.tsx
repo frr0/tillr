@@ -21,22 +21,22 @@ export function ToolCallCard({ tool }: ToolCallCardProps) {
   const summary = summarizeInput(tool.input);
 
   return (
-    <div className="rounded-xl bg-[#1b1b19] border border-zinc-800/90 overflow-hidden text-xs">
+    <div className="rounded-2xl bg-[#21201e] border border-white/[0.06] overflow-hidden text-xs">
       <button
         type="button"
         onClick={() => setExpanded((v) => !v)}
-        className="w-full flex items-center gap-2 px-3 py-2.5 text-left hover:bg-zinc-800/40 transition-colors"
+        className="w-full flex items-center gap-2 px-3.5 py-2.5 text-left hover:bg-white/[0.03] transition-colors"
       >
         {expanded ? (
           <ChevronDown className="w-3.5 h-3.5 text-zinc-500 shrink-0" />
         ) : (
           <ChevronRight className="w-3.5 h-3.5 text-zinc-500 shrink-0" />
         )}
-        <Wrench className="w-3.5 h-3.5 text-amber-400/80 shrink-0" />
+        <Wrench className="w-3.5 h-3.5 text-[#d97757] shrink-0" />
         <span className="font-medium text-zinc-200 shrink-0">{tool.name}</span>
         {summary && <span className="text-zinc-500 truncate flex-1 font-mono">{summary}</span>}
         <span className="ml-auto shrink-0">
-          {tool.status === 'running' && <Loader2 className="w-3.5 h-3.5 text-amber-400 animate-spin" />}
+          {tool.status === 'running' && <Loader2 className="w-3.5 h-3.5 text-[#d97757] animate-spin" />}
           {tool.status === 'done' && <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />}
           {tool.status === 'error' && <AlertCircle className="w-3.5 h-3.5 text-red-400" />}
         </span>
