@@ -8,6 +8,8 @@ interface SessionsScreenProps {
   projects: ProjectInfo[];
   loading: boolean;
   error?: string | null;
+  showNewSheet?: boolean;
+  onShowNewSheetChange?: (open: boolean) => void;
   onRefresh: () => void;
   onOpenConversation: (conv: ConversationSummary) => void;
   onCreateSession: (req: CreateSessionRequest) => void;
@@ -25,13 +27,17 @@ export function SessionsScreen({
   projects,
   loading,
   error,
+  showNewSheet: controlledSheet,
+  onShowNewSheetChange,
   onRefresh,
   onOpenConversation,
   onCreateSession,
   onOpenSettings,
 }: SessionsScreenProps) {
   const [filter, setFilter] = useState<'all' | AgentType>('all');
-  const [showNewSheet, setShowNewSheet] = useState(false);
+  const [internalSheet, setInternalSheet] = useState(false);
+  const showNewSheet = controlledSheet ?? internalSheet;
+  const setShowNewSheet = onShowNewSheetChange ?? setInternalSheet;
 
   const visible = conversations.filter((c) => (filter === 'all' ? true : c.agent === filter));
 

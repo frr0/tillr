@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { App as CapacitorApp } from '@capacitor/app';
 import type {
   AgentType,
   ChatMessage,
@@ -29,6 +30,10 @@ export function App() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [activeChat, setActiveChat] = useState<ActiveChat | null>(null);
+  const [showNewSheet, setShowNewSheet] = useState(false);
+
+  const stateRef = useRef({ activeChat, showSetup, showNewSheet, client });
+  stateRef.current = { activeChat, showSetup, showNewSheet, client };
 
   useEffect(() => {
     loadConnectionConfig().then((saved) => {
@@ -56,6 +61,35 @@ export function App() {
       setLoading(false);
     }
   }, []);
+
+  useEffect(() => {
+    let handle: { remove: () => Promise<void> } | null = null;
+    CapacitorApp.addListener('backButton', () => {
+      const { activeChat: chat, showSetup: setup, showNewSheet: sheet, client: c } = stateRef.current;
+      if (sheet) {
+        setShowNewSheet(false);
+        return;
+      }
+      if (chat) {
+        setActiveChat(null);
+        if (c) refreshData(c);
+        return;
+      }
+      if (setup && c) {
+        setShowSetup(false);
+        return;
+      }
+      CapacitorApp.minimizeApp().catch(() => {});
+    })
+      .then((h) => {
+        handle = h;
+      })
+      .catch(() => {});
+
+    return () => {
+      handle?.remove().catch(() => {});
+    };
+  }, [refreshData]);
 
   useEffect(() => {
     if (client && !showSetup) {
@@ -140,6 +174,8 @@ export function App() {
       projects={projects}
       loading={loading}
       error={error}
+      showNewSheet={showNewSheet}
+      onShowNewSheetChange={setShowNewSheet}
       onRefresh={() => refreshData(client)}
       onOpenConversation={handleOpenConversation}
       onCreateSession={handleCreateSession}

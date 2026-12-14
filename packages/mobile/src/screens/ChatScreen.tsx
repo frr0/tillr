@@ -123,7 +123,7 @@ export function ChatScreen({
     if (autoScrollRef.current && listRef.current) {
       listRef.current.scrollTop = listRef.current.scrollHeight;
     }
-  }, [messages]);
+  }, [messages, running]);
 
   const handleScroll = () => {
     const el = listRef.current;
@@ -215,15 +215,27 @@ export function ChatScreen({
         onScroll={handleScroll}
         className="flex-1 overflow-y-auto px-4 py-4 space-y-5"
       >
-        {messages.length === 0 ? (
+        {messages.length === 0 && !running ? (
           <div className="text-center py-16 text-zinc-500 text-sm">
             Send a prompt to start working with <span className="text-zinc-300">{agent}</span> in{' '}
             <span className="text-zinc-300">{projectName}</span>.
           </div>
         ) : (
-          messages.map((msg) => (
-            <MessageBubble key={msg.id} message={msg} onSelectOption={handleSend} />
-          ))
+          <>
+            {messages.map((msg) => (
+              <MessageBubble key={msg.id} message={msg} onSelectOption={handleSend} />
+            ))}
+            {running && (
+              <div className="flex items-center gap-2.5 py-1 text-xs text-zinc-400">
+                <span className="inline-flex items-center gap-1">
+                  <span className="w-1.5 h-1.5 rounded-full bg-amber-400 animate-bounce [animation-delay:-0.3s]" />
+                  <span className="w-1.5 h-1.5 rounded-full bg-amber-400 animate-bounce [animation-delay:-0.15s]" />
+                  <span className="w-1.5 h-1.5 rounded-full bg-amber-400 animate-bounce" />
+                </span>
+                <span>Sta rispondendo...</span>
+              </div>
+            )}
+          </>
         )}
       </div>
 
