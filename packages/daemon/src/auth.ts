@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 
-export function verifyBearerToken(expected: string, headerOrToken: string | undefined): boolean {
-  if (!expected || !headerOrToken) return false;
+export function verifyBearerToken(expected: string, headerOrToken: unknown): boolean {
+  if (!expected || typeof headerOrToken !== 'string' || !headerOrToken) return false;
   const raw = headerOrToken.startsWith('Bearer ')
     ? headerOrToken.slice('Bearer '.length).trim()
     : headerOrToken.trim();

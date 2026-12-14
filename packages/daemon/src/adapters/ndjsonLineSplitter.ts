@@ -1,8 +1,11 @@
+import { StringDecoder } from 'node:string_decoder';
+
 export class NdjsonLineSplitter {
   private buffer = '';
+  private decoder = new StringDecoder('utf8');
 
   push(chunk: string | Buffer): string[] {
-    this.buffer += typeof chunk === 'string' ? chunk : chunk.toString('utf8');
+    this.buffer += typeof chunk === 'string' ? chunk : this.decoder.write(chunk);
     const lines: string[] = [];
     let idx: number;
     while ((idx = this.buffer.indexOf('\n')) !== -1) {
@@ -16,6 +19,7 @@ export class NdjsonLineSplitter {
   }
 
   flush(): string[] {
+    this.buffer += this.decoder.end();
     const rest = this.buffer.trim();
     this.buffer = '';
     return rest ? [rest] : [];

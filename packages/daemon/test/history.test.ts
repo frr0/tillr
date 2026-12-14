@@ -38,17 +38,25 @@ describe('conversation history readers', () => {
           type: 'PLANNER_RESPONSE',
           created_at: '2026-12-14T09:00:05Z',
           thinking: 'Let me inspect auth.ts',
-          tool_calls: [{ id: 'tc1', name: 'read_file', arguments: { Path: '/tmp/auth.ts' } }],
+          tool_calls: [
+            { name: 'read_file', args: { Path: '/tmp/auth.ts' } },
+            { name: 'read_file', args: { Path: '/tmp/user.ts' } },
+          ],
         }),
         JSON.stringify({
           step_index: 2,
           type: 'GENERIC',
           created_at: '2026-12-14T09:00:06Z',
-          tool_call_id: 'tc1',
           content: 'export const ok = true;',
         }),
         JSON.stringify({
           step_index: 3,
+          type: 'GENERIC',
+          created_at: '2026-12-14T09:00:07Z',
+          content: 'export const user = true;',
+        }),
+        JSON.stringify({
+          step_index: 4,
           type: 'PLANNER_RESPONSE',
           created_at: '2026-12-14T09:00:10Z',
           content: 'I fixed the login bug.',
@@ -63,6 +71,13 @@ describe('conversation history readers', () => {
       path.join(claudeProj, 'claude-conv-1.jsonl'),
       [
         JSON.stringify({ type: 'mode', mode: 'auto', sessionId: 'claude-conv-1' }),
+        JSON.stringify({
+          type: 'user',
+          isMeta: true,
+          cwd: '/home/francesco/Progetti/demo',
+          timestamp: '2026-12-14T09:59:59Z',
+          message: { role: 'user', content: 'INTERNAL META CAVEAT' },
+        }),
         'truncated json {',
         JSON.stringify({
           type: 'user',
@@ -122,11 +137,22 @@ describe('conversation history readers', () => {
     expect(msgs[1].text).toBe('I fixed the login bug.');
     expect(msgs[1].thinking).toContain('Let me inspect auth.ts');
     expect(msgs[1].toolCalls?.[0]).toMatchObject({
-      id: 'tc1',
       name: 'read_file',
+      input: { Path: '/tmp/auth.ts' },
       output: 'export const ok = true;',
       status: 'done',
     });
+    expect(msgs[1].toolCalls?.[1]).toMatchObject({
+      name: 'read_file',
+      input: { Path: '/tmp/user.ts' },
+      output: 'export const user = true;',
+      status: 'done',
+    });
+  });
+
+  it('rejects path traversal in conversation IDs', async () => {
+    expect(await readAgyConversation('../escape', brainDir)).toEqual([]);
+    expect(await readClaudeConversation('../../etc/passwd', claudeDir)).toEqual([]);
   });
 
   it('lists and reads claude conversations while skipping metadata and malformed lines', async () => {

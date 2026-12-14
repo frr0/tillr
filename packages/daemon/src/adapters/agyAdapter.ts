@@ -24,6 +24,6 @@ export class AgyAdapter implements AgentAdapter {
   }
 
   spawn(opts: SpawnOptions): AgentProcess {
-    return spawnStreamJsonProcess(opts.binary ?? 'agy', this.buildArgs(opts), opts.cwd);
+    return spawnStreamJsonProcess(opts.binary ?? 'agy', this.buildArgs(opts), opts.cwd, 'agy');
   }
 }

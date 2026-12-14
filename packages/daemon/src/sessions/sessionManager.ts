@@ -52,6 +52,22 @@ export class SessionManager {
 
   async createSession(req: CreateSessionRequest): Promise<CreateSessionResponse> {
     const validCwd = await validateProjectCwd(req.cwd);
+
+    // Re-attach to an existing active session matching agent + conversationId
+    if (req.conversationId) {
+      for (const existing of this.sessions.values()) {
+        if (existing.agent === req.agent && existing.conversationId === req.conversationId) {
+          return {
+            sessionId: existing.sessionId,
+            agent: existing.agent,
+            cwd: existing.cwd,
+            conversationId: existing.conversationId,
+            status: existing.status,
+          };
+        }
+      }
+    }
+
     const sessionId = crypto.randomUUID();
 
     const session: ManagedSession = {
@@ -69,7 +85,6 @@ export class SessionManager {
     };
 
     this.sessions.set(sessionId, session);
-    this.ensureProcess(session);
 
     return {
       sessionId,
@@ -149,15 +164,15 @@ export class SessionManager {
     if (!session.process) return false;
 
     const targetProc = session.process;
+    // Detach immediately so any subsequent sendMessage spawns a fresh process via --resume
+    session.process = null;
     targetProc.cancel();
     session.status = 'idle';
     this.pushEvent(session, { type: 'status_change', status: 'idle' });
 
     if (session.cancelTimer) clearTimeout(session.cancelTimer);
     session.cancelTimer = setTimeout(() => {
-      if (session.process === targetProc) {
-        targetProc.kill();
-      }
+      targetProc.kill();
     }, this.cancelGraceMs);
     return true;
   }

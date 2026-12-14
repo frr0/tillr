@@ -1,6 +1,7 @@
 import type { AgentType, ConversationSummary } from '@shellgui/shared';
 import {
   defaultAgyBrainDir,
+  isValidConversationId,
   listAgyConversations,
   readAgyConversation,
 } from './agyHistory.js';
@@ -12,6 +13,7 @@ import {
 
 export {
   defaultAgyBrainDir,
+  isValidConversationId,
   listAgyConversations,
   readAgyConversation,
   defaultClaudeProjectsDir,

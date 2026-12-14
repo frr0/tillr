@@ -2,14 +2,18 @@ import { describe, it, expect, vi } from 'vitest';
 import { ShellGuiClient, isAllowedTailscaleHost } from '../src/api/client';
 
 describe('isAllowedTailscaleHost', () => {
-  it('allows localhost, Tailscale 100.64.0.0/10, and *.ts.net hosts', () => {
+  it('allows localhost, Tailscale 100.64.0.0/10, and *.ts.net hosts and blocks authority injection', () => {
     expect(isAllowedTailscaleHost('127.0.0.1')).toBe(true);
     expect(isAllowedTailscaleHost('localhost')).toBe(true);
+    expect(isAllowedTailscaleHost('::1')).toBe(true);
+    expect(isAllowedTailscaleHost('[::1]')).toBe(true);
     expect(isAllowedTailscaleHost('100.64.0.1')).toBe(true);
     expect(isAllowedTailscaleHost('100.127.255.254')).toBe(true);
     expect(isAllowedTailscaleHost('my-pc.tail1234.ts.net')).toBe(true);
     expect(isAllowedTailscaleHost('example.com')).toBe(false);
     expect(isAllowedTailscaleHost('8.8.8.8')).toBe(false);
+    expect(isAllowedTailscaleHost('evil.com#.ts.net')).toBe(false);
+    expect(isAllowedTailscaleHost('100.64.0.1@evil.com?.ts.net')).toBe(false);
   });
 });
 

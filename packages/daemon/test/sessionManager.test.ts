@@ -97,20 +97,24 @@ describe('SessionManager', () => {
     const sm = new SessionManager({ claude: adapter, agy: adapter }, { cancelGraceMs: 20 });
 
     const session = await sm.createSession({ agent: 'claude', cwd: tmpDir });
+    sm.sendMessage(session.sessionId, 'long task');
     const firstProc = adapter.lastProcess!;
     firstProc.emit({ type: 'session_started', sessionId: 'conv-7', conversationId: 'conv-7' });
 
-    sm.sendMessage(session.sessionId, 'long task');
     expect(sm.cancelTurn(session.sessionId)).toBe(true);
     expect(firstProc.cancelled).toBe(true);
 
-    await new Promise((r) => setTimeout(r, 40));
-    expect(firstProc.killed).toBe(true);
-    firstProc.triggerExit(null, 'SIGTERM');
+    // Re-attaching to the same conversationId returns the existing session instead of spawning a duplicate
+    const reattached = await sm.createSession({ agent: 'claude', cwd: tmpDir, conversationId: 'conv-7' });
+    expect(reattached.sessionId).toBe(session.sessionId);
 
+    // Sending a follow-up message immediately (even before old proc finishes exiting) spawns a fresh process with conversationId
     sm.sendMessage(session.sessionId, 'follow up');
     expect(adapter.spawnCalls).toHaveLength(2);
     expect(adapter.spawnCalls[1].conversationId).toBe('conv-7');
     expect(adapter.lastProcess!.sentMessages).toEqual(['follow up']);
+
+    await new Promise((r) => setTimeout(r, 40));
+    expect(firstProc.killed).toBe(true);
   });
 });

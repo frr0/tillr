@@ -101,10 +101,13 @@ export function MessageBubble({ message, onSelectOption }: MessageBubbleProps) {
       )}
 
       {message.text && (
-        <div className="prose prose-invert prose-sm max-w-none break-words [&_p]:my-1.5 [&_ul]:my-1.5 [&_ol]:my-1.5 [&_li]:my-0.5 [&_a]:text-amber-400">
+        <div className="max-w-none break-words space-y-2 [&_h1]:text-lg [&_h1]:font-semibold [&_h2]:text-base [&_h2]:font-semibold [&_h3]:text-sm [&_h3]:font-semibold [&_p]:my-1.5 [&_ul]:list-disc [&_ul]:pl-5 [&_ul]:my-1.5 [&_ol]:list-decimal [&_ol]:pl-5 [&_ol]:my-1.5 [&_li]:my-0.5 [&_blockquote]:border-l-2 [&_blockquote]:border-zinc-700 [&_blockquote]:pl-3 [&_blockquote]:text-zinc-400 [&_table]:w-full [&_table]:border-collapse [&_th]:border [&_th]:border-zinc-800 [&_th]:px-2 [&_th]:py-1 [&_th]:text-left [&_td]:border [&_td]:border-zinc-800 [&_td]:px-2 [&_td]:py-1 [&_a]:text-amber-400 [&_a]:underline">
           <ReactMarkdown
             remarkPlugins={[remarkGfm]}
             components={{
+              pre({ children }) {
+                return <>{children}</>;
+              },
               code({ className, children, ...rest }) {
                 const isBlock = Boolean(className) || String(children).includes('\n');
                 if (isBlock) {

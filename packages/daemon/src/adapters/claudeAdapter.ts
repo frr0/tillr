@@ -26,6 +26,6 @@ export class ClaudeAdapter implements AgentAdapter {
   }
 
   spawn(opts: SpawnOptions): AgentProcess {
-    return spawnStreamJsonProcess(opts.binary ?? 'claude', this.buildArgs(opts), opts.cwd);
+    return spawnStreamJsonProcess(opts.binary ?? 'claude', this.buildArgs(opts), opts.cwd, 'claude');
   }
 }

@@ -81,10 +81,17 @@ export async function listAgyConversations(
   return summaries.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
 }
 
+const SAFE_CONVERSATION_ID = /^[a-zA-Z0-9._-]+$/;
+
+export function isValidConversationId(id: string): boolean {
+  return SAFE_CONVERSATION_ID.test(id) && !id.includes('..');
+}
+
 export async function readAgyConversation(
   id: string,
   brainDir: string = defaultAgyBrainDir(),
 ): Promise<ChatMessage[]> {
+  if (!isValidConversationId(id)) return [];
   const transcriptPath = path.join(brainDir, id, '.system_generated', 'logs', 'transcript.jsonl');
   let raw: string;
   try {
@@ -142,7 +149,7 @@ export async function readAgyConversation(
           const block: ToolCallBlock = {
             id: tcId,
             name: String(tc.name ?? 'tool'),
-            input: tc.arguments ?? tc.input ?? {},
+            input: tc.args ?? tc.arguments ?? tc.input ?? {},
             status: 'done',
           };
           currentAssistant.toolCalls.push(block);
@@ -156,6 +163,7 @@ export async function readAgyConversation(
       const tcId = typeof item.tool_call_id === 'string' ? item.tool_call_id : undefined;
       const target =
         (tcId ? toolMap.get(tcId) : undefined) ??
+        currentAssistant?.toolCalls?.find((tc) => tc.output === undefined) ??
         currentAssistant?.toolCalls?.[currentAssistant.toolCalls.length - 1];
       if (target) {
         target.output = item.content;

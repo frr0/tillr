@@ -92,6 +92,36 @@ describe('daemon HTTP/WS server', () => {
       payload: { agent: 'claude', cwd: path.join(tmpDir, 'does-not-exist') },
     });
     expect(badSession.statusCode).toBe(400);
+
+    // Non-string cwd, invalid permissionMode, flag injection in model, duplicate token query, path traversal
+    const nonStringCwd = await app.inject({
+      method: 'POST',
+      url: '/api/sessions',
+      headers: { authorization: `Bearer ${token}` },
+      payload: { agent: 'claude', cwd: 123 },
+    });
+    expect(nonStringCwd.statusCode).toBe(400);
+
+    const badMode = await app.inject({
+      method: 'POST',
+      url: '/api/sessions',
+      headers: { authorization: `Bearer ${token}` },
+      payload: { agent: 'claude', cwd: path.join(tmpDir, 'projA'), permissionMode: 'hacked' },
+    });
+    expect(badMode.statusCode).toBe(400);
+
+    const dupToken = await app.inject({
+      method: 'GET',
+      url: `/api/health?token=${token}&token=other`,
+    });
+    expect(dupToken.statusCode).toBe(401);
+
+    const traversal = await app.inject({
+      method: 'GET',
+      url: '/api/conversations/agy/..%2Fescape',
+      headers: { authorization: `Bearer ${token}` },
+    });
+    expect(traversal.statusCode).toBe(400);
   });
 
   it('creates a session, sends a message, and streams events via WebSocket with sinceSeq replay', async () => {

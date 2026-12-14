@@ -7,6 +7,7 @@ interface SessionsScreenProps {
   conversations: ConversationSummary[];
   projects: ProjectInfo[];
   loading: boolean;
+  error?: string | null;
   onRefresh: () => void;
   onOpenConversation: (conv: ConversationSummary) => void;
   onCreateSession: (req: CreateSessionRequest) => void;
@@ -23,6 +24,7 @@ export function SessionsScreen({
   conversations,
   projects,
   loading,
+  error,
   onRefresh,
   onOpenConversation,
   onCreateSession,
@@ -76,6 +78,12 @@ export function SessionsScreen({
           </button>
         ))}
       </div>
+
+      {error && (
+        <div className="mx-4 mb-2 rounded-xl bg-red-500/15 border border-red-500/20 px-3.5 py-2 text-xs text-red-300">
+          {error}
+        </div>
+      )}
 
       <main className="flex-1 overflow-y-auto px-4 pb-24 space-y-2.5">
         {visible.length === 0 ? (

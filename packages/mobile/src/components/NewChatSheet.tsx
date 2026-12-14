@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { AgentType, ClaudePermissionMode, CreateSessionRequest, ProjectInfo } from '@shellgui/shared';
 import { X, Folder, Sparkles, Terminal } from 'lucide-react';
 
@@ -12,6 +12,12 @@ export function NewChatSheet({ projects, onClose, onCreate }: NewChatSheetProps)
   const [agent, setAgent] = useState<AgentType>('agy');
   const [cwd, setCwd] = useState(projects[0]?.path ?? '');
   const [permissionMode, setPermissionMode] = useState<ClaudePermissionMode>('auto');
+
+  useEffect(() => {
+    if (!cwd && projects[0]?.path) {
+      setCwd(projects[0].path);
+    }
+  }, [cwd, projects]);
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();

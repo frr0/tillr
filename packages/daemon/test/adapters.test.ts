@@ -18,6 +18,19 @@ describe('NdjsonLineSplitter', () => {
     lines.push(...splitter.push('2}\n{"c":3}\n'));
     expect(lines).toEqual(['{"a":1}', '{"b":2}', '{"c":3}']);
   });
+
+  it('preserves multi-byte UTF-8 characters split across Buffer chunks', () => {
+    const splitter = new NdjsonLineSplitter();
+    const full = Buffer.from('{"text":"ciao 🚀 — è"}\n', 'utf8');
+    // Split right in the middle of the 4-byte rocket emoji
+    const splitIdx = full.indexOf(0xf0) + 2;
+    const part1 = full.subarray(0, splitIdx);
+    const part2 = full.subarray(splitIdx);
+
+    expect(splitter.push(part1)).toEqual([]);
+    const lines = splitter.push(part2);
+    expect(lines).toEqual(['{"text":"ciao 🚀 — è"}']);
+  });
 });
 
 describe('AgentAdapter argument building', () => {
@@ -80,13 +93,19 @@ describe('AgentAdapter argument building', () => {
   });
 });
 
-describe('AgentAdapter live streaming with fake CLI', () => {
+describe('AgentAdapter live streaming with fake CLIs', () => {
   let tmpDir: string;
-  let fakeScript: string;
 
   beforeEach(async () => {
     tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'shellgui-fake-cli-'));
-    fakeScript = path.join(tmpDir, 'fake-agent.mjs');
+  });
+
+  afterEach(async () => {
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  });
+
+  it('streams claude events across split chunks without duplicating thinking or crashing on noise', async () => {
+    const fakeScript = path.join(tmpDir, 'fake-claude.mjs');
     await fs.writeFile(
       fakeScript,
       `#!/usr/bin/env node
@@ -99,18 +118,25 @@ const rl = readline.createInterface({ input: process.stdin });
 rl.on('line', (line) => {
   const msg = JSON.parse(line);
   const text = msg.message?.content ?? '';
+  process.stdout.write(JSON.stringify({
+    type: 'stream_event',
+    event: { type: 'content_block_delta', delta: { type: 'thinking_delta', thinking: 'hmm' } },
+  }) + '\\n');
   const delta1 = JSON.stringify({
     type: 'stream_event',
     event: { type: 'content_block_delta', delta: { type: 'text_delta', text: 'Echo: ' + text } },
   });
-  // Deliberately split JSON across two writes
   process.stdout.write(delta1.slice(0, 20));
   setTimeout(() => {
     process.stdout.write(delta1.slice(20) + '\\n');
     process.stdout.write(JSON.stringify({
       type: 'assistant',
       message: {
-        content: [{ type: 'tool_use', id: 't1', name: 'Read', input: { file_path: 'a.ts' } }],
+        content: [
+          { type: 'thinking', thinking: 'hmm' },
+          { type: 'text', text: 'Echo: ' + text },
+          { type: 'tool_use', id: 't1', name: 'Read', input: { file_path: 'a.ts' } },
+        ],
       },
     }) + '\\n');
     process.stdout.write(JSON.stringify({
@@ -130,13 +156,7 @@ rl.on('line', (line) => {
 `,
       { mode: 0o755 },
     );
-  });
 
-  afterEach(async () => {
-    await fs.rm(tmpDir, { recursive: true, force: true });
-  });
-
-  it('streams normalized events across split chunks and ignores non-JSON noise', async () => {
     const adapter = new ClaudeAdapter();
     const proc = adapter.spawn({ cwd: tmpDir, binary: fakeScript });
     const events: StreamEventPayload[] = [];
@@ -154,10 +174,96 @@ rl.on('line', (line) => {
 
     expect(events).toEqual([
       { type: 'session_started', sessionId: 'conv-123', conversationId: 'conv-123' },
+      { type: 'thinking_delta', text: 'hmm' },
       { type: 'text_delta', text: 'Echo: hello world' },
       { type: 'tool_use', id: 't1', name: 'Read', input: { file_path: 'a.ts' } },
       { type: 'tool_result', id: 't1', output: 'file body', isError: false },
       { type: 'turn_complete', conversationId: 'conv-123', costUsd: 0.01 },
     ]);
+  });
+
+  it('speaks agy 1.5.30 event-keyed stream-json protocol on stdin and stdout', async () => {
+    const fakeAgy = path.join(tmpDir, 'fake-agy.mjs');
+    await fs.writeFile(
+      fakeAgy,
+      `#!/usr/bin/env node
+import readline from 'node:readline';
+
+process.stdout.write(JSON.stringify({ event: 'init', init: { conversation_id: 'agy-99' } }) + '\\n');
+const rl = readline.createInterface({ input: process.stdin });
+rl.on('line', (line) => {
+  const msg = JSON.parse(line);
+  if (msg.event !== 'user') {
+    process.stdout.write(JSON.stringify({ event: 'result', result: { status: 'error', error: 'missing event field' } }) + '\\n');
+    return;
+  }
+  const text = msg.message?.content ?? '';
+  process.stdout.write(JSON.stringify({ event: 'step_update', step_update: { text_delta: 'Agy: ' + text } }) + '\\n');
+  process.stdout.write(JSON.stringify({ event: 'step_update', step_update: { tool_info: { id: 'tc1', name: 'read_file', args: { Path: 'x.ts' } } } }) + '\\n');
+  process.stdout.write(JSON.stringify({ event: 'result', result: { status: 'success', conversation_id: 'agy-99' } }) + '\\n');
+});
+`,
+      { mode: 0o755 },
+    );
+
+    const adapter = new AgyAdapter();
+    const proc = adapter.spawn({ cwd: tmpDir, binary: fakeAgy });
+    const events: StreamEventPayload[] = [];
+    const done = new Promise<void>((resolve) => {
+      proc.onEvent((ev) => {
+        events.push(ev);
+        if (ev.type === 'turn_complete') resolve();
+      });
+    });
+
+    proc.sendUserMessage('ping');
+    await done;
+    proc.kill();
+
+    expect(events).toEqual([
+      { type: 'session_started', sessionId: 'agy-99', conversationId: 'agy-99' },
+      { type: 'text_delta', text: 'Agy: ping' },
+      { type: 'tool_use', id: 'tc1', name: 'read_file', input: { Path: 'x.ts' } },
+      { type: 'turn_complete', conversationId: 'agy-99', costUsd: undefined },
+    ]);
+  });
+
+  it('escalates from SIGINT to SIGTERM when child ignores SIGINT and handles ENOENT without crashing', async () => {
+    const stubborn = path.join(tmpDir, 'stubborn.mjs');
+    await fs.writeFile(
+      stubborn,
+      `#!/usr/bin/env node
+process.on('SIGINT', () => {});
+process.stdout.write(JSON.stringify({ type: 'system', subtype: 'init', session_id: 'ready' }) + '\\n');
+setInterval(() => {}, 1000);
+`,
+      { mode: 0o755 },
+    );
+
+    const adapter = new ClaudeAdapter();
+    const proc = adapter.spawn({ cwd: tmpDir, binary: stubborn });
+    const ready = new Promise<void>((resolve) => {
+      proc.onEvent((ev) => {
+        if (ev.type === 'session_started') resolve();
+      });
+    });
+    const exited = new Promise<NodeJS.Signals | null>((resolve) => {
+      proc.onExit((_code, signal) => resolve(signal));
+    });
+
+    await ready;
+    proc.cancel(); // sends SIGINT (ignored)
+    await new Promise((r) => setTimeout(r, 30));
+    proc.kill(); // MUST still send SIGTERM despite SIGINT already sent
+
+    expect(await exited).toBe('SIGTERM');
+
+    // ENOENT binary should fire onExit and not throw EPIPE on sendUserMessage
+    const missingProc = adapter.spawn({ cwd: tmpDir, binary: path.join(tmpDir, 'does-not-exist-bin') });
+    const missingClosed = new Promise<void>((resolve) => {
+      missingProc.onExit(() => resolve());
+    });
+    missingProc.sendUserMessage('should not crash');
+    await missingClosed;
   });
 });

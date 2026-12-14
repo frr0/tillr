@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import type { QuestionOption, StreamEventPayload } from '@shellgui/shared';
+import type { AgentType, QuestionOption, StreamEventPayload } from '@shellgui/shared';
 import { NdjsonLineSplitter } from './ndjsonLineSplitter.js';
 import type { AgentProcess } from './types.js';
 
@@ -44,6 +44,7 @@ export function spawnStreamJsonProcess(
   binary: string,
   args: string[],
   cwd: string,
+  protocol: AgentType = 'claude',
 ): AgentProcess {
   const child = spawn(binary, args, {
     cwd,
@@ -54,13 +55,84 @@ export function spawnStreamJsonProcess(
   const eventListeners = new Set<(ev: StreamEventPayload) => void>();
   const exitListeners = new Set<(code: number | null, signal: NodeJS.Signals | null) => void>();
   const splitter = new NdjsonLineSplitter();
-  let sawDeltaThisTurn = false;
+  let sawTextDelta = false;
+  let sawThinkingDelta = false;
+  let closed = false;
 
   const emit = (ev: StreamEventPayload) => {
     for (const cb of eventListeners) cb(ev);
   };
 
+  const handleAgyEvent = (obj: Record<string, unknown>): boolean => {
+    const evType = obj.event;
+    if (typeof evType !== 'string') return false;
+
+    if (evType === 'init') {
+      const init = (obj.init ?? obj) as Record<string, unknown>;
+      const cid = String(init.conversation_id ?? init.session_id ?? '');
+      if (cid) emit({ type: 'session_started', sessionId: cid, conversationId: cid });
+      return true;
+    }
+
+    if (evType === 'step_update') {
+      const upd = (obj.step_update ?? obj) as Record<string, unknown>;
+      if (typeof upd.text_delta === 'string' && upd.text_delta) {
+        sawTextDelta = true;
+        emit({ type: 'text_delta', text: upd.text_delta });
+      }
+      if (typeof upd.thinking_delta === 'string' && upd.thinking_delta) {
+        sawThinkingDelta = true;
+        emit({ type: 'thinking_delta', text: upd.thinking_delta });
+      }
+      if (upd.tool_info && typeof upd.tool_info === 'object') {
+        const ti = upd.tool_info as Record<string, unknown>;
+        const id = String(ti.id ?? ti.tool_call_id ?? `agy-tool-${Date.now()}`);
+        const name = String(ti.name ?? 'tool');
+        const input = ti.args ?? ti.arguments ?? ti.input ?? {};
+        if (ti.output !== undefined || ti.result !== undefined) {
+          emit({
+            type: 'tool_result',
+            id,
+            output: stringifyContent(ti.output ?? ti.result),
+            isError: Boolean(ti.is_error ?? ti.error),
+          });
+        } else {
+          emit({ type: 'tool_use', id, name, input });
+          const opts = extractQuestionOptions(name, input);
+          if (opts) emit({ type: 'question_options', options: opts });
+        }
+      }
+      return true;
+    }
+
+    if (evType === 'result') {
+      const res = (obj.result ?? obj) as Record<string, unknown>;
+      const cid =
+        typeof res.conversation_id === 'string'
+          ? res.conversation_id
+          : typeof res.session_id === 'string'
+            ? res.session_id
+            : undefined;
+      if (res.status === 'error' || res.error) {
+        emit({
+          type: 'error',
+          message: typeof res.error === 'string' ? res.error : 'Agent turn failed',
+        });
+      } else if (!sawTextDelta && typeof res.response === 'string' && res.response) {
+        emit({ type: 'text_delta', text: res.response });
+      }
+      sawTextDelta = false;
+      sawThinkingDelta = false;
+      emit({ type: 'turn_complete', conversationId: cid, costUsd: undefined });
+      return true;
+    }
+
+    return false;
+  };
+
   const handleParsed = (obj: Record<string, unknown>) => {
+    if (handleAgyEvent(obj)) return;
+
     const type = obj.type;
 
     if (type === 'system' && (obj.subtype === 'init' || typeof obj.session_id === 'string')) {
@@ -73,12 +145,18 @@ export function spawnStreamJsonProcess(
 
     if (type === 'stream_event' && obj.event && typeof obj.event === 'object') {
       const inner = obj.event as Record<string, unknown>;
+      if (inner.type === 'message_start') {
+        sawTextDelta = false;
+        sawThinkingDelta = false;
+        return;
+      }
       if (inner.type === 'content_block_delta' && inner.delta && typeof inner.delta === 'object') {
         const delta = inner.delta as Record<string, unknown>;
         if (delta.type === 'text_delta' && typeof delta.text === 'string') {
-          sawDeltaThisTurn = true;
+          sawTextDelta = true;
           emit({ type: 'text_delta', text: delta.text });
         } else if (delta.type === 'thinking_delta' && typeof delta.thinking === 'string') {
+          sawThinkingDelta = true;
           emit({ type: 'thinking_delta', text: delta.thinking });
         }
       }
@@ -86,7 +164,7 @@ export function spawnStreamJsonProcess(
     }
 
     if (type === 'text_delta' && typeof obj.text === 'string') {
-      sawDeltaThisTurn = true;
+      sawTextDelta = true;
       emit({ type: 'text_delta', text: obj.text });
       return;
     }
@@ -96,9 +174,9 @@ export function spawnStreamJsonProcess(
       const content = msg.content;
       if (Array.isArray(content)) {
         for (const block of content as Record<string, unknown>[]) {
-          if (block.type === 'text' && typeof block.text === 'string' && !sawDeltaThisTurn) {
+          if (block.type === 'text' && typeof block.text === 'string' && !sawTextDelta) {
             emit({ type: 'text_delta', text: block.text });
-          } else if (block.type === 'thinking' && typeof block.thinking === 'string' && !sawDeltaThisTurn) {
+          } else if (block.type === 'thinking' && typeof block.thinking === 'string' && !sawThinkingDelta) {
             emit({ type: 'thinking_delta', text: block.thinking });
           } else if (block.type === 'tool_use') {
             const name = String(block.name ?? 'tool');
@@ -111,6 +189,8 @@ export function spawnStreamJsonProcess(
           }
         }
       }
+      sawTextDelta = false;
+      sawThinkingDelta = false;
       return;
     }
 
@@ -132,7 +212,8 @@ export function spawnStreamJsonProcess(
     }
 
     if (type === 'result') {
-      sawDeltaThisTurn = false;
+      sawTextDelta = false;
+      sawThinkingDelta = false;
       const convId =
         typeof obj.session_id === 'string'
           ? obj.session_id
@@ -166,6 +247,10 @@ export function spawnStreamJsonProcess(
     }
   };
 
+  child.stdin.on('error', () => {
+    // Prevent unhandled EPIPE / ERR_STREAM_DESTROYED crashes.
+  });
+
   child.stdout.on('data', (chunk: Buffer) => {
     processLines(splitter.push(chunk));
   });
@@ -178,28 +263,39 @@ export function spawnStreamJsonProcess(
     emit({ type: 'error', message: `Failed to start ${binary}: ${err.message}` });
   });
 
-  child.on('exit', (code, signal) => {
+  child.on('close', (code, signal) => {
+    closed = true;
     processLines(splitter.flush());
     for (const cb of exitListeners) cb(code, signal);
   });
 
   return {
     sendUserMessage(text: string) {
-      sawDeltaThisTurn = false;
-      const payload = JSON.stringify({
-        type: 'user',
-        message: { role: 'user', content: text },
-      });
+      if (closed || child.stdin.destroyed || child.stdin.writableEnded) return;
+      sawTextDelta = false;
+      sawThinkingDelta = false;
+      const payload =
+        protocol === 'agy'
+          ? JSON.stringify({ event: 'user', message: { content: text } })
+          : JSON.stringify({ type: 'user', message: { role: 'user', content: text } });
       child.stdin.write(payload + '\n');
     },
     cancel() {
-      if (!child.killed) {
-        child.kill('SIGINT');
+      if (!closed) {
+        try {
+          child.kill('SIGINT');
+        } catch {
+          // Process already exited.
+        }
       }
     },
     kill() {
-      if (!child.killed) {
-        child.kill('SIGTERM');
+      if (!closed) {
+        try {
+          child.kill('SIGTERM');
+        } catch {
+          // Process already exited.
+        }
       }
     },
     onEvent(cb) {

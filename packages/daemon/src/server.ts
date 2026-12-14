@@ -11,6 +11,7 @@ import type { DaemonConfig } from './config.js';
 import { verifyBearerToken } from './auth.js';
 import { InvalidCwdError, listProjects } from './projects.js';
 import {
+  isValidConversationId,
   listAllConversations,
   readAgyConversation,
   readClaudeConversation,
@@ -32,8 +33,11 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
   app.register(websocket);
 
   app.addHook('onRequest', async (request, reply) => {
-    const query = request.query as Record<string, string | undefined>;
-    const headerOrToken = request.headers.authorization ?? query?.token;
+    const isWsStream = request.url.startsWith('/api/sessions/') && request.url.includes('/stream');
+    const query = request.query as Record<string, unknown>;
+    const headerOrToken = isWsStream
+      ? (request.headers.authorization ?? query?.token)
+      : request.headers.authorization;
     if (!verifyBearerToken(config.authToken, headerOrToken)) {
       return reply.code(401).send({ error: 'Unauthorized' });
     }
@@ -62,6 +66,9 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
 
   app.get('/api/conversations/:agent/:id', async (request, reply) => {
     const params = request.params as { agent: string; id: string };
+    if (!isValidConversationId(params.id)) {
+      return reply.code(400).send({ error: 'Invalid conversation ID' });
+    }
     if (params.agent === 'agy') {
       return readAgyConversation(params.id, brainDir);
     }
@@ -72,12 +79,35 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
   });
 
   app.post('/api/sessions', async (request, reply) => {
-    const body = request.body as CreateSessionRequest;
+    const body = request.body as Partial<CreateSessionRequest> | undefined;
     if (!body || (body.agent !== 'agy' && body.agent !== 'claude')) {
       return reply.code(400).send({ error: 'Invalid agent' });
     }
+    if (typeof body.cwd !== 'string' || !body.cwd.trim()) {
+      return reply.code(400).send({ error: 'cwd must be a non-empty string' });
+    }
+    if (
+      body.permissionMode !== undefined &&
+      body.permissionMode !== 'auto' &&
+      body.permissionMode !== 'bypassPermissions' &&
+      body.permissionMode !== 'plan'
+    ) {
+      return reply.code(400).send({ error: 'Invalid permissionMode' });
+    }
+    if (
+      body.conversationId !== undefined &&
+      (typeof body.conversationId !== 'string' || !isValidConversationId(body.conversationId))
+    ) {
+      return reply.code(400).send({ error: 'Invalid conversationId' });
+    }
+    if (
+      body.model !== undefined &&
+      (typeof body.model !== 'string' || body.model.startsWith('-') || !body.model.trim())
+    ) {
+      return reply.code(400).send({ error: 'Invalid model' });
+    }
     try {
-      const session = await sessionManager.createSession(body);
+      const session = await sessionManager.createSession(body as CreateSessionRequest);
       return reply.code(201).send(session);
     } catch (err) {
       if (err instanceof InvalidCwdError) {

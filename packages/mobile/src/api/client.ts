@@ -28,11 +28,13 @@ export interface ClientOptions {
   reconnectDelayMs?: number;
 }
 
+const TS_NET_HOSTNAME = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*\.ts\.net$/;
+
 export function isAllowedTailscaleHost(host: string): boolean {
   const h = host.trim().toLowerCase();
   if (!h) return false;
-  if (h === 'localhost' || h === '127.0.0.1' || h === '::1') return true;
-  if (h.endsWith('.ts.net')) return true;
+  if (h === 'localhost' || h === '127.0.0.1' || h === '::1' || h === '[::1]') return true;
+  if (TS_NET_HOSTNAME.test(h)) return true;
 
   // Tailscale CGNAT range: 100.64.0.0/10 (100.64.0.0 – 100.127.255.255)
   const ipv4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(h);
@@ -41,6 +43,12 @@ export function isAllowedTailscaleHost(host: string): boolean {
     if (a === 100 && b >= 64 && b <= 127 && c <= 255 && d <= 255) return true;
   }
   return false;
+}
+
+function formatHostForUrl(host: string): string {
+  const h = host.trim();
+  if (h === '::1') return '[::1]';
+  return h;
 }
 
 export class ShellGuiClient {
@@ -63,11 +71,11 @@ export class ShellGuiClient {
   }
 
   private get baseUrl(): string {
-    return `http://${this.config.host}:${this.config.port}`;
+    return `http://${formatHostForUrl(this.config.host)}:${this.config.port}`;
   }
 
   private get wsBaseUrl(): string {
-    return `ws://${this.config.host}:${this.config.port}`;
+    return `ws://${formatHostForUrl(this.config.host)}:${this.config.port}`;
   }
 
   private async request<T>(path: string, init: RequestInit = {}): Promise<T> {

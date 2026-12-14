@@ -27,6 +27,7 @@ export function App() {
   const [conversations, setConversations] = useState<ConversationSummary[]>([]);
   const [projects, setProjects] = useState<ProjectInfo[]>([]);
   const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   const [activeChat, setActiveChat] = useState<ActiveChat | null>(null);
 
   useEffect(() => {
@@ -72,33 +73,43 @@ export function App() {
 
   const handleCreateSession = async (req: CreateSessionRequest) => {
     if (!client) return;
-    const created = await client.createSession(req);
-    setActiveChat({
-      sessionId: created.sessionId,
-      agent: created.agent,
-      cwd: created.cwd,
-      title: `New ${created.agent} chat`,
-      initialMessages: [],
-    });
+    setError(null);
+    try {
+      const created = await client.createSession(req);
+      setActiveChat({
+        sessionId: created.sessionId,
+        agent: created.agent,
+        cwd: created.cwd,
+        title: `New ${created.agent} chat`,
+        initialMessages: [],
+      });
+    } catch (err) {
+      setError((err as Error).message || 'Failed to start session');
+    }
   };
 
   const handleOpenConversation = async (conv: ConversationSummary) => {
     if (!client) return;
-    const [history, session] = await Promise.all([
-      client.getConversation(conv.agent, conv.id),
-      client.createSession({
+    setError(null);
+    try {
+      const [history, session] = await Promise.all([
+        client.getConversation(conv.agent, conv.id),
+        client.createSession({
+          agent: conv.agent,
+          cwd: conv.cwd || projects[0]?.path || '/home/francesco/Progetti',
+          conversationId: conv.id,
+        }),
+      ]);
+      setActiveChat({
+        sessionId: session.sessionId,
         agent: conv.agent,
-        cwd: conv.cwd || projects[0]?.path || '/home/francesco/Progetti',
-        conversationId: conv.id,
-      }),
-    ]);
-    setActiveChat({
-      sessionId: session.sessionId,
-      agent: conv.agent,
-      cwd: session.cwd,
-      title: conv.title,
-      initialMessages: history,
-    });
+        cwd: session.cwd,
+        title: conv.title,
+        initialMessages: history,
+      });
+    } catch (err) {
+      setError((err as Error).message || 'Failed to open conversation');
+    }
   };
 
   if (showSetup || !client) {
@@ -128,6 +139,7 @@ export function App() {
       conversations={conversations}
       projects={projects}
       loading={loading}
+      error={error}
       onRefresh={() => refreshData(client)}
       onOpenConversation={handleOpenConversation}
       onCreateSession={handleCreateSession}

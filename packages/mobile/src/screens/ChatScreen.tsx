@@ -30,17 +30,21 @@ export function ChatScreen({
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const autoScrollRef = useRef(true);
+  const lastSeqRef = useRef(0);
 
   useEffect(() => {
-    const conn = client.connectStream(sessionId, 0, {
+    const conn = client.connectStream(sessionId, lastSeqRef.current, {
       onStatus: setStreamStatus,
       onEvent: (seqEv: SequencedEvent) => {
+        if (seqEv.seq <= lastSeqRef.current) return;
+        lastSeqRef.current = seqEv.seq;
         const ev = seqEv.event;
         if (ev.type === 'status_change') {
           setRunning(ev.status === 'running');
           return;
         }
         if (ev.type === 'error') {
+          setRunning(false);
           setErrorBanner(ev.message);
           return;
         }
@@ -115,10 +119,11 @@ export function ChatScreen({
   const handleSend = async (text: string) => {
     setErrorBanner(null);
     autoScrollRef.current = true;
+    const optimisticId = `user-${Date.now()}`;
     setMessages((prev) => [
       ...prev,
       {
-        id: `user-${Date.now()}`,
+        id: optimisticId,
         role: 'user',
         text,
         createdAt: new Date().toISOString(),
@@ -127,6 +132,7 @@ export function ChatScreen({
     try {
       await client.sendMessage(sessionId, text);
     } catch (err) {
+      setMessages((prev) => prev.filter((m) => m.id !== optimisticId));
       setErrorBanner((err as Error).message || 'Failed to send message');
     }
   };

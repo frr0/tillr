@@ -87,6 +87,7 @@ export async function listClaudeConversations(
         let lastTimestamp = stat.mtime.toISOString();
 
         for (const l of lines) {
+          if (l.isMeta || l.isSidechain) continue;
           if (typeof l.cwd === 'string' && !cwd) cwd = l.cwd;
           if (typeof l.timestamp === 'string') lastTimestamp = l.timestamp;
           if (!firstTitle && l.type === 'user' && l.message && typeof l.message === 'object') {
@@ -113,10 +114,13 @@ export async function listClaudeConversations(
   return summaries.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
 }
 
+const SAFE_CONVERSATION_ID = /^[a-zA-Z0-9._-]+$/;
+
 async function findClaudeTranscript(
   id: string,
   claudeProjectsDir: string,
 ): Promise<string | null> {
+  if (!SAFE_CONVERSATION_ID.test(id) || id.includes('..')) return null;
   let projectDirs;
   try {
     projectDirs = await fs.readdir(claudeProjectsDir, { withFileTypes: true });
@@ -151,6 +155,7 @@ export async function readClaudeConversation(
 
   for (let i = 0; i < lines.length; i++) {
     const item = lines[i];
+    if (item.isMeta || item.isSidechain) continue;
     const msg = item.message as Record<string, unknown> | undefined;
     if (!msg || typeof msg !== 'object') continue;
     const createdAt =
