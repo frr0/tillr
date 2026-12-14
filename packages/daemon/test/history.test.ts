@@ -40,8 +40,8 @@ describe('conversation history readers', () => {
           created_at: '2026-12-14T09:00:05Z',
           thinking: 'Let me inspect auth.ts',
           tool_calls: [
-            { name: 'read_file', args: { Path: '/tmp/auth.ts' } },
-            { name: 'read_file', args: { Path: '/tmp/user.ts' } },
+            { name: 'read_file', args: { Path: '/home/francesco/Progetti/shellgui/auth.ts' } },
+            { name: 'read_file', args: { Path: '/home/francesco/Progetti/shellgui/user.ts' } },
           ],
         }),
         JSON.stringify({
@@ -124,12 +124,13 @@ describe('conversation history readers', () => {
   });
 
   it('lists and reads agy conversations while skipping malformed JSON lines', async () => {
-    const list = await listAgyConversations(brainDir);
+    const list = await listAgyConversations(brainDir, new Set(), '/home/francesco/Progetti');
     expect(list).toHaveLength(1);
     expect(list[0]).toMatchObject({
       id: 'agy-conv-1',
       agent: 'agy',
       title: 'Fix the login bug in auth.ts',
+      cwd: '/home/francesco/Progetti/shellgui',
     });
 
     const msgs = await readAgyConversation('agy-conv-1', brainDir);
@@ -139,13 +140,13 @@ describe('conversation history readers', () => {
     expect(msgs[1].thinking).toContain('Let me inspect auth.ts');
     expect(msgs[1].toolCalls?.[0]).toMatchObject({
       name: 'read_file',
-      input: { Path: '/tmp/auth.ts' },
+      input: { Path: '/home/francesco/Progetti/shellgui/auth.ts' },
       output: 'export const ok = true;',
       status: 'done',
     });
     expect(msgs[1].toolCalls?.[1]).toMatchObject({
       name: 'read_file',
-      input: { Path: '/tmp/user.ts' },
+      input: { Path: '/home/francesco/Progetti/shellgui/user.ts' },
       output: 'export const user = true;',
       status: 'done',
     });

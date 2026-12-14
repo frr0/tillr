@@ -96,7 +96,7 @@ export function App() {
         client.getConversation(conv.agent, conv.id),
         client.createSession({
           agent: conv.agent,
-          cwd: conv.cwd || projects[0]?.path || '/home/francesco/Progetti',
+          cwd: conv.cwd || '/home/francesco/Progetti',
           conversationId: conv.id,
         }),
       ]);

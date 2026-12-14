@@ -46,9 +46,31 @@ function parseJsonLines(raw: string): Record<string, unknown>[] {
   return items;
 }
 
+function inferCwdFromRawTranscript(raw: string, projectsRoot?: string): string {
+  if (!projectsRoot) return '';
+  const root = projectsRoot.replace(/\/+$/, '');
+  const escaped = root.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const regex = new RegExp(`${escaped}/([a-zA-Z0-9._-]+)`, 'g');
+  const counts = new Map<string, number>();
+  for (const m of raw.matchAll(regex)) {
+    const project = m[1];
+    counts.set(project, (counts.get(project) ?? 0) + 1);
+  }
+  let best = '';
+  let bestCount = 0;
+  for (const [proj, count] of counts) {
+    if (count > bestCount) {
+      best = proj;
+      bestCount = count;
+    }
+  }
+  return best ? `${root}/${best}` : '';
+}
+
 export async function listAgyConversations(
   brainDir: string = defaultAgyBrainDir(),
   activeIds: Set<string> = new Set(),
+  projectsRoot?: string,
 ): Promise<ConversationSummary[]> {
   let entries;
   try {
@@ -85,11 +107,15 @@ export async function listAgyConversations(
         [...lines].reverse().find((l) => typeof l.created_at === 'string')?.created_at ??
         stat.mtime.toISOString();
 
+      const cwd =
+        (typeof firstUser.cwd === 'string' && firstUser.cwd) ||
+        inferCwdFromRawTranscript(raw, projectsRoot);
+
       summaries.push({
         id: entry.name,
         agent: 'agy',
         title: truncateTitle(cleanAgyUserContent(String(firstUser.content))),
-        cwd: typeof firstUser.cwd === 'string' ? firstUser.cwd : '',
+        cwd,
         updatedAt: String(lastTimestamp),
         running: activeIds.has(entry.name),
       });

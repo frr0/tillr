@@ -24,6 +24,7 @@ export {
 export interface ListAllConversationsOptions {
   agent?: AgentType;
   project?: string;
+  projectsRoot?: string;
   brainDir?: string;
   claudeProjectsDir?: string;
   activeIds?: Set<string>;
@@ -35,7 +36,9 @@ export async function listAllConversations(
   const results: ConversationSummary[] = [];
 
   if (!options.agent || options.agent === 'agy') {
-    results.push(...(await listAgyConversations(options.brainDir, options.activeIds)));
+    results.push(
+      ...(await listAgyConversations(options.brainDir, options.activeIds, options.projectsRoot)),
+    );
   }
   if (!options.agent || options.agent === 'claude') {
     results.push(

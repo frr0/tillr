@@ -58,6 +58,7 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
     return listAllConversations({
       agent: query.agent,
       project: query.project,
+      projectsRoot: config.projectsRoot,
       brainDir,
       claudeProjectsDir,
       activeIds: sessionManager.getActiveConversationIds(),
