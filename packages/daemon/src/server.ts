@@ -15,6 +15,7 @@ import type {
   ImageAttachment,
   SendMessageRequest,
   UpdateEnergySettingsRequest,
+  UpdateSessionRequest,
 } from '@shellgui/shared';
 import type { DaemonConfig } from './config.js';
 import { isAllowedOrigin, TicketStore, verifyBearerToken } from './auth.js';
@@ -25,7 +26,13 @@ import {
   readAgyConversation,
   readClaudeConversation,
 } from './history/index.js';
-import { SessionManager, SessionNotFoundError, TooManySessionsError } from './sessions/sessionManager.js';
+import {
+  SessionBusyError,
+  SessionManager,
+  SessionNotFoundError,
+  TooManySessionsError,
+} from './sessions/sessionManager.js';
+import { ModelService, ModelsUnavailableError } from './models.js';
 import { QuotaService } from './quota.js';
 import { SystemMonitor } from './systemMonitor.js';
 
@@ -33,6 +40,7 @@ export interface ServerDeps {
   config: DaemonConfig;
   sessionManager: SessionManager;
   systemMonitor?: SystemMonitor;
+  modelService?: ModelService;
   brainDir?: string;
   claudeProjectsDir?: string;
   maxAuthFailuresPerMin?: number;
@@ -45,6 +53,7 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
   const maxConcurrentExec = deps.maxConcurrentExec ?? 4;
   const quotaService = new QuotaService();
   const systemMonitor = deps.systemMonitor ?? new SystemMonitor();
+  const modelService = deps.modelService ?? new ModelService();
   const ticketStore = new TicketStore();
   const authFailures = new Map<string, number[]>();
   let activeExecCount = 0;
@@ -196,6 +205,21 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
     return systemMonitor.updateSettings(body);
   });
 
+  app.get('/api/models', async (request, reply) => {
+    const { agent } = request.query as { agent?: string };
+    if (agent !== 'agy' && agent !== 'claude') {
+      return reply.code(400).send({ error: 'Invalid agent' });
+    }
+    try {
+      return await modelService.getModels(agent);
+    } catch (err) {
+      if (err instanceof ModelsUnavailableError) {
+        return reply.code(503).send({ error: err.message });
+      }
+      throw err;
+    }
+  });
+
   app.get('/api/apk', async (_request, reply) => {
     const here = path.dirname(fileURLToPath(import.meta.url));
     const apkPath = path.resolve(
@@ -324,14 +348,56 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
     }
     try {
       const validCwd = await validateProjectCwd(body.cwd, config.projectsRoot);
+      if (body.model !== undefined && !(await modelService.isAvailable(body.agent, body.model))) {
+        return reply.code(400).send({ error: `Model not available for ${body.agent}` });
+      }
       const session = await sessionManager.createSession({
         ...(body as CreateSessionRequest),
         cwd: validCwd,
       });
       return reply.code(201).send(session);
     } catch (err) {
+      if (err instanceof ModelsUnavailableError) {
+        return reply.code(503).send({ error: err.message });
+      }
       if (err instanceof InvalidCwdError) {
         return reply.code(400).send({ error: err.message });
+      }
+      throw err;
+    }
+  });
+
+  app.patch('/api/sessions/:id', async (request, reply) => {
+    const { id } = request.params as { id: string };
+    const body = request.body as UpdateSessionRequest | undefined;
+    if (!body || typeof body !== 'object') {
+      return reply.code(400).send({ error: 'Invalid session settings' });
+    }
+    const { model, chrome } = body;
+    if (model !== undefined && typeof model !== 'string') {
+      return reply.code(400).send({ error: 'Invalid model' });
+    }
+    if (chrome !== undefined && typeof chrome !== 'boolean') {
+      return reply.code(400).send({ error: 'Invalid chrome setting' });
+    }
+    try {
+      const agent = sessionManager.getAgent(id);
+      if (chrome && agent !== 'claude') {
+        return reply.code(400).send({ error: 'Chrome is only available for claude' });
+      }
+      if (model !== undefined && !(await modelService.isAvailable(agent, model))) {
+        return reply.code(400).send({ error: `Model not available for ${agent}` });
+      }
+      return sessionManager.updateSession(id, { model, chrome });
+    } catch (err) {
+      if (err instanceof SessionNotFoundError) {
+        return reply.code(404).send({ error: err.message });
+      }
+      if (err instanceof SessionBusyError) {
+        return reply.code(409).send({ error: err.message });
+      }
+      if (err instanceof ModelsUnavailableError) {
+        return reply.code(503).send({ error: err.message });
       }
       throw err;
     }

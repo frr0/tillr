@@ -6,7 +6,9 @@ import type {
   CreateSessionResponse,
   ImageAttachment,
   SequencedEvent,
+  SessionSettingsResponse,
   StreamEventPayload,
+  UpdateSessionRequest,
 } from '@shellgui/shared';
 import type { AgentAdapter, AgentProcess } from '../adapters/types.js';
 import { validateProjectCwd } from '../projects.js';
@@ -18,6 +20,7 @@ interface ManagedSession {
   conversationId?: string;
   permissionMode?: ClaudePermissionMode;
   model?: string;
+  chrome: boolean;
   status: 'running' | 'idle';
   process: AgentProcess | null;
   events: SequencedEvent[];
@@ -44,6 +47,13 @@ export class SessionNotFoundError extends Error {
   }
 }
 
+export class SessionBusyError extends Error {
+  constructor() {
+    super('Wait for the current turn to finish before changing chat settings');
+    this.name = 'SessionBusyError';
+  }
+}
+
 export class TooManySessionsError extends Error {
   constructor(message: string) {
     super(message);
@@ -53,6 +63,8 @@ export class TooManySessionsError extends Error {
 
 export class SessionManager {
   private sessions = new Map<string, ManagedSession>();
+  /** Processes replaced after a settings change, whose remaining output is ignored. */
+  private readonly retired = new WeakSet<AgentProcess>();
   private readonly maxBufferSize: number;
   private readonly cancelGraceMs: number;
   private readonly projectsRoot?: string;
@@ -129,6 +141,8 @@ export class SessionManager {
             status: existing.status,
             latestSeq,
             resumeFromSeq,
+            model: existing.model,
+            chrome: existing.chrome,
           };
         }
       }
@@ -144,6 +158,7 @@ export class SessionManager {
       conversationId: req.conversationId,
       permissionMode: req.permissionMode,
       model: req.model,
+      chrome: false,
       status: 'idle',
       process: null,
       events: [],
@@ -163,6 +178,8 @@ export class SessionManager {
       status: session.status,
       latestSeq: 0,
       resumeFromSeq: 0,
+      model: session.model,
+      chrome: session.chrome,
     };
   }
 
@@ -183,10 +200,12 @@ export class SessionManager {
       conversationId: session.conversationId,
       permissionMode: session.permissionMode,
       model: session.model,
+      chrome: session.chrome,
     });
     session.process = proc;
 
     proc.onEvent((ev) => {
+      if (this.retired.has(proc)) return;
       if (ev.type === 'session_started' && ev.conversationId) {
         session.conversationId = ev.conversationId;
       }
@@ -204,10 +223,11 @@ export class SessionManager {
       }
       if (session.process === proc) {
         session.process = null;
-      }
-      if (session.status === 'running') {
-        session.status = 'idle';
-        this.pushEvent(session, { type: 'status_change', status: 'idle' });
+        // A replaced process may exit late; it must not end the new process's turn.
+        if (session.status === 'running') {
+          session.status = 'idle';
+          this.pushEvent(session, { type: 'status_change', status: 'idle' });
+        }
       }
     });
 
@@ -238,6 +258,33 @@ export class SessionManager {
     session.status = 'running';
     this.pushEvent(session, { type: 'status_change', status: 'running' });
     proc.sendUserMessage(text, images);
+  }
+
+  getAgent(sessionId: string): AgentType {
+    const session = this.sessions.get(sessionId);
+    if (!session) throw new SessionNotFoundError(sessionId);
+    return session.agent;
+  }
+
+  updateSession(sessionId: string, changes: UpdateSessionRequest): SessionSettingsResponse {
+    const session = this.sessions.get(sessionId);
+    if (!session) throw new SessionNotFoundError(sessionId);
+    if (session.status === 'running') throw new SessionBusyError();
+
+    const model = changes.model ?? session.model;
+    const chrome = changes.chrome ?? session.chrome;
+    if (model !== session.model || chrome !== session.chrome) {
+      session.model = model;
+      session.chrome = chrome;
+      session.lastActivityAt = Date.now();
+      // These are launch flags: the next message respawns the agent and resumes the conversation.
+      if (session.process) {
+        this.retired.add(session.process);
+        session.process.kill();
+        session.process = null;
+      }
+    }
+    return { model, chrome };
   }
 
   cancelTurn(sessionId: string): boolean {

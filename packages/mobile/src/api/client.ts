@@ -10,11 +10,14 @@ import type {
   ExecResponse,
   HealthResponse,
   ImageAttachment,
+  ModelsResponse,
   ProjectInfo,
   QuotaResponse,
   SequencedEvent,
   SystemMetricsResponse,
   UpdateEnergySettingsRequest,
+  SessionSettingsResponse,
+  UpdateSessionRequest,
 } from '@shellgui/shared';
 
 export interface ConnectionConfig {
@@ -159,6 +162,17 @@ export class ShellGuiClient {
   createSession(req: CreateSessionRequest): Promise<CreateSessionResponse> {
     return this.request<CreateSessionResponse>('/api/sessions', {
       method: 'POST',
+      body: JSON.stringify(req),
+    });
+  }
+
+  listModels(agent: AgentType): Promise<ModelsResponse> {
+    return this.request<ModelsResponse>(`/api/models?agent=${agent}`);
+  }
+
+  updateSession(sessionId: string, req: UpdateSessionRequest): Promise<SessionSettingsResponse> {
+    return this.request<SessionSettingsResponse>(`/api/sessions/${encodeURIComponent(sessionId)}`, {
+      method: 'PATCH',
       body: JSON.stringify(req),
     });
   }

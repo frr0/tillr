@@ -22,6 +22,10 @@ export class ClaudeAdapter implements AgentAdapter {
     if (opts.model) {
       args.push('--model', opts.model);
     }
+    if (opts.chrome) {
+      // Print mode ignores the "enabled by default" Chrome setting, so the flag is required.
+      args.push('--chrome');
+    }
     return args;
   }
 

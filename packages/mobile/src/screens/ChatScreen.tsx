@@ -4,6 +4,7 @@ import { ArrowLeft, Terminal, WifiOff } from 'lucide-react';
 import type { ShellGuiClient, StreamConnectionStatus } from '../api/client';
 import { MessageBubble } from '../components/MessageBubble';
 import { Composer } from '../components/Composer';
+import { ChatSettingsBar } from '../components/ChatSettingsBar';
 import { ChatQuotaPill } from '../components/QuotaStrip';
 import { QuickTerminalSheet } from '../components/QuickTerminalSheet';
 import { notifyTurnFinished } from '../notifications';
@@ -17,6 +18,8 @@ interface ChatScreenProps {
   title: string;
   initialMessages: ChatMessage[];
   initialSinceSeq?: number;
+  initialModel?: string;
+  initialChrome?: boolean;
   quota?: AgentQuota | null;
   onTurnComplete?: () => void;
   onBack: () => void;
@@ -31,6 +34,8 @@ export function ChatScreen({
   title,
   initialMessages,
   initialSinceSeq = 0,
+  initialModel,
+  initialChrome = false,
   quota = null,
   onTurnComplete,
   onBack,
@@ -285,6 +290,16 @@ export function ChatScreen({
           </>
         )}
       </div>
+
+      <ChatSettingsBar
+        client={client}
+        sessionId={sessionId}
+        agent={agent}
+        initialModel={initialModel}
+        initialChrome={initialChrome}
+        disabled={running}
+        onError={setErrorBanner}
+      />
 
       <Composer running={running} onSend={handleSend} onStop={handleStop} />
 

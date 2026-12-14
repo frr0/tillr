@@ -5,6 +5,7 @@ export interface SpawnOptions {
   conversationId?: string;
   permissionMode?: ClaudePermissionMode;
   model?: string;
+  chrome?: boolean;
   binary?: string;
 }
 

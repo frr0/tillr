@@ -61,6 +61,12 @@ describe('AgentAdapter argument building', () => {
     ]);
   });
 
+  it('adds --chrome to claude args only when enabled', () => {
+    const adapter = new ClaudeAdapter();
+    expect(adapter.buildArgs({ cwd: '/tmp' })).not.toContain('--chrome');
+    expect(adapter.buildArgs({ cwd: '/tmp', chrome: true })).toContain('--chrome');
+  });
+
   it('builds claude args with auto default mode and resume flag', () => {
     const adapter = new ClaudeAdapter();
     expect(adapter.buildArgs({ cwd: '/tmp' })).toEqual([

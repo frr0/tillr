@@ -22,6 +22,8 @@ interface ActiveChat {
   title: string;
   initialMessages: ChatMessage[];
   initialSinceSeq: number;
+  model?: string;
+  chrome?: boolean;
 }
 
 export function App() {
@@ -145,6 +147,8 @@ export function App() {
         title: `New ${created.agent} chat`,
         initialMessages: [],
         initialSinceSeq: created.resumeFromSeq ?? 0,
+        model: created.model,
+        chrome: created.chrome,
       });
     } catch (err) {
       setError((err as Error).message || 'Failed to start session');
@@ -170,6 +174,8 @@ export function App() {
         title: conv.title,
         initialMessages: history,
         initialSinceSeq: session.resumeFromSeq ?? 0,
+        model: session.model,
+        chrome: session.chrome,
       });
     } catch (err) {
       setError((err as Error).message || 'Failed to open conversation');
@@ -192,6 +198,8 @@ export function App() {
         title={activeChat.title}
         initialMessages={activeChat.initialMessages}
         initialSinceSeq={activeChat.initialSinceSeq}
+        initialModel={activeChat.model}
+        initialChrome={activeChat.chrome}
         quota={quota ? quota[activeChat.agent] : null}
         onTurnComplete={() => refreshQuota(client, true)}
         onBack={() => {

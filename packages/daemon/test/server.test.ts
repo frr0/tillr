@@ -7,6 +7,7 @@ import type { StreamEventPayload } from '@shellgui/shared';
 import type { AgentAdapter, AgentProcess } from '../src/adapters/types.js';
 import { SessionManager } from '../src/sessions/sessionManager.js';
 import { SystemMonitor } from '../src/systemMonitor.js';
+import { ModelService } from '../src/models.js';
 import { buildServer } from '../src/server.js';
 
 class EchoAdapter implements AgentAdapter {
@@ -54,6 +55,16 @@ describe('daemon HTTP/WS server', () => {
       },
       sessionManager,
       systemMonitor: new SystemMonitor({ statePath: path.join(tmpDir, 'energy.json') }),
+      modelService: new ModelService({
+        claude: async () => ({
+          agent: 'claude',
+          models: [{ value: 'haiku', label: 'Haiku', group: 'Current models' }],
+        }),
+        agy: async () => ({
+          agent: 'agy',
+          models: [{ value: 'gemini-4', label: 'Gemini 4', group: 'Gemini' }],
+        }),
+      }),
       brainDir: path.join(tmpDir, 'brain'),
       claudeProjectsDir: path.join(tmpDir, 'claude'),
     });
@@ -358,5 +369,32 @@ describe('daemon HTTP/WS server', () => {
       payload: { pricePerKwh: -1 },
     });
     expect(badPatch.statusCode).toBe(400);
+  });
+
+  it('lists models and only accepts settings the agent supports', async () => {
+    const headers = { authorization: `Bearer ${token}` };
+    const list = await app.inject({ method: 'GET', url: '/api/models?agent=agy', headers });
+    expect(list.json().models[0].value).toBe('gemini-4');
+    const badAgent = await app.inject({ method: 'GET', url: '/api/models?agent=x', headers });
+    expect(badAgent.statusCode).toBe(400);
+
+    const create = (payload: object) =>
+      app.inject({ method: 'POST', url: '/api/sessions', headers, payload });
+    const patch = (id: string, payload: object) =>
+      app.inject({ method: 'PATCH', url: `/api/sessions/${id}`, headers, payload });
+    const cwd = path.join(tmpDir, 'projA');
+    expect((await create({ agent: 'agy', cwd, model: 'haiku' })).statusCode).toBe(400);
+    const claude = (await create({ agent: 'claude', cwd })).json().sessionId;
+    const agy = (await create({ agent: 'agy', cwd })).json().sessionId;
+
+    expect((await patch(claude, { model: 'haiku', chrome: true })).json()).toEqual({
+      model: 'haiku',
+      chrome: true,
+    });
+    expect((await patch(claude, { model: 'gemini-4' })).statusCode).toBe(400);
+    expect((await patch(claude, { chrome: 'yes' })).statusCode).toBe(400);
+    expect((await patch(agy, { model: 'gemini-4' })).statusCode).toBe(200);
+    expect((await patch(agy, { chrome: true })).statusCode).toBe(400);
+    expect((await patch('missing', { chrome: true })).statusCode).toBe(404);
   });
 });

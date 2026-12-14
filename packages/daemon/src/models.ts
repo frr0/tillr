@@ -1,0 +1,151 @@
+import { execFile, spawn } from 'node:child_process';
+import os from 'node:os';
+import { promisify } from 'node:util';
+import type { AgentType, ModelOption, ModelsResponse } from '@shellgui/shared';
+import { NdjsonLineSplitter } from './adapters/ndjsonLineSplitter.js';
+
+const execFileAsync = promisify(execFile);
+
+export class ModelsUnavailableError extends Error {
+  constructor(agent: AgentType, reason: string) {
+    super(`Could not list ${agent} models: ${reason}`);
+    this.name = 'ModelsUnavailableError';
+  }
+}
+
+/** Parses the tab-separated `<id>\t<label>` lines printed by `agy models`. */
+export function parseAgyModels(output: string): ModelOption[] {
+  const models: ModelOption[] = [];
+  for (const line of output.split(/\r?\n/)) {
+    const match = /^([a-z0-9][\w.-]*)\t+(.+)$/i.exec(line.trim());
+    if (!match) continue;
+    const [, value, label] = match;
+    models.push({
+      value,
+      label: label.trim(),
+      group: value.startsWith('claude-') ? 'Claude' : 'Gemini',
+    });
+  }
+  return models;
+}
+
+/** Parses the reply to an `initialize` control request; returns null for any other line. */
+export function parseClaudeModels(line: string): Omit<ModelsResponse, 'agent'> | null {
+  let obj: any;
+  try {
+    obj = JSON.parse(line);
+  } catch {
+    return null;
+  }
+  if (obj?.type !== 'control_response') return null;
+  const payload = obj.response?.response;
+  if (!Array.isArray(payload?.models)) return null;
+
+  const models: ModelOption[] = [];
+  for (const m of payload.models) {
+    if (typeof m?.value !== 'string' || !m.value) continue;
+    models.push({
+      value: m.value,
+      label: typeof m.displayName === 'string' ? m.displayName : m.value,
+      ...(typeof m.description === 'string' ? { description: m.description } : {}),
+      group: m.overflow ? 'Older models' : 'Current models',
+    });
+  }
+  const plan = payload.account?.subscriptionType;
+  return { models, ...(typeof plan === 'string' ? { plan } : {}) };
+}
+
+async function fetchAgyModels(): Promise<ModelsResponse> {
+  const { stdout } = await execFileAsync('agy', ['models'], {
+    timeout: 20_000,
+    env: { ...process.env, FORCE_COLOR: '0' },
+  });
+  return { agent: 'agy', models: parseAgyModels(stdout) };
+}
+
+/** Asks the CLI which models the signed-in account offers, without running a turn. */
+function fetchClaudeModels(): Promise<ModelsResponse> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(
+      'claude',
+      [
+        '--print',
+        '--input-format',
+        'stream-json',
+        '--output-format',
+        'stream-json',
+        '--verbose',
+        '--no-session-persistence',
+        '--strict-mcp-config',
+      ],
+      { cwd: os.homedir(), stdio: ['pipe', 'pipe', 'ignore'] },
+    );
+    const splitter = new NdjsonLineSplitter();
+    const timer = setTimeout(() => finish(new Error('timed out')), 20_000);
+
+    const finish = (result: ModelsResponse | Error) => {
+      clearTimeout(timer);
+      child.kill('SIGTERM');
+      if (result instanceof Error) reject(result);
+      else resolve(result);
+    };
+
+    child.on('error', finish);
+    child.on('close', () => finish(new Error('claude exited before listing models')));
+    child.stdin.on('error', () => {
+      // The close handler reports the failure.
+    });
+    child.stdout.on('data', (chunk: Buffer) => {
+      for (const line of splitter.push(chunk)) {
+        const parsed = parseClaudeModels(line);
+        if (parsed) finish({ agent: 'claude', ...parsed });
+      }
+    });
+    child.stdin.write(
+      JSON.stringify({
+        type: 'control_request',
+        request_id: 'list-models',
+        request: { subtype: 'initialize' },
+      }) + '\n',
+    );
+  });
+}
+
+export type ModelFetchers = Record<AgentType, () => Promise<ModelsResponse>>;
+
+export class ModelService {
+  private readonly cache = new Map<AgentType, { value: ModelsResponse; expiresAt: number }>();
+  private readonly inflight = new Map<AgentType, Promise<ModelsResponse>>();
+
+  constructor(
+    private readonly fetchers: ModelFetchers = { agy: fetchAgyModels, claude: fetchClaudeModels },
+    private readonly ttlMs: number = 10 * 60_000,
+  ) {}
+
+  async getModels(agent: AgentType): Promise<ModelsResponse> {
+    const cached = this.cache.get(agent);
+    if (cached && Date.now() < cached.expiresAt) return cached.value;
+    const pending = this.inflight.get(agent);
+    if (pending) return pending;
+
+    const request = this.fetchers[agent]()
+      .then((value) => {
+        if (value.models.length === 0) throw new Error('empty model list');
+        this.cache.set(agent, { value, expiresAt: Date.now() + this.ttlMs });
+        return value;
+      })
+      .catch((err) => {
+        throw new ModelsUnavailableError(agent, (err as Error).message);
+      })
+      .finally(() => {
+        this.inflight.delete(agent);
+      });
+    this.inflight.set(agent, request);
+    return request;
+  }
+
+  async isAvailable(agent: AgentType, model: string): Promise<boolean> {
+    const { models } = await this.getModels(agent);
+    return models.some((m) => m.value === model);
+  }
+}
