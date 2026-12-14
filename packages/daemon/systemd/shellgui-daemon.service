@@ -1,0 +1,14 @@
+[Unit]
+Description=ShellGUI Agent Daemon (Tailscale)
+After=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/home/francesco/Progetti/shellgui/packages/daemon
+ExecStart=/usr/bin/node /home/francesco/Progetti/shellgui/packages/daemon/dist/index.js
+Restart=on-failure
+RestartSec=3
+Environment=PATH=/home/francesco/.local/bin:/usr/local/bin:/usr/bin:/bin
+
+[Install]
+WantedBy=default.target

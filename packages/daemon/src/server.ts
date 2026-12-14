@@ -1,0 +1,149 @@
+import Fastify, { type FastifyInstance } from 'fastify';
+import cors from '@fastify/cors';
+import websocket from '@fastify/websocket';
+import type {
+  AgentType,
+  CreateSessionRequest,
+  HealthResponse,
+  SendMessageRequest,
+} from '@shellgui/shared';
+import type { DaemonConfig } from './config.js';
+import { verifyBearerToken } from './auth.js';
+import { InvalidCwdError, listProjects } from './projects.js';
+import {
+  listAllConversations,
+  readAgyConversation,
+  readClaudeConversation,
+} from './history/index.js';
+import { SessionManager, SessionNotFoundError } from './sessions/sessionManager.js';
+
+export interface ServerDeps {
+  config: DaemonConfig;
+  sessionManager: SessionManager;
+  brainDir?: string;
+  claudeProjectsDir?: string;
+}
+
+export function buildServer(deps: ServerDeps): FastifyInstance {
+  const { config, sessionManager, brainDir, claudeProjectsDir } = deps;
+  const app = Fastify({ logger: false });
+
+  app.register(cors, { origin: true });
+  app.register(websocket);
+
+  app.addHook('onRequest', async (request, reply) => {
+    const query = request.query as Record<string, string | undefined>;
+    const headerOrToken = request.headers.authorization ?? query?.token;
+    if (!verifyBearerToken(config.authToken, headerOrToken)) {
+      return reply.code(401).send({ error: 'Unauthorized' });
+    }
+  });
+
+  app.get('/api/health', async (): Promise<HealthResponse> => ({
+    ok: true,
+    version: '0.1.0',
+    projectsRoot: config.projectsRoot,
+  }));
+
+  app.get('/api/projects', async () => {
+    return listProjects(config.projectsRoot);
+  });
+
+  app.get('/api/conversations', async (request) => {
+    const query = request.query as { agent?: AgentType; project?: string };
+    return listAllConversations({
+      agent: query.agent,
+      project: query.project,
+      brainDir,
+      claudeProjectsDir,
+      activeIds: sessionManager.getActiveConversationIds(),
+    });
+  });
+
+  app.get('/api/conversations/:agent/:id', async (request, reply) => {
+    const params = request.params as { agent: string; id: string };
+    if (params.agent === 'agy') {
+      return readAgyConversation(params.id, brainDir);
+    }
+    if (params.agent === 'claude') {
+      return readClaudeConversation(params.id, claudeProjectsDir);
+    }
+    return reply.code(400).send({ error: 'Invalid agent' });
+  });
+
+  app.post('/api/sessions', async (request, reply) => {
+    const body = request.body as CreateSessionRequest;
+    if (!body || (body.agent !== 'agy' && body.agent !== 'claude')) {
+      return reply.code(400).send({ error: 'Invalid agent' });
+    }
+    try {
+      const session = await sessionManager.createSession(body);
+      return reply.code(201).send(session);
+    } catch (err) {
+      if (err instanceof InvalidCwdError) {
+        return reply.code(400).send({ error: err.message });
+      }
+      throw err;
+    }
+  });
+
+  app.post('/api/sessions/:id/messages', async (request, reply) => {
+    const { id } = request.params as { id: string };
+    const body = request.body as SendMessageRequest;
+    if (!body || typeof body.text !== 'string' || !body.text.trim()) {
+      return reply.code(400).send({ error: 'Message text is required' });
+    }
+    try {
+      sessionManager.sendMessage(id, body.text);
+      return reply.code(202).send({ ok: true });
+    } catch (err) {
+      if (err instanceof SessionNotFoundError) {
+        return reply.code(404).send({ error: err.message });
+      }
+      throw err;
+    }
+  });
+
+  app.post('/api/sessions/:id/cancel', async (request, reply) => {
+    const { id } = request.params as { id: string };
+    try {
+      const cancelled = sessionManager.cancelTurn(id);
+      return reply.code(200).send({ cancelled });
+    } catch (err) {
+      if (err instanceof SessionNotFoundError) {
+        return reply.code(404).send({ error: err.message });
+      }
+      throw err;
+    }
+  });
+
+  app.register(async (wsApp) => {
+    wsApp.get('/api/sessions/:id/stream', { websocket: true }, (socket, request) => {
+      const { id } = request.params as { id: string };
+      const query = request.query as { sinceSeq?: string };
+      const sinceSeq = Number(query.sinceSeq ?? '0') || 0;
+
+      let unsubscribe: (() => void) | null = null;
+      try {
+        unsubscribe = sessionManager.subscribe(id, sinceSeq, (ev) => {
+          if (socket.readyState === 1) {
+            socket.send(JSON.stringify(ev));
+          }
+        });
+      } catch {
+        socket.close(1008, 'Session not found');
+        return;
+      }
+
+      socket.on('close', () => {
+        unsubscribe?.();
+      });
+    });
+  });
+
+  app.addHook('onClose', async () => {
+    sessionManager.shutdownAll();
+  });
+
+  return app;
+}
