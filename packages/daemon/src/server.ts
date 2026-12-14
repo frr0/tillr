@@ -72,7 +72,7 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
     const here = path.dirname(fileURLToPath(import.meta.url));
     const apkPath = path.resolve(
       here,
-      '../../../mobile/android/app/build/outputs/apk/debug/app-debug.apk',
+      '../../mobile/android/app/build/outputs/apk/debug/app-debug.apk',
     );
     try {
       const data = await fs.readFile(apkPath);
