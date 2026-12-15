@@ -25,6 +25,10 @@ interface ChatScreenProps {
   onBack: () => void;
 }
 
+function normalizeUserTextForDedup(text: string): string {
+  return text.replace(/\n*\[Attached image:[^\]]*\]/g, '').trim();
+}
+
 export function ChatScreen({
   client,
   sessionId,
@@ -64,9 +68,10 @@ export function ChatScreen({
         const ev = seqEv.event;
         if (ev.type === 'user_message') {
           startNewAssistantRef.current = true;
+          const evNorm = normalizeUserTextForDedup(ev.text);
           setMessages((prev) => {
             const last = prev[prev.length - 1];
-            if (last && last.role === 'user' && last.text === ev.text) {
+            if (last && last.role === 'user' && normalizeUserTextForDedup(last.text) === evNorm) {
               return prev;
             }
             // Mid-turn reopen: history already contains [User(ev.text), Assistant(partial)].
@@ -77,7 +82,7 @@ export function ChatScreen({
               last.role === 'assistant' &&
               prevUser &&
               prevUser.role === 'user' &&
-              prevUser.text === ev.text
+              normalizeUserTextForDedup(prevUser.text) === evNorm
             ) {
               return prev.slice(0, -1);
             }

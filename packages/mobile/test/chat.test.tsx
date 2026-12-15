@@ -125,4 +125,48 @@ describe('ChatScreen', () => {
     expect(screen.queryByRole('button', { name: /stop/i })).not.toBeInTheDocument();
     expect(screen.getByText(/daemon restarted/i)).toBeInTheDocument();
   });
+
+  it('deduplicates mid-turn user_message replay even with trailing whitespace or attached image markers', () => {
+    const mock = createMockClient();
+
+    render(
+      <ChatScreen
+        client={mock.client}
+        sessionId="sess-1"
+        agent="agy"
+        projectName="shellgui"
+        title="Test chat"
+        initialMessages={[
+          {
+            id: 'agy-u-1',
+            role: 'user',
+            text: 'Check this screenshot\n\n[Attached image: /tmp/shot.jpg — inspect this image file with read_file]',
+            createdAt: '2026-12-15T08:00:00Z',
+          },
+          {
+            id: 'agy-a-1',
+            role: 'assistant',
+            text: 'partial output',
+            createdAt: '2026-12-15T08:00:01Z',
+          },
+        ]}
+        onBack={() => {}}
+      />,
+    );
+
+    mock.emit({
+      seq: 10,
+      timestamp: '2026-12-15T08:00:00Z',
+      event: { type: 'user_message', text: 'Check this screenshot  ' },
+    });
+    mock.emit({
+      seq: 11,
+      timestamp: '2026-12-15T08:00:02Z',
+      event: { type: 'text_delta', text: 'full final reply' },
+    });
+
+    expect(screen.getAllByText(/Check this screenshot/)).toHaveLength(1);
+    expect(screen.queryByText('partial output')).not.toBeInTheDocument();
+    expect(screen.getByText('full final reply')).toBeInTheDocument();
+  });
 });
