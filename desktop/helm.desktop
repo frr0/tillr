@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Helm
+Comment=Fast native Rust GUI client for ShellGUI daemon
+Exec=helm
+Icon=utilities-terminal
+Terminal=false
+Categories=Development;IDE;Utility;
+StartupWMClass=helm

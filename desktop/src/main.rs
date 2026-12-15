@@ -1,0 +1,56 @@
+mod client;
+mod clipboard;
+mod config;
+mod markdown;
+mod protocol;
+mod state;
+mod theme;
+mod ui;
+
+use crate::client::DaemonClient;
+use crate::config::{CliArgs, load_config, resolve_launch_cwd};
+use crate::state::HelmApp;
+use anyhow::Result;
+use clap::Parser;
+
+fn main() -> Result<()> {
+    let args = CliArgs::parse();
+    let cfg = load_config(&args)?;
+    let launch_cwd = resolve_launch_cwd(args.path.as_deref());
+    let projects_root = cfg.projects_root.clone();
+    let client = DaemonClient::new(&cfg)?;
+
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?;
+    let rt_handle = rt.handle().clone();
+
+    let native_options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_title("Helm")
+            .with_app_id("helm")
+            .with_inner_size([1240.0, 820.0])
+            .with_min_inner_size([720.0, 500.0]),
+        ..Default::default()
+    };
+
+    eframe::run_native(
+        "Helm",
+        native_options,
+        Box::new(move |cc| {
+            theme::apply_theme(&cc.egui_ctx);
+            let app = HelmApp::new(
+                rt_handle,
+                client,
+                launch_cwd,
+                projects_root,
+                Some(cc.egui_ctx.clone()),
+            );
+            app.start_background_pollers();
+            Ok(Box::new(app))
+        }),
+    )
+    .map_err(|e| anyhow::anyhow!("eframe error: {e}"))?;
+
+    Ok(())
+}
