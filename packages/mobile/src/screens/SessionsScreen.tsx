@@ -80,32 +80,32 @@ export function SessionsScreen({
 
   return (
     <div className="h-full flex flex-col bg-[#171715] safe-top">
-      <header className="flex items-center justify-between px-4 pt-3.5 pb-3 border-b border-white/[0.06] bg-[#171715]/90 backdrop-blur-md">
-        <div>
-          <h1 className="text-xl font-semibold tracking-tight text-[#f4f3ee]">Helm</h1>
-          <p className="text-xs text-zinc-500">Remote PC sessions</p>
+      <header className="relative z-20 flex items-center justify-between gap-2 px-3.5 pt-3 pb-2.5 border-b border-white/[0.06] bg-[#171715]/90 backdrop-blur-md">
+        <div className="shrink-0">
+          <h1 className="text-lg font-semibold tracking-tight text-[#f4f3ee] leading-tight">Helm</h1>
         </div>
-        <div className="flex items-center gap-1">
-          <button
-            type="button"
-            onClick={onRefresh}
-            aria-label="Refresh"
-            className="w-10 h-10 flex items-center justify-center rounded-full text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.06] active:scale-95 transition-all"
-          >
-            <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin text-[#d97757]' : ''}`} />
-          </button>
-          <button
-            type="button"
-            onClick={onOpenSettings}
-            aria-label="Settings"
-            className="w-10 h-10 flex items-center justify-center rounded-full text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.06] active:scale-95 transition-all"
-          >
-            <Settings className="w-4 h-4" />
-          </button>
+        <div className="flex items-center gap-1.5 min-w-0">
+          <HomeQuotaBar quota={quota} />
+          <div className="flex items-center gap-0.5 shrink-0">
+            <button
+              type="button"
+              onClick={onRefresh}
+              aria-label="Refresh"
+              className="w-8 h-8 flex items-center justify-center rounded-full text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.06] active:scale-95 transition-all"
+            >
+              <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin text-[#d97757]' : ''}`} />
+            </button>
+            <button
+              type="button"
+              onClick={onOpenSettings}
+              aria-label="Settings"
+              className="w-8 h-8 flex items-center justify-center rounded-full text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.06] active:scale-95 transition-all"
+            >
+              <Settings className="w-4 h-4" />
+            </button>
+          </div>
         </div>
       </header>
-
-      <HomeQuotaBar quota={quota} />
 
       <div className="px-4 pt-3 pb-2 space-y-2.5">
         <div className="relative">

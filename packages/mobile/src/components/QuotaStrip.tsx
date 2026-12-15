@@ -1,6 +1,13 @@
 import { useState } from 'react';
 import type { AgentQuota, AgentType, QuotaResponse } from '@shellgui/shared';
 
+function strokeColor(pct: number | null): string {
+  if (pct === null) return '#3f3f46';
+  if (pct <= 15) return '#ef4444';
+  if (pct <= 40) return '#fbbf24';
+  return '#34d399';
+}
+
 function barColor(pct: number | null): string {
   if (pct === null) return 'bg-zinc-700';
   if (pct <= 15) return 'bg-red-500';
@@ -13,6 +20,73 @@ function textColor(pct: number | null): string {
   if (pct <= 15) return 'text-red-400';
   if (pct <= 40) return 'text-amber-300';
   return 'text-emerald-300';
+}
+
+function clampPct(pct: number | null): number {
+  if (pct === null || Number.isNaN(pct)) return 0;
+  return Math.max(0, Math.min(100, pct));
+}
+
+function DualQuotaRing({
+  fiveHour,
+  weekly,
+  letter,
+  letterColor,
+}: {
+  fiveHour: number | null;
+  weekly: number | null;
+  letter: string;
+  letterColor: string;
+}) {
+  const outerR = 12;
+  const innerR = 8.4;
+  const outerC = 2 * Math.PI * outerR;
+  const innerC = 2 * Math.PI * innerR;
+  const outerOffset = outerC * (1 - clampPct(fiveHour) / 100);
+  const innerOffset = innerC * (1 - clampPct(weekly) / 100);
+
+  return (
+    <svg width="28" height="28" viewBox="0 0 28 28" className="shrink-0" aria-hidden="true">
+      <g transform="rotate(-90 14 14)">
+        <circle cx="14" cy="14" r={outerR} fill="none" stroke="rgba(255,255,255,0.08)" strokeWidth="2.3" />
+        <circle
+          cx="14"
+          cy="14"
+          r={outerR}
+          fill="none"
+          stroke={strokeColor(fiveHour)}
+          strokeWidth="2.3"
+          strokeLinecap="round"
+          strokeDasharray={outerC}
+          strokeDashoffset={outerOffset}
+        />
+        <circle cx="14" cy="14" r={innerR} fill="none" stroke="rgba(255,255,255,0.08)" strokeWidth="2.2" />
+        <circle
+          cx="14"
+          cy="14"
+          r={innerR}
+          fill="none"
+          stroke={strokeColor(weekly)}
+          strokeWidth="2.2"
+          strokeLinecap="round"
+          strokeDasharray={innerC}
+          strokeDashoffset={innerOffset}
+        />
+      </g>
+      <text
+        x="14"
+        y="14.5"
+        textAnchor="middle"
+        dominantBaseline="central"
+        fill={letterColor}
+        fontSize="8.5"
+        fontWeight="700"
+        fontFamily="ui-sans-serif, system-ui, sans-serif"
+      >
+        {letter}
+      </text>
+    </svg>
+  );
 }
 
 function MeterRow({ label, value }: { label: string; value: number | null }) {
@@ -34,8 +108,8 @@ function MeterRow({ label, value }: { label: string; value: number | null }) {
 
 function formatShortReset(raw?: string): string | null {
   if (!raw) return null;
-  // "2026-12-16 11:10 CET" -> "16/12 11:10"
-  const iso = /^(\d{4})-(\d{2})-(\d{2})\s+(\d{2}:\d{2})/.exec(raw.trim());
+  // "2026-12-16 11:10 CET" or "2026-12-16T10:10:47Z" -> "16/12 11:10"
+  const iso = /^(\d{4})-(\d{2})-(\d{2})[T\s]+(\d{2}:\d{2})/.exec(raw.trim());
   if (iso) {
     return `${iso[3]}/${iso[2]} ${iso[4]}`;
   }
@@ -44,64 +118,149 @@ function formatShortReset(raw?: string): string | null {
 }
 
 export function HomeQuotaBar({ quota }: { quota: QuotaResponse | null }) {
+  const [openAgent, setOpenAgent] = useState<AgentType | null>(null);
+
   if (!quota) return null;
 
-  const cards: { agent: AgentType; data: AgentQuota; badgeClass: string }[] = [
+  const items: {
+    agent: AgentType;
+    letter: string;
+    letterColor: string;
+    badgeClass: string;
+    data: AgentQuota;
+  }[] = [
     {
       agent: 'agy',
-      data: quota.agy,
+      letter: 'A',
+      letterColor: '#7dd3fc',
       badgeClass: 'text-sky-300',
+      data: quota.agy,
     },
     {
       agent: 'claude',
-      data: quota.claude,
+      letter: 'C',
+      letterColor: '#e8967a',
       badgeClass: 'text-[#e8967a]',
+      data: quota.claude,
     },
   ];
 
+  const activeItem = openAgent ? items.find((i) => i.agent === openAgent) ?? null : null;
+
   return (
-    <div className="grid grid-cols-2 gap-2 px-4 pt-3">
-      {cards.map(({ agent, data, badgeClass }) => {
-        const weeklyReset = formatShortReset(data.weeklyResets);
+    <div className="flex items-center gap-1 shrink-0">
+      {items.map(({ agent, letter, letterColor, data }) => {
+        const isOpen = openAgent === agent;
+        const hasSecondary = Boolean(
+          data.secondary &&
+            (data.secondary.fiveHourRemaining !== null || data.secondary.weeklyRemaining !== null),
+        );
         return (
-          <div
+          <button
             key={agent}
-            className="rounded-2xl bg-[#21201e] border border-white/[0.06] px-3 py-2.5 space-y-1.5"
+            type="button"
+            onClick={() => setOpenAgent((cur) => (cur === agent ? null : agent))}
+            aria-label={`${agent.toUpperCase()} quota`}
+            aria-expanded={isOpen}
+            className={`flex items-center gap-1.5 rounded-full bg-[#21201e] border px-1.5 py-1 active:scale-95 transition-all ${
+              isOpen ? 'border-white/25 bg-[#2a2926]' : 'border-white/[0.07]'
+            }`}
+          >
+            <DualQuotaRing
+              fiveHour={data.fiveHourRemaining}
+              weekly={data.weeklyRemaining}
+              letter={letter}
+              letterColor={letterColor}
+            />
+            <div className="flex flex-col items-start leading-none gap-0.5 font-mono text-[10px] tabular-nums">
+              <span className="flex items-center gap-1">
+                <span className="text-zinc-500">5h</span>
+                <span className={`font-semibold ${textColor(data.fiveHourRemaining)}`}>
+                  {data.fiveHourRemaining === null ? '--' : `${data.fiveHourRemaining}%`}
+                </span>
+              </span>
+              <span className="flex items-center gap-1">
+                <span className="text-zinc-500">7d</span>
+                <span className={`font-semibold ${textColor(data.weeklyRemaining)}`}>
+                  {data.weeklyRemaining === null ? '--' : `${data.weeklyRemaining}%`}
+                </span>
+              </span>
+            </div>
+            {hasSecondary && data.secondary && (
+              <div
+                className="flex items-center gap-1 pl-1.5 border-l border-white/[0.08]"
+                title={`${data.secondary.label} (5h / 7d)`}
+              >
+                <span className="text-[9px] font-sans font-bold text-[#e8967a] leading-none">
+                  {data.secondary.label[0]}
+                </span>
+                <div className="flex flex-col items-end leading-none gap-0.5 font-mono text-[10px] tabular-nums">
+                  <span className={`font-semibold ${textColor(data.secondary.fiveHourRemaining)}`}>
+                    {data.secondary.fiveHourRemaining === null ? '--' : `${data.secondary.fiveHourRemaining}%`}
+                  </span>
+                  <span className={`font-semibold ${textColor(data.secondary.weeklyRemaining)}`}>
+                    {data.secondary.weeklyRemaining === null ? '--' : `${data.secondary.weeklyRemaining}%`}
+                  </span>
+                </div>
+              </div>
+            )}
+          </button>
+        );
+      })}
+
+      {activeItem && (
+        <>
+          <div
+            className="fixed inset-0 z-30"
+            aria-hidden="true"
+            onClick={() => setOpenAgent(null)}
+          />
+          <div
+            role="dialog"
+            aria-label={`${activeItem.agent.toUpperCase()} quota details`}
+            className="absolute right-3 top-full mt-1.5 z-40 w-60 rounded-2xl bg-[#21201e] border border-white/[0.08] px-3.5 py-3 shadow-2xl shadow-black/60 space-y-2"
           >
             <div className="flex items-center justify-between">
-              <span className={`text-[11px] font-semibold uppercase tracking-wide ${badgeClass}`}>
-                {agent}
+              <span className={`text-[11px] font-semibold uppercase tracking-wide ${activeItem.badgeClass}`}>
+                {activeItem.agent}
               </span>
               <span className="text-[10px] text-zinc-500">left</span>
             </div>
-            <MeterRow label="5h" value={data.fiveHourRemaining} />
-            <MeterRow label="7d" value={data.weeklyRemaining} />
-            {weeklyReset && (
+            <MeterRow label="5h" value={activeItem.data.fiveHourRemaining} />
+            <MeterRow label="7d" value={activeItem.data.weeklyRemaining} />
+            {formatShortReset(activeItem.data.weeklyResets) && (
               <div className="text-[10px] text-zinc-500 truncate pt-0.5">
-                Resets: <span className="text-zinc-400">{weeklyReset}</span>
+                Resets: <span className="text-zinc-400">{formatShortReset(activeItem.data.weeklyResets)}</span>
               </div>
             )}
-            {data.secondary &&
-              (data.secondary.fiveHourRemaining !== null || data.secondary.weeklyRemaining !== null) && (
+            {activeItem.data.secondary &&
+              (activeItem.data.secondary.fiveHourRemaining !== null ||
+                activeItem.data.secondary.weeklyRemaining !== null) && (
                 <div
                   className="flex items-center justify-between gap-1 pt-1.5 mt-1 border-t border-white/[0.06] text-[10px]"
-                  title={`${data.secondary.label} (5h / 7d)`}
+                  title={`${activeItem.data.secondary.label} (5h / 7d)`}
                 >
-                  <span className="text-[#e8967a]/85 font-medium truncate">+ {data.secondary.label}</span>
+                  <span className="text-[#e8967a]/85 font-medium truncate">
+                    + {activeItem.data.secondary.label}
+                  </span>
                   <span className="font-mono shrink-0">
-                    <span className={textColor(data.secondary.fiveHourRemaining)}>
-                      {data.secondary.fiveHourRemaining === null ? '--' : `${data.secondary.fiveHourRemaining}%`}
+                    <span className={textColor(activeItem.data.secondary.fiveHourRemaining)}>
+                      {activeItem.data.secondary.fiveHourRemaining === null
+                        ? '--'
+                        : `${activeItem.data.secondary.fiveHourRemaining}%`}
                     </span>
                     <span className="text-zinc-600 mx-1">·</span>
-                    <span className={textColor(data.secondary.weeklyRemaining)}>
-                      {data.secondary.weeklyRemaining === null ? '--' : `${data.secondary.weeklyRemaining}%`}
+                    <span className={textColor(activeItem.data.secondary.weeklyRemaining)}>
+                      {activeItem.data.secondary.weeklyRemaining === null
+                        ? '--'
+                        : `${activeItem.data.secondary.weeklyRemaining}%`}
                     </span>
                   </span>
                 </div>
               )}
           </div>
-        );
-      })}
+        </>
+      )}
     </div>
   );
 }

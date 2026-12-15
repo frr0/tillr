@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { render, screen, fireEvent } from '@testing-library/react';
+import { render, screen, fireEvent, within } from '@testing-library/react';
 import type { QuotaResponse } from '@shellgui/shared';
 import { HomeQuotaBar, ChatQuotaPill } from '../src/components/QuotaStrip';
 
@@ -25,12 +25,27 @@ const sampleQuota: QuotaResponse = {
 };
 
 describe('QuotaStrip', () => {
-  it('renders secondary Claude percentages inside the agy card', () => {
+  it('renders compact header quota badges with AGY secondary Claude percentages and expands details on click', () => {
     render(<HomeQuotaBar quota={sampleQuota} />);
 
-    expect(screen.getByText('+ Claude')).toBeInTheDocument();
-    expect(screen.getByText('100%')).toBeInTheDocument();
-    expect(screen.getByText('95%')).toBeInTheDocument();
+    const agyBtn = screen.getByRole('button', { name: /agy quota/i });
+    const claudeBtn = screen.getByRole('button', { name: /claude quota/i });
+
+    expect(within(agyBtn).getByText('49%')).toBeInTheDocument();
+    expect(within(agyBtn).getByText('69%')).toBeInTheDocument();
+    expect(within(agyBtn).getByText('100%')).toBeInTheDocument();
+    expect(within(agyBtn).getByText('95%')).toBeInTheDocument();
+
+    expect(within(claudeBtn).getByText('91%')).toBeInTheDocument();
+    expect(within(claudeBtn).getByText('18%')).toBeInTheDocument();
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+
+    fireEvent.click(agyBtn);
+
+    const dialog = screen.getByRole('dialog', { name: /agy quota details/i });
+    expect(within(dialog).getByText('+ Claude')).toBeInTheDocument();
+    expect(within(dialog).getByText('100%')).toBeInTheDocument();
+    expect(within(dialog).getByText('95%')).toBeInTheDocument();
   });
 
   it('toggles ChatQuotaPill between Gemini and included Claude quota on click', () => {
