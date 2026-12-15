@@ -3206,6 +3206,7 @@ fn draw_composer(app: &mut HelmApp, ui: &mut Ui) {
                 ui.add_space(6.0);
             }
 
+            const MAX_COMPOSER_H: f32 = 160.0;
             let composer_id = ui.make_persistent_id("helm_composer_input");
             let composer_row_h_id = ui.make_persistent_id("helm_composer_row_h");
             let has_focus = ui.memory(|m| m.has_focus(composer_id));
@@ -3216,7 +3217,7 @@ fn draw_composer(app: &mut HelmApp, ui: &mut Ui) {
                 .ctx()
                 .data(|d| d.get_temp::<f32>(composer_row_h_id))
                 .unwrap_or(34.0)
-                .max(34.0);
+                .clamp(34.0, MAX_COMPOSER_H);
 
             ui.with_layout(Layout::left_to_right(Align::BOTTOM), |ui| {
                 ui.spacing_mut().item_spacing.x = row_gap;
@@ -3248,9 +3249,14 @@ fn draw_composer(app: &mut HelmApp, ui: &mut Ui) {
                             .inner_margin(Margin::symmetric(12, 8))
                             .show(ui, |ui| {
                                 let mut actual_input_h = 34.0_f32;
+                                let row_align = if prev_row_h <= 36.0 {
+                                    Align::Center
+                                } else {
+                                    Align::BOTTOM
+                                };
                                 ui.allocate_ui_with_layout(
                                     vec2(ui.available_width(), prev_row_h),
-                                    Layout::left_to_right(Align::Center),
+                                    Layout::left_to_right(row_align),
                                     |ui| {
                                         ui.spacing_mut().item_spacing.x = 8.0;
 
@@ -3335,28 +3341,52 @@ fn draw_composer(app: &mut HelmApp, ui: &mut Ui) {
                                         let input_h = if desired_rows == 1 {
                                             20.0
                                         } else {
-                                            (desired_rows as f32) * 20.0 + 4.0
+                                            ((desired_rows as f32) * 20.0 + 4.0)
+                                                .min(MAX_COMPOSER_H)
                                         };
-                                        let resp = ui.add_sized(
-                                            Vec2::new(input_w, input_h),
-                                            TextEdit::multiline(&mut app.composer)
-                                                .id(composer_id)
-                                                .frame(false)
-                                                .vertical_align(Align::Center)
-                                                .hint_text(
-                                                    RichText::new(hint)
-                                                        .color(Color32::from_rgb(96, 95, 91)),
-                                                )
-                                                .desired_rows(desired_rows),
-                                        );
-                                        actual_input_h = resp.rect.height();
-                                        if app.focus_composer {
-                                            resp.request_focus();
-                                            app.focus_composer = false;
-                                        }
-                                        if app.unfocus_composer {
-                                            resp.surrender_focus();
-                                            app.unfocus_composer = false;
+                                        let mut resp_opt = None;
+                                        let scroll_out = ScrollArea::vertical()
+                                            .id_salt("helm_composer_scroll")
+                                            .max_height(MAX_COMPOSER_H)
+                                            .max_width(input_w)
+                                            .auto_shrink([false, true])
+                                            .show(ui, |ui| {
+                                                ui.set_width(input_w);
+                                                let resp = ui.add_sized(
+                                                    Vec2::new(input_w, input_h),
+                                                    TextEdit::multiline(&mut app.composer)
+                                                        .id(composer_id)
+                                                        .frame(false)
+                                                        .vertical_align(
+                                                            if desired_rows <= 1
+                                                                && prev_row_h <= 36.0
+                                                            {
+                                                                Align::Center
+                                                            } else {
+                                                                Align::TOP
+                                                            },
+                                                        )
+                                                        .hint_text(
+                                                            RichText::new(hint).color(
+                                                                Color32::from_rgb(96, 95, 91),
+                                                            ),
+                                                        )
+                                                        .desired_rows(desired_rows),
+                                                );
+                                                actual_input_h =
+                                                    resp.rect.height().min(MAX_COMPOSER_H);
+                                                resp_opt = Some(resp);
+                                            });
+                                        let _ = scroll_out;
+                                        if let Some(resp) = resp_opt {
+                                            if app.focus_composer {
+                                                resp.request_focus();
+                                                app.focus_composer = false;
+                                            }
+                                            if app.unfocus_composer {
+                                                resp.surrender_focus();
+                                                app.unfocus_composer = false;
+                                            }
                                         }
 
                                         if should_interrupt_send && !app.opening_session {
@@ -3466,7 +3496,7 @@ fn draw_composer(app: &mut HelmApp, ui: &mut Ui) {
                                         }
                                     },
                                 );
-                                let next_row_h = actual_input_h.max(34.0);
+                                let next_row_h = actual_input_h.clamp(34.0, MAX_COMPOSER_H);
                                 if (next_row_h - prev_row_h).abs() > 0.5 {
                                     ui.ctx().data_mut(|d| {
                                         d.insert_temp(composer_row_h_id, next_row_h);
