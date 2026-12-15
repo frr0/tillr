@@ -205,4 +205,39 @@ describe('conversation history readers', () => {
     expect(onlyClaude).toHaveLength(1);
     expect(onlyClaude[0].agent).toBe('claude');
   });
+
+  it('uses mtime/size cache while refreshing running state and invalidating on file updates', async () => {
+    const first = await listAllConversations({
+      brainDir,
+      claudeProjectsDir: claudeDir,
+      projectsRoot: '/home/francesco/Progetti',
+      activeIds: new Set(['agy-conv-1']),
+    });
+    expect(first.find((c) => c.id === 'agy-conv-1')?.running).toBe(true);
+    expect(first.find((c) => c.id === 'claude-conv-1')?.running).toBe(false);
+
+    // Second call with different activeIds must reflect updated running state on cache hit
+    const second = await listAllConversations({
+      brainDir,
+      claudeProjectsDir: claudeDir,
+      projectsRoot: '/home/francesco/Progetti',
+      activeIds: new Set(['claude-conv-1']),
+    });
+    expect(second.find((c) => c.id === 'agy-conv-1')?.running).toBe(false);
+    expect(second.find((c) => c.id === 'claude-conv-1')?.running).toBe(true);
+
+    // Appending a new line invalidates the cache and updates updatedAt
+    const agyFile = path.join(brainDir, 'agy-conv-1', '.system_generated', 'logs', 'transcript.jsonl');
+    await fs.appendFile(
+      agyFile,
+      JSON.stringify({
+        step_index: 5,
+        type: 'PLANNER_RESPONSE',
+        created_at: '2026-12-14T12:00:00Z',
+        content: 'Follow-up reply.',
+      }) + '\n',
+    );
+    const third = await listAgyConversations(brainDir, new Set(), '/home/francesco/Progetti');
+    expect(third[0].updatedAt).toBe('2026-12-14T12:00:00Z');
+  });
 });

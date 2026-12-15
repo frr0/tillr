@@ -67,6 +67,78 @@ function inferCwdFromRawTranscript(raw: string, projectsRoot?: string): string {
   return best ? `${root}/${best}` : '';
 }
 
+interface AgySummaryCacheEntry {
+  mtimeMs: number;
+  size: number;
+  projectsRoot: string;
+  summary: Omit<ConversationSummary, 'running'> | null;
+}
+
+const agySummaryCache = new Map<string, AgySummaryCacheEntry>();
+
+function summarizeAgyTranscript(
+  id: string,
+  raw: string,
+  mtimeIso: string,
+  projectsRoot?: string,
+): Omit<ConversationSummary, 'running'> | null {
+  const rawLines = raw.split(/\r?\n/);
+
+  let firstUser: Record<string, unknown> | null = null;
+  let firstUserTitle = '';
+  for (let i = 0; i < rawLines.length; i++) {
+    const line = rawLines[i].trim();
+    if (!line || !line.includes('USER_INPUT')) continue;
+    try {
+      const parsed = JSON.parse(line);
+      if (
+        parsed &&
+        typeof parsed === 'object' &&
+        parsed.type === 'USER_INPUT' &&
+        typeof parsed.content === 'string'
+      ) {
+        const cleaned = cleanAgyUserContent(parsed.content);
+        if (cleaned.length > 0) {
+          firstUser = parsed as Record<string, unknown>;
+          firstUserTitle = truncateTitle(cleaned);
+          break;
+        }
+      }
+    } catch {
+      // Skip malformed or truncated lines safely.
+    }
+  }
+
+  if (!firstUser) return null;
+
+  let lastTimestamp = mtimeIso;
+  for (let i = rawLines.length - 1; i >= 0; i--) {
+    const line = rawLines[i].trim();
+    if (!line || !line.includes('created_at')) continue;
+    try {
+      const parsed = JSON.parse(line);
+      if (parsed && typeof parsed === 'object' && typeof parsed.created_at === 'string') {
+        lastTimestamp = parsed.created_at;
+        break;
+      }
+    } catch {
+      // Skip malformed or truncated lines safely.
+    }
+  }
+
+  const cwd =
+    (typeof firstUser.cwd === 'string' && firstUser.cwd) ||
+    inferCwdFromRawTranscript(raw, projectsRoot);
+
+  return {
+    id,
+    agent: 'agy',
+    title: firstUserTitle,
+    cwd,
+    updatedAt: lastTimestamp,
+  };
+}
+
 export async function listAgyConversations(
   brainDir: string = defaultAgyBrainDir(),
   activeIds: Set<string> = new Set(),
@@ -79,7 +151,10 @@ export async function listAgyConversations(
     return [];
   }
 
+  const normalizedRoot = projectsRoot ?? '';
+  const seenPaths = new Set<string>();
   const summaries: ConversationSummary[] = [];
+
   for (const entry of entries) {
     if (!entry.isDirectory()) continue;
     const transcriptPath = path.join(
@@ -90,37 +165,49 @@ export async function listAgyConversations(
       'transcript.jsonl',
     );
     try {
-      const [stat, raw] = await Promise.all([
-        fs.stat(transcriptPath),
-        fs.readFile(transcriptPath, 'utf8'),
-      ]);
-      const lines = parseJsonLines(raw);
-      const firstUser = lines.find(
-        (l) =>
-          l.type === 'USER_INPUT' &&
-          typeof l.content === 'string' &&
-          cleanAgyUserContent(l.content).length > 0,
-      );
-      if (!firstUser) continue;
+      const stat = await fs.stat(transcriptPath);
+      seenPaths.add(transcriptPath);
 
-      const lastTimestamp =
-        [...lines].reverse().find((l) => typeof l.created_at === 'string')?.created_at ??
-        stat.mtime.toISOString();
+      const cached = agySummaryCache.get(transcriptPath);
+      let summary: Omit<ConversationSummary, 'running'> | null;
+      if (
+        cached &&
+        cached.mtimeMs === stat.mtimeMs &&
+        cached.size === stat.size &&
+        cached.projectsRoot === normalizedRoot
+      ) {
+        summary = cached.summary;
+      } else {
+        const raw = await fs.readFile(transcriptPath, 'utf8');
+        summary = summarizeAgyTranscript(
+          entry.name,
+          raw,
+          stat.mtime.toISOString(),
+          projectsRoot,
+        );
+        agySummaryCache.set(transcriptPath, {
+          mtimeMs: stat.mtimeMs,
+          size: stat.size,
+          projectsRoot: normalizedRoot,
+          summary,
+        });
+      }
 
-      const cwd =
-        (typeof firstUser.cwd === 'string' && firstUser.cwd) ||
-        inferCwdFromRawTranscript(raw, projectsRoot);
-
-      summaries.push({
-        id: entry.name,
-        agent: 'agy',
-        title: truncateTitle(cleanAgyUserContent(String(firstUser.content))),
-        cwd,
-        updatedAt: String(lastTimestamp),
-        running: activeIds.has(entry.name),
-      });
+      if (summary) {
+        summaries.push({
+          ...summary,
+          running: activeIds.has(entry.name),
+        });
+      }
     } catch {
       // Directory without transcript or unreadable.
+    }
+  }
+
+  const prefix = brainDir.endsWith(path.sep) ? brainDir : brainDir + path.sep;
+  for (const key of agySummaryCache.keys()) {
+    if (key.startsWith(prefix) && !seenPaths.has(key)) {
+      agySummaryCache.delete(key);
     }
   }
 

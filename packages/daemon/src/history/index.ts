@@ -33,18 +33,16 @@ export interface ListAllConversationsOptions {
 export async function listAllConversations(
   options: ListAllConversationsOptions = {},
 ): Promise<ConversationSummary[]> {
-  const results: ConversationSummary[] = [];
+  const tasks: Promise<ConversationSummary[]>[] = [];
 
   if (!options.agent || options.agent === 'agy') {
-    results.push(
-      ...(await listAgyConversations(options.brainDir, options.activeIds, options.projectsRoot)),
-    );
+    tasks.push(listAgyConversations(options.brainDir, options.activeIds, options.projectsRoot));
   }
   if (!options.agent || options.agent === 'claude') {
-    results.push(
-      ...(await listClaudeConversations(options.claudeProjectsDir, options.activeIds)),
-    );
+    tasks.push(listClaudeConversations(options.claudeProjectsDir, options.activeIds));
   }
+
+  const results = (await Promise.all(tasks)).flat();
 
   const filtered = options.project
     ? results.filter((c) => c.cwd === options.project || c.cwd.endsWith(`/${options.project}`))

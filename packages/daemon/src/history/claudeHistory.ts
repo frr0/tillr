@@ -53,6 +53,80 @@ function stringifyToolResult(content: unknown): string {
   return content == null ? '' : JSON.stringify(content);
 }
 
+interface ClaudeSummaryCacheEntry {
+  mtimeMs: number;
+  size: number;
+  summary: Omit<ConversationSummary, 'running'> | null;
+}
+
+const claudeSummaryCache = new Map<string, ClaudeSummaryCacheEntry>();
+
+function summarizeClaudeTranscript(
+  id: string,
+  raw: string,
+  mtimeIso: string,
+): Omit<ConversationSummary, 'running'> | null {
+  const rawLines = raw.split(/\r?\n/);
+
+  let firstTitle = '';
+  let cwd = '';
+  for (let i = 0; i < rawLines.length; i++) {
+    const line = rawLines[i].trim();
+    if (!line) continue;
+    if (firstTitle && !line.includes('cwd')) continue;
+    if (cwd && !line.includes('user')) continue;
+    try {
+      const l = JSON.parse(line);
+      if (!l || typeof l !== 'object') continue;
+      if (l.isMeta || l.isSidechain) continue;
+      if (typeof l.cwd === 'string' && !cwd) cwd = l.cwd;
+      if (!firstTitle && l.type === 'user' && l.message && typeof l.message === 'object') {
+        const text = extractUserText((l.message as Record<string, unknown>).content);
+        if (text.trim()) firstTitle = truncateTitle(text);
+      }
+      if (firstTitle && cwd) break;
+    } catch {
+      // Skip malformed/truncated lines safely.
+    }
+  }
+
+  if (!firstTitle) return null;
+  // Skip utility /usage polling sessions saved by older claude --print /usage calls
+  if (
+    firstTitle.startsWith('<command-name>/usage</command-name>') ||
+    firstTitle.startsWith('<command-name>/') ||
+    firstTitle.toLowerCase() === 'usage' ||
+    firstTitle.toLowerCase() === '/usage'
+  ) {
+    return null;
+  }
+
+  let lastTimestamp = mtimeIso;
+  for (let i = rawLines.length - 1; i >= 0; i--) {
+    const line = rawLines[i].trim();
+    if (!line || !line.includes('timestamp')) continue;
+    try {
+      const l = JSON.parse(line);
+      if (!l || typeof l !== 'object') continue;
+      if (l.isMeta || l.isSidechain) continue;
+      if (typeof l.timestamp === 'string') {
+        lastTimestamp = l.timestamp;
+        break;
+      }
+    } catch {
+      // Skip malformed/truncated lines safely.
+    }
+  }
+
+  return {
+    id,
+    agent: 'claude',
+    title: firstTitle,
+    cwd,
+    updatedAt: lastTimestamp,
+  };
+}
+
 export async function listClaudeConversations(
   claudeProjectsDir: string = defaultClaudeProjectsDir(),
   activeIds: Set<string> = new Set(),
@@ -64,7 +138,9 @@ export async function listClaudeConversations(
     return [];
   }
 
+  const seenPaths = new Set<string>();
   const summaries: ConversationSummary[] = [];
+
   for (const proj of projectDirs) {
     if (!proj.isDirectory()) continue;
     const projPath = path.join(claudeProjectsDir, proj.name);
@@ -80,43 +156,41 @@ export async function listClaudeConversations(
       const id = file.name.slice(0, -'.jsonl'.length);
       const filePath = path.join(projPath, file.name);
       try {
-        const [stat, raw] = await Promise.all([fs.stat(filePath), fs.readFile(filePath, 'utf8')]);
-        const lines = parseJsonLines(raw);
-        let firstTitle = '';
-        let cwd = '';
-        let lastTimestamp = stat.mtime.toISOString();
+        const stat = await fs.stat(filePath);
+        seenPaths.add(filePath);
 
-        for (const l of lines) {
-          if (l.isMeta || l.isSidechain) continue;
-          if (typeof l.cwd === 'string' && !cwd) cwd = l.cwd;
-          if (typeof l.timestamp === 'string') lastTimestamp = l.timestamp;
-          if (!firstTitle && l.type === 'user' && l.message && typeof l.message === 'object') {
-            const text = extractUserText((l.message as Record<string, unknown>).content);
-            if (text.trim()) firstTitle = truncateTitle(text);
-          }
+        const cached = claudeSummaryCache.get(filePath);
+        let summary: Omit<ConversationSummary, 'running'> | null;
+        if (cached && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) {
+          summary = cached.summary;
+        } else {
+          const raw = await fs.readFile(filePath, 'utf8');
+          summary = summarizeClaudeTranscript(id, raw, stat.mtime.toISOString());
+          claudeSummaryCache.set(filePath, {
+            mtimeMs: stat.mtimeMs,
+            size: stat.size,
+            summary,
+          });
         }
 
-        if (!firstTitle) continue;
-        // Skip utility /usage polling sessions saved by older claude --print /usage calls
-        if (
-          firstTitle.startsWith('<command-name>/usage</command-name>') ||
-          firstTitle.startsWith('<command-name>/') ||
-          firstTitle.toLowerCase() === 'usage' ||
-          firstTitle.toLowerCase() === '/usage'
-        ) {
-          continue;
+        if (summary) {
+          summaries.push({
+            ...summary,
+            running: activeIds.has(id),
+          });
         }
-        summaries.push({
-          id,
-          agent: 'claude',
-          title: firstTitle,
-          cwd,
-          updatedAt: lastTimestamp,
-          running: activeIds.has(id),
-        });
       } catch {
         // Ignore unreadable file.
       }
+    }
+  }
+
+  const prefix = claudeProjectsDir.endsWith(path.sep)
+    ? claudeProjectsDir
+    : claudeProjectsDir + path.sep;
+  for (const key of claudeSummaryCache.keys()) {
+    if (key.startsWith(prefix) && !seenPaths.has(key)) {
+      claudeSummaryCache.delete(key);
     }
   }
 
