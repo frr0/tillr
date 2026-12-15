@@ -8,7 +8,7 @@ mod ui;
 
 use crate::app::{App, AppAction};
 use crate::client::{DaemonClient, StreamSignal};
-use crate::config::{CliArgs, load_config};
+use crate::config::{CliArgs, load_config, resolve_launch_cwd};
 use anyhow::Result;
 use clap::Parser;
 use crossterm::event::{
@@ -30,6 +30,8 @@ use tokio::sync::mpsc;
 async fn main() -> Result<()> {
     let args = CliArgs::parse();
     let cfg = load_config(&args)?;
+    let launch_cwd = resolve_launch_cwd(args.path.as_deref());
+    let projects_root = cfg.projects_root.clone();
     let client = DaemonClient::new(&cfg)?;
 
     enable_raw_mode()?;
@@ -43,7 +45,7 @@ async fn main() -> Result<()> {
     let backend = CrosstermBackend::new(stdout);
     let mut terminal = Terminal::new(backend)?;
 
-    let res = run_loop(&mut terminal, client).await;
+    let res = run_loop(&mut terminal, client, launch_cwd, projects_root).await;
 
     disable_raw_mode()?;
     execute!(
@@ -60,11 +62,13 @@ async fn main() -> Result<()> {
 async fn run_loop(
     terminal: &mut Terminal<CrosstermBackend<io::Stdout>>,
     client: DaemonClient,
+    launch_cwd: String,
+    projects_root: Option<String>,
 ) -> Result<()> {
     let (action_tx, mut action_rx) = mpsc::unbounded_channel::<AppAction>();
     let (stream_tx, mut stream_rx) = mpsc::unbounded_channel::<StreamSignal>();
 
-    let mut app = App::new(client, action_tx, stream_tx);
+    let mut app = App::new(client, action_tx, stream_tx, launch_cwd, projects_root);
     app.fetch_initial_data();
 
     let mut events = EventStream::new();

@@ -84,6 +84,8 @@ pub struct NewChatModal {
     pub agent: AgentType,
     pub project_idx: usize,
     pub permission_idx: usize,
+    pub query: String,
+    pub searching: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -149,6 +151,9 @@ pub struct App {
     pub daemon_online: bool,
     pub daemon_version: Option<String>,
     pub projects_root: Option<String>,
+    pub launch_cwd: String,
+    conversations_loaded: bool,
+    auto_opened_launch_cwd: bool,
     pub status_banner: String,
 
     pub projects: Vec<ProjectInfo>,
@@ -186,6 +191,8 @@ impl App {
         client: DaemonClient,
         action_tx: mpsc::UnboundedSender<AppAction>,
         stream_tx: mpsc::UnboundedSender<StreamSignal>,
+        launch_cwd: String,
+        projects_root: Option<String>,
     ) -> Self {
         Self {
             client,
@@ -199,7 +206,10 @@ impl App {
             modal: None,
             daemon_online: false,
             daemon_version: None,
-            projects_root: None,
+            projects_root,
+            launch_cwd,
+            conversations_loaded: false,
+            auto_opened_launch_cwd: false,
             status_banner: "Connecting to shellgui-daemon...".to_string(),
             projects: Vec::new(),
             conversations: Vec::new(),
@@ -240,9 +250,24 @@ impl App {
             .collect()
     }
 
+    pub fn filtered_projects(&self, query: &str) -> Vec<&ProjectInfo> {
+        let q = query.trim().to_lowercase();
+        self.projects
+            .iter()
+            .filter(|p| {
+                q.is_empty()
+                    || p.name.to_lowercase().contains(&q)
+                    || p.path.to_lowercase().contains(&q)
+            })
+            .collect()
+    }
+
     pub fn active_cwd(&self) -> String {
         if let Some(ref s) = self.active_session {
             return s.cwd.clone();
+        }
+        if !self.launch_cwd.is_empty() {
+            return self.launch_cwd.clone();
         }
         if let Some(p) = self.projects.first() {
             return p.path.clone();
@@ -250,6 +275,63 @@ impl App {
         self.projects_root
             .clone()
             .unwrap_or_else(|| ".".to_string())
+    }
+
+    fn find_launch_conversation_idx(&self) -> Option<usize> {
+        let target = normalize_path(&self.launch_cwd);
+        if target.is_empty() {
+            return None;
+        }
+        let filtered = self.filtered_conversations();
+        // 1. Exact cwd match (first = most recently updated)
+        if let Some(idx) = filtered
+            .iter()
+            .position(|c| normalize_path(&c.cwd) == target)
+        {
+            return Some(idx);
+        }
+        // 2. Deepest ancestor match (e.g. launched from a subfolder of a project)
+        let mut best: Option<(usize, usize)> = None;
+        for (idx, conv) in filtered.iter().enumerate() {
+            let conv_norm = normalize_path(&conv.cwd);
+            if !conv_norm.is_empty() && is_same_or_subpath(&target, &conv_norm) {
+                let len = conv_norm.len();
+                if best.map(|(_, best_len)| len > best_len).unwrap_or(true) {
+                    best = Some((idx, len));
+                }
+            }
+        }
+        best.map(|(idx, _)| idx)
+    }
+
+    fn try_auto_open_launch_cwd(&mut self) {
+        if self.auto_opened_launch_cwd || self.active_session.is_some() || self.open_req_id > 0 {
+            return;
+        }
+        if self.launch_cwd.is_empty() {
+            self.auto_opened_launch_cwd = true;
+            return;
+        }
+
+        if let Some(idx) = self.find_launch_conversation_idx() {
+            self.auto_opened_launch_cwd = true;
+            self.selected_conv_idx = idx;
+            self.open_selected_conversation();
+            return;
+        }
+
+        // No existing conversation matches launch_cwd: if we know projects_root and
+        // launch_cwd is strictly inside it, start a fresh session in launch_cwd.
+        let Some(ref root) = self.projects_root else {
+            return;
+        };
+        self.auto_opened_launch_cwd = true;
+        let canonical_root = std::fs::canonicalize(root)
+            .map(|p| p.to_string_lossy().to_string())
+            .unwrap_or_else(|_| root.clone());
+        if is_strict_subpath(&self.launch_cwd, &canonical_root) {
+            self.create_new_session(AgentType::Agy, self.launch_cwd.clone(), None);
+        }
     }
 
     pub fn latest_question_options(&self) -> Option<&[QuestionOption]> {
@@ -653,6 +735,9 @@ impl App {
                 self.daemon_version = Some(h.version);
                 self.projects_root = Some(h.projects_root);
                 self.status_banner = format!("Connected to {}", self.client.base_url());
+                if self.conversations_loaded {
+                    self.try_auto_open_launch_cwd();
+                }
             }
             AppAction::HealthLoaded(Err(err)) => {
                 self.daemon_online = false;
@@ -666,10 +751,12 @@ impl App {
             }
             AppAction::ConversationsLoaded(Ok(convs)) => {
                 self.conversations = convs;
+                self.conversations_loaded = true;
                 let max_idx = self.filtered_conversations().len().saturating_sub(1);
                 if self.selected_conv_idx > max_idx {
                     self.selected_conv_idx = max_idx;
                 }
+                self.try_auto_open_launch_cwd();
             }
             AppAction::ConversationsLoaded(Err(err)) => {
                 self.status_banner = format!("Conversations error: {err}");
@@ -873,8 +960,20 @@ impl App {
                     }
                 }
                 MouseEventKind::ScrollDown => match self.modal {
-                    Some(Modal::NewChat(ref mut m)) if !self.projects.is_empty() => {
-                        m.project_idx = (m.project_idx + 1).min(self.projects.len() - 1);
+                    Some(Modal::NewChat(ref mut m)) => {
+                        let len = self
+                            .projects
+                            .iter()
+                            .filter(|p| {
+                                let q = m.query.trim().to_lowercase();
+                                q.is_empty()
+                                    || p.name.to_lowercase().contains(&q)
+                                    || p.path.to_lowercase().contains(&q)
+                            })
+                            .count();
+                        if len > 0 {
+                            m.project_idx = (m.project_idx + 1).min(len - 1);
+                        }
                     }
                     Some(Modal::ModelPicker(ref mut p)) if !p.models.is_empty() => {
                         p.selected = (p.selected + 1).min(p.models.len() - 1);
@@ -902,12 +1001,12 @@ impl App {
                     self.modal = Some(Modal::SystemDetail);
                 } else if self.layout.sidebar.contains(pos) {
                     self.focus = Focus::Sidebar;
-                    let inner_top = self.layout.sidebar.y.saturating_add(1);
+                    let inner_top = self.layout.sidebar.y.saturating_add(2);
                     let inner_bottom = self
                         .layout
                         .sidebar
                         .y
-                        .saturating_add(self.layout.sidebar.height.saturating_sub(1));
+                        .saturating_add(self.layout.sidebar.height);
                     if mouse.row >= inner_top && mouse.row < inner_bottom {
                         let rel_row = (mouse.row - inner_top) as usize;
                         // Each conversation item takes 2 rows in the sidebar list
@@ -1130,10 +1229,28 @@ impl App {
                 self.show_details = !self.show_details;
             }
             (KeyCode::Char('n'), KeyModifiers::NONE) => {
+                let target_cwd = self.active_cwd();
+                let default_idx = self
+                    .projects
+                    .iter()
+                    .position(|p| normalize_path(&p.path) == normalize_path(&target_cwd))
+                    .or_else(|| {
+                        self.projects
+                            .iter()
+                            .position(|p| is_same_or_subpath(&target_cwd, &p.path))
+                    })
+                    .unwrap_or(0);
+                let default_agent = self
+                    .active_session
+                    .as_ref()
+                    .map(|s| s.agent)
+                    .unwrap_or(AgentType::Agy);
                 self.modal = Some(Modal::NewChat(NewChatModal {
-                    agent: AgentType::Agy,
-                    project_idx: 0,
+                    agent: default_agent,
+                    project_idx: default_idx,
                     permission_idx: 0,
+                    query: String::new(),
+                    searching: false,
                 }));
             }
             (KeyCode::Char('m'), KeyModifiers::NONE) => self.open_model_picker(),
@@ -1475,14 +1592,13 @@ impl App {
     }
 
     fn handle_modal_key(&mut self, key: KeyEvent) {
-        if key.code == KeyCode::Esc {
-            self.modal = None;
-            return;
-        }
-
         let Some(modal) = self.modal.take() else {
             return;
         };
+
+        if key.code == KeyCode::Esc && !matches!(modal, Modal::NewChat(_)) {
+            return;
+        }
 
         match modal {
             Modal::Help | Modal::SystemDetail => {
@@ -1495,7 +1611,73 @@ impl App {
                 self.modal = Some(modal);
             }
             Modal::NewChat(mut m) => {
+                let filtered_len = self.filtered_projects(&m.query).len();
+                if m.searching {
+                    match (key.code, key.modifiers) {
+                        (KeyCode::Esc, _) => {
+                            m.searching = false;
+                            m.query.clear();
+                            m.project_idx = 0;
+                        }
+                        (KeyCode::Enter, _) => {
+                            m.searching = false;
+                        }
+                        (KeyCode::Down, _) => {
+                            if filtered_len > 0 {
+                                m.project_idx = (m.project_idx + 1).min(filtered_len - 1);
+                            }
+                        }
+                        (KeyCode::Up, _) => {
+                            m.project_idx = m.project_idx.saturating_sub(1);
+                        }
+                        (KeyCode::Char('j'), modf) | (KeyCode::Char('n'), modf)
+                            if modf.contains(KeyModifiers::CONTROL) =>
+                        {
+                            if filtered_len > 0 {
+                                m.project_idx = (m.project_idx + 1).min(filtered_len - 1);
+                            }
+                        }
+                        (KeyCode::Char('k'), modf) | (KeyCode::Char('p'), modf)
+                            if modf.contains(KeyModifiers::CONTROL) =>
+                        {
+                            m.project_idx = m.project_idx.saturating_sub(1);
+                        }
+                        (KeyCode::Tab, _) => {
+                            m.agent = match m.agent {
+                                AgentType::Agy => AgentType::Claude,
+                                AgentType::Claude => AgentType::Agy,
+                            };
+                        }
+                        (KeyCode::Backspace, _) => {
+                            m.query.pop();
+                            m.project_idx = 0;
+                        }
+                        (KeyCode::Char('u'), modf) if modf.contains(KeyModifiers::CONTROL) => {
+                            m.query.clear();
+                            m.project_idx = 0;
+                        }
+                        (KeyCode::Char(c), modf) if !modf.contains(KeyModifiers::CONTROL) => {
+                            m.query.push(c);
+                            m.project_idx = 0;
+                        }
+                        _ => {}
+                    }
+                    self.modal = Some(Modal::NewChat(m));
+                    return;
+                }
+
                 match (key.code, key.modifiers) {
+                    (KeyCode::Esc, _) => {
+                        if !m.query.is_empty() {
+                            m.query.clear();
+                            m.project_idx = 0;
+                            self.modal = Some(Modal::NewChat(m));
+                        }
+                        return;
+                    }
+                    (KeyCode::Char('/'), _) => {
+                        m.searching = true;
+                    }
                     (KeyCode::Left, _)
                     | (KeyCode::Right, _)
                     | (KeyCode::Char('h'), KeyModifiers::NONE)
@@ -1507,8 +1689,8 @@ impl App {
                         };
                     }
                     (KeyCode::Down, _) | (KeyCode::Char('j'), KeyModifiers::NONE) => {
-                        if !self.projects.is_empty() {
-                            m.project_idx = (m.project_idx + 1).min(self.projects.len() - 1);
+                        if filtered_len > 0 {
+                            m.project_idx = (m.project_idx + 1).min(filtered_len - 1);
                         }
                     }
                     (KeyCode::Up, _) | (KeyCode::Char('k'), KeyModifiers::NONE) => {
@@ -1518,19 +1700,29 @@ impl App {
                         m.project_idx = 0;
                     }
                     (KeyCode::Char('G'), _) => {
-                        if !self.projects.is_empty() {
-                            m.project_idx = self.projects.len() - 1;
+                        if filtered_len > 0 {
+                            m.project_idx = filtered_len - 1;
                         }
                     }
                     (KeyCode::Char('p'), KeyModifiers::NONE) => {
                         m.permission_idx = (m.permission_idx + 1) % ClaudePermissionMode::ALL.len();
                     }
                     (KeyCode::Enter, _) => {
-                        let cwd = self
-                            .projects
+                        let filtered = self.filtered_projects(&m.query);
+                        let selected = filtered
                             .get(m.project_idx)
-                            .map(|p| p.path.clone())
-                            .unwrap_or_else(|| self.active_cwd());
+                            .or_else(|| filtered.first())
+                            .map(|p| p.path.clone());
+                        let cwd = match selected {
+                            Some(path) => path,
+                            None if !m.query.trim().is_empty() => {
+                                self.status_banner =
+                                    format!("No project matching '{}'", m.query.trim());
+                                self.modal = Some(Modal::NewChat(m));
+                                return;
+                            }
+                            None => self.active_cwd(),
+                        };
                         let perm = ClaudePermissionMode::ALL[m.permission_idx];
                         self.create_new_session(m.agent, cwd, Some(perm));
                         return;
@@ -1643,6 +1835,41 @@ pub fn char_to_byte_idx(s: &str, char_idx: usize) -> usize {
         .unwrap_or(s.len())
 }
 
+pub fn normalize_path(p: &str) -> String {
+    let trimmed = p.trim();
+    if trimmed == "/" {
+        return "/".to_string();
+    }
+    trimmed.trim_end_matches('/').to_string()
+}
+
+pub fn is_same_or_subpath(child: &str, parent: &str) -> bool {
+    let c = normalize_path(child);
+    let p = normalize_path(parent);
+    if p.is_empty() || c.is_empty() {
+        return false;
+    }
+    if c == p {
+        return true;
+    }
+    if p == "/" {
+        return c.starts_with('/');
+    }
+    c.starts_with(&format!("{p}/"))
+}
+
+pub fn is_strict_subpath(child: &str, parent: &str) -> bool {
+    let c = normalize_path(child);
+    let p = normalize_path(parent);
+    if p.is_empty() || c.is_empty() || c == p {
+        return false;
+    }
+    if p == "/" {
+        return c.starts_with('/');
+    }
+    c.starts_with(&format!("{p}/"))
+}
+
 fn next_word_start(s: &str, cursor: usize) -> usize {
     let chars: Vec<char> = s.chars().collect();
     let len = chars.len();
@@ -1691,6 +1918,21 @@ fn next_word_end(s: &str, cursor: usize) -> usize {
     i.min(len - 1)
 }
 
+fn normalize_user_text_for_dedup(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with("[Attached image:") && trimmed.ends_with(']') {
+            continue;
+        }
+        if !out.is_empty() {
+            out.push('\n');
+        }
+        out.push_str(line);
+    }
+    out.trim().to_string()
+}
+
 /// Pure reducer applying a `SequencedEvent` to the chat message list and active session.
 /// Returns `true` when a turn completes (caller should refresh conversation list).
 pub fn apply_stream_event(
@@ -1736,9 +1978,10 @@ pub fn apply_stream_event(
         }
         StreamEventPayload::UserMessage { text, images } => {
             *start_new_assistant = true;
+            let ev_norm = normalize_user_text_for_dedup(text);
             let already_last = messages
                 .last()
-                .map(|m| m.role == MessageRole::User && m.text == *text)
+                .map(|m| m.role == MessageRole::User && normalize_user_text_for_dedup(&m.text) == ev_norm)
                 .unwrap_or(false);
             if already_last {
                 return false;
@@ -1748,7 +1991,7 @@ pub fn apply_stream_event(
             let mid_turn_partial = messages.len() >= 2
                 && messages.last().map(|m| m.role == MessageRole::Assistant).unwrap_or(false)
                 && messages[messages.len() - 2].role == MessageRole::User
-                && messages[messages.len() - 2].text == *text;
+                && normalize_user_text_for_dedup(&messages[messages.len() - 2].text) == ev_norm;
             if mid_turn_partial {
                 messages.pop();
                 return false;
@@ -1938,15 +2181,25 @@ mod tests {
     }
 
     fn mk_app() -> App {
+        mk_app_with_cwd("", None)
+    }
+
+    fn mk_app_with_cwd(launch_cwd: &str, projects_root: Option<&str>) -> App {
         let cfg = crate::config::TuiConfig {
             base_url: "http://127.0.0.1:7890".into(),
             auth_token: "test".into(),
-            projects_root: None,
+            projects_root: projects_root.map(str::to_string),
         };
         let client = DaemonClient::new(&cfg).unwrap();
         let (tx, _rx) = mpsc::unbounded_channel();
         let (stx, _srx) = mpsc::unbounded_channel();
-        App::new(client, tx, stx)
+        App::new(
+            client,
+            tx,
+            stx,
+            launch_cwd.to_string(),
+            projects_root.map(str::to_string),
+        )
     }
 
     fn key(code: KeyCode) -> KeyEvent {
@@ -2123,7 +2376,7 @@ mod tests {
             ChatMessage {
                 id: "u1".into(),
                 role: MessageRole::User,
-                text: "fallo".into(),
+                text: "fallo\n\n[Attached image: /tmp/shot.jpg — inspect this image file with read_file]".into(),
                 images: None,
                 thinking: None,
                 tool_calls: None,
@@ -2169,8 +2422,133 @@ mod tests {
         );
         assert_eq!(messages.len(), 2);
         assert_eq!(messages[0].role, MessageRole::User);
-        assert_eq!(messages[0].text, "fallo");
+        assert!(messages[0].text.starts_with("fallo"));
         assert_eq!(messages[1].role, MessageRole::Assistant);
         assert_eq!(messages[1].text, "full reply");
+    }
+
+    #[tokio::test]
+    async fn launch_cwd_auto_opens_matching_conversation_or_subdir() {
+        let mut app = mk_app_with_cwd(
+            "/home/francesco/Progetti/shellgui/tui",
+            Some("/home/francesco/Progetti"),
+        );
+        app.handle_action(AppAction::ConversationsLoaded(Ok(vec![
+            ConversationSummary {
+                id: "other".into(),
+                agent: AgentType::Agy,
+                title: "Other".into(),
+                cwd: "/home/francesco/Progetti/other".into(),
+                updated_at: "2026-12-15T08:00:00Z".into(),
+                running: false,
+            },
+            ConversationSummary {
+                id: "shellgui-latest".into(),
+                agent: AgentType::Claude,
+                title: "ShellGUI latest".into(),
+                cwd: "/home/francesco/Progetti/shellgui".into(),
+                updated_at: "2026-12-15T07:00:00Z".into(),
+                running: false,
+            },
+        ])));
+
+        assert_eq!(app.selected_conv_idx, 1);
+        assert_eq!(app.open_req_id, 1);
+        assert!(app.status_banner.contains("ShellGUI latest"));
+    }
+
+    #[tokio::test]
+    async fn launch_cwd_auto_creates_session_only_when_strictly_inside_projects_root() {
+        // Inside projects_root with no existing conversation -> auto-creates session
+        let mut inside = mk_app_with_cwd(
+            "/home/francesco/Progetti/brand-new",
+            Some("/home/francesco/Progetti"),
+        );
+        inside.handle_action(AppAction::ConversationsLoaded(Ok(vec![])));
+        assert_eq!(inside.open_req_id, 1);
+        assert!(inside.status_banner.contains("Starting new agy session"));
+
+        // Outside projects_root -> stays on sidebar without erroring
+        let mut outside = mk_app_with_cwd("/tmp", Some("/home/francesco/Progetti"));
+        outside.handle_action(AppAction::ConversationsLoaded(Ok(vec![])));
+        assert_eq!(outside.open_req_id, 0);
+
+        // Equal to projects_root itself -> stays on sidebar
+        let mut root = mk_app_with_cwd("/home/francesco/Progetti", Some("/home/francesco/Progetti"));
+        root.handle_action(AppAction::ConversationsLoaded(Ok(vec![])));
+        assert_eq!(root.open_req_id, 0);
+    }
+
+    #[test]
+    fn new_chat_modal_preselects_active_project_and_filters_with_search() {
+        let mut app = mk_app_with_cwd(
+            "/home/francesco/Progetti/shellgui",
+            Some("/home/francesco/Progetti"),
+        );
+        app.projects = vec![
+            ProjectInfo {
+                name: "alpha".into(),
+                path: "/home/francesco/Progetti/alpha".into(),
+            },
+            ProjectInfo {
+                name: "shellgui".into(),
+                path: "/home/francesco/Progetti/shellgui".into(),
+            },
+            ProjectInfo {
+                name: "zeta".into(),
+                path: "/home/francesco/Progetti/zeta".into(),
+            },
+        ];
+
+        // Pressing 'n' pre-selects shellgui (index 1)
+        app.handle_key(key(KeyCode::Char('n')));
+        match &app.modal {
+            Some(Modal::NewChat(m)) => {
+                assert_eq!(m.project_idx, 1);
+                assert!(!m.searching);
+                assert!(m.query.is_empty());
+            }
+            other => panic!("expected NewChat modal, got {other:?}"),
+        }
+
+        // Pressing '/' enters search mode and filters projects
+        app.handle_key(key(KeyCode::Char('/')));
+        for ch in "zet".chars() {
+            app.handle_key(key(KeyCode::Char(ch)));
+        }
+        match &app.modal {
+            Some(Modal::NewChat(m)) => {
+                assert!(m.searching);
+                assert_eq!(m.query, "zet");
+                assert_eq!(m.project_idx, 0);
+                let filtered = app.filtered_projects(&m.query);
+                assert_eq!(filtered.len(), 1);
+                assert_eq!(filtered[0].name, "zeta");
+            }
+            _ => panic!("expected NewChat modal"),
+        }
+
+        // Enter confirms search (exits search input, keeps filter)
+        app.handle_key(key(KeyCode::Enter));
+        match &app.modal {
+            Some(Modal::NewChat(m)) => {
+                assert!(!m.searching);
+                assert_eq!(m.query, "zet");
+            }
+            _ => panic!("expected NewChat modal"),
+        }
+
+        // First Esc clears the filter without closing the modal
+        app.handle_key(key(KeyCode::Esc));
+        match &app.modal {
+            Some(Modal::NewChat(m)) => {
+                assert!(m.query.is_empty());
+            }
+            _ => panic!("expected NewChat modal to remain open after clearing query"),
+        }
+
+        // Second Esc closes the modal
+        app.handle_key(key(KeyCode::Esc));
+        assert!(app.modal.is_none());
     }
 }

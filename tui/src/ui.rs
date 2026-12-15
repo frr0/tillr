@@ -5,7 +5,7 @@ use ratatui::Frame;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Clear, List, ListItem, ListState, Paragraph, Wrap};
+use ratatui::widgets::{Block, Borders, Clear, List, ListItem, ListState, Padding, Paragraph, Wrap};
 
 /// Exact color palette from Helm mobile APK (`packages/mobile`).
 mod theme {
@@ -37,9 +37,8 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     let root = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
-            Constraint::Length(3), // Top telemetry + quota bar
-            Constraint::Min(10),   // Main workspace
-            Constraint::Length(1), // Footer status + key hints
+            Constraint::Length(1), // Slim 1-line Vim tabline (status + quota + sys)
+            Constraint::Min(8),    // Main workspace (sidebar + chat + statusline + composer)
         ])
         .split(frame.area());
 
@@ -49,7 +48,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     if app.show_sidebar {
         let body = Layout::default()
             .direction(Direction::Horizontal)
-            .constraints([Constraint::Length(34), Constraint::Min(40)])
+            .constraints([Constraint::Length(30), Constraint::Min(40)])
             .split(root[1]);
 
         app.layout.sidebar = body[0];
@@ -59,7 +58,6 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         app.layout.sidebar = Rect::default();
         draw_chat_area(frame, app, root[1]);
     }
-    draw_footer(frame, app, root[2]);
 
     app.layout.modal = None;
     if let Some(modal) = app.modal.clone() {
@@ -114,22 +112,14 @@ fn push_quota_spans<'a>(
 
 fn draw_header(frame: &mut Frame, app: &App, area: Rect) {
     let status_dot = if app.daemon_online {
-        Span::styled(
-            "● ONLINE",
-            Style::default()
-                .fg(theme::EMERALD)
-                .add_modifier(Modifier::BOLD),
-        )
+        Span::styled("●", Style::default().fg(theme::EMERALD))
     } else {
-        Span::styled(
-            "● OFFLINE",
-            Style::default().fg(theme::RED).add_modifier(Modifier::BOLD),
-        )
+        Span::styled("● OFFLINE", Style::default().fg(theme::RED).add_modifier(Modifier::BOLD))
     };
 
     let mut spans = vec![
         Span::styled(
-            " LazyHelm ",
+            " lazyhelm ",
             Style::default()
                 .fg(theme::BG_BASE)
                 .bg(theme::ACCENT)
@@ -137,13 +127,13 @@ fn draw_header(frame: &mut Frame, app: &App, area: Rect) {
         ),
         Span::raw(" "),
         status_dot,
-        Span::styled("  │  ", Style::default().fg(theme::BORDER)),
+        Span::styled(" │ ", Style::default().fg(theme::BORDER)),
     ];
 
     if let Some(ref q) = app.quota {
         push_quota_spans(
             &mut spans,
-            "AGY",
+            "agy",
             theme::AGY,
             q.agy.five_hour_remaining,
             q.agy.weekly_remaining,
@@ -164,19 +154,19 @@ fn draw_header(frame: &mut Frame, app: &App, area: Rect) {
         spans.push(Span::raw("  "));
         push_quota_spans(
             &mut spans,
-            "CLAUDE",
+            "claude",
             theme::CLAUDE,
             q.claude.five_hour_remaining,
             q.claude.weekly_remaining,
         );
     } else {
         spans.push(Span::styled(
-            "quota: ...",
+            "quota …",
             Style::default().fg(theme::TEXT_DIM),
         ));
     }
 
-    spans.push(Span::styled("  │  ", Style::default().fg(theme::BORDER)));
+    spans.push(Span::styled(" │ ", Style::default().fg(theme::BORDER)));
 
     if let Some(ref sys) = app.system {
         let cpu = sys
@@ -187,29 +177,21 @@ fn draw_header(frame: &mut Frame, app: &App, area: Rect) {
         let temp = sys
             .temperatures
             .cpu_c
-            .map(|v| format!("{v:.0}°C"))
+            .map(|v| format!("{v:.0}°"))
             .unwrap_or_else(|| "-".into());
         let ram_gb = sys.memory.used_bytes as f64 / (1024.0 * 1024.0 * 1024.0);
         let tot_gb = sys.memory.total_bytes as f64 / (1024.0 * 1024.0 * 1024.0);
         spans.push(Span::styled(
             format!(
-                "CPU {cpu} ({temp})  RAM {ram_gb:.1}/{tot_gb:.0}G  {:.1}W  €{:.2}/d",
+                "CPU {cpu} {temp} · {ram_gb:.1}/{tot_gb:.0}G · {:.0}W · €{:.2}/d",
                 sys.power.current_watts, sys.energy.today_cost_eur
             ),
-            Style::default().fg(theme::TEXT_MUTED),
-        ));
-    } else {
-        spans.push(Span::styled(
-            "sys: ...",
             Style::default().fg(theme::TEXT_DIM),
         ));
     }
 
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .border_style(Style::default().fg(theme::BORDER))
+    let p = Paragraph::new(Line::from(spans))
         .style(Style::default().bg(theme::BG_SURFACE).fg(theme::TEXT_PRIMARY));
-    let p = Paragraph::new(Line::from(spans)).block(block);
     frame.render_widget(p, area);
 }
 
@@ -220,23 +202,36 @@ fn draw_sidebar(frame: &mut Frame, app: &mut App, area: Rect) {
         Style::default().fg(theme::BORDER)
     };
 
+    let chunks = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([Constraint::Length(1), Constraint::Min(2)])
+        .split(area);
+
     let filtered = app.filtered_conversations();
-    let title = if app.searching {
-        format!(" /{}█ ", app.search_query)
+    let header_text = if app.searching {
+        format!(" /{}█", app.search_query)
     } else if !app.search_query.is_empty() {
-        format!(
-            " Sessions [{}] /{} ({}) ",
-            app.agent_filter.label(),
-            app.search_query,
-            filtered.len()
-        )
+        format!(" /{} ({})", app.search_query, filtered.len())
     } else {
-        format!(
-            " Sessions [{}] ({}) [f · /] ",
-            app.agent_filter.label(),
-            filtered.len()
-        )
+        format!(" {} ({})", app.agent_filter.label(), filtered.len())
     };
+    let header = Paragraph::new(Line::from(Span::styled(
+        header_text,
+        Style::default()
+            .fg(if app.focus == Focus::Sidebar {
+                theme::ACCENT
+            } else {
+                theme::TEXT_MUTED
+            })
+            .add_modifier(Modifier::BOLD),
+    )))
+    .block(
+        Block::default()
+            .borders(Borders::RIGHT)
+            .border_style(border_style)
+            .style(Style::default().bg(theme::BG_BASE)),
+    );
+    frame.render_widget(header, chunks[0]);
 
     let items: Vec<ListItem> = filtered
         .iter()
@@ -257,19 +252,19 @@ fn draw_sidebar(frame: &mut Frame, app: &mut App, area: Rect) {
             let line1 = Line::from(vec![
                 run_dot,
                 Span::styled(
-                    format!("[{}] ", conv.agent.label()),
+                    format!("{} ", conv.agent.label()),
                     Style::default()
                         .fg(badge_color)
                         .add_modifier(Modifier::BOLD),
                 ),
                 Span::styled(
-                    truncate(&conv.title, 22),
+                    truncate(&conv.title, 19),
                     Style::default().fg(theme::TEXT_PRIMARY),
                 ),
             ]);
             let line2 = Line::from(vec![
-                Span::raw("    "),
-                Span::styled(truncate(proj, 26), Style::default().fg(theme::TEXT_DIM)),
+                Span::raw("  "),
+                Span::styled(truncate(proj, 23), Style::default().fg(theme::TEXT_DIM)),
             ]);
             ListItem::new(vec![line1, line2])
         })
@@ -278,19 +273,9 @@ fn draw_sidebar(frame: &mut Frame, app: &mut App, area: Rect) {
     let list = List::new(items)
         .block(
             Block::default()
-                .title(Span::styled(
-                    title,
-                    Style::default()
-                        .fg(if app.focus == Focus::Sidebar {
-                            theme::TEXT_PRIMARY
-                        } else {
-                            theme::TEXT_MUTED
-                        })
-                        .add_modifier(Modifier::BOLD),
-                ))
-                .borders(Borders::ALL)
+                .borders(Borders::TOP | Borders::RIGHT)
                 .border_style(border_style)
-                .style(Style::default().bg(theme::BG_SURFACE)),
+                .style(Style::default().bg(theme::BG_BASE)),
         )
         .highlight_style(
             Style::default()
@@ -303,17 +288,24 @@ fn draw_sidebar(frame: &mut Frame, app: &mut App, area: Rect) {
     if !filtered.is_empty() {
         state.select(Some(app.selected_conv_idx.min(filtered.len() - 1)));
     }
-    frame.render_stateful_widget(list, area, &mut state);
+    frame.render_stateful_widget(list, chunks[1], &mut state);
     app.sidebar_offset = state.offset();
 }
 
 fn draw_chat_area(frame: &mut Frame, app: &mut App, area: Rect) {
+    let (composer_para, composer_lines) = build_composer_paragraph(app, area.width);
+    let max_composer = (area.height.saturating_sub(7) as usize).clamp(1, 8);
+    let visible_composer_lines = composer_lines.clamp(1, max_composer);
+    let composer_height = (visible_composer_lines + 1) as u16; // +1 for thin top divider
+    let composer_scroll = composer_lines.saturating_sub(visible_composer_lines);
+
     let chunks = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
-            Constraint::Length(3), // Session settings bar
-            Constraint::Min(6),    // Messages stream
-            Constraint::Length(5), // Composer
+            Constraint::Length(1),               // Slim 1-line session winbar
+            Constraint::Min(4),                  // Messages stream
+            Constraint::Length(composer_height), // Dynamic 1-line -> auto-growing command input
+            Constraint::Length(1),               // Unified Vim statusline at very bottom
         ])
         .split(area);
 
@@ -323,25 +315,24 @@ fn draw_chat_area(frame: &mut Frame, app: &mut App, area: Rect) {
 
     draw_session_bar(frame, app, chunks[0]);
     draw_messages(frame, app, chunks[1]);
-    draw_composer(frame, app, chunks[2]);
+    let scroll_y = composer_scroll.min(u16::MAX as usize) as u16;
+    frame.render_widget(composer_para.scroll((scroll_y, 0)), chunks[2]);
+    draw_statusline(frame, app, chunks[3]);
 }
 
 fn draw_session_bar(frame: &mut Frame, app: &App, area: Rect) {
     let line = if let Some(ref s) = app.active_session {
         let status_span = match s.status {
             SessionStatus::Running => Span::styled(
-                " RUNNING ",
+                " RUN ",
                 Style::default()
                     .fg(theme::BG_BASE)
                     .bg(theme::ACCENT)
                     .add_modifier(Modifier::BOLD),
             ),
             SessionStatus::Idle => Span::styled(
-                " IDLE ",
-                Style::default()
-                    .fg(theme::BG_BASE)
-                    .bg(theme::EMERALD)
-                    .add_modifier(Modifier::BOLD),
+                " ● ",
+                Style::default().fg(theme::EMERALD),
             ),
         };
         let model = s.model.as_deref().unwrap_or("default");
@@ -351,9 +342,8 @@ fn draw_session_bar(frame: &mut Frame, app: &App, area: Rect) {
         };
         let mut spans = vec![
             status_span,
-            Span::raw(" "),
             Span::styled(
-                format!("[{}] ", s.agent.label()),
+                format!("{} ", s.agent.label()),
                 Style::default()
                     .fg(agent_color)
                     .add_modifier(Modifier::BOLD),
@@ -364,46 +354,24 @@ fn draw_session_bar(frame: &mut Frame, app: &App, area: Rect) {
                     .fg(theme::TEXT_PRIMARY)
                     .add_modifier(Modifier::BOLD),
             ),
-            Span::styled("  │  model: ", Style::default().fg(theme::TEXT_DIM)),
+            Span::styled("  ", Style::default()),
             Span::styled(model, Style::default().fg(theme::CLAUDE)),
-            Span::styled(" [m]", Style::default().fg(theme::TEXT_DIM)),
         ];
-        if s.agent == AgentType::Claude {
-            spans.push(Span::styled("  │  chrome: ", Style::default().fg(theme::TEXT_DIM)));
-            spans.push(Span::styled(
-                if s.chrome { "ON" } else { "OFF" },
-                Style::default().fg(if s.chrome {
-                    theme::EMERALD
-                } else {
-                    theme::TEXT_DIM
-                }),
-            ));
-            spans.push(Span::styled(" [c]", Style::default().fg(theme::TEXT_DIM)));
+        if s.agent == AgentType::Claude && s.chrome {
+            spans.push(Span::styled(" · chrome", Style::default().fg(theme::EMERALD)));
         }
-        spans.push(Span::styled("  │  details: ", Style::default().fg(theme::TEXT_DIM)));
-        spans.push(Span::styled(
-            if app.show_details { "ON" } else { "OFF" },
-            Style::default().fg(if app.show_details {
-                theme::AMBER
-            } else {
-                theme::TEXT_DIM
-            }),
-        ));
-        spans.push(Span::styled(" [t]", Style::default().fg(theme::TEXT_DIM)));
+        if app.show_details {
+            spans.push(Span::styled(" · details", Style::default().fg(theme::AMBER)));
+        }
         Line::from(spans)
     } else {
         Line::from(Span::styled(
-            " No active session — select one from the sidebar or press 'n' for New Chat",
+            " no session — select from sidebar or press n",
             Style::default().fg(theme::TEXT_DIM),
         ))
     };
 
-    let p = Paragraph::new(line).block(
-        Block::default()
-            .borders(Borders::ALL)
-            .border_style(Style::default().fg(theme::BORDER))
-            .style(Style::default().bg(theme::BG_SURFACE)),
-    );
+    let p = Paragraph::new(line).style(Style::default().bg(theme::BG_BASE));
     frame.render_widget(p, area);
 }
 
@@ -415,7 +383,7 @@ fn draw_messages(frame: &mut Frame, app: &mut App, area: Rect) {
     };
 
     let inner_width = area.width.saturating_sub(2);
-    let inner_height = area.height.saturating_sub(2) as usize;
+    let inner_height = area.height.saturating_sub(1) as usize;
     let sep_width = (inner_width as usize).saturating_sub(4).clamp(10, 80);
     let divider = "─".repeat(sep_width);
 
@@ -432,7 +400,7 @@ fn draw_messages(frame: &mut Frame, app: &mut App, area: Rect) {
     if app.messages.is_empty() {
         lines.push(Line::from(""));
         lines.push(Line::from(Span::styled(
-            "  No messages yet. Press 'i' to type a prompt or 'n' to start a new chat.",
+            "  Empty — i to write · n new chat · ? help",
             Style::default().fg(theme::TEXT_DIM),
         )));
     } else {
@@ -594,16 +562,9 @@ fn draw_messages(frame: &mut Frame, app: &mut App, area: Rect) {
     }
 
     let block = Block::default()
-        .title(Span::styled(
-            " Chat (j/k scroll · G bottom · t details) ",
-            Style::default().fg(if app.focus == Focus::Chat {
-                theme::TEXT_PRIMARY
-            } else {
-                theme::TEXT_MUTED
-            }),
-        ))
-        .borders(Borders::ALL)
+        .borders(Borders::TOP)
         .border_style(border_style)
+        .padding(Padding::horizontal(1))
         .style(Style::default().bg(theme::BG_BASE));
 
     let paragraph = Paragraph::new(lines)
@@ -624,37 +585,68 @@ fn draw_messages(frame: &mut Frame, app: &mut App, area: Rect) {
     frame.render_widget(paragraph.scroll((scroll_y, 0)), area);
 }
 
-fn draw_composer(frame: &mut Frame, app: &App, area: Rect) {
-    let is_focused = app.focus == Focus::Composer;
-    let border_style = if !is_focused {
-        Style::default().fg(theme::BORDER)
-    } else if app.composer_mode == ComposerMode::Insert {
-        Style::default().fg(theme::ACCENT)
+fn draw_statusline(frame: &mut Frame, app: &App, area: Rect) {
+    let (mode_label, mode_bg) = if app.searching {
+        (" SEARCH ", theme::AMBER)
     } else {
-        Style::default().fg(theme::AMBER)
-    };
-    let title = if !is_focused {
-        " Composer (i/a/A/o insert · Ctrl+v paste img) ".to_string()
-    } else if app.composer_mode == ComposerMode::Insert {
-        if app.pending_images.is_empty() {
-            " Composer [INSERT] (Enter send · Ctrl+v img · Alt+Enter newline · Esc NORMAL) ".to_string()
-        } else {
-            format!(
-                " Composer [INSERT] · {} img (Ctrl+v add · Ctrl+x remove · Enter send) ",
-                app.pending_images.len()
-            )
+        match app.focus {
+            Focus::Composer if app.composer_mode == ComposerMode::Insert => (" INSERT ", theme::ACCENT),
+            Focus::Composer => (" NORMAL ", theme::AMBER),
+            Focus::Chat => (" CHAT ", theme::AGY),
+            Focus::Sidebar => (" SIDEBAR ", theme::TEXT_MUTED),
         }
-    } else {
-        " Composer [NORMAL] (h/l/w/b/0/$/x/dd/D/C · i insert · k/Esc chat) ".to_string()
     };
 
-    let mut content: Vec<Line> = Vec::new();
+    let mut spans = vec![
+        Span::styled(
+            mode_label,
+            Style::default()
+                .fg(theme::BG_BASE)
+                .bg(mode_bg)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::raw(" "),
+        Span::styled(&app.status_banner, Style::default().fg(theme::TEXT_MUTED)),
+    ];
+
     if !app.pending_images.is_empty() {
-        let mut chip_spans = Vec::new();
+        spans.push(Span::styled(
+            format!(" · {} img", app.pending_images.len()),
+            Style::default().fg(theme::CLAUDE),
+        ));
+    }
+    if !app.mouse_captured {
+        spans.push(Span::styled(" · SELECT", Style::default().fg(theme::AMBER_SOFT)));
+    }
+
+    spans.push(Span::styled(
+        "  │  n:new  m:model  b:side  y:copy  ?:help",
+        Style::default().fg(theme::TEXT_DIM),
+    ));
+
+    frame.render_widget(
+        Paragraph::new(Line::from(spans)).style(Style::default().bg(theme::BG_SURFACE)),
+        area,
+    );
+}
+
+fn build_composer_paragraph(app: &App, width: u16) -> (Paragraph<'static>, usize) {
+    let is_focused = app.focus == Focus::Composer;
+    let prompt_color = if !is_focused {
+        theme::TEXT_DIM
+    } else if app.composer_mode == ComposerMode::Insert {
+        theme::ACCENT
+    } else {
+        theme::AMBER
+    };
+
+    let mut content: Vec<Line<'static>> = Vec::new();
+    if !app.pending_images.is_empty() {
+        let mut chip_spans = vec![Span::raw("  ")];
         for (idx, (img, bytes_len)) in app.pending_images.iter().enumerate() {
             let kb = (*bytes_len as f64 / 1024.0).max(0.1);
             chip_spans.push(Span::styled(
-                format!(" 🖼 {}:{} ({:.0}KB) ", idx + 1, img.name, kb),
+                format!(" {}:{} ({:.0}KB) ", idx + 1, img.name, kb),
                 Style::default()
                     .fg(theme::BG_BASE)
                     .bg(theme::CLAUDE)
@@ -665,13 +657,21 @@ fn draw_composer(frame: &mut Frame, app: &App, area: Rect) {
         content.push(Line::from(chip_spans));
     }
 
+    let prompt_span = Span::styled(
+        "❯ ",
+        Style::default()
+            .fg(prompt_color)
+            .add_modifier(Modifier::BOLD),
+    );
+
     if app.composer.is_empty() && !is_focused {
-        if content.is_empty() {
-            content.push(Line::from(Span::styled(
-                "Type a prompt or press Ctrl+v to paste an image...",
+        content.push(Line::from(vec![
+            prompt_span,
+            Span::styled(
+                "i to type…",
                 Style::default().fg(theme::TEXT_DIM),
-            )));
-        }
+            ),
+        ]));
     } else if is_focused {
         let len = app.composer.chars().count();
         let cursor = app.composer_cursor.min(len);
@@ -683,68 +683,67 @@ fn draw_composer(frame: &mut Frame, app: &App, area: Rect) {
             "█"
         };
         let combined = format!("{before}{cursor_char}{after}");
-        for l in combined.lines() {
-            content.push(Line::from(Span::styled(
-                l.to_string(),
-                Style::default().fg(theme::TEXT_PRIMARY),
-            )));
+        let mut first = true;
+        for l in combined.split('\n') {
+            let prefix = if first {
+                first = false;
+                prompt_span.clone()
+            } else {
+                Span::styled("  ", Style::default().fg(theme::TEXT_DIM))
+            };
+            content.push(Line::from(vec![
+                prefix,
+                Span::styled(l.to_string(), Style::default().fg(theme::TEXT_PRIMARY)),
+            ]));
         }
     } else {
-        for l in app.composer.lines() {
-            content.push(Line::from(Span::styled(
-                l.to_string(),
-                Style::default().fg(theme::TEXT_BODY),
-            )));
+        let mut first = true;
+        for l in app.composer.split('\n') {
+            let prefix = if first {
+                first = false;
+                prompt_span.clone()
+            } else {
+                Span::styled("  ", Style::default().fg(theme::TEXT_DIM))
+            };
+            content.push(Line::from(vec![
+                prefix,
+                Span::styled(l.to_string(), Style::default().fg(theme::TEXT_BODY)),
+            ]));
         }
     }
 
-    let p = Paragraph::new(content)
+    let border_color = if !is_focused {
+        theme::BORDER
+    } else if app.composer_mode == ComposerMode::Insert {
+        theme::ACCENT
+    } else {
+        theme::AMBER
+    };
+    let para = Paragraph::new(content)
         .block(
             Block::default()
-                .title(Span::styled(
-                    title,
-                    Style::default().fg(if is_focused {
-                        theme::TEXT_PRIMARY
-                    } else {
-                        theme::TEXT_MUTED
-                    }),
-                ))
-                .borders(Borders::ALL)
-                .border_style(border_style)
-                .style(Style::default().bg(theme::BG_SURFACE)),
+                .borders(Borders::TOP)
+                .border_style(Style::default().fg(border_color))
+                .padding(Padding::horizontal(1))
+                .style(Style::default().bg(theme::BG_BASE)),
         )
         .wrap(Wrap { trim: false });
-    frame.render_widget(p, area);
-}
-
-fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
-    let mouse_badge = if app.mouse_captured {
-        "Mouse:ON [M]"
-    } else {
-        "Select:ON [M]"
-    };
-    let line = Line::from(vec![
-        Span::styled(
-            format!(" {} ", app.status_banner),
-            Style::default().fg(theme::TEXT_PRIMARY),
-        ),
-        Span::styled(
-            format!("  │  [b] Sidebar  [y/Y] Copy  [{mouse_badge}]  [n] New  [m] Model  [!] Exec  [s] Sys  [?] Help  [q] Quit"),
-            Style::default().fg(theme::TEXT_DIM),
-        ),
-    ]);
-    frame.render_widget(
-        Paragraph::new(line).style(Style::default().bg(theme::BG_BASE)),
-        area,
-    );
+    // `line_count` includes the 1-row top border of `Block`
+    let content_lines = para.line_count(width.max(3)).saturating_sub(1).max(1);
+    (para, content_lines)
 }
 
 fn draw_new_chat_modal(frame: &mut Frame, app: &App, m: &crate::app::NewChatModal) -> Rect {
     let area = centered_rect(60, 65, frame.area());
     frame.render_widget(Clear, area);
 
+    let title = if m.searching {
+        " New Chat — Search (type to filter · ↑/↓ select · Enter confirm · Esc clear) "
+    } else {
+        " New Chat (h/l Agent · j/k Project · / Search · p Perm · Enter Start · Esc) "
+    };
     let block = Block::default()
-        .title(" New Chat (h/l Agent · j/k Project · p Permission · Enter Start · Esc Cancel) ")
+        .title(title)
         .borders(Borders::ALL)
         .border_style(Style::default().fg(theme::ACCENT))
         .style(Style::default().bg(theme::BG_SURFACE).fg(theme::TEXT_PRIMARY));
@@ -756,6 +755,7 @@ fn draw_new_chat_modal(frame: &mut Frame, app: &App, m: &crate::app::NewChatModa
         .constraints([
             Constraint::Length(2),
             Constraint::Length(2),
+            Constraint::Length(3),
             Constraint::Min(4),
         ])
         .split(inner);
@@ -801,24 +801,70 @@ fn draw_new_chat_modal(frame: &mut Frame, app: &App, m: &crate::app::NewChatModa
     };
     frame.render_widget(Paragraph::new(perm_line), chunks[1]);
 
-    let items: Vec<ListItem> = app
-        .projects
-        .iter()
-        .map(|p| {
-            ListItem::new(Line::from(vec![
-                Span::styled(format!("  {}  ", p.name), Style::default().fg(theme::TEXT_PRIMARY)),
-                Span::styled(format!("({})", p.path), Style::default().fg(theme::TEXT_DIM)),
-            ]))
-        })
-        .collect();
+    let filtered = app.filtered_projects(&m.query);
+    let search_border = if m.searching {
+        Style::default().fg(theme::ACCENT)
+    } else {
+        Style::default().fg(theme::BORDER)
+    };
+    let search_line = if m.searching {
+        Line::from(vec![
+            Span::styled(" / ", Style::default().fg(theme::ACCENT).add_modifier(Modifier::BOLD)),
+            Span::styled(format!("{}█", m.query), Style::default().fg(theme::TEXT_PRIMARY)),
+            Span::styled(
+                format!("  ({}/{})", filtered.len(), app.projects.len()),
+                Style::default().fg(theme::TEXT_DIM),
+            ),
+        ])
+    } else if !m.query.is_empty() {
+        Line::from(vec![
+            Span::styled(" / ", Style::default().fg(theme::AMBER_SOFT)),
+            Span::styled(m.query.clone(), Style::default().fg(theme::TEXT_PRIMARY)),
+            Span::styled(
+                format!("  ({}/{})  [/ edit · Esc clear]", filtered.len(), app.projects.len()),
+                Style::default().fg(theme::TEXT_DIM),
+            ),
+        ])
+    } else {
+        Line::from(Span::styled(
+            format!(" / Press '/' to search projects ({})...", app.projects.len()),
+            Style::default().fg(theme::TEXT_DIM),
+        ))
+    };
+    frame.render_widget(
+        Paragraph::new(search_line).block(
+            Block::default()
+                .borders(Borders::ALL)
+                .border_style(search_border)
+                .style(Style::default().bg(theme::BG_BASE)),
+        ),
+        chunks[2],
+    );
+
+    let items: Vec<ListItem> = if filtered.is_empty() {
+        vec![ListItem::new(Line::from(Span::styled(
+            "  No matching projects",
+            Style::default().fg(theme::TEXT_DIM),
+        )))]
+    } else {
+        filtered
+            .iter()
+            .map(|p| {
+                ListItem::new(Line::from(vec![
+                    Span::styled(format!("  {}  ", p.name), Style::default().fg(theme::TEXT_PRIMARY)),
+                    Span::styled(format!("({})", p.path), Style::default().fg(theme::TEXT_DIM)),
+                ]))
+            })
+            .collect()
+    };
     let mut state = ListState::default();
-    if !items.is_empty() {
-        state.select(Some(m.project_idx.min(items.len() - 1)));
+    if !filtered.is_empty() {
+        state.select(Some(m.project_idx.min(filtered.len() - 1)));
     }
     let list = List::new(items)
         .block(
             Block::default()
-                .title(" Project ")
+                .title(format!(" Project ({}/{}) ", filtered.len(), app.projects.len()))
                 .borders(Borders::TOP)
                 .border_style(Style::default().fg(theme::BORDER)),
         )
@@ -827,7 +873,7 @@ fn draw_new_chat_modal(frame: &mut Frame, app: &App, m: &crate::app::NewChatModa
                 .bg(theme::BG_ELEVATED)
                 .add_modifier(Modifier::BOLD),
         );
-    frame.render_stateful_widget(list, chunks[2], &mut state);
+    frame.render_stateful_widget(list, chunks[3], &mut state);
     area
 }
 

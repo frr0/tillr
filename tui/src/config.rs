@@ -18,6 +18,9 @@ pub struct CliArgs {
     /// Path to daemon config.json (defaults to ~/.config/shellgui/config.json)
     #[arg(long, env = "SHELLGUI_CONFIG")]
     pub config: Option<PathBuf>,
+
+    /// Directory to open (defaults to current working directory)
+    pub path: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -39,6 +42,30 @@ pub struct TuiConfig {
 
 pub fn default_daemon_config_path() -> Option<PathBuf> {
     dirs::home_dir().map(|h| h.join(".config").join("shellgui").join("config.json"))
+}
+
+pub fn resolve_launch_cwd(path_arg: Option<&Path>) -> String {
+    let raw = match path_arg {
+        Some(p) => {
+            if p.is_absolute() {
+                p.to_path_buf()
+            } else {
+                std::env::current_dir()
+                    .map(|cwd| cwd.join(p))
+                    .unwrap_or_else(|_| p.to_path_buf())
+            }
+        }
+        None => std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
+    };
+    let dir = if raw.is_file() {
+        raw.parent().map(Path::to_path_buf).unwrap_or(raw)
+    } else {
+        raw
+    };
+    fs::canonicalize(&dir)
+        .unwrap_or(dir)
+        .to_string_lossy()
+        .to_string()
 }
 
 pub fn load_config(args: &CliArgs) -> Result<TuiConfig> {
