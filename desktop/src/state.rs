@@ -73,6 +73,10 @@ pub struct LaunchOptions {
     pub disable_skills: bool,
     pub safe_mode: bool,
     pub mcp_mode: McpSelectionMode,
+    pub agy_model: Option<String>,
+    pub agy_model_label: Option<String>,
+    pub claude_model: Option<String>,
+    pub claude_model_label: Option<String>,
 }
 
 impl Default for LaunchOptions {
@@ -83,11 +87,49 @@ impl Default for LaunchOptions {
             disable_skills: false,
             safe_mode: false,
             mcp_mode: McpSelectionMode::Default,
+            agy_model: None,
+            agy_model_label: None,
+            claude_model: None,
+            claude_model_label: None,
         }
     }
 }
 
 impl LaunchOptions {
+    pub fn model_for(&self, agent: AgentType) -> Option<&str> {
+        match agent {
+            AgentType::Agy => self.agy_model.as_deref(),
+            AgentType::Claude => self.claude_model.as_deref(),
+        }
+    }
+
+    pub fn model_label_for(&self, agent: AgentType) -> Option<&str> {
+        match agent {
+            AgentType::Agy => self.agy_model_label.as_deref().or(self.agy_model.as_deref()),
+            AgentType::Claude => self
+                .claude_model_label
+                .as_deref()
+                .or(self.claude_model.as_deref()),
+        }
+    }
+
+    pub fn set_model_for(
+        &mut self,
+        agent: AgentType,
+        value: Option<String>,
+        label: Option<String>,
+    ) {
+        match agent {
+            AgentType::Agy => {
+                self.agy_model = value;
+                self.agy_model_label = label;
+            }
+            AgentType::Claude => {
+                self.claude_model = value;
+                self.claude_model_label = label;
+            }
+        }
+    }
     pub fn apply_preset(&mut self, preset: LaunchPreset) {
         self.preset = preset;
         match preset {
@@ -156,6 +198,8 @@ pub struct NewChatModal {
 
 #[derive(Debug, Clone)]
 pub struct ModelPickerModal {
+    pub target_agent: AgentType,
+    pub for_launch: bool,
     pub loading: bool,
     pub models: Vec<ModelOption>,
     pub selected: usize,
@@ -300,7 +344,10 @@ pub struct HelmApp {
     pub pending_images: Vec<(ImageAttachment, usize)>,
     pub pending_initial_message: Option<(String, Vec<(ImageAttachment, usize)>)>,
     pub queued_messages: Vec<QueuedMessage>,
+    pub queued_by_conv: HashMap<String, Vec<QueuedMessage>>,
+    pub last_dispatched_queued: Option<QueuedMessage>,
     pub pending_interrupt_send: bool,
+    pub last_copied: Option<(String, std::time::Instant)>,
     pub home_agent: AgentType,
     pub home_folder_search: String,
     pub home_folder_popup_was_open: bool,
@@ -374,7 +421,10 @@ impl HelmApp {
             pending_images: Vec::new(),
             pending_initial_message: None,
             queued_messages: Vec::new(),
+            queued_by_conv: HashMap::new(),
+            last_dispatched_queued: None,
             pending_interrupt_send: false,
+            last_copied: None,
             home_agent: AgentType::Agy,
             home_folder_search: String::new(),
             home_folder_popup_was_open: false,
@@ -724,11 +774,30 @@ impl HelmApp {
         });
     }
 
+    fn active_queue_key(&self) -> Option<String> {
+        self.active_session
+            .as_ref()
+            .map(|s| s.conversation_id.clone().unwrap_or_else(|| s.session_id.clone()))
+    }
+
+    fn stash_active_queue(&mut self) {
+        if self.queued_messages.is_empty() {
+            return;
+        }
+        if let Some(key) = self.active_queue_key() {
+            let drained = std::mem::take(&mut self.queued_messages);
+            self.queued_by_conv.insert(key, drained);
+        } else {
+            self.queued_messages.clear();
+        }
+    }
+
     pub fn open_conversation(&mut self, conv: &ConversationSummary) {
         self.mark_notifications_read(MarkNotificationsReadRequest {
             conversation_id: Some(conv.id.clone()),
             ..Default::default()
         });
+        self.stash_active_queue();
         self.open_req_id = self.open_req_id.wrapping_add(1);
         let req_id = self.open_req_id;
         if let Some(handle) = self.stream_handle.take() {
@@ -737,7 +806,8 @@ impl HelmApp {
         self.active_session = None;
         self.opening_session = true;
         self.pending_initial_message = None;
-        self.queued_messages.clear();
+        self.queued_messages = self.queued_by_conv.remove(&conv.id).unwrap_or_default();
+        self.last_dispatched_queued = None;
         self.pending_interrupt_send = false;
         self.messages.clear();
         self.expanded_thinking.clear();
@@ -794,6 +864,7 @@ impl HelmApp {
         cwd: String,
         permission_mode: Option<ClaudePermissionMode>,
     ) {
+        self.stash_active_queue();
         self.open_req_id = self.open_req_id.wrapping_add(1);
         let req_id = self.open_req_id;
         if let Some(handle) = self.stream_handle.take() {
@@ -802,6 +873,7 @@ impl HelmApp {
         self.active_session = None;
         self.opening_session = true;
         self.queued_messages.clear();
+        self.last_dispatched_queued = None;
         self.pending_interrupt_send = false;
         self.messages.clear();
         self.expanded_thinking.clear();
@@ -828,7 +900,7 @@ impl HelmApp {
             } else {
                 None
             },
-            model: None,
+            model: self.launch_opts.model_for(agent).map(|s| s.to_string()),
             effort: self.launch_opts.effort,
             disable_skills: if self.launch_opts.disable_skills {
                 Some(true)
@@ -863,6 +935,7 @@ impl HelmApp {
     }
 
     pub fn go_home(&mut self) {
+        self.stash_active_queue();
         self.open_req_id = self.open_req_id.wrapping_add(1);
         self.opening_session = false;
         if let Some(handle) = self.stream_handle.take() {
@@ -871,6 +944,7 @@ impl HelmApp {
         self.active_session = None;
         self.pending_initial_message = None;
         self.queued_messages.clear();
+        self.last_dispatched_queued = None;
         self.pending_interrupt_send = false;
         self.messages.clear();
         self.expanded_thinking.clear();
@@ -918,12 +992,23 @@ impl HelmApp {
     }
 
     pub fn open_model_picker(&mut self) {
-        let Some(ref session) = self.active_session else {
-            self.status_text = "Open or create a session first".to_string();
-            return;
-        };
-        let agent = session.agent;
+        if let Some(ref session) = self.active_session {
+            let agent = session.agent;
+            self.open_model_picker_for(agent, false);
+        } else {
+            let agent = self.home_agent;
+            self.open_model_picker_for(agent, true);
+        }
+    }
+
+    pub fn open_launch_model_picker(&mut self, agent: AgentType) {
+        self.open_model_picker_for(agent, true);
+    }
+
+    fn open_model_picker_for(&mut self, agent: AgentType, for_launch: bool) {
         self.modal = Some(Modal::ModelPicker(ModelPickerModal {
+            target_agent: agent,
+            for_launch,
             loading: true,
             models: Vec::new(),
             selected: 0,
@@ -1197,6 +1282,7 @@ impl HelmApp {
             return false;
         }
         let next = self.queued_messages.remove(0);
+        self.last_dispatched_queued = Some(next.clone());
         let images: Vec<ImageAttachment> = next.images.into_iter().map(|(img, _)| img).collect();
         let images_opt = if images.is_empty() {
             None
@@ -1355,6 +1441,54 @@ impl HelmApp {
             Ok(()) => self.status_text = format!("Copied {label}"),
             Err(err) => self.status_text = format!("Copy failed: {err}"),
         }
+    }
+
+    pub fn copy_text_with_id(&mut self, id: &str, text: &str, label: &str) {
+        match copy_to_clipboard(text) {
+            Ok(()) => {
+                self.status_text = format!("Copied {label}");
+                self.last_copied = Some((id.to_string(), std::time::Instant::now()));
+            }
+            Err(err) => self.status_text = format!("Copy failed: {err}"),
+        }
+    }
+
+    pub fn was_recently_copied(&self, id: &str) -> bool {
+        self.last_copied
+            .as_ref()
+            .map(|(k, t)| k == id && t.elapsed() < std::time::Duration::from_millis(1800))
+            .unwrap_or(false)
+    }
+
+    pub fn format_conversation_transcript(&self) -> String {
+        let mut parts: Vec<String> = Vec::new();
+        for msg in &self.messages {
+            let text = msg.text.trim();
+            if text.is_empty() {
+                continue;
+            }
+            let heading = match msg.role {
+                MessageRole::User => "## User",
+                MessageRole::Assistant => "## Assistant",
+            };
+            parts.push(format!("{heading}\n\n{text}"));
+        }
+        parts.join("\n\n---\n\n")
+    }
+
+    pub fn copy_full_conversation(&mut self) {
+        let transcript = self.format_conversation_transcript();
+        if transcript.is_empty() {
+            self.status_text = "No messages to copy".to_string();
+            return;
+        }
+        let count = self
+            .messages
+            .iter()
+            .filter(|m| !m.text.trim().is_empty())
+            .count();
+        let label = format!("conversation ({count} messages)");
+        self.copy_text_with_id("__full_conversation__", &transcript, &label);
     }
 
     fn connect_stream(&mut self, session_id: String, since_seq: u64) {
@@ -1526,6 +1660,10 @@ impl HelmApp {
                                 raw_images.into_iter().map(|(img, _)| img).collect();
                             let images_opt = if images.is_empty() { None } else { Some(images) };
                             self.send_text_and_images(text, images_opt);
+                        } else if !self.queued_messages.is_empty()
+                            && resp.status != SessionStatus::Running
+                        {
+                            self.dispatch_next_queued();
                         } else if self.messages.is_empty() {
                             self.focus = Focus::Composer;
                             self.focus_composer = true;
@@ -1545,6 +1683,7 @@ impl HelmApp {
                 }
             }
             AppAction::MessageSent(Ok(())) => {
+                self.last_dispatched_queued = None;
                 self.status_text = "Agent running...".to_string();
             }
             AppAction::MessageSent(Err(err)) => {
@@ -1554,6 +1693,7 @@ impl HelmApp {
                 let is_stale_session =
                     err.contains("404") || err.to_lowercase().contains("session not found");
                 if is_stale_session {
+                    self.last_dispatched_queued = None;
                     // Daemon restarted while chat was open: pop optimistic bubble and auto-reopen
                     let retry_msg = if self
                         .messages
@@ -1594,6 +1734,17 @@ impl HelmApp {
                         return;
                     }
                 }
+                if let Some(failed) = self.last_dispatched_queued.take() {
+                    if self
+                        .messages
+                        .last()
+                        .map(|m| m.role == MessageRole::User && m.id.starts_with("local-user-"))
+                        .unwrap_or(false)
+                    {
+                        self.messages.pop();
+                    }
+                    self.queued_messages.insert(0, failed);
+                }
                 self.status_text = format!("Send failed: {err}");
             }
             AppAction::SessionUpdated(Ok(settings)) => {
@@ -1632,11 +1783,16 @@ impl HelmApp {
                 self.status_text = format!("Cancel failed: {err}");
             }
             AppAction::ModelsLoaded(res) => {
-                let current_model = self
-                    .active_session
-                    .as_ref()
-                    .and_then(|s| s.model.clone());
                 if let Some(Modal::ModelPicker(ref mut picker)) = self.modal {
+                    let current_model = if picker.for_launch {
+                        self.launch_opts
+                            .model_for(picker.target_agent)
+                            .map(|s| s.to_string())
+                    } else {
+                        self.active_session
+                            .as_ref()
+                            .and_then(|s| s.model.clone())
+                    };
                     picker.loading = false;
                     match res {
                         Ok(data) => {
@@ -1692,12 +1848,22 @@ impl HelmApp {
                     }
                     s.last_seq = event.seq;
                 }
+                let was_running = self
+                    .active_session
+                    .as_ref()
+                    .map(|s| s.status == SessionStatus::Running)
+                    .unwrap_or(false);
                 let refresh_convs = apply_stream_event(
                     &mut self.messages,
                     self.active_session.as_mut(),
                     &mut self.start_new_assistant,
                     &event,
                 );
+                let is_now_idle = self
+                    .active_session
+                    .as_ref()
+                    .map(|s| s.status == SessionStatus::Idle)
+                    .unwrap_or(false);
                 self.scroll_to_bottom = true;
                 if let StreamEventPayload::Error { ref message } = event.event {
                     self.status_text = format!("Agent error: {message}");
@@ -1706,9 +1872,12 @@ impl HelmApp {
                     self.status_text = "Ready".to_string();
                     self.fetch_conversations();
                     self.fetch_quota(true);
-                    if !self.pending_interrupt_send && !self.queued_messages.is_empty() {
-                        self.dispatch_next_queued();
-                    }
+                }
+                if (refresh_convs || (was_running && is_now_idle))
+                    && !self.pending_interrupt_send
+                    && !self.queued_messages.is_empty()
+                {
+                    self.dispatch_next_queued();
                 }
             }
             StreamSignal::Disconnected { session_id, reason } => {

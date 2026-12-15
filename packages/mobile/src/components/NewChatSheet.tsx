@@ -5,10 +5,11 @@ import type {
   CreateSessionRequest,
   EffortLevel,
   ExtensionsResponse,
+  ModelsResponse,
   ProjectInfo,
   ToggleExtensionRequest,
 } from '@shellgui/shared';
-import { X, Folder, FolderPlus, Search, Check, ChevronLeft } from 'lucide-react';
+import { X, Folder, FolderPlus, Search, Check, ChevronLeft, ChevronDown } from 'lucide-react';
 import { AgentIcon } from './AgentIcon';
 
 type LaunchPreset = 'full' | 'lite' | 'custom';
@@ -31,6 +32,7 @@ interface NewChatSheetProps {
   onClose: () => void;
   onCreate: (req: CreateSessionRequest) => void;
   onCreateProject?: (name: string) => Promise<ProjectInfo>;
+  onListModels?: (agent: AgentType) => Promise<ModelsResponse>;
   onGetExtensions?: (agent: AgentType) => Promise<ExtensionsResponse>;
   onToggleExtension?: (req: ToggleExtensionRequest) => Promise<ExtensionsResponse>;
 }
@@ -40,6 +42,7 @@ export function NewChatSheet({
   onClose,
   onCreate,
   onCreateProject,
+  onListModels,
   onGetExtensions,
   onToggleExtension,
 }: NewChatSheetProps) {
@@ -47,6 +50,11 @@ export function NewChatSheet({
   const [cwd, setCwd] = useState(projects[0]?.path ?? '');
   const [folderQuery, setFolderQuery] = useState('');
   const [permissionMode, setPermissionMode] = useState<ClaudePermissionMode>('auto');
+  const [selectedModels, setSelectedModels] = useState<Partial<Record<AgentType, string>>>({});
+  const [modelsByAgent, setModelsByAgent] = useState<Partial<Record<AgentType, ModelsResponse>>>({});
+  const [showModelPicker, setShowModelPicker] = useState(false);
+  const [loadingModels, setLoadingModels] = useState(false);
+  const [modelsError, setModelsError] = useState<string | null>(null);
   const [preset, setPreset] = useState<LaunchPreset>('full');
   const [effort, setEffort] = useState<EffortLevel | undefined>(undefined);
   const [disableSkills, setDisableSkills] = useState(false);
@@ -68,6 +76,28 @@ export function NewChatSheet({
       setCwd(projects[0].path);
     }
   }, [cwd, projects]);
+
+  useEffect(() => {
+    if (!showModelPicker || !onListModels || modelsByAgent[agent]) return;
+    let cancelled = false;
+    setLoadingModels(true);
+    setModelsError(null);
+    onListModels(agent)
+      .then((res) => {
+        if (!cancelled) {
+          setModelsByAgent((prev) => ({ ...prev, [agent]: res }));
+        }
+      })
+      .catch((err) => {
+        if (!cancelled) setModelsError((err as Error).message || 'Failed to load models');
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingModels(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [showModelPicker, agent, onListModels, modelsByAgent]);
 
   useEffect(() => {
     if (!showConfigure || !onGetExtensions) return;
@@ -151,6 +181,13 @@ export function NewChatSheet({
     }
   };
 
+  const selectedModel = selectedModels[agent];
+  const agentModels = modelsByAgent[agent];
+  const selectedModelLabel = selectedModel
+    ? (agentModels?.models.find((m) => m.value === selectedModel)?.label ?? selectedModel)
+    : 'Default model (auto)';
+  const modelGroups = [...new Set(agentModels?.models.map((m) => m.group))];
+
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     const targetCwd = cwd.trim() || filteredProjects[0]?.path || '';
@@ -160,6 +197,7 @@ export function NewChatSheet({
       cwd: targetCwd,
       permissionMode: agent === 'claude' ? permissionMode : undefined,
     };
+    if (selectedModel) req.model = selectedModel;
     if (effort) req.effort = effort;
     if (disableSkills) req.disableSkills = true;
     if (safeMode) req.safeMode = true;
@@ -188,10 +226,13 @@ export function NewChatSheet({
         <div className="w-10 h-1 rounded-full bg-zinc-700 mx-auto" />
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2">
-            {showConfigure && (
+            {(showConfigure || showModelPicker) && (
               <button
                 type="button"
-                onClick={() => setShowConfigure(false)}
+                onClick={() => {
+                  setShowConfigure(false);
+                  setShowModelPicker(false);
+                }}
                 aria-label="Back to session options"
                 className="w-8 h-8 flex items-center justify-center rounded-full text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.06]"
               >
@@ -199,7 +240,11 @@ export function NewChatSheet({
               </button>
             )}
             <h2 className="text-lg font-semibold text-[#f4f3ee]">
-              {showConfigure ? `Configure (${agent})` : 'New Agent Session'}
+              {showConfigure
+                ? `Configure (${agent})`
+                : showModelPicker
+                  ? `Select Model (${agent})`
+                  : 'New Agent Session'}
             </h2>
           </div>
           <button
@@ -367,6 +412,77 @@ export function NewChatSheet({
               Done
             </button>
           </div>
+        ) : showModelPicker ? (
+          <div className="space-y-3">
+            {modelsError && <p className="text-xs text-red-400">{modelsError}</p>}
+
+            <button
+              type="button"
+              onClick={() => {
+                setSelectedModels((prev) => ({ ...prev, [agent]: undefined }));
+                setShowModelPicker(false);
+              }}
+              className={`w-full flex items-center justify-between gap-2 rounded-xl px-3.5 py-2.5 text-left border transition-colors ${
+                !selectedModel
+                  ? 'bg-[#d97757]/15 border-[#d97757] text-[#f4f3ee]'
+                  : 'bg-[#171715] border-white/[0.06] text-zinc-300 hover:bg-white/[0.03]'
+              }`}
+            >
+              <div className="min-w-0">
+                <p className="text-sm font-medium">Default model (auto)</p>
+                <p className="text-xs text-zinc-500">Use the agent&apos;s default model</p>
+              </div>
+              {!selectedModel && <Check className="w-4 h-4 text-[#d97757] shrink-0" />}
+            </button>
+
+            {loadingModels && !agentModels ? (
+              <p className="text-xs text-zinc-500 text-center py-4">Loading models...</p>
+            ) : agentModels ? (
+              <div className="space-y-3 max-h-[52vh] overflow-y-auto pr-0.5">
+                {modelGroups.map((group) => (
+                  <div key={group} className="space-y-1.5">
+                    {group && (
+                      <p className="text-[11px] font-semibold uppercase tracking-wider text-zinc-500 px-1">
+                        {group}
+                      </p>
+                    )}
+                    <div className="rounded-xl bg-[#171715] border border-white/[0.06] divide-y divide-white/[0.04]">
+                      {agentModels.models
+                        .filter((m) => m.group === group)
+                        .map((opt) => {
+                          const isSelected = selectedModel === opt.value;
+                          return (
+                            <button
+                              key={opt.value}
+                              type="button"
+                              onClick={() => {
+                                setSelectedModels((prev) => ({ ...prev, [agent]: opt.value }));
+                                setShowModelPicker(false);
+                              }}
+                              className={`w-full flex items-center justify-between gap-2 px-3.5 py-2.5 text-left transition-colors ${
+                                isSelected
+                                  ? 'bg-[#d97757]/15 text-[#f4f3ee]'
+                                  : 'text-zinc-300 hover:bg-white/[0.03]'
+                              }`}
+                            >
+                              <div className="min-w-0">
+                                <p className="text-sm font-medium truncate">{opt.label}</p>
+                                {opt.description && (
+                                  <p className="text-xs text-zinc-500 line-clamp-2">
+                                    {opt.description}
+                                  </p>
+                                )}
+                              </div>
+                              {isSelected && <Check className="w-4 h-4 text-[#d97757] shrink-0" />}
+                            </button>
+                          );
+                        })}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            ) : null}
+          </div>
         ) : (
         <form onSubmit={handleSubmit} className="space-y-4">
           <div>
@@ -400,6 +516,25 @@ export function NewChatSheet({
               </button>
             </div>
           </div>
+
+          {onListModels && (
+            <div>
+              <label className="block text-xs font-medium text-zinc-400 mb-2">Model</label>
+              <button
+                type="button"
+                aria-label={`Model: ${selectedModelLabel}`}
+                onClick={() => setShowModelPicker(true)}
+                className={`w-full flex items-center justify-between gap-2 rounded-xl px-3.5 py-2.5 text-sm border transition-colors ${
+                  selectedModel
+                    ? 'bg-[#d97757]/12 border-[#d97757]/60 text-[#f4f3ee]'
+                    : 'bg-[#171715] border-white/[0.08] text-zinc-300 hover:text-zinc-100'
+                }`}
+              >
+                <span className="truncate font-medium">{selectedModelLabel}</span>
+                <ChevronDown className="w-4 h-4 shrink-0 text-zinc-500" />
+              </button>
+            </div>
+          )}
 
           <div className="space-y-2">
             <div className="flex items-center justify-between">

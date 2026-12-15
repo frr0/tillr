@@ -4,6 +4,7 @@ import type {
   ConversationSummary,
   CreateSessionRequest,
   ExtensionsResponse,
+  ModelsResponse,
   ProjectInfo,
   QuotaResponse,
   ToggleExtensionRequest,
@@ -26,6 +27,7 @@ interface SessionsScreenProps {
   onOpenConversation: (conv: ConversationSummary) => void;
   onCreateSession: (req: CreateSessionRequest) => void;
   onCreateProject?: (name: string) => Promise<ProjectInfo>;
+  onListModels?: (agent: AgentType) => Promise<ModelsResponse>;
   onGetExtensions?: (agent: AgentType) => Promise<ExtensionsResponse>;
   onToggleExtension?: (req: ToggleExtensionRequest) => Promise<ExtensionsResponse>;
   onOpenSettings: () => void;
@@ -62,6 +64,7 @@ export function SessionsScreen({
   onOpenConversation,
   onCreateSession,
   onCreateProject,
+  onListModels,
   onGetExtensions,
   onToggleExtension,
   onOpenSettings,
@@ -359,6 +362,7 @@ export function SessionsScreen({
           projects={projects}
           onClose={() => setShowNewSheet(false)}
           onCreateProject={onCreateProject}
+          onListModels={onListModels}
           onGetExtensions={onGetExtensions}
           onToggleExtension={onToggleExtension}
           onCreate={(req) => {

@@ -1154,6 +1154,84 @@ fn draw_session_header(app: &mut HelmApp, ui: &mut Ui) {
                 {
                     app.toggle_right_sidebar();
                 }
+
+                if !app.messages.is_empty() {
+                    let copied_all = app.was_recently_copied("__full_conversation__");
+                    let copy_all_id = ui.make_persistent_id("top_bar_copy_chat_btn");
+                    let copy_all_hovered = ui.rect_contains_pointer(
+                        ui.ctx()
+                            .data(|d| d.get_temp::<egui::Rect>(copy_all_id))
+                            .unwrap_or(egui::Rect::NOTHING),
+                    );
+                    let copy_all_resp = egui::Frame::new()
+                        .fill(if copied_all {
+                            Color32::from_rgb(20, 42, 34)
+                        } else if copy_all_hovered {
+                            theme::BG_ELEVATED
+                        } else {
+                            theme::BG_SURFACE
+                        })
+                        .stroke(Stroke::new(
+                            1.0_f32,
+                            if copied_all {
+                                theme::EMERALD
+                            } else if copy_all_hovered {
+                                theme::BORDER_STRONG
+                            } else {
+                                theme::BORDER
+                            },
+                        ))
+                        .corner_radius(CornerRadius::same(theme::RADIUS_MD))
+                        .inner_margin(Margin::symmetric(10, 4))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 5.0;
+                                icons::draw_icon(
+                                    ui,
+                                    12.0,
+                                    if copied_all {
+                                        theme::EMERALD_SOFT
+                                    } else {
+                                        theme::TEXT_MUTED
+                                    },
+                                    if copied_all {
+                                        icons::paint_check
+                                    } else {
+                                        icons::paint_copy
+                                    },
+                                );
+                                ui.label(
+                                    RichText::new(if copied_all {
+                                        "Copied chat"
+                                    } else {
+                                        "Copy chat"
+                                    })
+                                    .size(11.5)
+                                    .color(if copied_all {
+                                        theme::EMERALD_SOFT
+                                    } else {
+                                        theme::TEXT_BODY
+                                    }),
+                                );
+                            });
+                        })
+                        .response
+                        .interact(Sense::click())
+                        .on_hover_text("Copy entire conversation to clipboard");
+                    ui.ctx().data_mut(|d| {
+                        d.insert_temp(copy_all_id, copy_all_resp.rect);
+                    });
+                    if copy_all_resp.hovered() {
+                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                    }
+                    if copy_all_resp.clicked() {
+                        app.copy_full_conversation();
+                    }
+                    if copied_all {
+                        ui.ctx()
+                            .request_repaint_after(std::time::Duration::from_millis(250));
+                    }
+                }
             });
         } else {
             icons::draw_icon(ui, 10.0, theme::ACCENT, icons::paint_dot);
@@ -1300,6 +1378,8 @@ fn summarize_tool_input(input: &serde_json::Value) -> Option<String> {
 fn draw_chat_messages(app: &mut HelmApp, ui: &mut Ui) {
     let mut selected_option: Option<String> = None;
     let mut copied_code: Option<String> = None;
+    let mut copied_msg: Option<(String, String)> = None;
+    let last_copied_snapshot = app.last_copied.clone();
     let is_running = app
         .active_session
         .as_ref()
@@ -1891,7 +1971,134 @@ fn draw_chat_messages(app: &mut HelmApp, ui: &mut Ui) {
                             );
                         });
 
-                        ui.add_space(14.0);
+                        ui.add_space(10.0);
+                        // Model selector for next new chat
+                        let mut open_model_picker = false;
+                        let mut clear_launch_model = false;
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 0.0;
+                            if picker_pad > 0.0 {
+                                ui.add_space(picker_pad);
+                            }
+                            ui.allocate_ui_with_layout(
+                                vec2(picker_w, 0.0),
+                                Layout::top_down(Align::LEFT),
+                                |ui| {
+                                    ui.set_width(picker_w);
+                                    let trigger_id = ui.make_persistent_id("home_model_trigger");
+                                    let trigger_hovered = ui.rect_contains_pointer(
+                                        ui.ctx()
+                                            .data(|d| d.get_temp::<egui::Rect>(trigger_id))
+                                            .unwrap_or(egui::Rect::NOTHING),
+                                    );
+                                    let cur_model_label = app
+                                        .launch_opts
+                                        .model_label_for(app.home_agent)
+                                        .map(|s| s.to_string());
+                                    let has_custom_model = cur_model_label.is_some();
+
+                                    let trigger_resp = egui::Frame::new()
+                                        .fill(if trigger_hovered {
+                                            theme::BG_ELEVATED
+                                        } else {
+                                            theme::BG_SURFACE
+                                        })
+                                        .stroke(Stroke::new(
+                                            1.0_f32,
+                                            if trigger_hovered {
+                                                theme::BORDER_STRONG
+                                            } else if has_custom_model {
+                                                theme::ACCENT
+                                            } else {
+                                                theme::BORDER
+                                            },
+                                        ))
+                                        .corner_radius(CornerRadius::same(theme::RADIUS_MD))
+                                        .inner_margin(Margin::symmetric(12, 8))
+                                        .show(ui, |ui| {
+                                            ui.set_width(ui.available_width());
+                                            ui.horizontal(|ui| {
+                                                ui.spacing_mut().item_spacing.x = 8.0;
+                                                icons::draw_icon(
+                                                    ui,
+                                                    13.0,
+                                                    if has_custom_model {
+                                                        theme::ACCENT
+                                                    } else {
+                                                        theme::TEXT_DIM
+                                                    },
+                                                    |p, r, c| {
+                                                        icons::paint_agent_logo(
+                                                            app.home_agent,
+                                                            p,
+                                                            r,
+                                                            c,
+                                                        );
+                                                    },
+                                                );
+                                                ui.label(
+                                                    RichText::new("Model")
+                                                        .size(11.5)
+                                                        .color(theme::TEXT_DIM),
+                                                );
+                                                ui.label(
+                                                    RichText::new(
+                                                        cur_model_label
+                                                            .as_deref()
+                                                            .unwrap_or("Default model (auto)"),
+                                                    )
+                                                    .size(12.5)
+                                                    .strong()
+                                                    .color(if has_custom_model {
+                                                        theme::TEXT_PRIMARY
+                                                    } else {
+                                                        theme::TEXT_BODY
+                                                    }),
+                                                );
+                                                ui.with_layout(
+                                                    Layout::right_to_left(Align::Center),
+                                                    |ui| {
+                                                        icons::draw_icon(
+                                                            ui,
+                                                            12.0,
+                                                            theme::TEXT_MUTED,
+                                                            icons::paint_chevron_down,
+                                                        );
+                                                        if has_custom_model
+                                                            && icons::icon_button(
+                                                                ui,
+                                                                18.0,
+                                                                theme::BG_BASE,
+                                                                "Reset to default model",
+                                                                icons::paint_close,
+                                                                theme::TEXT_MUTED,
+                                                                theme::TEXT_PRIMARY,
+                                                            )
+                                                            .clicked()
+                                                        {
+                                                            clear_launch_model = true;
+                                                        }
+                                                    },
+                                                );
+                                            });
+                                        })
+                                        .response
+                                        .interact(Sense::click());
+
+                                    ui.ctx().data_mut(|d| {
+                                        d.insert_temp(trigger_id, trigger_resp.rect);
+                                    });
+                                    if trigger_resp.hovered() {
+                                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                                    }
+                                    if trigger_resp.clicked() && !clear_launch_model {
+                                        open_model_picker = true;
+                                    }
+                                },
+                            );
+                        });
+
+                        ui.add_space(10.0);
                         let mut open_ext = false;
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 0.0;
@@ -1919,6 +2126,12 @@ fn draw_chat_messages(app: &mut HelmApp, ui: &mut Ui) {
                             );
                         });
 
+                        if clear_launch_model {
+                            app.launch_opts.set_model_for(app.home_agent, None, None);
+                        }
+                        if open_model_picker {
+                            app.open_launch_model_picker(app.home_agent);
+                        }
                         if open_ext {
                             app.open_extensions_modal(app.home_agent);
                         }
@@ -2357,6 +2570,95 @@ fn draw_chat_messages(app: &mut HelmApp, ui: &mut Ui) {
                                     if let Some(code) = render_markdown(ui, &msg.text) {
                                         copied_code = Some(code);
                                     }
+
+                                    ui.add_space(4.0);
+                                    let copy_key = format!("msg:{}", msg.id);
+                                    let was_copied = last_copied_snapshot
+                                        .as_ref()
+                                        .map(|(k, t)| {
+                                            k == &copy_key
+                                                && t.elapsed()
+                                                    < std::time::Duration::from_millis(1800)
+                                        })
+                                        .unwrap_or(false);
+                                    let btn_id = ui.make_persistent_id(&copy_key);
+                                    let btn_hovered = ui.rect_contains_pointer(
+                                        ui.ctx()
+                                            .data(|d| d.get_temp::<egui::Rect>(btn_id))
+                                            .unwrap_or(egui::Rect::NOTHING),
+                                    );
+                                    ui.horizontal(|ui| {
+                                        let copy_resp = egui::Frame::new()
+                                            .fill(if was_copied {
+                                                Color32::from_rgb(20, 42, 34)
+                                            } else if btn_hovered {
+                                                theme::BG_ELEVATED
+                                            } else {
+                                                Color32::TRANSPARENT
+                                            })
+                                            .stroke(Stroke::new(
+                                                1.0_f32,
+                                                if was_copied {
+                                                    theme::EMERALD
+                                                } else if btn_hovered {
+                                                    theme::BORDER_STRONG
+                                                } else {
+                                                    theme::BORDER
+                                                },
+                                            ))
+                                            .corner_radius(CornerRadius::same(theme::RADIUS_MD))
+                                            .inner_margin(Margin::symmetric(8, 3))
+                                            .show(ui, |ui| {
+                                                ui.horizontal(|ui| {
+                                                    ui.spacing_mut().item_spacing.x = 5.0;
+                                                    icons::draw_icon(
+                                                        ui,
+                                                        11.5,
+                                                        if was_copied {
+                                                            theme::EMERALD_SOFT
+                                                        } else {
+                                                            theme::TEXT_MUTED
+                                                        },
+                                                        if was_copied {
+                                                            icons::paint_check
+                                                        } else {
+                                                            icons::paint_copy
+                                                        },
+                                                    );
+                                                    ui.label(
+                                                        RichText::new(if was_copied {
+                                                            "Copied"
+                                                        } else {
+                                                            "Copy"
+                                                        })
+                                                        .size(11.0)
+                                                        .color(if was_copied {
+                                                            theme::EMERALD_SOFT
+                                                        } else {
+                                                            theme::TEXT_MUTED
+                                                        }),
+                                                    );
+                                                });
+                                            })
+                                            .response
+                                            .interact(Sense::click())
+                                            .on_hover_text("Copy response to clipboard");
+                                        ui.ctx().data_mut(|d| {
+                                            d.insert_temp(btn_id, copy_resp.rect);
+                                        });
+                                        if copy_resp.hovered() {
+                                            ui.ctx()
+                                                .set_cursor_icon(egui::CursorIcon::PointingHand);
+                                        }
+                                        if copy_resp.clicked() {
+                                            copied_msg = Some((copy_key, msg.text.clone()));
+                                        }
+                                        if was_copied {
+                                            ui.ctx().request_repaint_after(
+                                                std::time::Duration::from_millis(250),
+                                            );
+                                        }
+                                    });
                                 }
 
                                 // Quick Reply chips (1..9 numbered like LazyHelm!)
@@ -2432,6 +2734,10 @@ fn draw_chat_messages(app: &mut HelmApp, ui: &mut Ui) {
 
     if let Some(code) = copied_code {
         app.copy_text(&code, "code block");
+    }
+    if let Some((id, text)) = copied_msg {
+        let label = format!("reply ({} chars)", text.len());
+        app.copy_text_with_id(&id, &text, &label);
     }
     if let Some(val) = selected_option {
         app.send_text_and_images(val, None);
@@ -2582,7 +2888,8 @@ fn draw_composer(app: &mut HelmApp, ui: &mut Ui) {
                 }
 
                 let mut remove_idx = None;
-                ui.horizontal_wrapped(|ui| {
+                ui.with_layout(Layout::left_to_right(Align::TOP).with_main_wrap(true), |ui| {
+                    ui.spacing_mut().item_spacing = vec2(8.0, 6.0);
                     for (idx, (img, bytes_len)) in app.pending_images.iter().enumerate() {
                         let kb = (*bytes_len as f64 / 1024.0).max(0.1);
                         let key = format!("pending:{}:{}:{}", idx, img.name, bytes_len);
@@ -2590,43 +2897,56 @@ fn draw_composer(app: &mut HelmApp, ui: &mut Ui) {
                             .fill(theme::BG_ELEVATED)
                             .stroke(Stroke::new(1.0_f32, theme::BORDER_STRONG))
                             .corner_radius(CornerRadius::same(theme::RADIUS_MD))
-                            .inner_margin(Margin::symmetric(6, 5))
+                            .inner_margin(Margin::symmetric(8, 5))
                             .show(ui, |ui| {
-                                ui.horizontal(|ui| {
-                                    ui.spacing_mut().item_spacing.x = 6.0;
-                                    if let Some(Some(tex)) = app.image_textures.get(&key) {
-                                        ui.add(
-                                            egui::Image::from_texture(tex)
-                                                .max_size(vec2(44.0, 44.0))
-                                                .corner_radius(CornerRadius::same(10)),
+                                ui.allocate_ui_with_layout(
+                                    vec2(0.0, 36.0),
+                                    Layout::left_to_right(Align::Center),
+                                    |ui| {
+                                        ui.spacing_mut().item_spacing.x = 7.0;
+                                        ui.allocate_ui_with_layout(
+                                            vec2(36.0, 36.0),
+                                            Layout::centered_and_justified(
+                                                egui::Direction::LeftToRight,
+                                            ),
+                                            |ui| {
+                                                if let Some(Some(tex)) = app.image_textures.get(&key)
+                                                {
+                                                    ui.add(
+                                                        egui::Image::from_texture(tex)
+                                                            .max_size(vec2(36.0, 36.0))
+                                                            .corner_radius(CornerRadius::same(8)),
+                                                    );
+                                                } else {
+                                                    icons::draw_icon(
+                                                        ui,
+                                                        14.0,
+                                                        theme::CLAUDE,
+                                                        icons::paint_paperclip,
+                                                    );
+                                                }
+                                            },
                                         );
-                                    } else {
-                                        icons::draw_icon(
+                                        ui.label(
+                                            RichText::new(format!("{} ({:.0}KB)", img.name, kb))
+                                                .size(11.5)
+                                                .color(theme::TEXT_PRIMARY),
+                                        );
+                                        if icons::icon_button(
                                             ui,
-                                            13.0,
-                                            theme::CLAUDE,
-                                            icons::paint_paperclip,
-                                        );
-                                    }
-                                    ui.label(
-                                        RichText::new(format!("{} ({:.0}KB)", img.name, kb))
-                                            .size(11.5)
-                                            .color(theme::TEXT_PRIMARY),
-                                    );
-                                    if icons::icon_button(
-                                        ui,
-                                        16.0,
-                                        theme::BG_SURFACE,
-                                        "Remove (Ctrl+X)",
-                                        icons::paint_close,
-                                        theme::TEXT_MUTED,
-                                        theme::RED,
-                                    )
-                                    .clicked()
-                                    {
-                                        remove_idx = Some(idx);
-                                    }
-                                });
+                                            16.0,
+                                            theme::BG_SURFACE,
+                                            "Remove (Ctrl+X)",
+                                            icons::paint_close,
+                                            theme::TEXT_MUTED,
+                                            theme::RED,
+                                        )
+                                        .clicked()
+                                        {
+                                            remove_idx = Some(idx);
+                                        }
+                                    },
+                                );
                             });
                     }
                 });
@@ -4131,11 +4451,17 @@ fn draw_modals(app: &mut HelmApp, ctx: &egui::Context) {
         }
         Modal::ModelPicker(mut picker) => {
             let mut close = backdrop_clicked;
-            let mut chosen: Option<String> = None;
-            let current_model = app
-                .active_session
-                .as_ref()
-                .and_then(|s| s.model.clone());
+            let mut chosen: Option<(String, String)> = None;
+            let mut reset_default = false;
+            let current_model = if picker.for_launch {
+                app.launch_opts
+                    .model_for(picker.target_agent)
+                    .map(|s| s.to_string())
+            } else {
+                app.active_session
+                    .as_ref()
+                    .and_then(|s| s.model.clone())
+            };
 
             egui::Window::new("model_picker_modal")
                 .title_bar(false)
@@ -4150,10 +4476,14 @@ fn draw_modals(app: &mut HelmApp, ctx: &egui::Context) {
                 .show(ctx, |ui| {
                     ui.horizontal(|ui| {
                         ui.label(
-                            RichText::new("Select Model")
-                                .size(16.0)
-                                .strong()
-                                .color(theme::TEXT_PRIMARY),
+                            RichText::new(if picker.for_launch {
+                                format!("Select Model ({})", picker.target_agent.label())
+                            } else {
+                                "Select Model".to_string()
+                            })
+                            .size(16.0)
+                            .strong()
+                            .color(theme::TEXT_PRIMARY),
                         );
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             if icons::icon_button(
@@ -4197,7 +4527,7 @@ fn draw_modals(app: &mut HelmApp, ctx: &egui::Context) {
                             }
                             if i.key_pressed(Key::Enter) {
                                 if let Some(opt) = picker.models.get(picker.selected) {
-                                    chosen = Some(opt.value.clone());
+                                    chosen = Some((opt.value.clone(), opt.label.clone()));
                                 }
                             }
                         }
@@ -4214,6 +4544,60 @@ fn draw_modals(app: &mut HelmApp, ctx: &egui::Context) {
                         ui.label(RichText::new(err).color(theme::RED));
                     } else {
                         ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
+                            if picker.for_launch {
+                                let is_cur = current_model.is_none();
+                                let def_resp = egui::Frame::new()
+                                    .fill(if is_cur {
+                                        theme::BG_ELEVATED
+                                    } else {
+                                        Color32::TRANSPARENT
+                                    })
+                                    .stroke(if is_cur {
+                                        Stroke::new(1.0_f32, theme::ACCENT)
+                                    } else {
+                                        Stroke::NONE
+                                    })
+                                    .corner_radius(CornerRadius::same(14))
+                                    .inner_margin(Margin::symmetric(10, 8))
+                                    .show(ui, |ui| {
+                                        ui.set_width((ui.available_width() - 8.0).max(100.0));
+                                        ui.horizontal(|ui| {
+                                            ui.label(
+                                                RichText::new("Default model (auto)")
+                                                    .strong()
+                                                    .color(theme::TEXT_PRIMARY),
+                                            );
+                                            if is_cur {
+                                                ui.with_layout(
+                                                    Layout::right_to_left(Align::Center),
+                                                    |ui| {
+                                                        icons::draw_icon(
+                                                            ui,
+                                                            13.0,
+                                                            theme::EMERALD,
+                                                            icons::paint_check,
+                                                        );
+                                                    },
+                                                );
+                                            }
+                                        });
+                                        ui.label(
+                                            RichText::new("Use the agent's default model")
+                                                .size(11.5)
+                                                .color(theme::TEXT_DIM),
+                                        );
+                                    })
+                                    .response
+                                    .interact(Sense::click());
+                                if def_resp.hovered() {
+                                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                                }
+                                if def_resp.clicked() {
+                                    reset_default = true;
+                                }
+                                ui.add_space(4.0);
+                            }
+
                             for (idx, opt) in picker.models.iter().enumerate() {
                                 let is_cur =
                                     current_model.as_deref() == Some(opt.value.as_str());
@@ -4229,10 +4613,10 @@ fn draw_modals(app: &mut HelmApp, ctx: &egui::Context) {
                                     } else {
                                         Stroke::NONE
                                     })
-                                    .corner_radius(CornerRadius::same(theme::RADIUS_MD))
+                                    .corner_radius(CornerRadius::same(14))
                                     .inner_margin(Margin::symmetric(10, 8))
                                     .show(ui, |ui| {
-                                        ui.set_width(ui.available_width());
+                                        ui.set_width((ui.available_width() - 8.0).max(100.0));
                                         ui.horizontal(|ui| {
                                             ui.label(
                                                 RichText::new(&opt.label)
@@ -4284,16 +4668,28 @@ fn draw_modals(app: &mut HelmApp, ctx: &egui::Context) {
                                     resp.scroll_to_me(Some(Align::Center));
                                 }
                                 if resp.clicked() {
-                                    chosen = Some(opt.value.clone());
+                                    chosen = Some((opt.value.clone(), opt.label.clone()));
                                 }
                             }
                         });
                     }
                 });
 
-            if let Some(model) = chosen {
+            if reset_default {
                 app.modal = None;
-                app.apply_model(model);
+                app.launch_opts
+                    .set_model_for(picker.target_agent, None, None);
+            } else if let Some((model, label)) = chosen {
+                app.modal = None;
+                if picker.for_launch {
+                    app.launch_opts.set_model_for(
+                        picker.target_agent,
+                        Some(model),
+                        Some(label),
+                    );
+                } else {
+                    app.apply_model(model);
+                }
             } else if close {
                 app.modal = None;
             } else {
@@ -4399,12 +4795,29 @@ fn draw_modals(app: &mut HelmApp, ctx: &egui::Context) {
                         .id_salt("extensions_modal_scroll")
                         .max_height(460.0)
                         .show(ui, |ui| {
+                            // Crisp rounded-square checkboxes with visible borders inside this modal
+                            let visuals = ui.visuals_mut();
+                            visuals.widgets.inactive.bg_fill = theme::BG_SURFACE;
+                            visuals.widgets.inactive.bg_stroke =
+                                Stroke::new(1.0_f32, theme::BORDER_STRONG);
+                            visuals.widgets.inactive.corner_radius = CornerRadius::same(5);
+                            visuals.widgets.hovered.corner_radius = CornerRadius::same(5);
+                            visuals.widgets.active.corner_radius = CornerRadius::same(5);
+
+                            egui::Frame::new()
+                                .inner_margin(Margin {
+                                    left: 0,
+                                    right: 10,
+                                    top: 2,
+                                    bottom: 2,
+                                })
+                                .show(ui, |ui| {
                             // 1) Session Options (applies to current session or next new chat)
                             egui::Frame::new()
                                 .fill(theme::BG_BASE)
                                 .stroke(Stroke::new(1.0_f32, theme::BORDER))
-                                .corner_radius(CornerRadius::same(theme::RADIUS_MD))
-                                .inner_margin(Margin::same(12))
+                                .corner_radius(CornerRadius::same(14))
+                                .inner_margin(Margin::same(14))
                                 .show(ui, |ui| {
                                     ui.set_width(ui.available_width());
                                     ui.label(
@@ -4712,8 +5125,8 @@ fn draw_modals(app: &mut HelmApp, ctx: &egui::Context) {
                                     egui::Frame::new()
                                         .fill(theme::BG_BASE)
                                         .stroke(Stroke::new(1.0_f32, theme::BORDER))
-                                        .corner_radius(CornerRadius::same(theme::RADIUS_MD))
-                                        .inner_margin(Margin::same(12))
+                                        .corner_radius(CornerRadius::same(14))
+                                        .inner_margin(Margin::same(14))
                                         .show(ui, |ui| {
                                             ui.set_width(ui.available_width());
                                             ui.label(
@@ -4768,8 +5181,8 @@ fn draw_modals(app: &mut HelmApp, ctx: &egui::Context) {
                                     egui::Frame::new()
                                         .fill(theme::BG_BASE)
                                         .stroke(Stroke::new(1.0_f32, theme::BORDER))
-                                        .corner_radius(CornerRadius::same(theme::RADIUS_MD))
-                                        .inner_margin(Margin::same(12))
+                                        .corner_radius(CornerRadius::same(14))
+                                        .inner_margin(Margin::same(14))
                                         .show(ui, |ui| {
                                             ui.set_width(ui.available_width());
                                             ui.label(
@@ -4815,6 +5228,7 @@ fn draw_modals(app: &mut HelmApp, ctx: &egui::Context) {
                                         });
                                 }
                             }
+                                });
                         });
                 });
 
@@ -5226,7 +5640,7 @@ fn draw_launch_options_bar(ui: &mut Ui, opts: &mut LaunchOptions, open_extension
     egui::Frame::new()
         .fill(theme::BG_BASE)
         .stroke(Stroke::new(1.0_f32, theme::BORDER))
-        .corner_radius(CornerRadius::same(theme::RADIUS_MD))
+        .corner_radius(CornerRadius::same(18))
         .inner_margin(Margin::symmetric(12, 9))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());

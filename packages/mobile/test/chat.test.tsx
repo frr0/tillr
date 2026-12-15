@@ -85,9 +85,11 @@ describe('ChatScreen', () => {
 
     // Code block copy button present and not nested inside an outer <pre>
     expect(screen.queryByText(/thinking\.\.\./i)).not.toBeInTheDocument();
-    const copyBtn = screen.getByRole('button', { name: /copy/i });
+    const copyBtn = screen.getByRole('button', { name: /copy code/i });
     expect(copyBtn).toBeInTheDocument();
     expect(copyBtn.closest('pre')).toBeNull();
+    expect(screen.getByRole('button', { name: /copy response/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /copy full conversation/i })).toBeInTheDocument();
 
     // Tool card collapsed by default, expands on click
     expect(screen.queryByText('export const app = true;')).not.toBeInTheDocument();

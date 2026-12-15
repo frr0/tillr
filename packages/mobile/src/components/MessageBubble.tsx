@@ -12,7 +12,7 @@ interface MessageBubbleProps {
   onSelectOption?: (value: string) => void;
 }
 
-async function copyText(text: string): Promise<void> {
+export async function copyText(text: string): Promise<void> {
   try {
     await Clipboard.write({ string: text });
   } catch {
@@ -60,6 +60,14 @@ function CodeBlock({ className, children }: { className?: string; children?: Rea
 
 export function MessageBubble({ message, onSelectOption }: MessageBubbleProps) {
   const [showThinking, setShowThinking] = useState(false);
+  const [copiedReply, setCopiedReply] = useState(false);
+
+  const handleCopyReply = async () => {
+    if (!message.text.trim()) return;
+    await copyText(message.text);
+    setCopiedReply(true);
+    setTimeout(() => setCopiedReply(false), 1500);
+  };
 
   if (message.role === 'user') {
     return (
@@ -140,6 +148,28 @@ export function MessageBubble({ message, onSelectOption }: MessageBubbleProps) {
           >
             {message.text}
           </ReactMarkdown>
+        </div>
+      )}
+
+      {message.text.trim() && (
+        <div className="flex items-center pt-0.5">
+          <button
+            type="button"
+            onClick={handleCopyReply}
+            aria-label="Copy response"
+            className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-medium transition-colors active:scale-95 ${
+              copiedReply
+                ? 'bg-emerald-500/15 border-emerald-500/50 text-emerald-300'
+                : 'bg-[#1d1c1a] border-white/[0.08] text-zinc-400 hover:text-zinc-100'
+            }`}
+          >
+            {copiedReply ? (
+              <Check className="w-3 h-3 text-emerald-400" />
+            ) : (
+              <Copy className="w-3 h-3" />
+            )}
+            <span>{copiedReply ? 'Copied' : 'Copy'}</span>
+          </button>
         </div>
       )}
 

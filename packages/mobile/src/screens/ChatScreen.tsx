@@ -7,9 +7,9 @@ import type {
   ImageAttachment,
   SequencedEvent,
 } from '@shellgui/shared';
-import { ArrowLeft, Terminal, WifiOff } from 'lucide-react';
+import { ArrowLeft, Check, Copy, Terminal, WifiOff } from 'lucide-react';
 import type { ShellGuiClient, StreamConnectionStatus } from '../api/client';
-import { MessageBubble } from '../components/MessageBubble';
+import { MessageBubble, copyText } from '../components/MessageBubble';
 import { Composer, type QueuedComposerMessage } from '../components/Composer';
 import { ChatSettingsBar } from '../components/ChatSettingsBar';
 import { ChatQuotaPill } from '../components/QuotaStrip';
@@ -58,6 +58,7 @@ export function ChatScreen({
   onBack,
 }: ChatScreenProps) {
   const [messages, setMessages] = useState<ChatMessage[]>(initialMessages);
+  const [copiedChat, setCopiedChat] = useState(false);
   const [running, setRunning] = useState(false);
   const [queuedMessages, setQueuedMessages] = useState<QueuedComposerMessage[]>([]);
   const [showTerminal, setShowTerminal] = useState(false);
@@ -123,17 +124,29 @@ export function ChatScreen({
           });
           return;
         }
+        const dispatchQueuedIfIdle = () => {
+          if (!pendingInterruptSendRef.current && queuedRef.current.length > 0) {
+            const [nextQueued, ...rest] = queuedRef.current;
+            queuedRef.current = rest;
+            setQueuedMessages(rest);
+            void sendNowRef.current(nextQueued.text, nextQueued.images);
+          }
+        };
+
         if (ev.type === 'status_change') {
           setRunning(ev.status === 'running');
           if (ev.status === 'running') {
             setErrorBanner(null);
             latestAssistantTextRef.current = '';
+          } else {
+            dispatchQueuedIfIdle();
           }
           return;
         }
         if (ev.type === 'error') {
           setRunning(false);
           setErrorBanner(ev.message);
+          dispatchQueuedIfIdle();
           return;
         }
         if (ev.type === 'turn_complete') {
@@ -156,12 +169,7 @@ export function ChatScreen({
             return next;
           });
           // Automatically dispatch next queued message when turn finishes
-          if (!pendingInterruptSendRef.current && queuedRef.current.length > 0) {
-            const [nextQueued, ...rest] = queuedRef.current;
-            queuedRef.current = rest;
-            setQueuedMessages(rest);
-            void sendNowRef.current(nextQueued.text, nextQueued.images);
-          }
+          dispatchQueuedIfIdle();
           return;
         }
 
@@ -351,6 +359,30 @@ export function ChatScreen({
           <h2 className="text-sm font-medium text-[#f4f3ee] truncate mt-0.5">{title}</h2>
         </div>
         <ChatQuotaPill agent={agent} quota={quota} />
+        {messages.length > 0 && (
+          <button
+            type="button"
+            onClick={async () => {
+              const transcript = messages
+                .filter((m) => m.text.trim())
+                .map((m) => `## ${m.role === 'user' ? 'User' : 'Assistant'}\n\n${m.text.trim()}`)
+                .join('\n\n---\n\n');
+              if (!transcript) return;
+              await copyText(transcript);
+              setCopiedChat(true);
+              setTimeout(() => setCopiedChat(false), 1800);
+            }}
+            aria-label="Copy full conversation"
+            title="Copy full conversation"
+            className={`w-9 h-9 flex items-center justify-center rounded-full active:scale-95 transition-all shrink-0 ${
+              copiedChat
+                ? 'text-emerald-400 bg-emerald-500/15'
+                : 'text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.06]'
+            }`}
+          >
+            {copiedChat ? <Check className="w-4 h-4" /> : <Copy className="w-4 h-4" />}
+          </button>
+        )}
         <button
           type="button"
           onClick={() => setShowTerminal(true)}

@@ -291,6 +291,7 @@ export function App() {
       onOpenConversation={handleOpenConversation}
       onCreateSession={handleCreateSession}
       onCreateProject={handleCreateProject}
+      onListModels={(agent) => client.listModels(agent)}
       onGetExtensions={(agent) => client.getExtensions(agent)}
       onToggleExtension={(req) => client.toggleExtension(req)}
       onOpenSettings={() => setShowSetup(true)}
