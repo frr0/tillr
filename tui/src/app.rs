@@ -1001,7 +1001,7 @@ impl App {
                     self.modal = Some(Modal::SystemDetail);
                 } else if self.layout.sidebar.contains(pos) {
                     self.focus = Focus::Sidebar;
-                    let inner_top = self.layout.sidebar.y.saturating_add(2);
+                    let inner_top = self.layout.sidebar.y.saturating_add(1);
                     let inner_bottom = self
                         .layout
                         .sidebar
@@ -1115,6 +1115,21 @@ impl App {
         {
             self.pending_key = Some('w');
             return;
+        }
+
+        let in_insert = self.focus == Focus::Composer && self.composer_mode == ComposerMode::Insert;
+        if !in_insert {
+            if self.pending_key == Some('Z') {
+                self.pending_key = None;
+                if key.code == KeyCode::Char('Z') {
+                    self.should_quit = true;
+                    return;
+                }
+            }
+            if key.code == KeyCode::Char('Z') {
+                self.pending_key = Some('Z');
+                return;
+            }
         }
 
         if self.focus == Focus::Composer {
@@ -1488,6 +1503,9 @@ impl App {
 
         let len = self.composer.chars().count();
         match (key.code, key.modifiers) {
+            (KeyCode::Char('q'), KeyModifiers::NONE) => {
+                self.should_quit = true;
+            }
             (KeyCode::Esc, _) | (KeyCode::Char('k'), KeyModifiers::NONE) => {
                 self.focus = Focus::Chat;
             }
@@ -2274,6 +2292,26 @@ mod tests {
         app.handle_key(key(KeyCode::Char('d')));
         app.handle_key(key(KeyCode::Char('d')));
         assert!(app.composer.is_empty());
+
+        // q quits from Composer NORMAL mode
+        assert!(!app.should_quit);
+        app.handle_key(key(KeyCode::Char('q')));
+        assert!(app.should_quit);
+
+        // ZZ also quits from Composer NORMAL mode (and Sidebar/Chat), but not INSERT
+        app.should_quit = false;
+        app.handle_key(KeyEvent::new(KeyCode::Char('Z'), KeyModifiers::SHIFT));
+        assert!(!app.should_quit);
+        app.handle_key(KeyEvent::new(KeyCode::Char('Z'), KeyModifiers::SHIFT));
+        assert!(app.should_quit);
+
+        // In INSERT mode, ZZ types "ZZ" instead of quitting
+        app.should_quit = false;
+        app.composer_mode = ComposerMode::Insert;
+        app.handle_key(KeyEvent::new(KeyCode::Char('Z'), KeyModifiers::SHIFT));
+        app.handle_key(KeyEvent::new(KeyCode::Char('Z'), KeyModifiers::SHIFT));
+        assert!(!app.should_quit);
+        assert_eq!(app.composer, "ZZ");
     }
 
     #[test]

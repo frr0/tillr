@@ -133,17 +133,17 @@ pub fn render_markdown(text: &str, indent: &str, max_width: usize) -> Vec<Line<'
 
         // Blockquote (> ...)
         if let Some(q) = trimmed.strip_prefix("> ") {
-            let mut spans = vec![
+            let prefix = vec![
                 Span::raw(indent.to_string()),
                 Span::styled("▎ ", Style::default().fg(TEXT_DIM)),
             ];
-            spans.extend(parse_inline(
+            let body = parse_inline(
                 q,
                 Style::default()
                     .fg(TEXT_MUTED)
                     .add_modifier(Modifier::ITALIC),
-            ));
-            out.push(Line::from(spans));
+            );
+            out.extend(wrap_styled_spans(prefix.clone(), prefix, body, max_width));
             continue;
         }
 
@@ -155,34 +155,35 @@ pub fn render_markdown(text: &str, indent: &str, max_width: usize) -> Vec<Line<'
             .or_else(|| ltrimmed.strip_prefix("* "))
         {
             let sub_indent = " ".repeat((leading_spaces / 2) * 2);
-            let mut spans = vec![
+            let first_prefix = vec![
                 Span::raw(format!("{indent}{sub_indent}")),
                 Span::styled("• ", Style::default().fg(ACCENT).add_modifier(Modifier::BOLD)),
             ];
-            spans.extend(parse_inline(item, Style::default().fg(TEXT_BODY)));
-            out.push(Line::from(spans));
+            let cont_prefix = vec![Span::raw(format!("{indent}{sub_indent}  "))];
+            let body = parse_inline(item, Style::default().fg(TEXT_BODY));
+            out.extend(wrap_styled_spans(first_prefix, cont_prefix, body, max_width));
             continue;
         }
 
         // Ordered list (1. item)
         if let Some((num, item)) = split_ordered_list(ltrimmed) {
             let sub_indent = " ".repeat((leading_spaces / 2) * 2);
-            let mut spans = vec![
+            let marker = format!("{num}. ");
+            let cont_spaces = " ".repeat(marker.chars().count());
+            let first_prefix = vec![
                 Span::raw(format!("{indent}{sub_indent}")),
-                Span::styled(
-                    format!("{num}. "),
-                    Style::default().fg(ACCENT).add_modifier(Modifier::BOLD),
-                ),
+                Span::styled(marker, Style::default().fg(ACCENT).add_modifier(Modifier::BOLD)),
             ];
-            spans.extend(parse_inline(item, Style::default().fg(TEXT_BODY)));
-            out.push(Line::from(spans));
+            let cont_prefix = vec![Span::raw(format!("{indent}{sub_indent}{cont_spaces}"))];
+            let body = parse_inline(item, Style::default().fg(TEXT_BODY));
+            out.extend(wrap_styled_spans(first_prefix, cont_prefix, body, max_width));
             continue;
         }
 
         // Normal paragraph line with inline markdown
-        let mut spans = vec![Span::raw(indent.to_string())];
-        spans.extend(parse_inline(raw_line, Style::default().fg(TEXT_BODY)));
-        out.push(Line::from(spans));
+        let prefix = vec![Span::raw(indent.to_string())];
+        let body = parse_inline(raw_line, Style::default().fg(TEXT_BODY));
+        out.extend(wrap_styled_spans(prefix.clone(), prefix, body, max_width));
     }
 
     // Close unclosed code block gracefully while streaming
@@ -305,6 +306,107 @@ fn parse_inline(text: &str, base: Style) -> Vec<Span<'static>> {
     spans
 }
 
+fn spans_char_len(spans: &[Span<'_>]) -> usize {
+    spans.iter().map(|s| s.content.chars().count()).sum()
+}
+
+/// Word-wraps styled spans into multiple `Line`s with proper hanging indentation so
+/// continuation lines never fall back to column 0.
+fn wrap_styled_spans(
+    first_prefix: Vec<Span<'static>>,
+    cont_prefix: Vec<Span<'static>>,
+    body: Vec<Span<'static>>,
+    max_width: usize,
+) -> Vec<Line<'static>> {
+    let prefix_w = spans_char_len(&first_prefix).max(spans_char_len(&cont_prefix));
+    let avail = max_width.saturating_sub(prefix_w).max(12);
+
+    // Split into styled tokens (either a whitespace run or a non-whitespace word;
+    // inline-code pills with background stay atomic unless wider than `avail`).
+    let mut tokens: Vec<(String, Style, bool)> = Vec::new();
+    for span in body {
+        let style = span.style;
+        let is_code_pill = style.bg == Some(BG_INLINE_CODE);
+        if is_code_pill {
+            tokens.push((span.content.into_owned(), style, false));
+            continue;
+        }
+        let mut buf = String::new();
+        let mut in_ws: Option<bool> = None;
+        for ch in span.content.chars() {
+            let ws = ch.is_whitespace();
+            if let Some(prev_ws) = in_ws
+                && prev_ws != ws
+            {
+                tokens.push((std::mem::take(&mut buf), style, prev_ws));
+            }
+            buf.push(ch);
+            in_ws = Some(ws);
+        }
+        if let Some(ws) = in_ws {
+            tokens.push((buf, style, ws));
+        }
+    }
+
+    let mut lines: Vec<Line<'static>> = Vec::new();
+    let mut current: Vec<Span<'static>> = first_prefix;
+    let mut used = 0usize;
+
+    let flush_line = |lines: &mut Vec<Line<'static>>,
+                      current: &mut Vec<Span<'static>>,
+                      cont_prefix: &[Span<'static>],
+                      used: &mut usize| {
+        lines.push(Line::from(std::mem::take(current)));
+        current.extend(cont_prefix.iter().cloned());
+        *used = 0;
+    };
+
+    for (tok, style, is_ws) in tokens {
+        let tlen = tok.chars().count();
+        if is_ws {
+            if used == 0 {
+                continue; // Don't start wrapped lines with leading spaces
+            }
+            if used + tlen <= avail {
+                current.push(Span::styled(tok, style));
+                used += tlen;
+            } else {
+                flush_line(&mut lines, &mut current, &cont_prefix, &mut used);
+            }
+            continue;
+        }
+
+        if used > 0 && used + tlen > avail {
+            flush_line(&mut lines, &mut current, &cont_prefix, &mut used);
+        }
+
+        if tlen <= avail {
+            current.push(Span::styled(tok, style));
+            used += tlen;
+        } else {
+            // Break overlong token cleanly across lines
+            let chars: Vec<char> = tok.chars().collect();
+            for chunk in chars.chunks(avail) {
+                if used > 0 {
+                    flush_line(&mut lines, &mut current, &cont_prefix, &mut used);
+                }
+                let piece: String = chunk.iter().collect();
+                let plen = chunk.len();
+                current.push(Span::styled(piece, style));
+                used += plen;
+                if used >= avail {
+                    flush_line(&mut lines, &mut current, &cont_prefix, &mut used);
+                }
+            }
+        }
+    }
+
+    if used > 0 || lines.is_empty() {
+        lines.push(Line::from(current));
+    }
+    lines
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -323,5 +425,21 @@ mod tests {
         assert!(rendered.iter().any(|l| l.contains("• ") && l.contains("Bold") && l.contains("code") && l.contains("link")));
         assert!(rendered.iter().any(|l| l.contains("╭─ rust")));
         assert!(rendered.iter().any(|l| l.contains("fn main() {}")));
+    }
+
+    #[test]
+    fn wraps_bullets_and_paragraphs_with_hanging_indent() {
+        let md = "- **Prima riga** con testo abbastanza lungo da andare a capo in modo pulito";
+        let lines = render_markdown(md, "  ", 32);
+        assert!(lines.len() >= 3);
+        let rendered: Vec<String> = lines
+            .iter()
+            .map(|l| l.spans.iter().map(|s| s.content.as_ref()).collect::<String>())
+            .collect();
+        assert!(rendered[0].starts_with("  • "));
+        for cont in &rendered[1..] {
+            assert!(cont.starts_with("    "), "continuation missing hanging indent: {cont:?}");
+            assert!(cont.chars().count() <= 32, "continuation exceeded width: {cont:?}");
+        }
     }
 }

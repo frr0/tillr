@@ -2,7 +2,7 @@ use crate::app::{App, ComposerMode, Focus, Modal, char_to_byte_idx};
 use crate::markdown::render_markdown;
 use crate::protocol::{AgentType, ClaudePermissionMode, MessageRole, SessionStatus, ToolStatus};
 use ratatui::Frame;
-use ratatui::layout::{Constraint, Direction, Layout, Rect};
+use ratatui::layout::{Alignment, Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Clear, List, ListItem, ListState, Padding, Paragraph, Wrap};
@@ -37,13 +37,14 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     let root = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
-            Constraint::Length(1), // Slim 1-line Vim tabline (status + quota + sys)
-            Constraint::Min(8),    // Main workspace (sidebar + chat + statusline + composer)
+            Constraint::Length(1), // Top bar: lazyhelm pill + active session info
+            Constraint::Min(6),    // Main workspace (sidebar + chat + composer)
+            Constraint::Length(1), // Global Vim statusline (left: mode/status · right: quota/sys)
         ])
         .split(frame.area());
 
-    app.layout.header = root[0];
-    draw_header(frame, app, root[0]);
+    app.layout.session_bar = root[0];
+    draw_top_bar(frame, app, root[0]);
 
     if app.show_sidebar {
         let body = Layout::default()
@@ -58,6 +59,9 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         app.layout.sidebar = Rect::default();
         draw_chat_area(frame, app, root[1]);
     }
+
+    app.layout.header = root[2];
+    draw_statusline(frame, app, root[2]);
 
     app.layout.modal = None;
     if let Some(modal) = app.modal.clone() {
@@ -110,11 +114,14 @@ fn push_quota_spans<'a>(
     ));
 }
 
-fn draw_header(frame: &mut Frame, app: &App, area: Rect) {
-    let status_dot = if app.daemon_online {
+fn draw_top_bar(frame: &mut Frame, app: &App, area: Rect) {
+    let daemon_dot = if app.daemon_online {
         Span::styled("●", Style::default().fg(theme::EMERALD))
     } else {
-        Span::styled("● OFFLINE", Style::default().fg(theme::RED).add_modifier(Modifier::BOLD))
+        Span::styled(
+            "● OFFLINE",
+            Style::default().fg(theme::RED).add_modifier(Modifier::BOLD),
+        )
     };
 
     let mut spans = vec![
@@ -126,66 +133,49 @@ fn draw_header(frame: &mut Frame, app: &App, area: Rect) {
                 .add_modifier(Modifier::BOLD),
         ),
         Span::raw(" "),
-        status_dot,
+        daemon_dot,
         Span::styled(" │ ", Style::default().fg(theme::BORDER)),
     ];
 
-    if let Some(ref q) = app.quota {
-        push_quota_spans(
-            &mut spans,
-            "agy",
-            theme::AGY,
-            q.agy.five_hour_remaining,
-            q.agy.weekly_remaining,
-        );
-        if let Some(ref sec) = q.agy.secondary
-            && (sec.five_hour_remaining.is_some() || sec.weekly_remaining.is_some())
-        {
-            spans.push(Span::styled(" (+", Style::default().fg(theme::TEXT_DIM)));
-            push_quota_spans(
-                &mut spans,
-                &sec.label,
-                theme::CLAUDE,
-                sec.five_hour_remaining,
-                sec.weekly_remaining,
-            );
-            spans.push(Span::styled(")", Style::default().fg(theme::TEXT_DIM)));
+    if let Some(ref s) = app.active_session {
+        if s.status == SessionStatus::Running {
+            spans.push(Span::styled(
+                " RUN ",
+                Style::default()
+                    .fg(theme::BG_BASE)
+                    .bg(theme::ACCENT)
+                    .add_modifier(Modifier::BOLD),
+            ));
+            spans.push(Span::raw(" "));
         }
+        let agent_color = match s.agent {
+            AgentType::Agy => theme::AGY,
+            AgentType::Claude => theme::CLAUDE,
+        };
+        let model = s.model.as_deref().unwrap_or("default");
+        spans.push(Span::styled(
+            format!("{} ", s.agent.label()),
+            Style::default()
+                .fg(agent_color)
+                .add_modifier(Modifier::BOLD),
+        ));
+        spans.push(Span::styled(
+            &s.title,
+            Style::default()
+                .fg(theme::TEXT_PRIMARY)
+                .add_modifier(Modifier::BOLD),
+        ));
         spans.push(Span::raw("  "));
-        push_quota_spans(
-            &mut spans,
-            "claude",
-            theme::CLAUDE,
-            q.claude.five_hour_remaining,
-            q.claude.weekly_remaining,
-        );
+        spans.push(Span::styled(model, Style::default().fg(theme::CLAUDE)));
+        if s.agent == AgentType::Claude && s.chrome {
+            spans.push(Span::styled(" · chrome", Style::default().fg(theme::EMERALD)));
+        }
+        if app.show_details {
+            spans.push(Span::styled(" · details", Style::default().fg(theme::AMBER)));
+        }
     } else {
         spans.push(Span::styled(
-            "quota …",
-            Style::default().fg(theme::TEXT_DIM),
-        ));
-    }
-
-    spans.push(Span::styled(" │ ", Style::default().fg(theme::BORDER)));
-
-    if let Some(ref sys) = app.system {
-        let cpu = sys
-            .cpu
-            .usage_percent
-            .map(|v| format!("{v:.0}%"))
-            .unwrap_or_else(|| "-".into());
-        let temp = sys
-            .temperatures
-            .cpu_c
-            .map(|v| format!("{v:.0}°"))
-            .unwrap_or_else(|| "-".into());
-        let ram_gb = sys.memory.used_bytes as f64 / (1024.0 * 1024.0 * 1024.0);
-        let tot_gb = sys.memory.total_bytes as f64 / (1024.0 * 1024.0 * 1024.0);
-        spans.push(Span::styled(
-            format!(
-                "CPU {cpu} {temp} · {ram_gb:.1}/{tot_gb:.0}G · {:.0}W · €{:.2}/d",
-                sys.power.current_watts, sys.energy.today_cost_eur
-            ),
+            "no session — select from sidebar or press n",
             Style::default().fg(theme::TEXT_DIM),
         ));
     }
@@ -273,7 +263,7 @@ fn draw_sidebar(frame: &mut Frame, app: &mut App, area: Rect) {
     let list = List::new(items)
         .block(
             Block::default()
-                .borders(Borders::TOP | Borders::RIGHT)
+                .borders(Borders::RIGHT)
                 .border_style(border_style)
                 .style(Style::default().bg(theme::BG_BASE)),
         )
@@ -294,7 +284,7 @@ fn draw_sidebar(frame: &mut Frame, app: &mut App, area: Rect) {
 
 fn draw_chat_area(frame: &mut Frame, app: &mut App, area: Rect) {
     let (composer_para, composer_lines) = build_composer_paragraph(app, area.width);
-    let max_composer = (area.height.saturating_sub(7) as usize).clamp(1, 8);
+    let max_composer = (area.height.saturating_sub(6) as usize).clamp(1, 8);
     let visible_composer_lines = composer_lines.clamp(1, max_composer);
     let composer_height = (visible_composer_lines + 1) as u16; // +1 for thin top divider
     let composer_scroll = composer_lines.saturating_sub(visible_composer_lines);
@@ -302,88 +292,22 @@ fn draw_chat_area(frame: &mut Frame, app: &mut App, area: Rect) {
     let chunks = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
-            Constraint::Length(1),               // Slim 1-line session winbar
             Constraint::Min(4),                  // Messages stream
             Constraint::Length(composer_height), // Dynamic 1-line -> auto-growing command input
-            Constraint::Length(1),               // Unified Vim statusline at very bottom
         ])
         .split(area);
 
-    app.layout.session_bar = chunks[0];
-    app.layout.chat = chunks[1];
-    app.layout.composer = chunks[2];
+    app.layout.chat = chunks[0];
+    app.layout.composer = chunks[1];
 
-    draw_session_bar(frame, app, chunks[0]);
-    draw_messages(frame, app, chunks[1]);
+    draw_messages(frame, app, chunks[0]);
     let scroll_y = composer_scroll.min(u16::MAX as usize) as u16;
-    frame.render_widget(composer_para.scroll((scroll_y, 0)), chunks[2]);
-    draw_statusline(frame, app, chunks[3]);
-}
-
-fn draw_session_bar(frame: &mut Frame, app: &App, area: Rect) {
-    let line = if let Some(ref s) = app.active_session {
-        let status_span = match s.status {
-            SessionStatus::Running => Span::styled(
-                " RUN ",
-                Style::default()
-                    .fg(theme::BG_BASE)
-                    .bg(theme::ACCENT)
-                    .add_modifier(Modifier::BOLD),
-            ),
-            SessionStatus::Idle => Span::styled(
-                " ● ",
-                Style::default().fg(theme::EMERALD),
-            ),
-        };
-        let model = s.model.as_deref().unwrap_or("default");
-        let agent_color = match s.agent {
-            AgentType::Agy => theme::AGY,
-            AgentType::Claude => theme::CLAUDE,
-        };
-        let mut spans = vec![
-            status_span,
-            Span::styled(
-                format!("{} ", s.agent.label()),
-                Style::default()
-                    .fg(agent_color)
-                    .add_modifier(Modifier::BOLD),
-            ),
-            Span::styled(
-                &s.title,
-                Style::default()
-                    .fg(theme::TEXT_PRIMARY)
-                    .add_modifier(Modifier::BOLD),
-            ),
-            Span::styled("  ", Style::default()),
-            Span::styled(model, Style::default().fg(theme::CLAUDE)),
-        ];
-        if s.agent == AgentType::Claude && s.chrome {
-            spans.push(Span::styled(" · chrome", Style::default().fg(theme::EMERALD)));
-        }
-        if app.show_details {
-            spans.push(Span::styled(" · details", Style::default().fg(theme::AMBER)));
-        }
-        Line::from(spans)
-    } else {
-        Line::from(Span::styled(
-            " no session — select from sidebar or press n",
-            Style::default().fg(theme::TEXT_DIM),
-        ))
-    };
-
-    let p = Paragraph::new(line).style(Style::default().bg(theme::BG_BASE));
-    frame.render_widget(p, area);
+    frame.render_widget(composer_para.scroll((scroll_y, 0)), chunks[1]);
 }
 
 fn draw_messages(frame: &mut Frame, app: &mut App, area: Rect) {
-    let border_style = if app.focus == Focus::Chat {
-        Style::default().fg(theme::ACCENT)
-    } else {
-        Style::default().fg(theme::BORDER)
-    };
-
     let inner_width = area.width.saturating_sub(2);
-    let inner_height = area.height.saturating_sub(1) as usize;
+    let inner_height = area.height as usize;
     let sep_width = (inner_width as usize).saturating_sub(4).clamp(10, 80);
     let divider = "─".repeat(sep_width);
 
@@ -439,16 +363,39 @@ fn draw_messages(frame: &mut Frame, app: &mut App, area: Rect) {
                         }
                         lines.push(Line::from(spans));
                     }
+                    let user_wrap_width = (inner_width as usize).saturating_sub(6).max(10);
                     for l in msg.text.lines() {
-                        lines.push(Line::from(vec![
-                            Span::styled("  ┃ ", Style::default().fg(theme::ACCENT)),
-                            Span::styled(
-                                format!(" {l} "),
-                                Style::default()
-                                    .fg(theme::TEXT_PRIMARY)
-                                    .bg(theme::BG_ELEVATED),
-                            ),
-                        ]));
+                        let trimmed = l.trim();
+                        if let Some(img_name) = parse_attached_image_marker(trimmed) {
+                            lines.push(Line::from(vec![
+                                Span::styled("  ┃ ", Style::default().fg(theme::ACCENT)),
+                                Span::styled(
+                                    format!(" 🖼 {img_name} "),
+                                    Style::default()
+                                        .fg(theme::AGY)
+                                        .bg(theme::BG_SURFACE),
+                                ),
+                            ]));
+                            continue;
+                        }
+                        if trimmed.is_empty() {
+                            lines.push(Line::from(Span::styled(
+                                "  ┃ ",
+                                Style::default().fg(theme::ACCENT),
+                            )));
+                            continue;
+                        }
+                        for wrapped in wrap_line(l, user_wrap_width) {
+                            lines.push(Line::from(vec![
+                                Span::styled("  ┃ ", Style::default().fg(theme::ACCENT)),
+                                Span::styled(
+                                    format!(" {wrapped} "),
+                                    Style::default()
+                                        .fg(theme::TEXT_PRIMARY)
+                                        .bg(theme::BG_ELEVATED),
+                                ),
+                            ]));
+                        }
                     }
                     lines.push(Line::from(""));
                 }
@@ -562,8 +509,6 @@ fn draw_messages(frame: &mut Frame, app: &mut App, area: Rect) {
     }
 
     let block = Block::default()
-        .borders(Borders::TOP)
-        .border_style(border_style)
         .padding(Padding::horizontal(1))
         .style(Style::default().bg(theme::BG_BASE));
 
@@ -597,7 +542,7 @@ fn draw_statusline(frame: &mut Frame, app: &App, area: Rect) {
         }
     };
 
-    let mut spans = vec![
+    let mut left_spans = vec![
         Span::styled(
             mode_label,
             Style::default()
@@ -610,23 +555,102 @@ fn draw_statusline(frame: &mut Frame, app: &App, area: Rect) {
     ];
 
     if !app.pending_images.is_empty() {
-        spans.push(Span::styled(
+        left_spans.push(Span::styled(
             format!(" · {} img", app.pending_images.len()),
             Style::default().fg(theme::CLAUDE),
         ));
     }
     if !app.mouse_captured {
-        spans.push(Span::styled(" · SELECT", Style::default().fg(theme::AMBER_SOFT)));
+        left_spans.push(Span::styled(" · SELECT", Style::default().fg(theme::AMBER_SOFT)));
     }
-
-    spans.push(Span::styled(
-        "  │  n:new  m:model  b:side  y:copy  ?:help",
+    left_spans.push(Span::styled(
+        "  │  n:new m:model b:side ?:help",
         Style::default().fg(theme::TEXT_DIM),
     ));
 
+    // Right side: Quota + System metrics (moved from old top bar)
+    let mut right_spans: Vec<Span> = Vec::new();
+    if let Some(ref q) = app.quota {
+        push_quota_spans(
+            &mut right_spans,
+            "agy",
+            theme::AGY,
+            q.agy.five_hour_remaining,
+            q.agy.weekly_remaining,
+        );
+        if let Some(ref sec) = q.agy.secondary
+            && (sec.five_hour_remaining.is_some() || sec.weekly_remaining.is_some())
+        {
+            right_spans.push(Span::styled(" (+", Style::default().fg(theme::TEXT_DIM)));
+            push_quota_spans(
+                &mut right_spans,
+                &sec.label,
+                theme::CLAUDE,
+                sec.five_hour_remaining,
+                sec.weekly_remaining,
+            );
+            right_spans.push(Span::styled(")", Style::default().fg(theme::TEXT_DIM)));
+        }
+        right_spans.push(Span::raw("  "));
+        push_quota_spans(
+            &mut right_spans,
+            "claude",
+            theme::CLAUDE,
+            q.claude.five_hour_remaining,
+            q.claude.weekly_remaining,
+        );
+    }
+
+    if let Some(ref sys) = app.system {
+        if !right_spans.is_empty() {
+            right_spans.push(Span::styled(" │ ", Style::default().fg(theme::BORDER)));
+        }
+        let cpu = sys
+            .cpu
+            .usage_percent
+            .map(|v| format!("{v:.0}%"))
+            .unwrap_or_else(|| "-".into());
+        let temp = sys
+            .temperatures
+            .cpu_c
+            .map(|v| format!("{v:.0}°"))
+            .unwrap_or_else(|| "-".into());
+        let ram_gb = sys.memory.used_bytes as f64 / (1024.0 * 1024.0 * 1024.0);
+        let tot_gb = sys.memory.total_bytes as f64 / (1024.0 * 1024.0 * 1024.0);
+        right_spans.push(Span::styled(
+            format!(
+                "CPU {cpu} {temp} · {ram_gb:.1}/{tot_gb:.0}G · {:.0}W · €{:.2}/d ",
+                sys.power.current_watts, sys.energy.today_cost_eur
+            ),
+            Style::default().fg(theme::TEXT_DIM),
+        ));
+    } else if !right_spans.is_empty() {
+        right_spans.push(Span::raw(" "));
+    }
+
+    let right_line = Line::from(right_spans);
+    let right_width = (right_line.width() as u16).min(area.width.saturating_sub(16));
+
+    // Paint statusline background across the entire row
     frame.render_widget(
-        Paragraph::new(Line::from(spans)).style(Style::default().bg(theme::BG_SURFACE)),
+        Block::default().style(Style::default().bg(theme::BG_SURFACE)),
         area,
+    );
+
+    let cols = Layout::default()
+        .direction(Direction::Horizontal)
+        .constraints([Constraint::Min(10), Constraint::Length(right_width)])
+        .split(area);
+
+    frame.render_widget(
+        Paragraph::new(Line::from(left_spans)).style(Style::default().bg(theme::BG_SURFACE)),
+        cols[0],
+    );
+    frame.render_widget(
+        Paragraph::new(right_line)
+            .alignment(Alignment::Right)
+            .style(Style::default().bg(theme::BG_SURFACE)),
+        cols[1],
     );
 }
 
@@ -1083,7 +1107,7 @@ fn draw_help_modal(frame: &mut Frame) -> Rect {
         Line::from("   Click / Scroll          Select chats, focus panes, scroll, close modals"),
         Line::from("   b  Sidebar · n  New chat · f  Filter agent · m  Model · c  Chrome · t  Details"),
         Line::from("   1..9  Quick replies · !  Quick Terminal · s  System/Energy"),
-        Line::from("   x / Ctrl+C  Cancel turn · r  Refresh · q  Quit"),
+        Line::from("   x / Ctrl+C  Cancel turn · r  Refresh · q / ZZ  Quit"),
     ];
 
     let p = Paragraph::new(lines).block(
@@ -1124,5 +1148,97 @@ fn truncate(s: &str, max_chars: usize) -> String {
     } else {
         let truncated: String = s.chars().take(max_chars.saturating_sub(1)).collect();
         format!("{truncated}…")
+    }
+}
+
+fn parse_attached_image_marker(trimmed: &str) -> Option<String> {
+    let rest = trimmed.strip_prefix("[Attached image:")?.strip_suffix(']')?.trim();
+    let path_part = rest.split(" — ").next().unwrap_or(rest).trim();
+    let name = std::path::Path::new(path_part)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or(path_part);
+    Some(name.to_string())
+}
+
+fn wrap_line(line: &str, max_chars: usize) -> Vec<String> {
+    if max_chars == 0 {
+        return vec![line.to_string()];
+    }
+    let mut out: Vec<String> = Vec::new();
+    let mut current = String::new();
+    let mut current_len = 0usize;
+
+    for word in line.split_whitespace() {
+        let wlen = word.chars().count();
+        if current_len == 0 {
+            if wlen <= max_chars {
+                current.push_str(word);
+                current_len = wlen;
+            } else {
+                // Hard-break words longer than max_chars
+                let chars: Vec<char> = word.chars().collect();
+                for chunk in chars.chunks(max_chars) {
+                    let s: String = chunk.iter().collect();
+                    if chunk.len() == max_chars {
+                        out.push(s);
+                    } else {
+                        current = s;
+                        current_len = chunk.len();
+                    }
+                }
+            }
+        } else if current_len + 1 + wlen <= max_chars {
+            current.push(' ');
+            current.push_str(word);
+            current_len += 1 + wlen;
+        } else {
+            out.push(std::mem::take(&mut current));
+            current_len = 0;
+            if wlen <= max_chars {
+                current.push_str(word);
+                current_len = wlen;
+            } else {
+                let chars: Vec<char> = word.chars().collect();
+                for chunk in chars.chunks(max_chars) {
+                    let s: String = chunk.iter().collect();
+                    if chunk.len() == max_chars {
+                        out.push(s);
+                    } else {
+                        current = s;
+                        current_len = chunk.len();
+                    }
+                }
+            }
+        }
+    }
+
+    if !current.is_empty() || out.is_empty() {
+        out.push(current);
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wraps_long_user_lines_within_width() {
+        let wrapped = wrap_line("su lazyhelm, dovresti mettere la seconda riga affianco", 20);
+        assert!(wrapped.len() >= 3);
+        for seg in &wrapped {
+            assert!(seg.chars().count() <= 20, "segment too wide: {seg}");
+        }
+    }
+
+    #[test]
+    fn parses_attached_image_marker() {
+        let m = "[Attached image: /home/francesco/.cache/shellgui/uploads/123-clipboard-1.png — inspect this image file with read_file]";
+        assert_eq!(
+            parse_attached_image_marker(m).as_deref(),
+            Some("123-clipboard-1.png")
+        );
+        assert_eq!(parse_attached_image_marker("normal text"), None);
     }
 }
