@@ -13,6 +13,7 @@ import { Plus, RefreshCw, Settings, Folder, Search, ChevronDown, Check, X } from
 import { AgentIcon } from '../components/AgentIcon';
 import { NewChatSheet } from '../components/NewChatSheet';
 import { HomeQuotaBar } from '../components/QuotaStrip';
+import { HelmLogo } from '../components/HelmLogo';
 
 interface SessionsScreenProps {
   conversations: ConversationSummary[];
@@ -100,7 +101,9 @@ export function SessionsScreen({
     <div className="h-full flex flex-col bg-[#171715] safe-top">
       <header className="relative z-20 flex items-center justify-between gap-2 px-3.5 pt-3 pb-2.5 border-b border-white/[0.06] bg-[#171715]/90 backdrop-blur-md">
         <div className="shrink-0">
-          <h1 className="text-lg font-semibold tracking-tight text-[#f4f3ee] leading-tight">Helm</h1>
+          <h1 className="leading-none">
+            <HelmLogo className="w-8 h-8" />
+          </h1>
         </div>
         <div className="flex items-center gap-1.5 min-w-0">
           <HomeQuotaBar quota={quota} />

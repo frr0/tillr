@@ -31,6 +31,9 @@ pub const TEXT_PRIMARY: Color32 = Color32::from_rgb(245, 244, 239); // #f5f4ef
 pub const TEXT_BODY: Color32 = Color32::from_rgb(228, 227, 221); // #e4e3dd
 pub const TEXT_MUTED: Color32 = Color32::from_rgb(156, 155, 150); // warm zinc-400
 pub const TEXT_DIM: Color32 = Color32::from_rgb(112, 111, 107); // warm zinc-500
+// Inline `code`: low-contrast chip, readable but not shouting
+pub const BG_INLINE_CODE: Color32 = Color32::from_rgb(35, 34, 32); // #232220
+pub const TEXT_INLINE_CODE: Color32 = Color32::from_rgb(221, 205, 192); // warm off-white #ddcdc0
 
 pub const EMERALD: Color32 = Color32::from_rgb(52, 211, 153);
 pub const EMERALD_SOFT: Color32 = Color32::from_rgb(110, 231, 183);
@@ -127,7 +130,58 @@ fn load_system_fonts(ctx: &egui::Context) {
         }
     }
 
+    // Bold / italic families: dedicated face first, then the regular proportional chain as fallback
+    // (so the family always exists even if the font files are missing).
+    let proportional_chain = fonts
+        .families
+        .get(&FontFamily::Proportional)
+        .cloned()
+        .unwrap_or_default();
+    for (family, key, candidates) in [
+        (
+            BOLD_FAMILY,
+            "helm_sans_bold",
+            [
+                "/usr/share/fonts/noto/NotoSans-Bold.ttf",
+                "/usr/share/fonts/TTF/DejaVuSans-Bold.ttf",
+                "/usr/share/fonts/liberation/LiberationSans-Bold.ttf",
+            ],
+        ),
+        (
+            ITALIC_FAMILY,
+            "helm_sans_italic",
+            [
+                "/usr/share/fonts/noto/NotoSans-Italic.ttf",
+                "/usr/share/fonts/TTF/DejaVuSans-Oblique.ttf",
+                "/usr/share/fonts/liberation/LiberationSans-Italic.ttf",
+            ],
+        ),
+    ] {
+        let mut chain = Vec::new();
+        if let Some(bytes) = candidates.iter().find_map(|p| std::fs::read(p).ok()) {
+            fonts
+                .font_data
+                .insert(key.to_owned(), Arc::new(FontData::from_owned(bytes)));
+            chain.push(key.to_owned());
+        }
+        chain.extend(proportional_chain.iter().cloned());
+        fonts
+            .families
+            .insert(FontFamily::Name(family.into()), chain);
+    }
+
     ctx.set_fonts(fonts);
+}
+
+const BOLD_FAMILY: &str = "helm_bold";
+const ITALIC_FAMILY: &str = "helm_italic";
+
+pub fn bold_family() -> FontFamily {
+    FontFamily::Name(BOLD_FAMILY.into())
+}
+
+pub fn italic_family() -> FontFamily {
+    FontFamily::Name(ITALIC_FAMILY.into())
 }
 
 pub fn apply_theme(ctx: &egui::Context) {

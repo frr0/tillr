@@ -242,6 +242,40 @@ pub fn paint_settings(p: &egui::Painter, r: Rect, color: Color32) {
 }
 
 /// Solid status dot
+/// Helm app logo (same "H" monogram as the APK launcher icon, see `assets/helm-icon.svg`).
+/// Drawn as vectors so it stays crisp at any size. `_color` is ignored (fixed brand colours).
+pub fn paint_helm_logo(p: &egui::Painter, r: Rect, _color: Color32) {
+    let side = r.width().min(r.height());
+    let r = Rect::from_center_size(r.center(), Vec2::splat(side));
+    // Source artwork lives in a 72x72 box (adaptive-icon safe zone 18..90).
+    let s = side / 72.0;
+    let map = |x: f32, y: f32, w: f32, h: f32| {
+        Rect::from_min_size(pos2(r.min.x + (x - 18.0) * s, r.min.y + (y - 18.0) * s), vec2(w * s, h * s))
+    };
+    let cr = |v: f32| CornerRadius::same((v * s).round().clamp(0.0, 255.0) as u8);
+
+    p.rect_filled(r, cr(16.0), Color32::from_rgb(33, 32, 29));
+    p.rect_stroke(
+        r,
+        cr(16.0),
+        Stroke::new(1.0_f32, Color32::from_rgb(56, 54, 50)),
+        egui::StrokeKind::Inside,
+    );
+    let ivory = Color32::from_rgb(244, 243, 238);
+    let terracotta = Color32::from_rgb(217, 119, 87);
+    p.rect_filled(map(34.0, 33.0, 11.0, 42.0), cr(3.0), ivory);
+    p.rect_filled(map(63.0, 33.0, 11.0, 42.0), cr(3.0), ivory);
+    p.rect_filled(map(40.5, 49.5, 27.0, 9.0), cr(2.5), terracotta);
+}
+
+/// Window / taskbar icon decoded from the bundled PNG.
+pub fn app_icon_data() -> Option<egui::IconData> {
+    let img = image::load_from_memory(include_bytes!("../assets/helm-icon-256.png")).ok()?;
+    let rgba = img.to_rgba8();
+    let (width, height) = rgba.dimensions();
+    Some(egui::IconData { rgba: rgba.into_raw(), width, height })
+}
+
 pub fn paint_dot(p: &egui::Painter, r: Rect, color: Color32) {
     let rad = (r.width().min(r.height()) * 0.36).clamp(2.5, 5.0);
     p.circle_filled(r.center(), rad, color);

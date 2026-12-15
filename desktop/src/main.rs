@@ -50,12 +50,16 @@ fn main() -> Result<()> {
         .build()?;
     let rt_handle = rt.handle().clone();
 
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_title("Helm")
+        .with_app_id("helm")
+        .with_inner_size([1240.0, 820.0])
+        .with_min_inner_size([720.0, 500.0]);
+    if let Some(icon) = icons::app_icon_data() {
+        viewport = viewport.with_icon(icon);
+    }
     let native_options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title("Helm")
-            .with_app_id("helm")
-            .with_inner_size([1240.0, 820.0])
-            .with_min_inner_size([720.0, 500.0]),
+        viewport,
         ..Default::default()
     };
 
