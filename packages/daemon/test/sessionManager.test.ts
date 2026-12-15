@@ -172,8 +172,8 @@ describe('SessionManager', () => {
     sm.updateSession(sessionId, { chrome: false });
     expect(oldProc.killed).toBe(false);
 
-    expect(sm.updateSession(sessionId, { model: 'haiku' })).toEqual({ model: 'haiku', chrome: false });
-    expect(sm.updateSession(sessionId, { chrome: true })).toEqual({ model: 'haiku', chrome: true });
+    expect(sm.updateSession(sessionId, { model: 'haiku' })).toMatchObject({ model: 'haiku', chrome: false });
+    expect(sm.updateSession(sessionId, { chrome: true })).toMatchObject({ model: 'haiku', chrome: true });
     expect(oldProc.killed).toBe(true);
 
     sm.sendMessage(sessionId, 'second');

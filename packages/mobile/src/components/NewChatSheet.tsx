@@ -1,12 +1,37 @@
 import { useEffect, useState } from 'react';
-import type { AgentType, ClaudePermissionMode, CreateSessionRequest, ProjectInfo } from '@shellgui/shared';
-import { X, Folder, FolderPlus, Search, Sparkles, Terminal, Check } from 'lucide-react';
+import type {
+  AgentType,
+  ClaudePermissionMode,
+  CreateSessionRequest,
+  EffortLevel,
+  ExtensionsResponse,
+  ProjectInfo,
+  ToggleExtensionRequest,
+} from '@shellgui/shared';
+import { X, Folder, FolderPlus, Search, Sparkles, Terminal, Check, ChevronLeft } from 'lucide-react';
+
+type LaunchPreset = 'full' | 'lite' | 'custom';
+type McpMode = 'default' | 'none' | 'custom';
+
+function cycleEffort(cur: EffortLevel | undefined): EffortLevel | undefined {
+  if (!cur) return 'low';
+  if (cur === 'low') return 'medium';
+  if (cur === 'medium') return 'high';
+  return undefined;
+}
+
+function effortLabel(effort: EffortLevel | undefined): string {
+  if (!effort) return 'Auto';
+  return effort.charAt(0).toUpperCase() + effort.slice(1);
+}
 
 interface NewChatSheetProps {
   projects: ProjectInfo[];
   onClose: () => void;
   onCreate: (req: CreateSessionRequest) => void;
   onCreateProject?: (name: string) => Promise<ProjectInfo>;
+  onGetExtensions?: (agent: AgentType) => Promise<ExtensionsResponse>;
+  onToggleExtension?: (req: ToggleExtensionRequest) => Promise<ExtensionsResponse>;
 }
 
 export function NewChatSheet({
@@ -14,11 +39,24 @@ export function NewChatSheet({
   onClose,
   onCreate,
   onCreateProject,
+  onGetExtensions,
+  onToggleExtension,
 }: NewChatSheetProps) {
   const [agent, setAgent] = useState<AgentType>('agy');
   const [cwd, setCwd] = useState(projects[0]?.path ?? '');
   const [folderQuery, setFolderQuery] = useState('');
   const [permissionMode, setPermissionMode] = useState<ClaudePermissionMode>('auto');
+  const [preset, setPreset] = useState<LaunchPreset>('full');
+  const [effort, setEffort] = useState<EffortLevel | undefined>(undefined);
+  const [disableSkills, setDisableSkills] = useState(false);
+  const [safeMode, setSafeMode] = useState(false);
+  const [mcpMode, setMcpMode] = useState<McpMode>('default');
+  const [customMcps, setCustomMcps] = useState<string[]>([]);
+  const [showConfigure, setShowConfigure] = useState(false);
+  const [extensions, setExtensions] = useState<ExtensionsResponse | null>(null);
+  const [loadingExt, setLoadingExt] = useState(false);
+  const [togglingExtId, setTogglingExtId] = useState<string | null>(null);
+  const [extError, setExtError] = useState<string | null>(null);
   const [showCreateInput, setShowCreateInput] = useState(false);
   const [newFolderName, setNewFolderName] = useState('');
   const [creatingFolder, setCreatingFolder] = useState(false);
@@ -29,6 +67,66 @@ export function NewChatSheet({
       setCwd(projects[0].path);
     }
   }, [cwd, projects]);
+
+  useEffect(() => {
+    if (!showConfigure || !onGetExtensions) return;
+    let cancelled = false;
+    setLoadingExt(true);
+    setExtError(null);
+    onGetExtensions(agent)
+      .then((res) => {
+        if (!cancelled) setExtensions(res);
+      })
+      .catch((err) => {
+        if (!cancelled) setExtError((err as Error).message || 'Failed to load extensions');
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingExt(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [showConfigure, agent, onGetExtensions]);
+
+  const applyPreset = (next: 'full' | 'lite') => {
+    setPreset(next);
+    if (next === 'full') {
+      setEffort(undefined);
+      setDisableSkills(false);
+      setSafeMode(false);
+      setMcpMode('default');
+    } else {
+      setEffort('low');
+      setDisableSkills(true);
+      setSafeMode(false);
+      setMcpMode('none');
+    }
+  };
+
+  const handleToggleGlobalExt = async (kind: 'mcp' | 'plugin', id: string, enabled: boolean) => {
+    if (!onToggleExtension || togglingExtId) return;
+    setTogglingExtId(`${kind}:${id}`);
+    setExtError(null);
+    try {
+      const updated = await onToggleExtension({ agent, kind, id, enabled });
+      setExtensions(updated);
+    } catch (err) {
+      setExtError((err as Error).message || 'Failed to update extension');
+    } finally {
+      setTogglingExtId(null);
+    }
+  };
+
+  const toggleCustomMcp = (id: string) => {
+    setPreset('custom');
+    setMcpMode('custom');
+    setCustomMcps((prev) =>
+      prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id].sort(),
+    );
+  };
+
+  const mcpSummary =
+    mcpMode === 'default' ? 'Default' : mcpMode === 'none' ? 'Off' : `${customMcps.length} sel`;
 
   const q = folderQuery.trim().toLowerCase();
   const filteredProjects = q
@@ -56,12 +154,28 @@ export function NewChatSheet({
     e.preventDefault();
     const targetCwd = cwd.trim() || filteredProjects[0]?.path || '';
     if (!targetCwd) return;
-    onCreate({
+    const req: CreateSessionRequest = {
       agent,
       cwd: targetCwd,
       permissionMode: agent === 'claude' ? permissionMode : undefined,
-    });
+    };
+    if (effort) req.effort = effort;
+    if (disableSkills) req.disableSkills = true;
+    if (safeMode) req.safeMode = true;
+    if (mcpMode === 'none') {
+      req.enabledMcps = [];
+    } else if (mcpMode === 'custom') {
+      req.enabledMcps = [...customMcps].sort();
+    }
+    onCreate(req);
   };
+
+  const pillClass = (active: boolean) =>
+    `px-2.5 py-1 rounded-full text-[11px] font-medium border transition-colors ${
+      active
+        ? 'bg-[#d97757] border-[#d97757] text-white'
+        : 'bg-[#171715] border-white/[0.08] text-zinc-300 hover:text-zinc-100'
+    }`;
 
   return (
     <div
@@ -69,10 +183,24 @@ export function NewChatSheet({
       aria-label="New Agent Session"
       className="fixed inset-0 z-50 flex items-end bg-black/60 backdrop-blur-xs"
     >
-      <div className="w-full max-w-lg mx-auto rounded-t-3xl bg-[#21201e] border-t border-white/[0.08] px-5 pt-3 pb-6 safe-bottom space-y-4 shadow-2xl">
+      <div className="w-full max-w-lg max-h-[90vh] overflow-y-auto mx-auto rounded-t-3xl bg-[#21201e] border-t border-white/[0.08] px-5 pt-3 pb-6 safe-bottom space-y-4 shadow-2xl">
         <div className="w-10 h-1 rounded-full bg-zinc-700 mx-auto" />
         <div className="flex items-center justify-between">
-          <h2 className="text-lg font-semibold text-[#f4f3ee]">New Agent Session</h2>
+          <div className="flex items-center gap-2">
+            {showConfigure && (
+              <button
+                type="button"
+                onClick={() => setShowConfigure(false)}
+                aria-label="Back to session options"
+                className="w-8 h-8 flex items-center justify-center rounded-full text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.06]"
+              >
+                <ChevronLeft className="w-4 h-4" />
+              </button>
+            )}
+            <h2 className="text-lg font-semibold text-[#f4f3ee]">
+              {showConfigure ? `Configure (${agent})` : 'New Agent Session'}
+            </h2>
+          </div>
           <button
             type="button"
             onClick={onClose}
@@ -83,6 +211,162 @@ export function NewChatSheet({
           </button>
         </div>
 
+        {showConfigure ? (
+          <div className="space-y-4">
+            {extError && <p className="text-xs text-red-400">{extError}</p>}
+
+            <div className="rounded-xl bg-[#171715] border border-white/[0.06] p-3 space-y-2.5">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-medium text-zinc-300">Session MCPs</span>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMcpMode('default');
+                      setPreset('custom');
+                    }}
+                    className={pillClass(mcpMode === 'default')}
+                  >
+                    Default
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMcpMode('none');
+                      setPreset('custom');
+                    }}
+                    className={pillClass(mcpMode === 'none')}
+                  >
+                    Off
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (mcpMode !== 'custom' && extensions) {
+                        setCustomMcps(
+                          extensions.mcps.filter((m) => m.enabled).map((m) => m.id).sort(),
+                        );
+                      }
+                      setMcpMode('custom');
+                      setPreset('custom');
+                    }}
+                    className={pillClass(mcpMode === 'custom')}
+                  >
+                    Custom
+                  </button>
+                </div>
+              </div>
+              {mcpMode === 'custom' && extensions && (
+                <div className="max-h-40 overflow-y-auto divide-y divide-white/[0.04] rounded-lg border border-white/[0.06]">
+                  {extensions.mcps.length === 0 ? (
+                    <p className="px-3 py-2 text-xs text-zinc-500">No MCP servers configured</p>
+                  ) : (
+                    extensions.mcps.map((m) => {
+                      const checked = customMcps.includes(m.id);
+                      return (
+                        <button
+                          key={m.id}
+                          type="button"
+                          onClick={() => toggleCustomMcp(m.id)}
+                          className="w-full flex items-center justify-between gap-2 px-3 py-2 text-left text-xs text-zinc-200 hover:bg-white/[0.03]"
+                        >
+                          <span className="truncate">{m.name}</span>
+                          <span
+                            className={`w-4 h-4 rounded flex items-center justify-center border ${
+                              checked
+                                ? 'bg-[#d97757] border-[#d97757] text-white'
+                                : 'border-zinc-600'
+                            }`}
+                          >
+                            {checked && <Check className="w-3 h-3" />}
+                          </span>
+                        </button>
+                      );
+                    })
+                  )}
+                </div>
+              )}
+            </div>
+
+            {loadingExt ? (
+              <p className="text-xs text-zinc-500 text-center py-4">Loading MCPs & plugins...</p>
+            ) : extensions ? (
+              <>
+                <div className="space-y-1.5">
+                  <p className="text-xs font-medium text-zinc-400">Global MCP Servers ({extensions.mcps.length})</p>
+                  <div className="max-h-44 overflow-y-auto rounded-xl bg-[#171715] border border-white/[0.06] divide-y divide-white/[0.04]">
+                    {extensions.mcps.length === 0 ? (
+                      <p className="px-3.5 py-3 text-xs text-zinc-500">No MCP servers found</p>
+                    ) : (
+                      extensions.mcps.map((item) => (
+                        <div
+                          key={item.id}
+                          className="flex items-center justify-between gap-2 px-3.5 py-2.5"
+                        >
+                          <div className="min-w-0">
+                            <p className="text-xs font-medium text-zinc-200 truncate">{item.name}</p>
+                            {item.summary && (
+                              <p className="text-[11px] text-zinc-500 truncate">{item.summary}</p>
+                            )}
+                          </div>
+                          {onToggleExtension && (
+                            <button
+                              type="button"
+                              disabled={togglingExtId === `mcp:${item.id}`}
+                              onClick={() => handleToggleGlobalExt('mcp', item.id, !item.enabled)}
+                              className={pillClass(item.enabled)}
+                            >
+                              {item.enabled ? 'On' : 'Off'}
+                            </button>
+                          )}
+                        </div>
+                      ))
+                    )}
+                  </div>
+                </div>
+
+                {extensions.plugins.length > 0 && (
+                  <div className="space-y-1.5">
+                    <p className="text-xs font-medium text-zinc-400">Plugins ({extensions.plugins.length})</p>
+                    <div className="max-h-40 overflow-y-auto rounded-xl bg-[#171715] border border-white/[0.06] divide-y divide-white/[0.04]">
+                      {extensions.plugins.map((item) => (
+                        <div
+                          key={item.id}
+                          className="flex items-center justify-between gap-2 px-3.5 py-2.5"
+                        >
+                          <div className="min-w-0">
+                            <p className="text-xs font-medium text-zinc-200 truncate">{item.name}</p>
+                            {item.summary && (
+                              <p className="text-[11px] text-zinc-500 truncate">{item.summary}</p>
+                            )}
+                          </div>
+                          {onToggleExtension && (
+                            <button
+                              type="button"
+                              disabled={togglingExtId === `plugin:${item.id}`}
+                              onClick={() => handleToggleGlobalExt('plugin', item.id, !item.enabled)}
+                              className={pillClass(item.enabled)}
+                            >
+                              {item.enabled ? 'On' : 'Off'}
+                            </button>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </>
+            ) : null}
+
+            <button
+              type="button"
+              onClick={() => setShowConfigure(false)}
+              className="w-full rounded-2xl bg-[#d97757] hover:bg-[#e08364] py-3 text-sm font-semibold text-white transition-all"
+            >
+              Done
+            </button>
+          </div>
+        ) : (
         <form onSubmit={handleSubmit} className="space-y-4">
           <div>
             <label className="block text-xs font-medium text-zinc-400 mb-2">Agent</label>
@@ -222,6 +506,85 @@ export function NewChatSheet({
             )}
           </div>
 
+          <div className="rounded-xl bg-[#171715] border border-white/[0.06] px-3 py-2.5">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="text-[11px] font-medium text-zinc-500 mr-0.5">Mode</span>
+              <button
+                type="button"
+                onClick={() => applyPreset('full')}
+                className={pillClass(preset === 'full')}
+              >
+                Full
+              </button>
+              <button
+                type="button"
+                onClick={() => applyPreset('lite')}
+                className={pillClass(preset === 'lite')}
+              >
+                Lite
+              </button>
+              {preset === 'custom' && (
+                <span className={pillClass(true)}>Custom</span>
+              )}
+
+              <span className="text-zinc-600 text-xs px-0.5">·</span>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setEffort((cur) => cycleEffort(cur));
+                  setPreset('custom');
+                }}
+                className={pillClass(Boolean(effort))}
+              >
+                Effort: {effortLabel(effort)}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setDisableSkills((v) => !v);
+                  setPreset('custom');
+                }}
+                className={pillClass(disableSkills)}
+              >
+                Skills: {disableSkills ? 'Off' : 'On'}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setSafeMode((v) => !v);
+                  setPreset('custom');
+                }}
+                className={pillClass(safeMode)}
+              >
+                Safe
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setMcpMode((cur) => (cur === 'default' ? 'none' : 'default'));
+                  setPreset('custom');
+                }}
+                className={pillClass(mcpMode !== 'default')}
+              >
+                MCP: {mcpSummary}
+              </button>
+
+              {onGetExtensions && (
+                <button
+                  type="button"
+                  onClick={() => setShowConfigure(true)}
+                  className={pillClass(false)}
+                >
+                  Configure...
+                </button>
+              )}
+            </div>
+          </div>
+
           {agent === 'claude' && (
             <div>
               <label className="block text-xs font-medium text-zinc-400 mb-2">Claude Mode</label>
@@ -257,6 +620,7 @@ export function NewChatSheet({
             Start Chat
           </button>
         </form>
+        )}
       </div>
     </div>
   );

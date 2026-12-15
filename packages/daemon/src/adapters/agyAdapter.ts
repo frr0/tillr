@@ -1,3 +1,4 @@
+import { writeSessionMcpOverride } from '../extensions.js';
 import { spawnStreamJsonProcess } from './streamJsonProcess.js';
 import type { AgentAdapter, AgentProcess, SpawnOptions } from './types.js';
 
@@ -19,6 +20,19 @@ export class AgyAdapter implements AgentAdapter {
     }
     if (opts.model) {
       args.push('--model', opts.model);
+    }
+    if (opts.effort) {
+      args.push('--effort', opts.effort);
+    }
+    if (opts.disableSkills || opts.safeMode) {
+      args.push('--disable-slash-commands');
+    }
+    const mcpSelection = opts.safeMode ? [] : opts.enabledMcps;
+    if (mcpSelection !== undefined) {
+      const overridePath = writeSessionMcpOverride('agy', mcpSelection);
+      if (overridePath) {
+        args.push('--settings', overridePath);
+      }
     }
     return args;
   }

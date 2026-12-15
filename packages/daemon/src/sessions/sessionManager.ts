@@ -4,6 +4,7 @@ import type {
   ClaudePermissionMode,
   CreateSessionRequest,
   CreateSessionResponse,
+  EffortLevel,
   ImageAttachment,
   SequencedEvent,
   SessionSettingsResponse,
@@ -31,6 +32,10 @@ interface ManagedSession {
   permissionMode?: ClaudePermissionMode;
   model?: string;
   chrome: boolean;
+  effort?: EffortLevel;
+  disableSkills: boolean;
+  safeMode: boolean;
+  enabledMcps?: string[];
   status: 'running' | 'idle';
   process: AgentProcess | null;
   events: SequencedEvent[];
@@ -162,6 +167,10 @@ export class SessionManager {
             resumeFromSeq,
             model: existing.model,
             chrome: existing.chrome,
+            effort: existing.effort,
+            disableSkills: existing.disableSkills,
+            safeMode: existing.safeMode,
+            enabledMcps: existing.enabledMcps,
           };
         }
       }
@@ -178,6 +187,10 @@ export class SessionManager {
       permissionMode: req.permissionMode,
       model: req.model,
       chrome: false,
+      effort: req.effort,
+      disableSkills: Boolean(req.disableSkills),
+      safeMode: Boolean(req.safeMode),
+      enabledMcps: req.enabledMcps ? [...req.enabledMcps] : undefined,
       status: 'idle',
       process: null,
       events: [],
@@ -200,6 +213,10 @@ export class SessionManager {
       resumeFromSeq: 0,
       model: session.model,
       chrome: session.chrome,
+      effort: session.effort,
+      disableSkills: session.disableSkills,
+      safeMode: session.safeMode,
+      enabledMcps: session.enabledMcps,
     };
   }
 
@@ -221,6 +238,10 @@ export class SessionManager {
       permissionMode: session.permissionMode,
       model: session.model,
       chrome: session.chrome,
+      effort: session.effort,
+      disableSkills: session.disableSkills,
+      safeMode: session.safeMode,
+      enabledMcps: session.enabledMcps,
     });
     session.process = proc;
 
@@ -319,9 +340,33 @@ export class SessionManager {
 
     const model = changes.model ?? session.model;
     const chrome = changes.chrome ?? session.chrome;
-    if (model !== session.model || chrome !== session.chrome) {
+    const effort = changes.effort === undefined ? session.effort : changes.effort ?? undefined;
+    const disableSkills = changes.disableSkills ?? session.disableSkills;
+    const safeMode = changes.safeMode ?? session.safeMode;
+    const enabledMcps =
+      changes.enabledMcps === undefined
+        ? session.enabledMcps
+        : changes.enabledMcps === null
+          ? undefined
+          : [...changes.enabledMcps];
+
+    const mcpsChanged =
+      JSON.stringify(enabledMcps ?? null) !== JSON.stringify(session.enabledMcps ?? null);
+
+    if (
+      model !== session.model ||
+      chrome !== session.chrome ||
+      effort !== session.effort ||
+      disableSkills !== session.disableSkills ||
+      safeMode !== session.safeMode ||
+      mcpsChanged
+    ) {
       session.model = model;
       session.chrome = chrome;
+      session.effort = effort;
+      session.disableSkills = disableSkills;
+      session.safeMode = safeMode;
+      session.enabledMcps = enabledMcps;
       session.lastActivityAt = Date.now();
       // These are launch flags: the next message respawns the agent and resumes the conversation.
       if (session.process) {
@@ -330,7 +375,7 @@ export class SessionManager {
         session.process = null;
       }
     }
-    return { model, chrome };
+    return { model, chrome, effort, disableSkills, safeMode, enabledMcps };
   }
 
   cancelTurn(sessionId: string): boolean {

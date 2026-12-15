@@ -1,5 +1,13 @@
 import { useState } from 'react';
-import type { AgentType, ConversationSummary, CreateSessionRequest, ProjectInfo, QuotaResponse } from '@shellgui/shared';
+import type {
+  AgentType,
+  ConversationSummary,
+  CreateSessionRequest,
+  ExtensionsResponse,
+  ProjectInfo,
+  QuotaResponse,
+  ToggleExtensionRequest,
+} from '@shellgui/shared';
 import { Plus, RefreshCw, Settings, Folder, Search, Sparkles, Terminal, ChevronDown, Check, X } from 'lucide-react';
 import { NewChatSheet } from '../components/NewChatSheet';
 import { HomeQuotaBar } from '../components/QuotaStrip';
@@ -17,6 +25,8 @@ interface SessionsScreenProps {
   onOpenConversation: (conv: ConversationSummary) => void;
   onCreateSession: (req: CreateSessionRequest) => void;
   onCreateProject?: (name: string) => Promise<ProjectInfo>;
+  onGetExtensions?: (agent: AgentType) => Promise<ExtensionsResponse>;
+  onToggleExtension?: (req: ToggleExtensionRequest) => Promise<ExtensionsResponse>;
   onOpenSettings: () => void;
 }
 
@@ -51,6 +61,8 @@ export function SessionsScreen({
   onOpenConversation,
   onCreateSession,
   onCreateProject,
+  onGetExtensions,
+  onToggleExtension,
   onOpenSettings,
 }: SessionsScreenProps) {
   const [filter, setFilter] = useState<'all' | AgentType>('all');
@@ -336,6 +348,8 @@ export function SessionsScreen({
           projects={projects}
           onClose={() => setShowNewSheet(false)}
           onCreateProject={onCreateProject}
+          onGetExtensions={onGetExtensions}
+          onToggleExtension={onToggleExtension}
           onCreate={(req) => {
             setShowNewSheet(false);
             onCreateSession(req);

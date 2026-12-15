@@ -87,4 +87,35 @@ describe('SessionsScreen', () => {
     expect(screen.queryByText('Refactor auth middleware')).not.toBeInTheDocument();
     expect(screen.getByText('Add unit tests')).toBeInTheDocument();
   });
+
+  it('passes launch options (Lite preset and custom toggles) from NewChatSheet', () => {
+    const onCreateSession = vi.fn();
+    render(
+      <SessionsScreen
+        conversations={conversations}
+        projects={projects}
+        loading={false}
+        onRefresh={() => {}}
+        onOpenConversation={() => {}}
+        onCreateSession={onCreateSession}
+        onOpenSettings={() => {}}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /new chat/i }));
+    const dialog = screen.getByRole('dialog', { name: /new agent session/i });
+    fireEvent.click(within(dialog).getByRole('button', { name: /^lite$/i }));
+    fireEvent.click(within(dialog).getByRole('button', { name: /^safe$/i }));
+    fireEvent.click(within(dialog).getByRole('button', { name: /start chat/i }));
+
+    expect(onCreateSession).toHaveBeenCalledWith({
+      agent: 'agy',
+      cwd: '/home/francesco/Progetti/app1',
+      permissionMode: undefined,
+      effort: 'low',
+      disableSkills: true,
+      safeMode: true,
+      enabledMcps: [],
+    });
+  });
 });

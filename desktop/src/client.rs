@@ -165,6 +165,29 @@ impl DaemonClient {
         Self::parse_response(resp).await
     }
 
+    pub async fn get_extensions(&self, agent: AgentType) -> Result<ExtensionsResponse> {
+        let resp = self
+            .http
+            .get(self.url("/api/extensions"))
+            .query(&[("agent", agent.as_str())])
+            .send()
+            .await?;
+        Self::parse_response(resp).await
+    }
+
+    pub async fn toggle_extension(
+        &self,
+        payload: &ToggleExtensionRequest,
+    ) -> Result<ExtensionsResponse> {
+        let resp = self
+            .http
+            .post(self.url("/api/extensions/toggle"))
+            .json(payload)
+            .send()
+            .await?;
+        Self::parse_response(resp).await
+    }
+
     pub async fn get_quota(&self, refresh: bool) -> Result<QuotaResponse> {
         let mut req = self.http.get(self.url("/api/quota"));
         if refresh {

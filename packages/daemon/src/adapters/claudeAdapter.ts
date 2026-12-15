@@ -1,3 +1,4 @@
+import { writeSessionMcpOverride } from '../extensions.js';
 import { spawnStreamJsonProcess } from './streamJsonProcess.js';
 import type { AgentAdapter, AgentProcess, SpawnOptions } from './types.js';
 
@@ -22,9 +23,28 @@ export class ClaudeAdapter implements AgentAdapter {
     if (opts.model) {
       args.push('--model', opts.model);
     }
+    if (opts.effort) {
+      args.push('--effort', opts.effort);
+    }
     if (opts.chrome) {
       // Print mode ignores the "enabled by default" Chrome setting, so the flag is required.
       args.push('--chrome');
+    }
+    if (opts.safeMode) {
+      args.push('--safe-mode');
+    } else {
+      if (opts.disableSkills) {
+        args.push('--disable-slash-commands');
+      }
+      if (opts.enabledMcps !== undefined) {
+        args.push('--strict-mcp-config');
+        if (opts.enabledMcps.length > 0) {
+          const overridePath = writeSessionMcpOverride('claude', opts.enabledMcps);
+          if (overridePath) {
+            args.push('--mcp-config', overridePath);
+          }
+        }
+      }
     }
     return args;
   }

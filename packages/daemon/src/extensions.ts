@@ -1,0 +1,294 @@
+import { execFile } from 'node:child_process';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import fsp from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { promisify } from 'node:util';
+import type {
+  AgentType,
+  ExtensionItem,
+  ExtensionsResponse,
+  ToggleExtensionRequest,
+} from '@shellgui/shared';
+
+const execFileAsync = promisify(execFile);
+
+const SAFE_ID_RE = /^[a-zA-Z0-9._:@/\-\s]{1,160}$/;
+
+export function isValidExtensionId(id: string): boolean {
+  return typeof id === 'string' && id.trim().length > 0 && !id.startsWith('-') && SAFE_ID_RE.test(id);
+}
+
+function geminiSettingsPath(homeDir: string = os.homedir()): string {
+  return path.join(homeDir, '.gemini', 'settings.json');
+}
+
+function claudeJsonPath(homeDir: string = os.homedir()): string {
+  return path.join(homeDir, '.claude.json');
+}
+
+function claudeSettingsPath(homeDir: string = os.homedir()): string {
+  return path.join(homeDir, '.claude', 'settings.json');
+}
+
+function readJsonSync(filePath: string): Record<string, unknown> {
+  try {
+    const raw = fs.readFileSync(filePath, 'utf8');
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : {};
+  } catch {
+    return {};
+  }
+}
+
+async function readJsonAsync(filePath: string): Promise<Record<string, unknown>> {
+  try {
+    const raw = await fsp.readFile(filePath, 'utf8');
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : {};
+  } catch {
+    return {};
+  }
+}
+
+async function writeJsonAtomic(filePath: string, data: Record<string, unknown>): Promise<void> {
+  await fsp.mkdir(path.dirname(filePath), { recursive: true });
+  const tmpPath = `${filePath}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+  await fsp.writeFile(tmpPath, `${JSON.stringify(data, null, 2)}\n`, { mode: 0o600 });
+  await fsp.rename(tmpPath, filePath);
+}
+
+export function listAgyMcpsSync(homeDir: string = os.homedir()): ExtensionItem[] {
+  const cfg = readJsonSync(geminiSettingsPath(homeDir));
+  const servers = cfg.mcpServers;
+  if (!servers || typeof servers !== 'object') return [];
+  return Object.entries(servers as Record<string, Record<string, unknown>>)
+    .filter(([, v]) => v && typeof v === 'object')
+    .map(([name, v]) => ({
+      id: name,
+      name,
+      enabled: v.disabled !== true,
+    }))
+    .sort((a, b) => a.name.localeCompare(b.name));
+}
+
+export function listClaudeMcpsSync(homeDir: string = os.homedir()): ExtensionItem[] {
+  const claudeJson = readJsonSync(claudeJsonPath(homeDir));
+  const settings = readJsonSync(claudeSettingsPath(homeDir));
+  const denied = new Set<string>();
+  if (Array.isArray(settings.deniedMcpServers)) {
+    for (const entry of settings.deniedMcpServers) {
+      if (entry && typeof entry === 'object' && typeof (entry as { serverName?: unknown }).serverName === 'string') {
+        denied.add((entry as { serverName: string }).serverName);
+      }
+    }
+  }
+  const servers = claudeJson.mcpServers;
+  if (!servers || typeof servers !== 'object') return [];
+  return Object.entries(servers as Record<string, Record<string, unknown>>)
+    .filter(([, v]) => v && typeof v === 'object')
+    .map(([name]) => ({
+      id: name,
+      name,
+      enabled: !denied.has(name),
+    }))
+    .sort((a, b) => a.name.localeCompare(b.name));
+}
+
+async function listAgyPlugins(): Promise<ExtensionItem[]> {
+  try {
+    const { stdout } = await execFileAsync('agy', ['plugin', 'list', '--json'], {
+      timeout: 15_000,
+      env: { ...process.env, FORCE_COLOR: '0' },
+    });
+    const parsed = JSON.parse(stdout);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter((p): p is Record<string, unknown> => Boolean(p && typeof p === 'object' && typeof p.name === 'string'))
+      .map((p) => {
+        const skillsCount = Array.isArray(p.skills) ? p.skills.length : 0;
+        const agentsCount = Array.isArray(p.agents) ? p.agents.length : 0;
+        const parts: string[] = [];
+        if (skillsCount > 0) parts.push(`${skillsCount} skills`);
+        if (agentsCount > 0) parts.push(`${agentsCount} agents`);
+        return {
+          id: String(p.name),
+          name: String(p.name),
+          enabled: p.enabled !== false,
+          ...(parts.length > 0 ? { summary: parts.join(', ') } : {}),
+        };
+      })
+      .sort((a, b) => a.name.localeCompare(b.name));
+  } catch {
+    return [];
+  }
+}
+
+async function listClaudePlugins(): Promise<ExtensionItem[]> {
+  try {
+    const { stdout } = await execFileAsync('claude', ['plugin', 'list', '--json'], {
+      timeout: 15_000,
+      env: { ...process.env, FORCE_COLOR: '0' },
+    });
+    const parsed = JSON.parse(stdout);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter((p): p is Record<string, unknown> => Boolean(p && typeof p === 'object' && typeof p.id === 'string'))
+      // Skip purely cosmetic/internal builtin UI plugins to keep the token-saving list clean
+      .filter((p) => {
+        const id = String(p.id);
+        const cat = typeof p.category === 'string' ? p.category : '';
+        return !(id.endsWith('@builtin') && (cat === 'interface' || cat === 'notices' || cat === 'background' || cat === 'security'));
+      })
+      .map((p) => {
+        const id = String(p.id);
+        const name = typeof p.displayName === 'string' && p.displayName.trim()
+          ? p.displayName.trim()
+          : id.split('@')[0] || id;
+        const summary = typeof p.summary === 'string' && p.summary.trim()
+          ? p.summary.trim()
+          : typeof p.scope === 'string'
+            ? p.scope
+            : undefined;
+        return {
+          id,
+          name,
+          enabled: p.enabled === true,
+          ...(summary ? { summary } : {}),
+        };
+      })
+      .sort((a, b) => a.name.localeCompare(b.name));
+  } catch {
+    return [];
+  }
+}
+
+export async function listExtensions(
+  agent: AgentType,
+  homeDir: string = os.homedir(),
+): Promise<ExtensionsResponse> {
+  if (agent === 'agy') {
+    const [mcps, plugins] = await Promise.all([
+      Promise.resolve(listAgyMcpsSync(homeDir)),
+      listAgyPlugins(),
+    ]);
+    return { agent, mcps, plugins };
+  }
+  const [mcps, plugins] = await Promise.all([
+    Promise.resolve(listClaudeMcpsSync(homeDir)),
+    listClaudePlugins(),
+  ]);
+  return { agent, mcps, plugins };
+}
+
+export async function toggleExtension(
+  req: ToggleExtensionRequest,
+  homeDir: string = os.homedir(),
+): Promise<ExtensionsResponse> {
+  if (!isValidExtensionId(req.id)) {
+    throw new Error('Invalid extension id');
+  }
+
+  if (req.kind === 'plugin') {
+    const bin = req.agent === 'agy' ? 'agy' : 'claude';
+    const sub = req.enabled ? 'enable' : 'disable';
+    await execFileAsync(bin, ['plugin', sub, req.id], {
+      timeout: 20_000,
+      env: { ...process.env, FORCE_COLOR: '0' },
+    });
+    return listExtensions(req.agent, homeDir);
+  }
+
+  // kind === 'mcp'
+  if (req.agent === 'agy') {
+    const filePath = geminiSettingsPath(homeDir);
+    const cfg = await readJsonAsync(filePath);
+    const servers = (cfg.mcpServers && typeof cfg.mcpServers === 'object'
+      ? { ...(cfg.mcpServers as Record<string, Record<string, unknown>>) }
+      : {});
+    const existing = servers[req.id];
+    if (!existing || typeof existing !== 'object') {
+      throw new Error(`MCP server not found: ${req.id}`);
+    }
+    const updated = { ...existing };
+    if (req.enabled) {
+      delete updated.disabled;
+    } else {
+      updated.disabled = true;
+    }
+    servers[req.id] = updated;
+    await writeJsonAtomic(filePath, { ...cfg, mcpServers: servers });
+    return listExtensions('agy', homeDir);
+  }
+
+  // claude global MCP toggle via deniedMcpServers in ~/.claude/settings.json
+  const filePath = claudeSettingsPath(homeDir);
+  const settings = await readJsonAsync(filePath);
+  const current = Array.isArray(settings.deniedMcpServers)
+    ? (settings.deniedMcpServers as Array<{ serverName?: string }>)
+    : [];
+  const filtered = current.filter((entry) => entry?.serverName !== req.id);
+  if (!req.enabled) {
+    filtered.push({ serverName: req.id });
+  }
+  await writeJsonAtomic(filePath, { ...settings, deniedMcpServers: filtered });
+  return listExtensions('claude', homeDir);
+}
+
+/**
+ * Writes a 0600 temp JSON file containing a per-session MCP override so CLI
+ * arguments never expose MCP env secrets in process listings (`ps`).
+ *
+ * - For `agy`: mirrors all servers from `~/.gemini/settings.json` with
+ *   `disabled: !enabledSet.has(name)` for passing to `agy --settings <file>`.
+ * - For `claude`: includes only the servers in `enabledMcps` from `~/.claude.json`
+ *   for passing to `claude --strict-mcp-config --mcp-config <file>`.
+ */
+export function writeSessionMcpOverride(
+  agent: AgentType,
+  enabledMcps: string[],
+  homeDir: string = os.homedir(),
+): string | null {
+  const enabledSet = new Set(enabledMcps);
+  const outServers: Record<string, Record<string, unknown>> = {};
+
+  if (agent === 'agy') {
+    const cfg = readJsonSync(geminiSettingsPath(homeDir));
+    const servers = cfg.mcpServers;
+    if (!servers || typeof servers !== 'object') return null;
+    for (const [name, entry] of Object.entries(servers as Record<string, Record<string, unknown>>)) {
+      if (!entry || typeof entry !== 'object') continue;
+      const copy: Record<string, unknown> = { ...entry };
+      if (enabledSet.has(name)) {
+        delete copy.disabled;
+      } else {
+        copy.disabled = true;
+      }
+      outServers[name] = copy;
+    }
+    if (Object.keys(outServers).length === 0) return null;
+  } else {
+    if (enabledMcps.length === 0) return null;
+    const cfg = readJsonSync(claudeJsonPath(homeDir));
+    const servers = cfg.mcpServers;
+    if (!servers || typeof servers !== 'object') return null;
+    for (const [name, entry] of Object.entries(servers as Record<string, Record<string, unknown>>)) {
+      if (enabledSet.has(name) && entry && typeof entry === 'object') {
+        outServers[name] = entry;
+      }
+    }
+    if (Object.keys(outServers).length === 0) return null;
+  }
+
+  const dir = path.join(os.tmpdir(), 'shellgui-mcp');
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const hash = crypto
+    .createHash('sha256')
+    .update(`${agent}:${[...enabledSet].sort().join(',')}`)
+    .digest('hex')
+    .slice(0, 16);
+  const filePath = path.join(dir, `${agent}-${hash}.json`);
+  fs.writeFileSync(filePath, JSON.stringify({ mcpServers: outServers }), { mode: 0o600 });
+  return filePath;
+}

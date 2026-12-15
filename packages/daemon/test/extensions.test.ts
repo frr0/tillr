@@ -1,0 +1,131 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import { AgyAdapter } from '../src/adapters/agyAdapter.js';
+import { ClaudeAdapter } from '../src/adapters/claudeAdapter.js';
+import {
+  listAgyMcpsSync,
+  listClaudeMcpsSync,
+  toggleExtension,
+  writeSessionMcpOverride,
+} from '../src/extensions.js';
+
+const tmpDirs: string[] = [];
+
+function makeTempHome(): string {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'shellgui-ext-test-'));
+  tmpDirs.push(dir);
+  return dir;
+}
+
+afterEach(() => {
+  while (tmpDirs.length > 0) {
+    const dir = tmpDirs.pop()!;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+describe('extensions service', () => {
+  it('lists and toggles agy MCP servers in .gemini/settings.json', async () => {
+    const home = makeTempHome();
+    fs.mkdirSync(path.join(home, '.gemini'), { recursive: true });
+    fs.writeFileSync(
+      path.join(home, '.gemini', 'settings.json'),
+      JSON.stringify({
+        mcpServers: {
+          rea: { command: 'npx', args: ['rea'] },
+          booking: { command: 'npx', args: ['booking'], disabled: true },
+        },
+      }),
+    );
+
+    expect(listAgyMcpsSync(home)).toEqual([
+      { id: 'booking', name: 'booking', enabled: false },
+      { id: 'rea', name: 'rea', enabled: true },
+    ]);
+
+    await toggleExtension({ agent: 'agy', kind: 'mcp', id: 'rea', enabled: false }, home);
+    await toggleExtension({ agent: 'agy', kind: 'mcp', id: 'booking', enabled: true }, home);
+
+    expect(listAgyMcpsSync(home)).toEqual([
+      { id: 'booking', name: 'booking', enabled: true },
+      { id: 'rea', name: 'rea', enabled: false },
+    ]);
+
+    const overrideFile = writeSessionMcpOverride('agy', ['booking'], home);
+    expect(overrideFile).toBeTruthy();
+    const parsed = JSON.parse(fs.readFileSync(overrideFile!, 'utf8'));
+    expect(parsed.mcpServers.booking.disabled).toBeUndefined();
+    expect(parsed.mcpServers.rea.disabled).toBe(true);
+  });
+
+  it('lists and toggles claude MCP servers via deniedMcpServers', async () => {
+    const home = makeTempHome();
+    fs.mkdirSync(path.join(home, '.claude'), { recursive: true });
+    fs.writeFileSync(
+      path.join(home, '.claude.json'),
+      JSON.stringify({
+        mcpServers: {
+          context7: { command: 'npx', args: ['context7'] },
+          playwright: { command: 'npx', args: ['playwright'] },
+        },
+      }),
+    );
+    fs.writeFileSync(
+      path.join(home, '.claude', 'settings.json'),
+      JSON.stringify({
+        deniedMcpServers: [{ serverName: 'playwright' }],
+      }),
+    );
+
+    expect(listClaudeMcpsSync(home)).toEqual([
+      { id: 'context7', name: 'context7', enabled: true },
+      { id: 'playwright', name: 'playwright', enabled: false },
+    ]);
+
+    await toggleExtension({ agent: 'claude', kind: 'mcp', id: 'context7', enabled: false }, home);
+    expect(listClaudeMcpsSync(home)).toEqual([
+      { id: 'context7', name: 'context7', enabled: false },
+      { id: 'playwright', name: 'playwright', enabled: false },
+    ]);
+
+    const overrideFile = writeSessionMcpOverride('claude', ['context7'], home);
+    expect(overrideFile).toBeTruthy();
+    const parsed = JSON.parse(fs.readFileSync(overrideFile!, 'utf8'));
+    expect(Object.keys(parsed.mcpServers)).toEqual(['context7']);
+  });
+
+  it('builds credit-saving CLI args for both agy and claude adapters', () => {
+    const agy = new AgyAdapter();
+    const agyArgs = agy.buildArgs({
+      cwd: '/tmp',
+      effort: 'low',
+      disableSkills: true,
+    });
+    expect(agyArgs).toContain('--effort');
+    expect(agyArgs).toContain('low');
+    expect(agyArgs).toContain('--disable-slash-commands');
+
+    const claude = new ClaudeAdapter();
+    const claudeLiteArgs = claude.buildArgs({
+      cwd: '/tmp',
+      effort: 'medium',
+      disableSkills: true,
+      enabledMcps: [],
+    });
+    expect(claudeLiteArgs).toContain('--effort');
+    expect(claudeLiteArgs).toContain('medium');
+    expect(claudeLiteArgs).toContain('--disable-slash-commands');
+    expect(claudeLiteArgs).toContain('--strict-mcp-config');
+    expect(claudeLiteArgs).not.toContain('--mcp-config');
+
+    const claudeSafeArgs = claude.buildArgs({
+      cwd: '/tmp',
+      safeMode: true,
+      disableSkills: true,
+    });
+    expect(claudeSafeArgs).toContain('--safe-mode');
+    expect(claudeSafeArgs).not.toContain('--disable-slash-commands');
+  });
+});

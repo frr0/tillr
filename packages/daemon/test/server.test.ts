@@ -387,9 +387,11 @@ describe('daemon HTTP/WS server', () => {
     const claude = (await create({ agent: 'claude', cwd })).json().sessionId;
     const agy = (await create({ agent: 'agy', cwd })).json().sessionId;
 
-    expect((await patch(claude, { model: 'haiku', chrome: true })).json()).toEqual({
+    expect((await patch(claude, { model: 'haiku', chrome: true })).json()).toMatchObject({
       model: 'haiku',
       chrome: true,
+      disableSkills: false,
+      safeMode: false,
     });
     expect((await patch(claude, { model: 'gemini-4' })).statusCode).toBe(400);
     expect((await patch(claude, { chrome: 'yes' })).statusCode).toBe(400);

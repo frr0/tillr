@@ -9,6 +9,7 @@ import type {
   AgentType,
   AuthTicketRequest,
   CreateSessionRequest,
+  EffortLevel,
   ExecRequest,
   ExecResponse,
   HealthResponse,
@@ -16,11 +17,13 @@ import type {
   MarkNotificationsReadRequest,
   NotificationsResponse,
   SendMessageRequest,
+  ToggleExtensionRequest,
   UpdateEnergySettingsRequest,
   UpdateSessionRequest,
 } from '@shellgui/shared';
 import type { DaemonConfig } from './config.js';
 import { isAllowedOrigin, TicketStore, verifyBearerToken } from './auth.js';
+import { isValidExtensionId, listExtensions, toggleExtension } from './extensions.js';
 import { InvalidCwdError, createProject, listProjects, validateProjectCwd } from './projects.js';
 import {
   isValidConversationId,
@@ -268,6 +271,38 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
     }
   });
 
+  app.get('/api/extensions', async (request, reply) => {
+    const { agent } = request.query as { agent?: string };
+    if (agent !== 'agy' && agent !== 'claude') {
+      return reply.code(400).send({ error: 'Invalid agent' });
+    }
+    return listExtensions(agent);
+  });
+
+  app.post('/api/extensions/toggle', async (request, reply) => {
+    const body = request.body as Partial<ToggleExtensionRequest> | undefined;
+    if (
+      !body ||
+      (body.agent !== 'agy' && body.agent !== 'claude') ||
+      (body.kind !== 'mcp' && body.kind !== 'plugin') ||
+      typeof body.id !== 'string' ||
+      !isValidExtensionId(body.id) ||
+      typeof body.enabled !== 'boolean'
+    ) {
+      return reply.code(400).send({ error: 'Invalid extension toggle payload' });
+    }
+    try {
+      return await toggleExtension({
+        agent: body.agent,
+        kind: body.kind,
+        id: body.id,
+        enabled: body.enabled,
+      });
+    } catch (err) {
+      return reply.code(400).send({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
   app.get('/api/apk', async (_request, reply) => {
     const here = path.dirname(fileURLToPath(import.meta.url));
     const apkPath = path.resolve(
@@ -394,6 +429,23 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
     ) {
       return reply.code(400).send({ error: 'Invalid model' });
     }
+    const validEfforts: EffortLevel[] = ['low', 'medium', 'high', 'xhigh', 'max'];
+    if (body.effort !== undefined && !validEfforts.includes(body.effort)) {
+      return reply.code(400).send({ error: 'Invalid effort' });
+    }
+    if (body.disableSkills !== undefined && typeof body.disableSkills !== 'boolean') {
+      return reply.code(400).send({ error: 'Invalid disableSkills' });
+    }
+    if (body.safeMode !== undefined && typeof body.safeMode !== 'boolean') {
+      return reply.code(400).send({ error: 'Invalid safeMode' });
+    }
+    if (
+      body.enabledMcps !== undefined &&
+      (!Array.isArray(body.enabledMcps) ||
+        body.enabledMcps.some((m) => typeof m !== 'string' || !isValidExtensionId(m)))
+    ) {
+      return reply.code(400).send({ error: 'Invalid enabledMcps' });
+    }
     try {
       const validCwd = await validateProjectCwd(body.cwd, config.projectsRoot);
       if (body.model !== undefined && !(await modelService.isAvailable(body.agent, body.model))) {
@@ -421,12 +473,30 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
     if (!body || typeof body !== 'object') {
       return reply.code(400).send({ error: 'Invalid session settings' });
     }
-    const { model, chrome } = body;
+    const { model, chrome, effort, disableSkills, safeMode, enabledMcps } = body;
+    const validEfforts: EffortLevel[] = ['low', 'medium', 'high', 'xhigh', 'max'];
     if (model !== undefined && typeof model !== 'string') {
       return reply.code(400).send({ error: 'Invalid model' });
     }
     if (chrome !== undefined && typeof chrome !== 'boolean') {
       return reply.code(400).send({ error: 'Invalid chrome setting' });
+    }
+    if (effort !== undefined && effort !== null && !validEfforts.includes(effort)) {
+      return reply.code(400).send({ error: 'Invalid effort' });
+    }
+    if (disableSkills !== undefined && typeof disableSkills !== 'boolean') {
+      return reply.code(400).send({ error: 'Invalid disableSkills' });
+    }
+    if (safeMode !== undefined && typeof safeMode !== 'boolean') {
+      return reply.code(400).send({ error: 'Invalid safeMode' });
+    }
+    if (
+      enabledMcps !== undefined &&
+      enabledMcps !== null &&
+      (!Array.isArray(enabledMcps) ||
+        enabledMcps.some((m) => typeof m !== 'string' || !isValidExtensionId(m)))
+    ) {
+      return reply.code(400).send({ error: 'Invalid enabledMcps' });
     }
     try {
       const agent = sessionManager.getAgent(id);
@@ -436,7 +506,14 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
       if (model !== undefined && !(await modelService.isAvailable(agent, model))) {
         return reply.code(400).send({ error: `Model not available for ${agent}` });
       }
-      return sessionManager.updateSession(id, { model, chrome });
+      return sessionManager.updateSession(id, {
+        model,
+        chrome,
+        effort,
+        disableSkills,
+        safeMode,
+        enabledMcps,
+      });
     } catch (err) {
       if (err instanceof SessionNotFoundError) {
         return reply.code(404).send({ error: err.message });

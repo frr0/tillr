@@ -52,6 +52,66 @@ impl ClaudePermissionMode {
     ];
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum EffortLevel {
+    Low,
+    Medium,
+    High,
+    Xhigh,
+    Max,
+}
+
+impl EffortLevel {
+    pub fn label(&self) -> &'static str {
+        match self {
+            EffortLevel::Low => "Low",
+            EffortLevel::Medium => "Med",
+            EffortLevel::High => "High",
+            EffortLevel::Xhigh => "XHigh",
+            EffortLevel::Max => "Max",
+        }
+    }
+
+    pub fn cycle_next(cur: Option<Self>) -> Option<Self> {
+        match cur {
+            None => Some(EffortLevel::Low),
+            Some(EffortLevel::Low) => Some(EffortLevel::Medium),
+            Some(EffortLevel::Medium) => Some(EffortLevel::High),
+            Some(EffortLevel::High) | Some(EffortLevel::Xhigh) | Some(EffortLevel::Max) => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExtensionItem {
+    pub id: String,
+    pub name: String,
+    pub enabled: bool,
+    #[serde(default)]
+    pub summary: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExtensionsResponse {
+    pub agent: AgentType,
+    #[serde(default)]
+    pub mcps: Vec<ExtensionItem>,
+    #[serde(default)]
+    pub plugins: Vec<ExtensionItem>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ToggleExtensionRequest {
+    pub agent: AgentType,
+    pub kind: String,
+    pub id: String,
+    pub enabled: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProjectInfo {
@@ -206,6 +266,14 @@ pub struct CreateSessionRequest {
     pub permission_mode: Option<ClaudePermissionMode>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub effort: Option<EffortLevel>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub disable_skills: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub safe_mode: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub enabled_mcps: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -225,15 +293,31 @@ pub struct CreateSessionResponse {
     pub model: Option<String>,
     #[serde(default)]
     pub chrome: Option<bool>,
+    #[serde(default)]
+    pub effort: Option<EffortLevel>,
+    #[serde(default)]
+    pub disable_skills: Option<bool>,
+    #[serde(default)]
+    pub safe_mode: Option<bool>,
+    #[serde(default)]
+    pub enabled_mcps: Option<Vec<String>>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UpdateSessionRequest {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub chrome: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub effort: Option<Option<EffortLevel>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub disable_skills: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub safe_mode: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub enabled_mcps: Option<Option<Vec<String>>>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -243,6 +327,14 @@ pub struct SessionSettingsResponse {
     pub model: Option<String>,
     #[serde(default)]
     pub chrome: bool,
+    #[serde(default)]
+    pub effort: Option<EffortLevel>,
+    #[serde(default)]
+    pub disable_skills: bool,
+    #[serde(default)]
+    pub safe_mode: bool,
+    #[serde(default)]
+    pub enabled_mcps: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Deserialize)]

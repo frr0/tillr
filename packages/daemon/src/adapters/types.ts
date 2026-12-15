@@ -1,4 +1,10 @@
-import type { AgentType, ClaudePermissionMode, ImageAttachment, StreamEventPayload } from '@shellgui/shared';
+import type {
+  AgentType,
+  ClaudePermissionMode,
+  EffortLevel,
+  ImageAttachment,
+  StreamEventPayload,
+} from '@shellgui/shared';
 
 export interface SpawnOptions {
   cwd: string;
@@ -6,6 +12,10 @@ export interface SpawnOptions {
   permissionMode?: ClaudePermissionMode;
   model?: string;
   chrome?: boolean;
+  effort?: EffortLevel;
+  disableSkills?: boolean;
+  safeMode?: boolean;
+  enabledMcps?: string[];
   binary?: string;
 }
 

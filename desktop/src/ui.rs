@@ -1,7 +1,12 @@
 use crate::icons;
 use crate::markdown::render_markdown;
-use crate::protocol::{AgentType, ClaudePermissionMode, MessageRole, SessionStatus, ToolStatus};
-use crate::state::{AgentFilter, Focus, HelmApp, Modal};
+use crate::protocol::{
+    AgentType, ClaudePermissionMode, EffortLevel, MessageRole, SessionStatus, ToolStatus,
+    UpdateSessionRequest,
+};
+use crate::state::{
+    AgentFilter, Focus, HelmApp, LaunchOptions, LaunchPreset, McpSelectionMode, Modal,
+};
 use crate::theme;
 use egui::{
     Align, Color32, CornerRadius, Key, Layout, Margin, RichText, ScrollArea, Sense, Stroke,
@@ -229,7 +234,7 @@ fn handle_keyboard(app: &mut HelmApp, ctx: &egui::Context) {
         return;
     }
     if open_new {
-        app.open_new_chat_modal();
+        app.go_home();
         return;
     }
     if open_palette {
@@ -440,7 +445,7 @@ fn handle_normal_key(app: &mut HelmApp, key: Key, mods: egui::Modifiers) {
                 return;
             }
             Key::N => {
-                app.open_new_chat_modal();
+                app.go_home();
                 return;
             }
             Key::M => {
@@ -639,16 +644,26 @@ fn handle_dropped_files(app: &mut HelmApp, ctx: &egui::Context) {
 fn draw_sidebar(app: &mut HelmApp, ui: &mut Ui) {
     // Top header: subtle HELM wordmark + Refresh icon + New Chat button
     ui.horizontal(|ui| {
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 6.0;
-            icons::draw_icon(ui, 12.0, theme::ACCENT, icons::paint_dot);
-            ui.label(
-                RichText::new("HELM")
-                    .strong()
-                    .size(13.0)
-                    .color(theme::TEXT_PRIMARY),
-            );
-        });
+        let brand_resp = ui
+            .horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                icons::draw_icon(ui, 12.0, theme::ACCENT, icons::paint_dot);
+                ui.label(
+                    RichText::new("HELM")
+                        .strong()
+                        .size(13.0)
+                        .color(theme::TEXT_PRIMARY),
+                );
+            })
+            .response
+            .interact(Sense::click())
+            .on_hover_text("Home");
+        if brand_resp.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        if brand_resp.clicked() {
+            app.go_home();
+        }
 
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
@@ -691,7 +706,7 @@ fn draw_sidebar(app: &mut HelmApp, ui: &mut Ui) {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
             }
             if btn_resp.clicked() {
-                app.open_new_chat_modal();
+                app.go_home();
             }
 
             if icons::icon_button(
@@ -1127,6 +1142,98 @@ fn draw_session_header(app: &mut HelmApp, ui: &mut Ui) {
                     app.open_model_picker();
                 }
 
+                // Effort pill (both agy & claude)
+                let effort_label = match s.effort {
+                    Some(e) => format!("Effort: {}", e.label()),
+                    None => "Effort: Auto".to_string(),
+                };
+                let effort_active = s.effort.is_some();
+                let effort_resp = egui::Frame::new()
+                    .fill(if effort_active {
+                        theme::BG_ELEVATED
+                    } else {
+                        theme::BG_SURFACE
+                    })
+                    .stroke(Stroke::new(
+                        1.0_f32,
+                        if effort_active {
+                            theme::ACCENT
+                        } else {
+                            theme::BORDER_STRONG
+                        },
+                    ))
+                    .corner_radius(CornerRadius::same(255))
+                    .inner_margin(Margin::symmetric(10, 5))
+                    .show(ui, |ui| {
+                        ui.label(
+                            RichText::new(effort_label)
+                                .size(11.5)
+                                .color(if effort_active {
+                                    theme::TEXT_PRIMARY
+                                } else {
+                                    theme::TEXT_BODY
+                                }),
+                        );
+                    })
+                    .response
+                    .interact(Sense::click())
+                    .on_hover_text("Cycle reasoning effort (Auto / Low / Med / High)");
+                if effort_resp.hovered() {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                }
+                if effort_resp.clicked() {
+                    app.cycle_session_effort();
+                }
+
+                // Session options & MCP/Plugins pill (both agy & claude)
+                let is_lite = s.disable_skills
+                    || s.safe_mode
+                    || matches!(s.enabled_mcps.as_deref(), Some([]));
+                let opt_label = if s.safe_mode {
+                    "Safe Mode"
+                } else if is_lite {
+                    "Lite"
+                } else {
+                    "MCP & Skills"
+                };
+                let opt_resp = egui::Frame::new()
+                    .fill(if is_lite {
+                        theme::AGY_BG
+                    } else {
+                        theme::BG_SURFACE
+                    })
+                    .stroke(Stroke::new(
+                        1.0_f32,
+                        if is_lite {
+                            theme::AGY
+                        } else {
+                            theme::BORDER_STRONG
+                        },
+                    ))
+                    .corner_radius(CornerRadius::same(255))
+                    .inner_margin(Margin::symmetric(10, 5))
+                    .show(ui, |ui| {
+                        ui.label(
+                            RichText::new(opt_label)
+                                .size(11.5)
+                                .strong()
+                                .color(if is_lite {
+                                    theme::AGY
+                                } else {
+                                    theme::TEXT_BODY
+                                }),
+                        );
+                    })
+                    .response
+                    .interact(Sense::click())
+                    .on_hover_text("Configure effort, skills, MCP servers & plugins");
+                if opt_resp.hovered() {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                }
+                if opt_resp.clicked() {
+                    app.open_extensions_modal(s.agent);
+                }
+
                 // Claude Chrome toggle (Helm APK ChatSettingsBar style)
                 if s.agent == AgentType::Claude {
                     let chr_id = ui.make_persistent_id("header_chrome_pill");
@@ -1199,10 +1306,12 @@ fn draw_session_header(app: &mut HelmApp, ui: &mut Ui) {
                 }
             });
         } else {
+            icons::draw_icon(ui, 10.0, theme::ACCENT, icons::paint_dot);
             ui.label(
-                RichText::new("No active session")
-                    .size(13.0)
-                    .color(theme::TEXT_DIM),
+                RichText::new("Helm")
+                    .size(13.5)
+                    .strong()
+                    .color(theme::TEXT_PRIMARY),
             );
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let pal_resp = egui::Frame::new()
@@ -1224,6 +1333,27 @@ fn draw_session_header(app: &mut HelmApp, ui: &mut Ui) {
                 }
                 if pal_resp.clicked() {
                     app.open_command_palette();
+                }
+                ui.add_space(6.0);
+                let ext_resp = egui::Frame::new()
+                    .fill(theme::BG_SURFACE)
+                    .stroke(Stroke::new(1.0_f32, theme::BORDER))
+                    .corner_radius(CornerRadius::same(8))
+                    .inner_margin(Margin::symmetric(10, 4))
+                    .show(ui, |ui| {
+                        ui.label(
+                            RichText::new("MCP & Plugins")
+                                .size(11.5)
+                                .color(theme::TEXT_MUTED),
+                        );
+                    })
+                    .response
+                    .interact(Sense::click());
+                if ext_resp.hovered() {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                }
+                if ext_resp.clicked() {
+                    app.open_extensions_modal(AgentType::Agy);
                 }
             });
         }
@@ -1356,21 +1486,622 @@ fn draw_chat_messages(app: &mut HelmApp, ui: &mut Ui) {
                     ui.set_max_width(col_w);
 
                 if app.messages.is_empty() && !is_running {
-                    ui.add_space(90.0);
-                    ui.vertical_centered(|ui| {
-                        ui.label(
-                            RichText::new("Helm")
-                                .size(26.0)
-                                .strong()
-                                .color(theme::TEXT_PRIMARY),
-                        );
-                        ui.add_space(8.0);
-                        ui.label(
-                            RichText::new("Press i to message · n for New Chat · ? for LazyHelm keys")
-                                .size(13.0)
+                    if let Some(ref s) = app.active_session {
+                        let folder = std::path::Path::new(&s.cwd)
+                            .file_name()
+                            .and_then(|n| n.to_str())
+                            .filter(|n| !n.is_empty())
+                            .unwrap_or(&s.cwd);
+                        ui.add_space(90.0);
+                        ui.vertical_centered(|ui| {
+                            ui.label(
+                                RichText::new(format!("{} · {}", s.agent.label(), folder))
+                                    .size(22.0)
+                                    .strong()
+                                    .color(theme::TEXT_PRIMARY),
+                            );
+                            ui.add_space(6.0);
+                            ui.label(
+                                RichText::new(shorten_home(&s.cwd))
+                                    .size(12.0)
+                                    .color(theme::TEXT_MUTED),
+                            );
+                            ui.add_space(10.0);
+                            ui.label(
+                                RichText::new("Press i to message · m for model · n for New Chat · ? for keys")
+                                    .size(12.5)
+                                    .color(theme::TEXT_DIM),
+                            );
+                        });
+                    } else if app.opening_session {
+                        ui.add_space(100.0);
+                        ui.vertical_centered(|ui| {
+                            ui.label(
+                                RichText::new(&app.status_text)
+                                    .size(14.5)
+                                    .color(theme::TEXT_MUTED),
+                            );
+                        });
+                    } else {
+                        let cwd = app.active_cwd();
+                        let folder = std::path::Path::new(&cwd)
+                            .file_name()
+                            .and_then(|n| n.to_str())
+                            .filter(|n| !n.is_empty())
+                            .unwrap_or(&cwd)
+                            .to_string();
+                        let mut launch_empty_agent: Option<AgentType> = None;
+
+                        ui.add_space(56.0);
+                        ui.vertical_centered(|ui| {
+                            ui.label(
+                                RichText::new("Helm")
+                                    .size(28.0)
+                                    .strong()
+                                    .color(theme::TEXT_PRIMARY),
+                            );
+                            ui.add_space(6.0);
+                            ui.label(
+                                RichText::new("Choose a project folder and agent, then type below")
+                                    .size(13.0)
+                                    .color(theme::TEXT_MUTED),
+                            );
+                        });
+
+                        ui.add_space(16.0);
+
+                        let picker_w = col_w.min(540.0);
+                        let picker_pad = ((col_w - picker_w) * 0.5).max(0.0);
+
+                        // Interactive searchable project folder selector
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 0.0;
+                            if picker_pad > 0.0 {
+                                ui.add_space(picker_pad);
+                            }
+                            ui.allocate_ui_with_layout(
+                                vec2(picker_w, 0.0),
+                                Layout::top_down(Align::LEFT),
+                                |ui| {
+                                    ui.set_width(picker_w);
+                                    let popup_id = ui.make_persistent_id("home_folder_popup");
+                                    let trigger_id = ui.make_persistent_id("home_folder_trigger");
+                                    let is_open = ui.memory(|m| m.is_popup_open(popup_id));
+                                    let trigger_hovered = ui.rect_contains_pointer(
+                                        ui.ctx()
+                                            .data(|d| d.get_temp::<egui::Rect>(trigger_id))
+                                            .unwrap_or(egui::Rect::NOTHING),
+                                    );
+
+                                    let trigger_resp = egui::Frame::new()
+                                        .fill(if trigger_hovered || is_open {
+                                            theme::BG_ELEVATED
+                                        } else {
+                                            theme::BG_SURFACE
+                                        })
+                                        .stroke(Stroke::new(
+                                            1.0_f32,
+                                            if is_open || trigger_hovered {
+                                                theme::BORDER_STRONG
+                                            } else {
+                                                theme::BORDER
+                                            },
+                                        ))
+                                        .corner_radius(CornerRadius::same(10))
+                                        .inner_margin(Margin::symmetric(12, 9))
+                                        .show(ui, |ui| {
+                                            ui.set_width(ui.available_width());
+                                            ui.horizontal(|ui| {
+                                                ui.spacing_mut().item_spacing.x = 8.0;
+                                                icons::draw_icon(
+                                                    ui,
+                                                    13.0,
+                                                    theme::TEXT_DIM,
+                                                    icons::paint_folder,
+                                                );
+                                                ui.label(
+                                                    RichText::new("Folder")
+                                                        .size(11.5)
+                                                        .color(theme::TEXT_DIM),
+                                                );
+                                                ui.label(
+                                                    RichText::new(&folder)
+                                                        .size(12.5)
+                                                        .strong()
+                                                        .color(theme::TEXT_PRIMARY),
+                                                );
+                                                ui.label(
+                                                    RichText::new(shorten_home(&cwd))
+                                                        .size(11.5)
+                                                        .color(theme::TEXT_MUTED),
+                                                );
+                                                ui.with_layout(
+                                                    Layout::right_to_left(Align::Center),
+                                                    |ui| {
+                                                        icons::draw_icon(
+                                                            ui,
+                                                            12.0,
+                                                            theme::TEXT_MUTED,
+                                                            icons::paint_chevron_down,
+                                                        );
+                                                    },
+                                                );
+                                            });
+                                        })
+                                        .response
+                                        .interact(Sense::click());
+
+                                    ui.ctx().data_mut(|d| {
+                                        d.insert_temp(trigger_id, trigger_resp.rect);
+                                    });
+                                    if trigger_resp.hovered() {
+                                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                                    }
+                                    if trigger_resp.clicked() {
+                                        ui.memory_mut(|m| m.toggle_popup(popup_id));
+                                    }
+
+                                    let mut close_popup = false;
+                                    let mut picked_cwd: Option<String> = None;
+
+                                    egui::popup::popup_below_widget(
+                                        ui,
+                                        popup_id,
+                                        &trigger_resp,
+                                        egui::PopupCloseBehavior::CloseOnClickOutside,
+                                        |ui| {
+                                            ui.set_width((picker_w - 16.0).max(220.0));
+                                            let search_id =
+                                                ui.make_persistent_id("home_folder_search_input");
+                                            let search_focused =
+                                                ui.memory(|m| m.has_focus(search_id));
+
+                                            egui::Frame::new()
+                                                .fill(theme::BG_BASE)
+                                                .stroke(Stroke::new(
+                                                    1.0_f32,
+                                                    if search_focused {
+                                                        theme::BORDER_STRONG
+                                                    } else {
+                                                        theme::BORDER
+                                                    },
+                                                ))
+                                                .corner_radius(CornerRadius::same(8))
+                                                .inner_margin(Margin::symmetric(8, 5))
+                                                .show(ui, |ui| {
+                                                    ui.horizontal(|ui| {
+                                                        ui.spacing_mut().item_spacing.x = 6.0;
+                                                        icons::draw_icon(
+                                                            ui,
+                                                            12.0,
+                                                            theme::TEXT_DIM,
+                                                            icons::paint_search,
+                                                        );
+                                                        let has_clear =
+                                                            !app.home_folder_search.is_empty();
+                                                        let w = (ui.available_width()
+                                                            - if has_clear { 20.0 } else { 0.0 })
+                                                        .max(60.0);
+                                                        let resp = ui.add_sized(
+                                                            vec2(w, 18.0),
+                                                            TextEdit::singleline(
+                                                                &mut app.home_folder_search,
+                                                            )
+                                                            .id(search_id)
+                                                            .frame(false)
+                                                            .hint_text("Search folders..."),
+                                                        );
+                                                        if !app.home_folder_popup_was_open {
+                                                            resp.request_focus();
+                                                        }
+                                                        if has_clear
+                                                            && icons::icon_button(
+                                                                ui,
+                                                                18.0,
+                                                                theme::BG_ELEVATED,
+                                                                "Clear",
+                                                                icons::paint_close,
+                                                                theme::TEXT_DIM,
+                                                                theme::TEXT_PRIMARY,
+                                                            )
+                                                            .clicked()
+                                                        {
+                                                            app.home_folder_search.clear();
+                                                            resp.request_focus();
+                                                        }
+                                                    });
+                                                });
+
+                                            let filtered: Vec<(String, String)> = app
+                                                .filtered_projects(&app.home_folder_search)
+                                                .into_iter()
+                                                .map(|p| (p.name.clone(), p.path.clone()))
+                                                .collect();
+
+                                            if ui.input(|i| i.key_pressed(Key::Escape)) {
+                                                close_popup = true;
+                                            }
+                                            if ui.input(|i| i.key_pressed(Key::Enter)) {
+                                                if let Some((_, path)) = filtered.first() {
+                                                    picked_cwd = Some(path.clone());
+                                                    close_popup = true;
+                                                }
+                                            }
+
+                                            ui.add_space(6.0);
+                                            ScrollArea::vertical()
+                                                .id_salt("home_folder_popup_scroll")
+                                                .max_height(240.0)
+                                                .show(ui, |ui| {
+                                                    ui.set_width(ui.available_width());
+                                                    if filtered.is_empty() {
+                                                        ui.add_space(8.0);
+                                                        ui.vertical_centered(|ui| {
+                                                            ui.label(
+                                                                RichText::new(
+                                                                    "No matching folders",
+                                                                )
+                                                                .size(12.0)
+                                                                .color(theme::TEXT_DIM),
+                                                            );
+                                                        });
+                                                        ui.add_space(8.0);
+                                                    } else {
+                                                        for (name, path) in &filtered {
+                                                            let is_cur = path == &cwd;
+                                                            let row_resp = egui::Frame::new()
+                                                                .fill(if is_cur {
+                                                                    theme::BG_ELEVATED
+                                                                } else {
+                                                                    Color32::TRANSPARENT
+                                                                })
+                                                                .corner_radius(CornerRadius::same(
+                                                                    6,
+                                                                ))
+                                                                .inner_margin(Margin::symmetric(
+                                                                    8, 6,
+                                                                ))
+                                                                .show(ui, |ui| {
+                                                                    ui.set_width(
+                                                                        ui.available_width(),
+                                                                    );
+                                                                    ui.horizontal(|ui| {
+                                                                        ui.spacing_mut()
+                                                                            .item_spacing
+                                                                            .x = 7.0;
+                                                                        icons::draw_icon(
+                                                                            ui,
+                                                                            12.0,
+                                                                            if is_cur {
+                                                                                theme::TEXT_PRIMARY
+                                                                            } else {
+                                                                                theme::TEXT_DIM
+                                                                            },
+                                                                            icons::paint_folder,
+                                                                        );
+                                                                        ui.label(
+                                                                            RichText::new(name)
+                                                                                .size(12.5)
+                                                                                .strong()
+                                                                                .color(if is_cur {
+                                                                                    theme::TEXT_PRIMARY
+                                                                                } else {
+                                                                                    theme::TEXT_BODY
+                                                                                }),
+                                                                        );
+                                                                        ui.label(
+                                                                            RichText::new(
+                                                                                shorten_home(path),
+                                                                            )
+                                                                            .size(11.0)
+                                                                            .color(theme::TEXT_DIM),
+                                                                        );
+                                                                        if is_cur {
+                                                                            ui.with_layout(
+                                                                                Layout::right_to_left(
+                                                                                    Align::Center,
+                                                                                ),
+                                                                                |ui| {
+                                                                                    icons::draw_icon(
+                                                                                        ui,
+                                                                                        11.0,
+                                                                                        theme::TEXT_PRIMARY,
+                                                                                        icons::paint_check,
+                                                                                    );
+                                                                                },
+                                                                            );
+                                                                        }
+                                                                    });
+                                                                })
+                                                                .response
+                                                                .interact(Sense::click());
+                                                            if row_resp.hovered() {
+                                                                ui.ctx().set_cursor_icon(
+                                                                    egui::CursorIcon::PointingHand,
+                                                                );
+                                                            }
+                                                            if row_resp.clicked() {
+                                                                picked_cwd = Some(path.clone());
+                                                                close_popup = true;
+                                                            }
+                                                        }
+                                                    }
+                                                });
+                                        },
+                                    );
+
+                                    if let Some(path) = picked_cwd {
+                                        app.launch_cwd = path;
+                                    }
+                                    if close_popup {
+                                        app.home_folder_search.clear();
+                                        ui.memory_mut(|m| m.close_popup());
+                                    }
+                                    let now_open = ui.memory(|m| m.is_popup_open(popup_id));
+                                    if app.home_folder_popup_was_open && !now_open {
+                                        app.home_folder_search.clear();
+                                    }
+                                    app.home_folder_popup_was_open = now_open;
+                                },
+                            );
+                        });
+
+                        ui.add_space(14.0);
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 0.0;
+                            if picker_pad > 0.0 {
+                                ui.add_space(picker_pad);
+                            }
+                            ui.allocate_ui_with_layout(
+                                vec2(picker_w, 0.0),
+                                Layout::top_down(Align::LEFT),
+                                |ui| {
+                                    ui.set_width(picker_w);
+                                    ui.columns(2, |cols| {
+                                        for (idx, (ag, name, desc)) in [
+                                            (AgentType::Agy, "agy", "Antigravity CLI"),
+                                            (AgentType::Claude, "claude", "Claude Code"),
+                                        ]
+                                        .into_iter()
+                                        .enumerate()
+                                        {
+                                            let selected = app.home_agent == ag;
+                                            let card_id = cols[idx].make_persistent_id(format!(
+                                                "launch_agent_card_{idx}"
+                                            ));
+                                            let hovered = cols[idx].rect_contains_pointer(
+                                                cols[idx]
+                                                    .ctx()
+                                                    .data(|d| d.get_temp::<egui::Rect>(card_id))
+                                                    .unwrap_or(egui::Rect::NOTHING),
+                                            );
+                                            let resp = egui::Frame::new()
+                                                .fill(if selected {
+                                                    theme::BG_ELEVATED
+                                                } else if hovered {
+                                                    Color32::from_rgb(36, 35, 33)
+                                                } else {
+                                                    theme::BG_SURFACE
+                                                })
+                                                .stroke(Stroke::new(
+                                                    if selected { 1.5_f32 } else { 1.0_f32 },
+                                                    if selected {
+                                                        Color32::from_rgb(138, 136, 130)
+                                                    } else if hovered {
+                                                        theme::BORDER_STRONG
+                                                    } else {
+                                                        theme::BORDER
+                                                    },
+                                                ))
+                                                .corner_radius(CornerRadius::same(12))
+                                                .inner_margin(Margin::symmetric(16, 14))
+                                                .show(&mut cols[idx], |ui| {
+                                                    ui.spacing_mut().item_spacing.y = 4.0;
+                                                    ui.set_width(ui.available_width());
+                                                    ui.set_min_height(98.0);
+                                                    ui.horizontal(|ui| {
+                                                        ui.spacing_mut().item_spacing.x = 8.0;
+                                                        ui.label(
+                                                            RichText::new(name)
+                                                                .size(15.5)
+                                                                .strong()
+                                                                .color(if selected {
+                                                                    theme::TEXT_PRIMARY
+                                                                } else {
+                                                                    theme::TEXT_BODY
+                                                                }),
+                                                        );
+                                                        if selected {
+                                                            ui.with_layout(
+                                                                Layout::right_to_left(Align::Center),
+                                                                |ui| {
+                                                                    egui::Frame::new()
+                                                                        .fill(theme::BG_SURFACE)
+                                                                        .stroke(Stroke::new(
+                                                                            1.0_f32,
+                                                                            theme::BORDER_STRONG,
+                                                                        ))
+                                                                        .corner_radius(
+                                                                            CornerRadius::same(255),
+                                                                        )
+                                                                        .inner_margin(
+                                                                            Margin::symmetric(8, 2),
+                                                                        )
+                                                                        .show(ui, |ui| {
+                                                                            ui.label(
+                                                                                RichText::new(
+                                                                                    "Active",
+                                                                                )
+                                                                                .size(10.0)
+                                                                                .strong()
+                                                                                .color(
+                                                                                    theme::TEXT_PRIMARY,
+                                                                                ),
+                                                                            );
+                                                                        });
+                                                                },
+                                                            );
+                                                        }
+                                                    });
+                                                    ui.add_space(2.0);
+                                                    ui.label(
+                                                        RichText::new(desc)
+                                                            .size(11.5)
+                                                            .color(theme::TEXT_MUTED),
+                                                    );
+                                                    if let Some(ref q) = app.quota {
+                                                        let fmt = |v: Option<f64>| {
+                                                            v.map(|x| format!("{x:.0}%"))
+                                                                .unwrap_or_else(|| "--".into())
+                                                        };
+                                                        ui.add_space(8.0);
+                                                        match ag {
+                                                            AgentType::Agy => {
+                                                                ui.horizontal(|ui| {
+                                                                    ui.spacing_mut()
+                                                                        .item_spacing
+                                                                        .x = 4.0;
+                                                                    ui.label(
+                                                                        RichText::new("Gemini")
+                                                                            .size(10.5)
+                                                                            .color(
+                                                                                theme::TEXT_MUTED,
+                                                                            ),
+                                                                    );
+                                                                    ui.label(
+                                                                        RichText::new(format!(
+                                                                            "{} / {}",
+                                                                            fmt(q
+                                                                                .agy
+                                                                                .five_hour_remaining),
+                                                                            fmt(q
+                                                                                .agy
+                                                                                .weekly_remaining)
+                                                                        ))
+                                                                        .size(10.5)
+                                                                        .strong()
+                                                                        .color(theme::TEXT_BODY),
+                                                                    );
+                                                                });
+                                                                if let Some(ref sec) =
+                                                                    q.agy.secondary
+                                                                {
+                                                                    ui.horizontal(|ui| {
+                                                                        ui.spacing_mut()
+                                                                            .item_spacing
+                                                                            .x = 4.0;
+                                                                        ui.label(
+                                                                            RichText::new(
+                                                                                "Claude (Pro)",
+                                                                            )
+                                                                            .size(10.5)
+                                                                            .color(
+                                                                                theme::TEXT_MUTED,
+                                                                            ),
+                                                                        );
+                                                                        ui.label(
+                                                                            RichText::new(format!(
+                                                                                "{} / {}",
+                                                                                fmt(sec
+                                                                                    .five_hour_remaining),
+                                                                                fmt(sec
+                                                                                    .weekly_remaining)
+                                                                            ))
+                                                                            .size(10.5)
+                                                                            .strong()
+                                                                            .color(theme::TEXT_BODY),
+                                                                        );
+                                                                    });
+                                                                }
+                                                            }
+                                                            AgentType::Claude => {
+                                                                ui.horizontal(|ui| {
+                                                                    ui.spacing_mut()
+                                                                        .item_spacing
+                                                                        .x = 4.0;
+                                                                    ui.label(
+                                                                        RichText::new("5h / 7d")
+                                                                            .size(10.5)
+                                                                            .color(
+                                                                                theme::TEXT_MUTED,
+                                                                            ),
+                                                                    );
+                                                                    ui.label(
+                                                                        RichText::new(format!(
+                                                                            "{} / {}",
+                                                                            fmt(q
+                                                                                .claude
+                                                                                .five_hour_remaining),
+                                                                            fmt(q
+                                                                                .claude
+                                                                                .weekly_remaining)
+                                                                        ))
+                                                                        .size(10.5)
+                                                                        .strong()
+                                                                        .color(theme::TEXT_BODY),
+                                                                    );
+                                                                });
+                                                            }
+                                                        }
+                                                    }
+                                                })
+                                                .response
+                                                .interact(Sense::click());
+                                            cols[idx]
+                                                .ctx()
+                                                .data_mut(|d| d.insert_temp(card_id, resp.rect));
+                                            if resp.hovered() {
+                                                cols[idx]
+                                                    .ctx()
+                                                    .set_cursor_icon(egui::CursorIcon::PointingHand);
+                                            }
+                                            if resp.double_clicked() {
+                                                launch_empty_agent = Some(ag);
+                                            } else if resp.clicked() {
+                                                app.home_agent = ag;
+                                                app.focus_composer = true;
+                                            }
+                                        }
+                                    });
+                                },
+                            );
+                        });
+
+                        ui.add_space(14.0);
+                        let mut open_ext = false;
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 0.0;
+                            if picker_pad > 0.0 {
+                                ui.add_space(picker_pad);
+                            }
+                            ui.allocate_ui_with_layout(
+                                vec2(picker_w, 0.0),
+                                Layout::top_down(Align::LEFT),
+                                |ui| {
+                                    ui.set_width(picker_w);
+                                    draw_launch_options_bar(ui, &mut app.launch_opts, &mut open_ext);
+                                },
+                            );
+                        });
+
+                        ui.add_space(14.0);
+                        ui.vertical_centered(|ui| {
+                            ui.label(
+                                RichText::new(
+                                    "Or open a chat from the sidebar · double-click an agent for an empty chat · ? for keys",
+                                )
+                                .size(11.5)
                                 .color(theme::TEXT_DIM),
-                        );
-                    });
+                            );
+                        });
+
+                        if open_ext {
+                            app.open_extensions_modal(app.home_agent);
+                        }
+                        if let Some(ag) = launch_empty_agent {
+                            app.start_launch_session(ag);
+                        }
+                    }
                     return;
                 }
 
@@ -1883,12 +2614,28 @@ fn draw_composer(app: &mut HelmApp, ui: &mut Ui) {
                             });
                         }
 
+                        let hint = if app.active_session.is_some() {
+                            "Message agent... (Enter send · Shift+Enter newline · Esc normal mode)"
+                                .to_string()
+                        } else {
+                            let cwd = app.active_cwd();
+                            let folder = std::path::Path::new(&cwd)
+                                .file_name()
+                                .and_then(|n| n.to_str())
+                                .filter(|n| !n.is_empty())
+                                .unwrap_or(&cwd);
+                            format!(
+                                "Message {} in {}... (Enter to start chat · Shift+Enter newline)",
+                                app.home_agent.label(),
+                                folder
+                            )
+                        };
                         let resp = ui.add_sized(
                             Vec2::new(input_w, (desired_rows as f32) * 20.0 + 8.0),
                             TextEdit::multiline(&mut app.composer)
                                 .id(composer_id)
                                 .frame(false)
-                                .hint_text("Message agent... (Enter send · Shift+Enter newline · Esc normal mode)")
+                                .hint_text(hint)
                                 .desired_rows(desired_rows),
                         );
                         if app.focus_composer {
@@ -1900,7 +2647,7 @@ fn draw_composer(app: &mut HelmApp, ui: &mut Ui) {
                             app.unfocus_composer = false;
                         }
 
-                        if should_send && !is_running {
+                        if should_send && !is_running && !app.opening_session {
                             app.send_composer();
                         }
 
@@ -1922,8 +2669,9 @@ fn draw_composer(app: &mut HelmApp, ui: &mut Ui) {
                                 app.cancel_active_turn();
                             }
                         } else {
-                            let can_send = !app.composer.trim().is_empty()
-                                || !app.pending_images.is_empty();
+                            let can_send = !app.opening_session
+                                && (!app.composer.trim().is_empty()
+                                    || !app.pending_images.is_empty());
                             if can_send && btn_resp.hovered() {
                                 ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                             }
@@ -2127,6 +2875,7 @@ fn draw_modals(app: &mut HelmApp, ctx: &egui::Context) {
     match modal {
         Modal::NewChat(mut m) => {
             let mut close = backdrop_clicked;
+            let mut open_ext_agent: Option<AgentType> = None;
             let mut start_session: Option<(AgentType, String, ClaudePermissionMode)> = None;
 
             egui::Window::new("new_chat_modal")
@@ -2355,6 +3104,14 @@ fn draw_modals(app: &mut HelmApp, ctx: &egui::Context) {
                                 }
                             }
                         });
+                    }
+
+                    // Credit-saving preset & quick options (both agy & claude)
+                    ui.add_space(10.0);
+                    let mut open_ext_from_modal = false;
+                    draw_launch_options_bar(ui, &mut app.launch_opts, &mut open_ext_from_modal);
+                    if open_ext_from_modal {
+                        open_ext_agent = Some(m.agent);
                     }
 
                     ui.add_space(12.0);
@@ -2630,6 +3387,8 @@ fn draw_modals(app: &mut HelmApp, ctx: &egui::Context) {
             if let Some((agent, cwd, perm)) = start_session {
                 app.modal = None;
                 app.create_new_session(agent, cwd, Some(perm));
+            } else if let Some(ag) = open_ext_agent {
+                app.open_extensions_modal(ag);
             } else if close {
                 app.modal = None;
             } else {
@@ -3013,6 +3772,541 @@ fn draw_modals(app: &mut HelmApp, ctx: &egui::Context) {
                 app.modal = None;
             } else {
                 app.modal = Some(Modal::ModelPicker(picker));
+            }
+        }
+        Modal::Extensions(mut ext) => {
+            let mut close = backdrop_clicked || ctx.input(|i| i.key_pressed(Key::Escape));
+            let mut pending_toggle: Option<(AgentType, &'static str, String, bool)> = None;
+            let mut pending_session_update: Option<UpdateSessionRequest> = None;
+            let mut switch_agent: Option<AgentType> = None;
+
+            egui::Window::new("extensions_modal")
+                .title_bar(false)
+                .collapsible(false)
+                .resizable(false)
+                .order(egui::Order::Foreground)
+                .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+                .default_width(540.0)
+                .min_width(540.0)
+                .max_width(540.0)
+                .frame(modal_frame())
+                .show(ctx, |ui| {
+                    // Header
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new("Credit Saver · MCP, Skills & Plugins")
+                                .size(15.5)
+                                .strong()
+                                .color(theme::TEXT_PRIMARY),
+                        );
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if icons::icon_button(
+                                ui,
+                                26.0,
+                                theme::BG_ELEVATED,
+                                "Close (Esc)",
+                                icons::paint_close,
+                                theme::TEXT_MUTED,
+                                theme::TEXT_PRIMARY,
+                            )
+                            .clicked()
+                            {
+                                close = true;
+                            }
+                        });
+                    });
+
+                    ui.add_space(10.0);
+
+                    // Agent tabs (agy / claude)
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        for (ag, label, accent, bg) in [
+                            (AgentType::Agy, "agy", theme::AGY, theme::AGY_BG),
+                            (AgentType::Claude, "claude", theme::CLAUDE, theme::CLAUDE_BG),
+                        ] {
+                            let sel = ext.agent == ag;
+                            let resp = egui::Frame::new()
+                                .fill(if sel { bg } else { theme::BG_BASE })
+                                .stroke(Stroke::new(
+                                    1.0_f32,
+                                    if sel { accent } else { theme::BORDER },
+                                ))
+                                .corner_radius(CornerRadius::same(255))
+                                .inner_margin(Margin::symmetric(14, 4))
+                                .show(ui, |ui| {
+                                    ui.label(
+                                        RichText::new(label)
+                                            .size(12.0)
+                                            .strong()
+                                            .color(if sel { accent } else { theme::TEXT_MUTED }),
+                                    );
+                                })
+                                .response
+                                .interact(Sense::click());
+                            if resp.hovered() {
+                                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                            }
+                            if resp.clicked() && !sel {
+                                switch_agent = Some(ag);
+                            }
+                        }
+                    });
+
+                    if let Some(ref err) = ext.error {
+                        ui.add_space(6.0);
+                        ui.label(RichText::new(err).size(11.5).color(theme::RED));
+                    }
+
+                    ui.add_space(10.0);
+
+                    // Determine whether we are editing the active session or next-launch defaults
+                    let editing_active = app
+                        .active_session
+                        .as_ref()
+                        .map(|s| s.agent == ext.agent)
+                        .unwrap_or(false);
+
+                    let ext_data = app.extensions_for(ext.agent).cloned();
+
+                    ScrollArea::vertical()
+                        .id_salt("extensions_modal_scroll")
+                        .max_height(460.0)
+                        .show(ui, |ui| {
+                            // 1) Session Options (applies to current session or next new chat)
+                            egui::Frame::new()
+                                .fill(theme::BG_BASE)
+                                .stroke(Stroke::new(1.0_f32, theme::BORDER))
+                                .corner_radius(CornerRadius::same(10))
+                                .inner_margin(Margin::same(12))
+                                .show(ui, |ui| {
+                                    ui.set_width(ui.available_width());
+                                    ui.label(
+                                        RichText::new(if editing_active {
+                                            "Current Session Overrides (applies on next message)"
+                                        } else {
+                                            "Next New Chat Options"
+                                        })
+                                        .size(12.0)
+                                        .strong()
+                                        .color(theme::TEXT_PRIMARY),
+                                    );
+                                    ui.add_space(8.0);
+
+                                    if editing_active {
+                                        let s = app.active_session.as_ref().unwrap().clone();
+                                        // Presets
+                                        ui.horizontal(|ui| {
+                                            ui.label(
+                                                RichText::new("Preset")
+                                                    .size(11.5)
+                                                    .color(theme::TEXT_DIM),
+                                            );
+                                            if pill_button(ui, "Full", false) {
+                                                pending_session_update = Some(UpdateSessionRequest {
+                                                    effort: Some(None),
+                                                    disable_skills: Some(false),
+                                                    safe_mode: Some(false),
+                                                    enabled_mcps: Some(None),
+                                                    ..Default::default()
+                                                });
+                                            }
+                                            if pill_button(ui, "Lite (Risparmio)", false) {
+                                                pending_session_update = Some(UpdateSessionRequest {
+                                                    effort: Some(Some(EffortLevel::Low)),
+                                                    disable_skills: Some(true),
+                                                    safe_mode: Some(false),
+                                                    enabled_mcps: Some(Some(Vec::new())),
+                                                    ..Default::default()
+                                                });
+                                            }
+                                        });
+                                        ui.add_space(6.0);
+                                        // Effort pills
+                                        ui.horizontal(|ui| {
+                                            ui.label(
+                                                RichText::new("Effort")
+                                                    .size(11.5)
+                                                    .color(theme::TEXT_DIM),
+                                            );
+                                            for (lvl, lbl) in [
+                                                (None, "Auto"),
+                                                (Some(EffortLevel::Low), "Low"),
+                                                (Some(EffortLevel::Medium), "Med"),
+                                                (Some(EffortLevel::High), "High"),
+                                            ] {
+                                                if pill_button(ui, lbl, s.effort == lvl) {
+                                                    pending_session_update =
+                                                        Some(UpdateSessionRequest {
+                                                            effort: Some(lvl),
+                                                            ..Default::default()
+                                                        });
+                                                }
+                                            }
+                                        });
+                                        ui.add_space(6.0);
+                                        ui.horizontal(|ui| {
+                                            let mut ds = s.disable_skills;
+                                            if ui
+                                                .checkbox(&mut ds, "Disable skills")
+                                                .changed()
+                                            {
+                                                pending_session_update =
+                                                    Some(UpdateSessionRequest {
+                                                        disable_skills: Some(ds),
+                                                        ..Default::default()
+                                                    });
+                                            }
+                                            let mut sm = s.safe_mode;
+                                            if ui.checkbox(&mut sm, "Safe mode").changed() {
+                                                pending_session_update =
+                                                    Some(UpdateSessionRequest {
+                                                        safe_mode: Some(sm),
+                                                        ..Default::default()
+                                                    });
+                                            }
+                                        });
+                                        ui.add_space(6.0);
+                                        ui.horizontal(|ui| {
+                                            ui.label(
+                                                RichText::new("Session MCPs")
+                                                    .size(11.5)
+                                                    .color(theme::TEXT_DIM),
+                                            );
+                                            if pill_button(
+                                                ui,
+                                                "Global default",
+                                                s.enabled_mcps.is_none(),
+                                            ) {
+                                                pending_session_update =
+                                                    Some(UpdateSessionRequest {
+                                                        enabled_mcps: Some(None),
+                                                        ..Default::default()
+                                                    });
+                                            }
+                                            if pill_button(
+                                                ui,
+                                                "None (0)",
+                                                matches!(s.enabled_mcps.as_deref(), Some([])),
+                                            ) {
+                                                pending_session_update =
+                                                    Some(UpdateSessionRequest {
+                                                        enabled_mcps: Some(Some(Vec::new())),
+                                                        ..Default::default()
+                                                    });
+                                            }
+                                        });
+                                        if let Some(ref data) = ext_data
+                                            && !data.mcps.is_empty()
+                                        {
+                                            ui.add_space(6.0);
+                                            ui.horizontal_wrapped(|ui| {
+                                                for mcp in &data.mcps {
+                                                    let mut checked = match &s.enabled_mcps {
+                                                        None => mcp.enabled,
+                                                        Some(list) => list.contains(&mcp.id),
+                                                    };
+                                                    if ui.checkbox(&mut checked, &mcp.name).changed()
+                                                    {
+                                                        let mut next: Vec<String> =
+                                                            match &s.enabled_mcps {
+                                                                Some(list) => list.clone(),
+                                                                None => data
+                                                                    .mcps
+                                                                    .iter()
+                                                                    .filter(|m| m.enabled)
+                                                                    .map(|m| m.id.clone())
+                                                                    .collect(),
+                                                            };
+                                                        if checked {
+                                                            if !next.contains(&mcp.id) {
+                                                                next.push(mcp.id.clone());
+                                                            }
+                                                        } else {
+                                                            next.retain(|x| x != &mcp.id);
+                                                        }
+                                                        pending_session_update =
+                                                            Some(UpdateSessionRequest {
+                                                                enabled_mcps: Some(Some(next)),
+                                                                ..Default::default()
+                                                            });
+                                                    }
+                                                }
+                                            });
+                                        }
+                                    } else {
+                                        // Editing launch_opts for next new chat
+                                        ui.horizontal(|ui| {
+                                            ui.label(
+                                                RichText::new("Preset")
+                                                    .size(11.5)
+                                                    .color(theme::TEXT_DIM),
+                                            );
+                                            for p in [LaunchPreset::Full, LaunchPreset::Lite] {
+                                                if pill_button(
+                                                    ui,
+                                                    p.label(),
+                                                    app.launch_opts.preset == p,
+                                                ) {
+                                                    app.launch_opts.apply_preset(p);
+                                                }
+                                            }
+                                        });
+                                        ui.add_space(6.0);
+                                        ui.horizontal(|ui| {
+                                            ui.label(
+                                                RichText::new("Effort")
+                                                    .size(11.5)
+                                                    .color(theme::TEXT_DIM),
+                                            );
+                                            for (lvl, lbl) in [
+                                                (None, "Auto"),
+                                                (Some(EffortLevel::Low), "Low"),
+                                                (Some(EffortLevel::Medium), "Med"),
+                                                (Some(EffortLevel::High), "High"),
+                                            ] {
+                                                if pill_button(
+                                                    ui,
+                                                    lbl,
+                                                    app.launch_opts.effort == lvl,
+                                                ) {
+                                                    app.launch_opts.effort = lvl;
+                                                    app.launch_opts.preset = LaunchPreset::Custom;
+                                                }
+                                            }
+                                        });
+                                        ui.add_space(6.0);
+                                        ui.horizontal(|ui| {
+                                            if ui
+                                                .checkbox(
+                                                    &mut app.launch_opts.disable_skills,
+                                                    "Disable skills",
+                                                )
+                                                .changed()
+                                            {
+                                                app.launch_opts.preset = LaunchPreset::Custom;
+                                            }
+                                            if ui
+                                                .checkbox(
+                                                    &mut app.launch_opts.safe_mode,
+                                                    "Safe mode",
+                                                )
+                                                .changed()
+                                            {
+                                                app.launch_opts.preset = LaunchPreset::Custom;
+                                            }
+                                        });
+                                        ui.add_space(6.0);
+                                        ui.horizontal(|ui| {
+                                            ui.label(
+                                                RichText::new("Session MCPs")
+                                                    .size(11.5)
+                                                    .color(theme::TEXT_DIM),
+                                            );
+                                            if pill_button(
+                                                ui,
+                                                "Global default",
+                                                app.launch_opts.mcp_mode
+                                                    == McpSelectionMode::Default,
+                                            ) {
+                                                app.launch_opts.mcp_mode =
+                                                    McpSelectionMode::Default;
+                                                app.launch_opts.preset = LaunchPreset::Custom;
+                                            }
+                                            if pill_button(
+                                                ui,
+                                                "None (0)",
+                                                app.launch_opts.mcp_mode == McpSelectionMode::None,
+                                            ) {
+                                                app.launch_opts.mcp_mode = McpSelectionMode::None;
+                                                app.launch_opts.preset = LaunchPreset::Custom;
+                                            }
+                                        });
+                                        if let Some(ref data) = ext_data
+                                            && !data.mcps.is_empty()
+                                        {
+                                            ui.add_space(6.0);
+                                            ui.horizontal_wrapped(|ui| {
+                                                for mcp in &data.mcps {
+                                                    let mut checked = match &app.launch_opts.mcp_mode
+                                                    {
+                                                        McpSelectionMode::Default => mcp.enabled,
+                                                        McpSelectionMode::None => false,
+                                                        McpSelectionMode::Custom(set) => {
+                                                            set.contains(&mcp.id)
+                                                        }
+                                                    };
+                                                    if ui.checkbox(&mut checked, &mcp.name).changed()
+                                                    {
+                                                        let mut set: std::collections::HashSet<
+                                                            String,
+                                                        > = match &app.launch_opts.mcp_mode {
+                                                            McpSelectionMode::Custom(s) => {
+                                                                s.clone()
+                                                            }
+                                                            McpSelectionMode::Default => data
+                                                                .mcps
+                                                                .iter()
+                                                                .filter(|m| m.enabled)
+                                                                .map(|m| m.id.clone())
+                                                                .collect(),
+                                                            McpSelectionMode::None => {
+                                                                std::collections::HashSet::new()
+                                                            }
+                                                        };
+                                                        if checked {
+                                                            set.insert(mcp.id.clone());
+                                                        } else {
+                                                            set.remove(&mcp.id);
+                                                        }
+                                                        app.launch_opts.mcp_mode =
+                                                            McpSelectionMode::Custom(set);
+                                                        app.launch_opts.preset =
+                                                            LaunchPreset::Custom;
+                                                    }
+                                                }
+                                            });
+                                        }
+                                    }
+                                });
+
+                            ui.add_space(10.0);
+
+                            // 2) Global Plugins & MCPs (persisted on disk)
+                            match ext_data {
+                                None => {
+                                    ui.label(
+                                        RichText::new("Loading extensions...")
+                                            .size(12.0)
+                                            .color(theme::TEXT_MUTED),
+                                    );
+                                }
+                                Some(data) => {
+                                    // Plugins
+                                    egui::Frame::new()
+                                        .fill(theme::BG_BASE)
+                                        .stroke(Stroke::new(1.0_f32, theme::BORDER))
+                                        .corner_radius(CornerRadius::same(10))
+                                        .inner_margin(Margin::same(12))
+                                        .show(ui, |ui| {
+                                            ui.set_width(ui.available_width());
+                                            ui.label(
+                                                RichText::new(format!(
+                                                    "Global Plugins ({}) — saved on disk",
+                                                    data.plugins.len()
+                                                ))
+                                                .size(12.0)
+                                                .strong()
+                                                .color(theme::TEXT_PRIMARY),
+                                            );
+                                            ui.add_space(6.0);
+                                            if data.plugins.is_empty() {
+                                                ui.label(
+                                                    RichText::new("No plugins installed")
+                                                        .size(11.5)
+                                                        .color(theme::TEXT_DIM),
+                                                );
+                                            } else {
+                                                for item in &data.plugins {
+                                                    let busy = ext.toggling_id.as_deref()
+                                                        == Some(item.id.as_str());
+                                                    ui.horizontal(|ui| {
+                                                        let mut en = item.enabled;
+                                                        let resp = ui.add_enabled(
+                                                            !busy,
+                                                            egui::Checkbox::new(&mut en, &item.name),
+                                                        );
+                                                        if resp.changed() {
+                                                            pending_toggle = Some((
+                                                                ext.agent,
+                                                                "plugin",
+                                                                item.id.clone(),
+                                                                en,
+                                                            ));
+                                                        }
+                                                        if let Some(ref sum) = item.summary {
+                                                            ui.label(
+                                                                RichText::new(sum)
+                                                                    .size(11.0)
+                                                                    .color(theme::TEXT_DIM),
+                                                            );
+                                                        }
+                                                    });
+                                                }
+                                            }
+                                        });
+
+                                    ui.add_space(10.0);
+
+                                    // Global MCPs
+                                    egui::Frame::new()
+                                        .fill(theme::BG_BASE)
+                                        .stroke(Stroke::new(1.0_f32, theme::BORDER))
+                                        .corner_radius(CornerRadius::same(10))
+                                        .inner_margin(Margin::same(12))
+                                        .show(ui, |ui| {
+                                            ui.set_width(ui.available_width());
+                                            ui.label(
+                                                RichText::new(format!(
+                                                    "Global MCP Servers ({}) — saved on disk",
+                                                    data.mcps.len()
+                                                ))
+                                                .size(12.0)
+                                                .strong()
+                                                .color(theme::TEXT_PRIMARY),
+                                            );
+                                            ui.add_space(6.0);
+                                            if data.mcps.is_empty() {
+                                                ui.label(
+                                                    RichText::new("No MCP servers configured")
+                                                        .size(11.5)
+                                                        .color(theme::TEXT_DIM),
+                                                );
+                                            } else {
+                                                ui.horizontal_wrapped(|ui| {
+                                                    for item in &data.mcps {
+                                                        let busy = ext.toggling_id.as_deref()
+                                                            == Some(item.id.as_str());
+                                                        let mut en = item.enabled;
+                                                        let resp = ui.add_enabled(
+                                                            !busy,
+                                                            egui::Checkbox::new(
+                                                                &mut en,
+                                                                &item.name,
+                                                            ),
+                                                        );
+                                                        if resp.changed() {
+                                                            pending_toggle = Some((
+                                                                ext.agent,
+                                                                "mcp",
+                                                                item.id.clone(),
+                                                                en,
+                                                            ));
+                                                        }
+                                                    }
+                                                });
+                                            }
+                                        });
+                                }
+                            }
+                        });
+                });
+
+            if let Some(ag) = switch_agent {
+                ext.agent = ag;
+                ext.error = None;
+                app.fetch_extensions(ag);
+            }
+            if close {
+                app.modal = None;
+            } else {
+                app.modal = Some(Modal::Extensions(ext));
+            }
+            if let Some(req) = pending_session_update {
+                app.update_session_settings(req);
+            }
+            if let Some((ag, kind, id, en)) = pending_toggle {
+                app.toggle_global_extension(ag, kind, id, en);
             }
         }
         Modal::QuotaDetail => {
@@ -3527,4 +4821,112 @@ fn draw_quota_bar_row(ui: &mut Ui, label: &str, pct: Option<f64>, resets: Option
             p.rect_filled(fill_rect, CornerRadius::same(3), color);
         }
     }
+}
+
+fn pill_button(ui: &mut Ui, label: &str, selected: bool) -> bool {
+    let resp = egui::Frame::new()
+        .fill(if selected {
+            theme::ACCENT
+        } else {
+            theme::BG_SURFACE
+        })
+        .stroke(if selected {
+            Stroke::NONE
+        } else {
+            Stroke::new(1.0_f32, theme::BORDER)
+        })
+        .corner_radius(CornerRadius::same(255))
+        .inner_margin(Margin::symmetric(10, 3))
+        .show(ui, |ui| {
+            ui.add(
+                egui::Label::new(
+                    RichText::new(label)
+                        .size(11.0)
+                        .strong()
+                        .color(if selected {
+                            Color32::WHITE
+                        } else {
+                            theme::TEXT_MUTED
+                        }),
+                )
+                .wrap_mode(egui::TextWrapMode::Extend)
+                .selectable(false),
+            );
+        })
+        .response
+        .interact(Sense::click());
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    resp.clicked()
+}
+
+fn draw_launch_options_bar(ui: &mut Ui, opts: &mut LaunchOptions, open_extensions: &mut bool) {
+    egui::Frame::new()
+        .fill(theme::BG_BASE)
+        .stroke(Stroke::new(1.0_f32, theme::BORDER))
+        .corner_radius(CornerRadius::same(10))
+        .inner_margin(Margin::symmetric(12, 9))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+                ui.add(
+                    egui::Label::new(RichText::new("Mode").size(11.0).color(theme::TEXT_DIM))
+                        .wrap_mode(egui::TextWrapMode::Extend)
+                        .selectable(false),
+                );
+                if pill_button(ui, "Full", opts.preset == LaunchPreset::Full) {
+                    opts.apply_preset(LaunchPreset::Full);
+                }
+                if pill_button(ui, "Lite", opts.preset == LaunchPreset::Lite) {
+                    opts.apply_preset(LaunchPreset::Lite);
+                }
+                if opts.preset == LaunchPreset::Custom {
+                    let _ = pill_button(ui, "Custom", true);
+                }
+
+                ui.label(RichText::new("·").size(11.0).color(theme::TEXT_DIM));
+
+                let effort_lbl = match opts.effort {
+                    Some(e) => format!("Effort: {}", e.label()),
+                    None => "Effort: Auto".to_string(),
+                };
+                if pill_button(ui, &effort_lbl, opts.effort.is_some()) {
+                    opts.effort = EffortLevel::cycle_next(opts.effort);
+                    opts.preset = LaunchPreset::Custom;
+                }
+
+                let skills_lbl = if opts.disable_skills {
+                    "Skills: Off"
+                } else {
+                    "Skills: On"
+                };
+                if pill_button(ui, skills_lbl, opts.disable_skills) {
+                    opts.disable_skills = !opts.disable_skills;
+                    opts.preset = LaunchPreset::Custom;
+                }
+
+                if pill_button(ui, "Safe", opts.safe_mode) {
+                    opts.safe_mode = !opts.safe_mode;
+                    opts.preset = LaunchPreset::Custom;
+                }
+
+                let mcp_lbl = format!("MCP: {}", opts.mcp_summary());
+                let mcp_active = opts.mcp_mode != McpSelectionMode::Default;
+                if pill_button(ui, &mcp_lbl, mcp_active) {
+                    opts.mcp_mode = match opts.mcp_mode {
+                        McpSelectionMode::Default => McpSelectionMode::None,
+                        McpSelectionMode::None | McpSelectionMode::Custom(_) => {
+                            McpSelectionMode::Default
+                        }
+                    };
+                    opts.preset = LaunchPreset::Custom;
+                }
+
+                if pill_button(ui, "Configure...", false) {
+                    *open_extensions = true;
+                }
+            });
+        });
 }

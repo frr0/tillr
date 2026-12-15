@@ -2,6 +2,28 @@ export type AgentType = 'agy' | 'claude';
 
 export type ClaudePermissionMode = 'auto' | 'bypassPermissions' | 'plan';
 
+export type EffortLevel = 'low' | 'medium' | 'high' | 'xhigh' | 'max';
+
+export interface ExtensionItem {
+  id: string;
+  name: string;
+  enabled: boolean;
+  summary?: string;
+}
+
+export interface ExtensionsResponse {
+  agent: AgentType;
+  mcps: ExtensionItem[];
+  plugins: ExtensionItem[];
+}
+
+export interface ToggleExtensionRequest {
+  agent: AgentType;
+  kind: 'mcp' | 'plugin';
+  id: string;
+  enabled: boolean;
+}
+
 export interface ProjectInfo {
   name: string;
   path: string;
@@ -70,6 +92,11 @@ export interface CreateSessionRequest {
   conversationId?: string;
   permissionMode?: ClaudePermissionMode;
   model?: string;
+  effort?: EffortLevel;
+  disableSkills?: boolean;
+  safeMode?: boolean;
+  /** Optional allowlist of MCP server names for this session. Undefined = global defaults; [] = none. */
+  enabledMcps?: string[];
 }
 
 export interface CreateSessionResponse {
@@ -82,6 +109,10 @@ export interface CreateSessionResponse {
   resumeFromSeq?: number;
   model?: string;
   chrome?: boolean;
+  effort?: EffortLevel;
+  disableSkills?: boolean;
+  safeMode?: boolean;
+  enabledMcps?: string[];
 }
 
 /** Settings that can change mid-chat; they apply from the next message. */
@@ -89,11 +120,21 @@ export interface UpdateSessionRequest {
   model?: string;
   /** Claude only: connects the session to the Claude in Chrome extension. */
   chrome?: boolean;
+  /** Pass null to reset to CLI default effort. */
+  effort?: EffortLevel | null;
+  disableSkills?: boolean;
+  safeMode?: boolean;
+  /** Pass null to reset to global default MCPs; [] for no MCPs; string[] for a specific subset. */
+  enabledMcps?: string[] | null;
 }
 
 export interface SessionSettingsResponse {
   model?: string;
   chrome: boolean;
+  effort?: EffortLevel;
+  disableSkills: boolean;
+  safeMode: boolean;
+  enabledMcps?: string[];
 }
 
 export interface ModelOption {

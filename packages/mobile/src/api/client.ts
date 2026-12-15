@@ -8,6 +8,7 @@ import type {
   CreateSessionResponse,
   ExecRequest,
   ExecResponse,
+  ExtensionsResponse,
   HealthResponse,
   ImageAttachment,
   MarkNotificationsReadRequest,
@@ -18,6 +19,7 @@ import type {
   QuotaResponse,
   SequencedEvent,
   SystemMetricsResponse,
+  ToggleExtensionRequest,
   UpdateEnergySettingsRequest,
   SessionSettingsResponse,
   UpdateSessionRequest,
@@ -171,6 +173,17 @@ export class ShellGuiClient {
 
   listModels(agent: AgentType): Promise<ModelsResponse> {
     return this.request<ModelsResponse>(`/api/models?agent=${agent}`);
+  }
+
+  getExtensions(agent: AgentType): Promise<ExtensionsResponse> {
+    return this.request<ExtensionsResponse>(`/api/extensions?agent=${agent}`);
+  }
+
+  toggleExtension(req: ToggleExtensionRequest): Promise<ExtensionsResponse> {
+    return this.request<ExtensionsResponse>('/api/extensions/toggle', {
+      method: 'POST',
+      body: JSON.stringify(req),
+    });
   }
 
   updateSession(sessionId: string, req: UpdateSessionRequest): Promise<SessionSettingsResponse> {

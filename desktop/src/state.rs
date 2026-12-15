@@ -41,6 +41,92 @@ impl AgentFilter {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LaunchPreset {
+    Full,
+    Lite,
+    Custom,
+}
+
+impl LaunchPreset {
+    pub fn label(&self) -> &'static str {
+        match self {
+            LaunchPreset::Full => "Full",
+            LaunchPreset::Lite => "Lite",
+            LaunchPreset::Custom => "Custom",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum McpSelectionMode {
+    Default,
+    None,
+    Custom(HashSet<String>),
+}
+
+#[derive(Debug, Clone)]
+pub struct LaunchOptions {
+    pub preset: LaunchPreset,
+    pub effort: Option<EffortLevel>,
+    pub disable_skills: bool,
+    pub safe_mode: bool,
+    pub mcp_mode: McpSelectionMode,
+}
+
+impl Default for LaunchOptions {
+    fn default() -> Self {
+        Self {
+            preset: LaunchPreset::Full,
+            effort: None,
+            disable_skills: false,
+            safe_mode: false,
+            mcp_mode: McpSelectionMode::Default,
+        }
+    }
+}
+
+impl LaunchOptions {
+    pub fn apply_preset(&mut self, preset: LaunchPreset) {
+        self.preset = preset;
+        match preset {
+            LaunchPreset::Full => {
+                self.effort = None;
+                self.disable_skills = false;
+                self.safe_mode = false;
+                self.mcp_mode = McpSelectionMode::Default;
+            }
+            LaunchPreset::Lite => {
+                self.effort = Some(EffortLevel::Low);
+                self.disable_skills = true;
+                self.safe_mode = false;
+                self.mcp_mode = McpSelectionMode::None;
+            }
+            LaunchPreset::Custom => {}
+        }
+    }
+
+    pub fn to_enabled_mcps(&self) -> Option<Vec<String>> {
+        match &self.mcp_mode {
+            McpSelectionMode::Default => None,
+            McpSelectionMode::None => Some(Vec::new()),
+            McpSelectionMode::Custom(set) => {
+                let mut v: Vec<String> = set.iter().cloned().collect();
+                v.sort();
+                Some(v)
+            }
+        }
+    }
+
+    pub fn mcp_summary(&self) -> String {
+        match &self.mcp_mode {
+            McpSelectionMode::Default => "Default".to_string(),
+            McpSelectionMode::None => "Off".to_string(),
+            McpSelectionMode::Custom(set) => format!("{} sel", set.len()),
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct ActiveSession {
     pub session_id: String,
@@ -51,6 +137,10 @@ pub struct ActiveSession {
     pub status: SessionStatus,
     pub model: Option<String>,
     pub chrome: bool,
+    pub effort: Option<EffortLevel>,
+    pub disable_skills: bool,
+    pub safe_mode: bool,
+    pub enabled_mcps: Option<Vec<String>>,
     pub last_seq: u64,
 }
 
@@ -79,10 +169,18 @@ pub struct CommandPaletteModal {
 }
 
 #[derive(Debug, Clone)]
+pub struct ExtensionsModal {
+    pub agent: AgentType,
+    pub toggling_id: Option<String>,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone)]
 pub enum Modal {
     NewChat(NewChatModal),
     ModelPicker(ModelPickerModal),
     CommandPalette(CommandPaletteModal),
+    Extensions(ExtensionsModal),
     QuotaDetail,
     SystemDetail,
     Help,
@@ -95,6 +193,14 @@ pub enum AppAction {
     ConversationsLoaded(Result<Vec<ConversationSummary>, String>),
     QuotaLoaded(Result<QuotaResponse, String>),
     SystemLoaded(Result<SystemMetricsResponse, String>),
+    ExtensionsLoaded {
+        agent: AgentType,
+        result: Result<ExtensionsResponse, String>,
+    },
+    ExtensionToggled {
+        agent: AgentType,
+        result: Result<ExtensionsResponse, String>,
+    },
     HistoryLoaded {
         req_id: u64,
         result: Result<Vec<ChatMessage>, String>,
@@ -125,8 +231,6 @@ pub struct HelmApp {
     pub daemon_version: Option<String>,
     pub projects_root: Option<String>,
     pub launch_cwd: String,
-    conversations_loaded: bool,
-    auto_opened_launch_cwd: bool,
     pub status_text: String,
 
     pub should_quit: bool,
@@ -145,6 +249,7 @@ pub struct HelmApp {
 
     pub active_session: Option<ActiveSession>,
     pub open_req_id: u64,
+    pub opening_session: bool,
     pub messages: Vec<ChatMessage>,
     pub start_new_assistant: bool,
     pub scroll_to_bottom: bool,
@@ -158,10 +263,17 @@ pub struct HelmApp {
     pub focus_composer: bool,
     pub unfocus_composer: bool,
     pub pending_images: Vec<(ImageAttachment, usize)>,
+    pub pending_initial_message: Option<(String, Vec<(ImageAttachment, usize)>)>,
+    pub home_agent: AgentType,
+    pub home_folder_search: String,
+    pub home_folder_popup_was_open: bool,
     pub saw_v_press: bool,
     pub pasted_image_on_press: bool,
 
     pub modal: Option<Modal>,
+    pub launch_opts: LaunchOptions,
+    pub agy_extensions: Option<ExtensionsResponse>,
+    pub claude_extensions: Option<ExtensionsResponse>,
     pub quota: Option<QuotaResponse>,
     pub system: Option<SystemMetricsResponse>,
     pub unread_notifications: Vec<NotificationItem>,
@@ -191,8 +303,6 @@ impl HelmApp {
             daemon_version: None,
             projects_root,
             launch_cwd,
-            conversations_loaded: false,
-            auto_opened_launch_cwd: false,
             status_text: "Connecting to shellgui-daemon...".to_string(),
             should_quit: false,
             focus: Focus::Sidebar,
@@ -208,6 +318,7 @@ impl HelmApp {
             conversations: Vec::new(),
             active_session: None,
             open_req_id: 0,
+            opening_session: false,
             messages: Vec::new(),
             start_new_assistant: true,
             scroll_to_bottom: false,
@@ -220,9 +331,16 @@ impl HelmApp {
             focus_composer: false,
             unfocus_composer: false,
             pending_images: Vec::new(),
+            pending_initial_message: None,
+            home_agent: AgentType::Agy,
+            home_folder_search: String::new(),
+            home_folder_popup_was_open: false,
             saw_v_press: false,
             pasted_image_on_press: false,
             modal: None,
+            launch_opts: LaunchOptions::default(),
+            agy_extensions: None,
+            claude_extensions: None,
             quota: None,
             system: None,
             unread_notifications: Vec::new(),
@@ -247,6 +365,8 @@ impl HelmApp {
         self.fetch_conversations();
         self.fetch_quota(false);
         self.fetch_system();
+        self.fetch_extensions(AgentType::Agy);
+        self.fetch_extensions(AgentType::Claude);
 
         // Global synced notifications stream
         let (notif_tx, mut notif_rx) = mpsc::unbounded_channel();
@@ -499,6 +619,8 @@ impl HelmApp {
             handle.abort();
         }
         self.active_session = None;
+        self.opening_session = true;
+        self.pending_initial_message = None;
         self.messages.clear();
         self.expanded_thinking.clear();
         self.expanded_tools.clear();
@@ -529,6 +651,10 @@ impl HelmApp {
             conversation_id: Some(conv.id.clone()),
             permission_mode: None,
             model: None,
+            effort: None,
+            disable_skills: None,
+            safe_mode: None,
+            enabled_mcps: None,
         };
         self.rt.spawn(async move {
             let res = client2.create_session(&req).await.map_err(|e| e.to_string());
@@ -556,6 +682,7 @@ impl HelmApp {
             handle.abort();
         }
         self.active_session = None;
+        self.opening_session = true;
         self.messages.clear();
         self.expanded_thinking.clear();
         self.expanded_tools.clear();
@@ -582,6 +709,18 @@ impl HelmApp {
                 None
             },
             model: None,
+            effort: self.launch_opts.effort,
+            disable_skills: if self.launch_opts.disable_skills {
+                Some(true)
+            } else {
+                None
+            },
+            safe_mode: if self.launch_opts.safe_mode {
+                Some(true)
+            } else {
+                None
+            },
+            enabled_mcps: self.launch_opts.to_enabled_mcps(),
         };
         self.rt.spawn(async move {
             let res = client.create_session(&req).await.map_err(|e| e.to_string());
@@ -597,6 +736,30 @@ impl HelmApp {
         });
     }
 
+    pub fn start_launch_session(&mut self, agent: AgentType) {
+        self.home_agent = agent;
+        let cwd = self.active_cwd();
+        self.create_new_session(agent, cwd, None);
+    }
+
+    pub fn go_home(&mut self) {
+        self.open_req_id = self.open_req_id.wrapping_add(1);
+        self.opening_session = false;
+        if let Some(handle) = self.stream_handle.take() {
+            handle.abort();
+        }
+        self.active_session = None;
+        self.pending_initial_message = None;
+        self.messages.clear();
+        self.expanded_thinking.clear();
+        self.expanded_tools.clear();
+        self.start_new_assistant = true;
+        self.modal = None;
+        self.home_folder_search.clear();
+        self.status_text = "Ready".to_string();
+    }
+
+    #[allow(dead_code)]
     pub fn open_new_chat_modal(&mut self) {
         let target_cwd = self.active_cwd();
         let default_idx = self
@@ -652,6 +815,69 @@ impl HelmApp {
         });
     }
 
+    pub fn extensions_for(&self, agent: AgentType) -> Option<&ExtensionsResponse> {
+        match agent {
+            AgentType::Agy => self.agy_extensions.as_ref(),
+            AgentType::Claude => self.claude_extensions.as_ref(),
+        }
+    }
+
+    pub fn fetch_extensions(&self, agent: AgentType) {
+        let client = self.client.clone();
+        let tx = self.action_tx.clone();
+        let repaint = self.repaint_ctx.clone();
+        self.rt.spawn(async move {
+            let res = client.get_extensions(agent).await.map_err(|e| e.to_string());
+            Self::send_action(
+                &tx,
+                &repaint,
+                AppAction::ExtensionsLoaded { agent, result: res },
+            );
+        });
+    }
+
+    pub fn open_extensions_modal(&mut self, agent: AgentType) {
+        self.modal = Some(Modal::Extensions(ExtensionsModal {
+            agent,
+            toggling_id: None,
+            error: None,
+        }));
+        self.fetch_extensions(agent);
+    }
+
+    pub fn toggle_global_extension(
+        &mut self,
+        agent: AgentType,
+        kind: &str,
+        id: String,
+        enabled: bool,
+    ) {
+        if let Some(Modal::Extensions(ref mut m)) = self.modal {
+            m.toggling_id = Some(id.clone());
+            m.error = None;
+        }
+        let client = self.client.clone();
+        let tx = self.action_tx.clone();
+        let repaint = self.repaint_ctx.clone();
+        let payload = ToggleExtensionRequest {
+            agent,
+            kind: kind.to_string(),
+            id,
+            enabled,
+        };
+        self.rt.spawn(async move {
+            let res = client
+                .toggle_extension(&payload)
+                .await
+                .map_err(|e| e.to_string());
+            Self::send_action(
+                &tx,
+                &repaint,
+                AppAction::ExtensionToggled { agent, result: res },
+            );
+        });
+    }
+
     pub fn apply_model(&mut self, model: String) {
         let Some(ref session) = self.active_session else {
             return;
@@ -667,7 +893,7 @@ impl HelmApp {
                     &session_id,
                     &UpdateSessionRequest {
                         model: Some(model),
-                        chrome: None,
+                        ..Default::default()
                     },
                 )
                 .await
@@ -693,10 +919,39 @@ impl HelmApp {
                 .update_session(
                     &session_id,
                     &UpdateSessionRequest {
-                        model: None,
                         chrome: Some(next),
+                        ..Default::default()
                     },
                 )
+                .await
+                .map_err(|e| e.to_string());
+            Self::send_action(&tx, &repaint, AppAction::SessionUpdated(res));
+        });
+    }
+
+    pub fn cycle_session_effort(&mut self) {
+        let Some(ref session) = self.active_session else {
+            return;
+        };
+        let next = EffortLevel::cycle_next(session.effort);
+        self.update_session_settings(UpdateSessionRequest {
+            effort: Some(next),
+            ..Default::default()
+        });
+    }
+
+    pub fn update_session_settings(&mut self, req: UpdateSessionRequest) {
+        let Some(ref session) = self.active_session else {
+            return;
+        };
+        let session_id = session.session_id.clone();
+        self.status_text = "Updating session options...".to_string();
+        let client = self.client.clone();
+        let tx = self.action_tx.clone();
+        let repaint = self.repaint_ctx.clone();
+        self.rt.spawn(async move {
+            let res = client
+                .update_session(&session_id, &req)
                 .await
                 .map_err(|e| e.to_string());
             Self::send_action(&tx, &repaint, AppAction::SessionUpdated(res));
@@ -706,6 +961,18 @@ impl HelmApp {
     pub fn send_composer(&mut self) {
         let text = self.composer.trim().to_string();
         if text.is_empty() && self.pending_images.is_empty() {
+            return;
+        }
+        if self.active_session.is_none() {
+            if self.pending_initial_message.is_some() {
+                self.status_text = "Starting session, please wait...".to_string();
+                return;
+            }
+            let raw_images: Vec<(ImageAttachment, usize)> =
+                self.pending_images.drain(..).collect();
+            self.composer.clear();
+            self.pending_initial_message = Some((text, raw_images));
+            self.start_launch_session(self.home_agent);
             return;
         }
         self.composer.clear();
@@ -720,7 +987,7 @@ impl HelmApp {
 
     pub fn send_text_and_images(&mut self, text: String, images: Option<Vec<ImageAttachment>>) {
         let Some(ref mut session) = self.active_session else {
-            self.status_text = "Select or create a session first (Ctrl+N)".to_string();
+            self.status_text = "Select agy or claude to start a new chat first".to_string();
             return;
         };
         if let Some(last) = self.messages.last_mut() {
@@ -881,56 +1148,6 @@ impl HelmApp {
         ));
     }
 
-    fn find_launch_conversation(&self) -> Option<ConversationSummary> {
-        let target = normalize_path(&self.launch_cwd);
-        if target.is_empty() {
-            return None;
-        }
-        if let Some(c) = self
-            .conversations
-            .iter()
-            .find(|c| normalize_path(&c.cwd) == target)
-        {
-            return Some(c.clone());
-        }
-        let mut best: Option<(&ConversationSummary, usize)> = None;
-        for conv in &self.conversations {
-            let conv_norm = normalize_path(&conv.cwd);
-            if !conv_norm.is_empty() && is_same_or_subpath(&target, &conv_norm) {
-                let len = conv_norm.len();
-                if best.map(|(_, bl)| len > bl).unwrap_or(true) {
-                    best = Some((conv, len));
-                }
-            }
-        }
-        best.map(|(c, _)| c.clone())
-    }
-
-    fn try_auto_open_launch_cwd(&mut self) {
-        if self.auto_opened_launch_cwd || self.active_session.is_some() || self.open_req_id > 0 {
-            return;
-        }
-        if self.launch_cwd.is_empty() {
-            self.auto_opened_launch_cwd = true;
-            return;
-        }
-        if let Some(conv) = self.find_launch_conversation() {
-            self.auto_opened_launch_cwd = true;
-            self.open_conversation(&conv);
-            return;
-        }
-        let Some(ref root) = self.projects_root else {
-            return;
-        };
-        self.auto_opened_launch_cwd = true;
-        let canonical_root = std::fs::canonicalize(root)
-            .map(|p| p.to_string_lossy().to_string())
-            .unwrap_or_else(|_| root.clone());
-        if is_strict_subpath(&self.launch_cwd, &canonical_root) {
-            self.create_new_session(AgentType::Agy, self.launch_cwd.clone(), None);
-        }
-    }
-
     pub fn handle_action(&mut self, action: AppAction) {
         match action {
             AppAction::HealthLoaded(Ok(h)) => {
@@ -938,9 +1155,6 @@ impl HelmApp {
                 self.daemon_version = Some(h.version);
                 self.projects_root = Some(h.projects_root);
                 self.status_text = format!("Connected to {}", self.client.base_url());
-                if self.conversations_loaded {
-                    self.try_auto_open_launch_cwd();
-                }
             }
             AppAction::HealthLoaded(Err(err)) => {
                 self.daemon_online = false;
@@ -954,12 +1168,10 @@ impl HelmApp {
             }
             AppAction::ConversationsLoaded(Ok(convs)) => {
                 self.conversations = convs;
-                self.conversations_loaded = true;
                 let max_idx = self.filtered_conversations().len().saturating_sub(1);
                 if self.selected_conv_idx > max_idx {
                     self.selected_conv_idx = max_idx;
                 }
-                self.try_auto_open_launch_cwd();
             }
             AppAction::ConversationsLoaded(Err(err)) => {
                 self.status_text = format!("Conversations error: {err}");
@@ -972,6 +1184,39 @@ impl HelmApp {
                 self.system = Some(sys);
             }
             AppAction::SystemLoaded(Err(_)) => {}
+            AppAction::ExtensionsLoaded { agent, result } => match result {
+                Ok(ext) => match agent {
+                    AgentType::Agy => self.agy_extensions = Some(ext),
+                    AgentType::Claude => self.claude_extensions = Some(ext),
+                },
+                Err(err) => {
+                    if let Some(Modal::Extensions(ref mut m)) = self.modal
+                        && m.agent == agent
+                    {
+                        m.error = Some(err);
+                    }
+                }
+            },
+            AppAction::ExtensionToggled { agent, result } => {
+                if let Some(Modal::Extensions(ref mut m)) = self.modal {
+                    m.toggling_id = None;
+                }
+                match result {
+                    Ok(ext) => {
+                        match agent {
+                            AgentType::Agy => self.agy_extensions = Some(ext),
+                            AgentType::Claude => self.claude_extensions = Some(ext),
+                        }
+                        self.status_text = "Extension updated".to_string();
+                    }
+                    Err(err) => {
+                        if let Some(Modal::Extensions(ref mut m)) = self.modal {
+                            m.error = Some(err.clone());
+                        }
+                        self.status_text = format!("Extension toggle failed: {err}");
+                    }
+                }
+            }
             AppAction::HistoryLoaded { req_id, result } => {
                 if req_id != self.open_req_id {
                     return;
@@ -1008,6 +1253,7 @@ impl HelmApp {
                 if req_id != self.open_req_id {
                     return;
                 }
+                self.opening_session = false;
                 match result {
                     Ok(resp) => {
                         let since_seq = resp.resume_from_seq.unwrap_or(0);
@@ -1021,12 +1267,35 @@ impl HelmApp {
                             status: resp.status,
                             model: resp.model,
                             chrome: resp.chrome.unwrap_or(false),
+                            effort: resp.effort,
+                            disable_skills: resp.disable_skills.unwrap_or(false),
+                            safe_mode: resp.safe_mode.unwrap_or(false),
+                            enabled_mcps: resp.enabled_mcps,
                             last_seq: since_seq,
                         });
                         self.connect_stream(session_id, since_seq);
                         self.status_text = "Ready".to_string();
+                        if let Some((text, raw_images)) = self.pending_initial_message.take() {
+                            let images: Vec<ImageAttachment> =
+                                raw_images.into_iter().map(|(img, _)| img).collect();
+                            let images_opt = if images.is_empty() { None } else { Some(images) };
+                            self.send_text_and_images(text, images_opt);
+                        } else if self.messages.is_empty() {
+                            self.focus = Focus::Composer;
+                            self.focus_composer = true;
+                        }
                     }
-                    Err(err) => self.status_text = format!("Failed to open session: {err}"),
+                    Err(err) => {
+                        if let Some((text, raw_images)) = self.pending_initial_message.take() {
+                            if self.composer.is_empty() {
+                                self.composer = text;
+                            }
+                            if self.pending_images.is_empty() {
+                                self.pending_images = raw_images;
+                            }
+                        }
+                        self.status_text = format!("Failed to open session: {err}");
+                    }
                 }
             }
             AppAction::MessageSent(Ok(())) => {
@@ -1042,6 +1311,10 @@ impl HelmApp {
                 if let Some(ref mut s) = self.active_session {
                     s.model = settings.model;
                     s.chrome = settings.chrome;
+                    s.effort = settings.effort;
+                    s.disable_skills = settings.disable_skills;
+                    s.safe_mode = settings.safe_mode;
+                    s.enabled_mcps = settings.enabled_mcps;
                 }
                 self.status_text = "Session updated".to_string();
             }
@@ -1193,18 +1466,6 @@ pub fn is_same_or_subpath(child: &str, parent: &str) -> bool {
     }
     if c == p {
         return true;
-    }
-    if p == "/" {
-        return c.starts_with('/');
-    }
-    c.starts_with(&format!("{p}/"))
-}
-
-pub fn is_strict_subpath(child: &str, parent: &str) -> bool {
-    let c = normalize_path(child);
-    let p = normalize_path(parent);
-    if p.is_empty() || c.is_empty() || c == p {
-        return false;
     }
     if p == "/" {
         return c.starts_with('/');
@@ -1382,7 +1643,7 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn auto_opens_matching_conversation_for_launch_cwd() {
+    async fn waits_for_agent_selection_on_launch_in_launch_cwd() {
         let cfg = crate::config::AppConfig {
             base_url: "http://127.0.0.1:7890".into(),
             auth_token: "test".into(),
@@ -1406,8 +1667,15 @@ mod tests {
                 running: false,
             },
         ])));
+        // Must NOT auto-open an existing chat or auto-pick an agent
+        assert_eq!(app.open_req_id, 0);
+        assert!(app.active_session.is_none());
+        assert_eq!(app.active_cwd(), "/home/francesco/Progetti/shellgui/desktop");
+
+        // Explicitly choosing an agent starts a new chat in launch_cwd
+        app.start_launch_session(AgentType::Claude);
         assert_eq!(app.open_req_id, 1);
-        assert!(app.status_text.contains("ShellGUI desktop"));
+        assert!(app.status_text.contains("claude"));
     }
 
     #[test]
@@ -1514,5 +1782,42 @@ mod tests {
         app.show_all_history = true;
         assert_eq!(app.filtered_conversations().len(), 22);
         assert_eq!(app.hidden_conversations_count(), 0);
+    }
+
+    #[tokio::test]
+    async fn home_composer_starts_session_and_restores_text_on_failure() {
+        let cfg = crate::config::AppConfig {
+            base_url: "http://127.0.0.1:7890".into(),
+            auth_token: "test".into(),
+            projects_root: Some("/home/francesco/Progetti".into()),
+        };
+        let client = DaemonClient::new(&cfg).unwrap();
+        let mut app = HelmApp::new(
+            tokio::runtime::Handle::current(),
+            client,
+            "/home/francesco/Progetti/other-project".into(),
+            Some("/home/francesco/Progetti".into()),
+            None,
+        );
+        app.home_agent = AgentType::Claude;
+        app.composer = "hello from home".into();
+
+        app.send_composer();
+        assert_eq!(app.open_req_id, 1);
+        assert!(app.opening_session);
+        assert_eq!(
+            app.pending_initial_message.as_ref().map(|(t, _)| t.as_str()),
+            Some("hello from home")
+        );
+
+        // If session creation fails, composer text is restored instead of lost
+        app.handle_action(AppAction::SessionCreated {
+            req_id: 1,
+            title: "New (other-project)".into(),
+            result: Err("connection refused".into()),
+        });
+        assert!(!app.opening_session);
+        assert!(app.pending_initial_message.is_none());
+        assert_eq!(app.composer, "hello from home");
     }
 }
