@@ -610,6 +610,15 @@ impl App {
         }
     }
 
+    pub fn toggle_sidebar(&mut self) {
+        self.show_sidebar = !self.show_sidebar;
+        if self.show_sidebar {
+            self.focus = Focus::Sidebar;
+        } else if self.focus == Focus::Sidebar {
+            self.focus = Focus::Chat;
+        }
+    }
+
     pub fn cancel_active_turn(&mut self) {
         let Some(ref session) = self.active_session else {
             return;
@@ -1081,6 +1090,16 @@ impl App {
             return;
         }
 
+        // Global Alt+e: toggle sidebar from any pane/mode (including Composer INSERT)
+        if key.modifiers.contains(KeyModifiers::ALT)
+            && matches!(key.code, KeyCode::Char('e') | KeyCode::Char('E'))
+        {
+            self.pending_key = None;
+            self.searching = false;
+            self.toggle_sidebar();
+            return;
+        }
+
         if self.searching {
             self.handle_search_key(key);
             return;
@@ -1183,12 +1202,7 @@ impl App {
                 };
             }
             (KeyCode::Char('b'), KeyModifiers::NONE) => {
-                self.show_sidebar = !self.show_sidebar;
-                if self.show_sidebar {
-                    self.focus = Focus::Sidebar;
-                } else if self.focus == Focus::Sidebar {
-                    self.focus = Focus::Chat;
-                }
+                self.toggle_sidebar();
             }
             // Vim insert-mode entry into Composer
             (KeyCode::Char('i'), KeyModifiers::NONE) => {
@@ -2312,6 +2326,16 @@ mod tests {
         app.handle_key(KeyEvent::new(KeyCode::Char('Z'), KeyModifiers::SHIFT));
         assert!(!app.should_quit);
         assert_eq!(app.composer, "ZZ");
+
+        // Alt+e toggles sidebar even from Composer INSERT mode without typing 'e'
+        assert!(app.show_sidebar);
+        app.handle_key(KeyEvent::new(KeyCode::Char('e'), KeyModifiers::ALT));
+        assert!(!app.show_sidebar);
+        assert_eq!(app.focus, Focus::Composer);
+        assert_eq!(app.composer, "ZZ");
+        app.handle_key(KeyEvent::new(KeyCode::Char('e'), KeyModifiers::ALT));
+        assert!(app.show_sidebar);
+        assert_eq!(app.focus, Focus::Sidebar);
     }
 
     #[test]

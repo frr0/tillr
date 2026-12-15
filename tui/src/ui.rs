@@ -1105,7 +1105,7 @@ fn draw_help_modal(frame: &mut Frame) -> Rect {
         Line::from("   y / Y                   Copy last reply / last code block to clipboard"),
         Line::from("   M · Shift+Drag          Toggle mouse capture / select text directly"),
         Line::from("   Click / Scroll          Select chats, focus panes, scroll, close modals"),
-        Line::from("   b  Sidebar · n  New chat · f  Filter agent · m  Model · c  Chrome · t  Details"),
+        Line::from("   b / Alt+e  Sidebar · n  New chat · f  Filter agent · m  Model · c  Chrome · t  Details"),
         Line::from("   1..9  Quick replies · !  Quick Terminal · s  System/Energy"),
         Line::from("   x / Ctrl+C  Cancel turn · r  Refresh · q / ZZ  Quit"),
     ];
