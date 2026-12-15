@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { render, screen, fireEvent, act } from '@testing-library/react';
+import { render, screen, fireEvent, act, waitFor } from '@testing-library/react';
 import type { SequencedEvent } from '@shellgui/shared';
 import type { ShellGuiClient, StreamConnectionStatus, StreamHandlers } from '../src/api/client';
 import { ChatScreen } from '../src/screens/ChatScreen';
@@ -168,5 +168,40 @@ describe('ChatScreen', () => {
     expect(screen.getAllByText(/Check this screenshot/)).toHaveLength(1);
     expect(screen.queryByText('partial output')).not.toBeInTheDocument();
     expect(screen.getByText('full final reply')).toBeInTheDocument();
+  });
+
+  it('queues messages while running and supports auto-dispatch or immediate interrupt send', async () => {
+    const mock = createMockClient();
+
+    render(
+      <ChatScreen
+        client={mock.client}
+        sessionId="sess-1"
+        agent="agy"
+        projectName="shellgui"
+        title="Test chat"
+        initialMessages={[]}
+        onBack={() => {}}
+      />,
+    );
+
+    mock.emit({ seq: 1, timestamp: '2026-12-15T10:00:00Z', event: { type: 'status_change', status: 'running' } });
+
+    const input = screen.getByPlaceholderText(/queue message/i);
+    fireEvent.change(input, { target: { value: 'queued follow-up' } });
+    fireEvent.click(screen.getByRole('button', { name: /queue message/i }));
+
+    expect(mock.sendMessage).not.toHaveBeenCalled();
+    expect(screen.getByText(/Queued \(1\)/)).toBeInTheDocument();
+    expect(screen.getByText(/queued follow-up/)).toBeInTheDocument();
+
+    // Tapping "Send now" cancels the running turn and dispatches the queued message immediately
+    fireEvent.click(screen.getByRole('button', { name: /send now/i }));
+
+    await waitFor(() => {
+      expect(mock.cancelTurn).toHaveBeenCalledWith('sess-1');
+      expect(mock.sendMessage).toHaveBeenCalledWith('sess-1', 'queued follow-up');
+    });
+    expect(screen.queryByText(/Queued \(1\)/)).not.toBeInTheDocument();
   });
 });

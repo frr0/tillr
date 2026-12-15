@@ -2,10 +2,19 @@ import { useRef, useState } from 'react';
 import type { ImageAttachment } from '@shellgui/shared';
 import { ArrowUp, ImagePlus, Square, X } from 'lucide-react';
 
+export interface QueuedComposerMessage {
+  id: string;
+  text: string;
+  images?: ImageAttachment[];
+}
+
 interface ComposerProps {
   running: boolean;
   disabled?: boolean;
+  queuedMessages?: QueuedComposerMessage[];
   onSend: (text: string, images?: ImageAttachment[]) => void;
+  onInterruptSend?: (text?: string, images?: ImageAttachment[]) => void;
+  onRemoveQueued?: (id: string) => void;
   onStop: () => void;
 }
 
@@ -51,7 +60,15 @@ async function fileToAttachment(file: File): Promise<ImageAttachment> {
   };
 }
 
-export function Composer({ running, disabled, onSend, onStop }: ComposerProps) {
+export function Composer({
+  running,
+  disabled,
+  queuedMessages = [],
+  onSend,
+  onInterruptSend,
+  onRemoveQueued,
+  onStop,
+}: ComposerProps) {
   const [text, setText] = useState('');
   const [images, setImages] = useState<ImageAttachment[]>([]);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -59,13 +76,27 @@ export function Composer({ running, disabled, onSend, onStop }: ComposerProps) {
 
   const canSend = (text.trim().length > 0 || images.length > 0) && !disabled;
 
-  const submit = () => {
-    if (!canSend) return;
-    onSend(text.trim(), images.length > 0 ? images : undefined);
+  const clearDraft = () => {
     setText('');
     setImages([]);
     if (textareaRef.current) {
       textareaRef.current.style.height = 'auto';
+    }
+  };
+
+  const submit = () => {
+    if (!canSend) return;
+    onSend(text.trim(), images.length > 0 ? images : undefined);
+    clearDraft();
+  };
+
+  const submitImmediate = () => {
+    if (!onInterruptSend) return;
+    if (canSend) {
+      onInterruptSend(text.trim(), images.length > 0 ? images : undefined);
+      clearDraft();
+    } else if (queuedMessages.length > 0) {
+      onInterruptSend();
     }
   };
 
@@ -86,13 +117,51 @@ export function Composer({ running, disabled, onSend, onStop }: ComposerProps) {
   };
 
   return (
-    <div className="bg-[#171715]/95 backdrop-blur-md border-t border-white/[0.06] px-3 pt-2.5 pb-3 safe-bottom space-y-2">
+    <div className="bg-[#171715]/95 backdrop-blur-md px-3 pt-1 pb-3 safe-bottom space-y-2">
+      {queuedMessages.length > 0 && (
+        <div className="rounded-[24px] bg-[#1d1c1a] border border-white/[0.08] px-3.5 py-2 space-y-1.5">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[11px] font-semibold text-amber-300">
+              Queued ({queuedMessages.length})
+            </span>
+            {onInterruptSend && (
+              <button
+                type="button"
+                onClick={() => onInterruptSend()}
+                className="rounded-full bg-[#d97757]/15 border border-[#d97757]/50 px-2.5 py-0.5 text-[11px] font-semibold text-[#e8967a] active:scale-95 transition-all"
+              >
+                Send now
+              </button>
+            )}
+          </div>
+          <div className="space-y-1">
+            {queuedMessages.map((q, idx) => (
+              <div key={q.id} className="flex items-center justify-between gap-2 text-xs text-zinc-300">
+                <span className="truncate">
+                  {idx + 1}. {q.text || `[${q.images?.length ?? 0} image(s)]`}
+                </span>
+                {onRemoveQueued && (
+                  <button
+                    type="button"
+                    aria-label="Remove queued message"
+                    onClick={() => onRemoveQueued(q.id)}
+                    className="w-5 h-5 rounded-full flex items-center justify-center text-zinc-500 hover:text-red-400 hover:bg-white/[0.06] shrink-0"
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                )}
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
       {images.length > 0 && (
         <div className="flex items-center gap-2 overflow-x-auto pb-1">
           {images.map((img, idx) => (
             <div
               key={`${img.name}-${idx}`}
-              className="relative w-16 h-16 rounded-xl overflow-hidden border border-white/10 shrink-0 bg-[#21201e]"
+              className="relative w-16 h-16 rounded-[20px] overflow-hidden border border-white/10 shrink-0 bg-[#21201e]"
             >
               <img
                 src={`data:${img.mimeType};base64,${img.dataBase64}`}
@@ -112,7 +181,7 @@ export function Composer({ running, disabled, onSend, onStop }: ComposerProps) {
         </div>
       )}
 
-      <div className="flex items-end gap-2 rounded-3xl bg-[#242320] border border-white/[0.08] focus-within:border-[#d97757]/60 px-2.5 py-2 shadow-lg shadow-black/20 transition-colors">
+      <div className="flex items-center gap-2 rounded-[29px] bg-[#242320] border border-white/[0.08] focus-within:border-[#d97757]/60 p-2 shadow-lg shadow-black/20 transition-colors">
         <input
           ref={fileInputRef}
           type="file"
@@ -124,7 +193,7 @@ export function Composer({ running, disabled, onSend, onStop }: ComposerProps) {
         <button
           type="button"
           onClick={() => fileInputRef.current?.click()}
-          disabled={running || disabled}
+          disabled={disabled}
           aria-label="Attach image"
           className="shrink-0 w-10 h-10 rounded-full text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.06] disabled:opacity-40 flex items-center justify-center transition-colors"
         >
@@ -136,19 +205,41 @@ export function Composer({ running, disabled, onSend, onStop }: ComposerProps) {
           rows={1}
           value={text}
           onChange={(e) => handleInput(e.target.value)}
-          placeholder="Message agent..."
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
+              e.preventDefault();
+              if (running) {
+                submitImmediate();
+              } else {
+                submit();
+              }
+            }
+          }}
+          placeholder={running ? 'Queue message...' : 'Message agent...'}
           className="flex-1 bg-transparent resize-none text-[15px] leading-snug text-[#f4f3ee] placeholder:text-zinc-500 focus:outline-none max-h-40 py-2"
         />
 
         {running ? (
-          <button
-            type="button"
-            onClick={onStop}
-            aria-label="Stop"
-            className="shrink-0 w-10 h-10 rounded-full bg-red-500/90 hover:bg-red-500 active:scale-95 flex items-center justify-center text-white transition-all"
-          >
-            <Square className="w-3.5 h-3.5 fill-current" />
-          </button>
+          <div className="flex items-center gap-1.5 shrink-0">
+            {canSend && (
+              <button
+                type="button"
+                onClick={submit}
+                aria-label="Queue message"
+                className="shrink-0 w-10 h-10 rounded-full bg-[#d97757] hover:bg-[#e08364] active:scale-95 flex items-center justify-center text-white transition-all"
+              >
+                <ArrowUp className="w-5 h-5 stroke-[2.25]" />
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onStop}
+              aria-label="Stop"
+              className="shrink-0 w-10 h-10 rounded-full bg-red-500/90 hover:bg-red-500 active:scale-95 flex items-center justify-center text-white transition-all"
+            >
+              <Square className="w-3.5 h-3.5 fill-current" />
+            </button>
+          </div>
         ) : (
           <button
             type="button"

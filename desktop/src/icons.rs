@@ -224,6 +224,23 @@ pub fn paint_copy(p: &egui::Painter, r: Rect, color: Color32) {
     p.rect_stroke(front, CornerRadius::same(1), stroke, egui::StrokeKind::Inside);
 }
 
+/// Settings gear icon
+pub fn paint_settings(p: &egui::Painter, r: Rect, color: Color32) {
+    let c = r.center();
+    let rad = r.width().min(r.height()) * 0.30;
+    let stroke = Stroke::new(1.5_f32, color);
+    p.circle_stroke(c, rad * 0.62, stroke);
+    let teeth = 8usize;
+    let inner = rad * 0.92;
+    let outer = rad * 1.42;
+    for i in 0..teeth {
+        let a = (i as f32) * (std::f32::consts::TAU / teeth as f32);
+        let p0 = pos2(c.x + inner * a.cos(), c.y + inner * a.sin());
+        let p1 = pos2(c.x + outer * a.cos(), c.y + outer * a.sin());
+        p.line_segment([p0, p1], Stroke::new(1.7_f32, color));
+    }
+}
+
 /// Solid status dot
 pub fn paint_dot(p: &egui::Painter, r: Rect, color: Color32) {
     let rad = (r.width().min(r.height()) * 0.36).clamp(2.5, 5.0);
@@ -243,4 +260,72 @@ pub fn paint_spinner_arc(p: &egui::Painter, r: Rect, color: Color32, time_secs: 
         pts.push(pos2(c.x + rad * a.cos(), c.y + rad * a.sin()));
     }
     p.add(egui::Shape::line(pts, Stroke::new(1.7_f32, color)));
+}
+
+/// Antigravity / Gemini 4-point curved sparkle brand mark
+pub fn paint_agy_logo(p: &egui::Painter, r: Rect, color: Color32) {
+    let c = r.center();
+    let rad = r.width().min(r.height()) * 0.48;
+    let cubic = |t: f32, p0: (f32, f32), p1: (f32, f32), p2: (f32, f32), p3: (f32, f32)| -> Pos2 {
+        let u = 1.0 - t;
+        let x = u * u * u * p0.0
+            + 3.0 * u * u * t * p1.0
+            + 3.0 * u * t * t * p2.0
+            + t * t * t * p3.0;
+        let y = u * u * u * p0.1
+            + 3.0 * u * u * t * p1.1
+            + 3.0 * u * t * t * p2.1
+            + t * t * t * p3.1;
+        pos2(c.x + x * rad, c.y + y * rad)
+    };
+    let quads = [
+        ((0.0, -1.0), (0.11, -0.36), (0.36, -0.11), (1.0, 0.0)),
+        ((1.0, 0.0), (0.36, 0.11), (0.11, 0.36), (0.0, 1.0)),
+        ((0.0, 1.0), (-0.11, 0.36), (-0.36, 0.11), (-1.0, 0.0)),
+        ((-1.0, 0.0), (-0.36, -0.11), (-0.11, -0.36), (0.0, -1.0)),
+    ];
+    let steps = 8usize;
+    let mut mesh = egui::epaint::Mesh::default();
+    let uv = egui::epaint::WHITE_UV;
+    mesh.vertices.push(egui::epaint::Vertex { pos: c, uv, color });
+    for &(p0, p1, p2, p3) in &quads {
+        for s in 0..steps {
+            let t = s as f32 / steps as f32;
+            let pos = cubic(t, p0, p1, p2, p3);
+            mesh.vertices.push(egui::epaint::Vertex { pos, uv, color });
+        }
+    }
+    let n = (quads.len() * steps) as u32;
+    for i in 0..n {
+        let a = 1 + i;
+        let b = 1 + ((i + 1) % n);
+        mesh.indices.extend_from_slice(&[0, a, b]);
+    }
+    p.add(egui::Shape::mesh(mesh));
+}
+
+/// Anthropic Claude starburst brand mark
+pub fn paint_claude_logo(p: &egui::Painter, r: Rect, color: Color32) {
+    let c = r.center();
+    let size = r.width().min(r.height());
+    let rad = size * 0.45;
+    let sw = (size * 0.14).clamp(1.25, 2.2);
+    let stroke = Stroke::new(sw, color);
+    let rays = 8usize;
+    let tilt = 0.18_f32;
+    for i in 0..rays {
+        let angle = tilt + (i as f32) * (std::f32::consts::TAU / rays as f32);
+        let len = if i % 2 == 0 { rad } else { rad * 0.86 };
+        let tip = pos2(c.x + len * angle.cos(), c.y + len * angle.sin());
+        p.line_segment([c, tip], stroke);
+    }
+    p.circle_filled(c, (size * 0.15).clamp(1.5, 2.8), color);
+}
+
+/// Dispatches the brand icon for an agent
+pub fn paint_agent_logo(agent: crate::protocol::AgentType, p: &egui::Painter, r: Rect, color: Color32) {
+    match agent {
+        crate::protocol::AgentType::Agy => paint_agy_logo(p, r, color),
+        crate::protocol::AgentType::Claude => paint_claude_logo(p, r, color),
+    }
 }

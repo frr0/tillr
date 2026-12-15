@@ -246,7 +246,7 @@ pub fn render_markdown(ui: &mut Ui, md: &str) -> Option<String> {
                 Frame::new()
                     .fill(theme::BG_SURFACE)
                     .stroke(Stroke::new(1.0_f32, theme::BORDER))
-                    .corner_radius(CornerRadius::same(6))
+                    .corner_radius(CornerRadius::same(theme::RADIUS_CARD))
                     .inner_margin(Margin::symmetric(10, 6))
                     .show(ui, |ui| {
                         ui.set_max_width(ui.available_width());
@@ -265,15 +265,15 @@ pub fn render_markdown(ui: &mut Ui, md: &str) -> Option<String> {
                 Frame::new()
                     .fill(theme::BG_CODE)
                     .stroke(Stroke::new(1.0_f32, theme::BORDER))
-                    .corner_radius(CornerRadius::same(10))
+                    .corner_radius(CornerRadius::same(theme::RADIUS_CARD))
                     .show(ui, |ui| {
                         ui.set_max_width(max_w);
                         // Header bar (language + Copy button with vector icon)
                         Frame::new()
                             .fill(theme::BG_CODE_HEADER)
                             .corner_radius(CornerRadius {
-                                nw: 10,
-                                ne: 10,
+                                nw: theme::RADIUS_CARD,
+                                ne: theme::RADIUS_CARD,
                                 sw: 0,
                                 se: 0,
                             })

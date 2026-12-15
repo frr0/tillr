@@ -40,6 +40,15 @@ pub const RED: Color32 = Color32::from_rgb(248, 113, 113);
 
 pub const BACKDROP: Color32 = Color32::from_rgba_premultiplied(0, 0, 0, 155);
 
+/// Pill-first geometry: full semicircular ends on all single-row controls,
+/// and matching generous circular corners on multi-line containers/cards/modals.
+pub const RADIUS_PILL: u8 = 255;
+pub const RADIUS_CARD: u8 = 20;
+pub const RADIUS: u8 = RADIUS_PILL;
+pub const RADIUS_SM: u8 = RADIUS_PILL;
+pub const RADIUS_MD: u8 = RADIUS_PILL;
+pub const RADIUS_LG: u8 = RADIUS_CARD;
+
 pub fn modal_shadow() -> Shadow {
     Shadow {
         offset: [0, 12],
@@ -135,32 +144,32 @@ pub fn apply_theme(ctx: &egui::Context) {
     visuals.code_bg_color = BG_ELEVATED;
 
     visuals.window_stroke = Stroke::new(1.0_f32, BORDER_STRONG);
-    visuals.window_corner_radius = CornerRadius::same(14);
+    visuals.window_corner_radius = CornerRadius::same(RADIUS_CARD);
     visuals.window_shadow = modal_shadow();
 
     visuals.widgets.noninteractive.bg_fill = BG_SURFACE;
     visuals.widgets.noninteractive.weak_bg_fill = Color32::TRANSPARENT;
     visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, BORDER);
     visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, TEXT_BODY);
-    visuals.widgets.noninteractive.corner_radius = CornerRadius::same(8);
+    visuals.widgets.noninteractive.corner_radius = CornerRadius::same(RADIUS_PILL);
 
     visuals.widgets.inactive.bg_fill = BG_SURFACE;
     visuals.widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
     visuals.widgets.inactive.bg_stroke = Stroke::NONE;
     visuals.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, TEXT_BODY);
-    visuals.widgets.inactive.corner_radius = CornerRadius::same(8);
+    visuals.widgets.inactive.corner_radius = CornerRadius::same(RADIUS_PILL);
 
     visuals.widgets.hovered.bg_fill = BG_ELEVATED;
     visuals.widgets.hovered.weak_bg_fill = BG_ELEVATED;
     visuals.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, BORDER_STRONG);
     visuals.widgets.hovered.fg_stroke = Stroke::new(1.0_f32, TEXT_PRIMARY);
-    visuals.widgets.hovered.corner_radius = CornerRadius::same(8);
+    visuals.widgets.hovered.corner_radius = CornerRadius::same(RADIUS_PILL);
 
     visuals.widgets.active.bg_fill = ACCENT_SOFT;
     visuals.widgets.active.weak_bg_fill = ACCENT_SOFT;
     visuals.widgets.active.bg_stroke = Stroke::new(1.0_f32, ACCENT);
     visuals.widgets.active.fg_stroke = Stroke::new(1.0_f32, TEXT_PRIMARY);
-    visuals.widgets.active.corner_radius = CornerRadius::same(8);
+    visuals.widgets.active.corner_radius = CornerRadius::same(RADIUS_PILL);
 
     visuals.selection.bg_fill = Color32::from_rgba_unmultiplied(217, 119, 87, 75);
     visuals.selection.stroke = Stroke::new(1.0_f32, ACCENT);

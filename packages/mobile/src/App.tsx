@@ -5,6 +5,7 @@ import type {
   ChatMessage,
   ConversationSummary,
   CreateSessionRequest,
+  EffortLevel,
   NotificationItem,
   ProjectInfo,
   QuotaResponse,
@@ -31,6 +32,9 @@ interface ActiveChat {
   initialSinceSeq: number;
   model?: string;
   chrome?: boolean;
+  effort?: EffortLevel;
+  disableSkills?: boolean;
+  enabledMcps?: string[];
 }
 
 export function App() {
@@ -195,6 +199,9 @@ export function App() {
         initialSinceSeq: created.resumeFromSeq ?? 0,
         model: created.model,
         chrome: created.chrome,
+        effort: created.effort,
+        disableSkills: created.disableSkills,
+        enabledMcps: created.enabledMcps,
       });
     } catch (err) {
       setError((err as Error).message || 'Failed to start session');
@@ -223,6 +230,9 @@ export function App() {
         initialSinceSeq: session.resumeFromSeq ?? 0,
         model: session.model,
         chrome: session.chrome,
+        effort: session.effort,
+        disableSkills: session.disableSkills,
+        enabledMcps: session.enabledMcps,
       });
       client
         .markNotificationsRead({ conversationId: conv.id, sessionId: session.sessionId })
@@ -250,6 +260,9 @@ export function App() {
         initialSinceSeq={activeChat.initialSinceSeq}
         initialModel={activeChat.model}
         initialChrome={activeChat.chrome}
+        initialEffort={activeChat.effort}
+        initialDisableSkills={activeChat.disableSkills}
+        initialEnabledMcps={activeChat.enabledMcps}
         quota={quota ? quota[activeChat.agent] : null}
         onTurnComplete={() => refreshQuota(client, true)}
         onBack={() => {

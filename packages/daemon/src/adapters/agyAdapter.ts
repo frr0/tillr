@@ -1,4 +1,3 @@
-import { writeSessionMcpOverride } from '../extensions.js';
 import { spawnStreamJsonProcess } from './streamJsonProcess.js';
 import type { AgentAdapter, AgentProcess, SpawnOptions } from './types.js';
 
@@ -27,13 +26,9 @@ export class AgyAdapter implements AgentAdapter {
     if (opts.disableSkills || opts.safeMode) {
       args.push('--disable-slash-commands');
     }
-    const mcpSelection = opts.safeMode ? [] : opts.enabledMcps;
-    if (mcpSelection !== undefined) {
-      const overridePath = writeSessionMcpOverride('agy', mcpSelection);
-      if (overridePath) {
-        args.push('--settings', overridePath);
-      }
-    }
+    // Note: `agy --settings` only accepts settings.json keys and rejects `mcpServers`
+    // ("--settings: unknown setting \"mcpServers\""). AGY MCP servers are managed
+    // globally via mcp_config.json / `agy mcp`, not per-session CLI flags.
     return args;
   }
 

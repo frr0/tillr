@@ -8,7 +8,8 @@ import type {
   ProjectInfo,
   ToggleExtensionRequest,
 } from '@shellgui/shared';
-import { X, Folder, FolderPlus, Search, Sparkles, Terminal, Check, ChevronLeft } from 'lucide-react';
+import { X, Folder, FolderPlus, Search, Check, ChevronLeft } from 'lucide-react';
+import { AgentIcon } from './AgentIcon';
 
 type LaunchPreset = 'full' | 'lite' | 'custom';
 type McpMode = 'default' | 'none' | 'custom';
@@ -171,10 +172,10 @@ export function NewChatSheet({
   };
 
   const pillClass = (active: boolean) =>
-    `px-2.5 py-1 rounded-full text-[11px] font-medium border transition-colors ${
+    `px-2.5 py-1.5 rounded-lg text-[11px] font-medium border text-center transition-colors ${
       active
-        ? 'bg-[#d97757] border-[#d97757] text-white'
-        : 'bg-[#171715] border-white/[0.08] text-zinc-300 hover:text-zinc-100'
+        ? 'bg-[#d97757]/15 border-[#d97757] text-[#e8967a]'
+        : 'bg-[#21201e] border-white/[0.08] text-zinc-300 hover:text-zinc-100'
     }`;
 
   return (
@@ -183,7 +184,7 @@ export function NewChatSheet({
       aria-label="New Agent Session"
       className="fixed inset-0 z-50 flex items-end bg-black/60 backdrop-blur-xs"
     >
-      <div className="w-full max-w-lg max-h-[90vh] overflow-y-auto mx-auto rounded-t-3xl bg-[#21201e] border-t border-white/[0.08] px-5 pt-3 pb-6 safe-bottom space-y-4 shadow-2xl">
+      <div className="w-full max-w-lg max-h-[90vh] overflow-y-auto mx-auto rounded-t-2xl bg-[#21201e] border-t border-white/[0.08] px-5 pt-3 pb-6 safe-bottom space-y-4 shadow-2xl">
         <div className="w-10 h-1 rounded-full bg-zinc-700 mx-auto" />
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2">
@@ -257,7 +258,7 @@ export function NewChatSheet({
                 </div>
               </div>
               {mcpMode === 'custom' && extensions && (
-                <div className="max-h-40 overflow-y-auto divide-y divide-white/[0.04] rounded-lg border border-white/[0.06]">
+                <div className="max-h-40 overflow-y-auto divide-y divide-white/[0.04] rounded-xl border border-white/[0.06]">
                   {extensions.mcps.length === 0 ? (
                     <p className="px-3 py-2 text-xs text-zinc-500">No MCP servers configured</p>
                   ) : (
@@ -272,7 +273,7 @@ export function NewChatSheet({
                         >
                           <span className="truncate">{m.name}</span>
                           <span
-                            className={`w-4 h-4 rounded flex items-center justify-center border ${
+                            className={`w-4 h-4 rounded-md flex items-center justify-center border ${
                               checked
                                 ? 'bg-[#d97757] border-[#d97757] text-white'
                                 : 'border-zinc-600'
@@ -361,7 +362,7 @@ export function NewChatSheet({
             <button
               type="button"
               onClick={() => setShowConfigure(false)}
-              className="w-full rounded-2xl bg-[#d97757] hover:bg-[#e08364] py-3 text-sm font-semibold text-white transition-all"
+              className="w-full rounded-xl bg-[#d97757] hover:bg-[#e08364] py-3 text-sm font-semibold text-white transition-all"
             >
               Done
             </button>
@@ -373,18 +374,20 @@ export function NewChatSheet({
             <div className="grid grid-cols-2 gap-2.5">
               <button
                 type="button"
+                aria-label="agy"
                 onClick={() => setAgent('agy')}
                 className={`flex items-center justify-center gap-2 rounded-xl py-3 text-sm font-medium border transition-colors ${
                   agent === 'agy'
-                    ? 'bg-[#d97757]/15 border-[#d97757] text-[#e8967a]'
+                    ? 'bg-sky-500/15 border-sky-400/60 text-sky-300'
                     : 'bg-[#171715] border-white/[0.08] text-zinc-400'
                 }`}
               >
-                <Sparkles className="w-4 h-4" />
-                agy
+                <AgentIcon agent="agy" className="w-4 h-4" />
+                Antigravity
               </button>
               <button
                 type="button"
+                aria-label="claude"
                 onClick={() => setAgent('claude')}
                 className={`flex items-center justify-center gap-2 rounded-xl py-3 text-sm font-medium border transition-colors ${
                   agent === 'claude'
@@ -392,8 +395,8 @@ export function NewChatSheet({
                     : 'bg-[#171715] border-white/[0.08] text-zinc-400'
                 }`}
               >
-                <Terminal className="w-4 h-4" />
-                claude
+                <AgentIcon agent="claude" className="w-4 h-4" />
+                Claude Code
               </button>
             </div>
           </div>
@@ -506,29 +509,40 @@ export function NewChatSheet({
             )}
           </div>
 
-          <div className="rounded-xl bg-[#171715] border border-white/[0.06] px-3 py-2.5">
-            <div className="flex flex-wrap items-center gap-1.5">
-              <span className="text-[11px] font-medium text-zinc-500 mr-0.5">Mode</span>
-              <button
-                type="button"
-                onClick={() => applyPreset('full')}
-                className={pillClass(preset === 'full')}
-              >
-                Full
-              </button>
-              <button
-                type="button"
-                onClick={() => applyPreset('lite')}
-                className={pillClass(preset === 'lite')}
-              >
-                Lite
-              </button>
-              {preset === 'custom' && (
-                <span className={pillClass(true)}>Custom</span>
+          <div className="rounded-xl bg-[#171715] border border-white/[0.06] p-3 space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5">
+                <span className="text-[11px] font-medium text-zinc-400 mr-0.5">Mode</span>
+                <button
+                  type="button"
+                  onClick={() => applyPreset('full')}
+                  className={pillClass(preset === 'full')}
+                >
+                  Full
+                </button>
+                <button
+                  type="button"
+                  onClick={() => applyPreset('lite')}
+                  className={pillClass(preset === 'lite')}
+                >
+                  Lite
+                </button>
+                {preset === 'custom' && (
+                  <span className={pillClass(true)}>Custom</span>
+                )}
+              </div>
+              {onGetExtensions && (
+                <button
+                  type="button"
+                  onClick={() => setShowConfigure(true)}
+                  className={pillClass(false)}
+                >
+                  Configure...
+                </button>
               )}
+            </div>
 
-              <span className="text-zinc-600 text-xs px-0.5">·</span>
-
+            <div className="grid grid-cols-2 gap-1.5">
               <button
                 type="button"
                 onClick={() => {
@@ -554,17 +568,6 @@ export function NewChatSheet({
               <button
                 type="button"
                 onClick={() => {
-                  setSafeMode((v) => !v);
-                  setPreset('custom');
-                }}
-                className={pillClass(safeMode)}
-              >
-                Safe
-              </button>
-
-              <button
-                type="button"
-                onClick={() => {
                   setMcpMode((cur) => (cur === 'default' ? 'none' : 'default'));
                   setPreset('custom');
                 }}
@@ -573,15 +576,16 @@ export function NewChatSheet({
                 MCP: {mcpSummary}
               </button>
 
-              {onGetExtensions && (
-                <button
-                  type="button"
-                  onClick={() => setShowConfigure(true)}
-                  className={pillClass(false)}
-                >
-                  Configure...
-                </button>
-              )}
+              <button
+                type="button"
+                onClick={() => {
+                  setSafeMode((v) => !v);
+                  setPreset('custom');
+                }}
+                className={pillClass(safeMode)}
+              >
+                Safe
+              </button>
             </div>
           </div>
 
@@ -615,7 +619,7 @@ export function NewChatSheet({
 
           <button
             type="submit"
-            className="w-full rounded-2xl bg-[#d97757] hover:bg-[#e08364] active:scale-[0.99] py-3.5 text-sm font-semibold text-white transition-all"
+            className="w-full rounded-xl bg-[#d97757] hover:bg-[#e08364] active:scale-[0.99] py-3.5 text-sm font-semibold text-white transition-all"
           >
             Start Chat
           </button>

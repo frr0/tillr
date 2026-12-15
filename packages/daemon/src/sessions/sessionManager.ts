@@ -384,7 +384,9 @@ export class SessionManager {
     if (!session.process) return false;
 
     const targetProc = session.process;
-    // Detach immediately so any subsequent sendMessage spawns a fresh process via --resume
+    // Retire and detach immediately so late error/turn_complete events from the cancelled process
+    // cannot leak into the next turn, and any subsequent sendMessage spawns a fresh process via --resume
+    this.retired.add(targetProc);
     session.process = null;
     targetProc.cancel();
     session.status = 'idle';

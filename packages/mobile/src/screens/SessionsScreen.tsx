@@ -8,7 +8,8 @@ import type {
   QuotaResponse,
   ToggleExtensionRequest,
 } from '@shellgui/shared';
-import { Plus, RefreshCw, Settings, Folder, Search, Sparkles, Terminal, ChevronDown, Check, X } from 'lucide-react';
+import { Plus, RefreshCw, Settings, Folder, Search, ChevronDown, Check, X } from 'lucide-react';
+import { AgentIcon } from '../components/AgentIcon';
 import { NewChatSheet } from '../components/NewChatSheet';
 import { HomeQuotaBar } from '../components/QuotaStrip';
 
@@ -129,7 +130,7 @@ export function SessionsScreen({
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder="Search chats or projects..."
-            className="w-full rounded-2xl bg-[#21201e] border border-white/[0.06] pl-10 pr-4 py-2.5 text-sm text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-[#d97757]/60 transition-colors"
+            className="w-full rounded-full bg-[#21201e] border border-white/[0.06] pl-10 pr-4 py-2.5 text-sm text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-[#d97757]/60 transition-colors"
           />
         </div>
 
@@ -139,14 +140,29 @@ export function SessionsScreen({
               <button
                 key={chip}
                 type="button"
+                aria-label={chip === 'all' ? 'All' : chip}
+                title={chip === 'all' ? 'All' : chip === 'agy' ? 'Antigravity' : 'Claude Code'}
                 onClick={() => setFilter(chip)}
-                className={`px-3 py-1.5 rounded-full text-xs font-medium transition-all ${
+                className={`inline-flex items-center justify-center px-3 py-1.5 rounded-full text-xs font-medium transition-all ${
                   filter === chip
                     ? 'bg-[#d97757] text-white shadow-sm shadow-[#d97757]/20'
                     : 'bg-[#21201e] text-zinc-400 border border-white/[0.06] hover:text-zinc-200'
                 }`}
               >
-                {chip === 'all' ? 'All' : chip}
+                {chip === 'all' ? (
+                  'All'
+                ) : (
+                  <AgentIcon
+                    agent={chip}
+                    className={`w-3.5 h-3.5 ${
+                      filter === chip
+                        ? 'text-white'
+                        : chip === 'agy'
+                          ? 'text-sky-300'
+                          : 'text-[#e8967a]'
+                    }`}
+                  />
+                )}
               </button>
             ))}
           </div>
@@ -172,7 +188,7 @@ export function SessionsScreen({
       </div>
 
       {error && (
-        <div className="mx-4 mb-2 rounded-2xl bg-red-500/12 border border-red-500/25 px-3.5 py-2.5 text-xs text-red-300">
+        <div className="mx-4 mb-2 rounded-full bg-red-500/12 border border-red-500/25 px-3.5 py-2.5 text-xs text-red-300">
           {error}
         </div>
       )}
@@ -193,23 +209,18 @@ export function SessionsScreen({
               key={`${conv.agent}-${conv.id}`}
               type="button"
               onClick={() => onOpenConversation(conv)}
-              className="w-full text-left rounded-2xl bg-[#21201e] hover:bg-[#272623] active:scale-[0.985] border border-white/[0.06] px-4 py-3.5 transition-all space-y-2"
+              className="w-full text-left rounded-[28px] bg-[#21201e] hover:bg-[#272623] active:scale-[0.985] border border-white/[0.06] px-5 py-3.5 transition-all space-y-2"
             >
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2 min-w-0">
                   <span
-                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold uppercase tracking-wide shrink-0 ${
-                      conv.agent === 'agy'
-                        ? 'bg-sky-500/15 text-sky-300 ring-1 ring-inset ring-sky-400/20'
-                        : 'bg-[#d97757]/15 text-[#e8967a] ring-1 ring-inset ring-[#d97757]/25'
+                    aria-label={conv.agent}
+                    title={conv.agent === 'agy' ? 'Antigravity' : 'Claude Code'}
+                    className={`inline-flex items-center justify-center shrink-0 ${
+                      conv.agent === 'agy' ? 'text-sky-300' : 'text-[#e8967a]'
                     }`}
                   >
-                    {conv.agent === 'agy' ? (
-                      <Sparkles className="w-2.5 h-2.5" />
-                    ) : (
-                      <Terminal className="w-2.5 h-2.5" />
-                    )}
-                    {conv.agent}
+                    <AgentIcon agent={conv.agent} className="w-4 h-4" />
                   </span>
                   <span className="inline-flex items-center gap-1 text-xs text-zinc-400 truncate">
                     <Folder className="w-3 h-3 text-zinc-500 shrink-0" />
@@ -244,7 +255,7 @@ export function SessionsScreen({
           <button
             type="button"
             onClick={() => setShowAllHistory(true)}
-            className="w-full py-2.5 rounded-2xl bg-[#21201e] hover:bg-[#272623] border border-white/[0.06] text-xs font-medium text-zinc-400 transition-colors"
+            className="w-full py-2.5 rounded-full bg-[#21201e] hover:bg-[#272623] border border-white/[0.06] text-xs font-medium text-zinc-400 transition-colors"
           >
             Show older ({hiddenCount} more)
           </button>
@@ -271,7 +282,7 @@ export function SessionsScreen({
           aria-label="Filter by project"
           className="fixed inset-0 z-50 flex items-end bg-black/60 backdrop-blur-xs"
         >
-          <div className="w-full max-w-lg mx-auto rounded-t-3xl bg-[#21201e] border-t border-white/[0.08] px-5 pt-3 pb-6 safe-bottom space-y-3.5 shadow-2xl">
+          <div className="w-full max-w-lg mx-auto rounded-t-[28px] bg-[#21201e] border-t border-white/[0.08] px-5 pt-3 pb-6 safe-bottom space-y-3.5 shadow-2xl">
             <div className="w-10 h-1 rounded-full bg-zinc-700 mx-auto" />
             <div className="flex items-center justify-between">
               <h2 className="text-base font-semibold text-[#f4f3ee]">Filter by Project</h2>
@@ -292,11 +303,11 @@ export function SessionsScreen({
                 value={projectSearch}
                 onChange={(e) => setProjectSearch(e.target.value)}
                 placeholder="Search project..."
-                className="w-full rounded-xl bg-[#171715] border border-white/[0.08] pl-10 pr-3.5 py-2.5 text-sm text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-[#d97757]/60"
+                className="w-full rounded-full bg-[#171715] border border-white/[0.08] pl-10 pr-3.5 py-2.5 text-sm text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-[#d97757]/60"
               />
             </div>
 
-            <div className="max-h-64 overflow-y-auto rounded-xl bg-[#171715] border border-white/[0.06] divide-y divide-white/[0.04]">
+            <div className="max-h-64 overflow-y-auto rounded-[24px] bg-[#171715] border border-white/[0.06] divide-y divide-white/[0.04]">
               <button
                 type="button"
                 onClick={() => {

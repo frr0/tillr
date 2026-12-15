@@ -38,14 +38,14 @@ function CodeBlock({ className, children }: { className?: string; children?: Rea
   };
 
   return (
-    <div className="my-2.5 rounded-xl overflow-hidden border border-zinc-800 bg-[#0f0f0e]">
-      <div className="flex items-center justify-between px-3 py-1.5 bg-[#1b1b19] border-b border-zinc-800 text-[11px] text-zinc-400">
+    <div className="my-2.5 rounded-[24px] overflow-hidden border border-zinc-800 bg-[#0f0f0e]">
+      <div className="flex items-center justify-between px-4 py-1.5 bg-[#1b1b19] border-b border-zinc-800 text-[11px] text-zinc-400">
         <span className="font-mono">{lang ?? 'code'}</span>
         <button
           type="button"
           onClick={handleCopy}
           aria-label="Copy code"
-          className="inline-flex items-center gap-1 text-zinc-300 hover:text-white py-0.5 px-1.5 rounded"
+          className="inline-flex items-center gap-1 text-zinc-300 hover:text-white py-0.5 px-2.5 rounded-full hover:bg-white/[0.06]"
         >
           {copied ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
           <span>{copied ? 'Copied' : 'Copy'}</span>
@@ -64,7 +64,7 @@ export function MessageBubble({ message, onSelectOption }: MessageBubbleProps) {
   if (message.role === 'user') {
     return (
       <div className="flex justify-end">
-        <div className="max-w-[85%] space-y-2 rounded-3xl rounded-br-md bg-[#2a2926] border border-white/[0.06] text-[#f4f3ee] px-4 py-2.5 text-[15px] leading-relaxed whitespace-pre-wrap break-words shadow-xs">
+        <div className="max-w-[85%] space-y-2 rounded-[26px] bg-[#2a2926] border border-white/[0.06] text-[#f4f3ee] px-4 py-2.5 text-[15px] leading-relaxed whitespace-pre-wrap break-words shadow-xs">
           {message.images && message.images.length > 0 && (
             <div className="flex flex-wrap gap-1.5">
               {message.images.map((img, i) => (
@@ -72,7 +72,7 @@ export function MessageBubble({ message, onSelectOption }: MessageBubbleProps) {
                   key={`${img.name}-${i}`}
                   src={`data:${img.mimeType};base64,${img.dataBase64}`}
                   alt={img.name}
-                  className="max-h-48 rounded-2xl object-cover border border-white/10"
+                  className="max-h-48 rounded-[20px] object-cover border border-white/10"
                 />
               ))}
             </div>
@@ -86,7 +86,9 @@ export function MessageBubble({ message, onSelectOption }: MessageBubbleProps) {
   return (
     <div className="space-y-2.5 text-[15px] leading-relaxed text-[#ecebe6]">
       {message.thinking && (
-        <div className="rounded-xl bg-[#1a1a18] border border-zinc-800/70 text-xs">
+        <div
+          className={`${showThinking ? 'rounded-[24px]' : 'rounded-full'} overflow-hidden bg-[#1a1a18] border border-zinc-800/70 text-xs`}
+        >
           <button
             type="button"
             onClick={() => setShowThinking((v) => !v)}
@@ -127,7 +129,7 @@ export function MessageBubble({ message, onSelectOption }: MessageBubbleProps) {
                 }
                 return (
                   <code
-                    className="rounded bg-zinc-800/90 px-1.5 py-0.5 text-[13px] font-mono text-amber-200"
+                    className="rounded-full bg-zinc-800/90 px-2 py-0.5 text-[13px] font-mono text-amber-200"
                     {...rest}
                   >
                     {children}
@@ -148,7 +150,7 @@ export function MessageBubble({ message, onSelectOption }: MessageBubbleProps) {
               key={opt.value}
               type="button"
               onClick={() => onSelectOption(opt.value)}
-              className="rounded-xl bg-amber-600/15 hover:bg-amber-600/25 border border-amber-500/40 px-3.5 py-2 text-xs font-medium text-amber-200 transition-colors"
+              className="rounded-full bg-amber-600/15 hover:bg-amber-600/25 border border-amber-500/40 px-3.5 py-2 text-xs font-medium text-amber-200 transition-colors"
             >
               {opt.label}
             </button>

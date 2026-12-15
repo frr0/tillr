@@ -119,7 +119,7 @@ export function QuickTerminalSheet({
                     {entry.command}
                   </div>
                   <span
-                    className={`px-1.5 py-0.5 rounded text-[10px] shrink-0 ${
+                    className={`px-2 py-0.5 rounded-full text-[10px] shrink-0 ${
                       entry.exitCode === 0
                         ? 'bg-emerald-500/15 text-emerald-300'
                         : 'bg-red-500/15 text-red-300'
@@ -129,12 +129,12 @@ export function QuickTerminalSheet({
                   </span>
                 </div>
                 {entry.stdout && (
-                  <pre className="rounded-xl bg-[#0e0e0d] border border-white/[0.05] p-2.5 text-zinc-200 overflow-x-auto whitespace-pre-wrap break-words">
+                  <pre className="rounded-[20px] bg-[#0e0e0d] border border-white/[0.05] p-3 text-zinc-200 overflow-x-auto whitespace-pre-wrap break-words">
                     {entry.stdout}
                   </pre>
                 )}
                 {entry.stderr && (
-                  <pre className="rounded-xl bg-red-950/30 border border-red-500/20 p-2.5 text-red-300 overflow-x-auto whitespace-pre-wrap break-words">
+                  <pre className="rounded-[20px] bg-red-950/30 border border-red-500/20 p-3 text-red-300 overflow-x-auto whitespace-pre-wrap break-words">
                     {entry.stderr}
                   </pre>
                 )}
@@ -164,7 +164,7 @@ export function QuickTerminalSheet({
             autoCapitalize="none"
             autoCorrect="off"
             spellCheck={false}
-            className="flex-1 rounded-2xl bg-[#21201e] border border-white/[0.08] px-3.5 py-2.5 text-xs font-mono text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-[#d97757]/60"
+            className="flex-1 rounded-full bg-[#21201e] border border-white/[0.08] px-3.5 py-2.5 text-xs font-mono text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-[#d97757]/60"
           />
           <button
             type="submit"

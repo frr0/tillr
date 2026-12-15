@@ -21,7 +21,9 @@ export function ToolCallCard({ tool }: ToolCallCardProps) {
   const summary = summarizeInput(tool.input);
 
   return (
-    <div className="rounded-2xl bg-[#21201e] border border-white/[0.06] overflow-hidden text-xs">
+    <div
+      className={`${expanded ? 'rounded-[24px]' : 'rounded-full'} bg-[#21201e] border border-white/[0.06] overflow-hidden text-xs`}
+    >
       <button
         type="button"
         onClick={() => setExpanded((v) => !v)}

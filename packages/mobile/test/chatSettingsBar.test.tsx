@@ -10,11 +10,19 @@ function setup(agent: AgentType, disabled = false) {
     plan: 'Claude Pro',
     models: [{ value: 'haiku', label: 'Haiku 5.5', group: 'Current models' }],
   });
+  const getExtensions = vi.fn().mockResolvedValue({
+    agent,
+    mcps: [
+      { id: 'github', name: 'github', enabled: true },
+      { id: 'memory', name: 'memory', enabled: false },
+    ],
+    plugins: [],
+  });
   const updateSession = vi.fn();
   const onError = vi.fn();
   render(
     <ChatSettingsBar
-      client={{ listModels, updateSession } as unknown as ShellGuiClient}
+      client={{ listModels, getExtensions, updateSession } as unknown as ShellGuiClient}
       sessionId="s1"
       agent={agent}
       initialChrome={false}
@@ -22,7 +30,7 @@ function setup(agent: AgentType, disabled = false) {
       onError={onError}
     />,
   );
-  return { listModels, updateSession, onError };
+  return { listModels, getExtensions, updateSession, onError };
 }
 
 describe('ChatSettingsBar', () => {
@@ -59,5 +67,36 @@ describe('ChatSettingsBar', () => {
     setup('agy', true);
     expect(screen.queryByRole('switch')).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: /default model/i })).toBeDisabled();
+    expect(screen.getByRole('button', { name: /effort: auto/i })).toBeDisabled();
+    expect(screen.getByRole('button', { name: /skills: on/i })).toBeDisabled();
+    expect(screen.getByRole('button', { name: /mcp: default/i })).toBeDisabled();
+  });
+
+  it('cycles effort, toggles skills, and configures MCP mid-chat', async () => {
+    const { getExtensions, updateSession } = setup('agy');
+
+    updateSession.mockResolvedValueOnce({ chrome: false, effort: 'low', disableSkills: false, safeMode: false });
+    fireEvent.click(screen.getByRole('button', { name: /effort: auto/i }));
+    expect(updateSession).toHaveBeenLastCalledWith('s1', { effort: 'low' });
+    expect(await screen.findByRole('button', { name: /effort: low/i })).toBeInTheDocument();
+
+    updateSession.mockResolvedValueOnce({ chrome: false, effort: 'low', disableSkills: true, safeMode: false });
+    fireEvent.click(screen.getByRole('button', { name: /skills: on/i }));
+    expect(updateSession).toHaveBeenLastCalledWith('s1', { disableSkills: true });
+    expect(await screen.findByRole('button', { name: /skills: off/i })).toBeInTheDocument();
+
+    updateSession.mockResolvedValueOnce({
+      chrome: false,
+      effort: 'low',
+      disableSkills: true,
+      safeMode: false,
+      enabledMcps: [],
+    });
+    fireEvent.click(screen.getByRole('button', { name: /mcp: default/i }));
+    expect(getExtensions).toHaveBeenCalledWith('agy');
+    fireEvent.click(await screen.findByRole('button', { name: /^off$/i }));
+    fireEvent.click(screen.getByRole('button', { name: /^apply$/i }));
+    expect(updateSession).toHaveBeenLastCalledWith('s1', { enabledMcps: [] });
+    expect(await screen.findByRole('button', { name: /mcp: off/i })).toBeInTheDocument();
   });
 });

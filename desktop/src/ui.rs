@@ -1,8 +1,8 @@
 use crate::icons;
 use crate::markdown::render_markdown;
 use crate::protocol::{
-    AgentType, ClaudePermissionMode, EffortLevel, MessageRole, SessionStatus, ToolStatus,
-    UpdateSessionRequest,
+    AgentType, ClaudePermissionMode, EffortLevel, MarkNotificationsReadRequest, MessageRole,
+    SessionStatus, ToolStatus, UpdateEnergySettingsRequest, UpdateSessionRequest,
 };
 use crate::state::{
     AgentFilter, Focus, HelmApp, LaunchOptions, LaunchPreset, McpSelectionMode, Modal,
@@ -70,6 +70,21 @@ impl eframe::App for HelmApp {
                 .show(ctx, |ui| draw_sidebar(self, ui));
         }
 
+        // 2b. Collapsible Right Settings Sidebar (APK-style)
+        if self.show_right_sidebar {
+            egui::SidePanel::right("settings_sidebar")
+                .resizable(true)
+                .default_width(370.0)
+                .width_range(310.0..=520.0)
+                .frame(
+                    egui::Frame::new()
+                        .fill(theme::BG_SIDEBAR)
+                        .stroke(Stroke::new(1.0_f32, theme::BORDER))
+                        .inner_margin(Margin::symmetric(14, 12)),
+                )
+                .show(ctx, |ui| draw_right_sidebar(self, ui));
+        }
+
         // 3. Main Workspace (Session Header + Centered Chat + Centered Composer)
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(theme::BG_BASE))
@@ -87,6 +102,7 @@ impl eframe::App for HelmApp {
 
                 // Bottom Composer
                 egui::TopBottomPanel::bottom("composer_panel")
+                    .show_separator_line(false)
                     .frame(
                         egui::Frame::new()
                             .fill(theme::BG_BASE)
@@ -119,6 +135,7 @@ fn handle_keyboard(app: &mut HelmApp, ctx: &egui::Context) {
 
     // Always-active Ctrl/Alt global shortcuts (except when modal handles them)
     let mut toggle_sidebar = false;
+    let mut toggle_right_sidebar = false;
     let mut open_new = false;
     let mut open_palette = false;
     let mut open_model = false;
@@ -194,6 +211,26 @@ fn handle_keyboard(app: &mut HelmApp, ctx: &egui::Context) {
                 i.consume_key(egui::Modifiers::COMMAND, Key::B);
             }
         }
+        let alt_s = i.events.iter().any(|ev| {
+            matches!(
+                ev,
+                egui::Event::Key {
+                    key: Key::S,
+                    pressed: true,
+                    modifiers,
+                    ..
+                } if modifiers.alt || i.modifiers.alt
+            )
+        });
+        if alt_s && app.modal.is_none() {
+            toggle_right_sidebar = true;
+            i.events.retain(|ev| {
+                !matches!(
+                    ev,
+                    egui::Event::Key { key: Key::S, .. } | egui::Event::Text(_)
+                )
+            });
+        }
         if i.modifiers.command && i.key_pressed(Key::N) {
             open_new = true;
         }
@@ -233,6 +270,10 @@ fn handle_keyboard(app: &mut HelmApp, ctx: &egui::Context) {
         }
         return;
     }
+    if toggle_right_sidebar && app.modal.is_none() {
+        app.toggle_right_sidebar();
+        return;
+    }
     if open_new {
         app.go_home();
         return;
@@ -262,7 +303,7 @@ fn handle_keyboard(app: &mut HelmApp, ctx: &egui::Context) {
     }
 
     // Escape handling when no modal is open
-    if escape && app.modal.is_none() {
+    if escape && app.modal.is_none() && !app.home_folder_popup_was_open {
         app.pending_key = None;
         if wants_text {
             ctx.memory_mut(|m| {
@@ -279,25 +320,38 @@ fn handle_keyboard(app: &mut HelmApp, ctx: &egui::Context) {
             app.sidebar_search.clear();
             app.selected_conv_idx = 0;
             return;
+        } else if app.show_right_sidebar {
+            app.close_right_sidebar();
+            return;
         }
     }
 
-    // If a modal is open or user is typing in a TextEdit, skip single-key LazyHelm navigation
-    if app.modal.is_some() || wants_text {
+    // If a modal or folder picker popup is open, or user is typing in a TextEdit,
+    // skip single-key LazyHelm navigation
+    if app.modal.is_some() || app.home_folder_popup_was_open || wants_text {
         return;
     }
 
     // LazyHelm Vim/Normal-mode keyboard handling
     let events: Vec<egui::Event> = ctx.input(|i| i.events.clone());
+    let mut consumed_slash = false;
     for ev in events {
         match ev {
             egui::Event::Text(ref t) => {
                 // Handle layout-independent punctuation like '/' and '?'
                 if t == "/" {
                     app.pending_key = None;
-                    app.show_sidebar = true;
-                    app.focus = Focus::Sidebar;
-                    app.focus_sidebar_search = true;
+                    consumed_slash = true;
+                    if app.focus == Focus::Sidebar {
+                        app.show_sidebar = true;
+                        app.focus_sidebar_search = true;
+                    } else if app.active_session.is_none() {
+                        app.open_home_folder_popup = true;
+                    } else {
+                        app.show_sidebar = true;
+                        app.focus = Focus::Sidebar;
+                        app.focus_sidebar_search = true;
+                    }
                     continue;
                 }
                 if t == "?" {
@@ -316,6 +370,12 @@ fn handle_keyboard(app: &mut HelmApp, ctx: &egui::Context) {
             }
             _ => {}
         }
+    }
+    if consumed_slash {
+        ctx.input_mut(|i| {
+            i.events
+                .retain(|ev| !matches!(ev, egui::Event::Text(t) if t == "/"));
+        });
     }
 }
 
@@ -465,8 +525,7 @@ fn handle_normal_key(app: &mut HelmApp, key: Key, mods: egui::Modifiers) {
                 return;
             }
             Key::S => {
-                app.fetch_system();
-                app.modal = Some(Modal::SystemDetail);
+                app.toggle_right_sidebar();
                 return;
             }
             Key::U => {
@@ -649,9 +708,9 @@ fn draw_sidebar(app: &mut HelmApp, ui: &mut Ui) {
                 ui.spacing_mut().item_spacing.x = 6.0;
                 icons::draw_icon(ui, 12.0, theme::ACCENT, icons::paint_dot);
                 ui.label(
-                    RichText::new("HELM")
+                    RichText::new("Helm")
                         .strong()
-                        .size(13.0)
+                        .size(13.5)
                         .color(theme::TEXT_PRIMARY),
                 );
             })
@@ -668,45 +727,18 @@ fn draw_sidebar(app: &mut HelmApp, ui: &mut Ui) {
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
 
-            // Helm APK-style rounded-full "+ New" pill CTA (parent is RTL, so label then icon renders as "+ New")
-            let new_btn_id = ui.make_persistent_id("sidebar_new_chat_btn");
-            let new_hovered = ui.ctx().memory(|m| m.area_rect(new_btn_id).is_some())
-                || ui.rect_contains_pointer(
-                    ui.ctx()
-                        .data(|d| d.get_temp::<egui::Rect>(new_btn_id))
-                        .unwrap_or(egui::Rect::NOTHING),
-                );
-            let btn_resp = egui::Frame::new()
-                .fill(if new_hovered {
-                    theme::ACCENT_HOVER
-                } else {
-                    theme::ACCENT
-                })
-                .stroke(Stroke::new(1.0_f32, theme::RING_SUBTLE))
-                .corner_radius(CornerRadius::same(255))
-                .inner_margin(Margin::symmetric(13, 5))
-                .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 5.0;
-                        ui.label(
-                            RichText::new("New")
-                                .strong()
-                                .size(12.0)
-                                .color(Color32::WHITE),
-                        );
-                        icons::draw_icon(ui, 12.0, Color32::WHITE, icons::paint_plus);
-                    });
-                })
-                .response
-                .interact(Sense::click())
-                .on_hover_text("New Chat (n / Ctrl+N)");
-            ui.ctx()
-                .data_mut(|d| d.insert_temp(new_btn_id, btn_resp.rect));
-            if btn_resp.hovered() {
-                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-            }
-            if btn_resp.clicked() {
-                app.go_home();
+            if icons::icon_button(
+                ui,
+                26.0,
+                theme::BG_ELEVATED,
+                "Hide Sidebar (b / Ctrl+B)",
+                icons::paint_sidebar,
+                theme::TEXT_MUTED,
+                theme::TEXT_PRIMARY,
+            )
+            .clicked()
+            {
+                app.toggle_sidebar();
             }
 
             if icons::icon_button(
@@ -741,59 +773,67 @@ fn draw_sidebar(app: &mut HelmApp, ui: &mut Ui) {
                 theme::BORDER
             },
         ))
-        .corner_radius(CornerRadius::same(14))
+        .corner_radius(CornerRadius::same(theme::RADIUS_LG))
         .inner_margin(Margin::symmetric(10, 6))
         .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 7.0;
-                icons::draw_icon(ui, 13.0, theme::TEXT_DIM, icons::paint_search);
-                let has_clear = !app.sidebar_search.is_empty();
-                let w = (ui.available_width() - if has_clear { 20.0 } else { 0.0 }).max(40.0);
-                let resp = ui.add_sized(
-                    vec2(w, 18.0),
-                    TextEdit::singleline(&mut app.sidebar_search)
-                        .id(search_id)
-                        .frame(false)
-                        .hint_text("Search chats or projects..."),
-                );
-                if app.focus_sidebar_search {
-                    resp.request_focus();
-                    app.focus_sidebar_search = false;
-                }
-                if resp.changed() {
-                    app.selected_conv_idx = 0;
-                }
-                if resp.has_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
-                    resp.surrender_focus();
-                    app.focus = Focus::Sidebar;
-                }
-                if has_clear
-                    && icons::icon_button(
-                        ui,
-                        18.0,
-                        theme::BG_ELEVATED,
-                        "Clear",
-                        icons::paint_close,
-                        theme::TEXT_DIM,
-                        theme::TEXT_PRIMARY,
-                    )
-                    .clicked()
-                {
-                    app.sidebar_search.clear();
-                    app.selected_conv_idx = 0;
-                }
-            });
+            let row_h = (ui.text_style_height(&egui::TextStyle::Body) + 4.0).max(22.0);
+            ui.allocate_ui_with_layout(
+                vec2(ui.available_width(), row_h),
+                Layout::left_to_right(Align::Center),
+                |ui| {
+                    ui.spacing_mut().item_spacing.x = 7.0;
+                    icons::draw_icon(ui, 13.0, theme::TEXT_DIM, icons::paint_search);
+                    let has_clear = !app.sidebar_search.is_empty();
+                    let w = (ui.available_width() - if has_clear { 20.0 } else { 0.0 }).max(40.0);
+                    let resp = ui.add_sized(
+                        vec2(w, row_h),
+                        TextEdit::singleline(&mut app.sidebar_search)
+                            .id(search_id)
+                            .frame(false)
+                            .vertical_align(Align::Center)
+                            .hint_text(
+                                RichText::new("Search chats or projects...").color(theme::TEXT_DIM),
+                            ),
+                    );
+                    if app.focus_sidebar_search {
+                        resp.request_focus();
+                        app.focus_sidebar_search = false;
+                    }
+                    if resp.changed() {
+                        app.selected_conv_idx = 0;
+                    }
+                    if resp.has_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+                        resp.surrender_focus();
+                        app.focus = Focus::Sidebar;
+                    }
+                    if has_clear
+                        && icons::icon_button(
+                            ui,
+                            18.0,
+                            theme::BG_ELEVATED,
+                            "Clear",
+                            icons::paint_close,
+                            theme::TEXT_DIM,
+                            theme::TEXT_PRIMARY,
+                        )
+                        .clicked()
+                    {
+                        app.sidebar_search.clear();
+                        app.selected_conv_idx = 0;
+                    }
+                },
+            );
         });
 
     ui.add_space(8.0);
 
-    // Helm APK-style Pill Agent Filter Chips
+    // Agent Filter Chips (All + brand icons)
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 6.0;
-        for (filter, label) in [
-            (AgentFilter::All, "All"),
-            (AgentFilter::Agy, "agy"),
-            (AgentFilter::Claude, "claude"),
+        for (filter, label, tip) in [
+            (AgentFilter::All, "All", "Show all conversations"),
+            (AgentFilter::Agy, "agy", "Filter: Antigravity (agy)"),
+            (AgentFilter::Claude, "claude", "Filter: Claude Code"),
         ] {
             let selected = app.agent_filter == filter;
             let chip_id = ui.make_persistent_id(("agent_chip", label));
@@ -819,24 +859,43 @@ fn draw_sidebar(app: &mut HelmApp, ui: &mut Ui) {
                 } else {
                     Stroke::new(1.0_f32, theme::BORDER)
                 })
-                .corner_radius(CornerRadius::same(255))
-                .inner_margin(Margin::symmetric(13, 5))
-                .show(ui, |ui| {
-                    ui.label(
-                        RichText::new(label)
-                            .size(11.5)
-                            .strong()
-                            .color(if selected {
-                                Color32::WHITE
-                            } else if hovered {
-                                theme::TEXT_PRIMARY
-                            } else {
-                                theme::TEXT_MUTED
-                            }),
-                    );
+                .corner_radius(CornerRadius::same(theme::RADIUS_MD))
+                .inner_margin(Margin::symmetric(11, 5))
+                .show(ui, |ui| match filter {
+                    AgentFilter::All => {
+                        ui.label(
+                            RichText::new("All")
+                                .size(11.5)
+                                .strong()
+                                .color(if selected {
+                                    Color32::WHITE
+                                } else if hovered {
+                                    theme::TEXT_PRIMARY
+                                } else {
+                                    theme::TEXT_MUTED
+                                }),
+                        );
+                    }
+                    AgentFilter::Agy => {
+                        let col = if selected {
+                            Color32::WHITE
+                        } else {
+                            theme::AGY
+                        };
+                        icons::draw_icon(ui, 14.0, col, icons::paint_agy_logo);
+                    }
+                    AgentFilter::Claude => {
+                        let col = if selected {
+                            Color32::WHITE
+                        } else {
+                            theme::CLAUDE
+                        };
+                        icons::draw_icon(ui, 14.0, col, icons::paint_claude_logo);
+                    }
                 })
                 .response
-                .interact(Sense::click());
+                .interact(Sense::click())
+                .on_hover_text(tip);
             ui.ctx().data_mut(|d| d.insert_temp(chip_id, resp.rect));
             if resp.hovered() {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -879,15 +938,24 @@ fn draw_sidebar(app: &mut HelmApp, ui: &mut Ui) {
                 let is_active = active_cid.as_deref() == Some(conv.id.as_str());
                 let is_selected = sidebar_focused && idx == app.selected_conv_idx;
 
+                let row_id = ui.make_persistent_id(("sidebar_conv_row", conv.id.as_str()));
+                let row_hovered = ui.rect_contains_pointer(
+                    ui.ctx()
+                        .data(|d| d.get_temp::<egui::Rect>(row_id))
+                        .unwrap_or(egui::Rect::NOTHING),
+                );
+
                 let fill = if is_active {
                     theme::BG_ELEVATED
-                } else if is_selected {
+                } else if is_selected || row_hovered {
                     theme::BG_SURFACE
                 } else {
                     Color32::TRANSPARENT
                 };
-                let stroke = if is_selected && !is_active {
+                let stroke = if is_active {
                     Stroke::new(1.0_f32, theme::BORDER_STRONG)
+                } else if is_selected || row_hovered {
+                    Stroke::new(1.0_f32, theme::BORDER)
                 } else {
                     Stroke::NONE
                 };
@@ -895,12 +963,12 @@ fn draw_sidebar(app: &mut HelmApp, ui: &mut Ui) {
                 let frame_resp = egui::Frame::new()
                     .fill(fill)
                     .stroke(stroke)
-                    .corner_radius(CornerRadius::same(12))
+                    .corner_radius(CornerRadius::same(14))
                     .inner_margin(Margin {
-                        left: 10,
-                        right: 8,
-                        top: 7,
-                        bottom: 7,
+                        left: 12,
+                        right: 12,
+                        top: 8,
+                        bottom: 8,
                     })
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width());
@@ -911,25 +979,13 @@ fn draw_sidebar(app: &mut HelmApp, ui: &mut Ui) {
                             } else if app.has_unread_conversation(&conv.id) {
                                 icons::draw_icon(ui, 8.0, theme::ACCENT, icons::paint_dot);
                             }
-                            let (badge_fg, badge_bg, badge_ring) = match conv.agent {
-                                AgentType::Agy => (theme::AGY, theme::AGY_BG, theme::AGY_RING),
-                                AgentType::Claude => {
-                                    (theme::CLAUDE, theme::CLAUDE_BG, theme::CLAUDE_RING)
-                                }
+                            let badge_fg = match conv.agent {
+                                AgentType::Agy => theme::AGY,
+                                AgentType::Claude => theme::CLAUDE,
                             };
-                            egui::Frame::new()
-                                .fill(badge_bg)
-                                .stroke(Stroke::new(1.0_f32, badge_ring))
-                                .corner_radius(CornerRadius::same(255))
-                                .inner_margin(Margin::symmetric(7, 2))
-                                .show(ui, |ui| {
-                                    ui.label(
-                                        RichText::new(conv.agent.label().to_uppercase())
-                                            .size(9.5)
-                                            .strong()
-                                            .color(badge_fg),
-                                    );
-                                });
+                            icons::draw_icon(ui, 15.0, badge_fg, |p, r, c| {
+                                icons::paint_agent_logo(conv.agent, p, r, c);
+                            });
                             ui.add(
                                 egui::Label::new(
                                     RichText::new(&conv.title)
@@ -956,18 +1012,8 @@ fn draw_sidebar(app: &mut HelmApp, ui: &mut Ui) {
                         );
                     });
 
-                // Subtle left accent bar on active conversation
-                if is_active {
-                    let r = frame_resp.response.rect;
-                    let bar = egui::Rect::from_min_max(
-                        pos2(r.left() + 1.0, r.top() + 6.0),
-                        pos2(r.left() + 3.5, r.bottom() - 6.0),
-                    );
-                    ui.painter()
-                        .rect_filled(bar, CornerRadius::same(2), theme::ACCENT);
-                }
-
                 let resp = frame_resp.response.interact(Sense::click());
+                ui.ctx().data_mut(|d| d.insert_temp(row_id, resp.rect));
                 if resp.hovered() {
                     ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                 }
@@ -1003,7 +1049,7 @@ fn draw_sidebar(app: &mut HelmApp, ui: &mut Ui) {
                         theme::BG_SURFACE
                     })
                     .stroke(Stroke::new(1.0_f32, theme::BORDER))
-                    .corner_radius(CornerRadius::same(255))
+                    .corner_radius(CornerRadius::same(theme::RADIUS_MD))
                     .inner_margin(Margin::symmetric(14, 8))
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width());
@@ -1060,23 +1106,13 @@ fn draw_session_header(app: &mut HelmApp, ui: &mut Ui) {
         }
 
         if let Some(ref s) = app.active_session.clone() {
-            let (badge_fg, badge_bg, badge_ring) = match s.agent {
-                AgentType::Agy => (theme::AGY, theme::AGY_BG, theme::AGY_RING),
-                AgentType::Claude => (theme::CLAUDE, theme::CLAUDE_BG, theme::CLAUDE_RING),
+            let badge_fg = match s.agent {
+                AgentType::Agy => theme::AGY,
+                AgentType::Claude => theme::CLAUDE,
             };
-            egui::Frame::new()
-                .fill(badge_bg)
-                .stroke(Stroke::new(1.0_f32, badge_ring))
-                .corner_radius(CornerRadius::same(255))
-                .inner_margin(Margin::symmetric(10, 4))
-                .show(ui, |ui| {
-                    ui.label(
-                        RichText::new(s.agent.label().to_uppercase())
-                            .size(10.5)
-                            .strong()
-                            .color(badge_fg),
-                    );
-                });
+            icons::draw_icon(ui, 16.0, badge_fg, |p, r, c| {
+                icons::paint_agent_logo(s.agent, p, r, c);
+            });
 
             let proj = std::path::Path::new(&s.cwd)
                 .file_name()
@@ -1097,212 +1133,26 @@ fn draw_session_header(app: &mut HelmApp, ui: &mut Ui) {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
 
-                // Model picker pill (Helm APK ChatSettingsBar style)
-                let model_label = s.model.as_deref().unwrap_or("Default model");
-                let model_id = ui.make_persistent_id("header_model_pill");
-                let model_hovered = ui.rect_contains_pointer(
-                    ui.ctx()
-                        .data(|d| d.get_temp::<egui::Rect>(model_id))
-                        .unwrap_or(egui::Rect::NOTHING),
-                );
-                let model_resp = egui::Frame::new()
-                    .fill(if model_hovered {
+                if icons::icon_button(
+                    ui,
+                    30.0,
+                    if app.show_right_sidebar {
+                        theme::ACCENT_SOFT
+                    } else {
                         theme::BG_ELEVATED
+                    },
+                    "Impostazioni (Stato PC, Consumi & Connessione)",
+                    icons::paint_settings,
+                    if app.show_right_sidebar {
+                        theme::ACCENT
                     } else {
-                        theme::BG_SURFACE
-                    })
-                    .stroke(Stroke::new(1.0_f32, theme::BORDER_STRONG))
-                    .corner_radius(CornerRadius::same(255))
-                    .inner_margin(Margin::symmetric(12, 5))
-                    .show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 5.0;
-                            ui.label(
-                                RichText::new(model_label)
-                                    .size(12.0)
-                                    .color(theme::TEXT_BODY),
-                            );
-                            icons::draw_icon(
-                                ui,
-                                11.0,
-                                theme::TEXT_MUTED,
-                                icons::paint_chevron_down,
-                            );
-                        });
-                    })
-                    .response
-                    .interact(Sense::click())
-                    .on_hover_text("Switch model (m / Ctrl+M)");
-                ui.ctx()
-                    .data_mut(|d| d.insert_temp(model_id, model_resp.rect));
-                if model_resp.hovered() {
-                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                }
-                if model_resp.clicked() {
-                    app.open_model_picker();
-                }
-
-                // Effort pill (both agy & claude)
-                let effort_label = match s.effort {
-                    Some(e) => format!("Effort: {}", e.label()),
-                    None => "Effort: Auto".to_string(),
-                };
-                let effort_active = s.effort.is_some();
-                let effort_resp = egui::Frame::new()
-                    .fill(if effort_active {
-                        theme::BG_ELEVATED
-                    } else {
-                        theme::BG_SURFACE
-                    })
-                    .stroke(Stroke::new(
-                        1.0_f32,
-                        if effort_active {
-                            theme::ACCENT
-                        } else {
-                            theme::BORDER_STRONG
-                        },
-                    ))
-                    .corner_radius(CornerRadius::same(255))
-                    .inner_margin(Margin::symmetric(10, 5))
-                    .show(ui, |ui| {
-                        ui.label(
-                            RichText::new(effort_label)
-                                .size(11.5)
-                                .color(if effort_active {
-                                    theme::TEXT_PRIMARY
-                                } else {
-                                    theme::TEXT_BODY
-                                }),
-                        );
-                    })
-                    .response
-                    .interact(Sense::click())
-                    .on_hover_text("Cycle reasoning effort (Auto / Low / Med / High)");
-                if effort_resp.hovered() {
-                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                }
-                if effort_resp.clicked() {
-                    app.cycle_session_effort();
-                }
-
-                // Session options & MCP/Plugins pill (both agy & claude)
-                let is_lite = s.disable_skills
-                    || s.safe_mode
-                    || matches!(s.enabled_mcps.as_deref(), Some([]));
-                let opt_label = if s.safe_mode {
-                    "Safe Mode"
-                } else if is_lite {
-                    "Lite"
-                } else {
-                    "MCP & Skills"
-                };
-                let opt_resp = egui::Frame::new()
-                    .fill(if is_lite {
-                        theme::AGY_BG
-                    } else {
-                        theme::BG_SURFACE
-                    })
-                    .stroke(Stroke::new(
-                        1.0_f32,
-                        if is_lite {
-                            theme::AGY
-                        } else {
-                            theme::BORDER_STRONG
-                        },
-                    ))
-                    .corner_radius(CornerRadius::same(255))
-                    .inner_margin(Margin::symmetric(10, 5))
-                    .show(ui, |ui| {
-                        ui.label(
-                            RichText::new(opt_label)
-                                .size(11.5)
-                                .strong()
-                                .color(if is_lite {
-                                    theme::AGY
-                                } else {
-                                    theme::TEXT_BODY
-                                }),
-                        );
-                    })
-                    .response
-                    .interact(Sense::click())
-                    .on_hover_text("Configure effort, skills, MCP servers & plugins");
-                if opt_resp.hovered() {
-                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                }
-                if opt_resp.clicked() {
-                    app.open_extensions_modal(s.agent);
-                }
-
-                // Claude Chrome toggle (Helm APK ChatSettingsBar style)
-                if s.agent == AgentType::Claude {
-                    let chr_id = ui.make_persistent_id("header_chrome_pill");
-                    let chr_hovered = ui.rect_contains_pointer(
-                        ui.ctx()
-                            .data(|d| d.get_temp::<egui::Rect>(chr_id))
-                            .unwrap_or(egui::Rect::NOTHING),
-                    );
-                    let chr_resp = egui::Frame::new()
-                        .fill(if s.chrome {
-                            theme::CLAUDE_BG
-                        } else if chr_hovered {
-                            theme::BG_ELEVATED
-                        } else {
-                            theme::BG_SURFACE
-                        })
-                        .stroke(Stroke::new(
-                            1.0_f32,
-                            if s.chrome {
-                                theme::ACCENT
-                            } else {
-                                theme::BORDER_STRONG
-                            },
-                        ))
-                        .corner_radius(CornerRadius::same(255))
-                        .inner_margin(Margin::symmetric(12, 5))
-                        .show(ui, |ui| {
-                            ui.label(
-                                RichText::new(if s.chrome { "Chrome on" } else { "Chrome off" })
-                                    .size(11.5)
-                                    .color(if s.chrome {
-                                        theme::CLAUDE
-                                    } else {
-                                        theme::TEXT_MUTED
-                                    }),
-                            );
-                        })
-                        .response
-                        .interact(Sense::click())
-                        .on_hover_text("Toggle Chrome MCP (c)");
-                    ui.ctx()
-                        .data_mut(|d| d.insert_temp(chr_id, chr_resp.rect));
-                    if chr_resp.hovered() {
-                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                    }
-                    if chr_resp.clicked() {
-                        app.toggle_claude_chrome();
-                    }
-                }
-
-                // Quota pill (shows Gemini + Claude-in-Gemini-Pro for agy; clickable for full overview)
-                if let Some(ref q) = app.quota {
-                    let (primary_label, five_h, weekly, secondary) = match s.agent {
-                        AgentType::Agy => (
-                            Some("G"),
-                            q.agy.five_hour_remaining,
-                            q.agy.weekly_remaining,
-                            q.agy.secondary.as_ref(),
-                        ),
-                        AgentType::Claude => (
-                            None,
-                            q.claude.five_hour_remaining,
-                            q.claude.weekly_remaining,
-                            None,
-                        ),
-                    };
-                    if draw_quota_pill(ui, primary_label, five_h, weekly, secondary) {
-                        app.modal = Some(Modal::QuotaDetail);
-                    }
+                        theme::TEXT_MUTED
+                    },
+                    theme::TEXT_PRIMARY,
+                )
+                .clicked()
+                {
+                    app.toggle_right_sidebar();
                 }
             });
         } else {
@@ -1314,6 +1164,30 @@ fn draw_session_header(app: &mut HelmApp, ui: &mut Ui) {
                     .color(theme::TEXT_PRIMARY),
             );
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+
+                if icons::icon_button(
+                    ui,
+                    30.0,
+                    if app.show_right_sidebar {
+                        theme::ACCENT_SOFT
+                    } else {
+                        theme::BG_ELEVATED
+                    },
+                    "Impostazioni (Stato PC, Consumi & Connessione)",
+                    icons::paint_settings,
+                    if app.show_right_sidebar {
+                        theme::ACCENT
+                    } else {
+                        theme::TEXT_MUTED
+                    },
+                    theme::TEXT_PRIMARY,
+                )
+                .clicked()
+                {
+                    app.toggle_right_sidebar();
+                }
+
                 let pal_resp = egui::Frame::new()
                     .fill(theme::BG_SURFACE)
                     .stroke(Stroke::new(1.0_f32, theme::BORDER))
@@ -1334,27 +1208,6 @@ fn draw_session_header(app: &mut HelmApp, ui: &mut Ui) {
                 if pal_resp.clicked() {
                     app.open_command_palette();
                 }
-                ui.add_space(6.0);
-                let ext_resp = egui::Frame::new()
-                    .fill(theme::BG_SURFACE)
-                    .stroke(Stroke::new(1.0_f32, theme::BORDER))
-                    .corner_radius(CornerRadius::same(8))
-                    .inner_margin(Margin::symmetric(10, 4))
-                    .show(ui, |ui| {
-                        ui.label(
-                            RichText::new("MCP & Plugins")
-                                .size(11.5)
-                                .color(theme::TEXT_MUTED),
-                        );
-                    })
-                    .response
-                    .interact(Sense::click());
-                if ext_resp.hovered() {
-                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                }
-                if ext_resp.clicked() {
-                    app.open_extensions_modal(AgentType::Agy);
-                }
             });
         }
     });
@@ -1372,6 +1225,7 @@ fn append_span(job: &mut egui::text::LayoutJob, text: &str, size: f32, color: Co
     );
 }
 
+#[allow(dead_code)]
 fn draw_quota_pill(
     ui: &mut Ui,
     primary_tag: Option<&str>,
@@ -1411,7 +1265,7 @@ fn draw_quota_pill(
     let resp = egui::Frame::new()
         .fill(theme::BG_SURFACE)
         .stroke(Stroke::new(1.0_f32, theme::BORDER))
-        .corner_radius(CornerRadius::same(14))
+        .corner_radius(CornerRadius::same(theme::RADIUS_LG))
         .inner_margin(Margin::symmetric(10, 4))
         .show(ui, |ui| {
             ui.label(job);
@@ -1587,7 +1441,7 @@ fn draw_chat_messages(app: &mut HelmApp, ui: &mut Ui) {
                                                 theme::BORDER
                                             },
                                         ))
-                                        .corner_radius(CornerRadius::same(10))
+                                        .corner_radius(CornerRadius::same(theme::RADIUS_MD))
                                         .inner_margin(Margin::symmetric(12, 9))
                                         .show(ui, |ui| {
                                             ui.set_width(ui.available_width());
@@ -1640,6 +1494,10 @@ fn draw_chat_messages(app: &mut HelmApp, ui: &mut Ui) {
                                     if trigger_resp.clicked() {
                                         ui.memory_mut(|m| m.toggle_popup(popup_id));
                                     }
+                                    if app.open_home_folder_popup {
+                                        ui.memory_mut(|m| m.open_popup(popup_id));
+                                        app.open_home_folder_popup = false;
+                                    }
 
                                     let mut close_popup = false;
                                     let mut picked_cwd: Option<String> = None;
@@ -1666,50 +1524,66 @@ fn draw_chat_messages(app: &mut HelmApp, ui: &mut Ui) {
                                                         theme::BORDER
                                                     },
                                                 ))
-                                                .corner_radius(CornerRadius::same(8))
+                                                .corner_radius(CornerRadius::same(theme::RADIUS_MD))
                                                 .inner_margin(Margin::symmetric(8, 5))
                                                 .show(ui, |ui| {
-                                                    ui.horizontal(|ui| {
-                                                        ui.spacing_mut().item_spacing.x = 6.0;
-                                                        icons::draw_icon(
-                                                            ui,
-                                                            12.0,
-                                                            theme::TEXT_DIM,
-                                                            icons::paint_search,
-                                                        );
-                                                        let has_clear =
-                                                            !app.home_folder_search.is_empty();
-                                                        let w = (ui.available_width()
-                                                            - if has_clear { 20.0 } else { 0.0 })
-                                                        .max(60.0);
-                                                        let resp = ui.add_sized(
-                                                            vec2(w, 18.0),
-                                                            TextEdit::singleline(
-                                                                &mut app.home_folder_search,
-                                                            )
-                                                            .id(search_id)
-                                                            .frame(false)
-                                                            .hint_text("Search folders..."),
-                                                        );
-                                                        if !app.home_folder_popup_was_open {
-                                                            resp.request_focus();
-                                                        }
-                                                        if has_clear
-                                                            && icons::icon_button(
+                                                    let row_h = (ui.text_style_height(
+                                                        &egui::TextStyle::Body,
+                                                    ) + 4.0)
+                                                        .max(22.0);
+                                                    ui.allocate_ui_with_layout(
+                                                        vec2(ui.available_width(), row_h),
+                                                        Layout::left_to_right(Align::Center),
+                                                        |ui| {
+                                                            ui.spacing_mut().item_spacing.x = 6.0;
+                                                            icons::draw_icon(
                                                                 ui,
-                                                                18.0,
-                                                                theme::BG_ELEVATED,
-                                                                "Clear",
-                                                                icons::paint_close,
+                                                                12.0,
                                                                 theme::TEXT_DIM,
-                                                                theme::TEXT_PRIMARY,
-                                                            )
-                                                            .clicked()
-                                                        {
-                                                            app.home_folder_search.clear();
-                                                            resp.request_focus();
-                                                        }
-                                                    });
+                                                                icons::paint_search,
+                                                            );
+                                                            let has_clear =
+                                                                !app.home_folder_search.is_empty();
+                                                            let w = (ui.available_width()
+                                                                - if has_clear { 20.0 } else { 0.0 })
+                                                            .max(60.0);
+                                                            let resp = ui.add_sized(
+                                                                vec2(w, row_h),
+                                                                TextEdit::singleline(
+                                                                    &mut app.home_folder_search,
+                                                                )
+                                                                .id(search_id)
+                                                                .frame(false)
+                                                                .vertical_align(Align::Center)
+                                                                .hint_text(
+                                                                    RichText::new(
+                                                                        "Search folders...",
+                                                                    )
+                                                                    .color(theme::TEXT_DIM),
+                                                                ),
+                                                            );
+                                                            if !app.home_folder_popup_was_open
+                                                                || !resp.has_focus()
+                                                            {
+                                                                resp.request_focus();
+                                                            }
+                                                            if has_clear
+                                                                && icons::icon_button(
+                                                                    ui,
+                                                                    18.0,
+                                                                    theme::BG_ELEVATED,
+                                                                    "Clear",
+                                                                    icons::paint_close,
+                                                                    theme::TEXT_DIM,
+                                                                    theme::TEXT_PRIMARY,
+                                                                )
+                                                                .clicked()
+                                                            {
+                                                                app.home_folder_search.clear();
+                                                                resp.request_focus();
+                                                            }
+                                                        },
+                                                    );
                                                 });
 
                                             let filtered: Vec<(String, String)> = app
@@ -1755,9 +1629,7 @@ fn draw_chat_messages(app: &mut HelmApp, ui: &mut Ui) {
                                                                 } else {
                                                                     Color32::TRANSPARENT
                                                                 })
-                                                                .corner_radius(CornerRadius::same(
-                                                                    6,
-                                                                ))
+                                                                .corner_radius(CornerRadius::same(theme::RADIUS_SM))
                                                                 .inner_margin(Margin::symmetric(
                                                                     8, 6,
                                                                 ))
@@ -1835,7 +1707,12 @@ fn draw_chat_messages(app: &mut HelmApp, ui: &mut Ui) {
                                     }
                                     if close_popup {
                                         app.home_folder_search.clear();
-                                        ui.memory_mut(|m| m.close_popup());
+                                        ui.memory_mut(|m| {
+                                            if let Some(id) = m.focused() {
+                                                m.surrender_focus(id);
+                                            }
+                                            m.close_popup();
+                                        });
                                     }
                                     let now_open = ui.memory(|m| m.is_popup_open(popup_id));
                                     if app.home_folder_popup_was_open && !now_open {
@@ -1846,7 +1723,8 @@ fn draw_chat_messages(app: &mut HelmApp, ui: &mut Ui) {
                             );
                         });
 
-                        ui.add_space(14.0);
+                        ui.add_space(10.0);
+                        // Compact 2-way segmented agent switcher (replaces the two bulky cards)
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 0.0;
                             if picker_pad > 0.0 {
@@ -1857,212 +1735,158 @@ fn draw_chat_messages(app: &mut HelmApp, ui: &mut Ui) {
                                 Layout::top_down(Align::LEFT),
                                 |ui| {
                                     ui.set_width(picker_w);
-                                    ui.columns(2, |cols| {
-                                        for (idx, (ag, name, desc)) in [
-                                            (AgentType::Agy, "agy", "Antigravity CLI"),
-                                            (AgentType::Claude, "claude", "Claude Code"),
-                                        ]
-                                        .into_iter()
-                                        .enumerate()
-                                        {
-                                            let selected = app.home_agent == ag;
-                                            let card_id = cols[idx].make_persistent_id(format!(
-                                                "launch_agent_card_{idx}"
-                                            ));
-                                            let hovered = cols[idx].rect_contains_pointer(
-                                                cols[idx]
-                                                    .ctx()
-                                                    .data(|d| d.get_temp::<egui::Rect>(card_id))
-                                                    .unwrap_or(egui::Rect::NOTHING),
-                                            );
-                                            let resp = egui::Frame::new()
-                                                .fill(if selected {
-                                                    theme::BG_ELEVATED
-                                                } else if hovered {
-                                                    Color32::from_rgb(36, 35, 33)
-                                                } else {
-                                                    theme::BG_SURFACE
-                                                })
-                                                .stroke(Stroke::new(
-                                                    if selected { 1.5_f32 } else { 1.0_f32 },
-                                                    if selected {
-                                                        Color32::from_rgb(138, 136, 130)
-                                                    } else if hovered {
-                                                        theme::BORDER_STRONG
-                                                    } else {
-                                                        theme::BORDER
-                                                    },
-                                                ))
-                                                .corner_radius(CornerRadius::same(12))
-                                                .inner_margin(Margin::symmetric(16, 14))
-                                                .show(&mut cols[idx], |ui| {
-                                                    ui.spacing_mut().item_spacing.y = 4.0;
-                                                    ui.set_width(ui.available_width());
-                                                    ui.set_min_height(98.0);
-                                                    ui.horizontal(|ui| {
-                                                        ui.spacing_mut().item_spacing.x = 8.0;
-                                                        ui.label(
-                                                            RichText::new(name)
-                                                                .size(15.5)
-                                                                .strong()
-                                                                .color(if selected {
-                                                                    theme::TEXT_PRIMARY
-                                                                } else {
-                                                                    theme::TEXT_BODY
-                                                                }),
-                                                        );
-                                                        if selected {
-                                                            ui.with_layout(
-                                                                Layout::right_to_left(Align::Center),
-                                                                |ui| {
-                                                                    egui::Frame::new()
-                                                                        .fill(theme::BG_SURFACE)
-                                                                        .stroke(Stroke::new(
-                                                                            1.0_f32,
-                                                                            theme::BORDER_STRONG,
-                                                                        ))
-                                                                        .corner_radius(
-                                                                            CornerRadius::same(255),
-                                                                        )
-                                                                        .inner_margin(
-                                                                            Margin::symmetric(8, 2),
-                                                                        )
-                                                                        .show(ui, |ui| {
+                                    egui::Frame::new()
+                                        .fill(theme::BG_SURFACE)
+                                        .stroke(Stroke::new(1.0_f32, theme::BORDER))
+                                        .corner_radius(CornerRadius::same(theme::RADIUS))
+                                        .inner_margin(Margin::same(4))
+                                        .show(ui, |ui| {
+                                            ui.set_width(ui.available_width());
+                                            ui.columns(2, |cols| {
+                                                let fmt_pct = |v: Option<f64>| {
+                                                    v.map(|x| format!("{x:.0}%"))
+                                                        .unwrap_or_else(|| "--".into())
+                                                };
+                                                for (idx, (ag, sub, dot_col, sel_bg, sel_ring)) in [
+                                                    (
+                                                        AgentType::Agy,
+                                                        "Antigravity",
+                                                        theme::AGY,
+                                                        theme::AGY_BG,
+                                                        theme::AGY_RING,
+                                                    ),
+                                                    (
+                                                        AgentType::Claude,
+                                                        "Claude Code",
+                                                        theme::CLAUDE,
+                                                        theme::CLAUDE_BG,
+                                                        theme::CLAUDE_RING,
+                                                    ),
+                                                ]
+                                                .into_iter()
+                                                .enumerate()
+                                                {
+                                                    let selected = app.home_agent == ag;
+                                                    let seg_id = cols[idx].make_persistent_id(
+                                                        format!("launch_agent_seg_{idx}"),
+                                                    );
+                                                    let hovered = cols[idx].rect_contains_pointer(
+                                                        cols[idx]
+                                                            .ctx()
+                                                            .data(|d| {
+                                                                d.get_temp::<egui::Rect>(seg_id)
+                                                            })
+                                                            .unwrap_or(egui::Rect::NOTHING),
+                                                    );
+                                                    let resp = egui::Frame::new()
+                                                        .fill(if selected {
+                                                            sel_bg
+                                                        } else if hovered {
+                                                            theme::BG_ELEVATED
+                                                        } else {
+                                                            Color32::TRANSPARENT
+                                                        })
+                                                        .stroke(Stroke::new(
+                                                            1.0_f32,
+                                                            if selected {
+                                                                sel_ring
+                                                            } else {
+                                                                Color32::TRANSPARENT
+                                                            },
+                                                        ))
+                                                        .corner_radius(CornerRadius::same(
+                                                            theme::RADIUS,
+                                                        ))
+                                                        .inner_margin(Margin::symmetric(12, 8))
+                                                        .show(&mut cols[idx], |ui| {
+                                                            ui.set_width(ui.available_width());
+                                                            ui.horizontal(|ui| {
+                                                                ui.spacing_mut().item_spacing.x =
+                                                                    7.0;
+                                                                icons::draw_icon(
+                                                                    ui,
+                                                                    15.0,
+                                                                    if selected {
+                                                                        dot_col
+                                                                    } else {
+                                                                        theme::TEXT_MUTED
+                                                                    },
+                                                                    |p, r, c| {
+                                                                        icons::paint_agent_logo(
+                                                                            ag, p, r, c,
+                                                                        );
+                                                                    },
+                                                                );
+                                                                ui.label(
+                                                                    RichText::new(sub)
+                                                                        .size(13.0)
+                                                                        .strong()
+                                                                        .color(if selected {
+                                                                            theme::TEXT_PRIMARY
+                                                                        } else {
+                                                                            theme::TEXT_BODY
+                                                                        }),
+                                                                );
+                                                                if let Some(ref q) = app.quota {
+                                                                    let (p5, p7) = match ag {
+                                                                        AgentType::Agy => (
+                                                                            q.agy
+                                                                                .five_hour_remaining,
+                                                                            q.agy.weekly_remaining,
+                                                                        ),
+                                                                        AgentType::Claude => (
+                                                                            q.claude
+                                                                                .five_hour_remaining,
+                                                                            q.claude
+                                                                                .weekly_remaining,
+                                                                        ),
+                                                                    };
+                                                                    ui.with_layout(
+                                                                        Layout::right_to_left(
+                                                                            Align::Center,
+                                                                        ),
+                                                                        |ui| {
                                                                             ui.label(
                                                                                 RichText::new(
-                                                                                    "Active",
+                                                                                    format!(
+                                                                                        "{}/{}",
+                                                                                        fmt_pct(p5),
+                                                                                        fmt_pct(p7),
+                                                                                    ),
                                                                                 )
-                                                                                .size(10.0)
-                                                                                .strong()
-                                                                                .color(
-                                                                                    theme::TEXT_PRIMARY,
-                                                                                ),
+                                                                                .size(10.5)
+                                                                                .color(if selected {
+                                                                                    theme::quota_color(
+                                                                                        p5,
+                                                                                    )
+                                                                                } else {
+                                                                                    theme::TEXT_DIM
+                                                                                }),
                                                                             );
-                                                                        });
-                                                                },
-                                                            );
-                                                        }
-                                                    });
-                                                    ui.add_space(2.0);
-                                                    ui.label(
-                                                        RichText::new(desc)
-                                                            .size(11.5)
-                                                            .color(theme::TEXT_MUTED),
-                                                    );
-                                                    if let Some(ref q) = app.quota {
-                                                        let fmt = |v: Option<f64>| {
-                                                            v.map(|x| format!("{x:.0}%"))
-                                                                .unwrap_or_else(|| "--".into())
-                                                        };
-                                                        ui.add_space(8.0);
-                                                        match ag {
-                                                            AgentType::Agy => {
-                                                                ui.horizontal(|ui| {
-                                                                    ui.spacing_mut()
-                                                                        .item_spacing
-                                                                        .x = 4.0;
-                                                                    ui.label(
-                                                                        RichText::new("Gemini")
-                                                                            .size(10.5)
-                                                                            .color(
-                                                                                theme::TEXT_MUTED,
-                                                                            ),
+                                                                        },
                                                                     );
-                                                                    ui.label(
-                                                                        RichText::new(format!(
-                                                                            "{} / {}",
-                                                                            fmt(q
-                                                                                .agy
-                                                                                .five_hour_remaining),
-                                                                            fmt(q
-                                                                                .agy
-                                                                                .weekly_remaining)
-                                                                        ))
-                                                                        .size(10.5)
-                                                                        .strong()
-                                                                        .color(theme::TEXT_BODY),
-                                                                    );
-                                                                });
-                                                                if let Some(ref sec) =
-                                                                    q.agy.secondary
-                                                                {
-                                                                    ui.horizontal(|ui| {
-                                                                        ui.spacing_mut()
-                                                                            .item_spacing
-                                                                            .x = 4.0;
-                                                                        ui.label(
-                                                                            RichText::new(
-                                                                                "Claude (Pro)",
-                                                                            )
-                                                                            .size(10.5)
-                                                                            .color(
-                                                                                theme::TEXT_MUTED,
-                                                                            ),
-                                                                        );
-                                                                        ui.label(
-                                                                            RichText::new(format!(
-                                                                                "{} / {}",
-                                                                                fmt(sec
-                                                                                    .five_hour_remaining),
-                                                                                fmt(sec
-                                                                                    .weekly_remaining)
-                                                                            ))
-                                                                            .size(10.5)
-                                                                            .strong()
-                                                                            .color(theme::TEXT_BODY),
-                                                                        );
-                                                                    });
                                                                 }
-                                                            }
-                                                            AgentType::Claude => {
-                                                                ui.horizontal(|ui| {
-                                                                    ui.spacing_mut()
-                                                                        .item_spacing
-                                                                        .x = 4.0;
-                                                                    ui.label(
-                                                                        RichText::new("5h / 7d")
-                                                                            .size(10.5)
-                                                                            .color(
-                                                                                theme::TEXT_MUTED,
-                                                                            ),
-                                                                    );
-                                                                    ui.label(
-                                                                        RichText::new(format!(
-                                                                            "{} / {}",
-                                                                            fmt(q
-                                                                                .claude
-                                                                                .five_hour_remaining),
-                                                                            fmt(q
-                                                                                .claude
-                                                                                .weekly_remaining)
-                                                                        ))
-                                                                        .size(10.5)
-                                                                        .strong()
-                                                                        .color(theme::TEXT_BODY),
-                                                                    );
-                                                                });
-                                                            }
-                                                        }
+                                                            });
+                                                        })
+                                                        .response
+                                                        .interact(Sense::click());
+                                                    cols[idx].ctx().data_mut(|d| {
+                                                        d.insert_temp(seg_id, resp.rect);
+                                                    });
+                                                    if resp.hovered() {
+                                                        cols[idx].ctx().set_cursor_icon(
+                                                            egui::CursorIcon::PointingHand,
+                                                        );
                                                     }
-                                                })
-                                                .response
-                                                .interact(Sense::click());
-                                            cols[idx]
-                                                .ctx()
-                                                .data_mut(|d| d.insert_temp(card_id, resp.rect));
-                                            if resp.hovered() {
-                                                cols[idx]
-                                                    .ctx()
-                                                    .set_cursor_icon(egui::CursorIcon::PointingHand);
-                                            }
-                                            if resp.double_clicked() {
-                                                launch_empty_agent = Some(ag);
-                                            } else if resp.clicked() {
-                                                app.home_agent = ag;
-                                                app.focus_composer = true;
-                                            }
-                                        }
-                                    });
+                                                    if resp.double_clicked() {
+                                                        launch_empty_agent = Some(ag);
+                                                    } else if resp.clicked() {
+                                                        app.home_agent = ag;
+                                                        app.focus_composer = true;
+                                                    }
+                                                }
+                                            });
+                                        });
                                 },
                             );
                         });
@@ -2108,50 +1932,168 @@ fn draw_chat_messages(app: &mut HelmApp, ui: &mut Ui) {
                 ui.add_space(6.0);
                 let max_bubble_w = (col_w * 0.80).min(640.0);
 
+                // Preload any uncached image textures for user messages (live base64 + history paths)
+                let ctx_clone = ui.ctx().clone();
+                let mut to_load_b64: Vec<(String, String)> = Vec::new();
+                let mut to_load_path: Vec<String> = Vec::new();
+                for msg in &app.messages {
+                    if msg.role != MessageRole::User {
+                        continue;
+                    }
+                    if let Some(ref imgs) = msg.images {
+                        for (idx, img) in imgs.iter().enumerate() {
+                            let key = format!("msg:{}:{}:{}", msg.id, idx, img.name);
+                            if !app.image_textures.contains_key(&key) {
+                                to_load_b64.push((key, img.data_base64.clone()));
+                            }
+                        }
+                    } else {
+                        let (_, paths) = crate::state::extract_attached_image_paths(&msg.text);
+                        for path in paths {
+                            let key = format!("file:{path}");
+                            if !app.image_textures.contains_key(&key) {
+                                to_load_path.push(path);
+                            }
+                        }
+                    }
+                }
+                for (key, b64) in to_load_b64 {
+                    app.get_or_load_image_texture(&ctx_clone, &key, || {
+                        crate::state::decode_base64_bytes(&b64)
+                    });
+                }
+                for path in to_load_path {
+                    let key = format!("file:{path}");
+                    app.get_or_load_image_texture(&ctx_clone, &key, || std::fs::read(&path).ok());
+                }
+
                 for msg in &app.messages {
                     match msg.role {
                         MessageRole::User => {
+                            let (display_text, attached_paths) =
+                                crate::state::extract_attached_image_paths(&msg.text);
                             ui.with_layout(Layout::right_to_left(Align::TOP), |ui| {
                                 egui::Frame::new()
                                     .fill(theme::BG_ELEVATED)
-                                    .corner_radius(CornerRadius::same(16))
+                                    .corner_radius(CornerRadius::same(theme::RADIUS_LG))
                                     .inner_margin(Margin::symmetric(15, 10))
                                     .show(ui, |ui| {
                                         ui.set_max_width(max_bubble_w);
                                         ui.with_layout(Layout::top_down(Align::LEFT), |ui| {
+                                            let mut drew_any_image = false;
                                             if let Some(ref imgs) = msg.images
                                                 && !imgs.is_empty()
                                             {
+                                                drew_any_image = true;
                                                 ui.horizontal_wrapped(|ui| {
-                                                    for img in imgs {
-                                                        egui::Frame::new()
-                                                            .fill(theme::BG_SURFACE)
-                                                            .corner_radius(CornerRadius::same(6))
-                                                            .inner_margin(Margin::symmetric(7, 3))
-                                                            .show(ui, |ui| {
-                                                                ui.horizontal(|ui| {
-                                                                    ui.spacing_mut().item_spacing.x = 5.0;
-                                                                    icons::draw_icon(
-                                                                        ui,
-                                                                        13.0,
-                                                                        theme::AGY,
-                                                                        icons::paint_paperclip,
-                                                                    );
-                                                                    ui.label(
-                                                                        RichText::new(&img.name)
+                                                    ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
+                                                    for (idx, img) in imgs.iter().enumerate() {
+                                                        let key = format!(
+                                                            "msg:{}:{}:{}",
+                                                            msg.id, idx, img.name
+                                                        );
+                                                        if let Some(Some(tex)) =
+                                                            app.image_textures.get(&key)
+                                                        {
+                                                            ui.add(
+                                                                egui::Image::from_texture(tex)
+                                                                    .max_size(vec2(260.0, 200.0))
+                                                                    .corner_radius(
+                                                                        CornerRadius::same(12),
+                                                                    ),
+                                                            )
+                                                            .on_hover_text(&img.name);
+                                                        } else {
+                                                            egui::Frame::new()
+                                                                .fill(theme::BG_SURFACE)
+                                                                .corner_radius(CornerRadius::same(
+                                                                    theme::RADIUS_SM,
+                                                                ))
+                                                                .inner_margin(Margin::symmetric(
+                                                                    7, 3,
+                                                                ))
+                                                                .show(ui, |ui| {
+                                                                    ui.horizontal(|ui| {
+                                                                        ui.spacing_mut()
+                                                                            .item_spacing
+                                                                            .x = 5.0;
+                                                                        icons::draw_icon(
+                                                                            ui,
+                                                                            13.0,
+                                                                            theme::AGY,
+                                                                            icons::paint_paperclip,
+                                                                        );
+                                                                        ui.label(
+                                                                            RichText::new(
+                                                                                &img.name,
+                                                                            )
                                                                             .size(11.5)
                                                                             .color(theme::AGY),
-                                                                    );
+                                                                        );
+                                                                    });
                                                                 });
-                                                            });
+                                                        }
                                                     }
                                                 });
-                                                ui.add_space(4.0);
+                                            } else if !attached_paths.is_empty() {
+                                                drew_any_image = true;
+                                                ui.horizontal_wrapped(|ui| {
+                                                    ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
+                                                    for path in &attached_paths {
+                                                        let key = format!("file:{path}");
+                                                        let fname = std::path::Path::new(path)
+                                                            .file_name()
+                                                            .and_then(|n| n.to_str())
+                                                            .unwrap_or(path);
+                                                        if let Some(Some(tex)) =
+                                                            app.image_textures.get(&key)
+                                                        {
+                                                            ui.add(
+                                                                egui::Image::from_texture(tex)
+                                                                    .max_size(vec2(260.0, 200.0))
+                                                                    .corner_radius(
+                                                                        CornerRadius::same(12),
+                                                                    ),
+                                                            )
+                                                            .on_hover_text(fname);
+                                                        } else {
+                                                            egui::Frame::new()
+                                                                .fill(theme::BG_SURFACE)
+                                                                .corner_radius(CornerRadius::same(
+                                                                    theme::RADIUS_SM,
+                                                                ))
+                                                                .inner_margin(Margin::symmetric(
+                                                                    7, 3,
+                                                                ))
+                                                                .show(ui, |ui| {
+                                                                    ui.horizontal(|ui| {
+                                                                        ui.spacing_mut()
+                                                                            .item_spacing
+                                                                            .x = 5.0;
+                                                                        icons::draw_icon(
+                                                                            ui,
+                                                                            13.0,
+                                                                            theme::AGY,
+                                                                            icons::paint_paperclip,
+                                                                        );
+                                                                        ui.label(
+                                                                            RichText::new(fname)
+                                                                                .size(11.5)
+                                                                                .color(theme::AGY),
+                                                                        );
+                                                                    });
+                                                                });
+                                                        }
+                                                    }
+                                                });
                                             }
-                                            if !msg.text.trim().is_empty() {
+                                            if drew_any_image && !display_text.is_empty() {
+                                                ui.add_space(6.0);
+                                            }
+                                            if !display_text.is_empty() {
                                                 ui.add(
                                                     egui::Label::new(
-                                                        RichText::new(&msg.text)
+                                                        RichText::new(&display_text)
                                                             .size(14.0)
                                                             .color(theme::TEXT_PRIMARY),
                                                     )
@@ -2175,7 +2117,7 @@ fn draw_chat_messages(app: &mut HelmApp, ui: &mut Ui) {
                                         || app.expanded_thinking.contains(&msg.id);
                                     let header_resp = egui::Frame::new()
                                         .fill(theme::BG_SUBTLE)
-                                        .corner_radius(CornerRadius::same(8))
+                                        .corner_radius(CornerRadius::same(theme::RADIUS_MD))
                                         .inner_margin(Margin::symmetric(11, 7))
                                         .show(ui, |ui| {
                                             ui.set_width(ui.available_width());
@@ -2230,7 +2172,7 @@ fn draw_chat_messages(app: &mut HelmApp, ui: &mut Ui) {
                                                 ui.add_space(6.0);
                                                 egui::Frame::new()
                                                     .fill(theme::BG_BASE)
-                                                    .corner_radius(CornerRadius::same(6))
+                                                    .corner_radius(CornerRadius::same(theme::RADIUS_SM))
                                                     .inner_margin(Margin::symmetric(10, 8))
                                                     .show(ui, |ui| {
                                                         ui.set_width(ui.available_width());
@@ -2274,7 +2216,11 @@ fn draw_chat_messages(app: &mut HelmApp, ui: &mut Ui) {
 
                                         let card_resp = egui::Frame::new()
                                             .fill(theme::BG_SUBTLE)
-                                            .corner_radius(CornerRadius::same(8))
+                                            .corner_radius(CornerRadius::same(if open {
+                                                theme::RADIUS_CARD
+                                            } else {
+                                                theme::RADIUS_PILL
+                                            }))
                                             .inner_margin(Margin::symmetric(11, 6))
                                             .show(ui, |ui| {
                                                 ui.set_width(ui.available_width());
@@ -2370,7 +2316,9 @@ fn draw_chat_messages(app: &mut HelmApp, ui: &mut Ui) {
                                                             .join("\n");
                                                         egui::Frame::new()
                                                             .fill(theme::BG_CODE)
-                                                            .corner_radius(CornerRadius::same(6))
+                                                            .corner_radius(CornerRadius::same(
+                                                                theme::RADIUS_CARD,
+                                                            ))
                                                             .inner_margin(Margin::symmetric(10, 8))
                                                             .show(ui, |ui| {
                                                                 ui.set_width(ui.available_width());
@@ -2426,7 +2374,7 @@ fn draw_chat_messages(app: &mut HelmApp, ui: &mut Ui) {
                                             )
                                             .fill(theme::ACCENT_SOFT)
                                             .stroke(Stroke::new(1.0_f32, theme::ACCENT))
-                                            .corner_radius(CornerRadius::same(14));
+                                            .corner_radius(CornerRadius::same(theme::RADIUS_LG));
                                             if ui.add(btn).clicked() {
                                                 selected_option = Some(opt.value.clone());
                                             }
@@ -2442,7 +2390,7 @@ fn draw_chat_messages(app: &mut HelmApp, ui: &mut Ui) {
                 if is_running {
                     egui::Frame::new()
                         .fill(theme::BG_SUBTLE)
-                        .corner_radius(CornerRadius::same(14))
+                        .corner_radius(CornerRadius::same(theme::RADIUS_LG))
                         .inner_margin(Margin::symmetric(12, 7))
                         .show(ui, |ui| {
                             ui.horizontal(|ui| {
@@ -2499,7 +2447,12 @@ fn draw_composer(app: &mut HelmApp, ui: &mut Ui) {
 
     let avail_w = (ui.available_width() - 10.0).max(240.0);
     let col_w = avail_w.min(MAX_CHAT_COL_W);
-    let side_pad = ((avail_w - col_w) * 0.5).max(0.0);
+    let new_btn_w = 82.0;
+    let row_gap = 8.0;
+    let card_w = (col_w - new_btn_w - row_gap).max(180.0);
+    let row_w = card_w + row_gap + new_btn_w;
+    let max_card_left = (avail_w - row_w).max(0.0);
+    let side_pad = ((avail_w - card_w) * 0.5).clamp(0.0, max_card_left);
 
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 0.0;
@@ -2507,32 +2460,154 @@ fn draw_composer(app: &mut HelmApp, ui: &mut Ui) {
             ui.add_space(side_pad);
         }
         ui.allocate_ui_with_layout(
-            vec2(col_w, 0.0),
+            vec2(row_w, 0.0),
             Layout::top_down(Align::LEFT),
             |ui| {
-                ui.set_width(col_w);
-                ui.set_max_width(col_w);
+                ui.set_width(row_w);
+                ui.set_max_width(row_w);
 
-            // Pending image chips
+            // Queued messages banner (when user sends while agent is running)
+            if !app.queued_messages.is_empty() {
+                let mut remove_q_idx = None;
+                let mut send_now_clicked = false;
+                egui::Frame::new()
+                    .fill(theme::BG_SUBTLE)
+                    .stroke(Stroke::new(1.0_f32, theme::BORDER_STRONG))
+                    .corner_radius(CornerRadius::same(theme::RADIUS_CARD))
+                    .inner_margin(Margin::symmetric(12, 8))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 8.0;
+                            ui.label(
+                                RichText::new(format!("Queued ({})", app.queued_messages.len()))
+                                    .size(11.5)
+                                    .strong()
+                                    .color(theme::AMBER_SOFT),
+                            );
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                let send_now_btn = egui::Frame::new()
+                                    .fill(theme::ACCENT_SOFT)
+                                    .stroke(Stroke::new(1.0_f32, theme::ACCENT))
+                                    .corner_radius(CornerRadius::same(theme::RADIUS_SM))
+                                    .inner_margin(Margin::symmetric(8, 3))
+                                    .show(ui, |ui| {
+                                        ui.label(
+                                            RichText::new("Send now · Ctrl+Enter")
+                                                .size(11.0)
+                                                .strong()
+                                                .color(theme::ACCENT),
+                                        );
+                                    })
+                                    .response
+                                    .interact(Sense::click())
+                                    .on_hover_text(
+                                        "Interrupt current turn and send queued message immediately (Ctrl+Enter)",
+                                    );
+                                if send_now_btn.hovered() {
+                                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                                }
+                                if send_now_btn.clicked() {
+                                    send_now_clicked = true;
+                                }
+                            });
+                        });
+                        ui.add_space(4.0);
+                        for (idx, q) in app.queued_messages.iter().enumerate() {
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 6.0;
+                                let preview = if q.text.trim().is_empty() {
+                                    format!("[{} image(s)]", q.images.len())
+                                } else {
+                                    let single_line = q.text.replace('\n', " ");
+                                    let clipped: String = single_line.chars().take(90).collect();
+                                    if single_line.chars().count() > 90 {
+                                        format!("{clipped}...")
+                                    } else {
+                                        clipped
+                                    }
+                                };
+                                ui.label(
+                                    RichText::new(format!("{}. {}", idx + 1, preview))
+                                        .size(12.0)
+                                        .color(theme::TEXT_BODY),
+                                );
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    if icons::icon_button(
+                                        ui,
+                                        18.0,
+                                        theme::BG_ELEVATED,
+                                        "Remove from queue (restores to input if empty)",
+                                        icons::paint_close,
+                                        theme::TEXT_DIM,
+                                        theme::RED,
+                                    )
+                                    .clicked()
+                                    {
+                                        remove_q_idx = Some(idx);
+                                    }
+                                });
+                            });
+                        }
+                    });
+                if let Some(idx) = remove_q_idx {
+                    app.remove_queued_message(idx);
+                }
+                if send_now_clicked {
+                    app.interrupt_and_send_now();
+                }
+                ui.add_space(6.0);
+            }
+
+            // Pending image previews (thumbnail + remove button)
             if !app.pending_images.is_empty() {
+                let ctx_clone = ui.ctx().clone();
+                let to_load: Vec<(String, String)> = app
+                    .pending_images
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(idx, (img, bytes_len))| {
+                        let key = format!("pending:{}:{}:{}", idx, img.name, bytes_len);
+                        if app.image_textures.contains_key(&key) {
+                            None
+                        } else {
+                            Some((key, img.data_base64.clone()))
+                        }
+                    })
+                    .collect();
+                for (key, b64) in to_load {
+                    app.get_or_load_image_texture(&ctx_clone, &key, || {
+                        crate::state::decode_base64_bytes(&b64)
+                    });
+                }
+
                 let mut remove_idx = None;
                 ui.horizontal_wrapped(|ui| {
                     for (idx, (img, bytes_len)) in app.pending_images.iter().enumerate() {
                         let kb = (*bytes_len as f64 / 1024.0).max(0.1);
+                        let key = format!("pending:{}:{}:{}", idx, img.name, bytes_len);
                         egui::Frame::new()
                             .fill(theme::BG_ELEVATED)
                             .stroke(Stroke::new(1.0_f32, theme::BORDER_STRONG))
-                            .corner_radius(CornerRadius::same(8))
-                            .inner_margin(Margin::symmetric(8, 4))
+                            .corner_radius(CornerRadius::same(theme::RADIUS_MD))
+                            .inner_margin(Margin::symmetric(6, 5))
                             .show(ui, |ui| {
                                 ui.horizontal(|ui| {
                                     ui.spacing_mut().item_spacing.x = 6.0;
-                                    icons::draw_icon(
-                                        ui,
-                                        13.0,
-                                        theme::CLAUDE,
-                                        icons::paint_paperclip,
-                                    );
+                                    if let Some(Some(tex)) = app.image_textures.get(&key) {
+                                        ui.add(
+                                            egui::Image::from_texture(tex)
+                                                .max_size(vec2(44.0, 44.0))
+                                                .corner_radius(CornerRadius::same(10)),
+                                        );
+                                    } else {
+                                        icons::draw_icon(
+                                            ui,
+                                            13.0,
+                                            theme::CLAUDE,
+                                            icons::paint_paperclip,
+                                        );
+                                    }
                                     ui.label(
                                         RichText::new(format!("{} ({:.0}KB)", img.name, kb))
                                             .size(11.5)
@@ -2561,149 +2636,567 @@ fn draw_composer(app: &mut HelmApp, ui: &mut Ui) {
                 ui.add_space(6.0);
             }
 
+            // Session settings bar right above the composer (matching Helm APK ChatSettingsBar)
+            if let Some(s) = app.active_session.clone() {
+                let mut open_model = false;
+                let mut cycle_effort = false;
+                let mut toggle_skills = false;
+                let mut open_mcp = false;
+                let mut toggle_chrome = false;
+
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = vec2(6.0, 5.0);
+
+                    // Model selector chip
+                    let model_label = s.model.as_deref().unwrap_or("Default model");
+                    let model_id = ui.make_persistent_id("composer_model_chip");
+                    let model_hovered = ui.rect_contains_pointer(
+                        ui.ctx()
+                            .data(|d| d.get_temp::<egui::Rect>(model_id))
+                            .unwrap_or(egui::Rect::NOTHING),
+                    );
+                    let model_resp = egui::Frame::new()
+                        .fill(if model_hovered {
+                            theme::BG_ELEVATED
+                        } else {
+                            theme::BG_SURFACE
+                        })
+                        .stroke(Stroke::new(1.0_f32, theme::BORDER_STRONG))
+                        .corner_radius(CornerRadius::same(theme::RADIUS_PILL))
+                        .inner_margin(Margin::symmetric(12, 4))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 5.0;
+                                ui.label(
+                                    RichText::new(model_label)
+                                        .size(11.5)
+                                        .color(theme::TEXT_BODY),
+                                );
+                                icons::draw_icon(
+                                    ui,
+                                    10.0,
+                                    theme::TEXT_MUTED,
+                                    icons::paint_chevron_down,
+                                );
+                            });
+                        })
+                        .response
+                        .interact(Sense::click())
+                        .on_hover_text("Switch model (m / Ctrl+M)");
+                    ui.ctx()
+                        .data_mut(|d| d.insert_temp(model_id, model_resp.rect));
+                    if model_resp.hovered() {
+                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                    }
+                    if model_resp.clicked() && !is_running {
+                        open_model = true;
+                    }
+
+                    // Effort chip
+                    let effort_label = match s.effort {
+                        Some(e) => format!("Effort: {}", e.label()),
+                        None => "Effort: Auto".to_string(),
+                    };
+                    let effort_active = s.effort.is_some();
+                    let effort_resp = egui::Frame::new()
+                        .fill(if effort_active {
+                            theme::ACCENT_SOFT
+                        } else {
+                            theme::BG_SURFACE
+                        })
+                        .stroke(Stroke::new(
+                            1.0_f32,
+                            if effort_active {
+                                theme::ACCENT
+                            } else {
+                                theme::BORDER_STRONG
+                            },
+                        ))
+                        .corner_radius(CornerRadius::same(theme::RADIUS_PILL))
+                        .inner_margin(Margin::symmetric(12, 4))
+                        .show(ui, |ui| {
+                            ui.label(
+                                RichText::new(effort_label).size(11.5).color(if effort_active {
+                                    theme::CLAUDE
+                                } else {
+                                    theme::TEXT_BODY
+                                }),
+                            );
+                        })
+                        .response
+                        .interact(Sense::click())
+                        .on_hover_text("Cycle reasoning effort (Auto / Low / Med / High)");
+                    if effort_resp.hovered() {
+                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                    }
+                    if effort_resp.clicked() && !is_running {
+                        cycle_effort = true;
+                    }
+
+                    // Skills toggle chip
+                    let skills_label = if s.disable_skills {
+                        "Skills: Off"
+                    } else {
+                        "Skills: On"
+                    };
+                    let skills_resp = egui::Frame::new()
+                        .fill(if s.disable_skills {
+                            theme::ACCENT_SOFT
+                        } else {
+                            theme::BG_SURFACE
+                        })
+                        .stroke(Stroke::new(
+                            1.0_f32,
+                            if s.disable_skills {
+                                theme::ACCENT
+                            } else {
+                                theme::BORDER_STRONG
+                            },
+                        ))
+                        .corner_radius(CornerRadius::same(theme::RADIUS_PILL))
+                        .inner_margin(Margin::symmetric(12, 4))
+                        .show(ui, |ui| {
+                            ui.label(
+                                RichText::new(skills_label)
+                                    .size(11.5)
+                                    .color(if s.disable_skills {
+                                        theme::CLAUDE
+                                    } else {
+                                        theme::TEXT_BODY
+                                    }),
+                            );
+                        })
+                        .response
+                        .interact(Sense::click())
+                        .on_hover_text("Toggle agent skills for this session");
+                    if skills_resp.hovered() {
+                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                    }
+                    if skills_resp.clicked() && !is_running {
+                        toggle_skills = true;
+                    }
+
+                    // MCP chip (opens MCP & Plugins modal)
+                    let mcp_label = match s.enabled_mcps.as_deref() {
+                        None => "MCP: Default".to_string(),
+                        Some([]) => "MCP: Off".to_string(),
+                        Some(list) => format!("MCP: {}", list.len()),
+                    };
+                    let mcp_active = s.enabled_mcps.is_some();
+                    let mcp_resp = egui::Frame::new()
+                        .fill(if mcp_active {
+                            theme::ACCENT_SOFT
+                        } else {
+                            theme::BG_SURFACE
+                        })
+                        .stroke(Stroke::new(
+                            1.0_f32,
+                            if mcp_active {
+                                theme::ACCENT
+                            } else {
+                                theme::BORDER_STRONG
+                            },
+                        ))
+                        .corner_radius(CornerRadius::same(theme::RADIUS_PILL))
+                        .inner_margin(Margin::symmetric(12, 4))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 4.0;
+                                ui.label(
+                                    RichText::new(mcp_label).size(11.5).color(if mcp_active {
+                                        theme::CLAUDE
+                                    } else {
+                                        theme::TEXT_BODY
+                                    }),
+                                );
+                                icons::draw_icon(
+                                    ui,
+                                    9.5,
+                                    theme::TEXT_MUTED,
+                                    icons::paint_chevron_down,
+                                );
+                            });
+                        })
+                        .response
+                        .interact(Sense::click())
+                        .on_hover_text("Configure session & global MCP servers");
+                    if mcp_resp.hovered() {
+                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                    }
+                    if mcp_resp.clicked() && !is_running {
+                        open_mcp = true;
+                    }
+
+                    // Claude Chrome toggle chip
+                    if s.agent == AgentType::Claude {
+                        let chr_resp = egui::Frame::new()
+                            .fill(if s.chrome {
+                                theme::CLAUDE_BG
+                            } else {
+                                theme::BG_SURFACE
+                            })
+                            .stroke(Stroke::new(
+                                1.0_f32,
+                                if s.chrome {
+                                    theme::ACCENT
+                                } else {
+                                    theme::BORDER_STRONG
+                                },
+                            ))
+                            .corner_radius(CornerRadius::same(theme::RADIUS_PILL))
+                            .inner_margin(Margin::symmetric(12, 4))
+                            .show(ui, |ui| {
+                                ui.label(
+                                    RichText::new(if s.chrome { "Chrome on" } else { "Chrome off" })
+                                        .size(11.5)
+                                        .color(if s.chrome {
+                                            theme::CLAUDE
+                                        } else {
+                                            theme::TEXT_MUTED
+                                        }),
+                                );
+                            })
+                            .response
+                            .interact(Sense::click())
+                            .on_hover_text("Toggle Chrome MCP (c)");
+                        if chr_resp.hovered() {
+                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                        }
+                        if chr_resp.clicked() && !is_running {
+                            toggle_chrome = true;
+                        }
+                    }
+                });
+
+                if open_model {
+                    app.open_model_picker();
+                }
+                if cycle_effort {
+                    app.cycle_session_effort();
+                }
+                if toggle_skills {
+                    app.toggle_session_skills();
+                }
+                if open_mcp {
+                    app.open_extensions_modal(s.agent);
+                }
+                if toggle_chrome {
+                    app.toggle_claude_chrome();
+                }
+                ui.add_space(6.0);
+            }
+
             let composer_id = ui.make_persistent_id("helm_composer_input");
+            let composer_row_h_id = ui.make_persistent_id("helm_composer_row_h");
             let has_focus = ui.memory(|m| m.has_focus(composer_id));
             if has_focus {
                 app.focus = Focus::Composer;
             }
+            let prev_row_h = ui
+                .ctx()
+                .data(|d| d.get_temp::<f32>(composer_row_h_id))
+                .unwrap_or(34.0)
+                .max(34.0);
 
-            // Sleek floating composer card (Helm APK rounded-3xl pill)
-            egui::Frame::new()
-                .fill(theme::BG_SURFACE)
-                .stroke(Stroke::new(
-                    1.0_f32,
-                    if has_focus {
-                        theme::ACCENT
-                    } else {
-                        theme::BORDER_STRONG
-                    },
-                ))
-                .corner_radius(CornerRadius::same(22))
-                .inner_margin(Margin::symmetric(12, 8))
-                .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 8.0;
+            ui.with_layout(Layout::left_to_right(Align::BOTTOM), |ui| {
+                ui.spacing_mut().item_spacing.x = row_gap;
 
-                        if icons::icon_button(
-                            ui,
-                            28.0,
-                            theme::BG_ELEVATED,
-                            "Attach image from clipboard (Ctrl+V) or drag & drop",
-                            icons::paint_paperclip,
-                            theme::TEXT_MUTED,
-                            theme::TEXT_PRIMARY,
-                        )
-                        .clicked()
-                        {
-                            if !app.paste_image_from_clipboard() {
-                                app.status_text = "No image in clipboard".to_string();
-                            }
-                        }
+                // Sleek floating composer card (Helm APK rounded-3xl pill)
+                ui.allocate_ui_with_layout(
+                    vec2(card_w, 0.0),
+                    Layout::top_down(Align::LEFT),
+                    |ui| {
+                        ui.set_width(card_w);
+                        ui.set_max_width(card_w);
+                        egui::Frame::new()
+                            .fill(theme::BG_SURFACE)
+                            .stroke(Stroke::new(
+                                1.0_f32,
+                                if has_focus {
+                                    theme::ACCENT
+                                } else {
+                                    theme::BORDER_STRONG
+                                },
+                            ))
+                            .corner_radius(CornerRadius::same(
+                                if prev_row_h <= 36.0 && app.composer.lines().count() <= 1 {
+                                    theme::RADIUS_PILL
+                                } else {
+                                    theme::RADIUS_CARD
+                                },
+                            ))
+                            .inner_margin(Margin::symmetric(12, 8))
+                            .show(ui, |ui| {
+                                let mut actual_input_h = 34.0_f32;
+                                ui.allocate_ui_with_layout(
+                                    vec2(ui.available_width(), prev_row_h),
+                                    Layout::left_to_right(Align::Center),
+                                    |ui| {
+                                        ui.spacing_mut().item_spacing.x = 8.0;
 
-                        // Auto-growing multiline input: Enter sends, Shift+Enter or Alt+Enter inserts newline
-                        let enter_send = ui.input(|i| {
-                            i.key_pressed(Key::Enter) && !i.modifiers.shift && !i.modifiers.alt
-                        });
-                        let desired_rows = app.composer.lines().count().clamp(1, 6);
-                        let input_w = (ui.available_width() - 42.0).max(80.0);
+                                        if icons::icon_button(
+                                            ui,
+                                            28.0,
+                                            theme::BG_ELEVATED,
+                                            "Attach image from clipboard (Ctrl+V) or drag & drop",
+                                            icons::paint_paperclip,
+                                            theme::TEXT_MUTED,
+                                            theme::TEXT_PRIMARY,
+                                        )
+                                        .clicked()
+                                        {
+                                            if !app.paste_image_from_clipboard() {
+                                                app.status_text =
+                                                    "No image in clipboard".to_string();
+                                            }
+                                        }
 
-                        let should_send = has_focus && enter_send && app.modal.is_none();
-                        if should_send {
-                            ui.input_mut(|i| {
-                                i.consume_key(egui::Modifiers::NONE, Key::Enter);
+                                        // Auto-growing multiline input:
+                                        // - Enter sends (or queues while agent is running)
+                                        // - Ctrl+Enter interrupts running turn and sends immediately
+                                        // - Shift+Enter or Alt+Enter inserts newline
+                                        let ctrl_enter = ui.input(|i| {
+                                            i.key_pressed(Key::Enter) && i.modifiers.command
+                                        });
+                                        let enter_send = ui.input(|i| {
+                                            i.key_pressed(Key::Enter)
+                                                && !i.modifiers.shift
+                                                && !i.modifiers.alt
+                                                && !i.modifiers.command
+                                        });
+                                        let has_draft = !app.composer.trim().is_empty()
+                                            || !app.pending_images.is_empty();
+                                        let desired_rows =
+                                            app.composer.lines().count().clamp(1, 6);
+                                        let right_controls_w =
+                                            if is_running && has_draft { 82.0 } else { 42.0 };
+                                        let input_w =
+                                            (ui.available_width() - right_controls_w).max(80.0);
+
+                                        let should_interrupt_send = ctrl_enter
+                                            && app.modal.is_none()
+                                            && app.active_session.is_some()
+                                            && (has_focus || !app.queued_messages.is_empty());
+                                        let should_send = has_focus
+                                            && enter_send
+                                            && !should_interrupt_send
+                                            && app.modal.is_none();
+                                        if should_interrupt_send {
+                                            ui.input_mut(|i| {
+                                                i.consume_key(
+                                                    egui::Modifiers::COMMAND,
+                                                    Key::Enter,
+                                                );
+                                            });
+                                        } else if should_send {
+                                            ui.input_mut(|i| {
+                                                i.consume_key(egui::Modifiers::NONE, Key::Enter);
+                                            });
+                                        }
+
+                                        let hint = if is_running {
+                                            "Queue message... (Enter queue · Ctrl+Enter send now)"
+                                                .to_string()
+                                        } else if app.active_session.is_some() {
+                                            "Message agent...".to_string()
+                                        } else {
+                                            let cwd = app.active_cwd();
+                                            let folder = std::path::Path::new(&cwd)
+                                                .file_name()
+                                                .and_then(|n| n.to_str())
+                                                .filter(|n| !n.is_empty())
+                                                .unwrap_or(&cwd);
+                                            format!(
+                                                "Message {} in {}...",
+                                                app.home_agent.label(),
+                                                folder
+                                            )
+                                        };
+                                        let input_h = if desired_rows == 1 {
+                                            20.0
+                                        } else {
+                                            (desired_rows as f32) * 20.0 + 4.0
+                                        };
+                                        let resp = ui.add_sized(
+                                            Vec2::new(input_w, input_h),
+                                            TextEdit::multiline(&mut app.composer)
+                                                .id(composer_id)
+                                                .frame(false)
+                                                .vertical_align(Align::Center)
+                                                .hint_text(
+                                                    RichText::new(hint)
+                                                        .color(Color32::from_rgb(96, 95, 91)),
+                                                )
+                                                .desired_rows(desired_rows),
+                                        );
+                                        actual_input_h = resp.rect.height();
+                                        if app.focus_composer {
+                                            resp.request_focus();
+                                            app.focus_composer = false;
+                                        }
+                                        if app.unfocus_composer {
+                                            resp.surrender_focus();
+                                            app.unfocus_composer = false;
+                                        }
+
+                                        if should_interrupt_send && !app.opening_session {
+                                            app.interrupt_and_send_now();
+                                        } else if should_send && !app.opening_session {
+                                            app.send_composer();
+                                        }
+
+                                        // When running with a draft, show Queue button next to Stop button
+                                        if is_running && has_draft {
+                                            let (q_rect, q_resp) = ui.allocate_exact_size(
+                                                Vec2::splat(34.0),
+                                                Sense::click(),
+                                            );
+                                            if q_resp.hovered() {
+                                                ui.ctx().set_cursor_icon(
+                                                    egui::CursorIcon::PointingHand,
+                                                );
+                                            }
+                                            let p = ui.painter();
+                                            p.rect_filled(
+                                                q_rect,
+                                                CornerRadius::same(theme::RADIUS_MD),
+                                                if q_resp.hovered() {
+                                                    theme::ACCENT_HOVER
+                                                } else {
+                                                    theme::ACCENT
+                                                },
+                                            );
+                                            icons::paint_send_arrow(
+                                                p,
+                                                q_rect.shrink(8.0),
+                                                Color32::WHITE,
+                                            );
+                                            if q_resp
+                                                .on_hover_text(
+                                                    "Queue message (Enter) · Send immediately (Ctrl+Enter)",
+                                                )
+                                                .clicked()
+                                            {
+                                                app.send_composer();
+                                            }
+                                        }
+
+                                        // Rounded-square vector Send / Stop button
+                                        let (btn_rect, btn_resp) = ui.allocate_exact_size(
+                                            Vec2::splat(34.0),
+                                            Sense::click(),
+                                        );
+                                        if is_running {
+                                            if btn_resp.hovered() {
+                                                ui.ctx().set_cursor_icon(
+                                                    egui::CursorIcon::PointingHand,
+                                                );
+                                            }
+                                            let p = ui.painter();
+                                            p.rect_filled(
+                                                btn_rect,
+                                                CornerRadius::same(theme::RADIUS_MD),
+                                                theme::RED,
+                                            );
+                                            icons::paint_stop_square(
+                                                p,
+                                                btn_rect.shrink(9.0),
+                                                Color32::WHITE,
+                                            );
+                                            if btn_resp.on_hover_text("Stop turn (x)").clicked() {
+                                                app.cancel_active_turn();
+                                            }
+                                        } else {
+                                            let can_send = !app.opening_session && has_draft;
+                                            if can_send && btn_resp.hovered() {
+                                                ui.ctx().set_cursor_icon(
+                                                    egui::CursorIcon::PointingHand,
+                                                );
+                                            }
+                                            let p = ui.painter();
+                                            p.rect_filled(
+                                                btn_rect,
+                                                CornerRadius::same(theme::RADIUS_MD),
+                                                if can_send {
+                                                    if btn_resp.hovered() {
+                                                        theme::ACCENT_HOVER
+                                                    } else {
+                                                        theme::ACCENT
+                                                    }
+                                                } else {
+                                                    theme::BG_ELEVATED
+                                                },
+                                            );
+                                            icons::paint_send_arrow(
+                                                p,
+                                                btn_rect.shrink(8.0),
+                                                if can_send {
+                                                    Color32::WHITE
+                                                } else {
+                                                    theme::TEXT_DIM
+                                                },
+                                            );
+                                            if can_send
+                                                && btn_resp
+                                                    .on_hover_text("Send (Enter)")
+                                                    .clicked()
+                                            {
+                                                app.send_composer();
+                                            }
+                                        }
+                                    },
+                                );
+                                let next_row_h = actual_input_h.max(34.0);
+                                if (next_row_h - prev_row_h).abs() > 0.5 {
+                                    ui.ctx().data_mut(|d| {
+                                        d.insert_temp(composer_row_h_id, next_row_h);
+                                    });
+                                    ui.ctx().request_repaint();
+                                }
                             });
-                        }
+                    },
+                );
 
-                        let hint = if app.active_session.is_some() {
-                            "Message agent... (Enter send · Shift+Enter newline · Esc normal mode)"
-                                .to_string()
-                        } else {
-                            let cwd = app.active_cwd();
-                            let folder = std::path::Path::new(&cwd)
-                                .file_name()
-                                .and_then(|n| n.to_str())
-                                .filter(|n| !n.is_empty())
-                                .unwrap_or(&cwd);
-                            format!(
-                                "Message {} in {}... (Enter to start chat · Shift+Enter newline)",
-                                app.home_agent.label(),
-                                folder
-                            )
-                        };
-                        let resp = ui.add_sized(
-                            Vec2::new(input_w, (desired_rows as f32) * 20.0 + 8.0),
-                            TextEdit::multiline(&mut app.composer)
-                                .id(composer_id)
-                                .frame(false)
-                                .hint_text(hint)
-                                .desired_rows(desired_rows),
-                        );
-                        if app.focus_composer {
-                            resp.request_focus();
-                            app.focus_composer = false;
-                        }
-                        if app.unfocus_composer {
-                            resp.surrender_focus();
-                            app.unfocus_composer = false;
-                        }
-
-                        if should_send && !is_running && !app.opening_session {
-                            app.send_composer();
-                        }
-
-                        // Circular vector Send / Stop button (Helm APK style: white glyph on terracotta/red circle)
-                        let (btn_rect, btn_resp) =
-                            ui.allocate_exact_size(Vec2::splat(34.0), Sense::click());
-                        if is_running {
-                            if btn_resp.hovered() {
-                                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                            }
-                            let p = ui.painter();
-                            p.circle_filled(btn_rect.center(), 16.0, theme::RED);
-                            icons::paint_stop_square(
-                                p,
-                                btn_rect.shrink(9.0),
-                                Color32::WHITE,
+                // "+ New" CTA button next to the composer bar
+                let new_btn_id = ui.make_persistent_id("composer_new_chat_btn");
+                let new_hovered = ui.rect_contains_pointer(
+                    ui.ctx()
+                        .data(|d| d.get_temp::<egui::Rect>(new_btn_id))
+                        .unwrap_or(egui::Rect::NOTHING),
+                );
+                let new_resp = egui::Frame::new()
+                    .fill(if new_hovered {
+                        theme::ACCENT_HOVER
+                    } else {
+                        theme::ACCENT
+                    })
+                    .stroke(Stroke::new(1.0_f32, theme::RING_SUBTLE))
+                    .corner_radius(CornerRadius::same(theme::RADIUS_PILL))
+                    .inner_margin(Margin::symmetric(14, 15))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 5.0;
+                            icons::draw_icon(ui, 13.0, Color32::WHITE, icons::paint_plus);
+                            ui.label(
+                                RichText::new("New")
+                                    .strong()
+                                    .size(12.5)
+                                    .color(Color32::WHITE),
                             );
-                            if btn_resp.on_hover_text("Stop turn (x)").clicked() {
-                                app.cancel_active_turn();
-                            }
-                        } else {
-                            let can_send = !app.opening_session
-                                && (!app.composer.trim().is_empty()
-                                    || !app.pending_images.is_empty());
-                            if can_send && btn_resp.hovered() {
-                                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                            }
-                            let p = ui.painter();
-                            p.circle_filled(
-                                btn_rect.center(),
-                                16.0,
-                                if can_send {
-                                    if btn_resp.hovered() {
-                                        theme::ACCENT_HOVER
-                                    } else {
-                                        theme::ACCENT
-                                    }
-                                } else {
-                                    theme::BG_ELEVATED
-                                },
-                            );
-                            icons::paint_send_arrow(
-                                p,
-                                btn_rect.shrink(8.0),
-                                if can_send {
-                                    Color32::WHITE
-                                } else {
-                                    theme::TEXT_DIM
-                                },
-                            );
-                            if can_send && btn_resp.on_hover_text("Send (Enter)").clicked() {
-                                app.send_composer();
-                            }
-                        }
-                    });
-                });
+                        });
+                    })
+                    .response
+                    .interact(Sense::click())
+                    .on_hover_text("New Chat (n / Ctrl+N)");
+                ui.ctx()
+                    .data_mut(|d| d.insert_temp(new_btn_id, new_resp.rect));
+                if new_resp.hovered() {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                }
+                if new_resp.clicked() {
+                    app.go_home();
+                }
+            });
         },
         );
     });
@@ -2747,16 +3240,23 @@ fn draw_status_bar(app: &mut HelmApp, ui: &mut Ui) {
                 );
                 let r = ui
                     .add(
-                        egui::Button::new(RichText::new(txt).size(11.0).color(theme::TEXT_DIM))
-                            .frame(false),
+                        egui::Button::new(
+                            RichText::new(txt).size(11.0).color(
+                                if app.show_right_sidebar {
+                                    theme::CLAUDE
+                                } else {
+                                    theme::TEXT_DIM
+                                },
+                            ),
+                        )
+                        .frame(false),
                     )
-                    .on_hover_text("System & Energy Monitor (s)");
+                    .on_hover_text("Stato PC, Consumi & Impostazioni (s)");
                 if r.hovered() {
                     ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                 }
                 if r.clicked() {
-                    app.fetch_system();
-                    app.modal = Some(Modal::SystemDetail);
+                    app.toggle_right_sidebar();
                 }
             }
 
@@ -2850,7 +3350,7 @@ fn modal_frame() -> egui::Frame {
     egui::Frame::new()
         .fill(theme::BG_SURFACE)
         .stroke(Stroke::new(1.0_f32, theme::BORDER_STRONG))
-        .corner_radius(CornerRadius::same(14))
+        .corner_radius(CornerRadius::same(theme::RADIUS_LG))
         .shadow(theme::modal_shadow())
         .inner_margin(Margin::same(20))
 }
@@ -2944,7 +3444,7 @@ fn draw_modals(app: &mut HelmApp, ctx: &egui::Context) {
                                     if sel { 1.5_f32 } else { 1.0_f32 },
                                     if sel { accent } else { theme::BORDER },
                                 ))
-                                .corner_radius(CornerRadius::same(10))
+                                .corner_radius(CornerRadius::same(theme::RADIUS_MD))
                                 .inner_margin(Margin::symmetric(12, 9))
                                 .show(&mut cols[idx], |ui| {
                                     ui.set_width(ui.available_width());
@@ -3080,7 +3580,7 @@ fn draw_modals(app: &mut HelmApp, ctx: &egui::Context) {
                                     } else {
                                         Stroke::new(1.0_f32, theme::BORDER)
                                     })
-                                    .corner_radius(CornerRadius::same(255))
+                                    .corner_radius(CornerRadius::same(theme::RADIUS_MD))
                                     .inner_margin(Margin::symmetric(12, 4))
                                     .show(ui, |ui| {
                                         ui.label(
@@ -3132,39 +3632,51 @@ fn draw_modals(app: &mut HelmApp, ctx: &egui::Context) {
                                 theme::BORDER
                             },
                         ))
-                        .corner_radius(CornerRadius::same(9))
+                        .corner_radius(CornerRadius::same(theme::RADIUS_MD))
                         .inner_margin(Margin::symmetric(10, 7))
                         .show(ui, |ui| {
-                            ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing.x = 7.0;
-                                icons::draw_icon(ui, 13.0, theme::TEXT_DIM, icons::paint_search);
-                                let w = (ui.available_width() - 52.0).max(80.0);
-                                let resp = ui.add_sized(
-                                    vec2(w, 18.0),
-                                    TextEdit::singleline(&mut m.query)
-                                        .id(search_id)
-                                        .frame(false)
-                                        .hint_text("Filter projects..."),
-                                );
-                                if m.focus_search {
-                                    resp.request_focus();
-                                    m.focus_search = false;
-                                }
-                                if resp.changed() {
-                                    m.project_idx = 0;
-                                }
-                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    ui.label(
-                                        RichText::new(format!(
-                                            "{}/{}",
-                                            filtered.len(),
-                                            app.projects.len()
-                                        ))
-                                        .size(11.0)
-                                        .color(theme::TEXT_DIM),
+                            let row_h = (ui.text_style_height(&egui::TextStyle::Body) + 4.0)
+                                .max(22.0);
+                            ui.allocate_ui_with_layout(
+                                vec2(ui.available_width(), row_h),
+                                Layout::left_to_right(Align::Center),
+                                |ui| {
+                                    ui.spacing_mut().item_spacing.x = 7.0;
+                                    icons::draw_icon(
+                                        ui,
+                                        13.0,
+                                        theme::TEXT_DIM,
+                                        icons::paint_search,
                                     );
-                                });
-                            });
+                                    let w = (ui.available_width() - 52.0).max(80.0);
+                                    let resp = ui.add_sized(
+                                        vec2(w, row_h),
+                                        TextEdit::singleline(&mut m.query)
+                                            .id(search_id)
+                                            .frame(false)
+                                            .vertical_align(Align::Center)
+                                            .hint_text("Filter projects..."),
+                                    );
+                                    if m.focus_search {
+                                        resp.request_focus();
+                                        m.focus_search = false;
+                                    }
+                                    if resp.changed() {
+                                        m.project_idx = 0;
+                                    }
+                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                        ui.label(
+                                            RichText::new(format!(
+                                                "{}/{}",
+                                                filtered.len(),
+                                                app.projects.len()
+                                            ))
+                                            .size(11.0)
+                                            .color(theme::TEXT_DIM),
+                                        );
+                                    });
+                                },
+                            );
                         });
 
                     // Keyboard handling inside NewChat modal (LazyHelm parity!)
@@ -3248,7 +3760,7 @@ fn draw_modals(app: &mut HelmApp, ctx: &egui::Context) {
                                     } else {
                                         Color32::TRANSPARENT
                                     })
-                                    .corner_radius(CornerRadius::same(8))
+                                    .corner_radius(CornerRadius::same(theme::RADIUS_MD))
                                     .inner_margin(Margin::symmetric(10, 7))
                                     .show(ui, |ui| {
                                         ui.set_width(ui.available_width());
@@ -3349,7 +3861,7 @@ fn draw_modals(app: &mut HelmApp, ctx: &egui::Context) {
                                 } else {
                                     Stroke::NONE
                                 })
-                                .corner_radius(CornerRadius::same(255))
+                                .corner_radius(CornerRadius::same(theme::RADIUS_MD))
                                 .inner_margin(Margin::symmetric(16, 7))
                                 .show(ui, |ui| {
                                     ui.label(
@@ -3414,26 +3926,40 @@ fn draw_modals(app: &mut HelmApp, ctx: &egui::Context) {
                     egui::Frame::new()
                         .fill(theme::BG_BASE)
                         .stroke(Stroke::new(1.0_f32, theme::ACCENT))
-                        .corner_radius(CornerRadius::same(9))
+                        .corner_radius(CornerRadius::same(theme::RADIUS_MD))
                         .inner_margin(Margin::symmetric(10, 7))
                         .show(ui, |ui| {
-                            ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing.x = 7.0;
-                                icons::draw_icon(ui, 14.0, theme::ACCENT, icons::paint_search);
-                                let resp = ui.add(
-                                    TextEdit::singleline(&mut p.query)
-                                        .frame(false)
-                                        .desired_width(f32::INFINITY)
-                                        .hint_text("Jump to conversation or start new chat in project..."),
-                                );
-                                if p.focus_input {
-                                    resp.request_focus();
-                                    p.focus_input = false;
-                                }
-                                if resp.changed() {
-                                    p.selected = 0;
-                                }
-                            });
+                            let row_h = (ui.text_style_height(&egui::TextStyle::Body) + 4.0)
+                                .max(22.0);
+                            ui.allocate_ui_with_layout(
+                                vec2(ui.available_width(), row_h),
+                                Layout::left_to_right(Align::Center),
+                                |ui| {
+                                    ui.spacing_mut().item_spacing.x = 7.0;
+                                    icons::draw_icon(
+                                        ui,
+                                        14.0,
+                                        theme::ACCENT,
+                                        icons::paint_search,
+                                    );
+                                    let resp = ui.add_sized(
+                                        vec2(ui.available_width().max(80.0), row_h),
+                                        TextEdit::singleline(&mut p.query)
+                                            .frame(false)
+                                            .vertical_align(Align::Center)
+                                            .hint_text(
+                                                "Jump to conversation or start new chat in project...",
+                                            ),
+                                    );
+                                    if p.focus_input {
+                                        resp.request_focus();
+                                        p.focus_input = false;
+                                    }
+                                    if resp.changed() {
+                                        p.selected = 0;
+                                    }
+                                },
+                            );
                         });
 
                     ui.add_space(10.0);
@@ -3494,7 +4020,7 @@ fn draw_modals(app: &mut HelmApp, ctx: &egui::Context) {
                                     } else {
                                         Color32::TRANSPARENT
                                     })
-                                    .corner_radius(CornerRadius::same(7))
+                                    .corner_radius(CornerRadius::same(theme::RADIUS_SM))
                                     .inner_margin(Margin::symmetric(10, 6))
                                     .show(ui, |ui| {
                                         ui.set_width(ui.available_width());
@@ -3548,7 +4074,7 @@ fn draw_modals(app: &mut HelmApp, ctx: &egui::Context) {
                                     } else {
                                         Color32::TRANSPARENT
                                     })
-                                    .corner_radius(CornerRadius::same(7))
+                                    .corner_radius(CornerRadius::same(theme::RADIUS_SM))
                                     .inner_margin(Margin::symmetric(10, 6))
                                     .show(ui, |ui| {
                                         ui.set_width(ui.available_width());
@@ -3703,7 +4229,7 @@ fn draw_modals(app: &mut HelmApp, ctx: &egui::Context) {
                                     } else {
                                         Stroke::NONE
                                     })
-                                    .corner_radius(CornerRadius::same(8))
+                                    .corner_radius(CornerRadius::same(theme::RADIUS_MD))
                                     .inner_margin(Margin::symmetric(10, 8))
                                     .show(ui, |ui| {
                                         ui.set_width(ui.available_width());
@@ -3716,7 +4242,7 @@ fn draw_modals(app: &mut HelmApp, ctx: &egui::Context) {
                                             if !opt.group.is_empty() {
                                                 egui::Frame::new()
                                                     .fill(theme::CLAUDE_BG)
-                                                    .corner_radius(CornerRadius::same(4))
+                                                    .corner_radius(CornerRadius::same(theme::RADIUS_SM))
                                                     .inner_margin(Margin::symmetric(5, 1))
                                                     .show(ui, |ui| {
                                                         ui.label(
@@ -3832,7 +4358,7 @@ fn draw_modals(app: &mut HelmApp, ctx: &egui::Context) {
                                     1.0_f32,
                                     if sel { accent } else { theme::BORDER },
                                 ))
-                                .corner_radius(CornerRadius::same(255))
+                                .corner_radius(CornerRadius::same(theme::RADIUS_MD))
                                 .inner_margin(Margin::symmetric(14, 4))
                                 .show(ui, |ui| {
                                     ui.label(
@@ -3877,7 +4403,7 @@ fn draw_modals(app: &mut HelmApp, ctx: &egui::Context) {
                             egui::Frame::new()
                                 .fill(theme::BG_BASE)
                                 .stroke(Stroke::new(1.0_f32, theme::BORDER))
-                                .corner_radius(CornerRadius::same(10))
+                                .corner_radius(CornerRadius::same(theme::RADIUS_MD))
                                 .inner_margin(Margin::same(12))
                                 .show(ui, |ui| {
                                     ui.set_width(ui.available_width());
@@ -4186,7 +4712,7 @@ fn draw_modals(app: &mut HelmApp, ctx: &egui::Context) {
                                     egui::Frame::new()
                                         .fill(theme::BG_BASE)
                                         .stroke(Stroke::new(1.0_f32, theme::BORDER))
-                                        .corner_radius(CornerRadius::same(10))
+                                        .corner_radius(CornerRadius::same(theme::RADIUS_MD))
                                         .inner_margin(Margin::same(12))
                                         .show(ui, |ui| {
                                             ui.set_width(ui.available_width());
@@ -4242,7 +4768,7 @@ fn draw_modals(app: &mut HelmApp, ctx: &egui::Context) {
                                     egui::Frame::new()
                                         .fill(theme::BG_BASE)
                                         .stroke(Stroke::new(1.0_f32, theme::BORDER))
-                                        .corner_radius(CornerRadius::same(10))
+                                        .corner_radius(CornerRadius::same(theme::RADIUS_MD))
                                         .inner_margin(Margin::same(12))
                                         .show(ui, |ui| {
                                             ui.set_width(ui.available_width());
@@ -4442,172 +4968,6 @@ fn draw_modals(app: &mut HelmApp, ctx: &egui::Context) {
                 app.modal = None;
             }
         }
-        Modal::SystemDetail => {
-            let mut close = backdrop_clicked;
-            let mut do_refresh = false;
-
-            egui::Window::new("system_detail_modal")
-                .title_bar(false)
-                .collapsible(false)
-                .resizable(false)
-                .order(egui::Order::Foreground)
-                .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-                .default_width(460.0)
-                .min_width(460.0)
-                .max_width(460.0)
-                .frame(modal_frame())
-                .show(ctx, |ui| {
-                    ui.input(|i| {
-                        if i.key_pressed(Key::Escape)
-                            || i.key_pressed(Key::Q)
-                            || i.key_pressed(Key::Enter)
-                        {
-                            close = true;
-                        }
-                        if i.key_pressed(Key::R) {
-                            do_refresh = true;
-                        }
-                    });
-
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            RichText::new("System & Energy")
-                                .size(16.0)
-                                .strong()
-                                .color(theme::TEXT_PRIMARY),
-                        );
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if icons::icon_button(
-                                ui,
-                                26.0,
-                                theme::BG_ELEVATED,
-                                "Close (Esc)",
-                                icons::paint_close,
-                                theme::TEXT_MUTED,
-                                theme::TEXT_PRIMARY,
-                            )
-                            .clicked()
-                            {
-                                close = true;
-                            }
-                            if icons::icon_button(
-                                ui,
-                                26.0,
-                                theme::BG_ELEVATED,
-                                "Refresh (r)",
-                                icons::paint_refresh,
-                                theme::TEXT_MUTED,
-                                theme::TEXT_PRIMARY,
-                            )
-                            .clicked()
-                            {
-                                do_refresh = true;
-                            }
-                        });
-                    });
-                    ui.add_space(12.0);
-
-                    if let Some(ref s) = app.system {
-                        let cpu = s
-                            .cpu
-                            .usage_percent
-                            .map(|v| format!("{v:.1}%"))
-                            .unwrap_or_else(|| "n/a".into());
-                        let ram_used = s.memory.used_bytes as f64 / (1024.0 * 1024.0 * 1024.0);
-                        let ram_tot = s.memory.total_bytes as f64 / (1024.0 * 1024.0 * 1024.0);
-
-                        ui.label(
-                            RichText::new(format!(
-                                "{}  ·  uptime {}h {}m",
-                                s.hostname,
-                                s.uptime_seconds / 3600,
-                                (s.uptime_seconds % 3600) / 60
-                            ))
-                            .size(12.5)
-                            .color(theme::TEXT_MUTED),
-                        );
-                        ui.add_space(8.0);
-
-                        egui::Frame::new()
-                            .fill(theme::BG_BASE)
-                            .corner_radius(CornerRadius::same(10))
-                            .inner_margin(Margin::same(12))
-                            .show(ui, |ui| {
-                                ui.set_width(ui.available_width());
-                                ui.label(format!(
-                                    "CPU: {cpu} ({} cores)  ·  Load: {:.2}, {:.2}, {:.2}",
-                                    s.cpu.cores,
-                                    s.cpu.load_avg[0],
-                                    s.cpu.load_avg[1],
-                                    s.cpu.load_avg[2]
-                                ));
-                                ui.label(format!(
-                                    "RAM: {ram_used:.2} / {ram_tot:.2} GiB ({:.1}%)",
-                                    s.memory.used_percent
-                                ));
-                                let cpu_t = s
-                                    .temperatures
-                                    .cpu_c
-                                    .map(|v| format!("{v:.1}C"))
-                                    .unwrap_or_else(|| "-".into());
-                                let gpu_t = s
-                                    .temperatures
-                                    .gpu_c
-                                    .map(|v| format!("{v:.1}C"))
-                                    .unwrap_or_else(|| "-".into());
-                                let nvme_t = s
-                                    .temperatures
-                                    .nvme_c
-                                    .map(|v| format!("{v:.1}C"))
-                                    .unwrap_or_else(|| "-".into());
-                                ui.label(format!(
-                                    "Temps: CPU {cpu_t}  ·  GPU {gpu_t}  ·  NVMe {nvme_t}"
-                                ));
-                            });
-
-                        ui.add_space(8.0);
-
-                        egui::Frame::new()
-                            .fill(theme::BG_BASE)
-                            .corner_radius(CornerRadius::same(10))
-                            .inner_margin(Margin::same(12))
-                            .show(ui, |ui| {
-                                ui.set_width(ui.available_width());
-                                ui.label(
-                                    RichText::new(format!(
-                                        "Power: {:.1} W  ({})",
-                                        s.power.current_watts, s.power.source
-                                    ))
-                                    .strong()
-                                    .color(theme::AMBER_SOFT),
-                                );
-                                ui.label(format!(
-                                    "Today: {:.3} kWh  ->  EUR {:.3}  (proj EUR {:.2}/day)",
-                                    s.energy.today_kwh,
-                                    s.energy.today_cost_eur,
-                                    s.energy.projected_day_cost_eur
-                                ));
-                                ui.label(format!(
-                                    "Month: {:.3} kWh  ->  EUR {:.2}  (proj EUR {:.2}/mo)",
-                                    s.energy.month_kwh,
-                                    s.energy.month_cost_eur,
-                                    s.energy.projected_month_cost_eur
-                                ));
-                            });
-                    } else {
-                        ui.label(
-                            RichText::new("Loading metrics...").color(theme::TEXT_DIM),
-                        );
-                    }
-                });
-
-            if do_refresh {
-                app.fetch_system();
-            }
-            if close {
-                app.modal = None;
-            }
-        }
         Modal::Help => {
             let mut close = backdrop_clicked;
 
@@ -4695,7 +5055,7 @@ fn draw_modals(app: &mut HelmApp, ctx: &egui::Context) {
                             ("Ctrl+d / Ctrl+u", "Half-page jump down / up"),
                             ("Ctrl+f / Ctrl+b", "Full-page scroll down / up"),
                             ("gg / G", "Jump to top / bottom"),
-                            ("/  ·  Esc", "Filter conversations / clear search"),
+                            ("/  ·  Esc", "Search folder (home) or chats (sidebar) / clear"),
                         ],
                     );
 
@@ -4705,7 +5065,8 @@ fn draw_modals(app: &mut HelmApp, ctx: &egui::Context) {
                         &[
                             ("i / a / o", "Focus composer (INSERT mode)"),
                             ("Esc", "Return to NORMAL navigation mode"),
-                            ("Enter / Shift+Enter", "Send message / insert newline"),
+                            ("Enter / Shift+Enter", "Send (or queue while running) / newline"),
+                            ("Ctrl+Enter", "Interrupt turn & send message immediately"),
                             ("Ctrl+v / Ctrl+x", "Paste image / remove last image"),
                             ("y / Y", "Copy last reply / last code block"),
                         ],
@@ -4726,7 +5087,7 @@ fn draw_modals(app: &mut HelmApp, ctx: &egui::Context) {
                             ("x", "Cancel running turn"),
                             ("r / Ctrl+R", "Refresh sessions, quota & system"),
                             ("u", "All subscriptions & quotas overview"),
-                            ("s", "System & Energy monitor"),
+                            ("s / Alt+S", "Toggle Settings & System right sidebar"),
                             ("q / ZZ", "Quit Helm"),
                         ],
                     );
@@ -4755,16 +5116,16 @@ fn draw_quota_card(
     egui::Frame::new()
         .fill(theme::BG_BASE)
         .stroke(Stroke::new(1.0_f32, theme::BORDER))
-        .corner_radius(CornerRadius::same(10))
-        .inner_margin(Margin::same(12))
+        .corner_radius(CornerRadius::same(12))
+        .inner_margin(Margin::same(14))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 7.0;
                 egui::Frame::new()
                     .fill(badge_bg)
-                    .corner_radius(CornerRadius::same(4))
-                    .inner_margin(Margin::symmetric(6, 1))
+                    .corner_radius(CornerRadius::same(6))
+                    .inner_margin(Margin::symmetric(7, 2))
                     .show(ui, |ui| {
                         ui.label(RichText::new(badge).size(10.0).strong().color(badge_fg));
                     });
@@ -4813,12 +5174,12 @@ fn draw_quota_bar_row(ui: &mut Ui, label: &str, pct: Option<f64>, resets: Option
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 6.0), Sense::hover());
     if ui.is_rect_visible(rect) {
         let p = ui.painter();
-        p.rect_filled(rect, CornerRadius::same(3), theme::BG_ELEVATED);
+        p.rect_filled(rect, CornerRadius::same(theme::RADIUS_SM), theme::BG_ELEVATED);
         if let Some(v) = pct {
             let frac = (v as f32 / 100.0).clamp(0.0, 1.0);
             let fill_w = (rect.width() * frac).max(if frac > 0.0 { 4.0 } else { 0.0 });
             let fill_rect = egui::Rect::from_min_size(rect.min, vec2(fill_w, rect.height()));
-            p.rect_filled(fill_rect, CornerRadius::same(3), color);
+            p.rect_filled(fill_rect, CornerRadius::same(theme::RADIUS_SM), color);
         }
     }
 }
@@ -4835,7 +5196,7 @@ fn pill_button(ui: &mut Ui, label: &str, selected: bool) -> bool {
         } else {
             Stroke::new(1.0_f32, theme::BORDER)
         })
-        .corner_radius(CornerRadius::same(255))
+        .corner_radius(CornerRadius::same(theme::RADIUS_MD))
         .inner_margin(Margin::symmetric(10, 3))
         .show(ui, |ui| {
             ui.add(
@@ -4865,7 +5226,7 @@ fn draw_launch_options_bar(ui: &mut Ui, opts: &mut LaunchOptions, open_extension
     egui::Frame::new()
         .fill(theme::BG_BASE)
         .stroke(Stroke::new(1.0_f32, theme::BORDER))
-        .corner_radius(CornerRadius::same(10))
+        .corner_radius(CornerRadius::same(theme::RADIUS_MD))
         .inner_margin(Margin::symmetric(12, 9))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -4929,4 +5290,1118 @@ fn draw_launch_options_bar(ui: &mut Ui, opts: &mut LaunchOptions, open_extension
                 }
             });
         });
+}
+
+fn draw_right_sidebar(app: &mut HelmApp, ui: &mut Ui) {
+    let mut close = false;
+    let mut do_refresh = false;
+    let mut do_test_conn = false;
+    let mut do_test_notif = false;
+    let mut do_mark_all_read = false;
+    let mut energy_update: Option<UpdateEnergySettingsRequest> = None;
+    let mut open_next: Option<Modal> = None;
+    let mut open_ext_agent: Option<AgentType> = None;
+
+    let format_dur = |secs: u64| -> String {
+        let days = secs / 86400;
+        let hours = (secs % 86400) / 3600;
+        let mins = (secs % 3600) / 60;
+        if days > 0 {
+            format!("{days}g {hours}h")
+        } else if hours > 0 {
+            format!("{hours}h {mins}m")
+        } else {
+            format!("{mins}m")
+        }
+    };
+    let format_eur = |eur: f64| -> String {
+        if eur < 0.01 && eur > 0.0 {
+            format!("€{eur:.4}")
+        } else {
+            format!("€{eur:.2}")
+        }
+    };
+    let format_kwh = |kwh: f64| -> String {
+        if kwh < 0.1 && kwh > 0.0 {
+            format!("{kwh:.3} kWh")
+        } else {
+            format!("{kwh:.2} kWh")
+        }
+    };
+    let temp_color = |c: Option<f64>| -> Color32 {
+        match c {
+            None => theme::TEXT_DIM,
+            Some(v) if v >= 80.0 => theme::RED,
+            Some(v) if v >= 65.0 => theme::AMBER,
+            Some(_) => theme::EMERALD_SOFT,
+        }
+    };
+
+    // Header (matching APK SetupScreen header)
+    ui.horizontal(|ui| {
+        egui::Frame::new()
+            .fill(theme::ACCENT_SOFT)
+            .stroke(Stroke::new(1.0_f32, theme::CLAUDE_RING))
+            .corner_radius(CornerRadius::same(8))
+            .inner_margin(Margin::symmetric(8, 3))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 5.0;
+                    icons::draw_icon(ui, 7.0, theme::ACCENT, icons::paint_dot);
+                    ui.label(
+                        RichText::new("Helm Agent Client")
+                            .size(10.8)
+                            .strong()
+                            .color(theme::CLAUDE),
+                    );
+                });
+            });
+
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if icons::icon_button(
+                ui,
+                26.0,
+                theme::BG_ELEVATED,
+                "Chiudi (Esc)",
+                icons::paint_close,
+                theme::TEXT_MUTED,
+                theme::TEXT_PRIMARY,
+            )
+            .clicked()
+            {
+                close = true;
+            }
+        });
+    });
+
+    ui.add_space(6.0);
+    ui.label(
+        RichText::new("Impostazioni")
+            .size(17.5)
+            .strong()
+            .color(theme::TEXT_PRIMARY),
+    );
+    ui.label(
+        RichText::new("Stato PC, consumi energetici, connessione daemon e notifiche.")
+            .size(11.5)
+            .color(theme::TEXT_MUTED),
+    );
+    ui.add_space(10.0);
+
+    ScrollArea::vertical()
+        .id_salt("right_settings_sidebar_scroll")
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+
+            // 1. Stato PC & Consumi card (matching Helm APK SystemStatusCard)
+            egui::Frame::new()
+                .fill(theme::BG_SURFACE)
+                .stroke(Stroke::new(1.0_f32, theme::BORDER))
+                .corner_radius(CornerRadius::same(12))
+                .inner_margin(Margin::same(12))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+
+                    ui.horizontal(|ui| {
+                        ui.vertical(|ui| {
+                            ui.label(
+                                RichText::new("Stato PC & Consumi")
+                                    .size(13.0)
+                                    .strong()
+                                    .color(theme::TEXT_PRIMARY),
+                            );
+                            if let Some(ref s) = app.system {
+                                ui.label(
+                                    RichText::new(format!(
+                                        "{} · up {}",
+                                        s.hostname,
+                                        format_dur(s.uptime_seconds)
+                                    ))
+                                    .size(10.5)
+                                    .monospace()
+                                    .color(theme::TEXT_DIM),
+                                );
+                            }
+                        });
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if icons::icon_button(
+                                ui,
+                                24.0,
+                                theme::BG_ELEVATED,
+                                "Aggiorna stato PC",
+                                icons::paint_refresh,
+                                theme::TEXT_MUTED,
+                                theme::TEXT_PRIMARY,
+                            )
+                            .clicked()
+                            {
+                                do_refresh = true;
+                            }
+
+                            let show_tariff = app.right_sidebar.show_tariff;
+                            let tariff_resp = egui::Frame::new()
+                                .fill(if show_tariff {
+                                    theme::ACCENT_SOFT
+                                } else {
+                                    theme::BG_ELEVATED
+                                })
+                                .stroke(Stroke::new(
+                                    1.0_f32,
+                                    if show_tariff {
+                                        theme::ACCENT
+                                    } else {
+                                        theme::BORDER_STRONG
+                                    },
+                                ))
+                                .corner_radius(CornerRadius::same(8))
+                                .inner_margin(Margin::symmetric(8, 3))
+                                .show(ui, |ui| {
+                                    ui.label(
+                                        RichText::new("Tariffa")
+                                            .size(11.0)
+                                            .color(if show_tariff {
+                                                theme::CLAUDE
+                                            } else {
+                                                theme::TEXT_BODY
+                                            }),
+                                    );
+                                })
+                                .response
+                                .interact(Sense::click());
+                            if tariff_resp.hovered() {
+                                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                            }
+                            if tariff_resp.clicked() {
+                                app.right_sidebar.show_tariff = !app.right_sidebar.show_tariff;
+                                app.right_sidebar.error = None;
+                                if app.right_sidebar.show_tariff
+                                    && let Some(ref s) = app.system
+                                {
+                                    app.right_sidebar.price_input =
+                                        format!("{}", s.energy.price_per_kwh);
+                                    app.right_sidebar.overhead_input =
+                                        format!("{}", s.power.overhead_watts);
+                                }
+                            }
+                        });
+                    });
+
+                    if let Some(ref err) = app.right_sidebar.error {
+                        ui.add_space(6.0);
+                        egui::Frame::new()
+                            .fill(Color32::from_rgba_unmultiplied(248, 113, 113, 24))
+                            .stroke(Stroke::new(
+                                1.0_f32,
+                                Color32::from_rgba_unmultiplied(248, 113, 113, 70),
+                            ))
+                            .corner_radius(CornerRadius::same(8))
+                            .inner_margin(Margin::symmetric(8, 5))
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.label(RichText::new(err).size(11.0).color(theme::RED));
+                            });
+                    }
+
+                    // Collapsible inline Tariffa & Overhead editor
+                    if app.right_sidebar.show_tariff {
+                        ui.add_space(8.0);
+                        egui::Frame::new()
+                            .fill(theme::BG_BASE)
+                            .stroke(Stroke::new(1.0_f32, theme::BORDER))
+                            .corner_radius(CornerRadius::same(10))
+                            .inner_margin(Margin::same(10))
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.columns(2, |cols| {
+                                    cols[0].label(
+                                        RichText::new("Tariffa (€/kWh)")
+                                            .size(10.5)
+                                            .color(theme::TEXT_MUTED),
+                                    );
+                                    let w0 = cols[0].available_width();
+                                    cols[0].add(
+                                        TextEdit::singleline(&mut app.right_sidebar.price_input)
+                                            .desired_width(w0),
+                                    );
+
+                                    cols[1].label(
+                                        RichText::new("Overhead (W)")
+                                            .size(10.5)
+                                            .color(theme::TEXT_MUTED),
+                                    );
+                                    let w1 = cols[1].available_width();
+                                    cols[1].add(
+                                        TextEdit::singleline(&mut app.right_sidebar.overhead_input)
+                                            .desired_width(w1),
+                                    );
+                                });
+                                ui.add_space(8.0);
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+                                    let saving = app.right_sidebar.saving;
+
+                                    let reset_today = egui::Frame::new()
+                                        .fill(theme::BG_ELEVATED)
+                                        .stroke(Stroke::new(1.0_f32, theme::BORDER_STRONG))
+                                        .corner_radius(CornerRadius::same(8))
+                                        .inner_margin(Margin::symmetric(8, 4))
+                                        .show(ui, |ui| {
+                                            ui.label(
+                                                RichText::new("Azzera oggi")
+                                                    .size(10.5)
+                                                    .color(theme::TEXT_BODY),
+                                            );
+                                        })
+                                        .response
+                                        .interact(Sense::click());
+                                    if reset_today.hovered() {
+                                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                                    }
+                                    if reset_today.clicked() && !saving {
+                                        energy_update = Some(UpdateEnergySettingsRequest {
+                                            reset: Some("today".to_string()),
+                                            ..Default::default()
+                                        });
+                                    }
+
+                                    let reset_month = egui::Frame::new()
+                                        .fill(theme::BG_ELEVATED)
+                                        .stroke(Stroke::new(1.0_f32, theme::BORDER_STRONG))
+                                        .corner_radius(CornerRadius::same(8))
+                                        .inner_margin(Margin::symmetric(8, 4))
+                                        .show(ui, |ui| {
+                                            ui.label(
+                                                RichText::new("Azzera mese")
+                                                    .size(10.5)
+                                                    .color(theme::TEXT_BODY),
+                                            );
+                                        })
+                                        .response
+                                        .interact(Sense::click());
+                                    if reset_month.hovered() {
+                                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                                    }
+                                    if reset_month.clicked() && !saving {
+                                        energy_update = Some(UpdateEnergySettingsRequest {
+                                            reset: Some("month".to_string()),
+                                            ..Default::default()
+                                        });
+                                    }
+
+                                    let save_btn = egui::Frame::new()
+                                        .fill(theme::ACCENT)
+                                        .corner_radius(CornerRadius::same(8))
+                                        .inner_margin(Margin::symmetric(12, 4))
+                                        .show(ui, |ui| {
+                                            ui.label(
+                                                RichText::new(if saving {
+                                                    "Salvo..."
+                                                } else {
+                                                    "Salva"
+                                                })
+                                                .size(11.0)
+                                                .strong()
+                                                .color(Color32::WHITE),
+                                            );
+                                        })
+                                        .response
+                                        .interact(Sense::click());
+                                    if save_btn.hovered() {
+                                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                                    }
+                                    if save_btn.clicked() && !saving {
+                                        let p = app
+                                            .right_sidebar
+                                            .price_input
+                                            .replace(',', ".")
+                                            .trim()
+                                            .parse::<f64>();
+                                        let o = app
+                                            .right_sidebar
+                                            .overhead_input
+                                            .replace(',', ".")
+                                            .trim()
+                                            .parse::<f64>();
+                                        match (p, o) {
+                                            (Ok(pv), Ok(ov)) if pv >= 0.0 && ov >= 0.0 => {
+                                                energy_update =
+                                                    Some(UpdateEnergySettingsRequest {
+                                                        price_per_kwh: Some(pv),
+                                                        overhead_watts: Some(ov),
+                                                        reset: None,
+                                                    });
+                                            }
+                                            _ => {
+                                                app.right_sidebar.error = Some(
+                                                    "Inserisci valori numerici validi (>= 0)."
+                                                        .to_string(),
+                                                );
+                                            }
+                                        }
+                                    }
+                                });
+                            });
+                    }
+
+                    ui.add_space(10.0);
+
+                    if let Some(ref s) = app.system {
+                        let src_label = match s.power.source.as_str() {
+                            "battery-discharge" => "Batteria".to_string(),
+                            "apu-ppt" => format!(
+                                "APU {:.1}W + {}W",
+                                s.power.apu_watts.unwrap_or(0.0),
+                                s.power.overhead_watts
+                            ),
+                            _ => "Stima base".to_string(),
+                        };
+
+                        // Energy & Cost box
+                        egui::Frame::new()
+                            .fill(theme::BG_BASE)
+                            .stroke(Stroke::new(1.0_f32, theme::BORDER))
+                            .corner_radius(CornerRadius::same(10))
+                            .inner_margin(Margin::same(10))
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.horizontal(|ui| {
+                                    ui.label(
+                                        RichText::new("Potenza stimata")
+                                            .size(11.5)
+                                            .color(theme::TEXT_BODY),
+                                    );
+                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                        ui.label(
+                                            RichText::new(format!("({src_label})"))
+                                                .size(10.0)
+                                                .monospace()
+                                                .color(theme::TEXT_DIM),
+                                        );
+                                        ui.label(
+                                            RichText::new(format!("{:.1} W", s.power.current_watts))
+                                                .size(12.5)
+                                                .monospace()
+                                                .strong()
+                                                .color(theme::TEXT_PRIMARY),
+                                        );
+                                    });
+                                });
+
+                                ui.add_space(8.0);
+                                let energy_cards = [
+                                    (
+                                        "Oggi",
+                                        s.energy.today_cost_eur,
+                                        s.energy.today_kwh,
+                                        s.energy.today_seconds,
+                                    ),
+                                    (
+                                        "Questo mese",
+                                        s.energy.month_cost_eur,
+                                        s.energy.month_kwh,
+                                        s.energy.month_seconds,
+                                    ),
+                                ];
+                                ui.columns(2, |cols| {
+                                    for (idx, (title, cost, kwh, secs)) in
+                                        energy_cards.iter().enumerate()
+                                    {
+                                        egui::Frame::new()
+                                            .fill(theme::BG_SURFACE)
+                                            .stroke(Stroke::new(1.0_f32, theme::BORDER))
+                                            .corner_radius(CornerRadius::same(8))
+                                            .inner_margin(Margin::same(8))
+                                            .show(&mut cols[idx], |ui| {
+                                                ui.set_width(ui.available_width());
+                                                ui.vertical_centered(|ui| {
+                                                    ui.label(
+                                                        RichText::new(*title)
+                                                            .size(10.5)
+                                                            .color(theme::TEXT_MUTED),
+                                                    );
+                                                    ui.label(
+                                                        RichText::new(format_eur(*cost))
+                                                            .size(14.5)
+                                                            .monospace()
+                                                            .strong()
+                                                            .color(theme::TEXT_PRIMARY),
+                                                    );
+                                                    ui.label(
+                                                        RichText::new(format!(
+                                                            "{} · {}",
+                                                            format_kwh(*kwh),
+                                                            format_dur(*secs)
+                                                        ))
+                                                        .size(10.0)
+                                                        .monospace()
+                                                        .color(theme::TEXT_DIM),
+                                                    );
+                                                });
+                                            });
+                                    }
+                                });
+
+                                ui.add_space(6.0);
+                                ui.vertical_centered(|ui| {
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "Proiezione 24/7: {}/g · {}/mese ({} €/kWh)",
+                                            format_eur(s.energy.projected_day_cost_eur),
+                                            format_eur(s.energy.projected_month_cost_eur),
+                                            s.energy.price_per_kwh
+                                        ))
+                                        .size(10.0)
+                                        .monospace()
+                                        .color(theme::TEXT_DIM),
+                                    );
+                                });
+                            });
+
+                        ui.add_space(8.0);
+
+                        // 2x2 Hardware Grid
+                        let ram_used =
+                            s.memory.used_bytes as f64 / (1024.0 * 1024.0 * 1024.0);
+                        let ram_tot =
+                            s.memory.total_bytes as f64 / (1024.0 * 1024.0 * 1024.0);
+
+                        // Row 1: CPU & RAM
+                        ui.columns(2, |cols| {
+                            // CPU card
+                            egui::Frame::new()
+                                .fill(theme::BG_BASE)
+                                .stroke(Stroke::new(1.0_f32, theme::BORDER))
+                                .corner_radius(CornerRadius::same(10))
+                                .inner_margin(Margin::same(9))
+                                .show(&mut cols[0], |ui| {
+                                    ui.set_width(ui.available_width());
+                                    let pct = s.cpu.usage_percent.unwrap_or(0.0);
+                                    ui.horizontal(|ui| {
+                                        ui.label(
+                                            RichText::new("CPU")
+                                                .size(11.0)
+                                                .color(theme::TEXT_MUTED),
+                                        );
+                                        ui.with_layout(
+                                            Layout::right_to_left(Align::Center),
+                                            |ui| {
+                                                let lbl = s
+                                                    .cpu
+                                                    .usage_percent
+                                                    .map(|v| format!("{v:.0}%"))
+                                                    .unwrap_or_else(|| "—".into());
+                                                ui.label(
+                                                    RichText::new(lbl)
+                                                        .size(11.0)
+                                                        .monospace()
+                                                        .strong()
+                                                        .color(theme::TEXT_PRIMARY),
+                                                );
+                                            },
+                                        );
+                                    });
+                                    ui.add_space(4.0);
+                                    let (bar, _) = ui.allocate_exact_size(
+                                        vec2(ui.available_width(), 5.0),
+                                        Sense::hover(),
+                                    );
+                                    ui.painter().rect_filled(
+                                        bar,
+                                        CornerRadius::same(3),
+                                        theme::BG_ELEVATED,
+                                    );
+                                    let mut fill_bar = bar;
+                                    fill_bar.set_width(
+                                        bar.width() * (pct as f32 / 100.0).clamp(0.0, 1.0),
+                                    );
+                                    ui.painter().rect_filled(
+                                        fill_bar,
+                                        CornerRadius::same(3),
+                                        theme::ACCENT,
+                                    );
+                                    ui.add_space(4.0);
+                                    ui.vertical_centered(|ui| {
+                                        ui.label(
+                                            RichText::new(format!(
+                                                "{} core · load {:.2}",
+                                                s.cpu.cores, s.cpu.load_avg[0]
+                                            ))
+                                            .size(10.0)
+                                            .monospace()
+                                            .color(theme::TEXT_DIM),
+                                        );
+                                    });
+                                });
+
+                            // RAM card
+                            egui::Frame::new()
+                                .fill(theme::BG_BASE)
+                                .stroke(Stroke::new(1.0_f32, theme::BORDER))
+                                .corner_radius(CornerRadius::same(10))
+                                .inner_margin(Margin::same(9))
+                                .show(&mut cols[1], |ui| {
+                                    ui.set_width(ui.available_width());
+                                    ui.horizontal(|ui| {
+                                        ui.label(
+                                            RichText::new("RAM")
+                                                .size(11.0)
+                                                .color(theme::TEXT_MUTED),
+                                        );
+                                        ui.with_layout(
+                                            Layout::right_to_left(Align::Center),
+                                            |ui| {
+                                                ui.label(
+                                                    RichText::new(format!(
+                                                        "{:.0}%",
+                                                        s.memory.used_percent
+                                                    ))
+                                                    .size(11.0)
+                                                    .monospace()
+                                                    .strong()
+                                                    .color(theme::TEXT_PRIMARY),
+                                                );
+                                            },
+                                        );
+                                    });
+                                    ui.add_space(4.0);
+                                    let (bar, _) = ui.allocate_exact_size(
+                                        vec2(ui.available_width(), 5.0),
+                                        Sense::hover(),
+                                    );
+                                    ui.painter().rect_filled(
+                                        bar,
+                                        CornerRadius::same(3),
+                                        theme::BG_ELEVATED,
+                                    );
+                                    let mut fill_bar = bar;
+                                    fill_bar.set_width(
+                                        bar.width()
+                                            * (s.memory.used_percent as f32 / 100.0)
+                                                .clamp(0.0, 1.0),
+                                    );
+                                    ui.painter().rect_filled(
+                                        fill_bar,
+                                        CornerRadius::same(3),
+                                        theme::AGY,
+                                    );
+                                    ui.add_space(4.0);
+                                    ui.vertical_centered(|ui| {
+                                        ui.label(
+                                            RichText::new(format!(
+                                                "{ram_used:.1} / {ram_tot:.1} GB"
+                                            ))
+                                            .size(10.0)
+                                            .monospace()
+                                            .color(theme::TEXT_DIM),
+                                        );
+                                    });
+                                });
+                        });
+
+                        ui.add_space(8.0);
+
+                        // Row 2: Temperature & Alimentazione
+                        ui.columns(2, |cols| {
+                            // Temperature card
+                            egui::Frame::new()
+                                .fill(theme::BG_BASE)
+                                .stroke(Stroke::new(1.0_f32, theme::BORDER))
+                                .corner_radius(CornerRadius::same(10))
+                                .inner_margin(Margin::same(9))
+                                .show(&mut cols[0], |ui| {
+                                    ui.set_width(ui.available_width());
+                                    ui.vertical_centered(|ui| {
+                                        ui.label(
+                                            RichText::new("Temperature")
+                                                .size(11.0)
+                                                .color(theme::TEXT_MUTED),
+                                        );
+                                        ui.add_space(2.0);
+                                        ui.horizontal_wrapped(|ui| {
+                                            ui.spacing_mut().item_spacing.x = 5.0;
+                                            let cpu_lbl = s
+                                                .temperatures
+                                                .cpu_c
+                                                .map(|v| format!("CPU {v:.0}°"))
+                                                .unwrap_or_else(|| "CPU —".into());
+                                            let gpu_lbl = s
+                                                .temperatures
+                                                .gpu_c
+                                                .map(|v| format!("GPU {v:.0}°"))
+                                                .unwrap_or_else(|| "GPU —".into());
+                                            let ssd_lbl = s
+                                                .temperatures
+                                                .nvme_c
+                                                .map(|v| format!("SSD {v:.0}°"))
+                                                .unwrap_or_else(|| "SSD —".into());
+                                            ui.label(
+                                                RichText::new(cpu_lbl)
+                                                    .size(10.5)
+                                                    .monospace()
+                                                    .color(temp_color(s.temperatures.cpu_c)),
+                                            );
+                                            ui.label(
+                                                RichText::new(gpu_lbl)
+                                                    .size(10.5)
+                                                    .monospace()
+                                                    .color(temp_color(s.temperatures.gpu_c)),
+                                            );
+                                            ui.label(
+                                                RichText::new(ssd_lbl)
+                                                    .size(10.5)
+                                                    .monospace()
+                                                    .color(temp_color(s.temperatures.nvme_c)),
+                                            );
+                                        });
+                                        if let Some(rpm) = s.fan_rpm {
+                                            ui.label(
+                                                RichText::new(format!("{rpm} RPM"))
+                                                    .size(10.0)
+                                                    .monospace()
+                                                    .color(theme::TEXT_DIM),
+                                            );
+                                        }
+                                    });
+                                });
+
+                            // Alimentazione card
+                            egui::Frame::new()
+                                .fill(theme::BG_BASE)
+                                .stroke(Stroke::new(1.0_f32, theme::BORDER))
+                                .corner_radius(CornerRadius::same(10))
+                                .inner_margin(Margin::same(9))
+                                .show(&mut cols[1], |ui| {
+                                    ui.set_width(ui.available_width());
+                                    ui.vertical_centered(|ui| {
+                                        ui.label(
+                                            RichText::new("Alimentazione")
+                                                .size(11.0)
+                                                .color(theme::TEXT_MUTED),
+                                        );
+                                        ui.add_space(2.0);
+                                        if s.battery.present {
+                                            let cap = s
+                                                .battery
+                                                .capacity_percent
+                                                .map(|v| format!("{v:.0}%"))
+                                                .unwrap_or_else(|| "—".into());
+                                            let status_str =
+                                                s.battery.status.as_deref().unwrap_or("");
+                                            ui.label(
+                                                RichText::new(format!("{cap} {status_str}"))
+                                                    .size(11.0)
+                                                    .monospace()
+                                                    .strong()
+                                                    .color(theme::TEXT_PRIMARY),
+                                            );
+                                            let ac = if s.battery.ac_online.unwrap_or(false) {
+                                                "AC collegato"
+                                            } else {
+                                                "A batteria"
+                                            };
+                                            ui.label(
+                                                RichText::new(ac)
+                                                    .size(10.0)
+                                                    .monospace()
+                                                    .color(theme::TEXT_DIM),
+                                            );
+                                        } else {
+                                            ui.label(
+                                                RichText::new("AC diretto")
+                                                    .size(11.0)
+                                                    .monospace()
+                                                    .color(theme::TEXT_BODY),
+                                            );
+                                        }
+                                    });
+                                });
+                        });
+                    } else {
+                        ui.label(
+                            RichText::new("Lettura sensori PC...")
+                                .size(11.0)
+                                .monospace()
+                                .color(theme::TEXT_DIM),
+                        );
+                    }
+                });
+
+            ui.add_space(10.0);
+
+            // 2. Connessione Daemon card (matching APK SetupScreen connection section)
+            egui::Frame::new()
+                .fill(theme::BG_SURFACE)
+                .stroke(Stroke::new(1.0_f32, theme::BORDER))
+                .corner_radius(CornerRadius::same(12))
+                .inner_margin(Margin::same(12))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new("Connessione Daemon")
+                                .size(13.0)
+                                .strong()
+                                .color(theme::TEXT_PRIMARY),
+                        );
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            let (lbl, col) = if app.daemon_online {
+                                ("Online", theme::EMERALD)
+                            } else {
+                                ("Offline", theme::RED)
+                            };
+                            ui.label(
+                                RichText::new(lbl)
+                                    .size(11.0)
+                                    .monospace()
+                                    .strong()
+                                    .color(col),
+                            );
+                        });
+                    });
+
+                    ui.add_space(8.0);
+                    ui.label(
+                        RichText::new("Daemon URL")
+                            .size(10.5)
+                            .color(theme::TEXT_MUTED),
+                    );
+                    egui::Frame::new()
+                        .fill(theme::BG_BASE)
+                        .stroke(Stroke::new(1.0_f32, theme::BORDER))
+                        .corner_radius(CornerRadius::same(8))
+                        .inner_margin(Margin::symmetric(9, 6))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.label(
+                                RichText::new(app.client.base_url())
+                                    .size(11.5)
+                                    .monospace()
+                                    .color(theme::TEXT_BODY),
+                            );
+                        });
+
+                    if let Some(ref root) = app.projects_root {
+                        ui.add_space(6.0);
+                        ui.label(
+                            RichText::new("Projects Root")
+                                .size(10.5)
+                                .color(theme::TEXT_MUTED),
+                        );
+                        egui::Frame::new()
+                            .fill(theme::BG_BASE)
+                            .stroke(Stroke::new(1.0_f32, theme::BORDER))
+                            .corner_radius(CornerRadius::same(8))
+                            .inner_margin(Margin::symmetric(9, 6))
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(shorten_home(root))
+                                            .size(11.5)
+                                            .monospace()
+                                            .color(theme::TEXT_BODY),
+                                    )
+                                    .truncate(),
+                                );
+                            });
+                    }
+
+                    if let Some((ok, ref msg)) = app.right_sidebar.connection_status {
+                        ui.add_space(8.0);
+                        let (bg, border, fg) = if ok {
+                            (
+                                Color32::from_rgba_unmultiplied(52, 211, 153, 22),
+                                Color32::from_rgba_unmultiplied(52, 211, 153, 65),
+                                theme::EMERALD_SOFT,
+                            )
+                        } else {
+                            (
+                                Color32::from_rgba_unmultiplied(248, 113, 113, 22),
+                                Color32::from_rgba_unmultiplied(248, 113, 113, 65),
+                                theme::RED,
+                            )
+                        };
+                        egui::Frame::new()
+                            .fill(bg)
+                            .stroke(Stroke::new(1.0_f32, border))
+                            .corner_radius(CornerRadius::same(8))
+                            .inner_margin(Margin::symmetric(9, 6))
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.vertical_centered(|ui| {
+                                    ui.label(RichText::new(msg).size(11.0).color(fg));
+                                });
+                            });
+                    }
+
+                    ui.add_space(8.0);
+                    let testing = app.right_sidebar.testing_connection;
+                    let test_btn = egui::Frame::new()
+                        .fill(if testing {
+                            theme::ACCENT_HOVER
+                        } else {
+                            theme::ACCENT
+                        })
+                        .corner_radius(CornerRadius::same(10))
+                        .inner_margin(Margin::symmetric(12, 8))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.vertical_centered(|ui| {
+                                ui.label(
+                                    RichText::new(if testing {
+                                        "Verifica in corso..."
+                                    } else {
+                                        "Test connessione"
+                                    })
+                                    .size(12.0)
+                                    .strong()
+                                    .color(Color32::WHITE),
+                                );
+                            });
+                        })
+                        .response
+                        .interact(Sense::click());
+                    if test_btn.hovered() {
+                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                    }
+                    if test_btn.clicked() && !testing {
+                        do_test_conn = true;
+                    }
+                });
+
+            ui.add_space(10.0);
+
+            // 3. Notifiche card (matching APK SetupScreen Notifications card)
+            egui::Frame::new()
+                .fill(theme::BG_SURFACE)
+                .stroke(Stroke::new(1.0_f32, theme::BORDER))
+                .corner_radius(CornerRadius::same(12))
+                .inner_margin(Margin::same(12))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    let unread_count = app.unread_notifications.len();
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new("Notifiche")
+                                .size(13.0)
+                                .strong()
+                                .color(theme::TEXT_PRIMARY),
+                        );
+                        ui.label(
+                            RichText::new(if unread_count == 0 {
+                                "(0 non lette)".to_string()
+                            } else {
+                                format!("({unread_count} non lette)")
+                            })
+                            .size(10.5)
+                            .monospace()
+                            .color(if unread_count > 0 {
+                                theme::CLAUDE
+                            } else {
+                                theme::TEXT_DIM
+                            }),
+                        );
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            let test_notif_btn = egui::Frame::new()
+                                .fill(theme::BG_ELEVATED)
+                                .stroke(Stroke::new(1.0_f32, theme::BORDER_STRONG))
+                                .corner_radius(CornerRadius::same(8))
+                                .inner_margin(Margin::symmetric(9, 4))
+                                .show(ui, |ui| {
+                                    ui.label(
+                                        RichText::new("Test")
+                                            .size(11.0)
+                                            .color(theme::TEXT_BODY),
+                                    );
+                                })
+                                .response
+                                .interact(Sense::click());
+                            if test_notif_btn.hovered() {
+                                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                            }
+                            if test_notif_btn.clicked() {
+                                do_test_notif = true;
+                            }
+
+                            if unread_count > 0 {
+                                let mark_btn = egui::Frame::new()
+                                    .fill(theme::BG_ELEVATED)
+                                    .stroke(Stroke::new(1.0_f32, theme::BORDER_STRONG))
+                                    .corner_radius(CornerRadius::same(8))
+                                    .inner_margin(Margin::symmetric(8, 4))
+                                    .show(ui, |ui| {
+                                        ui.label(
+                                            RichText::new("Segna lette")
+                                                .size(10.5)
+                                                .color(theme::TEXT_MUTED),
+                                        );
+                                    })
+                                    .response
+                                    .interact(Sense::click());
+                                if mark_btn.hovered() {
+                                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                                }
+                                if mark_btn.clicked() {
+                                    do_mark_all_read = true;
+                                }
+                            }
+                        });
+                    });
+
+                    if let Some((ok, ref msg)) = app.right_sidebar.notif_status {
+                        ui.add_space(4.0);
+                        ui.label(
+                            RichText::new(msg)
+                                .size(11.0)
+                                .color(if ok { theme::EMERALD_SOFT } else { theme::RED }),
+                        );
+                    }
+
+                    ui.add_space(4.0);
+                    ui.label(
+                        RichText::new(
+                            "Notifiche desktop sincronizzate con Helm APK tramite notify-send.",
+                        )
+                        .size(10.5)
+                        .color(theme::TEXT_DIM),
+                    );
+                });
+
+            ui.add_space(10.0);
+
+            // 4. Strumenti rapidi card
+            egui::Frame::new()
+                .fill(theme::BG_SURFACE)
+                .stroke(Stroke::new(1.0_f32, theme::BORDER))
+                .corner_radius(CornerRadius::same(12))
+                .inner_margin(Margin::same(12))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.label(
+                        RichText::new("Strumenti")
+                            .size(13.0)
+                            .strong()
+                            .color(theme::TEXT_PRIMARY),
+                    );
+                    ui.add_space(8.0);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+
+                        let mcp_btn = egui::Frame::new()
+                            .fill(theme::BG_ELEVATED)
+                            .stroke(Stroke::new(1.0_f32, theme::BORDER_STRONG))
+                            .corner_radius(CornerRadius::same(8))
+                            .inner_margin(Margin::symmetric(10, 5))
+                            .show(ui, |ui| {
+                                ui.label(
+                                    RichText::new("MCP & Plugins")
+                                        .size(11.5)
+                                        .color(theme::TEXT_BODY),
+                                );
+                            })
+                            .response
+                            .interact(Sense::click());
+                        if mcp_btn.hovered() {
+                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                        }
+                        if mcp_btn.clicked() {
+                            open_ext_agent = Some(
+                                app.active_session
+                                    .as_ref()
+                                    .map(|s| s.agent)
+                                    .unwrap_or(app.home_agent),
+                            );
+                        }
+
+                        let quota_btn = egui::Frame::new()
+                            .fill(theme::BG_ELEVATED)
+                            .stroke(Stroke::new(1.0_f32, theme::BORDER_STRONG))
+                            .corner_radius(CornerRadius::same(8))
+                            .inner_margin(Margin::symmetric(10, 5))
+                            .show(ui, |ui| {
+                                ui.label(
+                                    RichText::new("Quota")
+                                        .size(11.5)
+                                        .color(theme::TEXT_BODY),
+                                );
+                            })
+                            .response
+                            .interact(Sense::click());
+                        if quota_btn.hovered() {
+                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                        }
+                        if quota_btn.clicked() {
+                            open_next = Some(Modal::QuotaDetail);
+                        }
+
+                        let help_btn = egui::Frame::new()
+                            .fill(theme::BG_ELEVATED)
+                            .stroke(Stroke::new(1.0_f32, theme::BORDER_STRONG))
+                            .corner_radius(CornerRadius::same(8))
+                            .inner_margin(Margin::symmetric(10, 5))
+                            .show(ui, |ui| {
+                                ui.label(
+                                    RichText::new("Shortcuts")
+                                        .size(11.5)
+                                        .color(theme::TEXT_BODY),
+                                );
+                            })
+                            .response
+                            .interact(Sense::click());
+                        if help_btn.hovered() {
+                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                        }
+                        if help_btn.clicked() {
+                            open_next = Some(Modal::Help);
+                        }
+                    });
+                });
+
+            // Footer: Version Info (matching APK SetupScreen)
+            ui.add_space(12.0);
+            ui.vertical_centered(|ui| {
+                ui.label(
+                    RichText::new(format!("Helm Desktop v{}", env!("CARGO_PKG_VERSION")))
+                        .size(10.5)
+                        .monospace()
+                        .color(theme::TEXT_DIM),
+                );
+                if let Some(ref v) = app.daemon_version {
+                    ui.label(
+                        RichText::new(format!("Daemon v{v}"))
+                            .size(10.5)
+                            .monospace()
+                            .color(theme::TEXT_DIM),
+                    );
+                }
+            });
+            ui.add_space(8.0);
+        });
+
+    if do_refresh {
+        app.fetch_system();
+    }
+    if do_test_conn {
+        app.test_daemon_connection();
+    }
+    if do_test_notif {
+        app.send_test_notification();
+    }
+    if do_mark_all_read {
+        app.mark_notifications_read(MarkNotificationsReadRequest {
+            all: Some(true),
+            ..Default::default()
+        });
+    }
+    if let Some(req) = energy_update {
+        app.update_energy_settings(req);
+    }
+    if let Some(agent) = open_ext_agent {
+        app.open_extensions_modal(agent);
+    } else if let Some(next_modal) = open_next {
+        app.modal = Some(next_modal);
+    } else if close {
+        app.close_right_sidebar();
+    }
 }

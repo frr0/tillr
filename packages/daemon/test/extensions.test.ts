@@ -102,10 +102,13 @@ describe('extensions service', () => {
       cwd: '/tmp',
       effort: 'low',
       disableSkills: true,
+      safeMode: true,
+      enabledMcps: [],
     });
     expect(agyArgs).toContain('--effort');
     expect(agyArgs).toContain('low');
     expect(agyArgs).toContain('--disable-slash-commands');
+    expect(agyArgs).not.toContain('--settings');
 
     const claude = new ClaudeAdapter();
     const claudeLiteArgs = claude.buildArgs({

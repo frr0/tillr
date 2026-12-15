@@ -1,12 +1,20 @@
 import { useEffect, useRef, useState } from 'react';
-import type { AgentQuota, AgentType, ChatMessage, ImageAttachment, SequencedEvent } from '@shellgui/shared';
+import type {
+  AgentQuota,
+  AgentType,
+  ChatMessage,
+  EffortLevel,
+  ImageAttachment,
+  SequencedEvent,
+} from '@shellgui/shared';
 import { ArrowLeft, Terminal, WifiOff } from 'lucide-react';
 import type { ShellGuiClient, StreamConnectionStatus } from '../api/client';
 import { MessageBubble } from '../components/MessageBubble';
-import { Composer } from '../components/Composer';
+import { Composer, type QueuedComposerMessage } from '../components/Composer';
 import { ChatSettingsBar } from '../components/ChatSettingsBar';
 import { ChatQuotaPill } from '../components/QuotaStrip';
 import { QuickTerminalSheet } from '../components/QuickTerminalSheet';
+import { AgentIcon } from '../components/AgentIcon';
 
 interface ChatScreenProps {
   client: ShellGuiClient;
@@ -19,6 +27,9 @@ interface ChatScreenProps {
   initialSinceSeq?: number;
   initialModel?: string;
   initialChrome?: boolean;
+  initialEffort?: EffortLevel;
+  initialDisableSkills?: boolean;
+  initialEnabledMcps?: string[];
   quota?: AgentQuota | null;
   onTurnComplete?: () => void;
   onBack: () => void;
@@ -39,12 +50,16 @@ export function ChatScreen({
   initialSinceSeq = 0,
   initialModel,
   initialChrome = false,
+  initialEffort,
+  initialDisableSkills = false,
+  initialEnabledMcps,
   quota = null,
   onTurnComplete,
   onBack,
 }: ChatScreenProps) {
   const [messages, setMessages] = useState<ChatMessage[]>(initialMessages);
   const [running, setRunning] = useState(false);
+  const [queuedMessages, setQueuedMessages] = useState<QueuedComposerMessage[]>([]);
   const [showTerminal, setShowTerminal] = useState(false);
   const [streamStatus, setStreamStatus] = useState<StreamConnectionStatus>('connecting');
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
@@ -53,6 +68,13 @@ export function ChatScreen({
   const lastSeqRef = useRef(initialSinceSeq);
   const latestAssistantTextRef = useRef('');
   const startNewAssistantRef = useRef(true);
+  const queuedRef = useRef<QueuedComposerMessage[]>([]);
+  const pendingInterruptSendRef = useRef(false);
+  const sendNowRef = useRef<(text: string, images?: ImageAttachment[]) => Promise<void>>(async () => {});
+
+  useEffect(() => {
+    queuedRef.current = queuedMessages;
+  }, [queuedMessages]);
 
   useEffect(() => {
     const conn = client.connectStream(sessionId, lastSeqRef.current, {
@@ -69,10 +91,13 @@ export function ChatScreen({
           startNewAssistantRef.current = true;
           const evNorm = normalizeUserTextForDedup(ev.text);
           setMessages((prev) => {
-            const last = prev[prev.length - 1];
-            if (last && last.role === 'user' && normalizeUserTextForDedup(last.text) === evNorm) {
-              return prev;
+            // Dedup against any trailing run of consecutive user messages
+            for (let i = prev.length - 1; i >= 0 && prev[i].role === 'user'; i--) {
+              if (normalizeUserTextForDedup(prev[i].text) === evNorm) {
+                return prev;
+              }
             }
+            const last = prev[prev.length - 1];
             // Mid-turn reopen: history already contains [User(ev.text), Assistant(partial)].
             // Drop the partial assistant tail so the live WebSocket replay replaces it cleanly.
             const prevUser = prev[prev.length - 2];
@@ -130,6 +155,13 @@ export function ChatScreen({
             };
             return next;
           });
+          // Automatically dispatch next queued message when turn finishes
+          if (!pendingInterruptSendRef.current && queuedRef.current.length > 0) {
+            const [nextQueued, ...rest] = queuedRef.current;
+            queuedRef.current = rest;
+            setQueuedMessages(rest);
+            void sendNowRef.current(nextQueued.text, nextQueued.images);
+          }
           return;
         }
 
@@ -198,7 +230,7 @@ export function ChatScreen({
     autoScrollRef.current = distanceFromBottom < 80;
   };
 
-  const handleSend = async (text: string, images?: ImageAttachment[]) => {
+  const sendImmediately = async (text: string, images?: ImageAttachment[]) => {
     setErrorBanner(null);
     autoScrollRef.current = true;
     const optimisticId = `user-${Date.now()}`;
@@ -223,6 +255,66 @@ export function ChatScreen({
       setErrorBanner((err as Error).message || 'Failed to send message');
     }
   };
+  sendNowRef.current = sendImmediately;
+
+  const handleSend = async (text: string, images?: ImageAttachment[]) => {
+    if (running) {
+      const next: QueuedComposerMessage = {
+        id: `q-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        text,
+        images,
+      };
+      const updated = [...queuedRef.current, next];
+      queuedRef.current = updated;
+      setQueuedMessages(updated);
+      return;
+    }
+    await sendImmediately(text, images);
+  };
+
+  const handleInterruptSend = async (text?: string, images?: ImageAttachment[]) => {
+    let queue = [...queuedRef.current];
+    if ((text && text.trim().length > 0) || (images && images.length > 0)) {
+      queue = [
+        {
+          id: `q-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+          text: (text ?? '').trim(),
+          images,
+        },
+        ...queue,
+      ];
+    }
+    if (queue.length === 0) return;
+
+    const [nextQueued, ...rest] = queue;
+    queuedRef.current = rest;
+    setQueuedMessages(rest);
+
+    if (running) {
+      pendingInterruptSendRef.current = true;
+      try {
+        await client.cancelTurn(sessionId);
+        await sendImmediately(nextQueued.text, nextQueued.images);
+      } catch (err) {
+        // Restore queued message on failure
+        const restored = [nextQueued, ...queuedRef.current];
+        queuedRef.current = restored;
+        setQueuedMessages(restored);
+        setErrorBanner((err as Error).message || 'Failed to interrupt turn');
+      } finally {
+        pendingInterruptSendRef.current = false;
+      }
+      return;
+    }
+
+    await sendImmediately(nextQueued.text, nextQueued.images);
+  };
+
+  const handleRemoveQueued = (id: string) => {
+    const updated = queuedRef.current.filter((m) => m.id !== id);
+    queuedRef.current = updated;
+    setQueuedMessages(updated);
+  };
 
   const handleStop = async () => {
     try {
@@ -234,7 +326,7 @@ export function ChatScreen({
 
   return (
     <div className="h-full flex flex-col bg-[#171715] safe-top">
-      <header className="flex items-center gap-2.5 px-3 py-3 border-b border-white/[0.06] bg-[#171715]/90 backdrop-blur-md">
+      <header className="relative z-20 flex items-center gap-2.5 px-3 py-3 border-b border-white/[0.06] bg-[#171715]/90 backdrop-blur-md">
         <button
           type="button"
           onClick={onBack}
@@ -246,19 +338,19 @@ export function ChatScreen({
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-2">
             <span
-              className={`px-2 py-0.5 rounded-full text-[10px] font-semibold uppercase tracking-wide ${
-                agent === 'agy'
-                  ? 'bg-sky-500/15 text-sky-300 ring-1 ring-inset ring-sky-400/20'
-                  : 'bg-[#d97757]/15 text-[#e8967a] ring-1 ring-inset ring-[#d97757]/25'
+              aria-label={agent}
+              title={agent === 'agy' ? 'Antigravity' : 'Claude Code'}
+              className={`inline-flex items-center justify-center shrink-0 ${
+                agent === 'agy' ? 'text-sky-300' : 'text-[#e8967a]'
               }`}
             >
-              {agent}
+              <AgentIcon agent={agent} className="w-4 h-4" />
             </span>
             <span className="text-xs text-zinc-400 truncate">{projectName}</span>
           </div>
           <h2 className="text-sm font-medium text-[#f4f3ee] truncate mt-0.5">{title}</h2>
         </div>
-        <ChatQuotaPill quota={quota} />
+        <ChatQuotaPill agent={agent} quota={quota} />
         <button
           type="button"
           onClick={() => setShowTerminal(true)}
@@ -280,14 +372,14 @@ export function ChatScreen({
       </header>
 
       {streamStatus === 'reconnecting' && (
-        <div className="flex items-center justify-center gap-2 bg-amber-500/15 text-amber-300 text-xs py-1.5 px-3 border-b border-amber-500/20">
+        <div className="mx-3 mt-2 flex items-center justify-center gap-2 rounded-full bg-amber-500/15 text-amber-300 text-xs py-1.5 px-3.5 border border-amber-500/20">
           <WifiOff className="w-3.5 h-3.5" />
           Reconnecting to PC over Tailscale...
         </div>
       )}
 
       {errorBanner && (
-        <div className="bg-red-500/15 text-red-300 text-xs py-2 px-4 border-b border-red-500/20">
+        <div className="mx-3 mt-2 rounded-full bg-red-500/15 text-red-300 text-xs py-2 px-4 border border-red-500/20">
           {errorBanner}
         </div>
       )}
@@ -327,11 +419,21 @@ export function ChatScreen({
         agent={agent}
         initialModel={initialModel}
         initialChrome={initialChrome}
+        initialEffort={initialEffort}
+        initialDisableSkills={initialDisableSkills}
+        initialEnabledMcps={initialEnabledMcps}
         disabled={running}
         onError={setErrorBanner}
       />
 
-      <Composer running={running} onSend={handleSend} onStop={handleStop} />
+      <Composer
+        running={running}
+        queuedMessages={queuedMessages}
+        onSend={handleSend}
+        onInterruptSend={handleInterruptSend}
+        onRemoveQueued={handleRemoveQueued}
+        onStop={handleStop}
+      />
 
       {showTerminal && (
         <QuickTerminalSheet

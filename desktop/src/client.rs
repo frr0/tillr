@@ -202,6 +202,19 @@ impl DaemonClient {
         Self::parse_response(resp).await
     }
 
+    pub async fn update_energy_settings(
+        &self,
+        req: &UpdateEnergySettingsRequest,
+    ) -> Result<SystemMetricsResponse> {
+        let resp = self
+            .http
+            .patch(self.url("/api/system/energy"))
+            .json(req)
+            .send()
+            .await?;
+        Self::parse_response(resp).await
+    }
+
     pub async fn mark_notifications_read(&self, req: &MarkNotificationsReadRequest) -> Result<()> {
         let resp = self
             .http

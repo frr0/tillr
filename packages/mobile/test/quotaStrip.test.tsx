@@ -25,39 +25,54 @@ const sampleQuota: QuotaResponse = {
 };
 
 describe('QuotaStrip', () => {
-  it('renders compact header quota badges with AGY secondary Claude percentages and expands details on click', () => {
+  it('renders icon-only dual rings in HomeQuotaBar (Gemini + included Claude grouped, plus standalone Claude) and opens details on click', () => {
     render(<HomeQuotaBar quota={sampleQuota} />);
 
     const agyBtn = screen.getByRole('button', { name: /agy quota/i });
     const claudeBtn = screen.getByRole('button', { name: /claude quota/i });
 
-    expect(within(agyBtn).getByText('49%')).toBeInTheDocument();
-    expect(within(agyBtn).getByText('69%')).toBeInTheDocument();
-    expect(within(agyBtn).getByText('100%')).toBeInTheDocument();
-    expect(within(agyBtn).getByText('95%')).toBeInTheDocument();
+    // No percentage text inside the header ring buttons
+    expect(within(agyBtn).queryByText(/%/)).not.toBeInTheDocument();
+    expect(within(claudeBtn).queryByText(/%/)).not.toBeInTheDocument();
 
-    expect(within(claudeBtn).getByText('91%')).toBeInTheDocument();
-    expect(within(claudeBtn).getByText('18%')).toBeInTheDocument();
+    // AGY pill contains both Gemini and included Claude rings; Claude pill contains 1 ring
+    expect(within(agyBtn).getByTitle(/gemini/i)).toBeInTheDocument();
+    expect(within(agyBtn).getByTitle(/claude/i)).toBeInTheDocument();
+    expect(within(claudeBtn).getByTitle(/claude/i)).toBeInTheDocument();
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
 
     fireEvent.click(agyBtn);
 
     const dialog = screen.getByRole('dialog', { name: /agy quota details/i });
+    expect(within(dialog).getByText('49%')).toBeInTheDocument();
+    expect(within(dialog).getByText('69%')).toBeInTheDocument();
     expect(within(dialog).getByText('+ Claude')).toBeInTheDocument();
     expect(within(dialog).getByText('100%')).toBeInTheDocument();
     expect(within(dialog).getByText('95%')).toBeInTheDocument();
+
+    fireEvent.click(claudeBtn);
+    const claudeDialog = screen.getByRole('dialog', { name: /claude quota details/i });
+    expect(within(claudeDialog).getByText('91%')).toBeInTheDocument();
+    expect(within(claudeDialog).getByText('18%')).toBeInTheDocument();
   });
 
-  it('toggles ChatQuotaPill between Gemini and included Claude quota on click', () => {
-    render(<ChatQuotaPill quota={sampleQuota.agy} />);
+  it('renders icon-only dual rings in ChatQuotaPill for the active subscription and opens details on click', () => {
+    const { rerender } = render(<ChatQuotaPill agent="agy" quota={sampleQuota.agy} />);
 
-    expect(screen.getByText('49%')).toBeInTheDocument();
-    expect(screen.getByText('69%')).toBeInTheDocument();
+    const agyBtn = screen.getByRole('button', { name: /agy quota/i });
+    expect(within(agyBtn).queryByText(/%/)).not.toBeInTheDocument();
+    expect(within(agyBtn).getByTitle(/gemini/i)).toBeInTheDocument();
+    expect(within(agyBtn).getByTitle(/claude/i)).toBeInTheDocument();
 
-    const btn = screen.getByRole('button', { name: /showing gemini quota/i });
-    fireEvent.click(btn);
+    fireEvent.click(agyBtn);
+    const agyDialog = screen.getByRole('dialog', { name: /agy quota details/i });
+    expect(within(agyDialog).getByText('49%')).toBeInTheDocument();
+    expect(within(agyDialog).getByText('100%')).toBeInTheDocument();
 
-    expect(screen.getByText('100%')).toBeInTheDocument();
-    expect(screen.getByText('95%')).toBeInTheDocument();
+    rerender(<ChatQuotaPill agent="claude" quota={sampleQuota.claude} />);
+    const claudeBtn = screen.getByRole('button', { name: /claude quota/i });
+    expect(within(claudeBtn).queryByText(/%/)).not.toBeInTheDocument();
+    expect(within(claudeBtn).getByTitle(/claude/i)).toBeInTheDocument();
+    expect(within(claudeBtn).queryByTitle(/gemini/i)).not.toBeInTheDocument();
   });
 });

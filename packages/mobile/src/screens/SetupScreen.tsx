@@ -113,7 +113,7 @@ export function SetupScreen({ initialConfig, onConnected }: SetupScreenProps) {
     <div className="h-full overflow-y-auto px-5 py-8 safe-top safe-bottom bg-[#171715]">
       <div className="max-w-md w-full mx-auto space-y-6">
         <div className="space-y-2">
-          <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-[#d97757]/15 text-[#e8967a] text-xs font-medium ring-1 ring-inset ring-[#d97757]/25">
+          <div className="inline-flex items-center gap-2 px-3 py-1 rounded-lg bg-[#d97757]/15 text-[#e8967a] text-xs font-medium ring-1 ring-inset ring-[#d97757]/25">
             <Wifi className="w-3.5 h-3.5" />
             Tailscale Agent Client
           </div>
@@ -161,7 +161,7 @@ export function SetupScreen({ initialConfig, onConnected }: SetupScreenProps) {
                 required
                 value={port}
                 onChange={(e) => setPort(e.target.value)}
-                className="w-full rounded-xl bg-[#1e1e1c] border border-zinc-800 px-3.5 py-3 text-sm text-zinc-100 focus:outline-none focus:border-amber-500/60"
+                className="w-full rounded-full bg-[#1e1e1c] border border-zinc-800 px-3.5 py-3 text-sm text-zinc-100 focus:outline-none focus:border-amber-500/60"
               />
             </div>
           </div>
@@ -180,7 +180,7 @@ export function SetupScreen({ initialConfig, onConnected }: SetupScreenProps) {
 
           {status && (
             <div
-              className={`flex items-center gap-2 rounded-xl px-3.5 py-2.5 text-sm ${
+              className={`flex items-center justify-center gap-2 rounded-xl px-3.5 py-2.5 text-sm text-center ${
                 status.ok
                   ? 'bg-emerald-500/10 text-emerald-300 border border-emerald-500/20'
                   : 'bg-red-500/10 text-red-300 border border-red-500/20'
@@ -194,13 +194,13 @@ export function SetupScreen({ initialConfig, onConnected }: SetupScreenProps) {
           <button
             type="submit"
             disabled={testing}
-            className="w-full rounded-2xl bg-[#d97757] hover:bg-[#e08364] active:scale-[0.99] disabled:opacity-50 py-3.5 text-sm font-semibold text-white transition-all"
+            className="w-full rounded-xl bg-[#d97757] hover:bg-[#e08364] active:scale-[0.99] disabled:opacity-50 py-3.5 text-sm font-semibold text-white transition-all"
           >
             {testing ? 'Connecting...' : 'Test & Connect'}
           </button>
         </form>
 
-        <div className="rounded-2xl bg-[#21201e] border border-white/[0.06] p-4 space-y-2.5">
+        <div className="rounded-xl bg-[#21201e] border border-white/[0.06] p-4 space-y-2.5">
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2">
               <Bell className="w-4 h-4 text-[#d97757]" />
@@ -210,7 +210,7 @@ export function SetupScreen({ initialConfig, onConnected }: SetupScreenProps) {
             <button
               type="button"
               onClick={handleTestNotification}
-              className="rounded-full bg-[#2a2926] hover:bg-[#33322e] border border-white/[0.08] px-3 py-1.5 text-xs font-medium text-zinc-200"
+              className="rounded-lg bg-[#2a2926] hover:bg-[#33322e] border border-white/[0.08] px-3 py-1.5 text-xs font-medium text-zinc-200"
             >
               Test (3s)
             </button>
@@ -230,7 +230,7 @@ export function SetupScreen({ initialConfig, onConnected }: SetupScreenProps) {
             type="button"
             disabled={downloadingApk}
             onClick={handleDownloadApk}
-            className="w-full inline-flex items-center justify-center gap-2 rounded-2xl bg-[#21201e] hover:bg-[#2a2926] disabled:opacity-50 border border-white/[0.08] py-3 text-sm font-medium text-zinc-200 transition-colors"
+            className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-[#21201e] hover:bg-[#2a2926] disabled:opacity-50 border border-white/[0.08] py-3 text-sm font-medium text-zinc-200 transition-colors"
           >
             <Download className="w-4 h-4 text-[#d97757]" />
             {downloadingApk ? 'Preparing APK download...' : 'Download Latest APK'}

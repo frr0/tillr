@@ -4,8 +4,9 @@ use crate::clipboard::{
     try_load_image_from_text,
 };
 use crate::protocol::*;
+use base64::Engine as _;
 use chrono::Utc;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
@@ -176,13 +177,39 @@ pub struct ExtensionsModal {
 }
 
 #[derive(Debug, Clone)]
+pub struct SettingsSidebarState {
+    pub show_tariff: bool,
+    pub price_input: String,
+    pub overhead_input: String,
+    pub saving: bool,
+    pub error: Option<String>,
+    pub testing_connection: bool,
+    pub connection_status: Option<(bool, String)>,
+    pub notif_status: Option<(bool, String)>,
+}
+
+impl Default for SettingsSidebarState {
+    fn default() -> Self {
+        Self {
+            show_tariff: false,
+            price_input: "0.25".to_string(),
+            overhead_input: "6".to_string(),
+            saving: false,
+            error: None,
+            testing_connection: false,
+            connection_status: None,
+            notif_status: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
 pub enum Modal {
     NewChat(NewChatModal),
     ModelPicker(ModelPickerModal),
     CommandPalette(CommandPaletteModal),
     Extensions(ExtensionsModal),
     QuotaDetail,
-    SystemDetail,
     Help,
 }
 
@@ -217,6 +244,12 @@ pub enum AppAction {
     NotificationEvent(NotificationStreamEvent),
 }
 
+#[derive(Debug, Clone)]
+pub struct QueuedMessage {
+    pub text: String,
+    pub images: Vec<(ImageAttachment, usize)>,
+}
+
 pub struct HelmApp {
     pub rt: tokio::runtime::Handle,
     pub client: DaemonClient,
@@ -238,6 +271,8 @@ pub struct HelmApp {
     pub pending_key: Option<char>,
 
     pub show_sidebar: bool,
+    pub show_right_sidebar: bool,
+    pub right_sidebar: SettingsSidebarState,
     pub sidebar_search: String,
     pub focus_sidebar_search: bool,
     pub agent_filter: AgentFilter,
@@ -264,9 +299,12 @@ pub struct HelmApp {
     pub unfocus_composer: bool,
     pub pending_images: Vec<(ImageAttachment, usize)>,
     pub pending_initial_message: Option<(String, Vec<(ImageAttachment, usize)>)>,
+    pub queued_messages: Vec<QueuedMessage>,
+    pub pending_interrupt_send: bool,
     pub home_agent: AgentType,
     pub home_folder_search: String,
     pub home_folder_popup_was_open: bool,
+    pub open_home_folder_popup: bool,
     pub saw_v_press: bool,
     pub pasted_image_on_press: bool,
 
@@ -278,6 +316,7 @@ pub struct HelmApp {
     pub system: Option<SystemMetricsResponse>,
     pub unread_notifications: Vec<NotificationItem>,
     pub window_focused: bool,
+    pub image_textures: HashMap<String, Option<egui::TextureHandle>>,
 }
 
 impl HelmApp {
@@ -305,9 +344,11 @@ impl HelmApp {
             launch_cwd,
             status_text: "Connecting to shellgui-daemon...".to_string(),
             should_quit: false,
-            focus: Focus::Sidebar,
+            focus: Focus::Chat,
             pending_key: None,
-            show_sidebar: true,
+            show_sidebar: false,
+            show_right_sidebar: false,
+            right_sidebar: SettingsSidebarState::default(),
             sidebar_search: String::new(),
             focus_sidebar_search: false,
             agent_filter: AgentFilter::All,
@@ -332,9 +373,12 @@ impl HelmApp {
             unfocus_composer: false,
             pending_images: Vec::new(),
             pending_initial_message: None,
+            queued_messages: Vec::new(),
+            pending_interrupt_send: false,
             home_agent: AgentType::Agy,
             home_folder_search: String::new(),
             home_folder_popup_was_open: false,
+            open_home_folder_popup: false,
             saw_v_press: false,
             pasted_image_on_press: false,
             modal: None,
@@ -345,6 +389,7 @@ impl HelmApp {
             system: None,
             unread_notifications: Vec::new(),
             window_focused: true,
+            image_textures: HashMap::new(),
         }
     }
 
@@ -481,6 +526,12 @@ impl HelmApp {
             return s.cwd.clone();
         }
         if !self.launch_cwd.is_empty() {
+            if let Some(ref root) = self.projects_root {
+                if is_same_or_subpath(&self.launch_cwd, root) {
+                    return self.launch_cwd.clone();
+                }
+                return root.clone();
+            }
             return self.launch_cwd.clone();
         }
         if let Some(p) = self.projects.first() {
@@ -608,6 +659,71 @@ impl HelmApp {
         });
     }
 
+    pub fn open_right_sidebar(&mut self) {
+        if !self.right_sidebar.show_tariff
+            && let Some(ref s) = self.system
+        {
+            self.right_sidebar.price_input = format!("{}", s.energy.price_per_kwh);
+            self.right_sidebar.overhead_input = format!("{}", s.power.overhead_watts);
+        }
+        self.right_sidebar.error = None;
+        self.show_right_sidebar = true;
+        self.fetch_system();
+    }
+
+    pub fn close_right_sidebar(&mut self) {
+        self.show_right_sidebar = false;
+    }
+
+    pub fn toggle_right_sidebar(&mut self) {
+        if self.show_right_sidebar {
+            self.close_right_sidebar();
+        } else {
+            self.open_right_sidebar();
+        }
+    }
+
+    pub fn test_daemon_connection(&mut self) {
+        self.right_sidebar.testing_connection = true;
+        self.right_sidebar.connection_status = None;
+        self.fetch_health();
+    }
+
+    pub fn send_test_notification(&mut self) {
+        let res = std::process::Command::new("notify-send")
+            .arg("--app-name=Helm")
+            .arg("-u")
+            .arg("normal")
+            .arg("Helm · Test notifica")
+            .arg("Le notifiche desktop funzionano correttamente.")
+            .spawn();
+        match res {
+            Ok(_) => {
+                self.right_sidebar.notif_status =
+                    Some((true, "Notifica di test inviata.".to_string()));
+            }
+            Err(err) => {
+                self.right_sidebar.notif_status =
+                    Some((false, format!("notify-send non disponibile: {err}")));
+            }
+        }
+    }
+
+    pub fn update_energy_settings(&mut self, req: UpdateEnergySettingsRequest) {
+        self.right_sidebar.saving = true;
+        self.right_sidebar.error = None;
+        let client = self.client.clone();
+        let tx = self.action_tx.clone();
+        let repaint = self.repaint_ctx.clone();
+        self.rt.spawn(async move {
+            let res = client
+                .update_energy_settings(&req)
+                .await
+                .map_err(|e| e.to_string());
+            Self::send_action(&tx, &repaint, AppAction::SystemLoaded(res));
+        });
+    }
+
     pub fn open_conversation(&mut self, conv: &ConversationSummary) {
         self.mark_notifications_read(MarkNotificationsReadRequest {
             conversation_id: Some(conv.id.clone()),
@@ -621,6 +737,8 @@ impl HelmApp {
         self.active_session = None;
         self.opening_session = true;
         self.pending_initial_message = None;
+        self.queued_messages.clear();
+        self.pending_interrupt_send = false;
         self.messages.clear();
         self.expanded_thinking.clear();
         self.expanded_tools.clear();
@@ -683,6 +801,8 @@ impl HelmApp {
         }
         self.active_session = None;
         self.opening_session = true;
+        self.queued_messages.clear();
+        self.pending_interrupt_send = false;
         self.messages.clear();
         self.expanded_thinking.clear();
         self.expanded_tools.clear();
@@ -750,12 +870,15 @@ impl HelmApp {
         }
         self.active_session = None;
         self.pending_initial_message = None;
+        self.queued_messages.clear();
+        self.pending_interrupt_send = false;
         self.messages.clear();
         self.expanded_thinking.clear();
         self.expanded_tools.clear();
         self.start_new_assistant = true;
         self.modal = None;
         self.home_folder_search.clear();
+        self.open_home_folder_popup = false;
         self.status_text = "Ready".to_string();
     }
 
@@ -940,6 +1063,17 @@ impl HelmApp {
         });
     }
 
+    pub fn toggle_session_skills(&mut self) {
+        let Some(ref session) = self.active_session else {
+            return;
+        };
+        let next = !session.disable_skills;
+        self.update_session_settings(UpdateSessionRequest {
+            disable_skills: Some(next),
+            ..Default::default()
+        });
+    }
+
     pub fn update_session_settings(&mut self, req: UpdateSessionRequest) {
         let Some(ref session) = self.active_session else {
             return;
@@ -975,6 +1109,25 @@ impl HelmApp {
             self.start_launch_session(self.home_agent);
             return;
         }
+        if self
+            .active_session
+            .as_ref()
+            .map(|s| s.status == SessionStatus::Running)
+            .unwrap_or(false)
+        {
+            let raw_images: Vec<(ImageAttachment, usize)> =
+                self.pending_images.drain(..).collect();
+            self.composer.clear();
+            self.queued_messages.push(QueuedMessage {
+                text,
+                images: raw_images,
+            });
+            self.status_text = format!(
+                "Message queued ({}) · Ctrl+Enter to send immediately",
+                self.queued_messages.len()
+            );
+            return;
+        }
         self.composer.clear();
         let images: Vec<ImageAttachment> = self
             .pending_images
@@ -983,6 +1136,75 @@ impl HelmApp {
             .collect();
         let images_opt = if images.is_empty() { None } else { Some(images) };
         self.send_text_and_images(text, images_opt);
+    }
+
+    /// Interrupts the running turn (if any) and sends the composer draft or next queued message immediately.
+    pub fn interrupt_and_send_now(&mut self) {
+        let draft_text = self.composer.trim().to_string();
+        if !draft_text.is_empty() || !self.pending_images.is_empty() {
+            let raw_images: Vec<(ImageAttachment, usize)> =
+                self.pending_images.drain(..).collect();
+            self.composer.clear();
+            self.queued_messages.insert(
+                0,
+                QueuedMessage {
+                    text: draft_text,
+                    images: raw_images,
+                },
+            );
+        }
+        if self.queued_messages.is_empty() {
+            return;
+        }
+        let is_running = self
+            .active_session
+            .as_ref()
+            .map(|s| s.status == SessionStatus::Running)
+            .unwrap_or(false);
+        if is_running {
+            self.pending_interrupt_send = true;
+            self.cancel_active_turn();
+            self.status_text = "Interrupting turn to send message immediately...".to_string();
+        } else {
+            self.dispatch_next_queued();
+        }
+    }
+
+    pub fn remove_queued_message(&mut self, idx: usize) {
+        if idx >= self.queued_messages.len() {
+            return;
+        }
+        let removed = self.queued_messages.remove(idx);
+        if self.composer.is_empty() && self.pending_images.is_empty() {
+            self.composer = removed.text;
+            self.pending_images = removed.images;
+        }
+        if self.queued_messages.is_empty() {
+            self.pending_interrupt_send = false;
+        }
+    }
+
+    pub fn dispatch_next_queued(&mut self) -> bool {
+        if self.active_session.is_none() || self.queued_messages.is_empty() {
+            return false;
+        }
+        if self
+            .active_session
+            .as_ref()
+            .map(|s| s.status == SessionStatus::Running)
+            .unwrap_or(false)
+        {
+            return false;
+        }
+        let next = self.queued_messages.remove(0);
+        let images: Vec<ImageAttachment> = next.images.into_iter().map(|(img, _)| img).collect();
+        let images_opt = if images.is_empty() {
+            None
+        } else {
+            Some(images)
+        };
+        self.send_text_and_images(next.text, images_opt);
+        true
     }
 
     pub fn send_text_and_images(&mut self, text: String, images: Option<Vec<ImageAttachment>>) {
@@ -1152,13 +1374,23 @@ impl HelmApp {
         match action {
             AppAction::HealthLoaded(Ok(h)) => {
                 self.daemon_online = h.ok;
+                let ver = h.version.clone();
                 self.daemon_version = Some(h.version);
                 self.projects_root = Some(h.projects_root);
                 self.status_text = format!("Connected to {}", self.client.base_url());
+                if self.right_sidebar.testing_connection {
+                    self.right_sidebar.testing_connection = false;
+                    self.right_sidebar.connection_status =
+                        Some((true, format!("Connesso (v{ver})")));
+                }
             }
             AppAction::HealthLoaded(Err(err)) => {
                 self.daemon_online = false;
                 self.status_text = format!("Daemon unreachable: {err}");
+                if self.right_sidebar.testing_connection {
+                    self.right_sidebar.testing_connection = false;
+                    self.right_sidebar.connection_status = Some((false, err));
+                }
             }
             AppAction::ProjectsLoaded(Ok(projects)) => {
                 self.projects = projects;
@@ -1181,9 +1413,23 @@ impl HelmApp {
             }
             AppAction::QuotaLoaded(Err(_)) => {}
             AppAction::SystemLoaded(Ok(sys)) => {
+                if self.right_sidebar.saving {
+                    self.right_sidebar.saving = false;
+                    self.right_sidebar.show_tariff = false;
+                    self.right_sidebar.error = None;
+                }
+                if !self.right_sidebar.show_tariff {
+                    self.right_sidebar.price_input = format!("{}", sys.energy.price_per_kwh);
+                    self.right_sidebar.overhead_input = format!("{}", sys.power.overhead_watts);
+                }
                 self.system = Some(sys);
             }
-            AppAction::SystemLoaded(Err(_)) => {}
+            AppAction::SystemLoaded(Err(err)) => {
+                if self.right_sidebar.saving {
+                    self.right_sidebar.saving = false;
+                    self.right_sidebar.error = Some(err);
+                }
+            }
             AppAction::ExtensionsLoaded { agent, result } => match result {
                 Ok(ext) => match agent {
                     AgentType::Agy => self.agy_extensions = Some(ext),
@@ -1305,6 +1551,49 @@ impl HelmApp {
                 if let Some(ref mut s) = self.active_session {
                     s.status = SessionStatus::Idle;
                 }
+                let is_stale_session =
+                    err.contains("404") || err.to_lowercase().contains("session not found");
+                if is_stale_session {
+                    // Daemon restarted while chat was open: pop optimistic bubble and auto-reopen
+                    let retry_msg = if self
+                        .messages
+                        .last()
+                        .map(|m| m.role == MessageRole::User && m.id.starts_with("local-user-"))
+                        .unwrap_or(false)
+                    {
+                        self.messages.pop()
+                    } else {
+                        None
+                    };
+                    if let Some(s) = self.active_session.clone()
+                        && let Some(cid) = s.conversation_id
+                    {
+                        let summary = ConversationSummary {
+                            id: cid,
+                            agent: s.agent,
+                            title: s.title,
+                            cwd: s.cwd,
+                            updated_at: String::new(),
+                            running: false,
+                        };
+                        self.open_conversation(&summary);
+                        if let Some(m) = retry_msg {
+                            let raw_imgs = m
+                                .images
+                                .unwrap_or_default()
+                                .into_iter()
+                                .map(|img| {
+                                    let len = img.data_base64.len() * 3 / 4;
+                                    (img, len)
+                                })
+                                .collect();
+                            self.pending_initial_message = Some((m.text, raw_imgs));
+                        }
+                        self.status_text =
+                            "Daemon restarted — reconnecting session and resending...".to_string();
+                        return;
+                    }
+                }
                 self.status_text = format!("Send failed: {err}");
             }
             AppAction::SessionUpdated(Ok(settings)) => {
@@ -1322,13 +1611,24 @@ impl HelmApp {
                 self.status_text = format!("Update failed: {err}");
             }
             AppAction::TurnCancelled(Ok(cancelled)) => {
-                self.status_text = if cancelled {
-                    "Turn cancelled".to_string()
+                if let Some(ref mut s) = self.active_session {
+                    s.status = SessionStatus::Idle;
+                }
+                if self.pending_interrupt_send {
+                    self.pending_interrupt_send = false;
+                    if !self.dispatch_next_queued() {
+                        self.status_text = "Turn cancelled".to_string();
+                    }
                 } else {
-                    "No active turn".to_string()
-                };
+                    self.status_text = if cancelled {
+                        "Turn cancelled".to_string()
+                    } else {
+                        "No active turn".to_string()
+                    };
+                }
             }
             AppAction::TurnCancelled(Err(err)) => {
+                self.pending_interrupt_send = false;
                 self.status_text = format!("Cancel failed: {err}");
             }
             AppAction::ModelsLoaded(res) => {
@@ -1406,6 +1706,9 @@ impl HelmApp {
                     self.status_text = "Ready".to_string();
                     self.fetch_conversations();
                     self.fetch_quota(true);
+                    if !self.pending_interrupt_send && !self.queued_messages.is_empty() {
+                        self.dispatch_next_queued();
+                    }
                 }
             }
             StreamSignal::Disconnected { session_id, reason } => {
@@ -1420,6 +1723,59 @@ impl HelmApp {
             }
         }
     }
+    pub fn get_or_load_image_texture(
+        &mut self,
+        ctx: &egui::Context,
+        key: &str,
+        bytes_loader: impl FnOnce() -> Option<Vec<u8>>,
+    ) -> Option<egui::TextureHandle> {
+        if let Some(cached) = self.image_textures.get(key) {
+            return cached.clone();
+        }
+        let handle = bytes_loader().and_then(|bytes| {
+            let dyn_img = image::load_from_memory(&bytes).ok()?;
+            let rgba = dyn_img.to_rgba8();
+            let size = [rgba.width() as usize, rgba.height() as usize];
+            let color_img = egui::ColorImage::from_rgba_unmultiplied(size, rgba.as_raw());
+            Some(ctx.load_texture(key.to_string(), color_img, egui::TextureOptions::LINEAR))
+        });
+        self.image_textures.insert(key.to_string(), handle.clone());
+        handle
+    }
+}
+
+pub fn decode_base64_bytes(b64: &str) -> Option<Vec<u8>> {
+    base64::engine::general_purpose::STANDARD
+        .decode(b64.trim())
+        .ok()
+}
+
+/// Extracts `[Attached image: /path/to/file ...]` markers from historical user messages,
+/// returning `(cleaned_text, extracted_paths)`.
+pub fn extract_attached_image_paths(text: &str) -> (String, Vec<String>) {
+    let mut cleaned = String::with_capacity(text.len());
+    let mut paths = Vec::new();
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("[Attached image:")
+            && let Some(inner) = rest.strip_suffix(']')
+        {
+            let path = inner
+                .split(['—', '–'])
+                .next()
+                .unwrap_or(inner)
+                .trim();
+            if !path.is_empty() {
+                paths.push(path.to_string());
+                continue;
+            }
+        }
+        if !cleaned.is_empty() {
+            cleaned.push('\n');
+        }
+        cleaned.push_str(line);
+    }
+    (cleaned.trim().to_string(), paths)
 }
 
 pub fn fire_desktop_notification(item: &NotificationItem) {
@@ -1532,11 +1888,13 @@ pub fn apply_stream_event(
         StreamEventPayload::UserMessage { text, images } => {
             *start_new_assistant = true;
             let ev_norm = normalize_user_text_for_dedup(text);
-            let already_last = messages
-                .last()
-                .map(|m| m.role == MessageRole::User && normalize_user_text_for_dedup(&m.text) == ev_norm)
-                .unwrap_or(false);
-            if already_last {
+            // Dedup against any trailing run of consecutive user messages (e.g. back-to-back optimistic sends)
+            let already_in_trailing_users = messages
+                .iter()
+                .rev()
+                .take_while(|m| m.role == MessageRole::User)
+                .any(|m| normalize_user_text_for_dedup(&m.text) == ev_norm);
+            if already_in_trailing_users {
                 return false;
             }
             let mid_turn_partial = messages.len() >= 2
@@ -1819,5 +2177,163 @@ mod tests {
         assert!(!app.opening_session);
         assert!(app.pending_initial_message.is_none());
         assert_eq!(app.composer, "hello from home");
+    }
+
+    #[tokio::test]
+    async fn launch_outside_projects_root_falls_back_to_projects_root() {
+        let cfg = crate::config::AppConfig {
+            base_url: "http://127.0.0.1:7890".into(),
+            auth_token: "test".into(),
+            projects_root: Some("/home/francesco/Progetti".into()),
+        };
+        let client = DaemonClient::new(&cfg).unwrap();
+        let app = HelmApp::new(
+            tokio::runtime::Handle::current(),
+            client,
+            "/home/francesco".into(),
+            Some("/home/francesco/Progetti".into()),
+            None,
+        );
+        assert_eq!(app.active_cwd(), "/home/francesco/Progetti");
+    }
+
+    #[tokio::test]
+    async fn queues_message_while_running_and_dispatches_on_turn_complete() {
+        let cfg = crate::config::AppConfig {
+            base_url: "http://127.0.0.1:7890".into(),
+            auth_token: "test".into(),
+            projects_root: Some("/home/francesco/Progetti".into()),
+        };
+        let client = DaemonClient::new(&cfg).unwrap();
+        let mut app = HelmApp::new(
+            tokio::runtime::Handle::current(),
+            client,
+            "/home/francesco/Progetti/shellgui".into(),
+            Some("/home/francesco/Progetti".into()),
+            None,
+        );
+        app.active_session = Some(ActiveSession {
+            session_id: "s1".into(),
+            agent: AgentType::Agy,
+            cwd: "/home/francesco/Progetti/shellgui".into(),
+            conversation_id: None,
+            title: "Test".into(),
+            status: SessionStatus::Running,
+            model: None,
+            chrome: false,
+            effort: None,
+            disable_skills: false,
+            safe_mode: false,
+            enabled_mcps: None,
+            last_seq: 1,
+        });
+
+        app.composer = "follow up".into();
+        app.send_composer();
+        assert!(app.composer.is_empty());
+        assert_eq!(app.queued_messages.len(), 1);
+        assert_eq!(app.queued_messages[0].text, "follow up");
+        assert!(app.messages.is_empty());
+
+        // Turn completes -> queued message is automatically sent
+        app.handle_stream_signal(StreamSignal::Event {
+            session_id: "s1".into(),
+            event: SequencedEvent {
+                seq: 2,
+                timestamp: String::new(),
+                event: StreamEventPayload::TurnComplete {
+                    conversation_id: None,
+                    cost_usd: None,
+                },
+            },
+        });
+        assert!(app.queued_messages.is_empty());
+        assert_eq!(app.messages.len(), 1);
+        assert_eq!(app.messages[0].text, "follow up");
+        assert_eq!(
+            app.active_session.as_ref().unwrap().status,
+            SessionStatus::Running
+        );
+    }
+
+    #[tokio::test]
+    async fn interrupt_and_send_now_cancels_then_dispatches_immediately() {
+        let cfg = crate::config::AppConfig {
+            base_url: "http://127.0.0.1:7890".into(),
+            auth_token: "test".into(),
+            projects_root: Some("/home/francesco/Progetti".into()),
+        };
+        let client = DaemonClient::new(&cfg).unwrap();
+        let mut app = HelmApp::new(
+            tokio::runtime::Handle::current(),
+            client,
+            "/home/francesco/Progetti/shellgui".into(),
+            Some("/home/francesco/Progetti".into()),
+            None,
+        );
+        app.active_session = Some(ActiveSession {
+            session_id: "s1".into(),
+            agent: AgentType::Agy,
+            cwd: "/home/francesco/Progetti/shellgui".into(),
+            conversation_id: None,
+            title: "Test".into(),
+            status: SessionStatus::Running,
+            model: None,
+            chrome: false,
+            effort: None,
+            disable_skills: false,
+            safe_mode: false,
+            enabled_mcps: None,
+            last_seq: 1,
+        });
+
+        app.composer = "urgent change".into();
+        app.interrupt_and_send_now();
+        assert!(app.pending_interrupt_send);
+        assert_eq!(app.queued_messages.len(), 1);
+
+        // Once daemon confirms turn cancellation, queued message dispatches immediately
+        app.handle_action(AppAction::TurnCancelled(Ok(true)));
+        assert!(!app.pending_interrupt_send);
+        assert!(app.queued_messages.is_empty());
+        assert_eq!(app.messages.len(), 1);
+        assert_eq!(app.messages[0].text, "urgent change");
+    }
+
+    #[tokio::test]
+    async fn right_sidebar_toggles_and_syncs_health_status() {
+        let cfg = crate::config::AppConfig {
+            base_url: "http://127.0.0.1:7890".into(),
+            auth_token: "test".into(),
+            projects_root: Some("/home/francesco/Progetti".into()),
+        };
+        let client = DaemonClient::new(&cfg).unwrap();
+        let mut app = HelmApp::new(
+            tokio::runtime::Handle::current(),
+            client,
+            "/home/francesco/Progetti/shellgui".into(),
+            Some("/home/francesco/Progetti".into()),
+            None,
+        );
+        assert!(!app.show_right_sidebar);
+
+        app.toggle_right_sidebar();
+        assert!(app.show_right_sidebar);
+
+        app.test_daemon_connection();
+        assert!(app.right_sidebar.testing_connection);
+        app.handle_action(AppAction::HealthLoaded(Ok(HealthResponse {
+            ok: true,
+            version: "0.2.0".into(),
+            projects_root: "/home/francesco/Progetti".into(),
+        })));
+        assert!(!app.right_sidebar.testing_connection);
+        assert_eq!(
+            app.right_sidebar.connection_status,
+            Some((true, "Connesso (v0.2.0)".into()))
+        );
+
+        app.toggle_right_sidebar();
+        assert!(!app.show_right_sidebar);
     }
 }
