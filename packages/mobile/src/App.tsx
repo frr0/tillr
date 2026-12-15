@@ -5,6 +5,7 @@ import type {
   ChatMessage,
   ConversationSummary,
   CreateSessionRequest,
+  NotificationItem,
   ProjectInfo,
   QuotaResponse,
 } from '@shellgui/shared';
@@ -13,10 +14,16 @@ import { loadConnectionConfig, saveConnectionConfig } from './store/connectionSt
 import { SetupScreen } from './screens/SetupScreen';
 import { SessionsScreen } from './screens/SessionsScreen';
 import { ChatScreen } from './screens/ChatScreen';
-import { initNotifications } from './notifications';
+import {
+  dismissSyncedNotifications,
+  initNotifications,
+  isAppInForeground,
+  showSyncedNotification,
+} from './notifications';
 
 interface ActiveChat {
   sessionId: string;
+  conversationId?: string;
   agent: AgentType;
   cwd: string;
   title: string;
@@ -37,6 +44,7 @@ export function App() {
   const [error, setError] = useState<string | null>(null);
   const [activeChat, setActiveChat] = useState<ActiveChat | null>(null);
   const [showNewSheet, setShowNewSheet] = useState(false);
+  const [unreadNotifications, setUnreadNotifications] = useState<NotificationItem[]>([]);
 
   const stateRef = useRef({ activeChat, showSetup, showNewSheet, client });
   stateRef.current = { activeChat, showSetup, showNewSheet, client };
@@ -116,6 +124,44 @@ export function App() {
     }
   }, [client, showSetup, refreshData]);
 
+  useEffect(() => {
+    if (!client || showSetup) return;
+    const conn = client.connectNotifications((ev) => {
+      if (ev.type === 'snapshot') {
+        setUnreadNotifications(ev.notifications.filter((n) => !n.read));
+        return;
+      }
+      if (ev.type === 'read') {
+        const readSet = new Set(ev.ids);
+        setUnreadNotifications((prev) => prev.filter((n) => !readSet.has(n.id)));
+        void dismissSyncedNotifications(ev.ids);
+        return;
+      }
+      if (ev.type === 'created') {
+        const item = ev.notification;
+        const chat = stateRef.current.activeChat;
+        const viewingSameChat = Boolean(
+          chat &&
+            (chat.sessionId === item.sessionId ||
+              (item.conversationId && chat.conversationId === item.conversationId)),
+        );
+        void (async () => {
+          const inForeground = await isAppInForeground();
+          if (inForeground && viewingSameChat) {
+            client.markNotificationsRead({ ids: [item.id] }).catch(() => {});
+          } else {
+            setUnreadNotifications((prev) => [item, ...prev.filter((n) => n.id !== item.id)]);
+            await showSyncedNotification(item, viewingSameChat);
+          }
+          if (!stateRef.current.activeChat) {
+            refreshData(client);
+          }
+        })();
+      }
+    });
+    return () => conn.close();
+  }, [client, showSetup, refreshData]);
+
   const handleConnected = async (nextConfig: ConnectionConfig) => {
     await saveConnectionConfig(nextConfig);
     const nextClient = new ShellGuiClient(nextConfig);
@@ -169,6 +215,7 @@ export function App() {
       ]);
       setActiveChat({
         sessionId: session.sessionId,
+        conversationId: conv.id,
         agent: conv.agent,
         cwd: session.cwd,
         title: conv.title,
@@ -177,6 +224,9 @@ export function App() {
         model: session.model,
         chrome: session.chrome,
       });
+      client
+        .markNotificationsRead({ conversationId: conv.id, sessionId: session.sessionId })
+        .catch(() => {});
     } catch (err) {
       setError((err as Error).message || 'Failed to open conversation');
     }
@@ -210,11 +260,16 @@ export function App() {
     );
   }
 
+  const unreadConversationIds = new Set(
+    unreadNotifications.map((n) => n.conversationId).filter((id): id is string => Boolean(id)),
+  );
+
   return (
     <SessionsScreen
       conversations={conversations}
       projects={projects}
       quota={quota}
+      unreadConversationIds={unreadConversationIds}
       loading={loading}
       error={error}
       showNewSheet={showNewSheet}

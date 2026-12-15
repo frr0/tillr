@@ -1,9 +1,29 @@
 import { App as CapacitorApp } from '@capacitor/app';
 import { LocalNotifications } from '@capacitor/local-notifications';
-import type { AgentType } from '@shellgui/shared';
+import type { AgentType, NotificationItem } from '@shellgui/shared';
 
 const CHANNEL_ID = 'helm-agent-updates';
 let channelCreated = false;
+
+export function notificationIntId(id: string): number {
+  let hash = 2166136261;
+  for (let i = 0; i < id.length; i++) {
+    hash ^= id.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  return (hash >>> 0) % 2147483646 + 1;
+}
+
+export async function isAppInForeground(): Promise<boolean> {
+  let inForeground = typeof document !== 'undefined' ? !document.hidden : true;
+  try {
+    const state = await CapacitorApp.getState();
+    inForeground = state.isActive;
+  } catch {
+    // Fallback to document.hidden.
+  }
+  return inForeground;
+}
 
 async function ensureChannel(): Promise<void> {
   if (channelCreated) return;
@@ -68,6 +88,56 @@ export async function sendTestNotification(delaySeconds = 3): Promise<{ ok: bool
     return { ok: true, message: `Firing in ${delaySeconds}s — lock screen or switch apps to see it.` };
   } catch (err) {
     return { ok: false, message: (err as Error).message || 'Notification failed' };
+  }
+}
+
+export async function showSyncedNotification(
+  item: NotificationItem,
+  viewingSameChat: boolean,
+): Promise<void> {
+  try {
+    const inForeground = await isAppInForeground();
+    if (inForeground && viewingSameChat) return;
+
+    const perm = await LocalNotifications.checkPermissions();
+    if (perm.display !== 'granted') return;
+    await ensureChannel();
+
+    const suffix =
+      item.kind === 'error' ? ' (Error)' : item.kind === 'question' ? ' (Question)' : '';
+    const title = `${item.agent.toUpperCase()} · ${item.projectName}${suffix}`;
+    const body =
+      item.preview ||
+      (item.kind === 'error'
+        ? 'Agent encountered an error.'
+        : item.kind === 'question'
+          ? 'Agent is waiting for your choice.'
+          : 'Response ready.');
+
+    await LocalNotifications.schedule({
+      notifications: [
+        {
+          id: notificationIntId(item.id),
+          title,
+          body,
+          channelId: CHANNEL_ID,
+          smallIcon: 'ic_stat_helm',
+        },
+      ],
+    });
+  } catch {
+    // Ignore when running outside native Android.
+  }
+}
+
+export async function dismissSyncedNotifications(ids: string[]): Promise<void> {
+  if (ids.length === 0) return;
+  try {
+    await LocalNotifications.removeDeliveredNotifications({
+      notifications: ids.map((id) => ({ id: notificationIntId(id), title: '', body: '' })),
+    });
+  } catch {
+    // Ignore when running outside native Android.
   }
 }
 

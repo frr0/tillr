@@ -7,7 +7,6 @@ import { Composer } from '../components/Composer';
 import { ChatSettingsBar } from '../components/ChatSettingsBar';
 import { ChatQuotaPill } from '../components/QuotaStrip';
 import { QuickTerminalSheet } from '../components/QuickTerminalSheet';
-import { notifyTurnFinished } from '../notifications';
 
 interface ChatScreenProps {
   client: ShellGuiClient;
@@ -110,18 +109,12 @@ export function ChatScreen({
         if (ev.type === 'error') {
           setRunning(false);
           setErrorBanner(ev.message);
-          notifyTurnFinished({ agent, projectName, preview: ev.message, isError: true });
           return;
         }
         if (ev.type === 'turn_complete') {
           setRunning(false);
           startNewAssistantRef.current = true;
           onTurnComplete?.();
-          notifyTurnFinished({
-            agent,
-            projectName,
-            preview: latestAssistantTextRef.current,
-          });
           // Safety net: mark any still-running tool cards on the last assistant message as done
           setMessages((prev) => {
             const last = prev[prev.length - 1];

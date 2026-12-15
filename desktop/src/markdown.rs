@@ -1,3 +1,4 @@
+use crate::icons;
 use crate::theme;
 use egui::text::LayoutJob;
 use egui::{Color32, CornerRadius, FontFamily, FontId, Frame, Margin, RichText, Stroke, TextFormat, Ui};
@@ -227,18 +228,18 @@ pub fn render_markdown(ui: &mut Ui, md: &str) -> Option<String> {
                     theme::TEXT_PRIMARY
                 };
                 let job = build_inline_job(text, size, color);
-                ui.label(job);
+                ui.add(egui::Label::new(job).wrap().selectable(true));
             }
             MdBlock::Paragraph(text) => {
                 let job = build_inline_job(&text, 14.0, theme::TEXT_BODY);
-                ui.label(job);
+                ui.add(egui::Label::new(job).wrap().selectable(true));
             }
             MdBlock::BulletItem { indent, text } => {
                 ui.horizontal_top(|ui| {
                     ui.add_space((indent as f32) * 14.0 + 4.0);
                     ui.label(RichText::new("•").color(theme::ACCENT).strong());
                     let job = build_inline_job(text, 14.0, theme::TEXT_BODY);
-                    ui.label(job);
+                    ui.add(egui::Label::new(job).wrap().selectable(true));
                 });
             }
             MdBlock::Quote(text) => {
@@ -248,8 +249,9 @@ pub fn render_markdown(ui: &mut Ui, md: &str) -> Option<String> {
                     .corner_radius(CornerRadius::same(6))
                     .inner_margin(Margin::symmetric(10, 6))
                     .show(ui, |ui| {
+                        ui.set_max_width(ui.available_width());
                         let job = build_inline_job(&text, 13.5, theme::TEXT_MUTED);
-                        ui.label(job);
+                        ui.add(egui::Label::new(job).wrap().selectable(true));
                     });
             }
             MdBlock::Rule => {
@@ -258,16 +260,24 @@ pub fn render_markdown(ui: &mut Ui, md: &str) -> Option<String> {
                 ui.add_space(4.0);
             }
             MdBlock::CodeBlock { lang, code } => {
-                ui.add_space(2.0);
+                ui.add_space(4.0);
+                let max_w = ui.available_width();
                 Frame::new()
                     .fill(theme::BG_CODE)
                     .stroke(Stroke::new(1.0_f32, theme::BORDER))
-                    .corner_radius(CornerRadius::same(8))
+                    .corner_radius(CornerRadius::same(10))
                     .show(ui, |ui| {
-                        // Header bar (language + Copy button)
+                        ui.set_max_width(max_w);
+                        // Header bar (language + Copy button with vector icon)
                         Frame::new()
                             .fill(theme::BG_CODE_HEADER)
-                            .inner_margin(Margin::symmetric(10, 5))
+                            .corner_radius(CornerRadius {
+                                nw: 10,
+                                ne: 10,
+                                sw: 0,
+                                se: 0,
+                            })
+                            .inner_margin(Margin::symmetric(12, 6))
                             .show(ui, |ui| {
                                 ui.horizontal(|ui| {
                                     let label = if lang.is_empty() { "code" } else { lang };
@@ -280,13 +290,16 @@ pub fn render_markdown(ui: &mut Ui, md: &str) -> Option<String> {
                                     ui.with_layout(
                                         egui::Layout::right_to_left(egui::Align::Center),
                                         |ui| {
-                                            if ui
-                                                .small_button(
-                                                    RichText::new("Copy")
-                                                        .size(11.5)
-                                                        .color(theme::TEXT_BODY),
-                                                )
-                                                .clicked()
+                                            if icons::icon_button(
+                                                ui,
+                                                22.0,
+                                                theme::BG_ELEVATED,
+                                                "Copy code",
+                                                icons::paint_copy,
+                                                theme::TEXT_MUTED,
+                                                theme::TEXT_PRIMARY,
+                                            )
+                                            .clicked()
                                             {
                                                 copied = Some(code.clone());
                                             }
@@ -296,7 +309,7 @@ pub fn render_markdown(ui: &mut Ui, md: &str) -> Option<String> {
                             });
 
                         Frame::new()
-                            .inner_margin(Margin::symmetric(12, 8))
+                            .inner_margin(Margin::symmetric(14, 10))
                             .show(ui, |ui| {
                                 egui::ScrollArea::horizontal()
                                     .id_salt(ui.next_auto_id())
@@ -313,7 +326,7 @@ pub fn render_markdown(ui: &mut Ui, md: &str) -> Option<String> {
                                     });
                             });
                     });
-                ui.add_space(2.0);
+                ui.add_space(4.0);
             }
         }
     }

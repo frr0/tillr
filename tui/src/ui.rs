@@ -1,8 +1,8 @@
-use crate::app::{App, ComposerMode, Focus, Modal, char_to_byte_idx};
+use crate::app::{App, ComposerMode, Focus, Modal};
 use crate::markdown::render_markdown;
 use crate::protocol::{AgentType, ClaudePermissionMode, MessageRole, SessionStatus, ToolStatus};
 use ratatui::Frame;
-use ratatui::layout::{Alignment, Constraint, Direction, Layout, Rect};
+use ratatui::layout::{Alignment, Constraint, Direction, Layout, Position, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Clear, List, ListItem, ListState, Padding, Paragraph, Wrap};
@@ -138,16 +138,6 @@ fn draw_top_bar(frame: &mut Frame, app: &App, area: Rect) {
     ];
 
     if let Some(ref s) = app.active_session {
-        if s.status == SessionStatus::Running {
-            spans.push(Span::styled(
-                " RUN ",
-                Style::default()
-                    .fg(theme::BG_BASE)
-                    .bg(theme::ACCENT)
-                    .add_modifier(Modifier::BOLD),
-            ));
-            spans.push(Span::raw(" "));
-        }
         let agent_color = match s.agent {
             AgentType::Agy => theme::AGY,
             AgentType::Claude => theme::CLAUDE,
@@ -198,10 +188,18 @@ fn draw_sidebar(frame: &mut Frame, app: &mut App, area: Rect) {
         .split(area);
 
     let filtered = app.filtered_conversations();
+    let hidden_count = app.hidden_conversations_count();
     let header_text = if app.searching {
         format!(" /{}█", app.search_query)
     } else if !app.search_query.is_empty() {
         format!(" /{} ({})", app.search_query, filtered.len())
+    } else if hidden_count > 0 {
+        format!(
+            " {} ({}/{})",
+            app.agent_filter.label(),
+            filtered.len(),
+            filtered.len() + hidden_count
+        )
     } else {
         format!(" {} ({})", app.agent_filter.label(), filtered.len())
     };
@@ -223,7 +221,7 @@ fn draw_sidebar(frame: &mut Frame, app: &mut App, area: Rect) {
     );
     frame.render_widget(header, chunks[0]);
 
-    let items: Vec<ListItem> = filtered
+    let mut items: Vec<ListItem> = filtered
         .iter()
         .map(|conv| {
             let badge_color = match conv.agent {
@@ -232,6 +230,8 @@ fn draw_sidebar(frame: &mut Frame, app: &mut App, area: Rect) {
             };
             let run_dot = if conv.running {
                 Span::styled("● ", Style::default().fg(theme::EMERALD))
+            } else if app.has_unread_conversation(&conv.id) {
+                Span::styled("● ", Style::default().fg(theme::ACCENT))
             } else {
                 Span::raw("  ")
             };
@@ -260,6 +260,25 @@ fn draw_sidebar(frame: &mut Frame, app: &mut App, area: Rect) {
         })
         .collect();
 
+    if hidden_count > 0 {
+        let line1 = Line::from(vec![
+            Span::raw("  "),
+            Span::styled(
+                format!("Show older ({hidden_count} more)"),
+                Style::default()
+                    .fg(theme::TEXT_MUTED)
+                    .add_modifier(Modifier::BOLD),
+            ),
+        ]);
+        let line2 = Line::from(vec![
+            Span::raw("  "),
+            Span::styled("Enter / click to expand", Style::default().fg(theme::TEXT_DIM)),
+        ]);
+        items.push(ListItem::new(vec![line1, line2]));
+    }
+
+    let total_items = items.len();
+
     let list = List::new(items)
         .block(
             Block::default()
@@ -275,8 +294,8 @@ fn draw_sidebar(frame: &mut Frame, app: &mut App, area: Rect) {
 
     let mut state = ListState::default();
     *state.offset_mut() = app.sidebar_offset;
-    if !filtered.is_empty() {
-        state.select(Some(app.selected_conv_idx.min(filtered.len() - 1)));
+    if total_items > 0 {
+        state.select(Some(app.selected_conv_idx.min(total_items - 1)));
     }
     frame.render_stateful_widget(list, chunks[1], &mut state);
     app.sidebar_offset = state.offset();
@@ -303,6 +322,12 @@ fn draw_chat_area(frame: &mut Frame, app: &mut App, area: Rect) {
     draw_messages(frame, app, chunks[0]);
     let scroll_y = composer_scroll.min(u16::MAX as usize) as u16;
     frame.render_widget(composer_para.scroll((scroll_y, 0)), chunks[1]);
+
+    // Position the real hardware terminal cursor inside the composer (no fake inserted char!)
+    if app.focus == Focus::Composer && app.modal.is_none() {
+        let (cx, cy) = compute_composer_cursor_pos(app, chunks[1], composer_scroll);
+        frame.set_cursor_position(Position::new(cx, cy));
+    }
 }
 
 fn draw_messages(frame: &mut Frame, app: &mut App, area: Rect) {
@@ -508,6 +533,40 @@ fn draw_messages(frame: &mut Frame, app: &mut App, area: Rect) {
         }
     }
 
+    // Bottom Thinking... indicator pill (matching Helm Android APK & Desktop GUI)
+    if app
+        .active_session
+        .as_ref()
+        .map(|s| s.status == SessionStatus::Running)
+        .unwrap_or(false)
+    {
+        let step = app.spinner_tick % 3;
+        let dot = |idx: usize| {
+            let color = if idx == step {
+                theme::ACCENT
+            } else {
+                theme::TEXT_DIM
+            };
+            Span::styled("●", Style::default().fg(color).bg(theme::BG_SURFACE))
+        };
+        lines.push(Line::from(vec![
+            Span::raw("  "),
+            Span::styled(" ", Style::default().bg(theme::BG_SURFACE)),
+            dot(0),
+            Span::styled(" ", Style::default().bg(theme::BG_SURFACE)),
+            dot(1),
+            Span::styled(" ", Style::default().bg(theme::BG_SURFACE)),
+            dot(2),
+            Span::styled(
+                "  Thinking... ",
+                Style::default()
+                    .fg(theme::TEXT_MUTED)
+                    .bg(theme::BG_SURFACE),
+            ),
+        ]));
+        lines.push(Line::from(""));
+    }
+
     let block = Block::default()
         .padding(Padding::horizontal(1))
         .style(Style::default().bg(theme::BG_BASE));
@@ -696,31 +755,12 @@ fn build_composer_paragraph(app: &App, width: u16) -> (Paragraph<'static>, usize
                 Style::default().fg(theme::TEXT_DIM),
             ),
         ]));
-    } else if is_focused {
-        let len = app.composer.chars().count();
-        let cursor = app.composer_cursor.min(len);
-        let split_b = char_to_byte_idx(&app.composer, cursor);
-        let (before, after) = app.composer.split_at(split_b);
-        let cursor_char = if app.composer_mode == ComposerMode::Insert {
-            "▏"
-        } else {
-            "█"
-        };
-        let combined = format!("{before}{cursor_char}{after}");
-        let mut first = true;
-        for l in combined.split('\n') {
-            let prefix = if first {
-                first = false;
-                prompt_span.clone()
-            } else {
-                Span::styled("  ", Style::default().fg(theme::TEXT_DIM))
-            };
-            content.push(Line::from(vec![
-                prefix,
-                Span::styled(l.to_string(), Style::default().fg(theme::TEXT_PRIMARY)),
-            ]));
-        }
     } else {
+        let text_color = if is_focused {
+            theme::TEXT_PRIMARY
+        } else {
+            theme::TEXT_BODY
+        };
         let mut first = true;
         for l in app.composer.split('\n') {
             let prefix = if first {
@@ -731,7 +771,7 @@ fn build_composer_paragraph(app: &App, width: u16) -> (Paragraph<'static>, usize
             };
             content.push(Line::from(vec![
                 prefix,
-                Span::styled(l.to_string(), Style::default().fg(theme::TEXT_BODY)),
+                Span::styled(l.to_string(), Style::default().fg(text_color)),
             ]));
         }
     }
@@ -755,6 +795,41 @@ fn build_composer_paragraph(app: &App, width: u16) -> (Paragraph<'static>, usize
     // `line_count` includes the 1-row top border of `Block`
     let content_lines = para.line_count(width.max(3)).saturating_sub(1).max(1);
     (para, content_lines)
+}
+
+fn compute_composer_cursor_pos(app: &App, area: Rect, scroll_y: usize) -> (u16, u16) {
+    let inner_w = area.width.saturating_sub(2).max(1) as usize;
+    let img_rows = usize::from(!app.pending_images.is_empty());
+    let cursor = app.composer_cursor.min(app.composer.chars().count());
+
+    let mut row = img_rows;
+    let mut col = 2usize; // "❯ " or "  " prefix width
+    for ch in app.composer.chars().take(cursor) {
+        if ch == '\n' {
+            row += 1;
+            col = 2;
+        } else {
+            col += 1;
+            if col >= inner_w {
+                row += 1;
+                col = 0;
+            }
+        }
+    }
+
+    let max_x = area.x.saturating_add(area.width.saturating_sub(2));
+    let max_y = area.y.saturating_add(area.height.saturating_sub(1));
+    let screen_x = area
+        .x
+        .saturating_add(1)
+        .saturating_add(col as u16)
+        .min(max_x);
+    let screen_y = area
+        .y
+        .saturating_add(1)
+        .saturating_add(row.saturating_sub(scroll_y) as u16)
+        .min(max_y);
+    (screen_x, screen_y)
 }
 
 fn draw_new_chat_modal(frame: &mut Frame, app: &App, m: &crate::app::NewChatModal) -> Rect {

@@ -134,6 +134,7 @@ pub enum AppAction {
     TurnCancelled(Result<bool, String>),
     ModelsLoaded(Result<ModelsResponse, String>),
     ExecFinished(Result<ExecResponse, String>),
+    NotificationEvent(NotificationStreamEvent),
 }
 
 pub struct App {
@@ -159,6 +160,7 @@ pub struct App {
     pub projects: Vec<ProjectInfo>,
     pub conversations: Vec<ConversationSummary>,
     pub agent_filter: AgentFilter,
+    pub show_all_history: bool,
     pub selected_conv_idx: usize,
     pub sidebar_offset: usize,
 
@@ -184,6 +186,9 @@ pub struct App {
 
     pub quota: Option<QuotaResponse>,
     pub system: Option<SystemMetricsResponse>,
+    pub spinner_tick: usize,
+    pub unread_notifications: Vec<NotificationItem>,
+    pub terminal_focused: bool,
 }
 
 impl App {
@@ -214,6 +219,7 @@ impl App {
             projects: Vec::new(),
             conversations: Vec::new(),
             agent_filter: AgentFilter::All,
+            show_all_history: false,
             selected_conv_idx: 0,
             sidebar_offset: 0,
             active_session: None,
@@ -234,10 +240,15 @@ impl App {
             layout: LayoutAreas::default(),
             quota: None,
             system: None,
+            spinner_tick: 0,
+            unread_notifications: Vec::new(),
+            terminal_focused: true,
         }
     }
 
-    pub fn filtered_conversations(&self) -> Vec<&ConversationSummary> {
+    pub const RECENT_CONVERSATIONS_LIMIT: usize = 15;
+
+    fn matched_conversations(&self) -> Vec<&ConversationSummary> {
         let q = self.search_query.trim().to_lowercase();
         self.conversations
             .iter()
@@ -250,6 +261,41 @@ impl App {
             .collect()
     }
 
+    pub fn is_filtering_conversations(&self) -> bool {
+        !self.search_query.trim().is_empty() || self.agent_filter != AgentFilter::All
+    }
+
+    pub fn filtered_conversations(&self) -> Vec<&ConversationSummary> {
+        let matched = self.matched_conversations();
+        if self.is_filtering_conversations() || self.show_all_history {
+            matched
+        } else {
+            matched
+                .into_iter()
+                .take(Self::RECENT_CONVERSATIONS_LIMIT)
+                .collect()
+        }
+    }
+
+    pub fn hidden_conversations_count(&self) -> usize {
+        if self.is_filtering_conversations() || self.show_all_history {
+            0
+        } else {
+            self.matched_conversations()
+                .len()
+                .saturating_sub(Self::RECENT_CONVERSATIONS_LIMIT)
+        }
+    }
+
+    pub fn sidebar_item_count(&self) -> usize {
+        let visible = self.filtered_conversations().len();
+        if self.hidden_conversations_count() > 0 {
+            visible + 1
+        } else {
+            visible
+        }
+    }
+
     pub fn filtered_projects(&self, query: &str) -> Vec<&ProjectInfo> {
         let q = query.trim().to_lowercase();
         self.projects
@@ -260,6 +306,13 @@ impl App {
                     || p.path.to_lowercase().contains(&q)
             })
             .collect()
+    }
+
+    pub fn is_running(&self) -> bool {
+        self.active_session
+            .as_ref()
+            .map(|s| s.status == SessionStatus::Running)
+            .unwrap_or(false)
     }
 
     pub fn active_cwd(&self) -> String {
@@ -277,31 +330,31 @@ impl App {
             .unwrap_or_else(|| ".".to_string())
     }
 
-    fn find_launch_conversation_idx(&self) -> Option<usize> {
+    fn find_launch_conversation(&self) -> Option<ConversationSummary> {
         let target = normalize_path(&self.launch_cwd);
         if target.is_empty() {
             return None;
         }
-        let filtered = self.filtered_conversations();
         // 1. Exact cwd match (first = most recently updated)
-        if let Some(idx) = filtered
+        if let Some(conv) = self
+            .conversations
             .iter()
-            .position(|c| normalize_path(&c.cwd) == target)
+            .find(|c| normalize_path(&c.cwd) == target)
         {
-            return Some(idx);
+            return Some(conv.clone());
         }
         // 2. Deepest ancestor match (e.g. launched from a subfolder of a project)
-        let mut best: Option<(usize, usize)> = None;
-        for (idx, conv) in filtered.iter().enumerate() {
+        let mut best: Option<(&ConversationSummary, usize)> = None;
+        for conv in &self.conversations {
             let conv_norm = normalize_path(&conv.cwd);
             if !conv_norm.is_empty() && is_same_or_subpath(&target, &conv_norm) {
                 let len = conv_norm.len();
                 if best.map(|(_, best_len)| len > best_len).unwrap_or(true) {
-                    best = Some((idx, len));
+                    best = Some((conv, len));
                 }
             }
         }
-        best.map(|(idx, _)| idx)
+        best.map(|(conv, _)| conv.clone())
     }
 
     fn try_auto_open_launch_cwd(&mut self) {
@@ -313,10 +366,16 @@ impl App {
             return;
         }
 
-        if let Some(idx) = self.find_launch_conversation_idx() {
+        if let Some(conv) = self.find_launch_conversation() {
             self.auto_opened_launch_cwd = true;
-            self.selected_conv_idx = idx;
-            self.open_selected_conversation();
+            if let Some(idx) = self
+                .filtered_conversations()
+                .iter()
+                .position(|c| c.id == conv.id && c.agent == conv.agent)
+            {
+                self.selected_conv_idx = idx;
+            }
+            self.open_conversation(&conv);
             return;
         }
 
@@ -348,6 +407,80 @@ impl App {
         self.fetch_conversations();
         self.fetch_quota(false);
         self.fetch_system();
+
+        let (notif_tx, mut notif_rx) = mpsc::unbounded_channel();
+        self.client.spawn_notifications_stream(notif_tx);
+        let action_tx = self.action_tx.clone();
+        tokio::spawn(async move {
+            while let Some(ev) = notif_rx.recv().await {
+                let _ = action_tx.send(AppAction::NotificationEvent(ev));
+            }
+        });
+    }
+
+    pub fn has_unread_conversation(&self, conv_id: &str) -> bool {
+        self.unread_notifications
+            .iter()
+            .any(|n| !n.read && n.conversation_id.as_deref() == Some(conv_id))
+    }
+
+    pub fn set_terminal_focused(&mut self, focused: bool) {
+        let regained = !self.terminal_focused && focused;
+        self.terminal_focused = focused;
+        if regained {
+            self.mark_active_session_notifications_read();
+        }
+    }
+
+    fn is_viewing_notification(&self, item: &NotificationItem) -> bool {
+        let Some(ref s) = self.active_session else {
+            return false;
+        };
+        if s.session_id == item.session_id {
+            return true;
+        }
+        if let (Some(active_cid), Some(item_cid)) = (&s.conversation_id, &item.conversation_id) {
+            return active_cid == item_cid;
+        }
+        false
+    }
+
+    fn mark_active_session_notifications_read(&mut self) {
+        let Some(ref s) = self.active_session else {
+            return;
+        };
+        let has_matching = self.unread_notifications.iter().any(|n| {
+            n.session_id == s.session_id
+                || (s.conversation_id.is_some() && n.conversation_id == s.conversation_id)
+        });
+        if !has_matching {
+            return;
+        }
+        self.mark_notifications_read(MarkNotificationsReadRequest {
+            session_id: Some(s.session_id.clone()),
+            conversation_id: s.conversation_id.clone(),
+            ..Default::default()
+        });
+    }
+
+    pub fn mark_notifications_read(&mut self, req: MarkNotificationsReadRequest) {
+        self.unread_notifications.retain(|n| {
+            let matches = req.all.unwrap_or(false)
+                || req
+                    .ids
+                    .as_ref()
+                    .map(|ids| ids.contains(&n.id))
+                    .unwrap_or(false)
+                || (req.conversation_id.is_some() && n.conversation_id == req.conversation_id)
+                || (req.session_id.is_some() && Some(&n.session_id) == req.session_id.as_ref());
+            !matches
+        });
+        let client = self.client.clone();
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            handle.spawn(async move {
+                let _ = client.mark_notifications_read(&req).await;
+            });
+        }
     }
 
     pub fn fetch_health(&self) {
@@ -398,12 +531,28 @@ impl App {
         });
     }
 
+    pub fn activate_selected_sidebar_item(&mut self) {
+        let visible_len = self.filtered_conversations().len();
+        if self.selected_conv_idx == visible_len && self.hidden_conversations_count() > 0 {
+            self.show_all_history = true;
+            return;
+        }
+        self.open_selected_conversation();
+    }
+
     pub fn open_selected_conversation(&mut self) {
         let filtered = self.filtered_conversations();
         let Some(conv) = filtered.get(self.selected_conv_idx).cloned().cloned() else {
             return;
         };
+        self.open_conversation(&conv);
+    }
 
+    pub fn open_conversation(&mut self, conv: &ConversationSummary) {
+        self.mark_notifications_read(MarkNotificationsReadRequest {
+            conversation_id: Some(conv.id.clone()),
+            ..Default::default()
+        });
         self.open_req_id = self.open_req_id.wrapping_add(1);
         let req_id = self.open_req_id;
         if let Some(handle) = self.stream_handle.take() {
@@ -761,7 +910,7 @@ impl App {
             AppAction::ConversationsLoaded(Ok(convs)) => {
                 self.conversations = convs;
                 self.conversations_loaded = true;
-                let max_idx = self.filtered_conversations().len().saturating_sub(1);
+                let max_idx = self.sidebar_item_count().saturating_sub(1);
                 if self.selected_conv_idx > max_idx {
                     self.selected_conv_idx = max_idx;
                 }
@@ -907,6 +1056,28 @@ impl App {
                     }
                 }
             }
+            AppAction::NotificationEvent(ev) => match ev {
+                NotificationStreamEvent::Snapshot { notifications } => {
+                    self.unread_notifications =
+                        notifications.into_iter().filter(|n| !n.read).collect();
+                }
+                NotificationStreamEvent::Read { ids } => {
+                    self.unread_notifications.retain(|n| !ids.contains(&n.id));
+                }
+                NotificationStreamEvent::Created { notification } => {
+                    if self.terminal_focused && self.is_viewing_notification(&notification) {
+                        self.mark_notifications_read(MarkNotificationsReadRequest {
+                            ids: Some(vec![notification.id]),
+                            ..Default::default()
+                        });
+                    } else {
+                        self.unread_notifications
+                            .retain(|n| n.id != notification.id);
+                        self.unread_notifications.insert(0, notification.clone());
+                        fire_desktop_notification(&notification);
+                    }
+                }
+            },
         }
     }
 
@@ -1020,10 +1191,10 @@ impl App {
                         let rel_row = (mouse.row - inner_top) as usize;
                         // Each conversation item takes 2 rows in the sidebar list
                         let idx = self.sidebar_offset + (rel_row / 2);
-                        let len = self.filtered_conversations().len();
+                        let len = self.sidebar_item_count();
                         if idx < len {
                             self.selected_conv_idx = idx;
-                            self.open_selected_conversation();
+                            self.activate_selected_sidebar_item();
                         }
                     }
                 } else if self.layout.session_bar.contains(pos) {
@@ -1040,7 +1211,7 @@ impl App {
             }
             MouseEventKind::ScrollDown => {
                 if self.layout.sidebar.contains(pos) {
-                    let len = self.filtered_conversations().len();
+                    let len = self.sidebar_item_count();
                     if len > 0 {
                         self.selected_conv_idx = (self.selected_conv_idx + 1).min(len - 1);
                     }
@@ -1350,7 +1521,7 @@ impl App {
     }
 
     fn handle_sidebar_key(&mut self, key: KeyEvent) {
-        let len = self.filtered_conversations().len();
+        let len = self.sidebar_item_count();
         match (key.code, key.modifiers) {
             (KeyCode::Down, _) | (KeyCode::Char('j'), KeyModifiers::NONE) => {
                 if len > 0 {
@@ -1379,7 +1550,7 @@ impl App {
             (KeyCode::Char('l'), KeyModifiers::NONE) | (KeyCode::Right, _) => {
                 self.focus = Focus::Chat;
             }
-            (KeyCode::Enter, _) => self.open_selected_conversation(),
+            (KeyCode::Enter, _) => self.activate_selected_sidebar_item(),
             _ => {}
         }
     }
@@ -1867,7 +2038,35 @@ pub fn char_to_byte_idx(s: &str, char_idx: usize) -> usize {
         .unwrap_or(s.len())
 }
 
-pub fn normalize_path(p: &str) -> String {
+pub fn fire_desktop_notification(item: &NotificationItem) {
+    let suffix = match item.kind {
+        NotificationKind::TurnComplete => "",
+        NotificationKind::Error => " (Error)",
+        NotificationKind::Question => " (Question)",
+    };
+    let title = format!(
+        "{} · {}{}",
+        item.agent.label().to_uppercase(),
+        item.project_name,
+        suffix
+    );
+    let urgency = match item.kind {
+        NotificationKind::Error => "critical",
+        _ => "normal",
+    };
+    let sync_hint = format!("string:x-canonical-private-synchronous:helm-{}", item.id);
+    let _ = std::process::Command::new("notify-send")
+        .arg("--app-name=Helm")
+        .arg("-u")
+        .arg(urgency)
+        .arg("-h")
+        .arg(sync_hint)
+        .arg(&title)
+        .arg(&item.preview)
+        .spawn();
+}
+
+fn normalize_path(p: &str) -> String {
     let trimmed = p.trim();
     if trimmed == "/" {
         return "/".to_string();
@@ -2612,5 +2811,51 @@ mod tests {
         // Second Esc closes the modal
         app.handle_key(key(KeyCode::Esc));
         assert!(app.modal.is_none());
+    }
+
+    #[test]
+    fn limits_sidebar_conversations_to_15_and_expands_on_show_older() {
+        let mut app = mk_app_with_cwd("", None);
+        app.conversations = (0..22)
+            .map(|i| ConversationSummary {
+                id: format!("c{i}"),
+                agent: if i % 2 == 0 {
+                    AgentType::Agy
+                } else {
+                    AgentType::Claude
+                },
+                title: format!("Chat {i}"),
+                cwd: "/home/francesco/Progetti/shellgui".into(),
+                updated_at: "2026-12-15T09:00:00Z".into(),
+                running: false,
+            })
+            .collect();
+
+        // Only 15 recent conversations shown + 1 "Show older" row
+        assert_eq!(app.filtered_conversations().len(), 15);
+        assert_eq!(app.hidden_conversations_count(), 7);
+        assert_eq!(app.sidebar_item_count(), 16);
+
+        // Search bypasses the limit
+        app.search_query = "Chat 20".into();
+        assert_eq!(app.filtered_conversations().len(), 1);
+        assert_eq!(app.hidden_conversations_count(), 0);
+        assert_eq!(app.sidebar_item_count(), 1);
+        app.search_query.clear();
+
+        // Agent filter bypasses the limit
+        app.agent_filter = AgentFilter::Claude;
+        assert_eq!(app.filtered_conversations().len(), 11);
+        assert_eq!(app.hidden_conversations_count(), 0);
+        app.agent_filter = AgentFilter::All;
+
+        // Pressing G jumps to the "Show older" row (index 15), Enter expands all 22
+        app.handle_key(key(KeyCode::Char('G')));
+        assert_eq!(app.selected_conv_idx, 15);
+        app.handle_key(key(KeyCode::Enter));
+        assert!(app.show_all_history);
+        assert_eq!(app.filtered_conversations().len(), 22);
+        assert_eq!(app.hidden_conversations_count(), 0);
+        assert_eq!(app.sidebar_item_count(), 22);
     }
 }

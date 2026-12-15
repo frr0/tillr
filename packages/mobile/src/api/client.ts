@@ -10,7 +10,10 @@ import type {
   ExecResponse,
   HealthResponse,
   ImageAttachment,
+  MarkNotificationsReadRequest,
   ModelsResponse,
+  NotificationStreamEvent,
+  NotificationsResponse,
   ProjectInfo,
   QuotaResponse,
   SequencedEvent,
@@ -195,6 +198,77 @@ export class ShellGuiClient {
       method: 'POST',
       body: JSON.stringify(sessionId ? { purpose, sessionId } : { purpose }),
     });
+  }
+
+  getNotifications(): Promise<NotificationsResponse> {
+    return this.request<NotificationsResponse>('/api/notifications');
+  }
+
+  markNotificationsRead(req: MarkNotificationsReadRequest): Promise<{ ok: boolean; ids: string[] }> {
+    return this.request<{ ok: boolean; ids: string[] }>('/api/notifications/read', {
+      method: 'POST',
+      body: JSON.stringify(req),
+    });
+  }
+
+  connectNotifications(onEvent: (ev: NotificationStreamEvent) => void): { close: () => void } {
+    let closedByUser = false;
+    let activeSocket: WebSocket | null = null;
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
+    let attempt = 0;
+
+    const scheduleReconnect = () => {
+      if (closedByUser) return;
+      attempt++;
+      const delay = Math.min(this.reconnectDelayMs * Math.pow(1.5, attempt - 1), 10000);
+      retryTimer = setTimeout(() => {
+        void open();
+      }, delay);
+    };
+
+    const open = async () => {
+      if (closedByUser) return;
+      let ticket: string;
+      try {
+        const res = await this.createTicket('notifications');
+        ticket = res.ticket;
+      } catch {
+        scheduleReconnect();
+        return;
+      }
+      if (closedByUser) return;
+      const url = `${this.wsBaseUrl}/api/notifications/stream?ticket=${encodeURIComponent(ticket)}`;
+      const ws = this.wsFactory(url);
+      activeSocket = ws;
+
+      ws.onopen = () => {
+        attempt = 0;
+      };
+      ws.onmessage = (evt) => {
+        try {
+          const parsed = JSON.parse(String(evt.data)) as NotificationStreamEvent;
+          if (parsed && typeof parsed.type === 'string') {
+            onEvent(parsed);
+          }
+        } catch {
+          // Ignore malformed notification frames.
+        }
+      };
+      ws.onclose = () => {
+        scheduleReconnect();
+      };
+      ws.onerror = () => {};
+    };
+
+    void open();
+
+    return {
+      close: () => {
+        closedByUser = true;
+        if (retryTimer) clearTimeout(retryTimer);
+        activeSocket?.close();
+      },
+    };
   }
 
   async getApkDownloadUrl(): Promise<string> {

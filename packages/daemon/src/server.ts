@@ -13,6 +13,8 @@ import type {
   ExecResponse,
   HealthResponse,
   ImageAttachment,
+  MarkNotificationsReadRequest,
+  NotificationsResponse,
   SendMessageRequest,
   UpdateEnergySettingsRequest,
   UpdateSessionRequest,
@@ -33,12 +35,14 @@ import {
   TooManySessionsError,
 } from './sessions/sessionManager.js';
 import { ModelService, ModelsUnavailableError } from './models.js';
+import { NotificationStore } from './notifications.js';
 import { QuotaService } from './quota.js';
 import { SystemMonitor } from './systemMonitor.js';
 
 export interface ServerDeps {
   config: DaemonConfig;
   sessionManager: SessionManager;
+  notificationStore?: NotificationStore;
   systemMonitor?: SystemMonitor;
   modelService?: ModelService;
   brainDir?: string;
@@ -54,7 +58,44 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
   const quotaService = new QuotaService();
   const systemMonitor = deps.systemMonitor ?? new SystemMonitor();
   const modelService = deps.modelService ?? new ModelService();
+  const notificationStore = deps.notificationStore ?? new NotificationStore();
   const ticketStore = new TicketStore();
+
+  const removeSessionHook = sessionManager.addEventHook((ctx, ev) => {
+    if (ev.type === 'user_message') {
+      notificationStore.markRead({
+        sessionId: ctx.sessionId,
+        conversationId: ctx.conversationId,
+      });
+    } else if (ev.type === 'turn_complete') {
+      notificationStore.push({
+        sessionId: ctx.sessionId,
+        conversationId: ev.conversationId ?? ctx.conversationId,
+        agent: ctx.agent,
+        cwd: ctx.cwd,
+        preview: ctx.lastAssistantText,
+        kind: 'turn_complete',
+      });
+    } else if (ev.type === 'error') {
+      notificationStore.push({
+        sessionId: ctx.sessionId,
+        conversationId: ctx.conversationId,
+        agent: ctx.agent,
+        cwd: ctx.cwd,
+        preview: ev.message,
+        kind: 'error',
+      });
+    } else if (ev.type === 'question_options' && ev.options.length > 0) {
+      notificationStore.push({
+        sessionId: ctx.sessionId,
+        conversationId: ctx.conversationId,
+        agent: ctx.agent,
+        cwd: ctx.cwd,
+        preview: ev.options.map((o) => o.label).join(' · '),
+        kind: 'question',
+      });
+    }
+  });
   const authFailures = new Map<string, number[]>();
   let activeExecCount = 0;
   const app = Fastify({ logger: false, bodyLimit: 20 * 1024 * 1024 });
@@ -116,6 +157,10 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
       if (ticketStore.consume(query?.ticket, 'apk')) {
         return;
       }
+    } else if (pathname === '/api/notifications/stream') {
+      if (ticketStore.consume(query?.ticket, 'notifications')) {
+        return;
+      }
     }
 
     recordAuthFailure(clientIp);
@@ -124,7 +169,10 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
 
   app.post('/api/auth/ticket', async (request, reply) => {
     const body = request.body as Partial<AuthTicketRequest> | undefined;
-    if (!body || (body.purpose !== 'stream' && body.purpose !== 'apk')) {
+    if (
+      !body ||
+      (body.purpose !== 'stream' && body.purpose !== 'apk' && body.purpose !== 'notifications')
+    ) {
       return reply.code(400).send({ error: 'Invalid ticket purpose' });
     }
     if (body.purpose === 'stream') {
@@ -133,7 +181,7 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
       }
       return reply.code(201).send(ticketStore.issue('stream', body.sessionId.trim()));
     }
-    return reply.code(201).send(ticketStore.issue('apk'));
+    return reply.code(201).send(ticketStore.issue(body.purpose));
   });
 
   app.get('/api/health', async (): Promise<HealthResponse> => ({
@@ -455,7 +503,36 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
     }
   });
 
+  app.get('/api/notifications', async (): Promise<NotificationsResponse> => ({
+    notifications: notificationStore.list(),
+  }));
+
+  app.post('/api/notifications/read', async (request, reply) => {
+    const body = (request.body as Partial<MarkNotificationsReadRequest> | undefined) ?? {};
+    if (typeof body !== 'object') {
+      return reply.code(400).send({ error: 'Invalid request body' });
+    }
+    const ids = notificationStore.markRead({
+      ids: Array.isArray(body.ids) ? body.ids.filter((x): x is string => typeof x === 'string') : undefined,
+      conversationId: typeof body.conversationId === 'string' ? body.conversationId : undefined,
+      sessionId: typeof body.sessionId === 'string' ? body.sessionId : undefined,
+      all: Boolean(body.all),
+    });
+    return { ok: true, ids };
+  });
+
   app.register(async (wsApp) => {
+    wsApp.get('/api/notifications/stream', { websocket: true }, (socket) => {
+      const unsubscribe = notificationStore.subscribe((ev) => {
+        if (socket.readyState === 1) {
+          socket.send(JSON.stringify(ev));
+        }
+      });
+      socket.on('close', () => {
+        unsubscribe();
+      });
+    });
+
     wsApp.get('/api/sessions/:id/stream', { websocket: true }, (socket, request) => {
       const { id } = request.params as { id: string };
       const query = request.query as { sinceSeq?: string };
@@ -480,6 +557,7 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
   });
 
   app.addHook('onClose', async () => {
+    removeSessionHook();
     sessionManager.shutdownAll();
     await systemMonitor.stop();
   });

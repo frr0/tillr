@@ -407,6 +407,52 @@ pub struct SystemMetricsResponse {
     pub energy: EnergyMetrics,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NotificationKind {
+    TurnComplete,
+    Error,
+    Question,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NotificationItem {
+    pub id: String,
+    pub session_id: String,
+    pub conversation_id: Option<String>,
+    pub agent: AgentType,
+    pub project_name: String,
+    #[allow(dead_code)]
+    pub cwd: String,
+    pub preview: String,
+    pub kind: NotificationKind,
+    #[allow(dead_code)]
+    pub created_at: String,
+    pub read: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MarkNotificationsReadRequest {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ids: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub conversation_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub all: Option<bool>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum NotificationStreamEvent {
+    Snapshot { notifications: Vec<NotificationItem> },
+    Created { notification: NotificationItem },
+    Read { ids: Vec<String> },
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -8,6 +8,7 @@ interface SessionsScreenProps {
   conversations: ConversationSummary[];
   projects: ProjectInfo[];
   quota?: QuotaResponse | null;
+  unreadConversationIds?: Set<string>;
   loading: boolean;
   error?: string | null;
   showNewSheet?: boolean;
@@ -41,6 +42,7 @@ export function SessionsScreen({
   conversations,
   projects,
   quota = null,
+  unreadConversationIds,
   loading,
   error,
   showNewSheet: controlledSheet,
@@ -203,6 +205,12 @@ export function SessionsScreen({
                   </span>
                 </div>
                 <div className="flex items-center gap-2 shrink-0">
+                  {unreadConversationIds?.has(conv.id) && (
+                    <span
+                      aria-label="Unread response"
+                      className="w-2 h-2 rounded-full bg-[#d97757] shadow-sm shadow-[#d97757]/60"
+                    />
+                  )}
                   {conv.running ? (
                     <span className="inline-flex items-center gap-1.5 text-[11px] text-emerald-400 font-medium">
                       <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />

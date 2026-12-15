@@ -1,6 +1,7 @@
 mod client;
 mod clipboard;
 mod config;
+mod icons;
 mod markdown;
 mod protocol;
 mod state;
@@ -12,10 +13,34 @@ use crate::config::{CliArgs, load_config, resolve_launch_cwd};
 use crate::state::HelmApp;
 use anyhow::Result;
 use clap::Parser;
+use std::process::{Command, Stdio};
+
+fn maybe_detach_from_terminal(foreground: bool) -> Result<bool> {
+    if foreground {
+        return Ok(false);
+    }
+    let exe = std::env::current_exe()?;
+    let mut cmd = Command::new(exe);
+    cmd.args(std::env::args_os().skip(1));
+    cmd.arg("--foreground");
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
+    cmd.spawn()?;
+    Ok(true)
+}
 
 fn main() -> Result<()> {
     let args = CliArgs::parse();
     let cfg = load_config(&args)?;
+    if maybe_detach_from_terminal(args.foreground)? {
+        return Ok(());
+    }
     let launch_cwd = resolve_launch_cwd(args.path.as_deref());
     let projects_root = cfg.projects_root.clone();
     let client = DaemonClient::new(&cfg)?;

@@ -1,10 +1,20 @@
 use crate::client::{DaemonClient, StreamSignal};
-use crate::clipboard::{ClipboardContent, copy_to_clipboard, read_clipboard, try_load_image_from_text};
+use crate::clipboard::{
+    ClipboardContent, copy_to_clipboard, extract_last_code_block, read_clipboard,
+    try_load_image_from_text,
+};
 use crate::protocol::*;
 use chrono::Utc;
 use std::collections::HashSet;
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Focus {
+    Sidebar,
+    Chat,
+    Composer,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AgentFilter {
@@ -14,6 +24,14 @@ pub enum AgentFilter {
 }
 
 impl AgentFilter {
+    pub fn next(self) -> Self {
+        match self {
+            AgentFilter::All => AgentFilter::Agy,
+            AgentFilter::Agy => AgentFilter::Claude,
+            AgentFilter::Claude => AgentFilter::All,
+        }
+    }
+
     pub fn matches(self, agent: AgentType) -> bool {
         match self {
             AgentFilter::All => true,
@@ -49,6 +67,7 @@ pub struct NewChatModal {
 pub struct ModelPickerModal {
     pub loading: bool,
     pub models: Vec<ModelOption>,
+    pub selected: usize,
     pub error: Option<String>,
 }
 
@@ -64,7 +83,9 @@ pub enum Modal {
     NewChat(NewChatModal),
     ModelPicker(ModelPickerModal),
     CommandPalette(CommandPaletteModal),
+    QuotaDetail,
     SystemDetail,
+    Help,
 }
 
 #[derive(Debug)]
@@ -87,7 +108,7 @@ pub enum AppAction {
     SessionUpdated(Result<SessionSettingsResponse, String>),
     TurnCancelled(Result<bool, String>),
     ModelsLoaded(Result<ModelsResponse, String>),
-    ExecFinished(Result<ExecResponse, String>),
+    NotificationEvent(NotificationStreamEvent),
 }
 
 pub struct HelmApp {
@@ -108,9 +129,17 @@ pub struct HelmApp {
     auto_opened_launch_cwd: bool,
     pub status_text: String,
 
+    pub should_quit: bool,
+    pub focus: Focus,
+    pub pending_key: Option<char>,
+
     pub show_sidebar: bool,
     pub sidebar_search: String,
+    pub focus_sidebar_search: bool,
     pub agent_filter: AgentFilter,
+    pub show_all_history: bool,
+    pub selected_conv_idx: usize,
+    pub scroll_selected_conv: bool,
     pub projects: Vec<ProjectInfo>,
     pub conversations: Vec<ConversationSummary>,
 
@@ -119,24 +148,24 @@ pub struct HelmApp {
     pub messages: Vec<ChatMessage>,
     pub start_new_assistant: bool,
     pub scroll_to_bottom: bool,
+    pub scroll_to_top: bool,
+    pub chat_scroll_delta: f32,
     pub expanded_thinking: HashSet<String>,
     pub expanded_tools: HashSet<String>,
     pub show_all_details: bool,
 
     pub composer: String,
     pub focus_composer: bool,
+    pub unfocus_composer: bool,
     pub pending_images: Vec<(ImageAttachment, usize)>,
-
-    pub show_terminal: bool,
-    pub terminal_cmd: String,
-    pub terminal_running: bool,
-    pub terminal_result: Option<ExecResponse>,
-    pub terminal_error: Option<String>,
-    pub focus_terminal: bool,
+    pub saw_v_press: bool,
+    pub pasted_image_on_press: bool,
 
     pub modal: Option<Modal>,
     pub quota: Option<QuotaResponse>,
     pub system: Option<SystemMetricsResponse>,
+    pub unread_notifications: Vec<NotificationItem>,
+    pub window_focused: bool,
 }
 
 impl HelmApp {
@@ -165,9 +194,16 @@ impl HelmApp {
             conversations_loaded: false,
             auto_opened_launch_cwd: false,
             status_text: "Connecting to shellgui-daemon...".to_string(),
+            should_quit: false,
+            focus: Focus::Sidebar,
+            pending_key: None,
             show_sidebar: true,
             sidebar_search: String::new(),
+            focus_sidebar_search: false,
             agent_filter: AgentFilter::All,
+            show_all_history: false,
+            selected_conv_idx: 0,
+            scroll_selected_conv: false,
             projects: Vec::new(),
             conversations: Vec::new(),
             active_session: None,
@@ -175,21 +211,22 @@ impl HelmApp {
             messages: Vec::new(),
             start_new_assistant: true,
             scroll_to_bottom: false,
+            scroll_to_top: false,
+            chat_scroll_delta: 0.0,
             expanded_thinking: HashSet::new(),
             expanded_tools: HashSet::new(),
             show_all_details: false,
             composer: String::new(),
-            focus_composer: true,
+            focus_composer: false,
+            unfocus_composer: false,
             pending_images: Vec::new(),
-            show_terminal: false,
-            terminal_cmd: String::new(),
-            terminal_running: false,
-            terminal_result: None,
-            terminal_error: None,
-            focus_terminal: false,
+            saw_v_press: false,
+            pasted_image_on_press: false,
             modal: None,
             quota: None,
             system: None,
+            unread_notifications: Vec::new(),
+            window_focused: true,
         }
     }
 
@@ -210,6 +247,22 @@ impl HelmApp {
         self.fetch_conversations();
         self.fetch_quota(false);
         self.fetch_system();
+
+        // Global synced notifications stream
+        let (notif_tx, mut notif_rx) = mpsc::unbounded_channel();
+        self.client
+            .spawn_notifications_stream(&self.rt, notif_tx, self.repaint_ctx.clone());
+        let action_tx_notif = self.action_tx.clone();
+        let repaint_notif = self.repaint_ctx.clone();
+        self.rt.spawn(async move {
+            while let Some(ev) = notif_rx.recv().await {
+                Self::send_action(
+                    &action_tx_notif,
+                    &repaint_notif,
+                    AppAction::NotificationEvent(ev),
+                );
+            }
+        });
 
         // Periodic polling loop so UI stays fresh with zero idle busy-waiting
         let client = self.client.clone();
@@ -250,7 +303,9 @@ impl HelmApp {
         }
     }
 
-    pub fn filtered_conversations(&self) -> Vec<&ConversationSummary> {
+    pub const RECENT_CONVERSATIONS_LIMIT: usize = 15;
+
+    fn matched_conversations(&self) -> Vec<&ConversationSummary> {
         let q = self.sidebar_search.trim().to_lowercase();
         self.conversations
             .iter()
@@ -261,6 +316,32 @@ impl HelmApp {
                     || c.cwd.to_lowercase().contains(&q)
             })
             .collect()
+    }
+
+    pub fn is_filtering_conversations(&self) -> bool {
+        !self.sidebar_search.trim().is_empty() || self.agent_filter != AgentFilter::All
+    }
+
+    pub fn filtered_conversations(&self) -> Vec<&ConversationSummary> {
+        let matched = self.matched_conversations();
+        if self.is_filtering_conversations() || self.show_all_history {
+            matched
+        } else {
+            matched
+                .into_iter()
+                .take(Self::RECENT_CONVERSATIONS_LIMIT)
+                .collect()
+        }
+    }
+
+    pub fn hidden_conversations_count(&self) -> usize {
+        if self.is_filtering_conversations() || self.show_all_history {
+            0
+        } else {
+            self.matched_conversations()
+                .len()
+                .saturating_sub(Self::RECENT_CONVERSATIONS_LIMIT)
+        }
     }
 
     pub fn filtered_projects(&self, query: &str) -> Vec<&ProjectInfo> {
@@ -333,6 +414,70 @@ impl HelmApp {
         });
     }
 
+    pub fn has_unread_conversation(&self, conv_id: &str) -> bool {
+        self.unread_notifications
+            .iter()
+            .any(|n| !n.read && n.conversation_id.as_deref() == Some(conv_id))
+    }
+
+    pub fn set_window_focused(&mut self, focused: bool) {
+        let regained = !self.window_focused && focused;
+        self.window_focused = focused;
+        if regained {
+            self.mark_active_session_notifications_read();
+        }
+    }
+
+    fn is_viewing_notification(&self, item: &NotificationItem) -> bool {
+        let Some(ref s) = self.active_session else {
+            return false;
+        };
+        if s.session_id == item.session_id {
+            return true;
+        }
+        if let (Some(active_cid), Some(item_cid)) = (&s.conversation_id, &item.conversation_id) {
+            return active_cid == item_cid;
+        }
+        false
+    }
+
+    fn mark_active_session_notifications_read(&mut self) {
+        let Some(ref s) = self.active_session else {
+            return;
+        };
+        let has_matching = self.unread_notifications.iter().any(|n| {
+            n.session_id == s.session_id
+                || (s.conversation_id.is_some() && n.conversation_id == s.conversation_id)
+        });
+        if !has_matching {
+            return;
+        }
+        self.mark_notifications_read(MarkNotificationsReadRequest {
+            session_id: Some(s.session_id.clone()),
+            conversation_id: s.conversation_id.clone(),
+            ..Default::default()
+        });
+    }
+
+    pub fn mark_notifications_read(&mut self, req: MarkNotificationsReadRequest) {
+        // Optimistically remove matching unread items locally
+        self.unread_notifications.retain(|n| {
+            let matches = req.all.unwrap_or(false)
+                || req
+                    .ids
+                    .as_ref()
+                    .map(|ids| ids.contains(&n.id))
+                    .unwrap_or(false)
+                || (req.conversation_id.is_some() && n.conversation_id == req.conversation_id)
+                || (req.session_id.is_some() && Some(&n.session_id) == req.session_id.as_ref());
+            !matches
+        });
+        let client = self.client.clone();
+        self.rt.spawn(async move {
+            let _ = client.mark_notifications_read(&req).await;
+        });
+    }
+
     pub fn fetch_system(&self) {
         let client = self.client.clone();
         let tx = self.action_tx.clone();
@@ -344,6 +489,10 @@ impl HelmApp {
     }
 
     pub fn open_conversation(&mut self, conv: &ConversationSummary) {
+        self.mark_notifications_read(MarkNotificationsReadRequest {
+            conversation_id: Some(conv.id.clone()),
+            ..Default::default()
+        });
         self.open_req_id = self.open_req_id.wrapping_add(1);
         let req_id = self.open_req_id;
         if let Some(handle) = self.stream_handle.take() {
@@ -491,6 +640,7 @@ impl HelmApp {
         self.modal = Some(Modal::ModelPicker(ModelPickerModal {
             loading: true,
             models: Vec::new(),
+            selected: 0,
             error: None,
         }));
         let client = self.client.clone();
@@ -622,24 +772,63 @@ impl HelmApp {
         });
     }
 
-    pub fn run_terminal_command(&mut self) {
-        let cmd = self.terminal_cmd.trim().to_string();
-        if cmd.is_empty() || self.terminal_running {
-            return;
+    pub fn toggle_sidebar(&mut self) {
+        self.show_sidebar = !self.show_sidebar;
+        if self.show_sidebar {
+            self.focus = Focus::Sidebar;
+        } else if self.focus == Focus::Sidebar {
+            self.focus = Focus::Chat;
         }
-        self.terminal_running = true;
-        self.terminal_error = None;
-        let cwd = self.active_cwd();
-        let client = self.client.clone();
-        let tx = self.action_tx.clone();
-        let repaint = self.repaint_ctx.clone();
-        self.rt.spawn(async move {
-            let res = client
-                .exec_command(cwd, cmd)
-                .await
-                .map_err(|e| e.to_string());
-            Self::send_action(&tx, &repaint, AppAction::ExecFinished(res));
-        });
+    }
+
+    pub fn open_selected_conversation(&mut self) {
+        let conv = self
+            .filtered_conversations()
+            .get(self.selected_conv_idx)
+            .cloned()
+            .cloned();
+        if let Some(conv) = conv {
+            self.open_conversation(&conv);
+            self.focus = Focus::Chat;
+        }
+    }
+
+    pub fn latest_question_options(&self) -> Option<&[QuestionOption]> {
+        self.messages
+            .last()
+            .filter(|m| m.role == MessageRole::Assistant)
+            .and_then(|m| m.question_options.as_deref())
+            .filter(|opts| !opts.is_empty())
+    }
+
+    pub fn yank_last_assistant_message(&mut self) {
+        let Some(text) = self
+            .messages
+            .iter()
+            .rev()
+            .find(|m| m.role == MessageRole::Assistant && !m.text.trim().is_empty())
+            .map(|m| m.text.clone())
+        else {
+            self.status_text = "No assistant message to copy".to_string();
+            return;
+        };
+        let label = format!("last reply ({} chars)", text.len());
+        self.copy_text(&text, &label);
+    }
+
+    pub fn yank_last_code_block(&mut self) {
+        let found = self
+            .messages
+            .iter()
+            .rev()
+            .filter(|m| m.role == MessageRole::Assistant)
+            .find_map(|m| extract_last_code_block(&m.text));
+        let Some(code) = found else {
+            self.status_text = "No code block found in assistant replies".to_string();
+            return;
+        };
+        let label = format!("code block ({} chars)", code.len());
+        self.copy_text(&code, &label);
     }
 
     pub fn paste_image_from_clipboard(&mut self) -> bool {
@@ -766,6 +955,10 @@ impl HelmApp {
             AppAction::ConversationsLoaded(Ok(convs)) => {
                 self.conversations = convs;
                 self.conversations_loaded = true;
+                let max_idx = self.filtered_conversations().len().saturating_sub(1);
+                if self.selected_conv_idx > max_idx {
+                    self.selected_conv_idx = max_idx;
+                }
                 self.try_auto_open_launch_cwd();
             }
             AppAction::ConversationsLoaded(Err(err)) => {
@@ -831,7 +1024,6 @@ impl HelmApp {
                             last_seq: since_seq,
                         });
                         self.connect_stream(session_id, since_seq);
-                        self.focus_composer = true;
                         self.status_text = "Ready".to_string();
                     }
                     Err(err) => self.status_text = format!("Failed to open session: {err}"),
@@ -867,24 +1059,46 @@ impl HelmApp {
                 self.status_text = format!("Cancel failed: {err}");
             }
             AppAction::ModelsLoaded(res) => {
+                let current_model = self
+                    .active_session
+                    .as_ref()
+                    .and_then(|s| s.model.clone());
                 if let Some(Modal::ModelPicker(ref mut picker)) = self.modal {
                     picker.loading = false;
                     match res {
-                        Ok(data) => picker.models = data.models,
+                        Ok(data) => {
+                            picker.models = data.models;
+                            picker.selected = current_model
+                                .as_deref()
+                                .and_then(|cur| picker.models.iter().position(|m| m.value == cur))
+                                .unwrap_or(0);
+                        }
                         Err(err) => picker.error = Some(err),
                     }
                 }
             }
-            AppAction::ExecFinished(res) => {
-                self.terminal_running = false;
-                match res {
-                    Ok(out) => {
-                        self.terminal_result = Some(out);
-                        self.terminal_error = None;
-                    }
-                    Err(err) => self.terminal_error = Some(err),
+            AppAction::NotificationEvent(ev) => match ev {
+                NotificationStreamEvent::Snapshot { notifications } => {
+                    self.unread_notifications =
+                        notifications.into_iter().filter(|n| !n.read).collect();
                 }
-            }
+                NotificationStreamEvent::Read { ids } => {
+                    self.unread_notifications.retain(|n| !ids.contains(&n.id));
+                }
+                NotificationStreamEvent::Created { notification } => {
+                    if self.window_focused && self.is_viewing_notification(&notification) {
+                        self.mark_notifications_read(MarkNotificationsReadRequest {
+                            ids: Some(vec![notification.id]),
+                            ..Default::default()
+                        });
+                    } else {
+                        self.unread_notifications
+                            .retain(|n| n.id != notification.id);
+                        self.unread_notifications.insert(0, notification.clone());
+                        fire_desktop_notification(&notification);
+                    }
+                }
+            },
         }
     }
 
@@ -935,7 +1149,35 @@ impl HelmApp {
     }
 }
 
-pub fn normalize_path(p: &str) -> String {
+pub fn fire_desktop_notification(item: &NotificationItem) {
+    let suffix = match item.kind {
+        NotificationKind::TurnComplete => "",
+        NotificationKind::Error => " (Error)",
+        NotificationKind::Question => " (Question)",
+    };
+    let title = format!(
+        "{} · {}{}",
+        item.agent.label().to_uppercase(),
+        item.project_name,
+        suffix
+    );
+    let urgency = match item.kind {
+        NotificationKind::Error => "critical",
+        _ => "normal",
+    };
+    let sync_hint = format!("string:x-canonical-private-synchronous:helm-{}", item.id);
+    let _ = std::process::Command::new("notify-send")
+        .arg("--app-name=Helm")
+        .arg("-u")
+        .arg(urgency)
+        .arg("-h")
+        .arg(sync_hint)
+        .arg(&title)
+        .arg(&item.preview)
+        .spawn();
+}
+
+fn normalize_path(p: &str) -> String {
     let trimmed = p.trim();
     if trimmed == "/" {
         return "/".to_string();
@@ -1220,5 +1462,57 @@ mod tests {
         );
         assert_eq!(msgs.len(), 2);
         assert_eq!(msgs[1].text, "done");
+    }
+
+    #[tokio::test]
+    async fn limits_sidebar_conversations_to_15_until_expanded_or_filtered() {
+        let cfg = crate::config::AppConfig {
+            base_url: "http://127.0.0.1:7890".into(),
+            auth_token: "test".into(),
+            projects_root: None,
+        };
+        let client = DaemonClient::new(&cfg).unwrap();
+        let mut app = HelmApp::new(
+            tokio::runtime::Handle::current(),
+            client,
+            String::new(),
+            None,
+            None,
+        );
+        app.conversations = (0..22)
+            .map(|i| ConversationSummary {
+                id: format!("c{i}"),
+                agent: if i % 2 == 0 {
+                    AgentType::Agy
+                } else {
+                    AgentType::Claude
+                },
+                title: format!("Chat {i}"),
+                cwd: "/home/francesco/Progetti/shellgui".into(),
+                updated_at: "2026-12-15T09:00:00Z".into(),
+                running: false,
+            })
+            .collect();
+
+        assert_eq!(app.filtered_conversations().len(), 15);
+        assert_eq!(app.hidden_conversations_count(), 7);
+
+        // Search bypasses the 15-item limit
+        app.sidebar_search = "Chat 20".into();
+        assert_eq!(app.filtered_conversations().len(), 1);
+        assert_eq!(app.filtered_conversations()[0].id, "c20");
+        assert_eq!(app.hidden_conversations_count(), 0);
+        app.sidebar_search.clear();
+
+        // Agent filter bypasses the 15-item limit
+        app.agent_filter = AgentFilter::Agy;
+        assert_eq!(app.filtered_conversations().len(), 11);
+        assert_eq!(app.hidden_conversations_count(), 0);
+        app.agent_filter = AgentFilter::All;
+
+        // Expanding history shows all conversations
+        app.show_all_history = true;
+        assert_eq!(app.filtered_conversations().len(), 22);
+        assert_eq!(app.hidden_conversations_count(), 0);
     }
 }

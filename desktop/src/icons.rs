@@ -1,0 +1,246 @@
+use egui::{Color32, CornerRadius, Pos2, Rect, Response, Sense, Stroke, Ui, Vec2, pos2, vec2};
+
+/// Helper that allocates a circular icon button (Helm APK style) and returns its `Response`.
+pub fn icon_button(
+    ui: &mut Ui,
+    size: f32,
+    hover_fill: Color32,
+    tooltip: &str,
+    paint: impl FnOnce(&egui::Painter, Rect, Color32),
+    color: Color32,
+    hover_color: Color32,
+) -> Response {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(size), Sense::click());
+    if ui.is_rect_visible(rect) {
+        let p = ui.painter();
+        if resp.hovered() {
+            p.circle_filled(rect.center(), size * 0.5, hover_fill);
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        let fg = if resp.hovered() { hover_color } else { color };
+        paint(p, rect.shrink(size * 0.24), fg);
+    }
+    if !tooltip.is_empty() {
+        resp.on_hover_text(tooltip)
+    } else {
+        resp
+    }
+}
+
+/// Allocates a non-interactive icon slot of `size x size` and paints into it.
+pub fn draw_icon(
+    ui: &mut Ui,
+    size: f32,
+    color: Color32,
+    paint: impl FnOnce(&egui::Painter, Rect, Color32),
+) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
+    if ui.is_rect_visible(rect) {
+        paint(ui.painter(), rect.shrink(1.0), color);
+    }
+}
+
+/// Plus (`+`) icon
+pub fn paint_plus(p: &egui::Painter, r: Rect, color: Color32) {
+    let c = r.center();
+    let half = r.width().min(r.height()) * 0.42;
+    let stroke = Stroke::new(1.8_f32, color);
+    p.line_segment([pos2(c.x - half, c.y), pos2(c.x + half, c.y)], stroke);
+    p.line_segment([pos2(c.x, c.y - half), pos2(c.x, c.y + half)], stroke);
+}
+
+/// Close (`×`) icon
+pub fn paint_close(p: &egui::Painter, r: Rect, color: Color32) {
+    let c = r.center();
+    let d = r.width().min(r.height()) * 0.34;
+    let stroke = Stroke::new(1.6_f32, color);
+    p.line_segment([pos2(c.x - d, c.y - d), pos2(c.x + d, c.y + d)], stroke);
+    p.line_segment([pos2(c.x + d, c.y - d), pos2(c.x - d, c.y + d)], stroke);
+}
+
+/// Sidebar panel toggle icon (rectangle with left vertical divider)
+pub fn paint_sidebar(p: &egui::Painter, r: Rect, color: Color32) {
+    let stroke = Stroke::new(1.4_f32, color);
+    let box_rect = Rect::from_center_size(r.center(), vec2(r.width() * 0.88, r.height() * 0.76));
+    p.rect_stroke(box_rect, CornerRadius::same(2), stroke, egui::StrokeKind::Inside);
+    let split_x = box_rect.left() + box_rect.width() * 0.34;
+    p.line_segment(
+        [pos2(split_x, box_rect.top()), pos2(split_x, box_rect.bottom())],
+        stroke,
+    );
+}
+
+/// Refresh circular arrow icon
+pub fn paint_refresh(p: &egui::Painter, r: Rect, color: Color32) {
+    let c = r.center();
+    let rad = r.width().min(r.height()) * 0.38;
+    let stroke = Stroke::new(1.5_f32, color);
+    let steps = 14;
+    let start_angle = -std::f32::consts::FRAC_PI_4;
+    let sweep = std::f32::consts::TAU * 0.76;
+    let mut pts = Vec::with_capacity(steps + 1);
+    for i in 0..=steps {
+        let a = start_angle + sweep * (i as f32 / steps as f32);
+        pts.push(pos2(c.x + rad * a.cos(), c.y + rad * a.sin()));
+    }
+    p.add(egui::Shape::line(pts, stroke));
+
+    // Arrowhead at start_angle
+    let tip = pos2(c.x + rad * start_angle.cos(), c.y + rad * start_angle.sin());
+    let head = rad * 0.52;
+    p.line_segment([tip, pos2(tip.x - head, tip.y - head * 0.15)], stroke);
+    p.line_segment([tip, pos2(tip.x + head * 0.15, tip.y - head)], stroke);
+}
+
+/// Magnifying glass search icon
+pub fn paint_search(p: &egui::Painter, r: Rect, color: Color32) {
+    let rad = r.width().min(r.height()) * 0.30;
+    let c = pos2(r.center().x - rad * 0.25, r.center().y - rad * 0.25);
+    let stroke = Stroke::new(1.5_f32, color);
+    p.circle_stroke(c, rad, stroke);
+    let diag = rad * 0.72;
+    let handle_start = pos2(c.x + diag, c.y + diag);
+    let handle_end = pos2(c.x + diag + rad * 0.75, c.y + diag + rad * 0.75);
+    p.line_segment([handle_start, handle_end], stroke);
+}
+
+/// Chevron right (`>`)
+pub fn paint_chevron_right(p: &egui::Painter, r: Rect, color: Color32) {
+    let c = r.center();
+    let w = r.width().min(r.height()) * 0.22;
+    let h = r.width().min(r.height()) * 0.34;
+    let stroke = Stroke::new(1.6_f32, color);
+    p.line_segment([pos2(c.x - w, c.y - h), pos2(c.x + w, c.y)], stroke);
+    p.line_segment([pos2(c.x + w, c.y), pos2(c.x - w, c.y + h)], stroke);
+}
+
+/// Chevron down (`v`)
+pub fn paint_chevron_down(p: &egui::Painter, r: Rect, color: Color32) {
+    let c = r.center();
+    let w = r.width().min(r.height()) * 0.34;
+    let h = r.width().min(r.height()) * 0.22;
+    let stroke = Stroke::new(1.6_f32, color);
+    p.line_segment([pos2(c.x - w, c.y - h), pos2(c.x, c.y + h)], stroke);
+    p.line_segment([pos2(c.x, c.y + h), pos2(c.x + w, c.y - h)], stroke);
+}
+
+/// Checkmark icon (tool done)
+pub fn paint_check(p: &egui::Painter, r: Rect, color: Color32) {
+    let c = r.center();
+    let s = r.width().min(r.height()) * 0.38;
+    let stroke = Stroke::new(1.8_f32, color);
+    let p1 = pos2(c.x - s * 0.9, c.y + s * 0.05);
+    let p2 = pos2(c.x - s * 0.2, c.y + s * 0.75);
+    let p3 = pos2(c.x + s * 0.95, c.y - s * 0.65);
+    p.line_segment([p1, p2], stroke);
+    p.line_segment([p2, p3], stroke);
+}
+
+/// Upward send arrow icon
+pub fn paint_send_arrow(p: &egui::Painter, r: Rect, color: Color32) {
+    let c = r.center();
+    let h = r.height() * 0.36;
+    let w = r.width() * 0.30;
+    let stroke = Stroke::new(2.0_f32, color);
+    let top = pos2(c.x, c.y - h);
+    let bot = pos2(c.x, c.y + h);
+    p.line_segment([bot, top], stroke);
+    p.line_segment([top, pos2(c.x - w, c.y - h + w)], stroke);
+    p.line_segment([top, pos2(c.x + w, c.y - h + w)], stroke);
+}
+
+/// Stop rounded square icon
+pub fn paint_stop_square(p: &egui::Painter, r: Rect, color: Color32) {
+    let side = r.width().min(r.height()) * 0.56;
+    let sq = Rect::from_center_size(r.center(), Vec2::splat(side));
+    p.rect_filled(sq, CornerRadius::same(2), color);
+}
+
+/// Paperclip / attach image icon
+pub fn paint_paperclip(p: &egui::Painter, r: Rect, color: Color32) {
+    let c = r.center();
+    let s = r.width().min(r.height()) * 0.36;
+    let stroke = Stroke::new(1.5_f32, color);
+    // Clean stylized image-frame icon (clearer than complex rotated paperclip)
+    let frame = Rect::from_center_size(c, vec2(s * 2.1, s * 1.7));
+    p.rect_stroke(frame, CornerRadius::same(2), stroke, egui::StrokeKind::Inside);
+    // Mountain peaks inside frame
+    let b = frame.bottom() - 2.0;
+    p.line_segment(
+        [pos2(frame.left() + 2.0, b), pos2(frame.left() + frame.width() * 0.38, frame.center().y)],
+        stroke,
+    );
+    p.line_segment(
+        [pos2(frame.left() + frame.width() * 0.38, frame.center().y), pos2(frame.left() + frame.width() * 0.62, b - 1.5)],
+        stroke,
+    );
+    p.line_segment(
+        [pos2(frame.left() + frame.width() * 0.56, b - 2.5), pos2(frame.left() + frame.width() * 0.76, frame.center().y - 1.0)],
+        stroke,
+    );
+    p.line_segment(
+        [pos2(frame.left() + frame.width() * 0.76, frame.center().y - 1.0), pos2(frame.right() - 2.0, b)],
+        stroke,
+    );
+    // Sun dot
+    p.circle_filled(
+        pos2(frame.left() + frame.width() * 0.28, frame.top() + frame.height() * 0.30),
+        1.2,
+        color,
+    );
+}
+
+/// Folder icon (projects in New Chat modal)
+pub fn paint_folder(p: &egui::Painter, r: Rect, color: Color32) {
+    let w = r.width() * 0.84;
+    let h = r.height() * 0.68;
+    let c = r.center();
+    let left = c.x - w * 0.5;
+    let top = c.y - h * 0.5;
+    let right = c.x + w * 0.5;
+    let bot = c.y + h * 0.5;
+    let tab_h = h * 0.24;
+    let tab_w = w * 0.42;
+    let pts = vec![
+        pos2(left, top + tab_h),
+        pos2(left, top),
+        pos2(left + tab_w, top),
+        pos2(left + tab_w + tab_h, top + tab_h),
+        pos2(right, top + tab_h),
+        pos2(right, bot),
+        pos2(left, bot),
+        pos2(left, top + tab_h),
+    ];
+    p.add(egui::Shape::line(pts, Stroke::new(1.4_f32, color)));
+}
+
+/// Copy (two overlapping rectangles) icon
+pub fn paint_copy(p: &egui::Painter, r: Rect, color: Color32) {
+    let s = r.width().min(r.height()) * 0.58;
+    let stroke = Stroke::new(1.3_f32, color);
+    let front = Rect::from_min_size(pos2(r.center().x - s * 0.28, r.center().y - s * 0.28), Vec2::splat(s));
+    let back = Rect::from_min_size(pos2(r.center().x - s * 0.62, r.center().y - s * 0.62), Vec2::splat(s));
+    p.rect_stroke(back, CornerRadius::same(1), stroke, egui::StrokeKind::Inside);
+    p.rect_stroke(front, CornerRadius::same(1), stroke, egui::StrokeKind::Inside);
+}
+
+/// Solid status dot
+pub fn paint_dot(p: &egui::Painter, r: Rect, color: Color32) {
+    let rad = (r.width().min(r.height()) * 0.36).clamp(2.5, 5.0);
+    p.circle_filled(r.center(), rad, color);
+}
+
+/// Animated tiny spinner arc for running tools
+pub fn paint_spinner_arc(p: &egui::Painter, r: Rect, color: Color32, time_secs: f64) {
+    let c: Pos2 = r.center();
+    let rad = r.width().min(r.height()) * 0.38;
+    let start = (time_secs * 5.0) as f32;
+    let sweep = std::f32::consts::PI * 1.35;
+    let steps = 12;
+    let mut pts = Vec::with_capacity(steps + 1);
+    for i in 0..=steps {
+        let a = start + sweep * (i as f32 / steps as f32);
+        pts.push(pos2(c.x + rad * a.cos(), c.y + rad * a.sin()));
+    }
+    p.add(egui::Shape::line(pts, Stroke::new(1.7_f32, color)));
+}

@@ -21,6 +21,10 @@ pub struct CliArgs {
 
     /// Directory to open (defaults to current working directory)
     pub path: Option<PathBuf>,
+
+    /// Stay attached to the terminal instead of detaching into the background
+    #[arg(short = 'f', long)]
+    pub foreground: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]

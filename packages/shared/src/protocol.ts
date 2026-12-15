@@ -155,7 +155,7 @@ export interface ExecResponse {
   durationMs: number;
 }
 
-export type AuthTicketPurpose = 'stream' | 'apk';
+export type AuthTicketPurpose = 'stream' | 'apk' | 'notifications';
 
 export interface AuthTicketRequest {
   purpose: AuthTicketPurpose;
@@ -222,3 +222,34 @@ export interface UpdateEnergySettingsRequest {
   overheadWatts?: number;
   reset?: 'today' | 'month' | 'all';
 }
+
+export type NotificationKind = 'turn_complete' | 'error' | 'question';
+
+export interface NotificationItem {
+  id: string;
+  sessionId: string;
+  conversationId?: string;
+  agent: AgentType;
+  projectName: string;
+  cwd: string;
+  preview: string;
+  kind: NotificationKind;
+  createdAt: string;
+  read: boolean;
+}
+
+export interface NotificationsResponse {
+  notifications: NotificationItem[];
+}
+
+export interface MarkNotificationsReadRequest {
+  ids?: string[];
+  conversationId?: string;
+  sessionId?: string;
+  all?: boolean;
+}
+
+export type NotificationStreamEvent =
+  | { type: 'snapshot'; notifications: NotificationItem[] }
+  | { type: 'created'; notification: NotificationItem }
+  | { type: 'read'; ids: string[] };

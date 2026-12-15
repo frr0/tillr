@@ -13,6 +13,16 @@ import type {
 import type { AgentAdapter, AgentProcess } from '../adapters/types.js';
 import { validateProjectCwd } from '../projects.js';
 
+export interface SessionEventContext {
+  sessionId: string;
+  agent: AgentType;
+  cwd: string;
+  conversationId?: string;
+  lastAssistantText: string;
+}
+
+export type SessionEventHook = (ctx: SessionEventContext, event: StreamEventPayload) => void;
+
 interface ManagedSession {
   sessionId: string;
   agent: AgentType;
@@ -26,6 +36,7 @@ interface ManagedSession {
   events: SequencedEvent[];
   nextSeq: number;
   currentTurnStartSeq: number;
+  lastAssistantText: string;
   listeners: Set<(ev: SequencedEvent) => void>;
   cancelTimer?: ReturnType<typeof setTimeout>;
   lastActivityAt: number;
@@ -72,6 +83,7 @@ export class SessionManager {
   private readonly idleTtlMs: number;
   private readonly maxRunningProcesses: number;
   private readonly pruneTimer: ReturnType<typeof setInterval>;
+  private readonly eventHooks = new Set<SessionEventHook>();
 
   constructor(
     private readonly adapters: Record<AgentType, AgentAdapter>,
@@ -85,6 +97,13 @@ export class SessionManager {
     this.maxRunningProcesses = options.maxRunningProcesses ?? 10;
     this.pruneTimer = setInterval(() => this.pruneIdleSessions(), 10 * 60 * 1000);
     this.pruneTimer.unref?.();
+  }
+
+  addEventHook(hook: SessionEventHook): () => void {
+    this.eventHooks.add(hook);
+    return () => {
+      this.eventHooks.delete(hook);
+    };
   }
 
   pruneIdleSessions(now: number = Date.now()): number {
@@ -164,6 +183,7 @@ export class SessionManager {
       events: [],
       nextSeq: 1,
       currentTurnStartSeq: 1,
+      lastAssistantText: '',
       listeners: new Set(),
       lastActivityAt: Date.now(),
     };
@@ -236,6 +256,11 @@ export class SessionManager {
 
   private pushEvent(session: ManagedSession, event: StreamEventPayload): void {
     session.lastActivityAt = Date.now();
+    if (event.type === 'text_delta') {
+      session.lastAssistantText += event.text;
+    } else if (event.type === 'user_message') {
+      session.lastAssistantText = '';
+    }
     const seqEvent: SequencedEvent = {
       seq: session.nextSeq++,
       timestamp: new Date().toISOString(),
@@ -247,6 +272,22 @@ export class SessionManager {
     }
     for (const listener of session.listeners) {
       listener(seqEvent);
+    }
+    if (this.eventHooks.size > 0) {
+      const ctx: SessionEventContext = {
+        sessionId: session.sessionId,
+        agent: session.agent,
+        cwd: session.cwd,
+        conversationId: session.conversationId,
+        lastAssistantText: session.lastAssistantText,
+      };
+      for (const hook of this.eventHooks) {
+        try {
+          hook(ctx, event);
+        } catch {
+          // Never let a hook break session streaming
+        }
+      }
     }
   }
 

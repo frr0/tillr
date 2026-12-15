@@ -179,15 +179,69 @@ impl DaemonClient {
         Self::parse_response(resp).await
     }
 
-    pub async fn exec_command(&self, cwd: String, command: String) -> Result<ExecResponse> {
-        let payload = ExecRequest { cwd, command };
+    pub async fn mark_notifications_read(&self, req: &MarkNotificationsReadRequest) -> Result<()> {
         let resp = self
             .http
-            .post(self.url("/api/exec"))
-            .json(&payload)
+            .post(self.url("/api/notifications/read"))
+            .json(req)
             .send()
             .await?;
-        Self::parse_response(resp).await
+        let status = resp.status();
+        if !status.is_success() {
+            let txt = resp.text().await.unwrap_or_default();
+            return Err(anyhow!("HTTP {}: {}", status.as_u16(), txt));
+        }
+        Ok(())
+    }
+
+    pub fn spawn_notifications_stream(
+        &self,
+        rt: &tokio::runtime::Handle,
+        tx: mpsc::UnboundedSender<NotificationStreamEvent>,
+        repaint: Option<egui::Context>,
+    ) -> tokio::task::JoinHandle<()> {
+        let base_url = self.base_url.clone();
+        let token = self.token.clone();
+
+        rt.spawn(async move {
+            let notify = |ctx: &Option<egui::Context>| {
+                if let Some(c) = ctx {
+                    c.request_repaint();
+                }
+            };
+            loop {
+                if let Ok(ws_url) = build_notifications_ws_url(&base_url)
+                    && let Ok(mut request) = ws_url.into_client_request()
+                {
+                    if let Ok(val) = format!("Bearer {token}").parse() {
+                        request.headers_mut().insert("Authorization", val);
+                    }
+                    if let Ok((ws_stream, _)) = connect_async(request).await {
+                        let (_, mut read) = ws_stream.split();
+                        while let Some(msg) = read.next().await {
+                            match msg {
+                                Ok(Message::Text(text)) => {
+                                    if let Ok(ev) =
+                                        serde_json::from_str::<NotificationStreamEvent>(&text)
+                                    {
+                                        if tx.send(ev).is_err() {
+                                            return;
+                                        }
+                                        notify(&repaint);
+                                    }
+                                }
+                                Ok(Message::Close(_)) | Err(_) => break,
+                                Ok(_) => {}
+                            }
+                        }
+                    }
+                }
+                if tx.is_closed() {
+                    return;
+                }
+                tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+            }
+        })
     }
 
     pub fn spawn_stream(
@@ -299,5 +353,19 @@ pub fn build_ws_url(base_url: &str, session_id: &str, since_seq: u64) -> Result<
         .map_err(|_| anyhow!("Failed to convert scheme to websocket"))?;
     url.set_path(&format!("/api/sessions/{session_id}/stream"));
     url.set_query(Some(&format!("sinceSeq={since_seq}")));
+    Ok(url.to_string())
+}
+
+pub fn build_notifications_ws_url(base_url: &str) -> Result<String> {
+    let mut url = Url::parse(base_url).context("Invalid daemon base URL")?;
+    let ws_scheme = match url.scheme() {
+        "https" => "wss".to_string(),
+        "http" => "ws".to_string(),
+        other => other.to_string(),
+    };
+    url.set_scheme(&ws_scheme)
+        .map_err(|_| anyhow!("Failed to convert scheme to websocket"))?;
+    url.set_path("/api/notifications/stream");
+    url.set_query(None);
     Ok(url.to_string())
 }

@@ -11,9 +11,10 @@ use crate::client::{DaemonClient, StreamSignal};
 use crate::config::{CliArgs, load_config, resolve_launch_cwd};
 use anyhow::Result;
 use clap::Parser;
+use crossterm::cursor::SetCursorStyle;
 use crossterm::event::{
-    DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture, Event,
-    EventStream,
+    DisableBracketedPaste, DisableFocusChange, DisableMouseCapture, EnableBracketedPaste,
+    EnableFocusChange, EnableMouseCapture, Event, EventStream,
 };
 use crossterm::execute;
 use crossterm::terminal::{
@@ -40,7 +41,8 @@ async fn main() -> Result<()> {
         stdout,
         EnterAlternateScreen,
         EnableMouseCapture,
-        EnableBracketedPaste
+        EnableBracketedPaste,
+        EnableFocusChange
     )?;
     let backend = CrosstermBackend::new(stdout);
     let mut terminal = Terminal::new(backend)?;
@@ -50,9 +52,11 @@ async fn main() -> Result<()> {
     disable_raw_mode()?;
     execute!(
         terminal.backend_mut(),
+        SetCursorStyle::DefaultUserShape,
         LeaveAlternateScreen,
         DisableMouseCapture,
-        DisableBracketedPaste
+        DisableBracketedPaste,
+        DisableFocusChange
     )?;
     terminal.show_cursor()?;
 
@@ -75,12 +79,15 @@ async fn run_loop(
     let mut sys_tick = tokio::time::interval(Duration::from_secs(3));
     let mut conv_tick = tokio::time::interval(Duration::from_secs(8));
     let mut quota_tick = tokio::time::interval(Duration::from_secs(60));
+    let mut anim_tick = tokio::time::interval(Duration::from_millis(220));
     // Skip immediate first tick (initial fetch already dispatched)
     sys_tick.tick().await;
     conv_tick.tick().await;
     quota_tick.tick().await;
+    anim_tick.tick().await;
 
     let mut mouse_enabled = app.mouse_captured;
+    let mut cursor_is_bar: Option<bool> = None;
 
     loop {
         if app.mouse_captured != mouse_enabled {
@@ -90,6 +97,19 @@ async fn run_loop(
             } else {
                 let _ = execute!(terminal.backend_mut(), DisableMouseCapture);
             }
+        }
+
+        let want_bar = app.focus == crate::app::Focus::Composer
+            && app.composer_mode == crate::app::ComposerMode::Insert
+            && app.modal.is_none();
+        if cursor_is_bar != Some(want_bar) {
+            cursor_is_bar = Some(want_bar);
+            let style = if want_bar {
+                SetCursorStyle::SteadyBar
+            } else {
+                SetCursorStyle::SteadyBlock
+            };
+            let _ = execute!(terminal.backend_mut(), style);
         }
 
         terminal.draw(|frame| ui::draw(frame, &mut app))?;
@@ -104,6 +124,8 @@ async fn run_loop(
                     Event::Key(key) => app.handle_key(key),
                     Event::Mouse(mouse) => app.handle_mouse(mouse),
                     Event::Paste(text) => app.handle_paste(text),
+                    Event::FocusGained => app.set_terminal_focused(true),
+                    Event::FocusLost => app.set_terminal_focused(false),
                     _ => {}
                 }
             }
@@ -112,6 +134,9 @@ async fn run_loop(
             }
             Some(sig) = stream_rx.recv() => {
                 app.handle_stream_signal(sig);
+            }
+            _ = anim_tick.tick(), if app.is_running() => {
+                app.spinner_tick = app.spinner_tick.wrapping_add(1);
             }
             _ = sys_tick.tick() => {
                 app.fetch_system();
