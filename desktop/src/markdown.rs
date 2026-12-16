@@ -8,13 +8,31 @@ use egui::{
 
 #[derive(Debug, Clone, PartialEq)]
 enum MdBlock {
-    Heading { level: usize, text: String },
+    Heading {
+        level: usize,
+        text: String,
+    },
     Paragraph(String),
-    BulletItem { indent: usize, text: String, task: Option<bool> },
-    OrderedItem { indent: usize, number: String, text: String },
+    BulletItem {
+        indent: usize,
+        text: String,
+        task: Option<bool>,
+    },
+    OrderedItem {
+        indent: usize,
+        number: String,
+        text: String,
+    },
     Quote(String),
-    CodeBlock { lang: String, code: String },
-    Table { header: Vec<String>, aligns: Vec<Align>, rows: Vec<Vec<String>> },
+    CodeBlock {
+        lang: String,
+        code: String,
+    },
+    Table {
+        header: Vec<String>,
+        aligns: Vec<Align>,
+        rows: Vec<Vec<String>>,
+    },
     Rule,
 }
 
@@ -104,7 +122,9 @@ fn strip_ordered_marker(trimmed: &str) -> Option<(&str, &str)> {
         return None;
     }
     let rest = &trimmed[digits..];
-    let after = rest.strip_prefix(". ").or_else(|| rest.strip_prefix(") "))?;
+    let after = rest
+        .strip_prefix(". ")
+        .or_else(|| rest.strip_prefix(") "))?;
     Some((&trimmed[..digits], after))
 }
 
@@ -142,7 +162,10 @@ fn parse_blocks(md: &str) -> Vec<MdBlock> {
                 code_lines.push(lines[i]);
                 i += 1;
             }
-            blocks.push(MdBlock::CodeBlock { lang, code: code_lines.join("\n") });
+            blocks.push(MdBlock::CodeBlock {
+                lang,
+                code: code_lines.join("\n"),
+            });
             i += 1; // skip closing fence (or EOF)
             continue;
         }
@@ -167,7 +190,11 @@ fn parse_blocks(md: &str) -> Vec<MdBlock> {
                     rows.push(split_table_row(lines[i]));
                     i += 1;
                 }
-                blocks.push(MdBlock::Table { header, aligns, rows });
+                blocks.push(MdBlock::Table {
+                    header,
+                    aligns,
+                    rows,
+                });
                 continue;
             }
         }
@@ -185,7 +212,10 @@ fn parse_blocks(md: &str) -> Vec<MdBlock> {
             if rest.is_empty() || rest.starts_with(' ') {
                 flush_para(&mut para_lines, &mut blocks);
                 let text = rest.trim().trim_end_matches('#').trim_end().to_string();
-                blocks.push(MdBlock::Heading { level: hashes, text });
+                blocks.push(MdBlock::Heading {
+                    level: hashes,
+                    text,
+                });
                 i += 1;
                 continue;
             }
@@ -272,7 +302,11 @@ impl InlineStyle {
         };
         TextFormat {
             font_id: FontId::new(self.size, family),
-            color: if self.bold { theme::TEXT_PRIMARY } else { self.color },
+            color: if self.bold {
+                theme::TEXT_PRIMARY
+            } else {
+                self.color
+            },
             italics: self.italic && self.bold,
             strikethrough: if self.strike {
                 Stroke::new(1.0_f32, self.color)
@@ -355,22 +389,38 @@ fn append_inline(job: &mut LayoutJob, chars: &[char], style: InlineStyle) {
                 && end > i + 2
             {
                 flush(job, &mut buf);
-                append_inline(job, &chars[i + 2..end], InlineStyle { bold: true, ..style });
+                append_inline(
+                    job,
+                    &chars[i + 2..end],
+                    InlineStyle {
+                        bold: true,
+                        ..style
+                    },
+                );
                 i = end + 2;
                 continue;
             }
         }
 
         // Strikethrough ~~...~~
-        if i + 1 < len && c == '~' && chars[i + 1] == '~'
+        if i + 1 < len
+            && c == '~'
+            && chars[i + 1] == '~'
             && let Some(end) = find_seq(chars, i + 2, &['~', '~'])
-                && end > i + 2
-            {
-                flush(job, &mut buf);
-                append_inline(job, &chars[i + 2..end], InlineStyle { strike: true, ..style });
-                i = end + 2;
-                continue;
-            }
+            && end > i + 2
+        {
+            flush(job, &mut buf);
+            append_inline(
+                job,
+                &chars[i + 2..end],
+                InlineStyle {
+                    strike: true,
+                    ..style
+                },
+            );
+            i = end + 2;
+            continue;
+        }
 
         // Italic *...* (and _..._ only at word boundaries)
         if (c == '*' || c == '_')
@@ -388,7 +438,14 @@ fn append_inline(job: &mut LayoutJob, chars: &[char], style: InlineStyle) {
                 && end > i + 1
             {
                 flush(job, &mut buf);
-                append_inline(job, &chars[i + 1..end], InlineStyle { italic: true, ..style });
+                append_inline(
+                    job,
+                    &chars[i + 1..end],
+                    InlineStyle {
+                        italic: true,
+                        ..style
+                    },
+                );
                 i = end + 1;
                 continue;
             }
@@ -418,13 +475,24 @@ fn append_inline(job: &mut LayoutJob, chars: &[char], style: InlineStyle) {
     flush(job, &mut buf);
 }
 
-fn build_inline_job_styled(text: &str, base_size: f32, base_color: Color32, bold: bool) -> LayoutJob {
+fn build_inline_job_styled(
+    text: &str,
+    base_size: f32,
+    base_color: Color32,
+    bold: bool,
+) -> LayoutJob {
     let mut job = LayoutJob::default();
     let chars: Vec<char> = text.chars().collect();
     append_inline(
         &mut job,
         &chars,
-        InlineStyle { size: base_size, color: base_color, bold, italic: false, strike: false },
+        InlineStyle {
+            size: base_size,
+            color: base_color,
+            bold,
+            italic: false,
+            strike: false,
+        },
     );
     job
 }
@@ -475,7 +543,12 @@ fn render_table(ui: &mut Ui, header: &[String], aligns: &[Align], rows: &[Vec<St
     const FONT: f32 = 13.5;
     let radius: u8 = 10;
 
-    let ncols = rows.iter().map(|r| r.len()).chain([header.len()]).max().unwrap_or(0);
+    let ncols = rows
+        .iter()
+        .map(|r| r.len())
+        .chain([header.len()])
+        .max()
+        .unwrap_or(0);
     if ncols == 0 {
         return;
     }
@@ -541,9 +614,19 @@ fn render_table(ui: &mut Ui, header: &[String], aligns: &[Align], rows: &[Vec<St
                 };
                 if let Some(bg) = bg {
                     let cr = if *is_header {
-                        CornerRadius { nw: radius, ne: radius, sw: 0, se: 0 }
+                        CornerRadius {
+                            nw: radius,
+                            ne: radius,
+                            sw: 0,
+                            se: 0,
+                        }
                     } else if is_last {
-                        CornerRadius { nw: 0, ne: 0, sw: radius, se: radius }
+                        CornerRadius {
+                            nw: 0,
+                            ne: 0,
+                            sw: radius,
+                            se: radius,
+                        }
                     } else {
                         CornerRadius::ZERO
                     };
@@ -567,7 +650,11 @@ fn render_table(ui: &mut Ui, header: &[String], aligns: &[Align], rows: &[Vec<St
                 }
 
                 if !is_last {
-                    let color = if *is_header { theme::BORDER_STRONG } else { theme::BORDER };
+                    let color = if *is_header {
+                        theme::BORDER_STRONG
+                    } else {
+                        theme::BORDER
+                    };
                     painter.hline(rect.x_range(), rect.max.y, Stroke::new(1.0_f32, color));
                 }
             }
@@ -637,10 +724,18 @@ pub fn render_markdown(ui: &mut Ui, md: &str) -> Option<String> {
                     ui.add(egui::Label::new(job).wrap().selectable(true));
                 });
             }
-            MdBlock::OrderedItem { indent, number, text } => {
+            MdBlock::OrderedItem {
+                indent,
+                number,
+                text,
+            } => {
                 ui.horizontal_top(|ui| {
                     ui.add_space((indent as f32) * 14.0 + 4.0);
-                    ui.label(RichText::new(format!("{number}.")).size(14.0).color(theme::TEXT_MUTED));
+                    ui.label(
+                        RichText::new(format!("{number}."))
+                            .size(14.0)
+                            .color(theme::TEXT_MUTED),
+                    );
                     ui.add_space(6.0);
                     let job = build_inline_job(&text, 14.0, theme::TEXT_BODY);
                     ui.add(egui::Label::new(job).wrap().selectable(true));
@@ -658,7 +753,11 @@ pub fn render_markdown(ui: &mut Ui, md: &str) -> Option<String> {
                         ui.add(egui::Label::new(job).wrap().selectable(true));
                     });
             }
-            MdBlock::Table { header, aligns, rows } => {
+            MdBlock::Table {
+                header,
+                aligns,
+                rows,
+            } => {
                 render_table(ui, &header, &aligns, &rows);
             }
             MdBlock::Rule => {
@@ -687,7 +786,11 @@ pub fn render_markdown(ui: &mut Ui, md: &str) -> Option<String> {
                             .inner_margin(Margin::symmetric(12, 6))
                             .show(ui, |ui| {
                                 ui.horizontal(|ui| {
-                                    let label = if lang.is_empty() { "code" } else { lang.as_str() };
+                                    let label = if lang.is_empty() {
+                                        "code"
+                                    } else {
+                                        lang.as_str()
+                                    };
                                     ui.label(
                                         RichText::new(label)
                                             .monospace()
@@ -751,7 +854,11 @@ mod tests {
         let blocks = parse_blocks(md);
         assert_eq!(blocks.len(), 3);
         match &blocks[1] {
-            MdBlock::Table { header, aligns, rows } => {
+            MdBlock::Table {
+                header,
+                aligns,
+                rows,
+            } => {
                 assert_eq!(header, &["Fonte", "Attività", "Periodo"]);
                 assert_eq!(aligns, &[Align::Min, Align::Center, Align::Max]);
                 assert_eq!(rows.len(), 2);
@@ -776,22 +883,40 @@ mod tests {
 
     #[test]
     fn escaped_pipe_and_code_in_cells() {
-        assert_eq!(split_table_row("| a \\| b | `x|y` |"), vec!["a | b", "`x|y`"]);
+        assert_eq!(
+            split_table_row("| a \\| b | `x|y` |"),
+            vec!["a | b", "`x|y`"]
+        );
     }
 
     #[test]
     fn ordered_lists_headings_and_rules() {
         let blocks = parse_blocks("#### Titolo\n1. uno\n2) due\n- [x] fatto\n---");
-        assert_eq!(blocks[0], MdBlock::Heading { level: 4, text: "Titolo".into() });
+        assert_eq!(
+            blocks[0],
+            MdBlock::Heading {
+                level: 4,
+                text: "Titolo".into()
+            }
+        );
         assert!(matches!(&blocks[1], MdBlock::OrderedItem { number, .. } if number == "1"));
         assert!(matches!(&blocks[2], MdBlock::OrderedItem { number, .. } if number == "2"));
-        assert!(matches!(&blocks[3], MdBlock::BulletItem { task: Some(true), .. }));
+        assert!(matches!(
+            &blocks[3],
+            MdBlock::BulletItem {
+                task: Some(true),
+                ..
+            }
+        ));
         assert_eq!(blocks[4], MdBlock::Rule);
     }
 
     #[test]
     fn column_fitting() {
-        assert_eq!(fit_column_widths(&[50.0, 60.0], 500.0, 70.0), vec![50.0, 60.0]);
+        assert_eq!(
+            fit_column_widths(&[50.0, 60.0], 500.0, 70.0),
+            vec![50.0, 60.0]
+        );
         let w = fit_column_widths(&[50.0, 400.0, 400.0], 450.0, 70.0);
         assert_eq!(w[0], 50.0);
         assert!((w[1] - 200.0).abs() < 0.01 && (w[2] - 200.0).abs() < 0.01);

@@ -95,11 +95,7 @@ impl DaemonClient {
         Self::parse_response(resp).await
     }
 
-    pub async fn read_conversation(
-        &self,
-        agent: AgentType,
-        id: &str,
-    ) -> Result<Vec<ChatMessage>> {
+    pub async fn read_conversation(&self, agent: AgentType, id: &str) -> Result<Vec<ChatMessage>> {
         let path = format!("/api/conversations/{}/{}", agent.as_str(), id);
         let resp = self.http.get(self.url(&path)).send().await?;
         Self::parse_response(resp).await
@@ -124,7 +120,12 @@ impl DaemonClient {
         payload: &UpdateSessionRequest,
     ) -> Result<SessionSettingsResponse> {
         let path = format!("/api/sessions/{session_id}");
-        let resp = self.http.patch(self.url(&path)).json(payload).send().await?;
+        let resp = self
+            .http
+            .patch(self.url(&path))
+            .json(payload)
+            .send()
+            .await?;
         Self::parse_response(resp).await
     }
 
@@ -136,7 +137,12 @@ impl DaemonClient {
     ) -> Result<()> {
         let path = format!("/api/sessions/{session_id}/messages");
         let payload = SendMessageRequest { text, images };
-        let resp = self.http.post(self.url(&path)).json(&payload).send().await?;
+        let resp = self
+            .http
+            .post(self.url(&path))
+            .json(&payload)
+            .send()
+            .await?;
         let status = resp.status();
         if !status.is_success() {
             let body = resp.text().await.unwrap_or_default();

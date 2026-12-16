@@ -80,9 +80,10 @@ fn load_system_fonts(ctx: &egui::Context) {
     ];
     for path in proportional_candidates {
         if let Ok(bytes) = std::fs::read(path) {
-            fonts
-                .font_data
-                .insert("helm_sans".to_owned(), Arc::new(FontData::from_owned(bytes)));
+            fonts.font_data.insert(
+                "helm_sans".to_owned(),
+                Arc::new(FontData::from_owned(bytes)),
+            );
             if let Some(fam) = fonts.families.get_mut(&FontFamily::Proportional) {
                 fam.insert(0, "helm_sans".to_owned());
             }
@@ -98,9 +99,10 @@ fn load_system_fonts(ctx: &egui::Context) {
     ];
     for path in mono_candidates {
         if let Ok(bytes) = std::fs::read(path) {
-            fonts
-                .font_data
-                .insert("helm_mono".to_owned(), Arc::new(FontData::from_owned(bytes)));
+            fonts.font_data.insert(
+                "helm_mono".to_owned(),
+                Arc::new(FontData::from_owned(bytes)),
+            );
             if let Some(fam) = fonts.families.get_mut(&FontFamily::Monospace) {
                 fam.insert(0, "helm_mono".to_owned());
             }
@@ -235,11 +237,23 @@ pub fn apply_theme(ctx: &egui::Context) {
     style.spacing.scroll.floating = true;
 
     style.text_styles = [
-        (TextStyle::Heading, FontId::new(18.0, FontFamily::Proportional)),
+        (
+            TextStyle::Heading,
+            FontId::new(18.0, FontFamily::Proportional),
+        ),
         (TextStyle::Body, FontId::new(14.0, FontFamily::Proportional)),
-        (TextStyle::Monospace, FontId::new(12.8, FontFamily::Monospace)),
-        (TextStyle::Button, FontId::new(13.0, FontFamily::Proportional)),
-        (TextStyle::Small, FontId::new(11.5, FontFamily::Proportional)),
+        (
+            TextStyle::Monospace,
+            FontId::new(12.8, FontFamily::Monospace),
+        ),
+        (
+            TextStyle::Button,
+            FontId::new(13.0, FontFamily::Proportional),
+        ),
+        (
+            TextStyle::Small,
+            FontId::new(11.5, FontFamily::Proportional),
+        ),
     ]
     .into();
 

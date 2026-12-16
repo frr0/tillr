@@ -62,10 +62,18 @@ pub fn paint_close(p: &egui::Painter, r: Rect, color: Color32) {
 pub fn paint_sidebar(p: &egui::Painter, r: Rect, color: Color32) {
     let stroke = Stroke::new(1.4_f32, color);
     let box_rect = Rect::from_center_size(r.center(), vec2(r.width() * 0.88, r.height() * 0.76));
-    p.rect_stroke(box_rect, CornerRadius::same(2), stroke, egui::StrokeKind::Inside);
+    p.rect_stroke(
+        box_rect,
+        CornerRadius::same(2),
+        stroke,
+        egui::StrokeKind::Inside,
+    );
     let split_x = box_rect.left() + box_rect.width() * 0.34;
     p.line_segment(
-        [pos2(split_x, box_rect.top()), pos2(split_x, box_rect.bottom())],
+        [
+            pos2(split_x, box_rect.top()),
+            pos2(split_x, box_rect.bottom()),
+        ],
         stroke,
     );
 }
@@ -163,28 +171,48 @@ pub fn paint_paperclip(p: &egui::Painter, r: Rect, color: Color32) {
     let stroke = Stroke::new(1.5_f32, color);
     // Clean stylized image-frame icon (clearer than complex rotated paperclip)
     let frame = Rect::from_center_size(c, vec2(s * 2.1, s * 1.7));
-    p.rect_stroke(frame, CornerRadius::same(2), stroke, egui::StrokeKind::Inside);
+    p.rect_stroke(
+        frame,
+        CornerRadius::same(2),
+        stroke,
+        egui::StrokeKind::Inside,
+    );
     // Mountain peaks inside frame
     let b = frame.bottom() - 2.0;
     p.line_segment(
-        [pos2(frame.left() + 2.0, b), pos2(frame.left() + frame.width() * 0.38, frame.center().y)],
+        [
+            pos2(frame.left() + 2.0, b),
+            pos2(frame.left() + frame.width() * 0.38, frame.center().y),
+        ],
         stroke,
     );
     p.line_segment(
-        [pos2(frame.left() + frame.width() * 0.38, frame.center().y), pos2(frame.left() + frame.width() * 0.62, b - 1.5)],
+        [
+            pos2(frame.left() + frame.width() * 0.38, frame.center().y),
+            pos2(frame.left() + frame.width() * 0.62, b - 1.5),
+        ],
         stroke,
     );
     p.line_segment(
-        [pos2(frame.left() + frame.width() * 0.56, b - 2.5), pos2(frame.left() + frame.width() * 0.76, frame.center().y - 1.0)],
+        [
+            pos2(frame.left() + frame.width() * 0.56, b - 2.5),
+            pos2(frame.left() + frame.width() * 0.76, frame.center().y - 1.0),
+        ],
         stroke,
     );
     p.line_segment(
-        [pos2(frame.left() + frame.width() * 0.76, frame.center().y - 1.0), pos2(frame.right() - 2.0, b)],
+        [
+            pos2(frame.left() + frame.width() * 0.76, frame.center().y - 1.0),
+            pos2(frame.right() - 2.0, b),
+        ],
         stroke,
     );
     // Sun dot
     p.circle_filled(
-        pos2(frame.left() + frame.width() * 0.28, frame.top() + frame.height() * 0.30),
+        pos2(
+            frame.left() + frame.width() * 0.28,
+            frame.top() + frame.height() * 0.30,
+        ),
         1.2,
         color,
     );
@@ -218,10 +246,26 @@ pub fn paint_folder(p: &egui::Painter, r: Rect, color: Color32) {
 pub fn paint_copy(p: &egui::Painter, r: Rect, color: Color32) {
     let s = r.width().min(r.height()) * 0.58;
     let stroke = Stroke::new(1.3_f32, color);
-    let front = Rect::from_min_size(pos2(r.center().x - s * 0.28, r.center().y - s * 0.28), Vec2::splat(s));
-    let back = Rect::from_min_size(pos2(r.center().x - s * 0.62, r.center().y - s * 0.62), Vec2::splat(s));
-    p.rect_stroke(back, CornerRadius::same(1), stroke, egui::StrokeKind::Inside);
-    p.rect_stroke(front, CornerRadius::same(1), stroke, egui::StrokeKind::Inside);
+    let front = Rect::from_min_size(
+        pos2(r.center().x - s * 0.28, r.center().y - s * 0.28),
+        Vec2::splat(s),
+    );
+    let back = Rect::from_min_size(
+        pos2(r.center().x - s * 0.62, r.center().y - s * 0.62),
+        Vec2::splat(s),
+    );
+    p.rect_stroke(
+        back,
+        CornerRadius::same(1),
+        stroke,
+        egui::StrokeKind::Inside,
+    );
+    p.rect_stroke(
+        front,
+        CornerRadius::same(1),
+        stroke,
+        egui::StrokeKind::Inside,
+    );
 }
 
 /// Settings gear icon
@@ -273,7 +317,10 @@ pub fn paint_helm_logo(p: &egui::Painter, r: Rect, _color: Color32) {
     // Source artwork lives in a 72x72 box (adaptive-icon safe zone 18..90).
     let s = side / 72.0;
     let map = |x: f32, y: f32, w: f32, h: f32| {
-        Rect::from_min_size(pos2(r.min.x + (x - 18.0) * s, r.min.y + (y - 18.0) * s), vec2(w * s, h * s))
+        Rect::from_min_size(
+            pos2(r.min.x + (x - 18.0) * s, r.min.y + (y - 18.0) * s),
+            vec2(w * s, h * s),
+        )
     };
     let cr = |v: f32| CornerRadius::same((v * s).round().clamp(0.0, 255.0) as u8);
 
@@ -296,7 +343,11 @@ pub fn app_icon_data() -> Option<egui::IconData> {
     let img = image::load_from_memory(include_bytes!("../assets/helm-icon-256.png")).ok()?;
     let rgba = img.to_rgba8();
     let (width, height) = rgba.dimensions();
-    Some(egui::IconData { rgba: rgba.into_raw(), width, height })
+    Some(egui::IconData {
+        rgba: rgba.into_raw(),
+        width,
+        height,
+    })
 }
 
 pub fn paint_dot(p: &egui::Painter, r: Rect, color: Color32) {
@@ -325,14 +376,10 @@ pub fn paint_agy_logo(p: &egui::Painter, r: Rect, color: Color32) {
     let rad = r.width().min(r.height()) * 0.48;
     let cubic = |t: f32, p0: (f32, f32), p1: (f32, f32), p2: (f32, f32), p3: (f32, f32)| -> Pos2 {
         let u = 1.0 - t;
-        let x = u * u * u * p0.0
-            + 3.0 * u * u * t * p1.0
-            + 3.0 * u * t * t * p2.0
-            + t * t * t * p3.0;
-        let y = u * u * u * p0.1
-            + 3.0 * u * u * t * p1.1
-            + 3.0 * u * t * t * p2.1
-            + t * t * t * p3.1;
+        let x =
+            u * u * u * p0.0 + 3.0 * u * u * t * p1.0 + 3.0 * u * t * t * p2.0 + t * t * t * p3.0;
+        let y =
+            u * u * u * p0.1 + 3.0 * u * u * t * p1.1 + 3.0 * u * t * t * p2.1 + t * t * t * p3.1;
         pos2(c.x + x * rad, c.y + y * rad)
     };
     let quads = [
@@ -344,7 +391,8 @@ pub fn paint_agy_logo(p: &egui::Painter, r: Rect, color: Color32) {
     let steps = 8usize;
     let mut mesh = egui::epaint::Mesh::default();
     let uv = egui::epaint::WHITE_UV;
-    mesh.vertices.push(egui::epaint::Vertex { pos: c, uv, color });
+    mesh.vertices
+        .push(egui::epaint::Vertex { pos: c, uv, color });
     for &(p0, p1, p2, p3) in &quads {
         for s in 0..steps {
             let t = s as f32 / steps as f32;
@@ -380,7 +428,12 @@ pub fn paint_claude_logo(p: &egui::Painter, r: Rect, color: Color32) {
 }
 
 /// Dispatches the brand icon for an agent
-pub fn paint_agent_logo(agent: crate::protocol::AgentType, p: &egui::Painter, r: Rect, color: Color32) {
+pub fn paint_agent_logo(
+    agent: crate::protocol::AgentType,
+    p: &egui::Painter,
+    r: Rect,
+    color: Color32,
+) {
     match agent {
         crate::protocol::AgentType::Agy => paint_agy_logo(p, r, color),
         crate::protocol::AgentType::Claude => paint_claude_logo(p, r, color),
