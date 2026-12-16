@@ -14,7 +14,7 @@ import { Composer, type QueuedComposerMessage } from '../components/Composer';
 import { ChatSettingsBar } from '../components/ChatSettingsBar';
 import { ChatQuotaPill } from '../components/QuotaStrip';
 import { QuickTerminalSheet } from '../components/QuickTerminalSheet';
-import { buildHandoffPrompt, formatTranscript, lastReplyHitUsageLimit, otherAgent } from '../handoff';
+import { buildHandoffContext, buildHandoffPrompt, lastReplyHitUsageLimit, otherAgent } from '../handoff';
 import { AgentIcon } from '../components/AgentIcon';
 
 interface ChatScreenProps {
@@ -283,12 +283,12 @@ export function ChatScreen({
   const [handoffBusy, setHandoffBusy] = useState(false);
   const startHandoff = async () => {
     if (!onHandoff || handoffBusy) return;
-    const transcript = formatTranscript(messages);
-    if (!transcript) return;
+    const context = buildHandoffContext(messages);
+    if (!context) return;
     setHandoffBusy(true);
     setErrorBanner(null);
     try {
-      await onHandoff(handoffTarget, buildHandoffPrompt(agent, cwd ?? projectName, transcript));
+      await onHandoff(handoffTarget, buildHandoffPrompt(agent, cwd ?? projectName, context));
     } catch (err) {
       setErrorBanner((err as Error).message || `Failed to start ${handoffTarget} session`);
       setHandoffBusy(false);

@@ -1533,8 +1533,25 @@ impl HelmApp {
             .unwrap_or(false)
     }
 
+    /// Compact handoff context: last user request + last meaningful assistant reply.
+    pub fn handoff_context(&self) -> String {
+        let last = |role: MessageRole, skip_limit: bool| {
+            self.messages
+                .iter()
+                .rev()
+                .filter(|m| m.role == role)
+                .map(|m| m.text.trim())
+                .find(|t| !t.is_empty() && !(skip_limit && looks_like_usage_limit(t)))
+                .unwrap_or("")
+        };
+        build_handoff_context(
+            last(MessageRole::User, false),
+            last(MessageRole::Assistant, true),
+        )
+    }
+
     /// Continues the current chat with the other agent (other subscription): opens a new session
-    /// in the same folder and sends it the transcript so far, plus the composer draft if any.
+    /// in the same folder and sends it the last exchange, plus the composer draft if any.
     pub fn continue_with_other_agent(&mut self) {
         let Some(session) = self.active_session.clone() else {
             return;
@@ -1543,8 +1560,8 @@ impl HelmApp {
             self.status_text = "Starting session, please wait...".to_string();
             return;
         }
-        let transcript = self.format_conversation_transcript();
-        if transcript.is_empty() {
+        let context = self.handoff_context();
+        if context.is_empty() {
             self.status_text = "Nothing to hand off yet".to_string();
             return;
         }
@@ -1552,7 +1569,7 @@ impl HelmApp {
         let draft = self.composer.trim().to_string();
         let raw_images: Vec<(ImageAttachment, usize)> = std::mem::take(&mut self.pending_images);
         self.composer.clear();
-        let prompt = build_handoff_prompt(session.agent, &session.cwd, &transcript, &draft);
+        let prompt = build_handoff_prompt(session.agent, &session.cwd, &context, &draft);
         self.home_agent = target;
         self.pending_initial_message = Some((prompt, raw_images));
         self.create_new_session(target, session.cwd.clone(), None);
@@ -2258,8 +2275,47 @@ pub fn apply_stream_event(
     }
 }
 
-/// Max transcript size carried over in a handoff; older messages are dropped first.
-const HANDOFF_MAX_TRANSCRIPT_CHARS: usize = 60_000;
+/// Caps for the compact handoff context (chars). Keeps the new session cheap to start.
+const HANDOFF_MAX_REQUEST_CHARS: usize = 2_000;
+const HANDOFF_MAX_REPLY_CHARS: usize = 4_000;
+
+fn head_chars(text: &str, max: usize) -> String {
+    match text.char_indices().nth(max) {
+        Some((i, _)) => format!("{}\n[...truncated]", &text[..i]),
+        None => text.to_string(),
+    }
+}
+
+fn tail_chars(text: &str, max: usize) -> String {
+    let n = text.chars().count();
+    if n <= max {
+        return text.to_string();
+    }
+    let start = text
+        .char_indices()
+        .nth(n - max)
+        .map(|(i, _)| i)
+        .unwrap_or(0);
+    format!("[...truncated]\n{}", &text[start..])
+}
+
+/// Formats the last user request and last assistant reply for a handoff (empty parts skipped).
+pub fn build_handoff_context(request: &str, reply: &str) -> String {
+    let mut parts = Vec::new();
+    if !request.is_empty() {
+        parts.push(format!(
+            "## Last user request\n\n{}",
+            head_chars(request, HANDOFF_MAX_REQUEST_CHARS)
+        ));
+    }
+    if !reply.is_empty() {
+        parts.push(format!(
+            "## Last assistant reply\n\n{}",
+            tail_chars(reply, HANDOFF_MAX_REPLY_CHARS)
+        ));
+    }
+    parts.join("\n\n")
+}
 
 /// Limit errors from the CLIs are a line or two; longer replies are normal answers that
 /// merely talk about limits (e.g. while working on this very feature).
@@ -2291,27 +2347,16 @@ pub fn looks_like_usage_limit(text: &str) -> bool {
 }
 
 /// Builds the first message of a session that continues a chat started with another agent.
-pub fn build_handoff_prompt(from: AgentType, cwd: &str, transcript: &str, next: &str) -> String {
-    let mut body = transcript;
-    let mut truncated = false;
-    if body.chars().count() > HANDOFF_MAX_TRANSCRIPT_CHARS {
-        let skip = body.chars().count() - HANDOFF_MAX_TRANSCRIPT_CHARS;
-        let start = body.char_indices().nth(skip).map(|(i, _)| i).unwrap_or(0);
-        body = &body[start..];
-        truncated = true;
-    }
+pub fn build_handoff_prompt(from: AgentType, cwd: &str, context: &str, next: &str) -> String {
     let mut out = format!(
         "[Handoff] This conversation was started with another coding agent ({from}) in `{cwd}`, \
-         which ran out of usage/credits. Continue it from where it stopped. The transcript is \
-         below; any file changes it mentions are already on disk, so check the current state \
-         of the repository instead of redoing work.\n",
+         which ran out of usage/credits. Only the last exchange is included below to save tokens. \
+         Any file changes are already on disk: rebuild the rest of the context from the repository \
+         (`git status`, `git diff`, `git log -5 --oneline`) instead of redoing work.\n",
         from = from.label()
     );
-    if truncated {
-        out.push_str("(Older messages were omitted to fit; only the most recent part is shown.)\n");
-    }
     out.push_str("\n<previous_conversation>\n");
-    out.push_str(body);
+    out.push_str(context);
     out.push_str("\n</previous_conversation>\n\n");
     if next.is_empty() {
         out.push_str(
@@ -2352,30 +2397,30 @@ mod tests {
     }
 
     #[test]
-    fn handoff_prompt_includes_transcript_and_next_request() {
+    fn handoff_prompt_includes_context_and_next_request() {
         let p = super::build_handoff_prompt(
             AgentType::Claude,
             "/home/me/proj",
-            "## User\n\nfix bug",
+            "## Last user request\n\nfix bug",
             "now add tests",
         );
         assert!(p.contains("(claude)"));
-        assert!(
-            p.contains("<previous_conversation>\n## User\n\nfix bug\n</previous_conversation>")
-        );
+        assert!(p.contains("git status"));
+        assert!(p.contains(
+            "<previous_conversation>\n## Last user request\n\nfix bug\n</previous_conversation>"
+        ));
         assert!(p.ends_with("My next request:\n\nnow add tests"));
     }
 
     #[test]
-    fn handoff_prompt_keeps_tail_of_long_transcripts() {
-        let long = format!(
-            "{}TAIL",
-            "é".repeat(super::HANDOFF_MAX_TRANSCRIPT_CHARS + 10)
-        );
-        let p = super::build_handoff_prompt(AgentType::Agy, "/p", &long, "");
-        assert!(p.contains("Older messages were omitted"));
-        assert!(p.contains("TAIL\n</previous_conversation>"));
-        assert!(!p.contains(&"é".repeat(super::HANDOFF_MAX_TRANSCRIPT_CHARS)));
+    fn handoff_context_truncates_long_parts() {
+        let long = format!("{}TAIL", "é".repeat(super::HANDOFF_MAX_REPLY_CHARS + 10));
+        let c = super::build_handoff_context("req", &long);
+        assert!(c.starts_with("## Last user request\n\nreq\n\n## Last assistant reply"));
+        assert!(c.contains("[...truncated]"));
+        assert!(c.ends_with("TAIL"));
+        assert!(!c.contains(&"é".repeat(super::HANDOFF_MAX_REPLY_CHARS + 1)));
+        assert_eq!(super::build_handoff_context("", ""), "");
     }
 
     use super::*;

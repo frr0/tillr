@@ -4,7 +4,8 @@ import type { ChatMessage } from '@shellgui/shared';
 import type { ShellGuiClient } from '../src/api/client';
 import { ChatScreen } from '../src/screens/ChatScreen';
 import {
-  HANDOFF_MAX_TRANSCRIPT_CHARS,
+  HANDOFF_MAX_REPLY_CHARS,
+  buildHandoffContext,
   buildHandoffPrompt,
   lastReplyHitUsageLimit,
   looksLikeUsageLimit,
@@ -46,16 +47,32 @@ describe('handoff helpers', () => {
     expect(otherAgent('agy')).toBe('claude');
   });
 
-  it('builds the handoff prompt and keeps the tail of long transcripts', () => {
-    const p = buildHandoffPrompt('claude', '/p', '## User\n\nfix bug', 'add tests');
+  it('builds the handoff prompt with the next request and a git hint', () => {
+    const p = buildHandoffPrompt('claude', '/p', '## Last user request\n\nfix bug', 'add tests');
     expect(p).toContain('(claude)');
-    expect(p).toContain('<previous_conversation>\n## User\n\nfix bug\n</previous_conversation>');
+    expect(p).toContain('git status');
+    expect(p).toContain('<previous_conversation>\n## Last user request\n\nfix bug\n</previous_conversation>');
     expect(p.endsWith('My next request:\n\nadd tests')).toBe(true);
+  });
 
-    const long = 'é'.repeat(HANDOFF_MAX_TRANSCRIPT_CHARS + 10) + 'TAIL';
-    const q = buildHandoffPrompt('agy', '/p', long);
-    expect(q).toContain('Older messages were omitted');
-    expect(q).toContain('TAIL\n</previous_conversation>');
+  it('keeps only the last request and last meaningful reply', () => {
+    const ctx = buildHandoffContext([
+      msg('user', 'OLD request'),
+      msg('assistant', 'OLD reply'),
+      msg('user', 'new request'),
+      msg('assistant', 'Edited foo.ts, tests pass.'),
+      msg('user', 'now refactor'),
+      msg('assistant', 'Claude AI usage limit reached'),
+    ]);
+    expect(ctx).toContain('now refactor');
+    expect(ctx).toContain('Edited foo.ts, tests pass.');
+    expect(ctx).not.toContain('OLD');
+    expect(ctx).not.toContain('usage limit');
+
+    const long = buildHandoffContext([msg('assistant', 'é'.repeat(HANDOFF_MAX_REPLY_CHARS + 10) + 'TAIL')]);
+    expect(long).toContain('[...truncated]');
+    expect(long.endsWith('TAIL')).toBe(true);
+    expect(buildHandoffContext([])).toBe('');
   });
 });
 
