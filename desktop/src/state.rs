@@ -1216,7 +1216,7 @@ impl HelmApp {
                 return;
             }
             let raw_images: Vec<(ImageAttachment, usize)> =
-                self.pending_images.drain(..).collect();
+                std::mem::take(&mut self.pending_images);
             self.composer.clear();
             self.pending_initial_message = Some((text, raw_images));
             self.start_launch_session(self.home_agent);
@@ -1229,7 +1229,7 @@ impl HelmApp {
             .unwrap_or(false)
         {
             let raw_images: Vec<(ImageAttachment, usize)> =
-                self.pending_images.drain(..).collect();
+                std::mem::take(&mut self.pending_images);
             self.composer.clear();
             self.queued_messages.push(QueuedMessage {
                 text,
@@ -1256,7 +1256,7 @@ impl HelmApp {
         let draft_text = self.composer.trim().to_string();
         if !draft_text.is_empty() || !self.pending_images.is_empty() {
             let raw_images: Vec<(ImageAttachment, usize)> =
-                self.pending_images.drain(..).collect();
+                std::mem::take(&mut self.pending_images);
             self.composer.clear();
             self.queued_messages.insert(
                 0,

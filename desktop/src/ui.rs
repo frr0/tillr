@@ -396,11 +396,10 @@ fn handle_keyboard(app: &mut HelmApp, ctx: &egui::Context) {
     if try_paste_img && app.modal.is_none() {
         app.paste_image_from_clipboard();
     }
-    if ctrl_x && app.modal.is_none() && app.focus == Focus::Composer {
-        if let Some((removed, _)) = app.pending_images.pop() {
+    if ctrl_x && app.modal.is_none() && app.focus == Focus::Composer
+        && let Some((removed, _)) = app.pending_images.pop() {
             app.status_text = format!("Removed {}", removed.name);
         }
-    }
 
     // Escape handling when no modal is open
     if escape && app.modal.is_none() && !app.home_folder_popup_was_open {
@@ -1837,12 +1836,11 @@ fn draw_chat_messages(app: &mut HelmApp, ui: &mut Ui) {
                                             if ui.input(|i| i.key_pressed(Key::Escape)) {
                                                 close_popup = true;
                                             }
-                                            if ui.input(|i| i.key_pressed(Key::Enter)) {
-                                                if let Some((_, path)) = filtered.first() {
+                                            if ui.input(|i| i.key_pressed(Key::Enter))
+                                                && let Some((_, path)) = filtered.first() {
                                                     picked_cwd = Some(path.clone());
                                                     close_popup = true;
                                                 }
-                                            }
 
                                             ui.add_space(6.0);
                                             ScrollArea::vertical()
@@ -2679,8 +2677,8 @@ fn draw_chat_messages(app: &mut HelmApp, ui: &mut Ui) {
                                                         app.expanded_tools.insert(tool.id.clone());
                                                     }
                                                 }
-                                                if open {
-                                                    if let Some(ref out) = tool.output
+                                                if open
+                                                    && let Some(ref out) = tool.output
                                                         && !out.trim().is_empty()
                                                     {
                                                         ui.add_space(6.0);
@@ -2709,7 +2707,6 @@ fn draw_chat_messages(app: &mut HelmApp, ui: &mut Ui) {
                                                                 );
                                                             });
                                                     }
-                                                }
                                             })
                                             .response;
                                         if !open {
@@ -3482,12 +3479,10 @@ fn draw_composer(app: &mut HelmApp, ui: &mut Ui) {
                                             theme::TEXT_PRIMARY,
                                         )
                                         .clicked()
-                                        {
-                                            if !app.paste_image_from_clipboard() {
+                                            && !app.paste_image_from_clipboard() {
                                                 app.status_text =
                                                     "No image in clipboard".to_string();
                                             }
-                                        }
 
                                         // Auto-growing multiline input:
                                         // - Enter sends (or queues while agent is running)
@@ -4266,15 +4261,13 @@ fn draw_modals(app: &mut HelmApp, ctx: &egui::Context) {
                                 AgentType::Claude => AgentType::Agy,
                             };
                         }
-                        if i.key_pressed(Key::ArrowDown)
+                        if (i.key_pressed(Key::ArrowDown)
                             || (i.modifiers.ctrl && (i.key_pressed(Key::J) || i.key_pressed(Key::N)))
-                            || (!search_focused && i.key_pressed(Key::J))
-                        {
-                            if !filtered.is_empty() {
+                            || (!search_focused && i.key_pressed(Key::J)))
+                            && !filtered.is_empty() {
                                 m.project_idx = (m.project_idx + 1).min(filtered.len() - 1);
                                 moved_selection = true;
                             }
-                        }
                         if i.key_pressed(Key::ArrowUp)
                             || (i.modifiers.ctrl && (i.key_pressed(Key::K) || i.key_pressed(Key::P)))
                             || (!search_focused && i.key_pressed(Key::K))
@@ -4292,8 +4285,8 @@ fn draw_modals(app: &mut HelmApp, ctx: &egui::Context) {
                                 AgentType::Claude => AgentType::Agy,
                             };
                         }
-                        if i.key_pressed(Key::Enter) {
-                            if let Some(p) = filtered.get(m.project_idx).or_else(|| filtered.first())
+                        if i.key_pressed(Key::Enter)
+                            && let Some(p) = filtered.get(m.project_idx).or_else(|| filtered.first())
                             {
                                 start_session = Some((
                                     m.agent,
@@ -4301,7 +4294,6 @@ fn draw_modals(app: &mut HelmApp, ctx: &egui::Context) {
                                     ClaudePermissionMode::ALL[m.permission_idx],
                                 ));
                             }
-                        }
                     });
 
                     ui.add_space(10.0);
@@ -4451,8 +4443,8 @@ fn draw_modals(app: &mut HelmApp, ctx: &egui::Context) {
                             if can_start && cta.hovered() {
                                 ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                             }
-                            if can_start && cta.clicked() {
-                                if let Some(p) =
+                            if can_start && cta.clicked()
+                                && let Some(p) =
                                     filtered.get(m.project_idx).or_else(|| filtered.first())
                                 {
                                     start_session = Some((
@@ -4461,7 +4453,6 @@ fn draw_modals(app: &mut HelmApp, ctx: &egui::Context) {
                                         ClaudePermissionMode::ALL[m.permission_idx],
                                     ));
                                 }
-                            }
                         });
                     });
                 });
@@ -4775,11 +4766,10 @@ fn draw_modals(app: &mut HelmApp, ctx: &egui::Context) {
                                 picker.selected = picker.models.len() - 1;
                                 moved = true;
                             }
-                            if i.key_pressed(Key::Enter) {
-                                if let Some(opt) = picker.models.get(picker.selected) {
+                            if i.key_pressed(Key::Enter)
+                                && let Some(opt) = picker.models.get(picker.selected) {
                                     chosen = Some((opt.value.clone(), opt.label.clone()));
                                 }
-                            }
                         }
                     });
 

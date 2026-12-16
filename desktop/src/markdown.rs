@@ -362,8 +362,8 @@ fn append_inline(job: &mut LayoutJob, chars: &[char], style: InlineStyle) {
         }
 
         // Strikethrough ~~...~~
-        if i + 1 < len && c == '~' && chars[i + 1] == '~' {
-            if let Some(end) = find_seq(chars, i + 2, &['~', '~'])
+        if i + 1 < len && c == '~' && chars[i + 1] == '~'
+            && let Some(end) = find_seq(chars, i + 2, &['~', '~'])
                 && end > i + 2
             {
                 flush(job, &mut buf);
@@ -371,7 +371,6 @@ fn append_inline(job: &mut LayoutJob, chars: &[char], style: InlineStyle) {
                 i = end + 2;
                 continue;
             }
-        }
 
         // Italic *...* (and _..._ only at word boundaries)
         if (c == '*' || c == '_')
