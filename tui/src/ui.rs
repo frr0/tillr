@@ -579,9 +579,7 @@ fn draw_messages(frame: &mut Frame, app: &mut App, area: Rect) {
     let total_visual_lines = paragraph.line_count(inner_width);
     let max_scroll = total_visual_lines.saturating_sub(inner_height);
     app.chat_max_scroll = max_scroll;
-    if app.auto_scroll {
-        app.chat_scroll = max_scroll;
-    } else if app.chat_scroll > max_scroll {
+    if app.auto_scroll || app.chat_scroll > max_scroll {
         app.chat_scroll = max_scroll;
     }
 

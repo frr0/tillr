@@ -239,8 +239,8 @@ fn parse_inline(text: &str, base: Style) -> Vec<Span<'static>> {
 
     while i < len {
         // Inline code: `...`
-        if chars[i] == '`' {
-            if let Some(end) = (i + 1..len).find(|&j| chars[j] == '`') {
+        if chars[i] == '`'
+            && let Some(end) = (i + 1..len).find(|&j| chars[j] == '`') {
                 flush(&mut buf, &mut spans);
                 let code: String = chars[i + 1..end].iter().collect();
                 spans.push(Span::styled(
@@ -250,11 +250,10 @@ fn parse_inline(text: &str, base: Style) -> Vec<Span<'static>> {
                 i = end + 1;
                 continue;
             }
-        }
 
         // Bold: **...** (recursively parses inline code/links inside bold)
-        if i + 1 < len && chars[i] == '*' && chars[i + 1] == '*' {
-            if let Some(end) = (i + 2..len.saturating_sub(1))
+        if i + 1 < len && chars[i] == '*' && chars[i + 1] == '*'
+            && let Some(end) = (i + 2..len.saturating_sub(1))
                 .find(|&j| chars[j] == '*' && chars[j + 1] == '*')
             {
                 flush(&mut buf, &mut spans);
@@ -264,11 +263,10 @@ fn parse_inline(text: &str, base: Style) -> Vec<Span<'static>> {
                 i = end + 2;
                 continue;
             }
-        }
 
         // Markdown link: [label](url)
-        if chars[i] == '[' {
-            if let Some(close_bracket) = (i + 1..len).find(|&j| chars[j] == ']')
+        if chars[i] == '['
+            && let Some(close_bracket) = (i + 1..len).find(|&j| chars[j] == ']')
                 && close_bracket + 1 < len
                 && chars[close_bracket + 1] == '('
                 && let Some(close_paren) = (close_bracket + 2..len).find(|&j| chars[j] == ')')
@@ -282,7 +280,6 @@ fn parse_inline(text: &str, base: Style) -> Vec<Span<'static>> {
                 i = close_paren + 1;
                 continue;
             }
-        }
 
         // Italic: *...* (only when not surrounded by spaces)
         if chars[i] == '*'
