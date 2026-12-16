@@ -35,6 +35,8 @@ interface ActiveChat {
   effort?: EffortLevel;
   disableSkills?: boolean;
   enabledMcps?: string[];
+  /** First message to send automatically (handoff from another agent). */
+  initialPrompt?: string;
 }
 
 export function App() {
@@ -208,6 +210,28 @@ export function App() {
     }
   };
 
+  /** Continues the active chat with the other agent in a new session (other subscription). */
+  const handleHandoff = async (target: AgentType, prompt: string) => {
+    if (!client || !activeChat) return;
+    const from = activeChat.agent;
+    // Errors propagate to ChatScreen, which shows them in the chat's error banner.
+    const created = await client.createSession({ agent: target, cwd: activeChat.cwd });
+    setActiveChat({
+        sessionId: created.sessionId,
+        agent: created.agent,
+        cwd: created.cwd,
+        title: `Continued from ${from}`,
+        initialMessages: [],
+        initialSinceSeq: created.resumeFromSeq ?? 0,
+        model: created.model,
+        chrome: created.chrome,
+        effort: created.effort,
+        disableSkills: created.disableSkills,
+        enabledMcps: created.enabledMcps,
+      initialPrompt: prompt,
+    });
+  };
+
   const handleOpenConversation = async (conv: ConversationSummary) => {
     if (!client) return;
     setError(null);
@@ -250,6 +274,7 @@ export function App() {
     const projectName = activeChat.cwd.split('/').filter(Boolean).pop() ?? activeChat.cwd;
     return (
       <ChatScreen
+        key={activeChat.sessionId}
         client={client}
         sessionId={activeChat.sessionId}
         agent={activeChat.agent}
@@ -265,6 +290,8 @@ export function App() {
         initialEnabledMcps={activeChat.enabledMcps}
         quota={quota ? quota[activeChat.agent] : null}
         onTurnComplete={() => refreshQuota(client, true)}
+        initialPrompt={activeChat.initialPrompt}
+        onHandoff={handleHandoff}
         onBack={() => {
           setActiveChat(null);
           refreshData(client);

@@ -7,13 +7,14 @@ import type {
   ImageAttachment,
   SequencedEvent,
 } from '@shellgui/shared';
-import { ArrowLeft, Check, Copy, Terminal, WifiOff } from 'lucide-react';
+import { ArrowLeft, ArrowRight, Check, Copy, Terminal, WifiOff } from 'lucide-react';
 import type { ShellGuiClient, StreamConnectionStatus } from '../api/client';
 import { MessageBubble, copyText } from '../components/MessageBubble';
 import { Composer, type QueuedComposerMessage } from '../components/Composer';
 import { ChatSettingsBar } from '../components/ChatSettingsBar';
 import { ChatQuotaPill } from '../components/QuotaStrip';
 import { QuickTerminalSheet } from '../components/QuickTerminalSheet';
+import { buildHandoffPrompt, formatTranscript, lastReplyHitUsageLimit, otherAgent } from '../handoff';
 import { AgentIcon } from '../components/AgentIcon';
 
 interface ChatScreenProps {
@@ -33,6 +34,10 @@ interface ChatScreenProps {
   quota?: AgentQuota | null;
   onTurnComplete?: () => void;
   onBack: () => void;
+  /** Sent once on mount (used to start a handed-off chat). */
+  initialPrompt?: string;
+  /** Continue this chat with the other agent/subscription, passing the handoff prompt. */
+  onHandoff?: (target: AgentType, prompt: string) => Promise<void>;
 }
 
 function normalizeUserTextForDedup(text: string): string {
@@ -56,6 +61,8 @@ export function ChatScreen({
   quota = null,
   onTurnComplete,
   onBack,
+  initialPrompt,
+  onHandoff,
 }: ChatScreenProps) {
   const [messages, setMessages] = useState<ChatMessage[]>(initialMessages);
   const [copiedChat, setCopiedChat] = useState(false);
@@ -265,6 +272,30 @@ export function ChatScreen({
   };
   sendNowRef.current = sendImmediately;
 
+  const initialPromptSentRef = useRef(false);
+  useEffect(() => {
+    if (!initialPrompt || initialPromptSentRef.current) return;
+    initialPromptSentRef.current = true;
+    void sendNowRef.current(initialPrompt);
+  }, [initialPrompt]);
+
+  const handoffTarget = otherAgent(agent);
+  const [handoffBusy, setHandoffBusy] = useState(false);
+  const startHandoff = async () => {
+    if (!onHandoff || handoffBusy) return;
+    const transcript = formatTranscript(messages);
+    if (!transcript) return;
+    setHandoffBusy(true);
+    setErrorBanner(null);
+    try {
+      await onHandoff(handoffTarget, buildHandoffPrompt(agent, cwd ?? projectName, transcript));
+    } catch (err) {
+      setErrorBanner((err as Error).message || `Failed to start ${handoffTarget} session`);
+      setHandoffBusy(false);
+    }
+  };
+  const showLimitBanner = Boolean(onHandoff) && !running && lastReplyHitUsageLimit(messages);
+
   const handleSend = async (text: string, images?: ImageAttachment[]) => {
     if (running) {
       const next: QueuedComposerMessage = {
@@ -383,6 +414,21 @@ export function ChatScreen({
             {copiedChat ? <Check className="w-4 h-4" /> : <Copy className="w-4 h-4" />}
           </button>
         )}
+        {onHandoff && messages.length > 0 && (
+          <button
+            type="button"
+            onClick={() => void startHandoff()}
+            disabled={handoffBusy}
+            aria-label={`Continue with ${handoffTarget}`}
+            title={`Out of credits? Continue this chat with ${handoffTarget}`}
+            className={`relative w-9 h-9 flex items-center justify-center rounded-full hover:bg-white/[0.06] active:scale-95 transition-all shrink-0 ${
+              handoffTarget === 'agy' ? 'text-sky-300' : 'text-[#e8967a]'
+            }`}
+          >
+            <AgentIcon agent={handoffTarget} className="w-4 h-4" />
+            <ArrowRight className="absolute bottom-1 right-0.5 w-2.5 h-2.5 text-zinc-300" />
+          </button>
+        )}
         <button
           type="button"
           onClick={() => setShowTerminal(true)}
@@ -444,6 +490,22 @@ export function ChatScreen({
           </>
         )}
       </div>
+
+      {showLimitBanner && (
+        <div className="mx-3 mb-2 flex items-center gap-3 rounded-2xl bg-amber-500/10 border border-amber-500/25 px-3.5 py-2.5">
+          <span className="flex-1 text-xs text-amber-100/90">
+            {agent} seems to be out of credits. Continue this chat with {handoffTarget}?
+          </span>
+          <button
+            type="button"
+            onClick={() => void startHandoff()}
+            disabled={handoffBusy}
+            className="shrink-0 rounded-full bg-[#d97757] text-[#171715] text-xs font-medium px-3 py-1.5 active:scale-95 transition-all"
+          >
+            Continue with {handoffTarget}
+          </button>
+        </div>
+      )}
 
       <ChatSettingsBar
         client={client}

@@ -2243,15 +2243,21 @@ pub fn apply_stream_event(
 /// Max transcript size carried over in a handoff; older messages are dropped first.
 const HANDOFF_MAX_TRANSCRIPT_CHARS: usize = 60_000;
 
+/// Limit errors from the CLIs are a line or two; longer replies are normal answers that
+/// merely talk about limits (e.g. while working on this very feature).
+const USAGE_LIMIT_MAX_CHARS: usize = 400;
+
 /// Heuristic match for the "out of quota / credits" replies of the Claude and agy CLIs.
 pub fn looks_like_usage_limit(text: &str) -> bool {
+    let text = text.trim();
+    if text.chars().count() > USAGE_LIMIT_MAX_CHARS {
+        return false;
+    }
     let t = text.to_lowercase();
     [
         "usage limit",
         "hit your limit",
         "limit reached",
-        "rate limit",
-        "rate_limit",
         "quota exceeded",
         "exceeded your current quota",
         "resource_exhausted",
@@ -2311,6 +2317,12 @@ mod tests {
         assert!(super::looks_like_usage_limit("You've hit your limit · resets 3pm"));
         assert!(super::looks_like_usage_limit("[Error: RESOURCE_EXHAUSTED: quota]"));
         assert!(!super::looks_like_usage_limit("Fixed the limit check in parser.rs"));
+        assert!(!super::looks_like_usage_limit("Added a rate limit to the API client."));
+        let long_reply = format!(
+            "It matches phrases like \"usage limit\" and \"rate limit\". {}",
+            "More explanation. ".repeat(30)
+        );
+        assert!(!super::looks_like_usage_limit(&long_reply));
     }
 
     #[test]
