@@ -37,6 +37,9 @@ describe('handoff helpers', () => {
     expect(looksLikeUsageLimit("You've hit your limit · resets 3pm")).toBe(true);
     expect(looksLikeUsageLimit('[Error: RESOURCE_EXHAUSTED: quota]')).toBe(true);
     expect(looksLikeUsageLimit('Fixed the limit check in parser.rs')).toBe(false);
+    expect(looksLikeUsageLimit('Added a rate limit to the API client.')).toBe(false);
+    const longReply = `It matches phrases like "usage limit" and "rate limit". ${'More explanation. '.repeat(30)}`;
+    expect(looksLikeUsageLimit(longReply)).toBe(false);
     expect(lastReplyHitUsageLimit([msg('assistant', 'usage limit reached'), msg('user', 'ok')])).toBe(true);
     expect(lastReplyHitUsageLimit([msg('assistant', 'usage limit reached'), msg('assistant', 'done')])).toBe(false);
     expect(otherAgent('claude')).toBe('agy');
