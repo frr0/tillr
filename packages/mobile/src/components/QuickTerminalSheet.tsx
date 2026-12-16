@@ -1,6 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
-import { Terminal, X, Loader2 } from 'lucide-react';
-import type { ShellGuiClient } from '../api/client';
+import { Terminal as TerminalIcon, X, Loader2, RotateCcw } from 'lucide-react';
+import { Terminal } from '@xterm/xterm';
+import { FitAddon } from '@xterm/addon-fit';
+import '@xterm/xterm/css/xterm.css';
+import type { ShellGuiClient, TerminalConnection } from '../api/client';
 
 interface QuickTerminalSheetProps {
   client: ShellGuiClient;
@@ -9,342 +12,207 @@ interface QuickTerminalSheetProps {
   onClose: () => void;
 }
 
-interface CommandEntry {
-  id: number;
-  prompt: string;
-  command: string;
-  stdout: string;
-  stderr: string;
-  exitCode: number;
-}
+/**
+ * Daemon terminal id per folder. Terminals outlive the sheet: closing it only detaches, so
+ * reopening (or switching back to the chat) resumes the same shell with its screen replayed.
+ */
+const terminalIds = new Map<string, string>();
 
-interface AnsiSpan {
-  text: string;
-  color?: string;
-  dim?: boolean;
-  bold?: boolean;
-  italic?: boolean;
-  underline?: boolean;
-}
-
-const ANSI_BASE: Record<number, string> = {
-  0: '#484744',
-  1: '#eb6f6f',
-  2: '#68d391',
-  3: '#f6c177',
-  4: '#74b3ff',
-  5: '#cb98f5',
-  6: '#67d4e0',
-  7: '#e4e3dd',
+const THEME = {
+  background: '#0e0e0d',
+  foreground: '#e4e3dd',
+  cursor: '#d97757',
+  cursorAccent: '#0e0e0d',
+  selectionBackground: 'rgba(217, 119, 87, 0.35)',
+  black: '#484744',
+  red: '#eb6f6f',
+  green: '#68d391',
+  yellow: '#f6c177',
+  blue: '#74b3ff',
+  magenta: '#cb98f5',
+  cyan: '#67d4e0',
+  white: '#e4e3dd',
+  brightBlack: '#807e78',
+  brightRed: '#fc8a8a',
+  brightGreen: '#86efac',
+  brightYellow: '#fde082',
+  brightBlue: '#93c5fd',
+  brightMagenta: '#ddb6fc',
+  brightCyan: '#8ce8f2',
+  brightWhite: '#f8f7f2',
 };
 
-const ANSI_BRIGHT: Record<number, string> = {
-  0: '#807e78',
-  1: '#fc8a8a',
-  2: '#86efac',
-  3: '#fde082',
-  4: '#93c5fd',
-  5: '#ddb6fc',
-  6: '#8ce8f2',
-  7: '#f8f7f2',
-};
-
-function ansi256(n: number): string {
-  if (n < 8) return ANSI_BASE[n] ?? '#e4e3dd';
-  if (n < 16) return ANSI_BRIGHT[n - 8] ?? '#f8f7f2';
-  if (n < 232) {
-    const idx = n - 16;
-    const r = Math.floor(idx / 36);
-    const g = Math.floor((idx % 36) / 6);
-    const b = idx % 6;
-    const m = (v: number) => (v === 0 ? 0 : 55 + v * 40);
-    return `rgb(${m(r)}, ${m(g)}, ${m(b)})`;
-  }
-  const gray = 8 + (n - 232) * 10;
-  return `rgb(${gray}, ${gray}, ${gray})`;
-}
-
-/** Parses ANSI SGR escape sequences into styled spans and strips non-SGR CSI/OSC sequences. */
-function parseAnsi(input: string): AnsiSpan[] {
-  // Handle \r overwrites line-by-line (progress bars)
-  const normalized = input
-    .split('\n')
-    .map((line) => {
-      const idx = line.lastIndexOf('\r');
-      return idx >= 0 ? line.slice(idx + 1) : line;
-    })
-    .join('\n');
-
-  const spans: AnsiSpan[] = [];
-  let fg: string | undefined;
-  let bold = false;
-  let dim = false;
-  let italic = false;
-  let underline = false;
-
-  let i = 0;
-  let segStart = 0;
-  const len = normalized.length;
-
-  const pushSeg = (slice: string) => {
-    if (!slice) return;
-    spans.push({ text: slice, color: fg, bold, dim, italic, underline });
+/** Applies a one-shot Ctrl modifier to typed text (letters and the classic punctuation codes). */
+export function applyCtrl(data: string): string {
+  if (data.length !== 1) return data;
+  const ch = data.toLowerCase();
+  if (ch >= 'a' && ch <= 'z') return String.fromCharCode(ch.charCodeAt(0) - 96);
+  const special: Record<string, string> = {
+    '[': '\x1b',
+    '\\': '\x1c',
+    ']': '\x1d',
+    ' ': '\x00',
+    '/': '\x1f',
+    '-': '\x1f',
   };
-
-  while (i < len) {
-    if (normalized.charCodeAt(i) === 0x1b && i + 1 < len) {
-      pushSeg(normalized.slice(segStart, i));
-      const next = normalized[i + 1];
-      if (next === '[') {
-        let j = i + 2;
-        while (j < len) {
-          const code = normalized.charCodeAt(j);
-          if (code >= 0x40 && code <= 0x7e) break;
-          j++;
-        }
-        if (j < len) {
-          if (normalized[j] === 'm') {
-            const raw = normalized.slice(i + 2, j);
-            const nums = raw === '' ? [0] : raw.split(';').map((p) => Number.parseInt(p, 10) || 0);
-            for (let k = 0; k < nums.length; k++) {
-              const n = nums[k];
-              if (n === 0) {
-                fg = undefined;
-                bold = false;
-                dim = false;
-                italic = false;
-                underline = false;
-              } else if (n === 1) {
-                bold = true;
-                dim = false;
-              } else if (n === 2) {
-                dim = true;
-              } else if (n === 3) {
-                italic = true;
-              } else if (n === 4) {
-                underline = true;
-              } else if (n === 22) {
-                bold = false;
-                dim = false;
-              } else if (n === 23) {
-                italic = false;
-              } else if (n === 24) {
-                underline = false;
-              } else if (n >= 30 && n <= 37) {
-                fg = ANSI_BASE[n - 30];
-              } else if (n === 39) {
-                fg = undefined;
-              } else if (n >= 90 && n <= 97) {
-                fg = ANSI_BRIGHT[n - 90];
-              } else if (n === 38 && k + 2 < nums.length && nums[k + 1] === 5) {
-                fg = ansi256(Math.max(0, Math.min(255, nums[k + 2])));
-                k += 2;
-              } else if (n === 38 && k + 4 < nums.length && nums[k + 1] === 2) {
-                fg = `rgb(${nums[k + 2]}, ${nums[k + 3]}, ${nums[k + 4]})`;
-                k += 4;
-              }
-            }
-          }
-          i = j + 1;
-          segStart = i;
-          continue;
-        }
-      } else if (next === ']') {
-        let j = i + 2;
-        while (j < len) {
-          if (normalized.charCodeAt(j) === 0x07) {
-            j++;
-            break;
-          }
-          if (normalized.charCodeAt(j) === 0x1b && j + 1 < len && normalized[j + 1] === '\\') {
-            j += 2;
-            break;
-          }
-          j++;
-        }
-        i = j;
-        segStart = i;
-        continue;
-      }
-    }
-    i++;
-  }
-
-  pushSeg(normalized.slice(segStart));
-  return spans;
+  return special[ch] ?? data;
 }
 
-function AnsiText({ text, className = '' }: { text: string; className?: string }) {
-  const spans = parseAnsi(text);
-  return (
-    <span className={className}>
-      {spans.map((s, idx) => (
-        <span
-          key={idx}
-          style={{
-            color: s.color,
-            fontWeight: s.bold ? 600 : undefined,
-            opacity: s.dim ? 0.65 : undefined,
-            fontStyle: s.italic ? 'italic' : undefined,
-            textDecoration: s.underline ? 'underline' : undefined,
-          }}
-        >
-          {s.text}
-        </span>
-      ))}
-    </span>
-  );
-}
+type ExtraKey = { label: string; send?: (appCursor: boolean) => string; ctrl?: true };
 
-function splitPromptLines(prompt: string): { top: string | null; inline: string } {
-  const trimmed = prompt.replace(/^\n+/, '');
-  const idx = trimmed.lastIndexOf('\n');
-  if (idx === -1) return { top: null, inline: trimmed };
-  const top = trimmed.slice(0, idx);
-  const inline = trimmed.slice(idx + 1);
-  return { top: top.length > 0 ? top : null, inline };
-}
+const arrow = (c: string) => (appCursor: boolean) => (appCursor ? `\x1bO${c}` : `\x1b[${c}`);
+
+const EXTRA_KEYS: ExtraKey[] = [
+  { label: 'Esc', send: () => '\x1b' },
+  { label: 'Tab', send: () => '\t' },
+  { label: 'Ctrl', ctrl: true },
+  { label: '^C', send: () => '\x03' },
+  { label: '←', send: arrow('D') },
+  { label: '↓', send: arrow('B') },
+  { label: '↑', send: arrow('A') },
+  { label: '→', send: arrow('C') },
+  { label: '|', send: () => '|' },
+  { label: '~', send: () => '~' },
+  { label: '/', send: () => '/' },
+  { label: '-', send: () => '-' },
+];
 
 function shortenPath(p: string): string {
-  return p.replace(/^\/home\/[^/]+/, '~');
+  const m = /^\/(?:home|Users)\/[^/]+(\/.*)?$/.exec(p);
+  return m ? `~${m[1] ?? ''}` : p;
 }
 
-export function QuickTerminalSheet({
-  client,
-  cwd: initialCwd,
-  projectName,
-  onClose,
-}: QuickTerminalSheetProps) {
-  const [cwd, setCwd] = useState(initialCwd);
-  const [shellName, setShellName] = useState('zsh');
-  const [prompt, setPrompt] = useState(
-    `\x1b[1;36m${projectName}\x1b[0m \x1b[1;32m❯\x1b[0m `,
+export function QuickTerminalSheet({ client, cwd, projectName, onClose }: QuickTerminalSheetProps) {
+  const hostRef = useRef<HTMLDivElement>(null);
+  const termRef = useRef<Terminal | null>(null);
+  const connRef = useRef<TerminalConnection | null>(null);
+  const ctrlRef = useRef(false);
+  const [ctrl, setCtrl] = useState(false);
+  const [shellName, setShellName] = useState('shell');
+  const [status, setStatus] = useState<'connecting' | 'connected' | 'reconnecting' | 'closed'>(
+    'connecting',
   );
-  const [command, setCommand] = useState('');
-  const [running, setRunning] = useState(false);
-  const [entries, setEntries] = useState<CommandEntry[]>([]);
-  const [history, setHistory] = useState<string[]>([]);
-  const [historyIdx, setHistoryIdx] = useState<number | null>(null);
-  const [historyDraft, setHistoryDraft] = useState('');
+  const [exited, setExited] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [generation, setGeneration] = useState(0);
 
-  const scrollRef = useRef<HTMLDivElement>(null);
-  const inputRef = useRef<HTMLInputElement>(null);
-
-  const scrollToBottom = () => {
-    requestAnimationFrame(() => {
-      if (scrollRef.current) {
-        scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
-      }
-    });
+  const setCtrlActive = (on: boolean) => {
+    ctrlRef.current = on;
+    setCtrl(on);
   };
 
   useEffect(() => {
-    let cancelled = false;
-    client
-      .getTerminalPrompt(initialCwd)
-      .then((res) => {
-        if (cancelled) return;
-        setCwd(res.cwd);
-        setPrompt(res.prompt);
-        setShellName(res.shell || 'zsh');
-      })
-      .catch(() => {
-        // Keep fallback prompt if daemon is older
-      });
-    inputRef.current?.focus();
-    return () => {
-      cancelled = true;
+    const host = hostRef.current;
+    if (!host) return;
+    let disposed = false;
+    setExited(false);
+    setError(null);
+
+    const term = new Terminal({
+      fontFamily: '"JetBrains Mono", "Fira Code", ui-monospace, Menlo, monospace',
+      fontSize: 12,
+      cursorBlink: true,
+      scrollback: 5000,
+      theme: THEME,
+      allowProposedApi: false,
+    });
+    const fit = new FitAddon();
+    term.loadAddon(fit);
+    term.open(host);
+    termRef.current = term;
+    const safeFit = () => {
+      try {
+        fit.fit();
+      } catch {
+        // Host not laid out yet.
+      }
     };
-  }, [client, initialCwd]);
+    safeFit();
 
-  const runCmd = async (cmdText: string) => {
-    const trimmed = cmdText.trim();
-    if (!trimmed || running) return;
+    const inputSub = term.onData((data) => {
+      let out = data;
+      if (ctrlRef.current) {
+        out = applyCtrl(data);
+        setCtrlActive(false);
+      }
+      connRef.current?.write(out);
+    });
+    const resizeSub = term.onResize(({ cols, rows }) => connRef.current?.resize(cols, rows));
+    const observer = new ResizeObserver(() => safeFit());
+    observer.observe(host);
 
-    setCommand('');
-    setHistoryIdx(null);
-    setHistoryDraft('');
-    setHistory((prev) => (prev[prev.length - 1] === trimmed ? prev : [...prev.slice(-199), trimmed]));
-
-    if (trimmed === 'clear' || trimmed === 'cls') {
-      setEntries([]);
-      inputRef.current?.focus();
-      return;
-    }
-
-    const promptSnapshot = prompt;
-    setRunning(true);
-    scrollToBottom();
-    try {
-      const res = await client.execCommand({ cwd, command: trimmed, ansi: true });
-      if (res.cwd) setCwd(res.cwd);
-      if (res.prompt) setPrompt(res.prompt);
-      if (res.shell) setShellName(res.shell);
-      setEntries((prev) => [
-        ...prev,
-        {
-          id: Date.now(),
-          prompt: promptSnapshot,
-          command: trimmed,
-          stdout: res.stdout,
-          stderr: res.stderr,
-          exitCode: res.exitCode,
+    const attach = async () => {
+      let id = terminalIds.get(cwd);
+      try {
+        if (id) {
+          const info = await client.getTerminal(id).catch(() => null);
+          if (!info || info.exited) {
+            if (info) void client.killTerminal(id).catch(() => {});
+            terminalIds.delete(cwd);
+            id = undefined;
+          } else {
+            setShellName(info.shell);
+          }
+        }
+        if (!id) {
+          const info = await client.createTerminal({ cwd, cols: term.cols, rows: term.rows });
+          id = info.id;
+          terminalIds.set(cwd, id);
+          setShellName(info.shell);
+        }
+      } catch (err) {
+        if (!disposed) setError(err instanceof Error ? err.message : String(err));
+        return;
+      }
+      if (disposed) return;
+      const termId = id;
+      connRef.current = client.connectTerminal(termId, {
+        onData: (bytes) => term.write(bytes),
+        onReplay: () => term.reset(),
+        onExit: () => setExited(true),
+        onLost: () => {
+          terminalIds.delete(cwd);
+          setExited(true);
         },
-      ]);
-    } catch (err) {
-      setEntries((prev) => [
-        ...prev,
-        {
-          id: Date.now(),
-          prompt: promptSnapshot,
-          command: trimmed,
-          stdout: '',
-          stderr: (err as Error).message || 'Command failed',
-          exitCode: 1,
+        onStatus: (s) => {
+          if (!disposed) setStatus(s);
         },
-      ]);
-    } finally {
-      setRunning(false);
-      scrollToBottom();
-      setTimeout(() => inputRef.current?.focus(), 20);
-    }
+      });
+      connRef.current.resize(term.cols, term.rows);
+      term.focus();
+    };
+    void attach();
+
+    return () => {
+      disposed = true;
+      observer.disconnect();
+      inputSub.dispose();
+      resizeSub.dispose();
+      connRef.current?.close();
+      connRef.current = null;
+      term.dispose();
+      termRef.current = null;
+    };
+  }, [client, cwd, generation]);
+
+  const restart = async () => {
+    const id = terminalIds.get(cwd);
+    terminalIds.delete(cwd);
+    if (id) await client.killTerminal(id).catch(() => {});
+    setGeneration((g) => g + 1);
   };
 
-  const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
-    if (e.key === 'Enter') {
-      e.preventDefault();
-      void runCmd(command);
-    } else if (e.key === 'ArrowUp') {
-      if (history.length === 0) return;
-      e.preventDefault();
-      if (historyIdx === null) {
-        setHistoryDraft(command);
-        const idx = history.length - 1;
-        setHistoryIdx(idx);
-        setCommand(history[idx]);
-      } else if (historyIdx > 0) {
-        const next = historyIdx - 1;
-        setHistoryIdx(next);
-        setCommand(history[next]);
-      }
-    } else if (e.key === 'ArrowDown') {
-      if (historyIdx === null) return;
-      e.preventDefault();
-      if (historyIdx + 1 < history.length) {
-        const next = historyIdx + 1;
-        setHistoryIdx(next);
-        setCommand(history[next]);
-      } else {
-        setHistoryIdx(null);
-        setCommand(historyDraft);
-      }
-    } else if (e.ctrlKey && e.key.toLowerCase() === 'l') {
-      e.preventDefault();
-      setEntries([]);
+  const pressExtra = (key: ExtraKey) => {
+    const term = termRef.current;
+    if (!term) return;
+    if (key.ctrl) {
+      setCtrlActive(!ctrlRef.current);
+    } else if (key.send) {
+      setCtrlActive(false);
+      connRef.current?.write(key.send(term.modes.applicationCursorKeysMode));
     }
+    term.focus();
   };
-
-  const livePrompt = splitPromptLines(prompt);
 
   return (
     <div
@@ -357,28 +225,30 @@ export function QuickTerminalSheet({
           <div className="w-10 h-1 rounded-full bg-zinc-700 mx-auto" />
         </div>
 
-        {/* Compact VS Code-style header */}
         <div className="flex items-center justify-between gap-2 px-3.5 py-2 bg-[#181816] border-b border-white/[0.06]">
           <div className="flex items-center gap-2 min-w-0">
-            <Terminal className="w-3.5 h-3.5 text-[#d97757] shrink-0" />
+            <TerminalIcon className="w-3.5 h-3.5 text-[#d97757] shrink-0" />
             <span className="text-[11px] font-semibold tracking-wider text-[#f4f3ee] uppercase shrink-0">
               {shellName}
             </span>
-            <span className="text-[11px] text-zinc-400 font-mono truncate px-2 py-0.5 rounded-full bg-[#1f1e1c] border border-white/[0.06]">
-              {shortenPath(cwd)}
+            <span
+              title={cwd}
+              className="text-[11px] text-zinc-400 font-mono truncate px-2 py-0.5 rounded-full bg-[#1f1e1c] border border-white/[0.06]"
+            >
+              {shortenPath(cwd) || projectName}
             </span>
-            {running && <Loader2 className="w-3.5 h-3.5 text-[#d97757] animate-spin shrink-0" />}
+            {status !== 'connected' && !exited && !error && (
+              <Loader2 className="w-3.5 h-3.5 text-[#d97757] animate-spin shrink-0" />
+            )}
           </div>
           <div className="flex items-center gap-1 shrink-0">
             <button
               type="button"
-              onClick={() => {
-                setEntries([]);
-                inputRef.current?.focus();
-              }}
-              className="px-2 py-1 rounded-md text-[11px] text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.06]"
+              onClick={() => void restart()}
+              aria-label="Restart shell"
+              className="w-7 h-7 flex items-center justify-center rounded-full text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.06]"
             >
-              Clear
+              <RotateCcw className="w-3.5 h-3.5" />
             </button>
             <button
               type="button"
@@ -391,68 +261,40 @@ export function QuickTerminalSheet({
           </div>
         </div>
 
-        {/* Native-style inline terminal body */}
-        <div
-          ref={scrollRef}
-          onClick={() => inputRef.current?.focus()}
-          className="flex-1 overflow-y-auto px-3.5 py-2.5 font-mono text-[12.5px] leading-relaxed text-[#e4e3dd] cursor-text"
-        >
-          {entries.map((entry, idx) => {
-            const parts = splitPromptLines(entry.prompt);
-            return (
-              <div key={entry.id} className={idx > 0 ? 'mt-2.5' : ''}>
-                {parts.top && (
-                  <div className="whitespace-pre-wrap break-words">
-                    <AnsiText text={parts.top} />
-                  </div>
-                )}
-                <div className="flex flex-wrap items-baseline gap-x-0">
-                  <AnsiText text={parts.inline} className="whitespace-pre" />
-                  <span className="text-[#f5f4ef] break-all">{entry.command}</span>
-                  {entry.exitCode !== 0 && (
-                    <span className="ml-2 text-[10.5px] text-red-400">exit {entry.exitCode}</span>
-                  )}
-                </div>
-                {entry.stdout && (
-                  <pre className="whitespace-pre-wrap break-words mt-0.5 font-mono">
-                    <AnsiText text={entry.stdout} />
-                  </pre>
-                )}
-                {entry.stderr && (
-                  <pre className="whitespace-pre-wrap break-words mt-0.5 font-mono text-[#eba59b]">
-                    <AnsiText text={entry.stderr} />
-                  </pre>
-                )}
-              </div>
-            );
-          })}
-
-          {/* Inline live prompt directly at cursor */}
-          {!running && (
-            <div className={entries.length > 0 ? 'mt-2.5' : ''}>
-              {livePrompt.top && (
-                <div className="whitespace-pre-wrap break-words">
-                  <AnsiText text={livePrompt.top} />
-                </div>
-              )}
-              <div className="flex items-center">
-                <AnsiText text={livePrompt.inline} className="whitespace-pre shrink-0" />
-                <input
-                  ref={inputRef}
-                  type="text"
-                  value={command}
-                  onChange={(e) => setCommand(e.target.value)}
-                  onKeyDown={handleKeyDown}
-                  autoCapitalize="none"
-                  autoCorrect="off"
-                  autoComplete="off"
-                  spellCheck={false}
-                  aria-label="Shell command"
-                  className="flex-1 min-w-0 bg-transparent border-0 outline-none text-[#f5f4ef] font-mono text-[12.5px] p-0 m-0"
-                />
-              </div>
+        <div className="relative flex-1 min-h-0 px-1.5 pt-1.5">
+          <div ref={hostRef} className="absolute inset-1.5" />
+          {(exited || error) && (
+            <div className="absolute inset-x-0 bottom-2 flex justify-center">
+              <button
+                type="button"
+                onClick={() => void restart()}
+                className="px-3 py-1.5 rounded-full text-[12px] bg-[#2a1d17] text-[#f1b39c] border border-[#d97757]/40"
+              >
+                {error ? `${error} — retry` : 'Shell exited — restart'}
+              </button>
             </div>
           )}
+        </div>
+
+        {/* Extra keys missing from phone keyboards (vim, shell editing, history). */}
+        <div className="flex gap-1 overflow-x-auto px-2 py-1.5 bg-[#181816] border-t border-white/[0.06]">
+          {EXTRA_KEYS.map((key) => (
+            <button
+              key={key.label}
+              type="button"
+              // Keep focus in the terminal so the soft keyboard stays open.
+              onPointerDown={(e) => e.preventDefault()}
+              onClick={() => pressExtra(key)}
+              aria-pressed={key.ctrl ? ctrl : undefined}
+              className={`shrink-0 min-w-[2.4rem] px-2 py-1.5 rounded-md font-mono text-[12px] border ${
+                key.ctrl && ctrl
+                  ? 'bg-[#d97757] text-[#0e0e0d] border-[#d97757]'
+                  : 'bg-[#1f1e1c] text-zinc-200 border-white/[0.06] active:bg-white/[0.1]'
+              }`}
+            >
+              {key.label}
+            </button>
+          ))}
         </div>
       </div>
     </div>

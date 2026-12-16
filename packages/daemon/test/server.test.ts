@@ -9,6 +9,7 @@ import { SessionManager } from '../src/sessions/sessionManager.js';
 import { SystemMonitor } from '../src/systemMonitor.js';
 import { ModelService } from '../src/models.js';
 import { buildServer } from '../src/server.js';
+import { TerminalManager } from '../src/terminals.js';
 
 class EchoAdapter implements AgentAdapter {
   readonly agent = 'claude' as const;
@@ -67,6 +68,8 @@ describe('daemon HTTP/WS server', () => {
       }),
       brainDir: path.join(tmpDir, 'brain'),
       claudeProjectsDir: path.join(tmpDir, 'claude'),
+      // Plain sh keeps PTY tests hermetic (login rc files may exec tmux or print banners).
+      terminalManager: new TerminalManager({ shell: '/bin/sh', login: false }),
     });
     await app.ready();
   });
@@ -398,5 +401,83 @@ describe('daemon HTTP/WS server', () => {
     expect((await patch(agy, { model: 'gemini-4' })).statusCode).toBe(200);
     expect((await patch(agy, { chrome: true })).statusCode).toBe(400);
     expect((await patch('missing', { chrome: true })).statusCode).toBe(404);
+  });
+
+  it('serves real PTY terminals over an authenticated websocket', async () => {
+    const auth = { authorization: `Bearer ${token}` };
+    const outside = await app.inject({
+      method: 'POST',
+      url: '/api/terminals',
+      headers: auth,
+      payload: { cwd: '/etc', cols: 80, rows: 24 },
+    });
+    expect(outside.statusCode).toBe(400);
+
+    const created = await app.inject({
+      method: 'POST',
+      url: '/api/terminals',
+      headers: auth,
+      payload: { cwd: path.join(tmpDir, 'projA'), cols: 90, rows: 20 },
+    });
+    expect(created.statusCode).toBe(201);
+    const { id } = created.json();
+
+    const badTicket = await app.inject({
+      method: 'POST',
+      url: '/api/auth/ticket',
+      headers: auth,
+      payload: { purpose: 'terminal', sessionId: 'nope' },
+    });
+    expect(badTicket.statusCode).toBe(400);
+
+    const addr = await app.listen({ host: '127.0.0.1', port: 0 });
+    const wsBase = addr.replace(/^http/, 'ws') + `/api/terminals/${id}/stream`;
+
+    // Without a ticket the upgrade is refused.
+    await new Promise<void>((resolve) => {
+      const ws = new WebSocket(wsBase);
+      ws.onerror = () => resolve();
+      ws.onopen = () => {
+        ws.close();
+        throw new Error('unauthenticated terminal socket opened');
+      };
+    });
+
+    const { ticket } = (
+      await app.inject({
+        method: 'POST',
+        url: '/api/auth/ticket',
+        headers: auth,
+        payload: { purpose: 'terminal', sessionId: id },
+      })
+    ).json();
+
+    let output = '';
+    const control: string[] = [];
+    await new Promise<void>((resolve, reject) => {
+      const ws = new WebSocket(`${wsBase}?ticket=${ticket}`);
+      ws.binaryType = 'arraybuffer';
+      ws.onopen = () => {
+        ws.send(JSON.stringify({ type: 'input', data: 'pwd; stty size\r' }));
+      };
+      ws.onmessage = (msg) => {
+        if (typeof msg.data === 'string') {
+          control.push(JSON.parse(msg.data).type);
+          return;
+        }
+        output += new TextDecoder().decode(msg.data as ArrayBuffer);
+        if (output.includes('projA') && output.includes('20 90')) {
+          ws.close();
+          resolve();
+        }
+      };
+      ws.onerror = reject;
+    });
+    expect(control[0]).toBe('replay');
+
+    const killed = await app.inject({ method: 'DELETE', url: `/api/terminals/${id}`, headers: auth });
+    expect(killed.statusCode).toBe(200);
+    const gone = await app.inject({ method: 'GET', url: `/api/terminals/${id}`, headers: auth });
+    expect(gone.statusCode).toBe(404);
   });
 });

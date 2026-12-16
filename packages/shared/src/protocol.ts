@@ -206,12 +206,38 @@ export interface ExecPromptResponse {
   shell: string;
 }
 
-export type AuthTicketPurpose = 'stream' | 'apk' | 'notifications';
+export type AuthTicketPurpose = 'stream' | 'apk' | 'notifications' | 'terminal';
 
 export interface AuthTicketRequest {
   purpose: AuthTicketPurpose;
+  /** Session id for `stream` tickets, terminal id for `terminal` tickets. */
   sessionId?: string;
 }
+
+export interface CreateTerminalRequest {
+  cwd: string;
+  cols: number;
+  rows: number;
+}
+
+export interface TerminalInfoResponse {
+  id: string;
+  cwd: string;
+  shell: string;
+  exited: boolean;
+  exitCode: number | null;
+}
+
+/** Client → daemon frames on `/api/terminals/:id/stream` (JSON text frames). */
+export type TerminalClientMessage =
+  | { type: 'input'; data: string }
+  | { type: 'resize'; cols: number; rows: number };
+
+/**
+ * Daemon → client control frames (JSON text). Terminal output itself is sent as binary frames.
+ * `replay` precedes the buffered output re-sent on every (re)connect.
+ */
+export type TerminalServerMessage = { type: 'replay' } | { type: 'exit'; code: number | null };
 
 export interface AuthTicketResponse {
   ticket: string;
