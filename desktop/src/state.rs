@@ -522,7 +522,6 @@ impl HelmApp {
         while let Ok(sig) = self.stream_rx.try_recv() {
             self.handle_stream_signal(sig);
         }
-        self.terminal.poll();
     }
 
     pub const RECENT_CONVERSATIONS_LIMIT: usize = 15;

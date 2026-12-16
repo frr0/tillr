@@ -32,8 +32,7 @@ impl eframe::App for HelmApp {
             .active_session
             .as_ref()
             .map(|s| s.status == SessionStatus::Running)
-            .unwrap_or(false)
-            || self.terminal.any_running();
+            .unwrap_or(false);
         if any_running {
             ctx.request_repaint_after(std::time::Duration::from_millis(33));
         }
@@ -117,10 +116,8 @@ impl eframe::App for HelmApp {
                                 .stroke(Stroke::new(1.0_f32, theme::BORDER_STRONG)),
                         )
                         .show_inside(ui, |ui| {
-                            let rt = self.rt.clone();
                             let out = crate::terminal::draw_terminal_drawer(
                                 ui,
-                                &rt,
                                 &mut self.terminal,
                                 &session_id,
                                 &default_cwd,
@@ -128,9 +125,6 @@ impl eframe::App for HelmApp {
                             );
                             if out.close_requested {
                                 close_term = true;
-                            }
-                            if out.escape_pressed {
-                                self.focus = Focus::Chat;
                             }
                         });
                     if close_term {
@@ -169,6 +163,41 @@ impl eframe::App for HelmApp {
 }
 
 fn handle_keyboard(app: &mut HelmApp, ctx: &egui::Context) {
+    // While the embedded terminal has focus every key belongs to the shell (Ctrl+R, Ctrl+N,
+    // Esc, Ctrl+V…); only Alt+T is kept, to close the drawer.
+    if app.show_terminal
+        && app.modal.is_none()
+        && ctx.memory(|m| m.has_focus(crate::terminal::surface_id()))
+    {
+        let alt_t = ctx.input_mut(|i| {
+            let hit = i.events.iter().any(|ev| {
+                matches!(
+                    ev,
+                    egui::Event::Key {
+                        key: Key::T,
+                        pressed: true,
+                        modifiers,
+                        ..
+                    } if modifiers.alt
+                )
+            });
+            if hit {
+                i.events.retain(|ev| {
+                    !matches!(
+                        ev,
+                        egui::Event::Key { key: Key::T, .. } | egui::Event::Text(_)
+                    )
+                });
+            }
+            hit
+        });
+        if alt_t {
+            app.toggle_terminal();
+            ctx.memory_mut(|m| m.surrender_focus(crate::terminal::surface_id()));
+        }
+        return;
+    }
+
     let wants_text = ctx.wants_keyboard_input();
 
     // Always-active Ctrl/Alt global shortcuts (except when modal handles them)
