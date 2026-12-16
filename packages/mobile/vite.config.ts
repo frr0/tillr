@@ -28,6 +28,13 @@ export default defineConfig({
     __APP_COMMIT__: JSON.stringify(appCommit),
     __APP_BUILT_AT__: JSON.stringify(appBuiltAt),
   },
+  build: {
+    // Don't down-level ES2021 logical assignment (`||=`): when esbuild lowers it while minifying
+    // xterm.js it emits a reference to an undeclared variable (ReferenceError in
+    // InputHandler.requestMode), which breaks terminal output parsing. Android System WebView
+    // has supported ES2022 for years.
+    target: 'es2022',
+  },
   test: {
     environment: 'jsdom',
     globals: true,
