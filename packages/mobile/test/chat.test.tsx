@@ -138,6 +138,7 @@ describe('ChatScreen', () => {
         agent="agy"
         projectName="shellgui"
         title="Test chat"
+        initialSinceSeq={9}
         initialMessages={[
           {
             id: 'agy-u-1',
@@ -170,6 +171,59 @@ describe('ChatScreen', () => {
     expect(screen.getAllByText(/Check this screenshot/)).toHaveLength(1);
     expect(screen.queryByText('partial output')).not.toBeInTheDocument();
     expect(screen.getByText('full final reply')).toBeInTheDocument();
+  });
+
+  it('drops every partial assistant entry of the turn replayed on reopen', () => {
+    const mock = createMockClient();
+    render(
+      <ChatScreen
+        client={mock.client}
+        sessionId="sess-1"
+        agent="claude"
+        projectName="shellgui"
+        title="Test chat"
+        initialSinceSeq={41}
+        initialMessages={[
+          { id: 'u1', role: 'user', text: 'refactor it', createdAt: '2026-12-16T10:00:00Z' },
+          { id: 'a1', role: 'assistant', text: 'Looking at the code', createdAt: '2026-12-16T10:00:01Z' },
+          { id: 'a2', role: 'assistant', text: 'Half-written summ', createdAt: '2026-12-16T10:00:02Z' },
+        ]}
+        onBack={() => {}}
+      />,
+    );
+    mock.emit({ seq: 42, timestamp: '2026-12-16T10:00:00Z', event: { type: 'user_message', text: 'refactor it' } });
+    mock.emit({ seq: 43, timestamp: '2026-12-16T10:00:01Z', event: { type: 'text_delta', text: 'Full sum' } });
+    mock.emit({ seq: 44, timestamp: '2026-12-16T10:00:02Z', event: { type: 'text_delta', text: 'mary' } });
+
+    expect(screen.getAllByText('refactor it')).toHaveLength(1);
+    expect(screen.queryByText('Looking at the code')).not.toBeInTheDocument();
+    expect(screen.queryByText('Half-written summ')).not.toBeInTheDocument();
+    expect(screen.getByText('Full summary')).toBeInTheDocument();
+  });
+
+  it('keeps the previous reply when the same request is sent again live', () => {
+    const mock = createMockClient();
+    render(
+      <ChatScreen
+        client={mock.client}
+        sessionId="sess-1"
+        agent="claude"
+        projectName="shellgui"
+        title="Test chat"
+        initialSinceSeq={5}
+        initialMessages={[
+          { id: 'u1', role: 'user', text: 'continue', createdAt: '2026-12-16T10:00:00Z' },
+          { id: 'a1', role: 'assistant', text: 'First answer', createdAt: '2026-12-16T10:00:01Z' },
+        ]}
+        onBack={() => {}}
+      />,
+    );
+    mock.emit({ seq: 9, timestamp: '2026-12-16T10:01:00Z', event: { type: 'user_message', text: 'continue' } });
+    mock.emit({ seq: 10, timestamp: '2026-12-16T10:01:01Z', event: { type: 'text_delta', text: 'Second answer' } });
+
+    expect(screen.getByText('First answer')).toBeInTheDocument();
+    expect(screen.getByText('Second answer')).toBeInTheDocument();
+    expect(screen.getAllByText('continue')).toHaveLength(2);
   });
 
   it('queues messages while running and supports auto-dispatch or immediate interrupt send', async () => {

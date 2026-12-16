@@ -74,6 +74,8 @@ export function ChatScreen({
   const listRef = useRef<HTMLDivElement>(null);
   const autoScrollRef = useRef(true);
   const lastSeqRef = useRef(initialSinceSeq);
+  /** Seq of the user_message replayed when reopening a chat mid-turn (see resumeFromSeq). */
+  const resumeUserSeqRef = useRef(initialSinceSeq + 1);
   const latestAssistantTextRef = useRef('');
   const startNewAssistantRef = useRef(true);
   const queuedRef = useRef<QueuedComposerMessage[]>([]);
@@ -105,18 +107,18 @@ export function ChatScreen({
                 return prev;
               }
             }
-            const last = prev[prev.length - 1];
-            // Mid-turn reopen: history already contains [User(ev.text), Assistant(partial)].
-            // Drop the partial assistant tail so the live WebSocket replay replaces it cleanly.
-            const prevUser = prev[prev.length - 2];
+            // Mid-turn reopen: history already contains [User(ev.text), Assistant(partial)...]
+            // (one assistant entry per content block). Drop the whole partial assistant tail so
+            // the live WebSocket replay replaces it cleanly.
+            let lastUser = prev.length - 1;
+            while (lastUser >= 0 && prev[lastUser].role === 'assistant') lastUser--;
             if (
-              last &&
-              last.role === 'assistant' &&
-              prevUser &&
-              prevUser.role === 'user' &&
-              normalizeUserTextForDedup(prevUser.text) === evNorm
+              seqEv.seq === resumeUserSeqRef.current &&
+              lastUser >= 0 &&
+              lastUser < prev.length - 1 &&
+              normalizeUserTextForDedup(prev[lastUser].text) === evNorm
             ) {
-              return prev.slice(0, -1);
+              return prev.slice(0, lastUser + 1);
             }
             return [
               ...prev,
@@ -180,11 +182,14 @@ export function ChatScreen({
           return;
         }
 
+        // Decide outside the updater: React may run updaters lazily or twice, so they must not
+        // read or mutate refs.
+        const startNew = startNewAssistantRef.current;
+        startNewAssistantRef.current = false;
         setMessages((prev) => {
           const next = [...prev];
           let last = next[next.length - 1];
-          if (startNewAssistantRef.current || !last || last.role !== 'assistant') {
-            startNewAssistantRef.current = false;
+          if (startNew || !last || last.role !== 'assistant') {
             last = {
               id: `asst-${seqEv.seq}`,
               role: 'assistant',

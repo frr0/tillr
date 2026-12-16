@@ -49,6 +49,8 @@ interface ManagedSession {
 
 export interface SessionManagerOptions {
   maxBufferSize?: number;
+  /** Hard cap on buffered events, even when they all belong to the running turn. */
+  maxTurnBufferSize?: number;
   cancelGraceMs?: number;
   projectsRoot?: string;
   maxSessions?: number;
@@ -82,6 +84,7 @@ export class SessionManager {
   /** Processes replaced after a settings change, whose remaining output is ignored. */
   private readonly retired = new WeakSet<AgentProcess>();
   private readonly maxBufferSize: number;
+  private readonly maxTurnBufferSize: number;
   private readonly cancelGraceMs: number;
   private readonly projectsRoot?: string;
   private readonly maxSessions: number;
@@ -95,6 +98,7 @@ export class SessionManager {
     options: SessionManagerOptions = {},
   ) {
     this.maxBufferSize = options.maxBufferSize ?? 2000;
+    this.maxTurnBufferSize = Math.max(this.maxBufferSize, options.maxTurnBufferSize ?? 50_000);
     this.cancelGraceMs = options.cancelGraceMs ?? 3000;
     this.projectsRoot = options.projectsRoot;
     this.maxSessions = options.maxSessions ?? 50;
@@ -275,6 +279,21 @@ export class SessionManager {
     return proc;
   }
 
+  /**
+   * Evicts old events, but keeps the whole running turn (up to maxTurnBufferSize) so a client
+   * reopening mid-turn can replay it from its user_message. Deltas are one event per token, so
+   * a long turn easily exceeds maxBufferSize.
+   */
+  private trimBuffer(session: ManagedSession): void {
+    const events = session.events;
+    const excess = events.length - this.maxBufferSize;
+    if (excess <= 0) return;
+    let drop = 0;
+    while (drop < excess && events[drop].seq < session.currentTurnStartSeq) drop++;
+    drop = Math.max(drop, events.length - this.maxTurnBufferSize);
+    if (drop > 0) events.splice(0, drop);
+  }
+
   private pushEvent(session: ManagedSession, event: StreamEventPayload): void {
     session.lastActivityAt = Date.now();
     if (event.type === 'text_delta') {
@@ -288,9 +307,7 @@ export class SessionManager {
       event,
     };
     session.events.push(seqEvent);
-    if (session.events.length > this.maxBufferSize) {
-      session.events.splice(0, session.events.length - this.maxBufferSize);
-    }
+    this.trimBuffer(session);
     for (const listener of session.listeners) {
       listener(seqEvent);
     }
@@ -407,6 +424,12 @@ export class SessionManager {
     const session = this.sessions.get(sessionId);
     if (!session) throw new SessionNotFoundError(sessionId);
 
+    const oldest = session.events[0]?.seq;
+    if (oldest !== undefined && sinceSeq < oldest - 1) {
+      console.warn(
+        `[stream] ${sessionId}: replay gap, client sinceSeq=${sinceSeq} but buffer starts at ${oldest}`,
+      );
+    }
     for (const ev of session.events) {
       if (ev.seq > sinceSeq) {
         listener(ev);

@@ -194,4 +194,29 @@ describe('SessionManager', () => {
     expect(reattached).toMatchObject({ sessionId, model: 'haiku', chrome: true });
     sm.shutdownAll();
   });
+
+  it('keeps the whole running turn in the replay buffer, up to the hard cap', async () => {
+    const adapter = new FakeAdapter();
+    const sm = new SessionManager(
+      { claude: adapter, agy: adapter },
+      { maxBufferSize: 10, maxTurnBufferSize: 100 },
+    );
+    const { sessionId } = await sm.createSession({ agent: 'claude', cwd: tmpDir });
+    sm.sendMessage(sessionId, 'old turn');
+    adapter.lastProcess!.emit({ type: 'turn_complete' });
+    sm.sendMessage(sessionId, 'long turn');
+    for (let i = 0; i < 50; i++) adapter.lastProcess!.emit({ type: 'text_delta', text: `t${i} ` });
+
+    const seen: SequencedEvent[] = [];
+    sm.subscribe(sessionId, 0, (ev) => seen.push(ev));
+    expect(seen.some((e) => e.event.type === 'user_message' && e.event.text === 'old turn')).toBe(false);
+    expect(seen[0].event).toEqual({ type: 'user_message', text: 'long turn' });
+    expect(seen.filter((e) => e.event.type === 'text_delta')).toHaveLength(50);
+
+    for (let i = 0; i < 100; i++) adapter.lastProcess!.emit({ type: 'text_delta', text: 'x' });
+    const capped: SequencedEvent[] = [];
+    sm.subscribe(sessionId, 0, (ev) => capped.push(ev));
+    expect(capped).toHaveLength(100);
+    sm.shutdownAll();
+  });
 });

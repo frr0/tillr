@@ -841,7 +841,9 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
         return;
       }
 
-      socket.on('close', () => {
+      console.info(`[stream] ${id}: client connected, sinceSeq=${sinceSeq}`);
+      socket.on('close', (code: number) => {
+        console.info(`[stream] ${id}: client disconnected, code=${code}`);
         unsubscribe?.();
       });
     });
