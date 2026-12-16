@@ -6,9 +6,7 @@ import type {
   ConversationSummary,
   CreateSessionRequest,
   CreateSessionResponse,
-  ExecPromptResponse,
-  ExecRequest,
-  ExecResponse,
+  CreateTerminalRequest,
   ExtensionsResponse,
   HealthResponse,
   ImageAttachment,
@@ -20,11 +18,29 @@ import type {
   QuotaResponse,
   SequencedEvent,
   SystemMetricsResponse,
+  TerminalClientMessage,
+  TerminalInfoResponse,
+  TerminalServerMessage,
   ToggleExtensionRequest,
   UpdateEnergySettingsRequest,
   SessionSettingsResponse,
   UpdateSessionRequest,
 } from '@shellgui/shared';
+
+export interface TerminalHandlers {
+  onData: (bytes: Uint8Array) => void;
+  onReplay?: () => void;
+  onExit?: (code: number | null) => void;
+  /** The terminal no longer exists on the daemon (killed, reaped or daemon restarted). */
+  onLost?: () => void;
+  onStatus?: (status: 'connecting' | 'connected' | 'reconnecting' | 'closed') => void;
+}
+
+export interface TerminalConnection {
+  write: (data: string) => void;
+  resize: (cols: number, rows: number) => void;
+  close: () => void;
+}
 
 export interface ConnectionConfig {
   host: string;
@@ -146,16 +162,114 @@ export class ShellGuiClient {
     });
   }
 
-  execCommand(req: ExecRequest): Promise<ExecResponse> {
-    return this.request<ExecResponse>('/api/exec', {
+  createTerminal(req: CreateTerminalRequest): Promise<TerminalInfoResponse> {
+    return this.request<TerminalInfoResponse>('/api/terminals', {
       method: 'POST',
       body: JSON.stringify(req),
     });
   }
 
-  getTerminalPrompt(cwd: string): Promise<ExecPromptResponse> {
-    const qs = new URLSearchParams({ cwd }).toString();
-    return this.request<ExecPromptResponse>(`/api/exec/prompt?${qs}`);
+  getTerminal(id: string): Promise<TerminalInfoResponse> {
+    return this.request<TerminalInfoResponse>(`/api/terminals/${encodeURIComponent(id)}`);
+  }
+
+  killTerminal(id: string): Promise<{ ok: boolean }> {
+    return this.request<{ ok: boolean }>(`/api/terminals/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    });
+  }
+
+  /**
+   * Attaches to a daemon PTY. Output arrives as raw bytes; on every (re)connect the daemon first
+   * sends `replay` followed by its buffered output, so the caller should reset its screen then.
+   * Reconnects automatically until closed or the terminal is gone (close code 1008).
+   */
+  connectTerminal(id: string, handlers: TerminalHandlers): TerminalConnection {
+    let closedByUser = false;
+    let socket: WebSocket | null = null;
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
+    let attempt = 0;
+    let lastSize: { cols: number; rows: number } | null = null;
+
+    const send = (msg: TerminalClientMessage) => {
+      if (socket && socket.readyState === 1) socket.send(JSON.stringify(msg));
+    };
+
+    const scheduleReconnect = () => {
+      if (closedByUser) return;
+      attempt++;
+      handlers.onStatus?.('reconnecting');
+      const delay = Math.min(this.reconnectDelayMs * Math.pow(1.5, attempt - 1), 10000);
+      retryTimer = setTimeout(() => void open(), delay);
+    };
+
+    const open = async () => {
+      if (closedByUser) return;
+      handlers.onStatus?.(attempt === 0 ? 'connecting' : 'reconnecting');
+      let ticket: string;
+      try {
+        ticket = (await this.createTicket('terminal', id)).ticket;
+      } catch (err) {
+        if (err instanceof Error && /terminal id/i.test(err.message)) {
+          closedByUser = true;
+          handlers.onLost?.();
+          return;
+        }
+        scheduleReconnect();
+        return;
+      }
+      if (closedByUser) return;
+      const ws = this.wsFactory(
+        `${this.wsBaseUrl}/api/terminals/${encodeURIComponent(id)}/stream?ticket=${encodeURIComponent(ticket)}`,
+      );
+      ws.binaryType = 'arraybuffer';
+      socket = ws;
+      ws.onopen = () => {
+        attempt = 0;
+        handlers.onStatus?.('connected');
+        if (lastSize) send({ type: 'resize', ...lastSize });
+      };
+      ws.onmessage = (evt) => {
+        if (typeof evt.data === 'string') {
+          try {
+            const msg = JSON.parse(evt.data) as TerminalServerMessage;
+            if (msg.type === 'replay') handlers.onReplay?.();
+            else if (msg.type === 'exit') handlers.onExit?.(msg.code);
+          } catch {
+            // Ignore malformed control frames.
+          }
+          return;
+        }
+        handlers.onData(new Uint8Array(evt.data as ArrayBuffer));
+      };
+      ws.onclose = (evt) => {
+        if (evt?.code === 1008) {
+          closedByUser = true;
+          handlers.onLost?.();
+          return;
+        }
+        scheduleReconnect();
+      };
+      ws.onerror = () => {
+        // onclose triggers the reconnect.
+      };
+    };
+
+    void open();
+
+    return {
+      write: (data: string) => send({ type: 'input', data }),
+      resize: (cols: number, rows: number) => {
+        lastSize = { cols, rows };
+        send({ type: 'resize', cols, rows });
+      },
+      close: () => {
+        closedByUser = true;
+        if (retryTimer) clearTimeout(retryTimer);
+        socket?.close();
+        handlers.onStatus?.('closed');
+      },
+    };
   }
 
   listConversations(params?: { agent?: AgentType; project?: string }): Promise<ConversationSummary[]> {

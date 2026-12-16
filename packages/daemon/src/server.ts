@@ -3,6 +3,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { TerminalManager } from './terminals.js';
 import Fastify, { type FastifyInstance } from 'fastify';
 import cors from '@fastify/cors';
 import websocket from '@fastify/websocket';
@@ -10,6 +11,10 @@ import type {
   AgentType,
   AuthTicketRequest,
   CreateSessionRequest,
+  CreateTerminalRequest,
+  TerminalClientMessage,
+  TerminalInfoResponse,
+  TerminalServerMessage,
   EffortLevel,
   ExecPromptResponse,
   ExecRequest,
@@ -54,6 +59,7 @@ export interface ServerDeps {
   claudeProjectsDir?: string;
   maxAuthFailuresPerMin?: number;
   maxConcurrentExec?: number;
+  terminalManager?: TerminalManager;
 }
 
 /**
@@ -82,6 +88,7 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
   const modelService = deps.modelService ?? new ModelService();
   const notificationStore = deps.notificationStore ?? new NotificationStore();
   const ticketStore = new TicketStore();
+  const terminalManager = deps.terminalManager ?? new TerminalManager();
 
   const removeSessionHook = sessionManager.addEventHook((ctx, ev) => {
     if (ev.type === 'user_message') {
@@ -175,6 +182,11 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
       if (ticketStore.consume(query?.ticket, 'stream', sessionId)) {
         return;
       }
+    } else if (/^\/api\/terminals\/[^/]+\/stream$/.test(pathname)) {
+      const terminalId = pathname.split('/')[3];
+      if (ticketStore.consume(query?.ticket, 'terminal', terminalId)) {
+        return;
+      }
     } else if (pathname === '/api/apk') {
       if (ticketStore.consume(query?.ticket, 'apk')) {
         return;
@@ -193,9 +205,18 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
     const body = request.body as Partial<AuthTicketRequest> | undefined;
     if (
       !body ||
-      (body.purpose !== 'stream' && body.purpose !== 'apk' && body.purpose !== 'notifications')
+      (body.purpose !== 'stream' &&
+        body.purpose !== 'apk' &&
+        body.purpose !== 'notifications' &&
+        body.purpose !== 'terminal')
     ) {
       return reply.code(400).send({ error: 'Invalid ticket purpose' });
+    }
+    if (body.purpose === 'terminal') {
+      if (typeof body.sessionId !== 'string' || !terminalManager.get(body.sessionId.trim())) {
+        return reply.code(400).send({ error: 'A valid terminal id is required for terminal tickets' });
+      }
+      return reply.code(201).send(ticketStore.issue('terminal', body.sessionId.trim()));
     }
     if (body.purpose === 'stream') {
       if (typeof body.sessionId !== 'string' || !body.sessionId.trim()) {
@@ -373,6 +394,45 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
         },
       );
     });
+
+  app.post('/api/terminals', async (request, reply) => {
+    const body = request.body as Partial<CreateTerminalRequest> | undefined;
+    if (!body || typeof body.cwd !== 'string' || !body.cwd.trim()) {
+      return reply.code(400).send({ error: 'cwd is required' });
+    }
+    let validCwd: string;
+    try {
+      validCwd = await validateProjectCwd(body.cwd, config.projectsRoot);
+    } catch (err) {
+      if (err instanceof InvalidCwdError) {
+        return reply.code(400).send({ error: err.message });
+      }
+      throw err;
+    }
+    try {
+      const info: TerminalInfoResponse = terminalManager.create(
+        validCwd,
+        Number(body.cols),
+        Number(body.rows),
+      );
+      return reply.code(201).send(info);
+    } catch (err) {
+      return reply.code(429).send({ error: (err as Error).message });
+    }
+  });
+
+  app.get('/api/terminals/:id', async (request, reply) => {
+    const { id } = request.params as { id: string };
+    const info = terminalManager.get(id);
+    if (!info) return reply.code(404).send({ error: 'Terminal not found' });
+    return info satisfies TerminalInfoResponse;
+  });
+
+  app.delete('/api/terminals/:id', async (request, reply) => {
+    const { id } = request.params as { id: string };
+    if (!terminalManager.kill(id)) return reply.code(404).send({ error: 'Terminal not found' });
+    return { ok: true };
+  });
 
   app.get('/api/exec/prompt', async (request, reply) => {
     const query = request.query as { cwd?: string } | undefined;
@@ -732,6 +792,38 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
       });
     });
 
+    wsApp.get('/api/terminals/:id/stream', { websocket: true }, (socket, request) => {
+      const { id } = request.params as { id: string };
+      const sendControl = (msg: TerminalServerMessage) => {
+        if (socket.readyState === 1) socket.send(JSON.stringify(msg));
+      };
+      sendControl({ type: 'replay' });
+      const attachment = terminalManager.attach(id, {
+        onData: (chunk) => {
+          if (socket.readyState === 1) socket.send(chunk, { binary: true });
+        },
+        onExit: (code) => sendControl({ type: 'exit', code }),
+      });
+      if (!attachment) {
+        socket.close(1008, 'Terminal not found');
+        return;
+      }
+      socket.on('message', (raw: Buffer) => {
+        let msg: TerminalClientMessage;
+        try {
+          msg = JSON.parse(raw.toString('utf8')) as TerminalClientMessage;
+        } catch {
+          return;
+        }
+        if (msg.type === 'input' && typeof msg.data === 'string') {
+          attachment.write(msg.data);
+        } else if (msg.type === 'resize') {
+          attachment.resize(Number(msg.cols), Number(msg.rows));
+        }
+      });
+      socket.on('close', () => attachment.detach());
+    });
+
     wsApp.get('/api/sessions/:id/stream', { websocket: true }, (socket, request) => {
       const { id } = request.params as { id: string };
       const query = request.query as { sinceSeq?: string };
@@ -758,6 +850,7 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
   app.addHook('onClose', async () => {
     removeSessionHook();
     sessionManager.shutdownAll();
+    terminalManager.shutdownAll();
     await systemMonitor.stop();
   });
 

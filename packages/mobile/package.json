@@ -16,6 +16,8 @@
     "@capacitor/local-notifications": "^7.0.1",
     "@capacitor/preferences": "^7.0.1",
     "@shellgui/shared": "0.1.0",
+    "@xterm/addon-fit": "^0.11.0",
+    "@xterm/xterm": "^6.0.0",
     "highlight.js": "^11.11.1",
     "lucide-react": "^0.475.0",
     "react": "^19.0.0",
