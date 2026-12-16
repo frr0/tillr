@@ -27,12 +27,13 @@ impl eframe::App for HelmApp {
             return;
         }
 
-        // Request smooth repaint while any tool or session is running (for vector spinner)
+        // Request smooth repaint while any tool, session, or terminal command is running
         let any_running = self
             .active_session
             .as_ref()
             .map(|s| s.status == SessionStatus::Running)
-            .unwrap_or(false);
+            .unwrap_or(false)
+            || self.terminal.any_running();
         if any_running {
             ctx.request_repaint_after(std::time::Duration::from_millis(33));
         }
@@ -100,6 +101,43 @@ impl eframe::App for HelmApp {
                     )
                     .show_inside(ui, |ui| draw_session_header(self, ui));
 
+                // Bottom Terminal Drawer (VS Code / IntelliJ style). Available in a chat and on the
+                // home screen, where it runs in the selected folder before the session exists.
+                if self.show_terminal {
+                    let (session_id, default_cwd) = self.terminal_target();
+                    let mut close_term = false;
+                    let max_term_h = (ui.available_height() - 100.0).max(260.0);
+                    egui::TopBottomPanel::bottom("terminal_drawer")
+                        .resizable(true)
+                        .default_height(260.0)
+                        .height_range(120.0..=max_term_h)
+                        .frame(
+                            egui::Frame::new()
+                                .fill(theme::BG_CODE)
+                                .stroke(Stroke::new(1.0_f32, theme::BORDER_STRONG)),
+                        )
+                        .show_inside(ui, |ui| {
+                            let rt = self.rt.clone();
+                            let out = crate::terminal::draw_terminal_drawer(
+                                ui,
+                                &rt,
+                                &mut self.terminal,
+                                &session_id,
+                                &default_cwd,
+                                &mut self.focus_terminal_input,
+                            );
+                            if out.close_requested {
+                                close_term = true;
+                            }
+                            if out.escape_pressed {
+                                self.focus = Focus::Chat;
+                            }
+                        });
+                    if close_term {
+                        self.show_terminal = false;
+                    }
+                }
+
                 // Bottom Composer
                 egui::TopBottomPanel::bottom("composer_panel")
                     .show_separator_line(false)
@@ -136,6 +174,7 @@ fn handle_keyboard(app: &mut HelmApp, ctx: &egui::Context) {
     // Always-active Ctrl/Alt global shortcuts (except when modal handles them)
     let mut toggle_sidebar = false;
     let mut toggle_right_sidebar = false;
+    let mut toggle_terminal = false;
     let mut open_new = false;
     let mut open_palette = false;
     let mut open_model = false;
@@ -231,6 +270,26 @@ fn handle_keyboard(app: &mut HelmApp, ctx: &egui::Context) {
                 )
             });
         }
+        let alt_t = i.events.iter().any(|ev| {
+            matches!(
+                ev,
+                egui::Event::Key {
+                    key: Key::T,
+                    pressed: true,
+                    modifiers,
+                    ..
+                } if modifiers.alt || i.modifiers.alt
+            )
+        });
+        if alt_t && app.modal.is_none() {
+            toggle_terminal = true;
+            i.events.retain(|ev| {
+                !matches!(
+                    ev,
+                    egui::Event::Key { key: Key::T, .. } | egui::Event::Text(_)
+                )
+            });
+        }
         if i.modifiers.command && i.key_pressed(Key::N) {
             open_new = true;
         }
@@ -267,6 +326,18 @@ fn handle_keyboard(app: &mut HelmApp, ctx: &egui::Context) {
                 }
             });
             app.unfocus_composer = true;
+        }
+        return;
+    }
+
+    if toggle_terminal && app.modal.is_none() {
+        app.toggle_terminal();
+        if !app.show_terminal {
+            ctx.memory_mut(|m| {
+                if let Some(id) = m.focused() {
+                    m.surrender_focus(id);
+                }
+            });
         }
         return;
     }
@@ -1080,6 +1151,72 @@ fn draw_sidebar(app: &mut HelmApp, ui: &mut Ui) {
     }
 }
 
+/// "Continue with <other agent>" pill: hands the chat off to the other subscription.
+fn draw_handoff_button(app: &mut HelmApp, ui: &mut Ui, current: AgentType) {
+    let target = current.other();
+    let fg = match target {
+        AgentType::Agy => theme::AGY,
+        AgentType::Claude => theme::CLAUDE,
+    };
+    let resp = egui::Frame::new()
+        .fill(theme::BG_ELEVATED)
+        .stroke(Stroke::new(1.0_f32, theme::BORDER))
+        .corner_radius(CornerRadius::same(theme::RADIUS_PILL))
+        .inner_margin(Margin::symmetric(10, 4))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 5.0;
+                icons::draw_icon(ui, 13.0, fg, |p, r, c| {
+                    icons::paint_agent_logo(target, p, r, c);
+                });
+                ui.label(
+                    RichText::new(format!("Continue with {}", target.label()))
+                        .size(11.5)
+                        .color(theme::TEXT_BODY),
+                );
+            });
+        })
+        .response
+        .interact(Sense::click())
+        .on_hover_text(format!(
+            "Out of credits? Continue this chat with {} (other subscription): opens a new {} \
+             session in the same folder with the conversation so far",
+            target.label(),
+            target.label()
+        ));
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    if resp.clicked() {
+        app.continue_with_other_agent();
+    }
+}
+
+fn draw_terminal_toggle_button(app: &mut HelmApp, ui: &mut Ui) {
+    let active = app.show_terminal;
+    if icons::icon_button(
+        ui,
+        30.0,
+        if active {
+            theme::ACCENT_SOFT
+        } else {
+            theme::BG_ELEVATED
+        },
+        "Terminal nella cartella corrente (Alt+T)",
+        icons::paint_terminal,
+        if active {
+            theme::ACCENT
+        } else {
+            theme::TEXT_MUTED
+        },
+        theme::TEXT_PRIMARY,
+    )
+    .clicked()
+    {
+        app.toggle_terminal();
+    }
+}
+
 fn draw_session_header(app: &mut HelmApp, ui: &mut Ui) {
     ui.horizontal_centered(|ui| {
         if !app.show_sidebar {
@@ -1147,6 +1284,12 @@ fn draw_session_header(app: &mut HelmApp, ui: &mut Ui) {
                 .clicked()
                 {
                     app.toggle_right_sidebar();
+                }
+
+                draw_terminal_toggle_button(app, ui);
+
+                if !app.messages.is_empty() {
+                    draw_handoff_button(app, ui, s.agent);
                 }
 
                 if !app.messages.is_empty() {
@@ -1253,6 +1396,8 @@ fn draw_session_header(app: &mut HelmApp, ui: &mut Ui) {
                 {
                     app.toggle_right_sidebar();
                 }
+
+                draw_terminal_toggle_button(app, ui);
 
                 let pal_resp = egui::Frame::new()
                     .fill(theme::BG_SURFACE)
@@ -2759,6 +2904,56 @@ fn draw_composer(app: &mut HelmApp, ui: &mut Ui) {
             |ui| {
                 ui.set_width(row_w);
                 ui.set_max_width(row_w);
+
+            // Usage-limit banner: offer to continue the chat with the other subscription
+            if !is_running
+                && let Some(current) = app.active_session.as_ref().map(|s| s.agent)
+                && app.last_reply_hit_usage_limit()
+            {
+                let target = current.other();
+                let mut handoff = false;
+                egui::Frame::new()
+                    .fill(theme::BG_SUBTLE)
+                    .stroke(Stroke::new(1.0_f32, theme::AMBER_SOFT))
+                    .corner_radius(CornerRadius::same(theme::RADIUS_CARD))
+                    .inner_margin(Margin::symmetric(12, 8))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 8.0;
+                            ui.label(
+                                RichText::new(format!(
+                                    "{} seems to be out of credits. Continue this chat with {}?",
+                                    current.label(),
+                                    target.label()
+                                ))
+                                .size(12.0)
+                                .color(theme::TEXT_BODY),
+                            );
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                let btn = ui.add(
+                                    egui::Button::new(
+                                        RichText::new(format!("Continue with {}", target.label()))
+                                            .size(12.0)
+                                            .color(theme::TEXT_PRIMARY),
+                                    )
+                                    .fill(theme::ACCENT_SOFT)
+                                    .corner_radius(CornerRadius::same(theme::RADIUS_PILL)),
+                                );
+                                if btn.hovered() {
+                                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                                }
+                                if btn.clicked() {
+                                    handoff = true;
+                                }
+                            });
+                        });
+                    });
+                ui.add_space(6.0);
+                if handoff {
+                    app.continue_with_other_agent();
+                }
+            }
 
             // Queued messages banner (when user sends while agent is running)
             if !app.queued_messages.is_empty() {
@@ -5528,6 +5723,7 @@ fn draw_modals(app: &mut HelmApp, ctx: &egui::Context) {
                             ("r / Ctrl+R", "Refresh sessions, quota & system"),
                             ("u", "All subscriptions & quotas overview"),
                             ("s / Alt+S", "Toggle Settings & System right sidebar"),
+                            ("Alt+T", "Toggle bottom terminal (chat or selected folder)"),
                             ("q / ZZ", "Quit Helm"),
                         ],
                     );

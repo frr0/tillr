@@ -187,6 +187,7 @@ export interface QuotaResponse {
 export interface ExecRequest {
   cwd: string;
   command: string;
+  ansi?: boolean;
 }
 
 export interface ExecResponse {
@@ -194,6 +195,15 @@ export interface ExecResponse {
   stderr: string;
   exitCode: number;
   durationMs: number;
+  cwd?: string;
+  prompt?: string;
+  shell?: string;
+}
+
+export interface ExecPromptResponse {
+  cwd: string;
+  prompt: string;
+  shell: string;
 }
 
 export type AuthTicketPurpose = 'stream' | 'apk' | 'notifications';

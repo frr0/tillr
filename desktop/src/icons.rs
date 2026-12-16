@@ -242,6 +242,29 @@ pub fn paint_settings(p: &egui::Painter, r: Rect, color: Color32) {
 }
 
 /// Solid status dot
+/// Terminal (`>_`) icon
+pub fn paint_terminal(p: &egui::Painter, r: Rect, color: Color32) {
+    let s = Stroke::new(1.6_f32, color);
+    let w = r.width();
+    let h = r.height();
+    let x = r.min.x;
+    let y = r.min.y;
+    // Chevron '>'
+    let top = pos2(x + w * 0.14, y + h * 0.24);
+    let mid = pos2(x + w * 0.46, y + h * 0.50);
+    let bot = pos2(x + w * 0.14, y + h * 0.76);
+    p.line_segment([top, mid], s);
+    p.line_segment([mid, bot], s);
+    // Underscore '_'
+    p.line_segment(
+        [
+            pos2(x + w * 0.54, y + h * 0.76),
+            pos2(x + w * 0.88, y + h * 0.76),
+        ],
+        s,
+    );
+}
+
 /// Helm app logo (same "H" monogram as the APK launcher icon, see `assets/helm-icon.svg`).
 /// Drawn as vectors so it stays crisp at any size. `_color` is ignored (fixed brand colours).
 pub fn paint_helm_logo(p: &egui::Painter, r: Rect, _color: Color32) {

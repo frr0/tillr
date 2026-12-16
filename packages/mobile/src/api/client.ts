@@ -6,6 +6,7 @@ import type {
   ConversationSummary,
   CreateSessionRequest,
   CreateSessionResponse,
+  ExecPromptResponse,
   ExecRequest,
   ExecResponse,
   ExtensionsResponse,
@@ -150,6 +151,11 @@ export class ShellGuiClient {
       method: 'POST',
       body: JSON.stringify(req),
     });
+  }
+
+  getTerminalPrompt(cwd: string): Promise<ExecPromptResponse> {
+    const qs = new URLSearchParams({ cwd }).toString();
+    return this.request<ExecPromptResponse>(`/api/exec/prompt?${qs}`);
   }
 
   listConversations(params?: { agent?: AgentType; project?: string }): Promise<ConversationSummary[]> {
