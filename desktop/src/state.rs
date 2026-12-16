@@ -316,6 +316,9 @@ pub struct HelmApp {
 
     pub show_sidebar: bool,
     pub show_right_sidebar: bool,
+    pub show_terminal: bool,
+    pub focus_terminal_input: bool,
+    pub terminal: crate::terminal::TerminalManager,
     pub right_sidebar: SettingsSidebarState,
     pub sidebar_search: String,
     pub focus_sidebar_search: bool,
@@ -395,6 +398,9 @@ impl HelmApp {
             pending_key: None,
             show_sidebar: false,
             show_right_sidebar: false,
+            show_terminal: false,
+            focus_terminal_input: false,
+            terminal: crate::terminal::TerminalManager::new(),
             right_sidebar: SettingsSidebarState::default(),
             sidebar_search: String::new(),
             focus_sidebar_search: false,
@@ -516,6 +522,7 @@ impl HelmApp {
         while let Ok(sig) = self.stream_rx.try_recv() {
             self.handle_stream_signal(sig);
         }
+        self.terminal.poll();
     }
 
     pub const RECENT_CONVERSATIONS_LIMIT: usize = 15;
@@ -730,6 +737,28 @@ impl HelmApp {
             self.close_right_sidebar();
         } else {
             self.open_right_sidebar();
+        }
+    }
+
+    /// Terminal key + default cwd for the current view: the active chat, or — on the home
+    /// screen before the first message creates a session — the selected folder.
+    pub fn terminal_target(&self) -> (String, String) {
+        match &self.active_session {
+            Some(s) => (s.session_id.clone(), s.cwd.clone()),
+            None => {
+                let cwd = self.active_cwd();
+                (crate::terminal::folder_terminal_key(&cwd), cwd)
+            }
+        }
+    }
+
+    pub fn toggle_terminal(&mut self) {
+        self.show_terminal = !self.show_terminal;
+        if self.show_terminal {
+            let (key, cwd) = self.terminal_target();
+            self.terminal.ensure(&key, &cwd);
+            self.focus_terminal_input = true;
+            self.unfocus_composer = true;
         }
     }
 
@@ -1476,6 +1505,46 @@ impl HelmApp {
         parts.join("\n\n---\n\n")
     }
 
+    /// True when the last assistant reply looks like a usage-limit / out-of-credits error.
+    pub fn last_reply_hit_usage_limit(&self) -> bool {
+        self.messages
+            .iter()
+            .rev()
+            .find(|m| m.role == MessageRole::Assistant && !m.text.trim().is_empty())
+            .map(|m| looks_like_usage_limit(&m.text))
+            .unwrap_or(false)
+    }
+
+    /// Continues the current chat with the other agent (other subscription): opens a new session
+    /// in the same folder and sends it the transcript so far, plus the composer draft if any.
+    pub fn continue_with_other_agent(&mut self) {
+        let Some(session) = self.active_session.clone() else {
+            return;
+        };
+        if self.pending_initial_message.is_some() || self.opening_session {
+            self.status_text = "Starting session, please wait...".to_string();
+            return;
+        }
+        let transcript = self.format_conversation_transcript();
+        if transcript.is_empty() {
+            self.status_text = "Nothing to hand off yet".to_string();
+            return;
+        }
+        let target = session.agent.other();
+        let draft = self.composer.trim().to_string();
+        let raw_images: Vec<(ImageAttachment, usize)> = std::mem::take(&mut self.pending_images);
+        self.composer.clear();
+        let prompt = build_handoff_prompt(session.agent, &session.cwd, &transcript, &draft);
+        self.home_agent = target;
+        self.pending_initial_message = Some((prompt, raw_images));
+        self.create_new_session(target, session.cwd.clone(), None);
+        self.status_text = format!(
+            "Continuing chat with {} (handoff from {})...",
+            target.label(),
+            session.agent.label()
+        );
+    }
+
     pub fn copy_full_conversation(&mut self) {
         let transcript = self.format_conversation_transcript();
         if transcript.is_empty() {
@@ -1653,6 +1722,13 @@ impl HelmApp {
                             enabled_mcps: resp.enabled_mcps,
                             last_seq: since_seq,
                         });
+                        if let Some(s) = &self.active_session {
+                            // Keep the terminal opened on the home screen for this folder.
+                            self.terminal.adopt(
+                                &crate::terminal::folder_terminal_key(&s.cwd),
+                                &session_id,
+                            );
+                        }
                         self.connect_stream(session_id, since_seq);
                         self.status_text = "Ready".to_string();
                         if let Some((text, raw_images)) = self.pending_initial_message.take() {
@@ -2165,8 +2241,101 @@ pub fn apply_stream_event(
     }
 }
 
+/// Max transcript size carried over in a handoff; older messages are dropped first.
+const HANDOFF_MAX_TRANSCRIPT_CHARS: usize = 60_000;
+
+/// Heuristic match for the "out of quota / credits" replies of the Claude and agy CLIs.
+pub fn looks_like_usage_limit(text: &str) -> bool {
+    let t = text.to_lowercase();
+    [
+        "usage limit",
+        "hit your limit",
+        "limit reached",
+        "rate limit",
+        "rate_limit",
+        "quota exceeded",
+        "exceeded your current quota",
+        "resource_exhausted",
+        "resource exhausted",
+        "credit balance is too low",
+        "out of credits",
+        "insufficient credits",
+        "limit will reset",
+        "limit resets",
+    ]
+    .iter()
+    .any(|needle| t.contains(needle))
+}
+
+/// Builds the first message of a session that continues a chat started with another agent.
+pub fn build_handoff_prompt(from: AgentType, cwd: &str, transcript: &str, next: &str) -> String {
+    let mut body = transcript;
+    let mut truncated = false;
+    if body.chars().count() > HANDOFF_MAX_TRANSCRIPT_CHARS {
+        let skip = body.chars().count() - HANDOFF_MAX_TRANSCRIPT_CHARS;
+        let start = body.char_indices().nth(skip).map(|(i, _)| i).unwrap_or(0);
+        body = &body[start..];
+        truncated = true;
+    }
+    let mut out = format!(
+        "[Handoff] This conversation was started with another coding agent ({from}) in `{cwd}`, \
+         which ran out of usage/credits. Continue it from where it stopped. The transcript is \
+         below; any file changes it mentions are already on disk, so check the current state \
+         of the repository instead of redoing work.\n",
+        from = from.label()
+    );
+    if truncated {
+        out.push_str("(Older messages were omitted to fit; only the most recent part is shown.)\n");
+    }
+    out.push_str("\n<previous_conversation>\n");
+    out.push_str(body);
+    out.push_str("\n</previous_conversation>\n\n");
+    if next.is_empty() {
+        out.push_str(
+            "Briefly confirm what was being done and what is left, then continue the unfinished \
+             task. If nothing is left, wait for my next request.",
+        );
+    } else {
+        out.push_str("My next request:\n\n");
+        out.push_str(next);
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn detects_usage_limit_replies() {
+        assert!(super::looks_like_usage_limit(
+            "Claude AI usage limit reached|1765900800"
+        ));
+        assert!(super::looks_like_usage_limit("You've hit your limit · resets 3pm"));
+        assert!(super::looks_like_usage_limit("[Error: RESOURCE_EXHAUSTED: quota]"));
+        assert!(!super::looks_like_usage_limit("Fixed the limit check in parser.rs"));
+    }
+
+    #[test]
+    fn handoff_prompt_includes_transcript_and_next_request() {
+        let p = super::build_handoff_prompt(
+            AgentType::Claude,
+            "/home/me/proj",
+            "## User\n\nfix bug",
+            "now add tests",
+        );
+        assert!(p.contains("(claude)"));
+        assert!(p.contains("<previous_conversation>\n## User\n\nfix bug\n</previous_conversation>"));
+        assert!(p.ends_with("My next request:\n\nnow add tests"));
+    }
+
+    #[test]
+    fn handoff_prompt_keeps_tail_of_long_transcripts() {
+        let long = format!("{}TAIL", "é".repeat(super::HANDOFF_MAX_TRANSCRIPT_CHARS + 10));
+        let p = super::build_handoff_prompt(AgentType::Agy, "/p", &long, "");
+        assert!(p.contains("Older messages were omitted"));
+        assert!(p.contains("TAIL\n</previous_conversation>"));
+        assert!(!p.contains(&"é".repeat(super::HANDOFF_MAX_TRANSCRIPT_CHARS)));
+    }
+
     use super::*;
 
     #[tokio::test]

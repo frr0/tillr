@@ -1,5 +1,6 @@
 import { execFile } from 'node:child_process';
 import fs from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import Fastify, { type FastifyInstance } from 'fastify';
@@ -10,6 +11,7 @@ import type {
   AuthTicketRequest,
   CreateSessionRequest,
   EffortLevel,
+  ExecPromptResponse,
   ExecRequest,
   ExecResponse,
   HealthResponse,
@@ -52,6 +54,23 @@ export interface ServerDeps {
   claudeProjectsDir?: string;
   maxAuthFailuresPerMin?: number;
   maxConcurrentExec?: number;
+}
+
+/**
+ * Builds the `-c` script for a terminal command (read from `$HELM_CMD`). The user's rc file is
+ * sourced non-interactively so aliases/functions work, and `eval` parses the command after them.
+ * `-i` is avoided on purpose: interactive rc files often `exec tmux` or expect a tty.
+ */
+export function buildInteractiveShellScript(shellPath: string): string {
+  const cwdTrap = `trap 'pwd > "$HELM_CWD_FILE" 2>/dev/null' EXIT`;
+  const name = path.basename(shellPath);
+  const rc =
+    name === 'zsh'
+      ? '[[ -f ~/.zshrc ]] && source ~/.zshrc >/dev/null 2>&1 </dev/null\n'
+      : name === 'bash'
+        ? 'shopt -s expand_aliases\n[ -f ~/.bashrc ] && source ~/.bashrc >/dev/null 2>&1 </dev/null\n'
+        : '';
+  return `${rc}${cwdTrap}\neval "$HELM_CMD"`;
 }
 
 export function buildServer(deps: ServerDeps): FastifyInstance {
@@ -320,6 +339,65 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
     }
   });
 
+  const detectShell = (): string => {
+    const envShell = process.env.SHELL?.trim();
+    if (envShell) return envShell;
+    return 'bash';
+  };
+
+  const shortenHome = (p: string): string => {
+    const home = os.homedir();
+    if (p === home) return '~';
+    if (p.startsWith(`${home}/`)) return `~${p.slice(home.length)}`;
+    return p;
+  };
+
+  const renderShellPrompt = (cwd: string, status = 0, durationMs = 0): Promise<string> =>
+    new Promise((resolve) => {
+      const fallback = `\x1b[1;36m${shortenHome(cwd)}\x1b[0m \x1b[1;32m❯\x1b[0m `;
+      execFile(
+        'starship',
+        ['prompt', `--status=${status}`, `--cmd-duration=${durationMs}`],
+        {
+          cwd,
+          timeout: 2_500,
+          maxBuffer: 64 * 1024,
+          env: { ...process.env, TERM: 'xterm-256color' },
+        },
+        (err, stdout) => {
+          if (!err && stdout && stdout.trim()) {
+            resolve(stdout);
+          } else {
+            resolve(fallback);
+          }
+        },
+      );
+    });
+
+  app.get('/api/exec/prompt', async (request, reply) => {
+    const query = request.query as { cwd?: string } | undefined;
+    if (!query || typeof query.cwd !== 'string' || !query.cwd.trim()) {
+      return reply.code(400).send({ error: 'cwd query param is required' });
+    }
+    let validCwd: string;
+    try {
+      validCwd = await validateProjectCwd(query.cwd, config.projectsRoot);
+    } catch (err) {
+      if (err instanceof InvalidCwdError) {
+        return reply.code(400).send({ error: err.message });
+      }
+      throw err;
+    }
+    const shellPath = detectShell();
+    const prompt = await renderShellPrompt(validCwd, 0, 0);
+    const res: ExecPromptResponse = {
+      cwd: validCwd,
+      prompt,
+      shell: path.basename(shellPath),
+    };
+    return res;
+  });
+
   app.post('/api/exec', async (request, reply) => {
     const body = request.body as Partial<ExecRequest> | undefined;
     if (!body || typeof body.cwd !== 'string' || !body.cwd.trim()) {
@@ -344,18 +422,36 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
     }
     activeExecCount++;
     const stripAnsi = (s: string) => s.replace(/\x1b\[[0-9;]*[a-zA-Z]/g, '');
+    const wantAnsi = Boolean(body.ansi);
+    const shellPath = wantAnsi ? detectShell() : 'bash';
+    const cwdFile = wantAnsi
+      ? path.join(os.tmpdir(), `helm-exec-cwd-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}.txt`)
+      : '';
+    const script = wantAnsi ? buildInteractiveShellScript(shellPath) : body.command!;
+    const shellArgs = wantAnsi ? ['-c', script] : ['-lc', script];
     const start = Date.now();
     return new Promise<ExecResponse>((resolve) => {
       execFile(
-        'bash',
-        ['-lc', body.command!],
+        shellPath,
+        shellArgs,
         {
           cwd: validCwd,
           timeout: 30_000,
           maxBuffer: 512 * 1024,
-          env: { ...process.env, FORCE_COLOR: '0', NO_COLOR: '1', PYTHON_COLORS: '0' },
+          env: wantAnsi
+            ? {
+                ...process.env,
+                HELM_CWD_FILE: cwdFile,
+                HELM_CMD: body.command!,
+                TERM: 'xterm-256color',
+                CLICOLOR_FORCE: '1',
+                FORCE_COLOR: '1',
+                PAGER: 'cat',
+                GIT_PAGER: 'cat',
+              }
+            : { ...process.env, FORCE_COLOR: '0', NO_COLOR: '1', PYTHON_COLORS: '0' },
         },
-        (err, stdout, stderr) => {
+        async (err, stdout, stderr) => {
           activeExecCount = Math.max(0, activeExecCount - 1);
           const durationMs = Date.now() - start;
           const exitCode =
@@ -364,11 +460,37 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
               : err
                 ? 1
                 : 0;
+          if (!wantAnsi) {
+            resolve({
+              stdout: stripAnsi(stdout ?? ''),
+              stderr: stripAnsi(stderr || (err && !stderr ? err.message : '')),
+              exitCode,
+              durationMs,
+            });
+            return;
+          }
+
+          let effectiveCwd = validCwd;
+          try {
+            const rawCwd = (await fs.readFile(cwdFile, 'utf8')).trim();
+            if (rawCwd) {
+              effectiveCwd = await validateProjectCwd(rawCwd, config.projectsRoot);
+            }
+          } catch {
+            // Keep previous validCwd if file missing or outside projectsRoot
+          } finally {
+            await fs.unlink(cwdFile).catch(() => {});
+          }
+
+          const prompt = await renderShellPrompt(effectiveCwd, exitCode, durationMs);
           resolve({
-            stdout: stripAnsi(stdout ?? ''),
-            stderr: stripAnsi(stderr || (err && !stderr ? err.message : '')),
+            stdout: stdout ?? '',
+            stderr: stderr || (err && !stderr ? err.message : ''),
             exitCode,
             durationMs,
+            cwd: effectiveCwd,
+            prompt,
+            shell: path.basename(shellPath),
           });
         },
       );

@@ -24,6 +24,14 @@ impl AgentType {
             AgentType::Claude => "claude",
         }
     }
+
+    /// The agent backed by the other subscription (used to continue a chat when one runs out).
+    pub fn other(&self) -> AgentType {
+        match self {
+            AgentType::Agy => AgentType::Claude,
+            AgentType::Claude => AgentType::Agy,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
