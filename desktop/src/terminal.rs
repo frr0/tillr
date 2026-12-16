@@ -773,6 +773,28 @@ fn paint_screen(
             } else {
                 " "
             };
+            if !text.is_ascii() {
+                // Non-ASCII glyphs (box drawing, icons, CJK) may come from a fallback font with a
+                // different advance: paint them at their own cell so the grid never drifts.
+                job.append(
+                    &" ".repeat(width as usize),
+                    0.0,
+                    TextFormat {
+                        font_id: font.clone(),
+                        color: fg,
+                        ..Default::default()
+                    },
+                );
+                painter.text(
+                    Pos2::new(rect.min.x + col as f32 * cell_w, y),
+                    egui::Align2::LEFT_TOP,
+                    text,
+                    font.clone(),
+                    fg,
+                );
+                col += width;
+                continue;
+            }
             job.append(
                 text,
                 0.0,
@@ -847,6 +869,39 @@ mod tests {
         m.adopt(&key, "sess-1");
         assert_eq!(m.sessions["sess-1"].cwd, "/tmp");
         assert!(m.sessions.contains_key(&key));
+    }
+
+    /// Regression: the resizable drawer must keep the height it is given instead of
+    /// collapsing to its minimum (it used to persist only ~3 rows).
+    #[test]
+    fn drawer_keeps_its_panel_height() {
+        let ctx = egui::Context::default();
+        let mut m = TerminalManager::new();
+        // A failed shell keeps the test hermetic (no PTY spawn) but still lays out the surface.
+        m.ensure("k", "/tmp").error = Some("no shell in tests".into());
+        let mut heights = Vec::new();
+        for _ in 0..4 {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1000.0, 800.0))),
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let r = egui::TopBottomPanel::bottom("terminal_drawer_test")
+                        .resizable(true)
+                        .default_height(400.0)
+                        .height_range(120.0..=700.0)
+                        .show_inside(ui, |ui| {
+                            let mut focus = false;
+                            draw_terminal_drawer(ui, &mut m, "k", "/tmp", &mut focus);
+                        });
+                    heights.push(r.response.rect.height());
+                });
+            });
+        }
+        for h in heights {
+            assert!(h >= 395.0, "drawer collapsed to {h}px");
+        }
     }
 
     #[test]
