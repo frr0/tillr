@@ -574,7 +574,10 @@ impl App {
                 .read_conversation(agent, &conv_id)
                 .await
                 .map_err(|e| e.to_string());
-            let _ = tx.send(AppAction::HistoryLoaded { req_id, result: res });
+            let _ = tx.send(AppAction::HistoryLoaded {
+                req_id,
+                result: res,
+            });
         });
 
         let client2 = self.client.clone();
@@ -588,7 +591,10 @@ impl App {
             model: None,
         };
         tokio::spawn(async move {
-            let res = client2.create_session(&req).await.map_err(|e| e.to_string());
+            let res = client2
+                .create_session(&req)
+                .await
+                .map_err(|e| e.to_string());
             let _ = tx2.send(AppAction::SessionCreated {
                 req_id,
                 title,
@@ -651,11 +657,8 @@ impl App {
         }
         self.composer.clear();
         self.composer_cursor = 0;
-        let images: Vec<ImageAttachment> = self
-            .pending_images
-            .drain(..)
-            .map(|(img, _)| img)
-            .collect();
+        let images: Vec<ImageAttachment> =
+            self.pending_images.drain(..).map(|(img, _)| img).collect();
         let images_opt = if images.is_empty() {
             None
         } else {
@@ -734,7 +737,8 @@ impl App {
                     }
                 } else {
                     self.status_banner =
-                        "Clipboard has text (focus Composer in INSERT mode to paste text)".to_string();
+                        "Clipboard has text (focus Composer in INSERT mode to paste text)"
+                            .to_string();
                 }
             }
             Err(err) => {
@@ -1459,7 +1463,8 @@ impl App {
                 self.status_banner = if self.mouse_captured {
                     "Mouse capture ON (hold Shift+drag to select text)".to_string()
                 } else {
-                    "Mouse capture OFF (free text selection enabled — press M to restore)".to_string()
+                    "Mouse capture OFF (free text selection enabled — press M to restore)"
+                        .to_string()
                 };
             }
             (KeyCode::Char('y'), KeyModifiers::NONE) => self.yank_last_assistant_message(),
@@ -2212,7 +2217,9 @@ pub fn apply_stream_event(
             let ev_norm = normalize_user_text_for_dedup(text);
             let already_last = messages
                 .last()
-                .map(|m| m.role == MessageRole::User && normalize_user_text_for_dedup(&m.text) == ev_norm)
+                .map(|m| {
+                    m.role == MessageRole::User && normalize_user_text_for_dedup(&m.text) == ev_norm
+                })
                 .unwrap_or(false);
             if already_last {
                 return false;
@@ -2220,7 +2227,10 @@ pub fn apply_stream_event(
             // Mid-turn reopen: history already contains [User(text), Assistant(partial)].
             // Drop the partial assistant tail so the live replay replaces it cleanly.
             let mid_turn_partial = messages.len() >= 2
-                && messages.last().map(|m| m.role == MessageRole::Assistant).unwrap_or(false)
+                && messages
+                    .last()
+                    .map(|m| m.role == MessageRole::Assistant)
+                    .unwrap_or(false)
                 && messages[messages.len() - 2].role == MessageRole::User
                 && normalize_user_text_for_dedup(&messages[messages.len() - 2].text) == ev_norm;
             if mid_turn_partial {
@@ -2735,7 +2745,8 @@ mod tests {
         assert_eq!(outside.open_req_id, 0);
 
         // Equal to projects_root itself -> stays on sidebar
-        let mut root = mk_app_with_cwd("/home/francesco/Progetti", Some("/home/francesco/Progetti"));
+        let mut root =
+            mk_app_with_cwd("/home/francesco/Progetti", Some("/home/francesco/Progetti"));
         root.handle_action(AppAction::ConversationsLoaded(Ok(vec![])));
         assert_eq!(root.open_req_id, 0);
     }

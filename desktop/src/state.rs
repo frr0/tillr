@@ -105,7 +105,10 @@ impl LaunchOptions {
 
     pub fn model_label_for(&self, agent: AgentType) -> Option<&str> {
         match agent {
-            AgentType::Agy => self.agy_model_label.as_deref().or(self.agy_model.as_deref()),
+            AgentType::Agy => self
+                .agy_model_label
+                .as_deref()
+                .or(self.agy_model.as_deref()),
             AgentType::Claude => self
                 .claude_model_label
                 .as_deref()
@@ -803,9 +806,11 @@ impl HelmApp {
     }
 
     fn active_queue_key(&self) -> Option<String> {
-        self.active_session
-            .as_ref()
-            .map(|s| s.conversation_id.clone().unwrap_or_else(|| s.session_id.clone()))
+        self.active_session.as_ref().map(|s| {
+            s.conversation_id
+                .clone()
+                .unwrap_or_else(|| s.session_id.clone())
+        })
     }
 
     fn stash_active_queue(&mut self) {
@@ -854,7 +859,14 @@ impl HelmApp {
                 .read_conversation(agent, &conv_id)
                 .await
                 .map_err(|e| e.to_string());
-            Self::send_action(&tx, &repaint, AppAction::HistoryLoaded { req_id, result: res });
+            Self::send_action(
+                &tx,
+                &repaint,
+                AppAction::HistoryLoaded {
+                    req_id,
+                    result: res,
+                },
+            );
         });
 
         let client2 = self.client.clone();
@@ -873,7 +885,10 @@ impl HelmApp {
             enabled_mcps: None,
         };
         self.rt.spawn(async move {
-            let res = client2.create_session(&req).await.map_err(|e| e.to_string());
+            let res = client2
+                .create_session(&req)
+                .await
+                .map_err(|e| e.to_string());
             Self::send_action(
                 &tx2,
                 &repaint2,
@@ -1063,7 +1078,10 @@ impl HelmApp {
         let tx = self.action_tx.clone();
         let repaint = self.repaint_ctx.clone();
         self.rt.spawn(async move {
-            let res = client.get_extensions(agent).await.map_err(|e| e.to_string());
+            let res = client
+                .get_extensions(agent)
+                .await
+                .map_err(|e| e.to_string());
             Self::send_action(
                 &tx,
                 &repaint,
@@ -1242,12 +1260,13 @@ impl HelmApp {
             return;
         }
         self.composer.clear();
-        let images: Vec<ImageAttachment> = self
-            .pending_images
-            .drain(..)
-            .map(|(img, _)| img)
-            .collect();
-        let images_opt = if images.is_empty() { None } else { Some(images) };
+        let images: Vec<ImageAttachment> =
+            self.pending_images.drain(..).map(|(img, _)| img).collect();
+        let images_opt = if images.is_empty() {
+            None
+        } else {
+            Some(images)
+        };
         self.send_text_and_images(text, images_opt);
     }
 
@@ -1723,17 +1742,19 @@ impl HelmApp {
                         });
                         if let Some(s) = &self.active_session {
                             // Keep the terminal opened on the home screen for this folder.
-                            self.terminal.adopt(
-                                &crate::terminal::folder_terminal_key(&s.cwd),
-                                &session_id,
-                            );
+                            self.terminal
+                                .adopt(&crate::terminal::folder_terminal_key(&s.cwd), &session_id);
                         }
                         self.connect_stream(session_id, since_seq);
                         self.status_text = "Ready".to_string();
                         if let Some((text, raw_images)) = self.pending_initial_message.take() {
                             let images: Vec<ImageAttachment> =
                                 raw_images.into_iter().map(|(img, _)| img).collect();
-                            let images_opt = if images.is_empty() { None } else { Some(images) };
+                            let images_opt = if images.is_empty() {
+                                None
+                            } else {
+                                Some(images)
+                            };
                             self.send_text_and_images(text, images_opt);
                         } else if !self.queued_messages.is_empty()
                             && resp.status != SessionStatus::Running
@@ -1864,9 +1885,7 @@ impl HelmApp {
                             .model_for(picker.target_agent)
                             .map(|s| s.to_string())
                     } else {
-                        self.active_session
-                            .as_ref()
-                            .and_then(|s| s.model.clone())
+                        self.active_session.as_ref().and_then(|s| s.model.clone())
                     };
                     picker.loading = false;
                     match res {
@@ -2004,11 +2023,7 @@ pub fn extract_attached_image_paths(text: &str) -> (String, Vec<String>) {
         if let Some(rest) = trimmed.strip_prefix("[Attached image:")
             && let Some(inner) = rest.strip_suffix(']')
         {
-            let path = inner
-                .split(['—', '–'])
-                .next()
-                .unwrap_or(inner)
-                .trim();
+            let path = inner.split(['—', '–']).next().unwrap_or(inner).trim();
             if !path.is_empty() {
                 paths.push(path.to_string());
                 continue;
@@ -2142,7 +2157,10 @@ pub fn apply_stream_event(
                 return false;
             }
             let mid_turn_partial = messages.len() >= 2
-                && messages.last().map(|m| m.role == MessageRole::Assistant).unwrap_or(false)
+                && messages
+                    .last()
+                    .map(|m| m.role == MessageRole::Assistant)
+                    .unwrap_or(false)
                 && messages[messages.len() - 2].role == MessageRole::User
                 && normalize_user_text_for_dedup(&messages[messages.len() - 2].text) == ev_norm;
             if mid_turn_partial {
@@ -2314,10 +2332,18 @@ mod tests {
         assert!(super::looks_like_usage_limit(
             "Claude AI usage limit reached|1765900800"
         ));
-        assert!(super::looks_like_usage_limit("You've hit your limit · resets 3pm"));
-        assert!(super::looks_like_usage_limit("[Error: RESOURCE_EXHAUSTED: quota]"));
-        assert!(!super::looks_like_usage_limit("Fixed the limit check in parser.rs"));
-        assert!(!super::looks_like_usage_limit("Added a rate limit to the API client."));
+        assert!(super::looks_like_usage_limit(
+            "You've hit your limit · resets 3pm"
+        ));
+        assert!(super::looks_like_usage_limit(
+            "[Error: RESOURCE_EXHAUSTED: quota]"
+        ));
+        assert!(!super::looks_like_usage_limit(
+            "Fixed the limit check in parser.rs"
+        ));
+        assert!(!super::looks_like_usage_limit(
+            "Added a rate limit to the API client."
+        ));
         let long_reply = format!(
             "It matches phrases like \"usage limit\" and \"rate limit\". {}",
             "More explanation. ".repeat(30)
@@ -2334,13 +2360,18 @@ mod tests {
             "now add tests",
         );
         assert!(p.contains("(claude)"));
-        assert!(p.contains("<previous_conversation>\n## User\n\nfix bug\n</previous_conversation>"));
+        assert!(
+            p.contains("<previous_conversation>\n## User\n\nfix bug\n</previous_conversation>")
+        );
         assert!(p.ends_with("My next request:\n\nnow add tests"));
     }
 
     #[test]
     fn handoff_prompt_keeps_tail_of_long_transcripts() {
-        let long = format!("{}TAIL", "é".repeat(super::HANDOFF_MAX_TRANSCRIPT_CHARS + 10));
+        let long = format!(
+            "{}TAIL",
+            "é".repeat(super::HANDOFF_MAX_TRANSCRIPT_CHARS + 10)
+        );
         let p = super::build_handoff_prompt(AgentType::Agy, "/p", &long, "");
         assert!(p.contains("Older messages were omitted"));
         assert!(p.contains("TAIL\n</previous_conversation>"));
@@ -2377,7 +2408,10 @@ mod tests {
         // Must NOT auto-open an existing chat or auto-pick an agent
         assert_eq!(app.open_req_id, 0);
         assert!(app.active_session.is_none());
-        assert_eq!(app.active_cwd(), "/home/francesco/Progetti/shellgui/desktop");
+        assert_eq!(
+            app.active_cwd(),
+            "/home/francesco/Progetti/shellgui/desktop"
+        );
 
         // Explicitly choosing an agent starts a new chat in launch_cwd
         app.start_launch_session(AgentType::Claude);
@@ -2513,7 +2547,9 @@ mod tests {
         assert_eq!(app.open_req_id, 1);
         assert!(app.opening_session);
         assert_eq!(
-            app.pending_initial_message.as_ref().map(|(t, _)| t.as_str()),
+            app.pending_initial_message
+                .as_ref()
+                .map(|(t, _)| t.as_str()),
             Some("hello from home")
         );
 

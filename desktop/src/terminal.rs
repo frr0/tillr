@@ -605,8 +605,12 @@ pub fn draw_terminal_drawer(
             shell.resize(rows, cols);
 
             let to_cell = |p: Pos2| -> (u16, u16) {
-                let c = ((p.x - rect.min.x) / cell_w).floor().clamp(0.0, (cols - 1) as f32);
-                let r = ((p.y - rect.min.y) / cell_h).floor().clamp(0.0, (rows - 1) as f32);
+                let c = ((p.x - rect.min.x) / cell_w)
+                    .floor()
+                    .clamp(0.0, (cols - 1) as f32);
+                let r = ((p.y - rect.min.y) / cell_h)
+                    .floor()
+                    .clamp(0.0, (rows - 1) as f32);
                 (r as u16, c as u16)
             };
 
@@ -909,16 +913,34 @@ mod tests {
         let none = egui::Modifiers::NONE;
         assert_eq!(key_to_bytes(Key::Enter, none, false), Some(b"\r".to_vec()));
         assert_eq!(key_to_bytes(Key::Backspace, none, false), Some(vec![0x7f]));
-        assert_eq!(key_to_bytes(Key::ArrowUp, none, false), Some(b"\x1b[A".to_vec()));
-        assert_eq!(key_to_bytes(Key::ArrowUp, none, true), Some(b"\x1bOA".to_vec()));
+        assert_eq!(
+            key_to_bytes(Key::ArrowUp, none, false),
+            Some(b"\x1b[A".to_vec())
+        );
+        assert_eq!(
+            key_to_bytes(Key::ArrowUp, none, true),
+            Some(b"\x1bOA".to_vec())
+        );
         assert_eq!(
             key_to_bytes(Key::ArrowLeft, egui::Modifiers::CTRL, false),
             Some(b"\x1b[1;5D".to_vec())
         );
-        assert_eq!(key_to_bytes(Key::R, egui::Modifiers::CTRL, false), Some(vec![0x12]));
-        assert_eq!(key_to_bytes(Key::D, egui::Modifiers::CTRL, false), Some(vec![0x04]));
-        assert_eq!(key_to_bytes(Key::B, egui::Modifiers::ALT, false), Some(b"\x1bb".to_vec()));
-        assert_eq!(key_to_bytes(Key::Delete, none, false), Some(b"\x1b[3~".to_vec()));
+        assert_eq!(
+            key_to_bytes(Key::R, egui::Modifiers::CTRL, false),
+            Some(vec![0x12])
+        );
+        assert_eq!(
+            key_to_bytes(Key::D, egui::Modifiers::CTRL, false),
+            Some(vec![0x04])
+        );
+        assert_eq!(
+            key_to_bytes(Key::B, egui::Modifiers::ALT, false),
+            Some(b"\x1bb".to_vec())
+        );
+        assert_eq!(
+            key_to_bytes(Key::Delete, none, false),
+            Some(b"\x1b[3~".to_vec())
+        );
         // Plain letters arrive as Text events, not keys.
         assert_eq!(key_to_bytes(Key::A, none, false), None);
     }

@@ -448,9 +448,15 @@ pub struct MarkNotificationsReadRequest {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum NotificationStreamEvent {
-    Snapshot { notifications: Vec<NotificationItem> },
-    Created { notification: NotificationItem },
-    Read { ids: Vec<String> },
+    Snapshot {
+        notifications: Vec<NotificationItem>,
+    },
+    Created {
+        notification: NotificationItem,
+    },
+    Read {
+        ids: Vec<String>,
+    },
 }
 
 #[cfg(test)]
@@ -472,7 +478,11 @@ mod tests {
         let ev: SequencedEvent = serde_json::from_str(json).unwrap();
         assert_eq!(ev.seq, 4);
         match ev.event {
-            StreamEventPayload::ToolResult { id, output, is_error } => {
+            StreamEventPayload::ToolResult {
+                id,
+                output,
+                is_error,
+            } => {
                 assert_eq!(id, "call_1");
                 assert_eq!(output, "ok");
                 assert_eq!(is_error, Some(false));

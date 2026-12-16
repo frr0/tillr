@@ -129,10 +129,7 @@ fn build_image_result(name: String, mime_type: String, bytes: &[u8]) -> Result<C
 /// read and encode it as an `ImageAttachment`.
 pub fn try_load_image_from_text(raw: &str) -> Option<(ImageAttachment, usize)> {
     let first_line = raw.lines().find(|l| !l.trim().is_empty())?.trim();
-    let unquoted = first_line
-        .trim_matches('\'')
-        .trim_matches('"')
-        .trim();
+    let unquoted = first_line.trim_matches('\'').trim_matches('"').trim();
 
     let path_str = if let Some(rest) = unquoted.strip_prefix("file://") {
         percent_decode(rest)
@@ -263,7 +260,9 @@ pub fn copy_to_clipboard(text: &str) -> Result<()> {
         }
     }
 
-    Err(anyhow!("No clipboard copy tool found (install wl-clipboard or xclip)"))
+    Err(anyhow!(
+        "No clipboard copy tool found (install wl-clipboard or xclip)"
+    ))
 }
 
 /// Extracts the last fenced code block (```...```) from a markdown message.

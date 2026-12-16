@@ -5,7 +5,11 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Parser)]
-#[command(name = "lazyhelm", version, about = "LazyHelm — Terminal UI for ShellGUI daemon")]
+#[command(
+    name = "lazyhelm",
+    version,
+    about = "LazyHelm — Terminal UI for ShellGUI daemon"
+)]
 pub struct CliArgs {
     /// Daemon base URL (e.g. http://127.0.0.1:7890)
     #[arg(long, env = "SHELLGUI_URL")]
@@ -70,7 +74,11 @@ pub fn resolve_launch_cwd(path_arg: Option<&Path>) -> String {
 
 pub fn load_config(args: &CliArgs) -> Result<TuiConfig> {
     let config_path = args.config.clone().or_else(default_daemon_config_path);
-    load_config_from_path(args.url.as_deref(), args.token.as_deref(), config_path.as_deref())
+    load_config_from_path(
+        args.url.as_deref(),
+        args.token.as_deref(),
+        config_path.as_deref(),
+    )
 }
 
 pub fn load_config_from_path(
@@ -109,9 +117,7 @@ pub fn load_config_from_path(
     } else if let Some(ref cfg) = file_cfg {
         cfg.auth_token.clone()
     } else {
-        bail!(
-            "No auth token provided and ~/.config/shellgui/config.json not found. Pass --token."
-        );
+        bail!("No auth token provided and ~/.config/shellgui/config.json not found. Pass --token.");
     };
 
     if auth_token.trim().is_empty() {
@@ -155,7 +161,10 @@ mod tests {
 
         assert_eq!(cfg.base_url, "http://100.64.0.1:7890");
         assert_eq!(cfg.auth_token, "secret-123");
-        assert_eq!(cfg.projects_root.as_deref(), Some("/home/francesco/Progetti"));
+        assert_eq!(
+            cfg.projects_root.as_deref(),
+            Some("/home/francesco/Progetti")
+        );
     }
 
     #[test]

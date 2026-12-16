@@ -5,7 +5,9 @@ use ratatui::Frame;
 use ratatui::layout::{Alignment, Constraint, Direction, Layout, Position, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Clear, List, ListItem, ListState, Padding, Paragraph, Wrap};
+use ratatui::widgets::{
+    Block, Borders, Clear, List, ListItem, ListState, Padding, Paragraph, Wrap,
+};
 
 /// Exact color palette from Helm mobile APK (`packages/mobile`).
 mod theme {
@@ -158,10 +160,16 @@ fn draw_top_bar(frame: &mut Frame, app: &App, area: Rect) {
         spans.push(Span::raw("  "));
         spans.push(Span::styled(model, Style::default().fg(theme::CLAUDE)));
         if s.agent == AgentType::Claude && s.chrome {
-            spans.push(Span::styled(" · chrome", Style::default().fg(theme::EMERALD)));
+            spans.push(Span::styled(
+                " · chrome",
+                Style::default().fg(theme::EMERALD),
+            ));
         }
         if app.show_details {
-            spans.push(Span::styled(" · details", Style::default().fg(theme::AMBER)));
+            spans.push(Span::styled(
+                " · details",
+                Style::default().fg(theme::AMBER),
+            ));
         }
     } else {
         spans.push(Span::styled(
@@ -170,8 +178,11 @@ fn draw_top_bar(frame: &mut Frame, app: &App, area: Rect) {
         ));
     }
 
-    let p = Paragraph::new(Line::from(spans))
-        .style(Style::default().bg(theme::BG_SURFACE).fg(theme::TEXT_PRIMARY));
+    let p = Paragraph::new(Line::from(spans)).style(
+        Style::default()
+            .bg(theme::BG_SURFACE)
+            .fg(theme::TEXT_PRIMARY),
+    );
     frame.render_widget(p, area);
 }
 
@@ -272,7 +283,10 @@ fn draw_sidebar(frame: &mut Frame, app: &mut App, area: Rect) {
         ]);
         let line2 = Line::from(vec![
             Span::raw("  "),
-            Span::styled("Enter / click to expand", Style::default().fg(theme::TEXT_DIM)),
+            Span::styled(
+                "Enter / click to expand",
+                Style::default().fg(theme::TEXT_DIM),
+            ),
         ]);
         items.push(ListItem::new(vec![line1, line2]));
     }
@@ -376,13 +390,12 @@ fn draw_messages(frame: &mut Frame, app: &mut App, area: Rect) {
                     if let Some(ref imgs) = msg.images
                         && !imgs.is_empty()
                     {
-                        let mut spans = vec![Span::styled("  ┃ ", Style::default().fg(theme::ACCENT))];
+                        let mut spans =
+                            vec![Span::styled("  ┃ ", Style::default().fg(theme::ACCENT))];
                         for img in imgs {
                             spans.push(Span::styled(
                                 format!(" 🖼 {} ", img.name),
-                                Style::default()
-                                    .fg(theme::AGY)
-                                    .bg(theme::BG_SURFACE),
+                                Style::default().fg(theme::AGY).bg(theme::BG_SURFACE),
                             ));
                             spans.push(Span::raw(" "));
                         }
@@ -396,9 +409,7 @@ fn draw_messages(frame: &mut Frame, app: &mut App, area: Rect) {
                                 Span::styled("  ┃ ", Style::default().fg(theme::ACCENT)),
                                 Span::styled(
                                     format!(" 🖼 {img_name} "),
-                                    Style::default()
-                                        .fg(theme::AGY)
-                                        .bg(theme::BG_SURFACE),
+                                    Style::default().fg(theme::AGY).bg(theme::BG_SURFACE),
                                 ),
                             ]));
                             continue;
@@ -559,9 +570,7 @@ fn draw_messages(frame: &mut Frame, app: &mut App, area: Rect) {
             dot(2),
             Span::styled(
                 "  Thinking... ",
-                Style::default()
-                    .fg(theme::TEXT_MUTED)
-                    .bg(theme::BG_SURFACE),
+                Style::default().fg(theme::TEXT_MUTED).bg(theme::BG_SURFACE),
             ),
         ]));
         lines.push(Line::from(""));
@@ -592,7 +601,9 @@ fn draw_statusline(frame: &mut Frame, app: &App, area: Rect) {
         (" SEARCH ", theme::AMBER)
     } else {
         match app.focus {
-            Focus::Composer if app.composer_mode == ComposerMode::Insert => (" INSERT ", theme::ACCENT),
+            Focus::Composer if app.composer_mode == ComposerMode::Insert => {
+                (" INSERT ", theme::ACCENT)
+            }
             Focus::Composer => (" NORMAL ", theme::AMBER),
             Focus::Chat => (" CHAT ", theme::AGY),
             Focus::Sidebar => (" SIDEBAR ", theme::TEXT_MUTED),
@@ -618,7 +629,10 @@ fn draw_statusline(frame: &mut Frame, app: &App, area: Rect) {
         ));
     }
     if !app.mouse_captured {
-        left_spans.push(Span::styled(" · SELECT", Style::default().fg(theme::AMBER_SOFT)));
+        left_spans.push(Span::styled(
+            " · SELECT",
+            Style::default().fg(theme::AMBER_SOFT),
+        ));
     }
     left_spans.push(Span::styled(
         "  │  n:new m:model b:side ?:help",
@@ -748,10 +762,7 @@ fn build_composer_paragraph(app: &App, width: u16) -> (Paragraph<'static>, usize
     if app.composer.is_empty() && !is_focused {
         content.push(Line::from(vec![
             prompt_span,
-            Span::styled(
-                "i to type…",
-                Style::default().fg(theme::TEXT_DIM),
-            ),
+            Span::styled("i to type…", Style::default().fg(theme::TEXT_DIM)),
         ]));
     } else {
         let text_color = if is_focused {
@@ -843,7 +854,11 @@ fn draw_new_chat_modal(frame: &mut Frame, app: &App, m: &crate::app::NewChatModa
         .title(title)
         .borders(Borders::ALL)
         .border_style(Style::default().fg(theme::ACCENT))
-        .style(Style::default().bg(theme::BG_SURFACE).fg(theme::TEXT_PRIMARY));
+        .style(
+            Style::default()
+                .bg(theme::BG_SURFACE)
+                .fg(theme::TEXT_PRIMARY),
+        );
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
@@ -906,8 +921,16 @@ fn draw_new_chat_modal(frame: &mut Frame, app: &App, m: &crate::app::NewChatModa
     };
     let search_line = if m.searching {
         Line::from(vec![
-            Span::styled(" / ", Style::default().fg(theme::ACCENT).add_modifier(Modifier::BOLD)),
-            Span::styled(format!("{}█", m.query), Style::default().fg(theme::TEXT_PRIMARY)),
+            Span::styled(
+                " / ",
+                Style::default()
+                    .fg(theme::ACCENT)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                format!("{}█", m.query),
+                Style::default().fg(theme::TEXT_PRIMARY),
+            ),
             Span::styled(
                 format!("  ({}/{})", filtered.len(), app.projects.len()),
                 Style::default().fg(theme::TEXT_DIM),
@@ -918,13 +941,20 @@ fn draw_new_chat_modal(frame: &mut Frame, app: &App, m: &crate::app::NewChatModa
             Span::styled(" / ", Style::default().fg(theme::AMBER_SOFT)),
             Span::styled(m.query.clone(), Style::default().fg(theme::TEXT_PRIMARY)),
             Span::styled(
-                format!("  ({}/{})  [/ edit · Esc clear]", filtered.len(), app.projects.len()),
+                format!(
+                    "  ({}/{})  [/ edit · Esc clear]",
+                    filtered.len(),
+                    app.projects.len()
+                ),
                 Style::default().fg(theme::TEXT_DIM),
             ),
         ])
     } else {
         Line::from(Span::styled(
-            format!(" / Press '/' to search projects ({})...", app.projects.len()),
+            format!(
+                " / Press '/' to search projects ({})...",
+                app.projects.len()
+            ),
             Style::default().fg(theme::TEXT_DIM),
         ))
     };
@@ -948,8 +978,14 @@ fn draw_new_chat_modal(frame: &mut Frame, app: &App, m: &crate::app::NewChatModa
             .iter()
             .map(|p| {
                 ListItem::new(Line::from(vec![
-                    Span::styled(format!("  {}  ", p.name), Style::default().fg(theme::TEXT_PRIMARY)),
-                    Span::styled(format!("({})", p.path), Style::default().fg(theme::TEXT_DIM)),
+                    Span::styled(
+                        format!("  {}  ", p.name),
+                        Style::default().fg(theme::TEXT_PRIMARY),
+                    ),
+                    Span::styled(
+                        format!("({})", p.path),
+                        Style::default().fg(theme::TEXT_DIM),
+                    ),
                 ]))
             })
             .collect()
@@ -961,7 +997,11 @@ fn draw_new_chat_modal(frame: &mut Frame, app: &App, m: &crate::app::NewChatModa
     let list = List::new(items)
         .block(
             Block::default()
-                .title(format!(" Project ({}/{}) ", filtered.len(), app.projects.len()))
+                .title(format!(
+                    " Project ({}/{}) ",
+                    filtered.len(),
+                    app.projects.len()
+                ))
                 .borders(Borders::TOP)
                 .border_style(Style::default().fg(theme::BORDER)),
         )
@@ -982,7 +1022,11 @@ fn draw_model_picker_modal(frame: &mut Frame, m: &crate::app::ModelPickerModal) 
         .title(" Select Model (j/k · Enter Apply · Esc Cancel) ")
         .borders(Borders::ALL)
         .border_style(Style::default().fg(theme::ACCENT))
-        .style(Style::default().bg(theme::BG_SURFACE).fg(theme::TEXT_PRIMARY));
+        .style(
+            Style::default()
+                .bg(theme::BG_SURFACE)
+                .fg(theme::TEXT_PRIMARY),
+        );
 
     if m.loading {
         frame.render_widget(Paragraph::new(" Loading models...").block(block), area);
@@ -1010,7 +1054,10 @@ fn draw_model_picker_modal(frame: &mut Frame, m: &crate::app::ModelPickerModal) 
                         .fg(theme::TEXT_PRIMARY)
                         .add_modifier(Modifier::BOLD),
                 ),
-                Span::styled(format!("[{}] ", opt.group), Style::default().fg(theme::CLAUDE)),
+                Span::styled(
+                    format!("[{}] ", opt.group),
+                    Style::default().fg(theme::CLAUDE),
+                ),
                 Span::styled(desc, Style::default().fg(theme::TEXT_DIM)),
             ]))
         })
@@ -1026,15 +1073,26 @@ fn draw_model_picker_modal(frame: &mut Frame, m: &crate::app::ModelPickerModal) 
     area
 }
 
-fn draw_quick_terminal_modal(frame: &mut Frame, app: &App, m: &crate::app::QuickTerminalModal) -> Rect {
+fn draw_quick_terminal_modal(
+    frame: &mut Frame,
+    app: &App,
+    m: &crate::app::QuickTerminalModal,
+) -> Rect {
     let area = centered_rect(75, 70, frame.area());
     frame.render_widget(Clear, area);
 
     let block = Block::default()
-        .title(format!(" Quick Terminal ({}) — Enter Run · Esc Close ", app.active_cwd()))
+        .title(format!(
+            " Quick Terminal ({}) — Enter Run · Esc Close ",
+            app.active_cwd()
+        ))
         .borders(Borders::ALL)
         .border_style(Style::default().fg(theme::ACCENT))
-        .style(Style::default().bg(theme::BG_SURFACE).fg(theme::TEXT_PRIMARY));
+        .style(
+            Style::default()
+                .bg(theme::BG_SURFACE)
+                .fg(theme::TEXT_PRIMARY),
+        );
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
@@ -1103,7 +1161,11 @@ fn draw_system_modal(frame: &mut Frame, app: &App) -> Rect {
         .title(" System & Energy Monitor (r Refresh · Esc Close) ")
         .borders(Borders::ALL)
         .border_style(Style::default().fg(theme::ACCENT))
-        .style(Style::default().bg(theme::BG_SURFACE).fg(theme::TEXT_PRIMARY));
+        .style(
+            Style::default()
+                .bg(theme::BG_SURFACE)
+                .fg(theme::TEXT_PRIMARY),
+        );
 
     let Some(ref s) = app.system else {
         frame.render_widget(Paragraph::new(" Loading metrics...").block(block), area);
@@ -1117,38 +1179,92 @@ fn draw_system_modal(frame: &mut Frame, app: &App) -> Rect {
         .unwrap_or_else(|| "n/a".into());
     let ram_used = s.memory.used_bytes as f64 / (1024.0 * 1024.0 * 1024.0);
     let ram_tot = s.memory.total_bytes as f64 / (1024.0 * 1024.0 * 1024.0);
-    let cpu_t = s.temperatures.cpu_c.map(|v| format!("{v:.1}°C")).unwrap_or_else(|| "-".into());
-    let gpu_t = s.temperatures.gpu_c.map(|v| format!("{v:.1}°C")).unwrap_or_else(|| "-".into());
-    let nvme_t = s.temperatures.nvme_c.map(|v| format!("{v:.1}°C")).unwrap_or_else(|| "-".into());
-    let fan = s.fan_rpm.map(|v| format!("{v} RPM")).unwrap_or_else(|| "-".into());
+    let cpu_t = s
+        .temperatures
+        .cpu_c
+        .map(|v| format!("{v:.1}°C"))
+        .unwrap_or_else(|| "-".into());
+    let gpu_t = s
+        .temperatures
+        .gpu_c
+        .map(|v| format!("{v:.1}°C"))
+        .unwrap_or_else(|| "-".into());
+    let nvme_t = s
+        .temperatures
+        .nvme_c
+        .map(|v| format!("{v:.1}°C"))
+        .unwrap_or_else(|| "-".into());
+    let fan = s
+        .fan_rpm
+        .map(|v| format!("{v} RPM"))
+        .unwrap_or_else(|| "-".into());
 
     let mut lines = vec![
         Line::from(Span::styled(
-            format!(" Host: {}  (uptime: {}h {}m)", s.hostname, s.uptime_seconds / 3600, (s.uptime_seconds % 3600) / 60),
-            Style::default().fg(theme::TEXT_PRIMARY).add_modifier(Modifier::BOLD),
+            format!(
+                " Host: {}  (uptime: {}h {}m)",
+                s.hostname,
+                s.uptime_seconds / 3600,
+                (s.uptime_seconds % 3600) / 60
+            ),
+            Style::default()
+                .fg(theme::TEXT_PRIMARY)
+                .add_modifier(Modifier::BOLD),
         )),
         Line::from(""),
-        Line::from(format!(" CPU: {} ({} cores)  Load: {:.2}, {:.2}, {:.2}", cpu, s.cpu.cores, s.cpu.load_avg[0], s.cpu.load_avg[1], s.cpu.load_avg[2])),
-        Line::from(format!(" RAM: {:.2} / {:.2} GiB ({:.1}%)", ram_used, ram_tot, s.memory.used_percent)),
-        Line::from(format!(" Temps: CPU {cpu_t}  │  GPU {gpu_t}  │  NVMe {nvme_t}  │  Fan: {fan}")),
+        Line::from(format!(
+            " CPU: {} ({} cores)  Load: {:.2}, {:.2}, {:.2}",
+            cpu, s.cpu.cores, s.cpu.load_avg[0], s.cpu.load_avg[1], s.cpu.load_avg[2]
+        )),
+        Line::from(format!(
+            " RAM: {:.2} / {:.2} GiB ({:.1}%)",
+            ram_used, ram_tot, s.memory.used_percent
+        )),
+        Line::from(format!(
+            " Temps: CPU {cpu_t}  │  GPU {gpu_t}  │  NVMe {nvme_t}  │  Fan: {fan}"
+        )),
     ];
     if s.battery.present {
-        let cap = s.battery.capacity_percent.map(|v| format!("{v:.0}%")).unwrap_or_else(|| "-".into());
+        let cap = s
+            .battery
+            .capacity_percent
+            .map(|v| format!("{v:.0}%"))
+            .unwrap_or_else(|| "-".into());
         let st = s.battery.status.as_deref().unwrap_or("-");
         lines.push(Line::from(format!(" Battery: {cap} ({st})")));
     }
     lines.extend([
         Line::from(""),
         Line::from(Span::styled(
-            format!(" Power: {:.1} W  (source: {}, overhead: {:.1} W)", s.power.current_watts, s.power.source, s.power.overhead_watts),
+            format!(
+                " Power: {:.1} W  (source: {}, overhead: {:.1} W)",
+                s.power.current_watts, s.power.source, s.power.overhead_watts
+            ),
             Style::default().fg(theme::AMBER_SOFT),
         )),
         Line::from(format!(" Energy price: €{:.3}/kWh", s.energy.price_per_kwh)),
-        Line::from(format!(" Today ({}): {:.3} kWh  →  €{:.3}  (proj: €{:.2}/day)", s.energy.today_key, s.energy.today_kwh, s.energy.today_cost_eur, s.energy.projected_day_cost_eur)),
-        Line::from(format!(" Month ({}): {:.3} kWh  →  €{:.2}  (proj: €{:.2}/mo)", s.energy.month_key, s.energy.month_kwh, s.energy.month_cost_eur, s.energy.projected_month_cost_eur)),
+        Line::from(format!(
+            " Today ({}): {:.3} kWh  →  €{:.3}  (proj: €{:.2}/day)",
+            s.energy.today_key,
+            s.energy.today_kwh,
+            s.energy.today_cost_eur,
+            s.energy.projected_day_cost_eur
+        )),
+        Line::from(format!(
+            " Month ({}): {:.3} kWh  →  €{:.2}  (proj: €{:.2}/mo)",
+            s.energy.month_key,
+            s.energy.month_kwh,
+            s.energy.month_cost_eur,
+            s.energy.projected_month_cost_eur
+        )),
     ]);
 
-    frame.render_widget(Paragraph::new(lines).block(block).wrap(Wrap { trim: false }), area);
+    frame.render_widget(
+        Paragraph::new(lines)
+            .block(block)
+            .wrap(Wrap { trim: false }),
+        area,
+    );
     area
 }
 
@@ -1157,7 +1273,12 @@ fn draw_help_modal(frame: &mut Frame) -> Rect {
     frame.render_widget(Clear, area);
 
     let lines = vec![
-        Line::from(Span::styled(" Vim Navigation", Style::default().fg(theme::ACCENT).add_modifier(Modifier::BOLD))),
+        Line::from(Span::styled(
+            " Vim Navigation",
+            Style::default()
+                .fg(theme::ACCENT)
+                .add_modifier(Modifier::BOLD),
+        )),
         Line::from("   h / l · Ctrl+w h/j/k/l  Switch panes (Sidebar / Chat / Composer)"),
         Line::from("   j / k                   Move selection / scroll chat"),
         Line::from("   Ctrl+d / Ctrl+u         Half-page down / up"),
@@ -1165,7 +1286,12 @@ fn draw_help_modal(frame: &mut Frame) -> Rect {
         Line::from("   gg / G                  Jump to top / bottom"),
         Line::from("   /                       Filter sessions (Esc to clear)"),
         Line::from(""),
-        Line::from(Span::styled(" Vim Composer", Style::default().fg(theme::ACCENT).add_modifier(Modifier::BOLD))),
+        Line::from(Span::styled(
+            " Vim Composer",
+            Style::default()
+                .fg(theme::ACCENT)
+                .add_modifier(Modifier::BOLD),
+        )),
         Line::from("   i / a / I / A / o       Enter Composer in INSERT mode"),
         Line::from("   Esc (in INSERT)         Switch to Composer NORMAL mode"),
         Line::from("   h/l/w/b/e/0/$           Move cursor in NORMAL mode"),
@@ -1174,11 +1300,18 @@ fn draw_help_modal(frame: &mut Frame) -> Rect {
         Line::from("   Ctrl+v / Ctrl+x         Paste image from clipboard / remove last image"),
         Line::from("   Enter / Alt+Enter       Send message / insert newline"),
         Line::from(""),
-        Line::from(Span::styled(" Mouse & Actions", Style::default().fg(theme::ACCENT).add_modifier(Modifier::BOLD))),
+        Line::from(Span::styled(
+            " Mouse & Actions",
+            Style::default()
+                .fg(theme::ACCENT)
+                .add_modifier(Modifier::BOLD),
+        )),
         Line::from("   y / Y                   Copy last reply / last code block to clipboard"),
         Line::from("   M · Shift+Drag          Toggle mouse capture / select text directly"),
         Line::from("   Click / Scroll          Select chats, focus panes, scroll, close modals"),
-        Line::from("   b / Alt+e  Sidebar · n  New chat · f  Filter agent · m  Model · c  Chrome · t  Details"),
+        Line::from(
+            "   b / Alt+e  Sidebar · n  New chat · f  Filter agent · m  Model · c  Chrome · t  Details",
+        ),
         Line::from("   1..9  Quick replies · !  Quick Terminal · s  System/Energy"),
         Line::from("   x / Ctrl+C  Cancel turn · r  Refresh · q / ZZ  Quit"),
     ];
@@ -1225,7 +1358,10 @@ fn truncate(s: &str, max_chars: usize) -> String {
 }
 
 fn parse_attached_image_marker(trimmed: &str) -> Option<String> {
-    let rest = trimmed.strip_prefix("[Attached image:")?.strip_suffix(']')?.trim();
+    let rest = trimmed
+        .strip_prefix("[Attached image:")?
+        .strip_suffix(']')?
+        .trim();
     let path_part = rest.split(" — ").next().unwrap_or(rest).trim();
     let name = std::path::Path::new(path_part)
         .file_name()

@@ -85,10 +85,7 @@ pub fn render_markdown(text: &str, indent: &str, max_width: usize) -> Vec<Line<'
         if is_horizontal_rule(trimmed) {
             out.push(Line::from(vec![
                 Span::raw(indent.to_string()),
-                Span::styled(
-                    "─".repeat(box_width),
-                    Style::default().fg(BORDER),
-                ),
+                Span::styled("─".repeat(box_width), Style::default().fg(BORDER)),
             ]));
             continue;
         }
@@ -99,9 +96,7 @@ pub fn render_markdown(text: &str, indent: &str, max_width: usize) -> Vec<Line<'
                 Span::raw(indent.to_string()),
                 Span::styled(
                     strip_simple_inline(h),
-                    Style::default()
-                        .fg(CLAUDE)
-                        .add_modifier(Modifier::BOLD),
+                    Style::default().fg(CLAUDE).add_modifier(Modifier::BOLD),
                 ),
             ]));
             continue;
@@ -157,11 +152,19 @@ pub fn render_markdown(text: &str, indent: &str, max_width: usize) -> Vec<Line<'
             let sub_indent = " ".repeat((leading_spaces / 2) * 2);
             let first_prefix = vec![
                 Span::raw(format!("{indent}{sub_indent}")),
-                Span::styled("• ", Style::default().fg(ACCENT).add_modifier(Modifier::BOLD)),
+                Span::styled(
+                    "• ",
+                    Style::default().fg(ACCENT).add_modifier(Modifier::BOLD),
+                ),
             ];
             let cont_prefix = vec![Span::raw(format!("{indent}{sub_indent}  "))];
             let body = parse_inline(item, Style::default().fg(TEXT_BODY));
-            out.extend(wrap_styled_spans(first_prefix, cont_prefix, body, max_width));
+            out.extend(wrap_styled_spans(
+                first_prefix,
+                cont_prefix,
+                body,
+                max_width,
+            ));
             continue;
         }
 
@@ -172,11 +175,19 @@ pub fn render_markdown(text: &str, indent: &str, max_width: usize) -> Vec<Line<'
             let cont_spaces = " ".repeat(marker.chars().count());
             let first_prefix = vec![
                 Span::raw(format!("{indent}{sub_indent}")),
-                Span::styled(marker, Style::default().fg(ACCENT).add_modifier(Modifier::BOLD)),
+                Span::styled(
+                    marker,
+                    Style::default().fg(ACCENT).add_modifier(Modifier::BOLD),
+                ),
             ];
             let cont_prefix = vec![Span::raw(format!("{indent}{sub_indent}{cont_spaces}"))];
             let body = parse_inline(item, Style::default().fg(TEXT_BODY));
-            out.extend(wrap_styled_spans(first_prefix, cont_prefix, body, max_width));
+            out.extend(wrap_styled_spans(
+                first_prefix,
+                cont_prefix,
+                body,
+                max_width,
+            ));
             continue;
         }
 
@@ -240,46 +251,49 @@ fn parse_inline(text: &str, base: Style) -> Vec<Span<'static>> {
     while i < len {
         // Inline code: `...`
         if chars[i] == '`'
-            && let Some(end) = (i + 1..len).find(|&j| chars[j] == '`') {
-                flush(&mut buf, &mut spans);
-                let code: String = chars[i + 1..end].iter().collect();
-                spans.push(Span::styled(
-                    format!(" {code} "),
-                    Style::default().fg(CLAUDE).bg(BG_INLINE_CODE),
-                ));
-                i = end + 1;
-                continue;
-            }
+            && let Some(end) = (i + 1..len).find(|&j| chars[j] == '`')
+        {
+            flush(&mut buf, &mut spans);
+            let code: String = chars[i + 1..end].iter().collect();
+            spans.push(Span::styled(
+                format!(" {code} "),
+                Style::default().fg(CLAUDE).bg(BG_INLINE_CODE),
+            ));
+            i = end + 1;
+            continue;
+        }
 
         // Bold: **...** (recursively parses inline code/links inside bold)
-        if i + 1 < len && chars[i] == '*' && chars[i + 1] == '*'
-            && let Some(end) = (i + 2..len.saturating_sub(1))
-                .find(|&j| chars[j] == '*' && chars[j + 1] == '*')
-            {
-                flush(&mut buf, &mut spans);
-                let bold: String = chars[i + 2..end].iter().collect();
-                let bold_style = base.fg(TEXT_PRIMARY).add_modifier(Modifier::BOLD);
-                spans.extend(parse_inline(&bold, bold_style));
-                i = end + 2;
-                continue;
-            }
+        if i + 1 < len
+            && chars[i] == '*'
+            && chars[i + 1] == '*'
+            && let Some(end) =
+                (i + 2..len.saturating_sub(1)).find(|&j| chars[j] == '*' && chars[j + 1] == '*')
+        {
+            flush(&mut buf, &mut spans);
+            let bold: String = chars[i + 2..end].iter().collect();
+            let bold_style = base.fg(TEXT_PRIMARY).add_modifier(Modifier::BOLD);
+            spans.extend(parse_inline(&bold, bold_style));
+            i = end + 2;
+            continue;
+        }
 
         // Markdown link: [label](url)
         if chars[i] == '['
             && let Some(close_bracket) = (i + 1..len).find(|&j| chars[j] == ']')
-                && close_bracket + 1 < len
-                && chars[close_bracket + 1] == '('
-                && let Some(close_paren) = (close_bracket + 2..len).find(|&j| chars[j] == ')')
-            {
-                flush(&mut buf, &mut spans);
-                let label: String = chars[i + 1..close_bracket].iter().collect();
-                spans.push(Span::styled(
-                    label,
-                    Style::default().fg(SKY).add_modifier(Modifier::UNDERLINED),
-                ));
-                i = close_paren + 1;
-                continue;
-            }
+            && close_bracket + 1 < len
+            && chars[close_bracket + 1] == '('
+            && let Some(close_paren) = (close_bracket + 2..len).find(|&j| chars[j] == ')')
+        {
+            flush(&mut buf, &mut spans);
+            let label: String = chars[i + 1..close_bracket].iter().collect();
+            spans.push(Span::styled(
+                label,
+                Style::default().fg(SKY).add_modifier(Modifier::UNDERLINED),
+            ));
+            i = close_paren + 1;
+            continue;
+        }
 
         // Italic: *...* (only when not surrounded by spaces)
         if chars[i] == '*'
@@ -415,11 +429,19 @@ mod tests {
         assert!(lines.len() >= 6);
         let rendered: Vec<String> = lines
             .iter()
-            .map(|l| l.spans.iter().map(|s| s.content.as_ref()).collect::<String>())
+            .map(|l| {
+                l.spans
+                    .iter()
+                    .map(|s| s.content.as_ref())
+                    .collect::<String>()
+            })
             .collect();
         assert!(rendered[0].contains("Title"));
         assert!(!rendered[0].contains("# "));
-        assert!(rendered.iter().any(|l| l.contains("• ") && l.contains("Bold") && l.contains("code") && l.contains("link")));
+        assert!(rendered.iter().any(|l| l.contains("• ")
+            && l.contains("Bold")
+            && l.contains("code")
+            && l.contains("link")));
         assert!(rendered.iter().any(|l| l.contains("╭─ rust")));
         assert!(rendered.iter().any(|l| l.contains("fn main() {}")));
     }
@@ -431,12 +453,23 @@ mod tests {
         assert!(lines.len() >= 3);
         let rendered: Vec<String> = lines
             .iter()
-            .map(|l| l.spans.iter().map(|s| s.content.as_ref()).collect::<String>())
+            .map(|l| {
+                l.spans
+                    .iter()
+                    .map(|s| s.content.as_ref())
+                    .collect::<String>()
+            })
             .collect();
         assert!(rendered[0].starts_with("  • "));
         for cont in &rendered[1..] {
-            assert!(cont.starts_with("    "), "continuation missing hanging indent: {cont:?}");
-            assert!(cont.chars().count() <= 32, "continuation exceeded width: {cont:?}");
+            assert!(
+                cont.starts_with("    "),
+                "continuation missing hanging indent: {cont:?}"
+            );
+            assert!(
+                cont.chars().count() <= 32,
+                "continuation exceeded width: {cont:?}"
+            );
         }
     }
 }
