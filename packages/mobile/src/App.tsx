@@ -109,13 +109,13 @@ export function App() {
         setShowDrawer(false);
         return;
       }
+      if (setup && c) {
+        setShowSetup(false);
+        return;
+      }
       if (chat) {
         setActiveChat(null);
         if (c) refreshData(c);
-        return;
-      }
-      if (setup && c) {
-        setShowSetup(false);
         return;
       }
       CapacitorApp.minimizeApp().catch(() => {});
@@ -283,6 +283,14 @@ export function App() {
     }
   };
 
+  const handleInitialPromptConsumed = useCallback(() => {
+    setActiveChat((prev) =>
+      prev && (prev.initialPrompt !== undefined || prev.initialImages !== undefined)
+        ? { ...prev, initialPrompt: undefined, initialImages: undefined }
+        : prev,
+    );
+  }, []);
+
   if (showSetup || !client) {
     return (
       <SetupScreen
@@ -326,6 +334,7 @@ export function App() {
           onTurnComplete={() => refreshQuota(client, true)}
           initialPrompt={activeChat.initialPrompt}
           initialImages={activeChat.initialImages}
+          onInitialPromptConsumed={handleInitialPromptConsumed}
           onHandoff={handleHandoff}
           onOpenDrawer={openDrawer}
           onBack={() => {

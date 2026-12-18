@@ -43,6 +43,8 @@ interface ChatScreenProps {
   /** Sent once on mount (used to start a handed-off chat or first prompt from NewChatPage). */
   initialPrompt?: string;
   initialImages?: ImageAttachment[];
+  /** Called once the initial prompt/images have been dispatched so remounts do not re-send them. */
+  onInitialPromptConsumed?: () => void;
   /** Continue this chat with the other agent/subscription, passing the handoff prompt. */
   onHandoff?: (target: AgentType, prompt: string) => Promise<void>;
 }
@@ -73,6 +75,7 @@ export function ChatScreen({
   onOpenDrawer,
   initialPrompt,
   initialImages,
+  onInitialPromptConsumed,
   onHandoff,
 }: ChatScreenProps) {
   const [messages, setMessages] = useState<ChatMessage[]>(initialMessages);
@@ -390,8 +393,9 @@ export function ChatScreen({
   useEffect(() => {
     if ((!initialPrompt && (!initialImages || initialImages.length === 0)) || initialPromptSentRef.current) return;
     initialPromptSentRef.current = true;
+    onInitialPromptConsumed?.();
     void sendNowRef.current(initialPrompt ?? '', initialImages);
-  }, [initialPrompt, initialImages]);
+  }, [initialPrompt, initialImages, onInitialPromptConsumed]);
 
   const handoffTarget = otherAgent(agent);
   const [handoffBusy, setHandoffBusy] = useState(false);

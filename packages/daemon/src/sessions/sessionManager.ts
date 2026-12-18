@@ -435,6 +435,10 @@ export class SessionManager {
     session.queue.push(item);
     const queue = this.cloneQueue(session);
     this.pushEvent(session, { type: 'queue_updated', queue });
+    if (session.status === 'idle') {
+      this.dispatchNextQueued(session);
+      return { queued: true, item, queue: this.cloneQueue(session) };
+    }
     return { queued: true, item, queue };
   }
 
@@ -464,15 +468,16 @@ export class SessionManager {
 
     let targetText: string;
     let targetImages: ImageAttachment[] | undefined;
+    let dequeued: QueuedMessage | undefined;
 
     if (hasDraftText || hasDraftImages) {
       targetText = text ?? '';
       targetImages = hasDraftImages ? images : undefined;
     } else if (session.queue.length > 0) {
-      const next = session.queue.shift()!;
+      dequeued = session.queue.shift()!;
       this.pushEvent(session, { type: 'queue_updated', queue: this.cloneQueue(session) });
-      targetText = next.text;
-      targetImages = next.images;
+      targetText = dequeued.text;
+      targetImages = dequeued.images;
     } else {
       return { sent: false, queue: [] };
     }
@@ -480,7 +485,15 @@ export class SessionManager {
     if (session.status === 'running' || session.process !== null) {
       this.cancelTurn(sessionId);
     }
-    this.sendMessage(sessionId, targetText, targetImages);
+    try {
+      this.sendMessage(sessionId, targetText, targetImages);
+    } catch (err) {
+      if (dequeued) {
+        session.queue.unshift(dequeued);
+        this.pushEvent(session, { type: 'queue_updated', queue: this.cloneQueue(session) });
+      }
+      throw err;
+    }
     return { sent: true, queue: this.cloneQueue(session) };
   }
 

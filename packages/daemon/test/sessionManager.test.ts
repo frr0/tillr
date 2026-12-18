@@ -463,4 +463,58 @@ describe('SessionManager', () => {
     expect(adapter.lastProcess!.sentMessages).toEqual(['urgent follow-up']);
     sm.shutdownAll();
   });
+
+  it('dispatches queued messages instead of deadlocking when enqueueing after cancelTurn', async () => {
+    const adapter = new FakeAdapter();
+    const sm = new SessionManager({ claude: adapter, agy: adapter });
+    const { sessionId } = await sm.createSession({ agent: 'claude', cwd: tmpDir });
+
+    sm.sendMessage(sessionId, 'initial turn');
+    sm.enqueueMessage(sessionId, 'queued before cancel');
+
+    // Stopping the turn leaves the session idle with a non-empty queue.
+    expect(sm.cancelTurn(sessionId)).toBe(true);
+
+    // Enqueueing another message while idle must dispatch the head of the queue immediately.
+    const res = sm.enqueueMessage(sessionId, 'queued after cancel');
+    expect(res.queued).toBe(true);
+    expect(res.queue.map((q) => q.text)).toEqual(['queued after cancel']);
+    expect(adapter.lastProcess!.sentMessages).toEqual(['queued before cancel']);
+
+    // When that turn completes, the newly enqueued item auto-dispatches.
+    adapter.lastProcess!.emit({ type: 'turn_complete' });
+    expect(adapter.lastProcess!.sentMessages).toEqual([
+      'queued before cancel',
+      'queued after cancel',
+    ]);
+    sm.shutdownAll();
+  });
+
+  it('restores dequeued item and broadcasts queue_updated if interruptAndSendNow fails', async () => {
+    const adapter = new FakeAdapter();
+    const sm = new SessionManager({ claude: adapter, agy: adapter }, { maxRunningProcesses: 1 });
+    const s1 = await sm.createSession({ agent: 'claude', cwd: tmpDir });
+    const s2 = await sm.createSession({ agent: 'claude', cwd: tmpDir });
+
+    // Start s1, queue an item, then stop it so s1 is idle with a queued item and no process.
+    sm.sendMessage(s1.sessionId, 'turn 1');
+    sm.enqueueMessage(s1.sessionId, 'precious queued item');
+    sm.cancelTurn(s1.sessionId);
+
+    // Occupy the single process slot with s2.
+    sm.sendMessage(s2.sessionId, 'other session');
+
+    const events: SequencedEvent[] = [];
+    sm.subscribe(s1.sessionId, 0, (ev) => events.push(ev));
+
+    // interruptAndSendNow on s1 must fail with TooManySessionsError and restore the queued item.
+    expect(() => sm.interruptAndSendNow(s1.sessionId)).toThrow(/maximum concurrent/i);
+
+    const queueEvents = events.filter((e) => e.event.type === 'queue_updated');
+    const lastQueueEv = queueEvents[queueEvents.length - 1];
+    expect(
+      lastQueueEv.event.type === 'queue_updated' && lastQueueEv.event.queue.map((q) => q.text),
+    ).toEqual(['precious queued item']);
+    sm.shutdownAll();
+  });
 });

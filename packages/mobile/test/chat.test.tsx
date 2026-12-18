@@ -475,4 +475,50 @@ describe('ChatScreen', () => {
     expect(input.value).toBe('/btw ');
     expect(mock.sendMessage).not.toHaveBeenCalled();
   });
+
+  it('notifies onInitialPromptConsumed so remounting after visiting Settings does not re-send initialPrompt', async () => {
+    const mock = createMockClient();
+    let initialPrompt: string | undefined = 'First prompt from NewChatPage';
+    const onConsumed = vi.fn(() => {
+      initialPrompt = undefined;
+    });
+
+    const { unmount } = render(
+      <ChatScreen
+        client={mock.client}
+        sessionId="sess-1"
+        agent="claude"
+        projectName="shellgui"
+        title="Test chat"
+        initialMessages={[]}
+        initialPrompt={initialPrompt}
+        onInitialPromptConsumed={onConsumed}
+        onBack={() => {}}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(mock.sendMessage).toHaveBeenCalledTimes(1);
+    });
+    expect(mock.sendMessage).toHaveBeenCalledWith('sess-1', 'First prompt from NewChatPage');
+    expect(onConsumed).toHaveBeenCalledTimes(1);
+
+    // Simulate unmounting ChatScreen while Settings is open, then remounting it.
+    unmount();
+    render(
+      <ChatScreen
+        client={mock.client}
+        sessionId="sess-1"
+        agent="claude"
+        projectName="shellgui"
+        title="Test chat"
+        initialMessages={[]}
+        initialPrompt={initialPrompt}
+        onInitialPromptConsumed={onConsumed}
+        onBack={() => {}}
+      />,
+    );
+
+    expect(mock.sendMessage).toHaveBeenCalledTimes(1);
+  });
 });
