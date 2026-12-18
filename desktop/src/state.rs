@@ -291,6 +291,8 @@ pub enum AppAction {
     NotificationEvent(NotificationStreamEvent),
     QueueSynced {
         session_id: String,
+        pending_id: Option<String>,
+        restore_draft: Option<(String, Vec<(ImageAttachment, usize)>)>,
         result: Result<Vec<QueuedMessageItem>, String>,
     },
 }
@@ -1292,16 +1294,18 @@ impl HelmApp {
             } else {
                 Some(images)
             };
+            let pending_id = format!("pending-{}", Utc::now().timestamp_millis());
             self.composer.clear();
             self.queued_messages.push(QueuedMessage {
-                id: format!("pending-{}", Utc::now().timestamp_millis()),
+                id: pending_id.clone(),
                 text: text.clone(),
-                images: raw_images,
+                images: raw_images.clone(),
             });
             self.status_text = format!(
                 "Message queued ({}) · Ctrl+Enter to send immediately",
                 self.queued_messages.len()
             );
+            let restore_draft = Some((text.clone(), raw_images));
             let client = self.client.clone();
             let tx = self.action_tx.clone();
             let repaint = self.repaint_ctx.clone();
@@ -1310,7 +1314,12 @@ impl HelmApp {
                     .enqueue_message(&session_id, text, images_opt)
                     .await
                     .map_err(|e| e.to_string());
-                let _ = tx.send(AppAction::QueueSynced { session_id, result });
+                let _ = tx.send(AppAction::QueueSynced {
+                    session_id,
+                    pending_id: Some(pending_id),
+                    restore_draft,
+                    result,
+                });
                 if let Some(ctx) = repaint {
                     ctx.request_repaint();
                 }
@@ -1338,20 +1347,23 @@ impl HelmApp {
         if !has_draft && self.queued_messages.is_empty() {
             return;
         }
-        let (text_opt, images_opt) = if has_draft {
+        let (text_opt, images_opt, restore_draft) = if has_draft {
+            let raw_images: Vec<(ImageAttachment, usize)> =
+                std::mem::take(&mut self.pending_images);
             let images: Vec<ImageAttachment> =
-                self.pending_images.drain(..).map(|(img, _)| img).collect();
+                raw_images.iter().map(|(img, _)| img.clone()).collect();
             self.composer.clear();
             (
-                Some(draft_text),
+                Some(draft_text.clone()),
                 if images.is_empty() {
                     None
                 } else {
                     Some(images)
                 },
+                Some((draft_text, raw_images)),
             )
         } else {
-            (None, None)
+            (None, None, None)
         };
         self.status_text = "Interrupting turn to send message immediately...".to_string();
         let client = self.client.clone();
@@ -1362,7 +1374,12 @@ impl HelmApp {
                 .interrupt_and_send(&session_id, text_opt, images_opt)
                 .await
                 .map_err(|e| e.to_string());
-            let _ = tx.send(AppAction::QueueSynced { session_id, result });
+            let _ = tx.send(AppAction::QueueSynced {
+                session_id,
+                pending_id: None,
+                restore_draft,
+                result,
+            });
             if let Some(ctx) = repaint {
                 ctx.request_repaint();
             }
@@ -1393,7 +1410,12 @@ impl HelmApp {
                     .remove_queued_message(&session_id, &queue_id)
                     .await
                     .map_err(|e| e.to_string());
-                let _ = tx.send(AppAction::QueueSynced { session_id, result });
+                let _ = tx.send(AppAction::QueueSynced {
+                    session_id,
+                    pending_id: None,
+                    restore_draft: None,
+                    result,
+                });
                 if let Some(ctx) = repaint {
                     ctx.request_repaint();
                 }
@@ -2005,7 +2027,12 @@ impl HelmApp {
                     }
                 }
             }
-            AppAction::QueueSynced { session_id, result } => {
+            AppAction::QueueSynced {
+                session_id,
+                pending_id,
+                restore_draft,
+                result,
+            } => {
                 let is_active = self
                     .active_session
                     .as_ref()
@@ -2020,6 +2047,39 @@ impl HelmApp {
                             items.into_iter().map(QueuedMessage::from_item).collect();
                     }
                     Err(err) => {
+                        if let Some(pid) = pending_id {
+                            self.queued_messages.retain(|m| m.id != pid);
+                        }
+                        let is_stale_session =
+                            err.contains("404") || err.to_lowercase().contains("session not found");
+                        if is_stale_session
+                            && let Some(s) = self.active_session.clone()
+                            && let Some(cid) = s.conversation_id
+                        {
+                            let summary = ConversationSummary {
+                                id: cid,
+                                agent: s.agent,
+                                title: s.title,
+                                cwd: s.cwd,
+                                updated_at: String::new(),
+                                running: false,
+                            };
+                            self.open_conversation(&summary);
+                            if let Some(draft) = restore_draft {
+                                self.pending_initial_message = Some(draft);
+                            }
+                            self.status_text =
+                                "Daemon restarted — reconnecting session and resending..."
+                                    .to_string();
+                            return;
+                        }
+                        if let Some((draft_text, draft_imgs)) = restore_draft
+                            && self.composer.is_empty()
+                            && self.pending_images.is_empty()
+                        {
+                            self.composer = draft_text;
+                            self.pending_images = draft_imgs;
+                        }
                         self.status_text = format!("Queue sync failed: {err}");
                     }
                 }
@@ -2896,6 +2956,8 @@ mod tests {
         // Daemon responds with updated queue and streams user_message
         app.handle_action(AppAction::QueueSynced {
             session_id: "s1".into(),
+            pending_id: None,
+            restore_draft: None,
             result: Ok(vec![]),
         });
         app.handle_stream_signal(StreamSignal::Event {
@@ -2912,6 +2974,21 @@ mod tests {
         assert!(app.queued_messages.is_empty());
         assert_eq!(app.messages.len(), 1);
         assert_eq!(app.messages[0].text, "urgent change");
+
+        // Failed enqueue removes pending entry and restores draft to composer
+        app.queued_messages.push(QueuedMessage {
+            id: "pending-1".into(),
+            text: "lost draft".into(),
+            images: vec![],
+        });
+        app.handle_action(AppAction::QueueSynced {
+            session_id: "s1".into(),
+            pending_id: Some("pending-1".into()),
+            restore_draft: Some(("lost draft".into(), vec![])),
+            result: Err("500 internal error".into()),
+        });
+        assert!(app.queued_messages.is_empty());
+        assert_eq!(app.composer, "lost draft");
     }
 
     #[tokio::test]
