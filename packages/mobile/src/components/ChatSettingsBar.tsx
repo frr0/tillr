@@ -6,10 +6,239 @@ import type {
   ModelsResponse,
   UpdateSessionRequest,
 } from '@shellgui/shared';
-import { Check, ChevronDown, Globe, X } from 'lucide-react';
+import { Check, ChevronDown, Globe, Terminal, X } from 'lucide-react';
 import type { ShellGuiClient } from '../api/client';
 
 type McpMode = 'default' | 'none' | 'custom';
+
+export interface QuickCommand {
+  id: string;
+  label: string;
+  command: string;
+  description: string;
+  group: 'Session & Status' | 'Workflows & Agents';
+  mode: 'send' | 'insert';
+}
+
+const COMMAND_GROUPS: readonly QuickCommand['group'][] = [
+  'Session & Status',
+  'Workflows & Agents',
+];
+
+const QUICK_COMMANDS: Record<AgentType, QuickCommand[]> = {
+  claude: [
+    {
+      id: 'compact',
+      label: '/compact',
+      command: '/compact',
+      description: 'Compact conversation to free context window',
+      group: 'Session & Status',
+      mode: 'send',
+    },
+    {
+      id: 'context',
+      label: '/context',
+      command: '/context',
+      description: 'Inspect current context window usage',
+      group: 'Session & Status',
+      mode: 'send',
+    },
+    {
+      id: 'usage',
+      label: '/usage',
+      command: '/usage',
+      description: 'Show plan usage and rate limits',
+      group: 'Session & Status',
+      mode: 'send',
+    },
+    {
+      id: 'cost',
+      label: '/cost',
+      command: '/cost',
+      description: 'Show token usage and session cost',
+      group: 'Session & Status',
+      mode: 'send',
+    },
+    {
+      id: 'permissions',
+      label: '/permissions',
+      command: '/permissions',
+      description: 'View or update tool permissions',
+      group: 'Session & Status',
+      mode: 'send',
+    },
+    {
+      id: 'status',
+      label: '/status',
+      command: '/status',
+      description: 'Show session, model, and account status',
+      group: 'Session & Status',
+      mode: 'send',
+    },
+    {
+      id: 'btw',
+      label: '/btw',
+      command: '/btw ',
+      description: 'Ask a quick side question without derailing',
+      group: 'Workflows & Agents',
+      mode: 'insert',
+    },
+    {
+      id: 'plan',
+      label: '/plan',
+      command: '/plan ',
+      description: 'Plan a complex task step-by-step',
+      group: 'Workflows & Agents',
+      mode: 'insert',
+    },
+    {
+      id: 'review',
+      label: '/review',
+      command: '/review ',
+      description: 'Review current diff or pull request',
+      group: 'Workflows & Agents',
+      mode: 'insert',
+    },
+    {
+      id: 'team-lead',
+      label: '/team-lead',
+      command: '/team-lead ',
+      description: 'Orchestrate multi-model tasks with subagents',
+      group: 'Workflows & Agents',
+      mode: 'insert',
+    },
+    {
+      id: 'artifact',
+      label: '/artifact',
+      command: '/artifact ',
+      description: 'Create or update a structured artifact',
+      group: 'Workflows & Agents',
+      mode: 'insert',
+    },
+    {
+      id: 'subagent',
+      label: 'Subagent',
+      command: 'Use a subagent to ',
+      description: 'Delegate an isolated task to a subagent',
+      group: 'Workflows & Agents',
+      mode: 'insert',
+    },
+  ],
+  agy: [
+    {
+      id: 'compact',
+      label: '/compact',
+      command: '/compact',
+      description: 'Compact conversation to free context window',
+      group: 'Session & Status',
+      mode: 'send',
+    },
+    {
+      id: 'usage',
+      label: '/usage',
+      command: '/usage',
+      description: 'Show account usage and quota',
+      group: 'Session & Status',
+      mode: 'send',
+    },
+    {
+      id: 'context',
+      label: '/context',
+      command: '/context',
+      description: 'Inspect current context usage',
+      group: 'Session & Status',
+      mode: 'send',
+    },
+    {
+      id: 'permissions',
+      label: '/permissions',
+      command: '/permissions',
+      description: 'View or update tool permissions',
+      group: 'Session & Status',
+      mode: 'send',
+    },
+    {
+      id: 'btw',
+      label: '/btw',
+      command: '/btw ',
+      description: 'Ask a quick side question',
+      group: 'Workflows & Agents',
+      mode: 'insert',
+    },
+    {
+      id: 'plan',
+      label: '/plan',
+      command: '/plan ',
+      description: 'Step-by-step planning before execution',
+      group: 'Workflows & Agents',
+      mode: 'insert',
+    },
+    {
+      id: 'artifact',
+      label: '/artifact',
+      command: '/artifact ',
+      description: 'Create or update a structured artifact',
+      group: 'Workflows & Agents',
+      mode: 'insert',
+    },
+    {
+      id: 'boost',
+      label: '/boost',
+      command: '/boost ',
+      description: 'Deep thinking, strategic plan, and rigorous verification',
+      group: 'Workflows & Agents',
+      mode: 'insert',
+    },
+    {
+      id: 'teamwork',
+      label: '/teamwork',
+      command: '/teamwork ',
+      description: 'Delegate across a team of autonomous agents',
+      group: 'Workflows & Agents',
+      mode: 'insert',
+    },
+    {
+      id: 'grill-me',
+      label: '/grill-me',
+      command: '/grill-me ',
+      description: 'Interactive interview to resolve design decisions',
+      group: 'Workflows & Agents',
+      mode: 'insert',
+    },
+    {
+      id: 'goal',
+      label: '/goal',
+      command: '/goal ',
+      description: 'Autonomous long-running goal loop',
+      group: 'Workflows & Agents',
+      mode: 'insert',
+    },
+    {
+      id: 'learn',
+      label: '/learn',
+      command: '/learn ',
+      description: 'Persist a setup or correction for future tasks',
+      group: 'Workflows & Agents',
+      mode: 'insert',
+    },
+    {
+      id: 'schedule',
+      label: '/schedule',
+      command: '/schedule ',
+      description: 'Set a one-shot timer or recurring schedule',
+      group: 'Workflows & Agents',
+      mode: 'insert',
+    },
+    {
+      id: 'subagent',
+      label: 'Subagent',
+      command: 'Use a subagent to ',
+      description: 'Delegate an isolated task to a subagent',
+      group: 'Workflows & Agents',
+      mode: 'insert',
+    },
+  ],
+};
 
 function cycleEffort(cur: EffortLevel | undefined): EffortLevel | undefined {
   if (!cur) return 'low';
@@ -35,6 +264,7 @@ interface ChatSettingsBarProps {
   /** Settings are locked while a turn is running. */
   disabled: boolean;
   onError: (message: string | null) => void;
+  onSelectCommand?: (command: string, mode: 'send' | 'insert') => void;
 }
 
 export function ChatSettingsBar({
@@ -48,6 +278,7 @@ export function ChatSettingsBar({
   initialEnabledMcps,
   disabled,
   onError,
+  onSelectCommand,
 }: ChatSettingsBarProps) {
   const [model, setModel] = useState(initialModel);
   const [chrome, setChrome] = useState(initialChrome);
@@ -58,6 +289,7 @@ export function ChatSettingsBar({
   const [listError, setListError] = useState<string | null>(null);
   const [showModels, setShowModels] = useState(false);
   const [showMcp, setShowMcp] = useState(false);
+  const [showCommands, setShowCommands] = useState(false);
   const [extensions, setExtensions] = useState<ExtensionsResponse | null>(null);
   const [mcpError, setMcpError] = useState<string | null>(null);
   const [loadingMcp, setLoadingMcp] = useState(false);
@@ -209,6 +441,19 @@ export function ChatSettingsBar({
         <span>MCP: {mcpText}</span>
         <ChevronDown className="w-3 h-3 shrink-0 opacity-60" />
       </button>
+
+      {onSelectCommand && (
+        <button
+          type="button"
+          onClick={() => setShowCommands(true)}
+          aria-label="Commands"
+          className="shrink-0 inline-flex items-center gap-1 rounded-full bg-[#21201e] border border-white/[0.08] px-3 py-1.5 text-xs text-zinc-300 transition-colors"
+        >
+          <Terminal className="w-3 h-3 shrink-0 opacity-70" />
+          <span>Commands</span>
+          <ChevronDown className="w-3 h-3 shrink-0 opacity-60" />
+        </button>
+      )}
 
       {agent === 'claude' && (
         <button
@@ -384,6 +629,76 @@ export function ChatSettingsBar({
             >
               Apply
             </button>
+          </div>
+        </div>
+      )}
+
+      {showCommands && onSelectCommand && (
+        <div
+          role="dialog"
+          aria-label="Quick commands"
+          className="fixed inset-0 z-50 flex items-end bg-black/60 backdrop-blur-xs"
+        >
+          <div className="w-full max-w-lg mx-auto rounded-t-2xl bg-[#21201e] border-t border-white/[0.08] px-5 pt-4 pb-6 safe-bottom space-y-3 shadow-2xl">
+            <div className="flex items-center justify-between">
+              <div>
+                <h2 className="text-lg font-semibold text-[#f4f3ee]">Quick commands</h2>
+                <p className="text-xs text-zinc-500">
+                  Send or insert {agent} CLI commands
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowCommands(false)}
+                aria-label="Close"
+                className="w-9 h-9 flex items-center justify-center rounded-lg text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.06]"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="max-h-[60vh] overflow-y-auto space-y-4">
+              {COMMAND_GROUPS.map((group) => {
+                const items = QUICK_COMMANDS[agent].filter((cmd) => cmd.group === group);
+                if (items.length === 0) return null;
+                return (
+                  <section key={group}>
+                    <h3 className="mb-1.5 text-xs font-medium text-zinc-400">{group}</h3>
+                    <div className="rounded-xl overflow-hidden bg-[#171715] border border-white/[0.06] divide-y divide-white/[0.04]">
+                      {items.map((cmd) => (
+                        <button
+                          key={cmd.id}
+                          type="button"
+                          onClick={() => {
+                            setShowCommands(false);
+                            onSelectCommand(cmd.command, cmd.mode);
+                          }}
+                          className="w-full flex items-center gap-3 px-3.5 py-2.5 text-left hover:bg-white/[0.03]"
+                        >
+                          <span className="flex-1 min-w-0">
+                            <span className="block font-mono font-semibold text-sm text-zinc-200 truncate">
+                              {cmd.label}
+                            </span>
+                            <span className="block text-xs text-zinc-500 truncate">
+                              {cmd.description}
+                            </span>
+                          </span>
+                          <span
+                            className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-medium border ${
+                              cmd.mode === 'send'
+                                ? 'bg-[#d97757]/15 border-[#d97757]/40 text-[#e8967a]'
+                                : 'bg-white/[0.04] border-white/[0.08] text-zinc-400'
+                            }`}
+                          >
+                            {cmd.mode === 'send' ? 'Send' : 'Insert'}
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  </section>
+                );
+              })}
+            </div>
           </div>
         </div>
       )}

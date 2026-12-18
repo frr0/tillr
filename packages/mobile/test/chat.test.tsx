@@ -340,4 +340,33 @@ describe('ChatScreen', () => {
     expect(screen.getAllByRole('button', { name: /copy response/i })).toHaveLength(1);
     expect(screen.getByText('Working on it')).toBeInTheDocument();
   });
+
+  it('sends quick command immediately or inserts it into composer draft', async () => {
+    const mock = createMockClient();
+    render(
+      <ChatScreen
+        client={mock.client}
+        sessionId="sess-1"
+        agent="claude"
+        projectName="shellgui"
+        title="Test chat"
+        initialMessages={[]}
+        onBack={() => {}}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Commands' }));
+    fireEvent.click(screen.getByRole('button', { name: /\/usage/i }));
+    await waitFor(() => {
+      expect(mock.sendMessage).toHaveBeenCalledWith('sess-1', '/usage');
+    });
+
+    mock.sendMessage.mockClear();
+    fireEvent.click(screen.getByRole('button', { name: 'Commands' }));
+    fireEvent.click(screen.getByRole('button', { name: /\/btw/i }));
+
+    const input = screen.getByPlaceholderText(/message agent/i) as HTMLTextAreaElement;
+    expect(input.value).toBe('/btw ');
+    expect(mock.sendMessage).not.toHaveBeenCalled();
+  });
 });

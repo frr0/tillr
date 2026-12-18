@@ -69,6 +69,7 @@ export function ChatScreen({
   const [running, setRunning] = useState(false);
   const runningRef = useRef(false);
   const [queuedMessages, setQueuedMessages] = useState<QueuedComposerMessage[]>([]);
+  const [draftInsert, setDraftInsert] = useState<{ text: string; seq: number } | null>(null);
   const [showTerminal, setShowTerminal] = useState(false);
   const [streamStatus, setStreamStatus] = useState<StreamConnectionStatus>('connecting');
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
@@ -388,6 +389,14 @@ export function ChatScreen({
     }
   };
 
+  const handleSelectCommand = (command: string, mode: 'send' | 'insert') => {
+    if (mode === 'send') {
+      void handleSend(command);
+      return;
+    }
+    setDraftInsert((prev) => ({ text: command, seq: (prev?.seq ?? 0) + 1 }));
+  };
+
   return (
     <div className="h-full flex flex-col bg-[#171715] safe-top">
       <header className="relative z-20 flex items-center gap-2.5 px-3 py-3 border-b border-white/[0.06] bg-[#171715]/90 backdrop-blur-md">
@@ -543,11 +552,13 @@ export function ChatScreen({
         initialEnabledMcps={initialEnabledMcps}
         disabled={running}
         onError={setErrorBanner}
+        onSelectCommand={handleSelectCommand}
       />
 
       <Composer
         running={running}
         queuedMessages={queuedMessages}
+        draftInsert={draftInsert}
         onSend={handleSend}
         onInterruptSend={handleInterruptSend}
         onRemoveQueued={handleRemoveQueued}
