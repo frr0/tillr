@@ -260,4 +260,84 @@ describe('ChatScreen', () => {
     });
     expect(screen.queryByText(/Queued \(1\)/)).not.toBeInTheDocument();
   });
+
+  it('appends to partial assistant bubble on mid-turn reopen after a replay gap', () => {
+    const mock = createMockClient();
+    render(
+      <ChatScreen
+        client={mock.client}
+        sessionId="sess-1"
+        agent="claude"
+        projectName="shellgui"
+        title="Test chat"
+        initialSinceSeq={50}
+        initialMessages={[
+          { id: 'u1', role: 'user', text: 'ciao', createdAt: '2026-12-18T10:00:00Z' },
+          { id: 'a1', role: 'assistant', text: '...che scr', createdAt: '2026-12-18T10:00:01Z' },
+        ]}
+        onBack={() => {}}
+      />,
+    );
+
+    mock.emit({
+      seq: 51,
+      timestamp: '2026-12-18T10:00:02Z',
+      event: { type: 'text_delta', text: 'ivi nella casella' },
+    });
+
+    expect(screen.getAllByRole('button', { name: /copy response/i })).toHaveLength(1);
+    expect(screen.getByText('...che scrivi nella casella')).toBeInTheDocument();
+  });
+
+  it('ignores session_started mid-turn without splitting the assistant bubble', () => {
+    const mock = createMockClient();
+    render(
+      <ChatScreen
+        client={mock.client}
+        sessionId="sess-1"
+        agent="claude"
+        projectName="shellgui"
+        title="Test chat"
+        initialMessages={[]}
+        onBack={() => {}}
+      />,
+    );
+
+    mock.emit({ seq: 1, timestamp: '2026-12-18T10:00:00Z', event: { type: 'status_change', status: 'running' } });
+    mock.emit({ seq: 2, timestamp: '2026-12-18T10:00:01Z', event: { type: 'text_delta', text: 'First half ' } });
+    mock.emit({
+      seq: 3,
+      timestamp: '2026-12-18T10:00:02Z',
+      event: { type: 'session_started', sessionId: 'sess-1', conversationId: 'conv-1' },
+    });
+    mock.emit({ seq: 4, timestamp: '2026-12-18T10:00:03Z', event: { type: 'text_delta', text: 'second half' } });
+
+    expect(screen.getAllByRole('button', { name: /copy response/i })).toHaveLength(1);
+    expect(screen.getByText('First half second half')).toBeInTheDocument();
+  });
+
+  it('does not split the active assistant bubble on duplicate mid-turn user_message while running', () => {
+    const mock = createMockClient();
+    render(
+      <ChatScreen
+        client={mock.client}
+        sessionId="sess-1"
+        agent="claude"
+        projectName="shellgui"
+        title="Test chat"
+        initialMessages={[
+          { id: 'u1', role: 'user', text: 'hello', createdAt: '2026-12-18T10:00:00Z' },
+        ]}
+        onBack={() => {}}
+      />,
+    );
+
+    mock.emit({ seq: 1, timestamp: '2026-12-18T10:00:00Z', event: { type: 'status_change', status: 'running' } });
+    mock.emit({ seq: 2, timestamp: '2026-12-18T10:00:01Z', event: { type: 'text_delta', text: 'Working ' } });
+    mock.emit({ seq: 3, timestamp: '2026-12-18T10:00:02Z', event: { type: 'user_message', text: 'hello' } });
+    mock.emit({ seq: 4, timestamp: '2026-12-18T10:00:03Z', event: { type: 'text_delta', text: 'on it' } });
+
+    expect(screen.getAllByRole('button', { name: /copy response/i })).toHaveLength(1);
+    expect(screen.getByText('Working on it')).toBeInTheDocument();
+  });
 });

@@ -24,6 +24,13 @@ export interface SessionEventContext {
 
 export type SessionEventHook = (ctx: SessionEventContext, event: StreamEventPayload) => void;
 
+interface BufferedEvent {
+  firstSeq: number;
+  event: SequencedEvent;
+  /** For coalesced text_delta / thinking_delta runs: endOffsets[i] is the string end offset after seq (firstSeq + i). */
+  endOffsets?: number[];
+}
+
 interface ManagedSession {
   sessionId: string;
   agent: AgentType;
@@ -38,18 +45,20 @@ interface ManagedSession {
   enabledMcps?: string[];
   status: 'running' | 'idle';
   process: AgentProcess | null;
-  events: SequencedEvent[];
+  events: BufferedEvent[];
   nextSeq: number;
   currentTurnStartSeq: number;
   lastAssistantText: string;
   listeners: Set<(ev: SequencedEvent) => void>;
+  warnedIdleEventTypes: Set<string>;
   cancelTimer?: ReturnType<typeof setTimeout>;
   lastActivityAt: number;
 }
 
 export interface SessionManagerOptions {
+  /** Maximum number of buffered entries (coalesced delta runs count as 1 entry). */
   maxBufferSize?: number;
-  /** Hard cap on buffered events, even when they all belong to the running turn. */
+  /** Hard cap on buffered entries, even when they all belong to the running turn. */
   maxTurnBufferSize?: number;
   cancelGraceMs?: number;
   projectsRoot?: string;
@@ -202,6 +211,7 @@ export class SessionManager {
       currentTurnStartSeq: 1,
       lastAssistantText: '',
       listeners: new Set(),
+      warnedIdleEventTypes: new Set(),
       lastActivityAt: Date.now(),
     };
 
@@ -255,8 +265,25 @@ export class SessionManager {
         session.conversationId = ev.conversationId;
       }
       if (ev.type === 'turn_complete') {
+        if (session.status !== 'running') {
+          console.warn(
+            `[stream] ${session.sessionId}: unexpected turn_complete while status=${session.status}`,
+          );
+        }
         if (ev.conversationId) session.conversationId = ev.conversationId;
         session.status = 'idle';
+      } else if (ev.type === 'user_message') {
+        console.warn(`[stream] ${session.sessionId}: unexpected user_message from adapter`);
+      } else if (
+        (ev.type === 'text_delta' || ev.type === 'thinking_delta' || ev.type === 'tool_use') &&
+        session.status !== 'running'
+      ) {
+        if (!session.warnedIdleEventTypes.has(ev.type)) {
+          session.warnedIdleEventTypes.add(ev.type);
+          console.warn(
+            `[stream] ${session.sessionId}: unexpected ${ev.type} while status=${session.status}`,
+          );
+        }
       }
       this.pushEvent(session, ev);
     });
@@ -280,16 +307,16 @@ export class SessionManager {
   }
 
   /**
-   * Evicts old events, but keeps the whole running turn (up to maxTurnBufferSize) so a client
-   * reopening mid-turn can replay it from its user_message. Deltas are one event per token, so
-   * a long turn easily exceeds maxBufferSize.
+   * Evicts old buffer entries, but keeps the whole running turn (up to maxTurnBufferSize) so a
+   * client reopening mid-turn can replay it from its user_message. Consecutive text/thinking deltas
+   * are coalesced into a single entry, so maxBufferSize covers long turns without overflowing.
    */
   private trimBuffer(session: ManagedSession): void {
     const events = session.events;
     const excess = events.length - this.maxBufferSize;
     if (excess <= 0) return;
     let drop = 0;
-    while (drop < excess && events[drop].seq < session.currentTurnStartSeq) drop++;
+    while (drop < excess && events[drop].firstSeq < session.currentTurnStartSeq) drop++;
     drop = Math.max(drop, events.length - this.maxTurnBufferSize);
     if (drop > 0) events.splice(0, drop);
   }
@@ -306,7 +333,30 @@ export class SessionManager {
       timestamp: new Date().toISOString(),
       event,
     };
-    session.events.push(seqEvent);
+    if (event.type === 'text_delta' || event.type === 'thinking_delta') {
+      const prev = session.events[session.events.length - 1];
+      if (
+        prev &&
+        prev.event.event.type === event.type &&
+        prev.firstSeq >= session.currentTurnStartSeq
+      ) {
+        const mergedText = prev.event.event.text + event.text;
+        prev.event = {
+          seq: seqEvent.seq,
+          timestamp: prev.event.timestamp,
+          event: { type: event.type, text: mergedText },
+        };
+        prev.endOffsets!.push(mergedText.length);
+      } else {
+        session.events.push({
+          firstSeq: seqEvent.seq,
+          event: { ...seqEvent, event: { ...event } },
+          endOffsets: [event.text.length],
+        });
+      }
+    } else {
+      session.events.push({ firstSeq: seqEvent.seq, event: seqEvent });
+    }
     this.trimBuffer(session);
     for (const listener of session.listeners) {
       listener(seqEvent);
@@ -333,8 +383,12 @@ export class SessionManager {
     const session = this.sessions.get(sessionId);
     if (!session) throw new SessionNotFoundError(sessionId);
     const proc = this.ensureProcess(session);
+    if (session.status === 'running') {
+      console.warn(`[stream] ${session.sessionId}: user_message sent while turn is still running`);
+    }
     session.currentTurnStartSeq = session.nextSeq;
     session.status = 'running';
+    session.warnedIdleEventTypes.clear();
     this.pushEvent(session, {
       type: 'user_message',
       text,
@@ -424,15 +478,31 @@ export class SessionManager {
     const session = this.sessions.get(sessionId);
     if (!session) throw new SessionNotFoundError(sessionId);
 
-    const oldest = session.events[0]?.seq;
+    const oldest = session.events[0]?.firstSeq;
     if (oldest !== undefined && sinceSeq < oldest - 1) {
       console.warn(
         `[stream] ${sessionId}: replay gap, client sinceSeq=${sinceSeq} but buffer starts at ${oldest}`,
       );
     }
-    for (const ev of session.events) {
-      if (ev.seq > sinceSeq) {
-        listener(ev);
+    for (const entry of session.events) {
+      if (entry.event.seq <= sinceSeq) continue;
+      if (entry.endOffsets && sinceSeq >= entry.firstSeq) {
+        const startOffset = entry.endOffsets[sinceSeq - entry.firstSeq];
+        const ev = entry.event.event;
+        if (ev.type === 'text_delta' || ev.type === 'thinking_delta') {
+          const remaining = ev.text.slice(startOffset);
+          if (remaining.length > 0) {
+            listener({
+              seq: entry.event.seq,
+              timestamp: entry.event.timestamp,
+              event: { type: ev.type, text: remaining },
+            });
+          }
+        } else {
+          listener(entry.event);
+        }
+      } else {
+        listener(entry.event);
       }
     }
 

@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -90,7 +90,8 @@ describe('SessionManager', () => {
     const replayed: SequencedEvent[] = [];
     const unsub2 = sm.subscribe(session.sessionId, 2, (ev) => replayed.push(ev));
     unsub2();
-    expect(replayed.map((e) => e.seq)).toEqual([3, 4, 5]);
+    expect(replayed.map((e) => e.seq)).toEqual([4, 5]);
+    expect(replayed[0].event).toEqual({ type: 'text_delta', text: 'AB' });
 
     // Re-attaching after turn completes returns resumeFromSeq === latestSeq so history is not duplicated
     const reattachedIdle = await sm.createSession({
@@ -205,18 +206,196 @@ describe('SessionManager', () => {
     sm.sendMessage(sessionId, 'old turn');
     adapter.lastProcess!.emit({ type: 'turn_complete' });
     sm.sendMessage(sessionId, 'long turn');
-    for (let i = 0; i < 50; i++) adapter.lastProcess!.emit({ type: 'text_delta', text: `t${i} ` });
+    for (let i = 0; i < 50; i++) {
+      adapter.lastProcess!.emit({ type: 'tool_use', id: `t${i}`, name: 'Read', input: {} });
+    }
 
     const seen: SequencedEvent[] = [];
     sm.subscribe(sessionId, 0, (ev) => seen.push(ev));
     expect(seen.some((e) => e.event.type === 'user_message' && e.event.text === 'old turn')).toBe(false);
     expect(seen[0].event).toEqual({ type: 'user_message', text: 'long turn' });
-    expect(seen.filter((e) => e.event.type === 'text_delta')).toHaveLength(50);
+    expect(seen.filter((e) => e.event.type === 'tool_use')).toHaveLength(50);
 
-    for (let i = 0; i < 100; i++) adapter.lastProcess!.emit({ type: 'text_delta', text: 'x' });
+    for (let i = 0; i < 100; i++) {
+      adapter.lastProcess!.emit({ type: 'tool_use', id: `c${i}`, name: 'Read', input: {} });
+    }
     const capped: SequencedEvent[] = [];
     sm.subscribe(sessionId, 0, (ev) => capped.push(ev));
     expect(capped).toHaveLength(100);
     sm.shutdownAll();
+  });
+
+  it('coalesces consecutive text_delta and thinking_delta runs without replay gaps', async () => {
+    const adapter = new FakeAdapter();
+    const sm = new SessionManager(
+      { claude: adapter, agy: adapter },
+      { maxBufferSize: 20, maxTurnBufferSize: 20 },
+    );
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const { sessionId } = await sm.createSession({ agent: 'claude', cwd: tmpDir });
+      sm.sendMessage(sessionId, 'long stream');
+
+      let expectedThinking = '';
+      for (let i = 0; i < 500; i++) {
+        const chunk = `h${i},`;
+        expectedThinking += chunk;
+        adapter.lastProcess!.emit({ type: 'thinking_delta', text: chunk });
+      }
+      let expectedText = '';
+      for (let i = 0; i < 500; i++) {
+        const chunk = `t${i},`;
+        expectedText += chunk;
+        adapter.lastProcess!.emit({ type: 'text_delta', text: chunk });
+      }
+      adapter.lastProcess!.emit({ type: 'turn_complete' });
+
+      const replayed: SequencedEvent[] = [];
+      sm.subscribe(sessionId, 0, (ev) => replayed.push(ev));
+
+      expect(warnSpy).not.toHaveBeenCalled();
+      expect(replayed.map((e) => e.event.type)).toEqual([
+        'user_message',
+        'status_change',
+        'thinking_delta',
+        'text_delta',
+        'turn_complete',
+      ]);
+      expect(replayed[2].event).toEqual({ type: 'thinking_delta', text: expectedThinking });
+      expect(replayed[3].event).toEqual({ type: 'text_delta', text: expectedText });
+      sm.shutdownAll();
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
+
+  it('replays only the unseen suffix when reconnecting mid-run and nothing at latestSeq', async () => {
+    const adapter = new FakeAdapter();
+    const sm = new SessionManager({ claude: adapter, agy: adapter });
+    const { sessionId } = await sm.createSession({ agent: 'claude', cwd: tmpDir });
+    const live: SequencedEvent[] = [];
+    sm.subscribe(sessionId, 0, (ev) => live.push(ev));
+
+    sm.sendMessage(sessionId, 'hi'); // seq 1=user_message, 2=status_change
+    adapter.lastProcess!.emit({ type: 'text_delta', text: 'ab' }); // seq 3
+    adapter.lastProcess!.emit({ type: 'text_delta', text: 'cd' }); // seq 4
+    adapter.lastProcess!.emit({ type: 'text_delta', text: 'ef' }); // seq 5
+    adapter.lastProcess!.emit({ type: 'text_delta', text: 'gh' }); // seq 6
+
+    // Live listener received individual unmutated delta events
+    expect(live.slice(2).map((e) => e.event)).toEqual([
+      { type: 'text_delta', text: 'ab' },
+      { type: 'text_delta', text: 'cd' },
+      { type: 'text_delta', text: 'ef' },
+      { type: 'text_delta', text: 'gh' },
+    ]);
+
+    // Reconnect after seq 3: should get only 'cdefgh' with seq 6
+    const from3: SequencedEvent[] = [];
+    sm.subscribe(sessionId, 3, (ev) => from3.push(ev));
+    expect(from3).toHaveLength(1);
+    expect(from3[0].seq).toBe(6);
+    expect(from3[0].event).toEqual({ type: 'text_delta', text: 'cdefgh' });
+
+    // Reconnect after seq 4: should get only 'efgh' with seq 6
+    const from4: SequencedEvent[] = [];
+    sm.subscribe(sessionId, 4, (ev) => from4.push(ev));
+    expect(from4).toHaveLength(1);
+    expect(from4[0].seq).toBe(6);
+    expect(from4[0].event).toEqual({ type: 'text_delta', text: 'efgh' });
+
+    // Reconnect at lastSeq (6): replays nothing
+    const from6: SequencedEvent[] = [];
+    sm.subscribe(sessionId, 6, (ev) => from6.push(ev));
+    expect(from6).toEqual([]);
+    sm.shutdownAll();
+  });
+
+  it('does not coalesce across different delta types, tool_use, or turn boundaries', async () => {
+    const adapter = new FakeAdapter();
+    const sm = new SessionManager({ claude: adapter, agy: adapter });
+    const { sessionId } = await sm.createSession({ agent: 'claude', cwd: tmpDir });
+
+    sm.sendMessage(sessionId, 'turn 1');
+    adapter.lastProcess!.emit({ type: 'thinking_delta', text: 'T1' });
+    adapter.lastProcess!.emit({ type: 'text_delta', text: 'A1' });
+    adapter.lastProcess!.emit({ type: 'tool_use', id: 'tu-1', name: 'bash', input: { cmd: 'ls' } });
+    adapter.lastProcess!.emit({ type: 'text_delta', text: 'A2' });
+    adapter.lastProcess!.emit({ type: 'turn_complete' });
+
+    sm.sendMessage(sessionId, 'turn 2');
+    adapter.lastProcess!.emit({ type: 'text_delta', text: 'B1' });
+    adapter.lastProcess!.emit({ type: 'text_delta', text: 'B2' });
+
+    const replayed: SequencedEvent[] = [];
+    sm.subscribe(sessionId, 0, (ev) => replayed.push(ev));
+    expect(replayed.map((e) => e.event.type)).toEqual([
+      'user_message',
+      'status_change',
+      'thinking_delta',
+      'text_delta',
+      'tool_use',
+      'text_delta',
+      'turn_complete',
+      'user_message',
+      'status_change',
+      'text_delta',
+    ]);
+    expect(replayed[2].event).toEqual({ type: 'thinking_delta', text: 'T1' });
+    expect(replayed[3].event).toEqual({ type: 'text_delta', text: 'A1' });
+    expect(replayed[5].event).toEqual({ type: 'text_delta', text: 'A2' });
+    expect(replayed[9].event).toEqual({ type: 'text_delta', text: 'B1B2' });
+    sm.shutdownAll();
+  });
+
+  it('warns on unexpected turn_complete, idle content events, and sendMessage while running', async () => {
+    const adapter = new FakeAdapter();
+    const sm = new SessionManager({ claude: adapter, agy: adapter });
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const { sessionId } = await sm.createSession({ agent: 'claude', cwd: tmpDir });
+      sm.sendMessage(sessionId, 'first');
+      const proc = adapter.lastProcess!;
+
+      // sendMessage while still running
+      sm.sendMessage(sessionId, 'second');
+      expect(warnSpy).toHaveBeenCalledWith(
+        expect.stringContaining('user_message sent while turn is still running'),
+      );
+
+      proc.emit({ type: 'turn_complete' });
+      warnSpy.mockClear();
+
+      // unexpected turn_complete while idle
+      proc.emit({ type: 'turn_complete' });
+      expect(warnSpy).toHaveBeenCalledWith(
+        expect.stringContaining('unexpected turn_complete while status=idle'),
+      );
+
+      // unexpected content delta while idle
+      proc.emit({ type: 'text_delta', text: 'stray' });
+      expect(warnSpy).toHaveBeenCalledWith(
+        expect.stringContaining('unexpected text_delta while status=idle'),
+      );
+
+      proc.emit({ type: 'thinking_delta', text: 'stray' });
+      expect(warnSpy).toHaveBeenCalledWith(
+        expect.stringContaining('unexpected thinking_delta while status=idle'),
+      );
+
+      proc.emit({ type: 'tool_use', id: 'tu-idle', name: 'bash', input: {} });
+      expect(warnSpy).toHaveBeenCalledWith(
+        expect.stringContaining('unexpected tool_use while status=idle'),
+      );
+
+      proc.emit({ type: 'user_message', text: 'echo' });
+      expect(warnSpy).toHaveBeenCalledWith(
+        expect.stringContaining('unexpected user_message from adapter'),
+      );
+
+      sm.shutdownAll();
+    } finally {
+      warnSpy.mockRestore();
+    }
   });
 });

@@ -67,6 +67,7 @@ export function ChatScreen({
   const [messages, setMessages] = useState<ChatMessage[]>(initialMessages);
   const [copiedChat, setCopiedChat] = useState(false);
   const [running, setRunning] = useState(false);
+  const runningRef = useRef(false);
   const [queuedMessages, setQueuedMessages] = useState<QueuedComposerMessage[]>([]);
   const [showTerminal, setShowTerminal] = useState(false);
   const [streamStatus, setStreamStatus] = useState<StreamConnectionStatus>('connecting');
@@ -77,7 +78,7 @@ export function ChatScreen({
   /** Seq of the user_message replayed when reopening a chat mid-turn (see resumeFromSeq). */
   const resumeUserSeqRef = useRef(initialSinceSeq + 1);
   const latestAssistantTextRef = useRef('');
-  const startNewAssistantRef = useRef(true);
+  const startNewAssistantRef = useRef(false);
   const queuedRef = useRef<QueuedComposerMessage[]>([]);
   const pendingInterruptSendRef = useRef(false);
   const sendNowRef = useRef<(text: string, images?: ImageAttachment[]) => Promise<void>>(async () => {});
@@ -90,6 +91,7 @@ export function ChatScreen({
     const conn = client.connectStream(sessionId, lastSeqRef.current, {
       onStatus: setStreamStatus,
       onSessionLost: () => {
+        runningRef.current = false;
         setRunning(false);
         setErrorBanner('Daemon restarted — go back and reopen the chat to resume.');
       },
@@ -98,7 +100,10 @@ export function ChatScreen({
         lastSeqRef.current = seqEv.seq;
         const ev = seqEv.event;
         if (ev.type === 'user_message') {
-          startNewAssistantRef.current = true;
+          const isRunning = runningRef.current;
+          if (!isRunning) {
+            startNewAssistantRef.current = true;
+          }
           const evNorm = normalizeUserTextForDedup(ev.text);
           setMessages((prev) => {
             // Dedup against any trailing run of consecutive user messages
@@ -119,6 +124,16 @@ export function ChatScreen({
               normalizeUserTextForDedup(prev[lastUser].text) === evNorm
             ) {
               return prev.slice(0, lastUser + 1);
+            }
+            // Dedup duplicate user_message for the currently running turn without dropping the
+            // active assistant bubble.
+            if (
+              isRunning &&
+              lastUser >= 0 &&
+              lastUser < prev.length - 1 &&
+              normalizeUserTextForDedup(prev[lastUser].text) === evNorm
+            ) {
+              return prev;
             }
             return [
               ...prev,
@@ -143,6 +158,7 @@ export function ChatScreen({
         };
 
         if (ev.type === 'status_change') {
+          runningRef.current = ev.status === 'running';
           setRunning(ev.status === 'running');
           if (ev.status === 'running') {
             setErrorBanner(null);
@@ -153,12 +169,14 @@ export function ChatScreen({
           return;
         }
         if (ev.type === 'error') {
+          runningRef.current = false;
           setRunning(false);
           setErrorBanner(ev.message);
           dispatchQueuedIfIdle();
           return;
         }
         if (ev.type === 'turn_complete') {
+          runningRef.current = false;
           setRunning(false);
           startNewAssistantRef.current = true;
           onTurnComplete?.();
@@ -181,6 +199,8 @@ export function ChatScreen({
           dispatchQueuedIfIdle();
           return;
         }
+
+        if (ev.type === 'session_started') return;
 
         // Decide outside the updater: React may run updaters lazily or twice, so they must not
         // read or mutate refs.
