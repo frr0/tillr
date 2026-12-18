@@ -188,6 +188,69 @@ rl.on('line', (line) => {
     ]);
   });
 
+  it('inserts paragraph breaks between consecutive Claude text steps in the same turn', async () => {
+    const fakeScript = path.join(tmpDir, 'fake-claude-multistep.mjs');
+    await fs.writeFile(
+      fakeScript,
+      `#!/usr/bin/env node
+import readline from 'node:readline';
+
+const rl = readline.createInterface({ input: process.stdin });
+rl.on('line', () => {
+  process.stdout.write(JSON.stringify({ type: 'stream_event', event: { type: 'message_start' } }) + '\\n');
+  process.stdout.write(JSON.stringify({
+    type: 'stream_event',
+    event: { type: 'content_block_delta', delta: { type: 'text_delta', text: 'Step one done.' } },
+  }) + '\\n');
+  process.stdout.write(JSON.stringify({
+    type: 'assistant',
+    message: {
+      content: [
+        { type: 'text', text: 'Step one done.' },
+        { type: 'tool_use', id: 't1', name: 'Bash', input: { command: 'echo 1' } },
+      ],
+    },
+  }) + '\\n');
+  process.stdout.write(JSON.stringify({
+    type: 'user',
+    message: { content: [{ type: 'tool_result', tool_use_id: 't1', content: '1' }] },
+  }) + '\\n');
+  process.stdout.write(JSON.stringify({ type: 'stream_event', event: { type: 'message_start' } }) + '\\n');
+  process.stdout.write(JSON.stringify({
+    type: 'stream_event',
+    event: { type: 'content_block_delta', delta: { type: 'text_delta', text: 'Step two done.' } },
+  }) + '\\n');
+  process.stdout.write(JSON.stringify({
+    type: 'assistant',
+    message: { content: [{ type: 'text', text: 'Step two done.' }] },
+  }) + '\\n');
+  process.stdout.write(JSON.stringify({ type: 'result', subtype: 'success', session_id: 'conv-ms' }) + '\\n');
+});
+`,
+      { mode: 0o755 },
+    );
+
+    const adapter = new ClaudeAdapter();
+    const proc = adapter.spawn({ cwd: tmpDir, binary: fakeScript });
+    const events: StreamEventPayload[] = [];
+    const done = new Promise<void>((resolve) => {
+      proc.onEvent((ev) => {
+        events.push(ev);
+        if (ev.type === 'turn_complete') resolve();
+      });
+    });
+
+    proc.sendUserMessage('do both steps');
+    await done;
+    proc.kill();
+
+    const fullText = events
+      .filter((e): e is Extract<StreamEventPayload, { type: 'text_delta' }> => e.type === 'text_delta')
+      .map((e) => e.text)
+      .join('');
+    expect(fullText).toBe('Step one done.\n\nStep two done.');
+  });
+
   it('speaks agy 1.5.30 event-keyed stream-json protocol on stdin and stdout', async () => {
     const fakeAgy = path.join(tmpDir, 'fake-agy.mjs');
     await fs.writeFile(

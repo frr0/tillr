@@ -174,11 +174,35 @@ pub struct ImageAttachment {
     pub data_base64: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QueuedMessageItem {
+    pub id: String,
+    #[serde(default)]
+    pub text: String,
+    #[serde(default)]
+    pub images: Option<Vec<ImageAttachment>>,
+    #[serde(default)]
+    pub created_at: String,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum MessageRole {
     User,
     Assistant,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "lowercase")]
+pub enum MessagePart {
+    Text {
+        text: String,
+    },
+    Tool {
+        #[serde(rename = "toolId")]
+        tool_id: String,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -194,6 +218,8 @@ pub struct ChatMessage {
     pub thinking: Option<String>,
     #[serde(default)]
     pub tool_calls: Option<Vec<ToolCallBlock>>,
+    #[serde(default)]
+    pub parts: Option<Vec<MessagePart>>,
     #[serde(default)]
     pub question_options: Option<Vec<QuestionOption>>,
     #[serde(default)]
@@ -253,6 +279,8 @@ pub enum StreamEventPayload {
     Error { message: String },
     #[serde(rename = "status_change")]
     StatusChange { status: SessionStatus },
+    #[serde(rename = "queue_updated")]
+    QueueUpdated { queue: Vec<QueuedMessageItem> },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -309,6 +337,8 @@ pub struct CreateSessionResponse {
     pub safe_mode: Option<bool>,
     #[serde(default)]
     pub enabled_mcps: Option<Vec<String>>,
+    #[serde(default)]
+    pub queued_messages: Option<Vec<QueuedMessageItem>>,
 }
 
 #[derive(Debug, Clone, Default, Serialize)]

@@ -1,0 +1,115 @@
+import { describe, it, expect, vi } from 'vitest';
+import { render, screen, fireEvent, within } from '@testing-library/react';
+import { NewChatPage } from '../src/screens/NewChatPage';
+import { ChatsDrawer } from '../src/components/ChatsDrawer';
+
+describe('Desktop-style NewChatPage & ChatsDrawer', () => {
+  const projects = [
+    { name: 'app1', path: '/home/francesco/Progetti/app1' },
+    { name: 'app2', path: '/home/francesco/Progetti/app2' },
+  ];
+
+  const conversations = [
+    {
+      id: 'c1',
+      agent: 'agy' as const,
+      title: 'Refactor auth middleware',
+      cwd: '/home/francesco/Progetti/app1',
+      updatedAt: '2026-12-14T10:00:00Z',
+      running: true,
+    },
+    {
+      id: 'c2',
+      agent: 'claude' as const,
+      title: 'Add unit tests',
+      cwd: '/home/francesco/Progetti/app2',
+      updatedAt: '2026-12-14T09:00:00Z',
+      running: false,
+    },
+  ];
+
+  it('opens drawer when tapping the top-left H logo and starts a chat directly from the composer', () => {
+    const onOpenDrawer = vi.fn();
+    const onStartChat = vi.fn();
+
+    render(
+      <NewChatPage
+        projects={projects}
+        loading={false}
+        onOpenDrawer={onOpenDrawer}
+        onRefresh={() => {}}
+        onOpenSettings={() => {}}
+        onStartChat={onStartChat}
+      />,
+    );
+
+    // Top-left H logo opens the chats drawer
+    fireEvent.click(screen.getByRole('button', { name: /open chats/i }));
+    expect(onOpenDrawer).toHaveBeenCalledTimes(1);
+
+    // Pick project folder app2
+    fireEvent.click(screen.getByRole('button', { name: /select project folder/i }));
+    const folderDialog = screen.getByRole('dialog', { name: /project folder/i });
+    fireEvent.click(within(folderDialog).getByRole('button', { name: 'app2' }));
+
+    // Pick claude agent + Lite preset
+    fireEvent.click(screen.getByRole('button', { name: /^claude$/i }));
+    fireEvent.click(screen.getByRole('button', { name: /launch options/i }));
+    fireEvent.click(screen.getByRole('button', { name: /^lite$/i }));
+
+    // Type prompt and send
+    const input = screen.getByPlaceholderText(/message agent/i);
+    fireEvent.change(input, { target: { value: 'Fix the failing tests' } });
+    fireEvent.click(screen.getByRole('button', { name: /^send$/i }));
+
+    expect(onStartChat).toHaveBeenCalledWith(
+      {
+        agent: 'claude',
+        cwd: '/home/francesco/Progetti/app2',
+        permissionMode: 'auto',
+        effort: 'low',
+        disableSkills: true,
+        enabledMcps: [],
+      },
+      'Fix the failing tests',
+      undefined,
+    );
+  });
+
+  it('filters chats in ChatsDrawer, opens a conversation, and triggers New Chat', () => {
+    const onOpenConversation = vi.fn();
+    const onNewChat = vi.fn();
+    const onClose = vi.fn();
+
+    render(
+      <ChatsDrawer
+        open={true}
+        conversations={conversations}
+        loading={false}
+        onClose={onClose}
+        onNewChat={onNewChat}
+        onOpenConversation={onOpenConversation}
+        onRefresh={() => {}}
+        onOpenSettings={() => {}}
+      />,
+    );
+
+    const drawer = screen.getByRole('dialog', { name: /^chats$/i });
+    expect(within(drawer).getByText('Refactor auth middleware')).toBeInTheDocument();
+    expect(within(drawer).getByText('Add unit tests')).toBeInTheDocument();
+
+    // Filter by claude
+    fireEvent.click(within(drawer).getByRole('button', { name: /^claude$/i }));
+    expect(within(drawer).queryByText('Refactor auth middleware')).not.toBeInTheDocument();
+    expect(within(drawer).getByText('Add unit tests')).toBeInTheDocument();
+
+    // Open conversation
+    fireEvent.click(within(drawer).getByText('Add unit tests'));
+    expect(onOpenConversation).toHaveBeenCalledWith(conversations[1]);
+    expect(onClose).toHaveBeenCalled();
+
+    // Click New Chat
+    fireEvent.click(within(drawer).getByRole('button', { name: /new chat/i }));
+    expect(onNewChat).toHaveBeenCalledTimes(1);
+  });
+});

@@ -62,6 +62,11 @@ export function spawnStreamJsonProcess(
   const splitter = new NdjsonLineSplitter();
   let sawTextDelta = false;
   let sawThinkingDelta = false;
+  let emittedTextInTurn = false;
+  let textBlockBoundary = false;
+  let lastTextTrailingNewlines = 0;
+  let emittedThinkingInTurn = false;
+  let thinkingBlockBoundary = false;
   let sawError = false;
   let closed = false;
   let stderrBuf = '';
@@ -73,6 +78,46 @@ export function spawnStreamJsonProcess(
   const emit = (ev: StreamEventPayload) => {
     if (ev.type === 'error') sawError = true;
     for (const cb of eventListeners) cb(ev);
+  };
+
+  const resetTurnTextState = () => {
+    sawTextDelta = false;
+    sawThinkingDelta = false;
+    emittedTextInTurn = false;
+    textBlockBoundary = false;
+    lastTextTrailingNewlines = 0;
+    emittedThinkingInTurn = false;
+    thinkingBlockBoundary = false;
+  };
+
+  const emitClaudeText = (text: string) => {
+    if (!text) return;
+    if (textBlockBoundary && emittedTextInTurn && !text.startsWith('\n')) {
+      const sep = lastTextTrailingNewlines >= 2 ? '' : lastTextTrailingNewlines === 1 ? '\n' : '\n\n';
+      if (sep) emit({ type: 'text_delta', text: sep });
+    }
+    textBlockBoundary = false;
+    emittedTextInTurn = true;
+    if (text.endsWith('\n\n')) {
+      lastTextTrailingNewlines = 2;
+    } else if (text === '\n') {
+      lastTextTrailingNewlines = Math.min(2, lastTextTrailingNewlines + 1);
+    } else if (text.endsWith('\n')) {
+      lastTextTrailingNewlines = 1;
+    } else {
+      lastTextTrailingNewlines = 0;
+    }
+    emit({ type: 'text_delta', text });
+  };
+
+  const emitClaudeThinking = (text: string) => {
+    if (!text) return;
+    if (thinkingBlockBoundary && emittedThinkingInTurn && !text.startsWith('\n')) {
+      emit({ type: 'thinking_delta', text: '\n\n' });
+    }
+    thinkingBlockBoundary = false;
+    emittedThinkingInTurn = true;
+    emit({ type: 'thinking_delta', text });
   };
 
   const runAgyOneShotSlash = (cmdText: string) => {
@@ -213,16 +258,24 @@ export function spawnStreamJsonProcess(
       if (inner.type === 'message_start') {
         sawTextDelta = false;
         sawThinkingDelta = false;
+        if (emittedTextInTurn) textBlockBoundary = true;
+        if (emittedThinkingInTurn) thinkingBlockBoundary = true;
+        return;
+      }
+      if (inner.type === 'content_block_start' && inner.content_block && typeof inner.content_block === 'object') {
+        const blockType = (inner.content_block as Record<string, unknown>).type;
+        if (blockType === 'text' && emittedTextInTurn) textBlockBoundary = true;
+        if (blockType === 'thinking' && emittedThinkingInTurn) thinkingBlockBoundary = true;
         return;
       }
       if (inner.type === 'content_block_delta' && inner.delta && typeof inner.delta === 'object') {
         const delta = inner.delta as Record<string, unknown>;
         if (delta.type === 'text_delta' && typeof delta.text === 'string') {
           sawTextDelta = true;
-          emit({ type: 'text_delta', text: delta.text });
+          emitClaudeText(delta.text);
         } else if (delta.type === 'thinking_delta' && typeof delta.thinking === 'string') {
           sawThinkingDelta = true;
-          emit({ type: 'thinking_delta', text: delta.thinking });
+          emitClaudeThinking(delta.thinking);
         }
       }
       return;
@@ -230,7 +283,7 @@ export function spawnStreamJsonProcess(
 
     if (type === 'text_delta' && typeof obj.text === 'string') {
       sawTextDelta = true;
-      emit({ type: 'text_delta', text: obj.text });
+      emitClaudeText(obj.text);
       return;
     }
 
@@ -240,10 +293,14 @@ export function spawnStreamJsonProcess(
       if (Array.isArray(content)) {
         for (const block of content as Record<string, unknown>[]) {
           if (block.type === 'text' && typeof block.text === 'string' && !sawTextDelta) {
-            emit({ type: 'text_delta', text: block.text });
+            emitClaudeText(block.text);
+            textBlockBoundary = true;
           } else if (block.type === 'thinking' && typeof block.thinking === 'string' && !sawThinkingDelta) {
-            emit({ type: 'thinking_delta', text: block.thinking });
+            emitClaudeThinking(block.thinking);
+            thinkingBlockBoundary = true;
           } else if (block.type === 'tool_use') {
+            if (emittedTextInTurn) textBlockBoundary = true;
+            if (emittedThinkingInTurn) thinkingBlockBoundary = true;
             const name = String(block.name ?? 'tool');
             const id = String(block.id ?? `tool-${Date.now()}`);
             emit({ type: 'tool_use', id, name, input: block.input ?? {} });
@@ -256,6 +313,8 @@ export function spawnStreamJsonProcess(
       }
       sawTextDelta = false;
       sawThinkingDelta = false;
+      if (emittedTextInTurn) textBlockBoundary = true;
+      if (emittedThinkingInTurn) thinkingBlockBoundary = true;
       return;
     }
 
@@ -277,8 +336,7 @@ export function spawnStreamJsonProcess(
     }
 
     if (type === 'result') {
-      sawTextDelta = false;
-      sawThinkingDelta = false;
+      resetTurnTextState();
       const convId =
         typeof obj.session_id === 'string'
           ? obj.session_id
@@ -382,8 +440,7 @@ export function spawnStreamJsonProcess(
     sendUserMessage(text: string, images?: ImageAttachment[]) {
       if (closed || child.stdin.destroyed || child.stdin.writableEnded) return;
       lastUserText = text;
-      sawTextDelta = false;
-      sawThinkingDelta = false;
+      resetTurnTextState();
       if (protocol === 'agy' && (!images || images.length === 0) && AGY_CLI_SLASH_CMD.test(text.trim())) {
         runAgyOneShotSlash(text.trim());
         return;

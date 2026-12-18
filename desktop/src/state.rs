@@ -289,12 +289,36 @@ pub enum AppAction {
     TurnCancelled(Result<bool, String>),
     ModelsLoaded(Result<ModelsResponse, String>),
     NotificationEvent(NotificationStreamEvent),
+    QueueSynced {
+        session_id: String,
+        result: Result<Vec<QueuedMessageItem>, String>,
+    },
 }
 
 #[derive(Debug, Clone)]
 pub struct QueuedMessage {
+    pub id: String,
     pub text: String,
     pub images: Vec<(ImageAttachment, usize)>,
+}
+
+impl QueuedMessage {
+    pub fn from_item(item: QueuedMessageItem) -> Self {
+        let images = item
+            .images
+            .unwrap_or_default()
+            .into_iter()
+            .map(|img| {
+                let len = img.data_base64.len() * 3 / 4;
+                (img, len)
+            })
+            .collect();
+        Self {
+            id: item.id,
+            text: item.text,
+            images,
+        }
+    }
 }
 
 pub struct HelmApp {
@@ -340,6 +364,9 @@ pub struct HelmApp {
     pub scroll_to_bottom: bool,
     pub scroll_to_top: bool,
     pub chat_scroll_delta: f32,
+    pub chat_scroll_offset: f32,
+    pub chat_max_scroll: f32,
+    pub chat_stick_to_bottom: bool,
     pub expanded_thinking: HashSet<String>,
     pub expanded_tools: HashSet<String>,
     pub show_all_details: bool,
@@ -358,6 +385,7 @@ pub struct HelmApp {
     pub home_folder_search: String,
     pub home_folder_popup_was_open: bool,
     pub open_home_folder_popup: bool,
+    pub show_home_options: bool,
     pub saw_v_press: bool,
     pub pasted_image_on_press: bool,
 
@@ -421,6 +449,9 @@ impl HelmApp {
             scroll_to_bottom: false,
             scroll_to_top: false,
             chat_scroll_delta: 0.0,
+            chat_scroll_offset: 0.0,
+            chat_max_scroll: 0.0,
+            chat_stick_to_bottom: true,
             expanded_thinking: HashSet::new(),
             expanded_tools: HashSet::new(),
             show_all_details: false,
@@ -438,6 +469,7 @@ impl HelmApp {
             home_folder_search: String::new(),
             home_folder_popup_was_open: false,
             open_home_folder_popup: false,
+            show_home_options: false,
             saw_v_press: false,
             pasted_image_on_press: false,
             modal: None,
@@ -781,11 +813,11 @@ impl HelmApp {
         match res {
             Ok(_) => {
                 self.right_sidebar.notif_status =
-                    Some((true, "Notifica di test inviata.".to_string()));
+                    Some((true, "Test notification sent.".to_string()));
             }
             Err(err) => {
                 self.right_sidebar.notif_status =
-                    Some((false, format!("notify-send non disponibile: {err}")));
+                    Some((false, format!("notify-send unavailable: {err}")));
             }
         }
     }
@@ -1245,18 +1277,44 @@ impl HelmApp {
             .as_ref()
             .map(|s| s.status == SessionStatus::Running)
             .unwrap_or(false)
+            || !self.queued_messages.is_empty()
         {
+            let Some(session_id) = self.active_session.as_ref().map(|s| s.session_id.clone())
+            else {
+                return;
+            };
             let raw_images: Vec<(ImageAttachment, usize)> =
                 std::mem::take(&mut self.pending_images);
+            let images: Vec<ImageAttachment> =
+                raw_images.iter().map(|(img, _)| img.clone()).collect();
+            let images_opt = if images.is_empty() {
+                None
+            } else {
+                Some(images)
+            };
             self.composer.clear();
             self.queued_messages.push(QueuedMessage {
-                text,
+                id: format!("pending-{}", Utc::now().timestamp_millis()),
+                text: text.clone(),
                 images: raw_images,
             });
             self.status_text = format!(
                 "Message queued ({}) · Ctrl+Enter to send immediately",
                 self.queued_messages.len()
             );
+            let client = self.client.clone();
+            let tx = self.action_tx.clone();
+            let repaint = self.repaint_ctx.clone();
+            self.rt.spawn(async move {
+                let result = client
+                    .enqueue_message(&session_id, text, images_opt)
+                    .await
+                    .map_err(|e| e.to_string());
+                let _ = tx.send(AppAction::QueueSynced { session_id, result });
+                if let Some(ctx) = repaint {
+                    ctx.request_repaint();
+                }
+            });
             return;
         }
         self.composer.clear();
@@ -1272,34 +1330,43 @@ impl HelmApp {
 
     /// Interrupts the running turn (if any) and sends the composer draft or next queued message immediately.
     pub fn interrupt_and_send_now(&mut self) {
+        let Some(session_id) = self.active_session.as_ref().map(|s| s.session_id.clone()) else {
+            return;
+        };
         let draft_text = self.composer.trim().to_string();
-        if !draft_text.is_empty() || !self.pending_images.is_empty() {
-            let raw_images: Vec<(ImageAttachment, usize)> =
-                std::mem::take(&mut self.pending_images);
-            self.composer.clear();
-            self.queued_messages.insert(
-                0,
-                QueuedMessage {
-                    text: draft_text,
-                    images: raw_images,
-                },
-            );
-        }
-        if self.queued_messages.is_empty() {
+        let has_draft = !draft_text.is_empty() || !self.pending_images.is_empty();
+        if !has_draft && self.queued_messages.is_empty() {
             return;
         }
-        let is_running = self
-            .active_session
-            .as_ref()
-            .map(|s| s.status == SessionStatus::Running)
-            .unwrap_or(false);
-        if is_running {
-            self.pending_interrupt_send = true;
-            self.cancel_active_turn();
-            self.status_text = "Interrupting turn to send message immediately...".to_string();
+        let (text_opt, images_opt) = if has_draft {
+            let images: Vec<ImageAttachment> =
+                self.pending_images.drain(..).map(|(img, _)| img).collect();
+            self.composer.clear();
+            (
+                Some(draft_text),
+                if images.is_empty() {
+                    None
+                } else {
+                    Some(images)
+                },
+            )
         } else {
-            self.dispatch_next_queued();
-        }
+            (None, None)
+        };
+        self.status_text = "Interrupting turn to send message immediately...".to_string();
+        let client = self.client.clone();
+        let tx = self.action_tx.clone();
+        let repaint = self.repaint_ctx.clone();
+        self.rt.spawn(async move {
+            let result = client
+                .interrupt_and_send(&session_id, text_opt, images_opt)
+                .await
+                .map_err(|e| e.to_string());
+            let _ = tx.send(AppAction::QueueSynced { session_id, result });
+            if let Some(ctx) = repaint {
+                ctx.request_repaint();
+            }
+        });
     }
 
     pub fn remove_queued_message(&mut self, idx: usize) {
@@ -1313,6 +1380,24 @@ impl HelmApp {
         }
         if self.queued_messages.is_empty() {
             self.pending_interrupt_send = false;
+        }
+        if !removed.id.starts_with("pending-")
+            && let Some(session_id) = self.active_session.as_ref().map(|s| s.session_id.clone())
+        {
+            let queue_id = removed.id;
+            let client = self.client.clone();
+            let tx = self.action_tx.clone();
+            let repaint = self.repaint_ctx.clone();
+            self.rt.spawn(async move {
+                let result = client
+                    .remove_queued_message(&session_id, &queue_id)
+                    .await
+                    .map_err(|e| e.to_string());
+                let _ = tx.send(AppAction::QueueSynced { session_id, result });
+                if let Some(ctx) = repaint {
+                    ctx.request_repaint();
+                }
+            });
         }
     }
 
@@ -1355,6 +1440,7 @@ impl HelmApp {
             images: images.clone(),
             thinking: None,
             tool_calls: None,
+            parts: None,
             question_options: None,
             created_at: Utc::now().to_rfc3339(),
         });
@@ -1619,7 +1705,7 @@ impl HelmApp {
                 if self.right_sidebar.testing_connection {
                     self.right_sidebar.testing_connection = false;
                     self.right_sidebar.connection_status =
-                        Some((true, format!("Connesso (v{ver})")));
+                        Some((true, format!("Connected (v{ver})")));
                 }
             }
             AppAction::HealthLoaded(Err(err)) => {
@@ -1762,6 +1848,12 @@ impl HelmApp {
                             self.terminal
                                 .adopt(&crate::terminal::folder_terminal_key(&s.cwd), &session_id);
                         }
+                        self.queued_messages = resp
+                            .queued_messages
+                            .unwrap_or_default()
+                            .into_iter()
+                            .map(QueuedMessage::from_item)
+                            .collect();
                         self.connect_stream(session_id, since_seq);
                         self.status_text = "Ready".to_string();
                         if let Some((text, raw_images)) = self.pending_initial_message.take() {
@@ -1773,10 +1865,6 @@ impl HelmApp {
                                 Some(images)
                             };
                             self.send_text_and_images(text, images_opt);
-                        } else if !self.queued_messages.is_empty()
-                            && resp.status != SessionStatus::Running
-                        {
-                            self.dispatch_next_queued();
                         } else if self.messages.is_empty() {
                             self.focus = Focus::Composer;
                             self.focus_composer = true;
@@ -1917,6 +2005,25 @@ impl HelmApp {
                     }
                 }
             }
+            AppAction::QueueSynced { session_id, result } => {
+                let is_active = self
+                    .active_session
+                    .as_ref()
+                    .map(|s| s.session_id == session_id)
+                    .unwrap_or(false);
+                if !is_active {
+                    return;
+                }
+                match result {
+                    Ok(items) => {
+                        self.queued_messages =
+                            items.into_iter().map(QueuedMessage::from_item).collect();
+                    }
+                    Err(err) => {
+                        self.status_text = format!("Queue sync failed: {err}");
+                    }
+                }
+            }
             AppAction::NotificationEvent(ev) => match ev {
                 NotificationStreamEvent::Snapshot { notifications } => {
                     self.unread_notifications =
@@ -1959,22 +2066,19 @@ impl HelmApp {
                     }
                     s.last_seq = event.seq;
                 }
-                let was_running = self
-                    .active_session
-                    .as_ref()
-                    .map(|s| s.status == SessionStatus::Running)
-                    .unwrap_or(false);
+                if let StreamEventPayload::QueueUpdated { ref queue } = event.event {
+                    self.queued_messages = queue
+                        .iter()
+                        .cloned()
+                        .map(QueuedMessage::from_item)
+                        .collect();
+                }
                 let refresh_convs = apply_stream_event(
                     &mut self.messages,
                     self.active_session.as_mut(),
                     &mut self.start_new_assistant,
                     &event,
                 );
-                let is_now_idle = self
-                    .active_session
-                    .as_ref()
-                    .map(|s| s.status == SessionStatus::Idle)
-                    .unwrap_or(false);
                 self.scroll_to_bottom = true;
                 if let StreamEventPayload::Error { ref message } = event.event {
                     self.status_text = format!("Agent error: {message}");
@@ -1983,12 +2087,6 @@ impl HelmApp {
                     self.status_text = "Ready".to_string();
                     self.fetch_conversations();
                     self.fetch_quota(true);
-                }
-                if (refresh_convs || (was_running && is_now_idle))
-                    && !self.pending_interrupt_send
-                    && !self.queued_messages.is_empty()
-                {
-                    self.dispatch_next_queued();
                 }
             }
             StreamSignal::Disconnected { session_id, reason } => {
@@ -2145,6 +2243,7 @@ pub fn apply_stream_event(
                 images: None,
                 thinking: None,
                 tool_calls: None,
+                parts: Some(Vec::new()),
                 question_options: None,
                 created_at: ts.to_string(),
             });
@@ -2191,6 +2290,7 @@ pub fn apply_stream_event(
                 images: images.clone(),
                 thinking: None,
                 tool_calls: None,
+                parts: None,
                 question_options: None,
                 created_at: ev.timestamp.clone(),
             });
@@ -2198,7 +2298,40 @@ pub fn apply_stream_event(
         }
         StreamEventPayload::TextDelta { text } => {
             let msg = ensure_assistant_message(messages, start_new_assistant, &ev.timestamp);
-            msg.text.push_str(text);
+            let parts = msg.parts.get_or_insert_with(|| {
+                if msg.text.is_empty() {
+                    Vec::new()
+                } else {
+                    vec![MessagePart::Text {
+                        text: msg.text.clone(),
+                    }]
+                }
+            });
+            let after_tool = matches!(parts.last(), Some(MessagePart::Tool { .. }));
+            if after_tool {
+                if !msg.text.is_empty() && !msg.text.ends_with('\n') && !text.starts_with('\n') {
+                    msg.text.push_str("\n\n");
+                }
+                msg.text.push_str(text);
+                let trimmed = text.trim_start_matches('\n');
+                if !trimmed.is_empty() {
+                    parts.push(MessagePart::Text {
+                        text: trimmed.to_string(),
+                    });
+                }
+            } else {
+                msg.text.push_str(text);
+                if let Some(MessagePart::Text { text: existing }) = parts.last_mut() {
+                    existing.push_str(text);
+                } else {
+                    let trimmed = text.trim_start_matches('\n');
+                    if !trimmed.is_empty() {
+                        parts.push(MessagePart::Text {
+                            text: trimmed.to_string(),
+                        });
+                    }
+                }
+            }
             false
         }
         StreamEventPayload::ThinkingDelta { text } => {
@@ -2216,6 +2349,18 @@ pub fn apply_stream_event(
                     input: input.clone(),
                     output: None,
                     status: ToolStatus::Running,
+                });
+                let parts = msg.parts.get_or_insert_with(|| {
+                    if msg.text.is_empty() {
+                        Vec::new()
+                    } else {
+                        vec![MessagePart::Text {
+                            text: msg.text.clone(),
+                        }]
+                    }
+                });
+                parts.push(MessagePart::Tool {
+                    tool_id: id.clone(),
                 });
             }
             false
@@ -2272,6 +2417,7 @@ pub fn apply_stream_event(
             }
             false
         }
+        StreamEventPayload::QueueUpdated { .. } => false,
     }
 }
 
@@ -2474,6 +2620,7 @@ mod tests {
                 images: None,
                 thinking: None,
                 tool_calls: None,
+                parts: None,
                 question_options: None,
                 created_at: String::new(),
             },
@@ -2484,6 +2631,7 @@ mod tests {
                 images: None,
                 thinking: None,
                 tool_calls: None,
+                parts: None,
                 question_options: None,
                 created_at: String::new(),
             },
@@ -2665,25 +2813,49 @@ mod tests {
         assert_eq!(app.queued_messages[0].text, "follow up");
         assert!(app.messages.is_empty());
 
-        // Turn completes -> queued message is automatically sent
+        // Daemon syncs queue_updated from another client or after dispatch
         app.handle_stream_signal(StreamSignal::Event {
             session_id: "s1".into(),
             event: SequencedEvent {
                 seq: 2,
                 timestamp: String::new(),
-                event: StreamEventPayload::TurnComplete {
-                    conversation_id: None,
-                    cost_usd: None,
+                event: StreamEventPayload::QueueUpdated {
+                    queue: vec![QueuedMessageItem {
+                        id: "q-remote".into(),
+                        text: "from apk".into(),
+                        images: None,
+                        created_at: String::new(),
+                    }],
+                },
+            },
+        });
+        assert_eq!(app.queued_messages.len(), 1);
+        assert_eq!(app.queued_messages[0].id, "q-remote");
+        assert_eq!(app.queued_messages[0].text, "from apk");
+
+        // Daemon dispatches queued item -> emits empty queue_updated + user_message
+        app.handle_stream_signal(StreamSignal::Event {
+            session_id: "s1".into(),
+            event: SequencedEvent {
+                seq: 3,
+                timestamp: String::new(),
+                event: StreamEventPayload::QueueUpdated { queue: vec![] },
+            },
+        });
+        app.handle_stream_signal(StreamSignal::Event {
+            session_id: "s1".into(),
+            event: SequencedEvent {
+                seq: 4,
+                timestamp: String::new(),
+                event: StreamEventPayload::UserMessage {
+                    text: "from apk".into(),
+                    images: None,
                 },
             },
         });
         assert!(app.queued_messages.is_empty());
         assert_eq!(app.messages.len(), 1);
-        assert_eq!(app.messages[0].text, "follow up");
-        assert_eq!(
-            app.active_session.as_ref().unwrap().status,
-            SessionStatus::Running
-        );
+        assert_eq!(app.messages[0].text, "from apk");
     }
 
     #[tokio::test]
@@ -2719,12 +2891,24 @@ mod tests {
 
         app.composer = "urgent change".into();
         app.interrupt_and_send_now();
-        assert!(app.pending_interrupt_send);
-        assert_eq!(app.queued_messages.len(), 1);
+        assert!(app.composer.is_empty());
 
-        // Once daemon confirms turn cancellation, queued message dispatches immediately
-        app.handle_action(AppAction::TurnCancelled(Ok(true)));
-        assert!(!app.pending_interrupt_send);
+        // Daemon responds with updated queue and streams user_message
+        app.handle_action(AppAction::QueueSynced {
+            session_id: "s1".into(),
+            result: Ok(vec![]),
+        });
+        app.handle_stream_signal(StreamSignal::Event {
+            session_id: "s1".into(),
+            event: SequencedEvent {
+                seq: 2,
+                timestamp: String::new(),
+                event: StreamEventPayload::UserMessage {
+                    text: "urgent change".into(),
+                    images: None,
+                },
+            },
+        });
         assert!(app.queued_messages.is_empty());
         assert_eq!(app.messages.len(), 1);
         assert_eq!(app.messages[0].text, "urgent change");
@@ -2760,10 +2944,62 @@ mod tests {
         assert!(!app.right_sidebar.testing_connection);
         assert_eq!(
             app.right_sidebar.connection_status,
-            Some((true, "Connesso (v0.2.0)".into()))
+            Some((true, "Connected (v0.2.0)".into()))
         );
 
         app.toggle_right_sidebar();
         assert!(!app.show_right_sidebar);
+    }
+
+    #[test]
+    fn stream_events_build_interleaved_parts_without_gluing_text() {
+        let mut msgs = Vec::new();
+        let mut start_new = true;
+        let events = vec![
+            StreamEventPayload::TextDelta {
+                text: "First step.".into(),
+            },
+            StreamEventPayload::ToolUse {
+                id: "t1".into(),
+                name: "Bash".into(),
+                input: serde_json::json!({ "command": "ls" }),
+            },
+            StreamEventPayload::ToolResult {
+                id: "t1".into(),
+                output: "ok".into(),
+                is_error: Some(false),
+            },
+            StreamEventPayload::TextDelta {
+                text: "Second step.".into(),
+            },
+        ];
+        for (idx, event) in events.into_iter().enumerate() {
+            apply_stream_event(
+                &mut msgs,
+                None,
+                &mut start_new,
+                &SequencedEvent {
+                    seq: (idx + 1) as u64,
+                    timestamp: String::new(),
+                    event,
+                },
+            );
+        }
+        assert_eq!(msgs.len(), 1);
+        assert_eq!(msgs[0].text, "First step.\n\nSecond step.");
+        assert_eq!(
+            msgs[0].parts,
+            Some(vec![
+                MessagePart::Text {
+                    text: "First step.".into()
+                },
+                MessagePart::Tool {
+                    tool_id: "t1".into()
+                },
+                MessagePart::Text {
+                    text: "Second step.".into()
+                },
+            ])
+        );
     }
 }

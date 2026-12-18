@@ -710,6 +710,26 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
     }
   });
 
+  const validateImages = (images: unknown): string | null => {
+    if (images === undefined) return null;
+    if (!Array.isArray(images) || images.length > 10) {
+      return 'Invalid images payload';
+    }
+    for (const img of images as Partial<ImageAttachment>[]) {
+      if (
+        !img ||
+        typeof img !== 'object' ||
+        typeof img.name !== 'string' ||
+        typeof img.mimeType !== 'string' ||
+        typeof img.dataBase64 !== 'string' ||
+        !img.mimeType.startsWith('image/')
+      ) {
+        return 'Invalid image attachment';
+      }
+    }
+    return null;
+  };
+
   app.post('/api/sessions/:id/messages', async (request, reply) => {
     const { id } = request.params as { id: string };
     const body = request.body as SendMessageRequest;
@@ -718,26 +738,70 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
     if (!body || (!hasText && !hasImages)) {
       return reply.code(400).send({ error: 'Message text or image is required' });
     }
-    if (body.images !== undefined) {
-      if (!Array.isArray(body.images) || body.images.length > 10) {
-        return reply.code(400).send({ error: 'Invalid images payload' });
-      }
-      for (const img of body.images as Partial<ImageAttachment>[]) {
-        if (
-          !img ||
-          typeof img !== 'object' ||
-          typeof img.name !== 'string' ||
-          typeof img.mimeType !== 'string' ||
-          typeof img.dataBase64 !== 'string' ||
-          !img.mimeType.startsWith('image/')
-        ) {
-          return reply.code(400).send({ error: 'Invalid image attachment' });
-        }
-      }
-    }
+    const imgErr = validateImages(body.images);
+    if (imgErr) return reply.code(400).send({ error: imgErr });
     try {
       sessionManager.sendMessage(id, body.text ?? '', body.images);
       return reply.code(202).send({ ok: true });
+    } catch (err) {
+      if (err instanceof SessionNotFoundError) {
+        return reply.code(404).send({ error: err.message });
+      }
+      if (err instanceof TooManySessionsError) {
+        return reply.code(429).send({ error: err.message });
+      }
+      throw err;
+    }
+  });
+
+  app.post('/api/sessions/:id/queue', async (request, reply) => {
+    const { id } = request.params as { id: string };
+    const body = request.body as SendMessageRequest;
+    const hasText = typeof body?.text === 'string' && body.text.trim().length > 0;
+    const hasImages = Array.isArray(body?.images) && body.images.length > 0;
+    if (!body || (!hasText && !hasImages)) {
+      return reply.code(400).send({ error: 'Message text or image is required' });
+    }
+    const imgErr = validateImages(body.images);
+    if (imgErr) return reply.code(400).send({ error: imgErr });
+    try {
+      const result = sessionManager.enqueueMessage(id, body.text ?? '', body.images);
+      return reply.code(202).send(result);
+    } catch (err) {
+      if (err instanceof SessionNotFoundError) {
+        return reply.code(404).send({ error: err.message });
+      }
+      if (err instanceof TooManySessionsError) {
+        return reply.code(429).send({ error: err.message });
+      }
+      throw err;
+    }
+  });
+
+  app.delete('/api/sessions/:id/queue/:queueId', async (request, reply) => {
+    const { id, queueId } = request.params as { id: string; queueId: string };
+    try {
+      const result = sessionManager.removeQueuedMessage(id, queueId);
+      return reply.code(200).send(result);
+    } catch (err) {
+      if (err instanceof SessionNotFoundError) {
+        return reply.code(404).send({ error: err.message });
+      }
+      throw err;
+    }
+  });
+
+  app.post('/api/sessions/:id/interrupt-send', async (request, reply) => {
+    const { id } = request.params as { id: string };
+    const body = (request.body as Partial<SendMessageRequest> | undefined) ?? {};
+    if (body.text !== undefined && typeof body.text !== 'string') {
+      return reply.code(400).send({ error: 'Invalid text' });
+    }
+    const imgErr = validateImages(body.images);
+    if (imgErr) return reply.code(400).send({ error: imgErr });
+    try {
+      const result = sessionManager.interruptAndSendNow(id, body.text, body.images);
+      return reply.code(202).send(result);
     } catch (err) {
       if (err instanceof SessionNotFoundError) {
         return reply.code(404).send({ error: err.message });

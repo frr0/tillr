@@ -398,4 +398,69 @@ describe('SessionManager', () => {
       warnSpy.mockRestore();
     }
   });
+
+  it('syncs queued messages across clients and auto-dispatches on turn_complete', async () => {
+    const adapter = new FakeAdapter();
+    const sm = new SessionManager({ claude: adapter, agy: adapter });
+    const { sessionId } = await sm.createSession({
+      agent: 'claude',
+      cwd: tmpDir,
+      conversationId: 'conv-queue-1',
+    });
+
+    const received: SequencedEvent[] = [];
+    sm.subscribe(sessionId, 0, (ev) => received.push(ev));
+
+    // When idle, enqueueMessage sends immediately
+    const first = sm.enqueueMessage(sessionId, 'first prompt');
+    expect(first.queued).toBe(false);
+    expect(first.queue).toEqual([]);
+    expect(adapter.lastProcess!.sentMessages).toEqual(['first prompt']);
+
+    // While running, enqueueMessage queues and broadcasts queue_updated
+    const q1 = sm.enqueueMessage(sessionId, 'queued one');
+    const q2 = sm.enqueueMessage(sessionId, 'queued two');
+    expect(q1.queued).toBe(true);
+    expect(q2.queued).toBe(true);
+    expect(q2.queue.map((q) => q.text)).toEqual(['queued one', 'queued two']);
+
+    // Re-attaching from another client (e.g. APK or Desktop) sees the current queue
+    const reattached = await sm.createSession({
+      agent: 'claude',
+      cwd: tmpDir,
+      conversationId: 'conv-queue-1',
+    });
+    expect(reattached.queuedMessages?.map((q) => q.text)).toEqual(['queued one', 'queued two']);
+
+    // Removing an item broadcasts updated queue
+    const rem = sm.removeQueuedMessage(sessionId, q1.item!.id);
+    expect(rem.removed).toBe(true);
+    expect(rem.queue.map((q) => q.text)).toEqual(['queued two']);
+
+    // Completing the turn auto-dispatches the remaining queued item
+    adapter.lastProcess!.emit({ type: 'turn_complete' });
+    expect(adapter.lastProcess!.sentMessages).toEqual(['first prompt', 'queued two']);
+    const queueEvents = received.filter((e) => e.event.type === 'queue_updated');
+    const lastQueueEv = queueEvents[queueEvents.length - 1];
+    expect(lastQueueEv.event.type === 'queue_updated' && lastQueueEv.event.queue).toEqual([]);
+    sm.shutdownAll();
+  });
+
+  it('interruptAndSendNow cancels the running turn and sends the next queued message immediately', async () => {
+    const adapter = new FakeAdapter();
+    const sm = new SessionManager({ claude: adapter, agy: adapter });
+    const { sessionId } = await sm.createSession({ agent: 'claude', cwd: tmpDir });
+
+    sm.sendMessage(sessionId, 'slow turn');
+    const firstProc = adapter.lastProcess!;
+    sm.enqueueMessage(sessionId, 'urgent follow-up');
+
+    const res = sm.interruptAndSendNow(sessionId);
+    expect(res.sent).toBe(true);
+    expect(res.queue).toEqual([]);
+    expect(firstProc.cancelled).toBe(true);
+    expect(adapter.lastProcess).not.toBe(firstProc);
+    expect(adapter.lastProcess!.sentMessages).toEqual(['urgent follow-up']);
+    sm.shutdownAll();
+  });
 });

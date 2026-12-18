@@ -1,7 +1,7 @@
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import type { ChatMessage, ConversationSummary, ToolCallBlock } from '@shellgui/shared';
+import type { ChatMessage, ConversationSummary, MessagePart, ToolCallBlock } from '@shellgui/shared';
 
 export function defaultAgyBrainDir(): string {
   return path.join(os.homedir(), '.gemini', 'antigravity-cli', 'brain');
@@ -276,9 +276,17 @@ export async function readAgyConversation(
         currentAssistant.text = currentAssistant.text
           ? `${currentAssistant.text}\n\n${item.content}`
           : item.content;
+        currentAssistant.parts ??= [];
+        const prevPart: MessagePart | undefined = currentAssistant.parts[currentAssistant.parts.length - 1];
+        if (prevPart && prevPart.type === 'text') {
+          prevPart.text = `${prevPart.text}\n\n${item.content}`;
+        } else {
+          currentAssistant.parts.push({ type: 'text', text: item.content });
+        }
       }
       if (Array.isArray(item.tool_calls)) {
         currentAssistant.toolCalls ??= [];
+        currentAssistant.parts ??= [];
         for (const tc of item.tool_calls as Record<string, unknown>[]) {
           const tcId = String(tc.id ?? `tc-${i}-${currentAssistant.toolCalls.length}`);
           const block: ToolCallBlock = {
@@ -288,6 +296,7 @@ export async function readAgyConversation(
             status: 'done',
           };
           currentAssistant.toolCalls.push(block);
+          currentAssistant.parts.push({ type: 'tool', toolId: tcId });
           toolMap.set(tcId, block);
         }
       }

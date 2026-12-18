@@ -7,15 +7,18 @@ import type {
   CreateSessionRequest,
   CreateSessionResponse,
   CreateTerminalRequest,
+  EnqueueMessageResponse,
   ExtensionsResponse,
   HealthResponse,
   ImageAttachment,
+  InterruptSendResponse,
   MarkNotificationsReadRequest,
   ModelsResponse,
   NotificationStreamEvent,
   NotificationsResponse,
   ProjectInfo,
   QuotaResponse,
+  RemoveQueuedResponse,
   SequencedEvent,
   SystemMetricsResponse,
   TerminalClientMessage,
@@ -318,6 +321,46 @@ export class ShellGuiClient {
       method: 'POST',
       body: JSON.stringify({ text, images }),
     });
+  }
+
+  enqueueMessage(
+    sessionId: string,
+    text: string,
+    images?: ImageAttachment[],
+  ): Promise<EnqueueMessageResponse> {
+    return this.request<EnqueueMessageResponse>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/queue`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ text, images }),
+      },
+    );
+  }
+
+  removeQueuedMessage(sessionId: string, queueId: string): Promise<RemoveQueuedResponse> {
+    return this.request<RemoveQueuedResponse>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/queue/${encodeURIComponent(queueId)}`,
+      {
+        method: 'DELETE',
+      },
+    );
+  }
+
+  interruptAndSend(
+    sessionId: string,
+    text?: string,
+    images?: ImageAttachment[],
+  ): Promise<InterruptSendResponse> {
+    return this.request<InterruptSendResponse>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/interrupt-send`,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          ...(text !== undefined ? { text } : {}),
+          ...(images && images.length > 0 ? { images } : {}),
+        }),
+      },
+    );
   }
 
   cancelTurn(sessionId: string): Promise<{ cancelled: boolean }> {

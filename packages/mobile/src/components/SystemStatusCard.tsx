@@ -28,7 +28,7 @@ function formatDuration(seconds: number): string {
   const days = Math.floor(s / 86400);
   const hours = Math.floor((s % 86400) / 3600);
   const mins = Math.floor((s % 3600) / 60);
-  if (days > 0) return `${days}g ${hours}h`;
+  if (days > 0) return `${days}d ${hours}h`;
   if (hours > 0) return `${hours}h ${mins}m`;
   return `${mins}m`;
 }
@@ -69,7 +69,7 @@ export function SystemStatusCard({ config }: SystemStatusCardProps) {
       setPriceInput((prev) => (showSettings ? prev : String(data.energy.pricePerKwh)));
       setOverheadInput((prev) => (showSettings ? prev : String(data.power.overheadWatts)));
     } catch (err) {
-      setError((err as Error).message || 'Impossibile leggere i dati del PC');
+      setError((err as Error).message || 'Unable to read PC data');
     } finally {
       setLoading(false);
     }
@@ -96,7 +96,7 @@ export function SystemStatusCard({ config }: SystemStatusCardProps) {
     const price = Number(priceInput.replace(',', '.'));
     const overhead = Number(overheadInput.replace(',', '.'));
     if (!Number.isFinite(price) || price < 0 || !Number.isFinite(overhead) || overhead < 0) {
-      setError('Inserisci valori numerici validi (>= 0).');
+      setError('Enter valid numeric values (>= 0).');
       return;
     }
     setSaving(true);
@@ -110,7 +110,7 @@ export function SystemStatusCard({ config }: SystemStatusCardProps) {
       setError(null);
       setShowSettings(false);
     } catch (err) {
-      setError((err as Error).message || 'Salvataggio fallito');
+      setError((err as Error).message || 'Save failed');
     } finally {
       setSaving(false);
     }
@@ -124,7 +124,7 @@ export function SystemStatusCard({ config }: SystemStatusCardProps) {
       setMetrics(updated);
       setError(null);
     } catch (err) {
-      setError((err as Error).message || 'Azzeramento fallito');
+      setError((err as Error).message || 'Reset failed');
     } finally {
       setSaving(false);
     }
@@ -132,10 +132,10 @@ export function SystemStatusCard({ config }: SystemStatusCardProps) {
 
   const powerSourceLabel =
     metrics?.power.source === 'battery-discharge'
-      ? 'Batteria'
+      ? 'Battery'
       : metrics?.power.source === 'apu-ppt'
         ? `APU ${metrics.power.apuWatts?.toFixed(1) ?? '?'}W + ${metrics.power.overheadWatts}W`
-        : 'Stima base';
+        : 'Base estimate';
 
   return (
     <div
@@ -146,7 +146,7 @@ export function SystemStatusCard({ config }: SystemStatusCardProps) {
         <div className="min-w-0">
           <div className="flex items-center gap-2">
             <Activity className="w-4 h-4 text-[#d97757] shrink-0" />
-            <span className="text-sm font-medium text-[#f4f3ee]">Stato PC & Consumi</span>
+            <span className="text-sm font-medium text-[#f4f3ee]">PC Status & Power</span>
           </div>
           {metrics && (
             <p className="text-[11px] font-mono text-zinc-500 truncate mt-0.5">
@@ -164,7 +164,7 @@ export function SystemStatusCard({ config }: SystemStatusCardProps) {
               }
               setShowSettings((v) => !v);
             }}
-            aria-label="Impostazioni tariffa"
+            aria-label="Rate settings"
             className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors ${
               showSettings
                 ? 'bg-[#d97757]/20 border-[#d97757]/40 text-[#e8967a]'
@@ -172,13 +172,13 @@ export function SystemStatusCard({ config }: SystemStatusCardProps) {
             }`}
           >
             <SlidersHorizontal className="w-3.5 h-3.5" />
-            Tariffa
+            Rate
           </button>
           <button
             type="button"
             onClick={() => void fetchMetrics()}
             disabled={loading}
-            aria-label="Aggiorna stato PC"
+            aria-label="Refresh PC status"
             className="inline-flex items-center gap-1 rounded-lg bg-[#2a2926] hover:bg-[#33322e] disabled:opacity-50 border border-white/[0.08] px-2.5 py-1.5 text-xs font-medium text-zinc-200"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin text-[#d97757]' : ''}`} />
@@ -199,7 +199,7 @@ export function SystemStatusCard({ config }: SystemStatusCardProps) {
         >
           <div className="grid grid-cols-2 gap-2.5">
             <div>
-              <label className="block text-[11px] text-zinc-400 mb-1">Tariffa (€/kWh)</label>
+              <label className="block text-[11px] text-zinc-400 mb-1">Rate (€/kWh)</label>
               <input
                 type="text"
                 inputMode="decimal"
@@ -209,7 +209,7 @@ export function SystemStatusCard({ config }: SystemStatusCardProps) {
               />
             </div>
             <div>
-              <label className="block text-[11px] text-zinc-400 mb-1">Overhead sistema (W)</label>
+              <label className="block text-[11px] text-zinc-400 mb-1">System overhead (W)</label>
               <input
                 type="text"
                 inputMode="decimal"
@@ -228,7 +228,7 @@ export function SystemStatusCard({ config }: SystemStatusCardProps) {
                 className="inline-flex items-center gap-1 rounded-lg bg-[#2a2926] hover:bg-[#33322e] border border-white/[0.06] px-2.5 py-1.5 text-[11px] text-zinc-300"
               >
                 <RotateCcw className="w-3 h-3" />
-                Azzera oggi
+                Reset today
               </button>
               <button
                 type="button"
@@ -237,7 +237,7 @@ export function SystemStatusCard({ config }: SystemStatusCardProps) {
                 className="inline-flex items-center gap-1 rounded-lg bg-[#2a2926] hover:bg-[#33322e] border border-white/[0.06] px-2.5 py-1.5 text-[11px] text-zinc-300"
               >
                 <RotateCcw className="w-3 h-3" />
-                Azzera mese
+                Reset month
               </button>
             </div>
             <button
@@ -245,14 +245,14 @@ export function SystemStatusCard({ config }: SystemStatusCardProps) {
               disabled={saving}
               className="rounded-lg bg-[#d97757] hover:bg-[#e08364] disabled:opacity-50 px-3 py-1.5 text-xs font-semibold text-white"
             >
-              {saving ? 'Salvo...' : 'Salva'}
+              {saving ? 'Saving...' : 'Save'}
             </button>
           </div>
         </form>
       )}
 
       {!metrics && !error && (
-        <p className="text-xs text-zinc-500 font-mono">Lettura sensori PC...</p>
+        <p className="text-xs text-zinc-500 font-mono">Reading PC sensors...</p>
       )}
 
       {metrics && (
@@ -262,7 +262,7 @@ export function SystemStatusCard({ config }: SystemStatusCardProps) {
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-1.5 text-xs font-medium text-zinc-300">
                 <Zap className="w-3.5 h-3.5 text-amber-400" />
-                <span>Potenza stimata</span>
+                <span>Estimated power</span>
               </div>
               <div className="text-right">
                 <span className="text-sm font-mono font-semibold text-[#f4f3ee]">
@@ -276,7 +276,7 @@ export function SystemStatusCard({ config }: SystemStatusCardProps) {
 
             <div className="grid grid-cols-2 gap-2">
               <div className="rounded-lg bg-[#21201e] border border-white/[0.04] p-2.5 text-center">
-                <div className="text-[11px] text-zinc-400">Oggi</div>
+                <div className="text-[11px] text-zinc-400">Today</div>
                 <div className="text-base font-mono font-semibold text-[#f4f3ee] mt-0.5">
                   {formatEur(metrics.energy.todayCostEur)}
                 </div>
@@ -285,7 +285,7 @@ export function SystemStatusCard({ config }: SystemStatusCardProps) {
                 </div>
               </div>
               <div className="rounded-lg bg-[#21201e] border border-white/[0.04] p-2.5 text-center">
-                <div className="text-[11px] text-zinc-400">Questo mese</div>
+                <div className="text-[11px] text-zinc-400">This month</div>
                 <div className="text-base font-mono font-semibold text-[#f4f3ee] mt-0.5">
                   {formatEur(metrics.energy.monthCostEur)}
                 </div>
@@ -296,8 +296,8 @@ export function SystemStatusCard({ config }: SystemStatusCardProps) {
             </div>
 
             <p className="text-[11px] font-mono text-zinc-500 text-center">
-              Proiezione 24/7: {formatEur(metrics.energy.projectedDayCostEur)}/g ·{' '}
-              {formatEur(metrics.energy.projectedMonthCostEur)}/mese ({metrics.energy.pricePerKwh}{' '}
+              Projection 24/7: {formatEur(metrics.energy.projectedDayCostEur)}/day ·{' '}
+              {formatEur(metrics.energy.projectedMonthCostEur)}/month ({metrics.energy.pricePerKwh}{' '}
               €/kWh)
             </p>
           </div>
@@ -381,7 +381,7 @@ export function SystemStatusCard({ config }: SystemStatusCardProps) {
                 ) : (
                   <Plug className="w-3.5 h-3.5 text-emerald-400" />
                 )}
-                <span>Alimentazione</span>
+                <span>Power supply</span>
               </div>
               {metrics.battery.present ? (
                 <>
@@ -394,11 +394,11 @@ export function SystemStatusCard({ config }: SystemStatusCardProps) {
                     </span>
                   </div>
                   <div className="text-[10px] font-mono text-zinc-500">
-                    {metrics.battery.acOnline ? 'AC collegato' : 'A batteria'}
+                    {metrics.battery.acOnline ? 'AC connected' : 'On battery'}
                   </div>
                 </>
               ) : (
-                <div className="text-xs font-mono text-zinc-300">AC diretto</div>
+                <div className="text-xs font-mono text-zinc-300">AC direct</div>
               )}
             </div>
           </div>
