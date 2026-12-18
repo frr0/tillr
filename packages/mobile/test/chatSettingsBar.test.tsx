@@ -4,7 +4,11 @@ import type { AgentType } from '@shellgui/shared';
 import type { ShellGuiClient } from '../src/api/client';
 import { ChatSettingsBar } from '../src/components/ChatSettingsBar';
 
-function setup(agent: AgentType, disabled = false) {
+function setup(
+  agent: AgentType,
+  disabled = false,
+  onSelectCommand?: (command: string, mode: 'send' | 'insert') => void,
+) {
   const listModels = vi.fn().mockResolvedValue({
     agent,
     plan: 'Claude Pro',
@@ -28,6 +32,7 @@ function setup(agent: AgentType, disabled = false) {
       initialChrome={false}
       disabled={disabled}
       onError={onError}
+      onSelectCommand={onSelectCommand}
     />,
   );
   return { listModels, getExtensions, updateSession, onError };
@@ -98,5 +103,38 @@ describe('ChatSettingsBar', () => {
     fireEvent.click(screen.getByRole('button', { name: /^apply$/i }));
     expect(updateSession).toHaveBeenLastCalledWith('s1', { enabledMcps: [] });
     expect(await screen.findByRole('button', { name: /mcp: off/i })).toBeInTheDocument();
+  });
+
+  it('opens quick commands sheet with claude-specific entries and dispatches send/insert', () => {
+    const onSelectCommand = vi.fn();
+    setup('claude', false, onSelectCommand);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Commands' }));
+    expect(screen.getByRole('dialog', { name: 'Quick commands' })).toBeInTheDocument();
+    expect(screen.getByText('/cost')).toBeInTheDocument();
+    expect(screen.getByText('/team-lead')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /\/usage/i }));
+    expect(onSelectCommand).toHaveBeenCalledWith('/usage', 'send');
+    expect(screen.queryByRole('dialog', { name: 'Quick commands' })).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Commands' }));
+    fireEvent.click(screen.getByRole('button', { name: /\/btw/i }));
+    expect(onSelectCommand).toHaveBeenCalledWith('/btw ', 'insert');
+    expect(screen.queryByRole('dialog', { name: 'Quick commands' })).not.toBeInTheDocument();
+  });
+
+  it('shows agy-specific quick commands and keeps Commands enabled while running', () => {
+    const onSelectCommand = vi.fn();
+    setup('agy', true, onSelectCommand);
+
+    const commandsBtn = screen.getByRole('button', { name: 'Commands' });
+    expect(commandsBtn).toBeEnabled();
+
+    fireEvent.click(commandsBtn);
+    expect(screen.getByRole('dialog', { name: 'Quick commands' })).toBeInTheDocument();
+    expect(screen.getByText('/boost')).toBeInTheDocument();
+    expect(screen.getByText('/teamwork')).toBeInTheDocument();
+    expect(screen.queryByText('/cost')).not.toBeInTheDocument();
   });
 });

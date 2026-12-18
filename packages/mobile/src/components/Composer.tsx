@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { ImageAttachment } from '@shellgui/shared';
 import { ArrowUp, ImagePlus, Square, X } from 'lucide-react';
 
@@ -12,6 +12,7 @@ interface ComposerProps {
   running: boolean;
   disabled?: boolean;
   queuedMessages?: QueuedComposerMessage[];
+  draftInsert?: { text: string; seq: number } | null;
   onSend: (text: string, images?: ImageAttachment[]) => void;
   onInterruptSend?: (text?: string, images?: ImageAttachment[]) => void;
   onRemoveQueued?: (id: string) => void;
@@ -64,6 +65,7 @@ export function Composer({
   running,
   disabled,
   queuedMessages = [],
+  draftInsert = null,
   onSend,
   onInterruptSend,
   onRemoveQueued,
@@ -73,6 +75,28 @@ export function Composer({
   const [images, setImages] = useState<ImageAttachment[]>([]);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const pendingFocusRef = useRef(false);
+
+  useEffect(() => {
+    if (!draftInsert || !draftInsert.text) return;
+    pendingFocusRef.current = true;
+    setText((prev) => {
+      if (!prev) return draftInsert.text;
+      if (prev.startsWith(draftInsert.text)) return prev;
+      return `${draftInsert.text}${prev}`;
+    });
+  }, [draftInsert]);
+
+  useEffect(() => {
+    if (!pendingFocusRef.current) return;
+    pendingFocusRef.current = false;
+    const el = textareaRef.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = `${Math.min(el.scrollHeight, 160)}px`;
+    el.focus();
+    el.setSelectionRange(el.value.length, el.value.length);
+  }, [text]);
 
   const canSend = (text.trim().length > 0 || images.length > 0) && !disabled;
 
