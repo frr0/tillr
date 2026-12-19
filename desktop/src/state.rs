@@ -1190,6 +1190,26 @@ impl HelmApp {
         self.create_new_session(agent, cwd, None);
     }
 
+    /// Starts an empty chat with the active chat's agent and folder (home when no chat is open).
+    pub fn new_chat_here(&mut self) {
+        if self.pending_initial_message.is_some() || self.opening_session {
+            self.status_text = "Starting session, please wait...".to_string();
+            return;
+        }
+        let target = self
+            .active_session
+            .as_ref()
+            .filter(|s| !s.cwd.trim().is_empty())
+            .map(|s| (s.agent, s.cwd.clone()));
+        match target {
+            Some((agent, cwd)) => {
+                self.modal = None;
+                self.create_new_session(agent, cwd, None);
+            }
+            None => self.go_home(),
+        }
+    }
+
     pub fn go_home(&mut self) {
         self.stash_active_queue();
         self.open_req_id = self.open_req_id.wrapping_add(1);
@@ -2967,6 +2987,38 @@ mod tests {
         app.start_launch_session(AgentType::Claude);
         assert_eq!(app.open_req_id, 1);
         assert!(app.status_text.contains("claude"));
+    }
+
+    #[tokio::test]
+    async fn new_chat_here_keeps_agent_and_ignores_repeats_while_opening() {
+        let mut app = general_app("/home/francesco", Some(GENERAL)).await;
+        // Without an open chat it behaves like the plain New Chat.
+        app.new_chat_here();
+        assert!(!app.opening_session);
+
+        app.active_session = Some(ActiveSession {
+            session_id: "s1".into(),
+            agent: AgentType::Claude,
+            cwd: "/home/francesco/Progetti/alpha".into(),
+            conversation_id: None,
+            title: "Test".into(),
+            status: SessionStatus::Idle,
+            model: None,
+            chrome: false,
+            effort: None,
+            disable_skills: false,
+            safe_mode: false,
+            enabled_mcps: None,
+            last_seq: 1,
+            resume_user_seq: None,
+        });
+        app.new_chat_here();
+        assert!(app.opening_session);
+        assert!(app.active_session.is_none());
+        assert!(app.status_text.contains("claude"));
+        let req = app.open_req_id;
+        app.new_chat_here();
+        assert_eq!(app.open_req_id, req);
     }
 
     #[test]

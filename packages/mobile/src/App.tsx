@@ -388,6 +388,29 @@ export function App() {
     }
   };
 
+  /** Starts an empty chat with the active chat's agent and folder. */
+  const handleNewChatHere = async () => {
+    if (!client || !activeChat) return;
+    const from = activeChat;
+    // Errors propagate to ChatScreen, which shows them in the chat's error banner.
+    const created = await client.createSession({ agent: from.agent, cwd: from.cwd });
+    const next: ActiveChat = {
+      sessionId: created.sessionId,
+      agent: created.agent,
+      cwd: created.cwd,
+      title: `New ${created.agent} chat`,
+      initialMessages: [],
+      initialSinceSeq: created.resumeFromSeq ?? 0,
+      model: created.model,
+      chrome: created.chrome,
+      effort: created.effort,
+      disableSkills: created.disableSkills,
+      enabledMcps: created.enabledMcps,
+    };
+    // Ignore the result if the user moved to another chat meanwhile.
+    setActiveChat((cur) => (cur?.sessionId === from.sessionId ? next : cur));
+  };
+
   /** Continues the active chat with the other agent in a new session (other subscription). */
   const handleHandoff = async (target: AgentType, prompt: string) => {
     if (!client || !activeChat) return;
@@ -497,6 +520,7 @@ export function App() {
           initialPrompt={activeChat.initialPrompt}
           initialImages={activeChat.initialImages}
           onInitialPromptConsumed={handleInitialPromptConsumed}
+          onNewChatHere={handleNewChatHere}
           onHandoff={handleHandoff}
           onOpenDrawer={openDrawer}
           onBack={() => {

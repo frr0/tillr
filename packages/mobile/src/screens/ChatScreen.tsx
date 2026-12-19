@@ -8,7 +8,7 @@ import type {
   QueuedMessage,
   SequencedEvent,
 } from '@shellgui/shared';
-import { ArrowLeft, ArrowRight, Check, Copy, Terminal, WifiOff } from 'lucide-react';
+import { ArrowLeft, ArrowRight, Check, Copy, Plus, Terminal, WifiOff } from 'lucide-react';
 import type { ShellGuiClient, StreamConnectionStatus } from '../api/client';
 import { MessageBubble, copyText } from '../components/MessageBubble';
 import { Composer, type QueuedComposerMessage } from '../components/Composer';
@@ -46,6 +46,8 @@ interface ChatScreenProps {
   /** Called once the initial prompt/images have been dispatched so remounts do not re-send them. */
   onInitialPromptConsumed?: () => void;
   /** Continue this chat with the other agent/subscription, passing the handoff prompt. */
+  /** Starts an empty chat with the same agent in the same folder. */
+  onNewChatHere?: () => Promise<void>;
   onHandoff?: (target: AgentType, prompt: string) => Promise<void>;
 }
 
@@ -97,6 +99,7 @@ export function ChatScreen({
   initialPrompt,
   initialImages,
   onInitialPromptConsumed,
+  onNewChatHere,
   onHandoff,
 }: ChatScreenProps) {
   const [messages, setMessages] = useState<ChatMessage[]>(initialMessages);
@@ -442,6 +445,18 @@ export function ChatScreen({
       setHandoffBusy(false);
     }
   };
+  const [startingHere, setStartingHere] = useState(false);
+  const startNewChatHere = async () => {
+    if (!onNewChatHere || startingHere) return;
+    setStartingHere(true);
+    setErrorBanner(null);
+    try {
+      await onNewChatHere();
+    } catch (err) {
+      setErrorBanner((err as Error).message || 'Failed to start a new chat');
+      setStartingHere(false);
+    }
+  };
   const showLimitBanner = Boolean(onHandoff) && !running && lastReplyHitUsageLimit(messages);
 
   const handleSend = async (text: string, images?: ImageAttachment[]) => {
@@ -598,6 +613,18 @@ export function ChatScreen({
           >
             <AgentIcon agent={handoffTarget} className="w-4 h-4" />
             <ArrowRight className="absolute bottom-1 right-0.5 w-2.5 h-2.5 text-zinc-300" />
+          </button>
+        )}
+        {onNewChatHere && (
+          <button
+            type="button"
+            onClick={() => void startNewChatHere()}
+            disabled={startingHere}
+            aria-label="New chat here"
+            title={`New chat in ${projectName}`}
+            className="w-9 h-9 flex items-center justify-center rounded-full text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.06] active:scale-95 disabled:opacity-50 transition-all shrink-0"
+          >
+            <Plus className="w-4 h-4" />
           </button>
         )}
         <button
