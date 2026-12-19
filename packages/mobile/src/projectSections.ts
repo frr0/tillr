@@ -26,7 +26,7 @@ export function groupProjects(
   const pinned = projects.filter((p) => p.pinned);
   const recent = projects
     .filter((p) => !p.pinned && lastUsed.has(p.path))
-    .sort((a, b) => usedAt(b).localeCompare(usedAt(a)))
+    .sort((a, b) => (usedAt(b) > usedAt(a) ? 1 : usedAt(b) < usedAt(a) ? -1 : 0))
     .slice(0, MAX_RECENT_PROJECTS);
   const others = projects.filter((p) => !p.pinned && !recent.includes(p));
   return { pinned, recent, others };

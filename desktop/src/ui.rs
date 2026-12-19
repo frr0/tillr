@@ -4201,15 +4201,19 @@ fn picker_section_header(ui: &mut egui::Ui, text: &str) {
 /// handling cannot be stolen or double-fired.
 fn pin_toggle_icon(ui: &mut egui::Ui, pinned: bool) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(egui::Vec2::splat(18.0), Sense::hover());
-    let resp = resp.on_hover_text(if pinned {
-        "Unpin project"
-    } else {
-        "Pin project"
-    });
+    // The clickable row covers the icon and wins egui's hover test, so check the pointer directly.
+    let hovered = ui.rect_contains_pointer(rect);
+    if hovered {
+        resp.show_tooltip_text(if pinned {
+            "Unpin project"
+        } else {
+            "Pin project"
+        });
+    }
     if ui.is_rect_visible(rect) {
         let color = if pinned {
             theme::ACCENT
-        } else if resp.hovered() {
+        } else if hovered {
             theme::TEXT_PRIMARY
         } else {
             theme::TEXT_DIM
