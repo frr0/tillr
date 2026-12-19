@@ -522,6 +522,9 @@ pub struct HelmApp {
     pub home_folder_popup_was_open: bool,
     pub open_home_folder_popup: bool,
     pub show_home_options: bool,
+    pub show_home_commands: bool,
+    pub show_chat_options: bool,
+    pub show_chat_commands: bool,
     pub extensions_loading_agy: bool,
     pub extensions_loading_claude: bool,
     pub extensions_toggling_id: Option<String>,
@@ -613,6 +616,9 @@ impl HelmApp {
             home_folder_popup_was_open: false,
             open_home_folder_popup: false,
             show_home_options: false,
+            show_home_commands: false,
+            show_chat_options: false,
+            show_chat_commands: false,
             extensions_loading_agy: false,
             extensions_loading_claude: false,
             extensions_toggling_id: None,
@@ -1124,6 +1130,8 @@ impl HelmApp {
         self.expanded_tools.clear();
         self.start_new_assistant = true;
         self.scroll_to_bottom = true;
+        self.show_chat_options = false;
+        self.show_chat_commands = false;
         self.status_text = format!("Opening {} ({})...", conv.title, conv.agent.label());
 
         let client = self.client.clone();
@@ -1204,6 +1212,8 @@ impl HelmApp {
         self.expanded_tools.clear();
         self.start_new_assistant = true;
         self.scroll_to_bottom = true;
+        self.show_chat_options = false;
+        self.show_chat_commands = false;
         self.status_text = format!("Starting new {} session...", agent.label());
 
         let project_name = std::path::Path::new(&cwd)
@@ -1297,6 +1307,8 @@ impl HelmApp {
         self.modal = None;
         self.home_folder_search.clear();
         self.open_home_folder_popup = false;
+        self.show_chat_options = false;
+        self.show_chat_commands = false;
         self.status_text = "Ready".to_string();
     }
 
@@ -1612,6 +1624,44 @@ impl HelmApp {
                 .map_err(|e| e.to_string());
             Self::send_action(&tx, &repaint, AppAction::SessionUpdated(res));
         });
+    }
+
+    pub fn run_quick_command(&mut self, cmd: &crate::commands::QuickCommand) {
+        self.show_chat_commands = false;
+        self.show_home_commands = false;
+
+        match cmd.mode {
+            crate::commands::CommandMode::Insert => {
+                self.composer = crate::commands::insert_command_text(&self.composer, cmd.command);
+                self.focus_composer = true;
+            }
+            crate::commands::CommandMode::Send => {
+                if let Some(session) = self.active_session.as_ref() {
+                    let is_busy = session.status == SessionStatus::Running
+                        || !self.queued_messages.is_empty()
+                        || self.opening_session;
+                    if is_busy {
+                        self.composer =
+                            crate::commands::insert_command_text(&self.composer, cmd.command);
+                        self.focus_composer = true;
+                    } else {
+                        self.send_text_and_images(cmd.command.to_string(), None);
+                    }
+                } else {
+                    let ready_to_start = !self.active_cwd().trim().is_empty()
+                        && self.pending_initial_message.is_none()
+                        && !self.opening_session;
+                    if ready_to_start {
+                        self.composer = cmd.command.to_string();
+                        self.send_composer();
+                    } else {
+                        self.composer =
+                            crate::commands::insert_command_text(&self.composer, cmd.command);
+                        self.focus_composer = true;
+                    }
+                }
+            }
+        }
     }
 
     pub fn send_composer(&mut self) {
@@ -4304,5 +4354,90 @@ mod tests {
         assert!(!app.extensions_loading(AgentType::Agy));
         assert_eq!(app.extensions_error(AgentType::Agy), None);
         assert!(!app.should_auto_fetch_extensions(AgentType::Agy));
+    }
+
+    #[tokio::test]
+    async fn run_quick_command_inserts_or_defers_when_busy_and_resets_panels() {
+        let cfg = crate::config::AppConfig {
+            base_url: "http://127.0.0.1:7890".into(),
+            auth_token: "test".into(),
+            projects_root: None,
+        };
+        let client = DaemonClient::new(&cfg).unwrap();
+        let rt = tokio::runtime::Handle::current();
+        let mut app = HelmApp::new(rt, client, String::new(), None, None);
+
+        // Insert command sets composer, closes card, and focuses input.
+        let plan_cmd = crate::commands::quick_commands_for_agent(AgentType::Claude)
+            .iter()
+            .find(|c| c.id == "plan")
+            .unwrap();
+        app.show_home_commands = true;
+        app.composer = "refactor ui".into();
+        app.run_quick_command(plan_cmd);
+        assert!(!app.show_home_commands);
+        assert_eq!(app.composer, "/plan refactor ui");
+        assert!(app.focus_composer);
+
+        // Send command on Home when ready starts the new chat with the command.
+        let compact_cmd = crate::commands::quick_commands_for_agent(AgentType::Claude)
+            .iter()
+            .find(|c| c.id == "compact")
+            .unwrap();
+        app.composer.clear();
+        app.focus_composer = false;
+        app.show_home_commands = true;
+        app.run_quick_command(compact_cmd);
+        assert!(!app.show_home_commands);
+        assert!(app.composer.is_empty());
+        assert_eq!(
+            app.pending_initial_message
+                .as_ref()
+                .map(|(t, _)| t.as_str()),
+            Some("/compact")
+        );
+        assert!(app.opening_session);
+
+        // Send command on Home while a session is already starting falls back to insert.
+        app.show_home_commands = true;
+        app.run_quick_command(compact_cmd);
+        assert!(!app.show_home_commands);
+        assert_eq!(app.composer, "/compact");
+        assert!(app.focus_composer);
+        app.opening_session = false;
+        app.pending_initial_message = None;
+
+        // Send command in a busy active chat inserts into composer instead of dropping.
+        app.active_session = Some(ActiveSession {
+            session_id: "s1".into(),
+            agent: AgentType::Claude,
+            cwd: "/tmp".into(),
+            conversation_id: None,
+            title: "Test".into(),
+            status: SessionStatus::Running,
+            model: None,
+            chrome: false,
+            effort: None,
+            disable_skills: false,
+            safe_mode: false,
+            enabled_mcps: None,
+            last_seq: 0,
+            resume_user_seq: None,
+        });
+        app.composer.clear();
+        app.focus_composer = false;
+        app.show_chat_commands = true;
+        app.show_chat_options = true;
+        app.run_quick_command(compact_cmd);
+        assert!(!app.show_chat_commands);
+        assert_eq!(app.composer, "/compact");
+        assert!(app.focus_composer);
+
+        // Returning home resets chat panel toggles.
+        app.show_chat_commands = true;
+        app.show_chat_options = true;
+        app.go_home();
+        assert!(!app.show_chat_commands);
+        assert!(!app.show_chat_options);
     }
 }
