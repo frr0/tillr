@@ -132,6 +132,16 @@ pub fn paint_chevron_down(p: &egui::Painter, r: Rect, color: Color32) {
     p.line_segment([pos2(c.x, c.y + h), pos2(c.x + w, c.y - h)], stroke);
 }
 
+/// Chevron up (`^`)
+pub fn paint_chevron_up(p: &egui::Painter, r: Rect, color: Color32) {
+    let c = r.center();
+    let w = r.width().min(r.height()) * 0.34;
+    let h = r.width().min(r.height()) * 0.22;
+    let stroke = Stroke::new(1.6_f32, color);
+    p.line_segment([pos2(c.x - w, c.y + h), pos2(c.x, c.y - h)], stroke);
+    p.line_segment([pos2(c.x, c.y - h), pos2(c.x + w, c.y + h)], stroke);
+}
+
 /// Checkmark icon (tool done)
 pub fn paint_check(p: &egui::Painter, r: Rect, color: Color32) {
     let c = r.center();

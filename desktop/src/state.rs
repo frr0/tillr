@@ -184,13 +184,71 @@ impl LaunchOptions {
         }
     }
 
-    pub fn mcp_summary(&self) -> String {
-        match &self.mcp_mode {
-            McpSelectionMode::Default => "Default".to_string(),
-            McpSelectionMode::None => "Off".to_string(),
-            McpSelectionMode::Custom(set) => format!("{} selected", set.len()),
-        }
+    pub fn toggle_mcp_server(&mut self, mcps: &[ExtensionItem], server_id: &str) {
+        let current = self.to_enabled_mcps();
+        let next = toggle_mcp_id(current.as_deref(), mcps, server_id);
+        self.mcp_mode = if next.is_empty() {
+            McpSelectionMode::None
+        } else {
+            McpSelectionMode::Custom(next.into_iter().collect())
+        };
+        self.preset = LaunchPreset::Custom;
     }
+
+    pub fn sync_preset(&mut self, agent: AgentType) {
+        let enabled_mcps = self.to_enabled_mcps();
+        self.preset = detect_launch_preset(
+            self.effort_for(agent),
+            self.disable_skills,
+            self.safe_mode,
+            enabled_mcps.as_deref(),
+        );
+    }
+}
+
+/// Infers whether a session's current settings match `Full`, `Lite`, or `Custom`.
+pub fn detect_launch_preset(
+    effort: Option<EffortLevel>,
+    disable_skills: bool,
+    safe_mode: bool,
+    enabled_mcps: Option<&[String]>,
+) -> LaunchPreset {
+    if effort.is_none() && !disable_skills && !safe_mode && enabled_mcps.is_none() {
+        LaunchPreset::Full
+    } else if effort == Some(EffortLevel::Low)
+        && disable_skills
+        && !safe_mode
+        && matches!(enabled_mcps, Some([]))
+    {
+        LaunchPreset::Lite
+    } else {
+        LaunchPreset::Custom
+    }
+}
+
+/// Computes the next sorted custom MCP ID list after toggling `server_id`.
+/// When `current` is `None`, the starting set is derived from globally enabled items in `mcps`.
+pub fn toggle_mcp_id(
+    current: Option<&[String]>,
+    mcps: &[ExtensionItem],
+    server_id: &str,
+) -> Vec<String> {
+    let mut next: Vec<String> = match current {
+        Some(list) => list.to_vec(),
+        None => mcps
+            .iter()
+            .filter(|m| m.enabled)
+            .map(|m| m.id.clone())
+            .collect(),
+    };
+    if let Some(pos) = next.iter().position(|id| id == server_id) {
+        next.remove(pos);
+    } else {
+        next.push(server_id.to_string());
+    }
+    next.sort();
+    next.dedup();
+    next
 }
 
 #[derive(Debug, Clone)]
@@ -464,6 +522,10 @@ pub struct HelmApp {
     pub home_folder_popup_was_open: bool,
     pub open_home_folder_popup: bool,
     pub show_home_options: bool,
+    pub extensions_expanded: bool,
+    pub extensions_toggling_id: Option<String>,
+    pub extensions_error_agy: Option<String>,
+    pub extensions_error_claude: Option<String>,
     pub saw_v_press: bool,
     pub pasted_image_on_press: bool,
 
@@ -550,6 +612,10 @@ impl HelmApp {
             home_folder_popup_was_open: false,
             open_home_folder_popup: false,
             show_home_options: false,
+            extensions_expanded: false,
+            extensions_toggling_id: None,
+            extensions_error_agy: None,
+            extensions_error_claude: None,
             saw_v_press: false,
             pasted_image_on_press: false,
             modal: None,
@@ -1307,6 +1373,21 @@ impl HelmApp {
         }
     }
 
+    #[cfg(test)]
+    pub fn extensions_error(&self, agent: AgentType) -> Option<&str> {
+        match agent {
+            AgentType::Agy => self.extensions_error_agy.as_deref(),
+            AgentType::Claude => self.extensions_error_claude.as_deref(),
+        }
+    }
+
+    pub fn set_extensions_error(&mut self, agent: AgentType, err: Option<String>) {
+        match agent {
+            AgentType::Agy => self.extensions_error_agy = err,
+            AgentType::Claude => self.extensions_error_claude = err,
+        }
+    }
+
     pub fn fetch_extensions(&self, agent: AgentType) {
         let client = self.client.clone();
         let tx = self.action_tx.clone();
@@ -1325,9 +1406,10 @@ impl HelmApp {
     }
 
     pub fn open_extensions_modal(&mut self, agent: AgentType) {
+        self.set_extensions_error(agent, None);
         self.modal = Some(Modal::Extensions(ExtensionsModal {
             agent,
-            toggling_id: None,
+            toggling_id: self.extensions_toggling_id.clone(),
             error: None,
         }));
         self.fetch_extensions(agent);
@@ -1340,9 +1422,15 @@ impl HelmApp {
         id: String,
         enabled: bool,
     ) {
-        if let Some(Modal::Extensions(ref mut m)) = self.modal {
+        self.extensions_toggling_id = Some(id.clone());
+        self.set_extensions_error(agent, None);
+        if let Some(Modal::Extensions(ref mut m)) = self.modal
+            && m.agent == agent
+        {
             m.toggling_id = Some(id.clone());
             m.error = None;
+        } else if let Some(Modal::Extensions(ref mut m)) = self.modal {
+            m.toggling_id = Some(id.clone());
         }
         let client = self.client.clone();
         let tx = self.action_tx.clone();
@@ -2014,11 +2102,20 @@ impl HelmApp {
                 }
             }
             AppAction::ExtensionsLoaded { agent, result } => match result {
-                Ok(ext) => match agent {
-                    AgentType::Agy => self.agy_extensions = Some(ext),
-                    AgentType::Claude => self.claude_extensions = Some(ext),
-                },
+                Ok(ext) => {
+                    self.set_extensions_error(agent, None);
+                    match agent {
+                        AgentType::Agy => self.agy_extensions = Some(ext),
+                        AgentType::Claude => self.claude_extensions = Some(ext),
+                    }
+                    if let Some(Modal::Extensions(ref mut m)) = self.modal
+                        && m.agent == agent
+                    {
+                        m.error = None;
+                    }
+                }
                 Err(err) => {
+                    self.set_extensions_error(agent, Some(err.clone()));
                     if let Some(Modal::Extensions(ref mut m)) = self.modal
                         && m.agent == agent
                     {
@@ -2027,19 +2124,29 @@ impl HelmApp {
                 }
             },
             AppAction::ExtensionToggled { agent, result } => {
+                self.extensions_toggling_id = None;
                 if let Some(Modal::Extensions(ref mut m)) = self.modal {
                     m.toggling_id = None;
                 }
                 match result {
                     Ok(ext) => {
+                        self.set_extensions_error(agent, None);
                         match agent {
                             AgentType::Agy => self.agy_extensions = Some(ext),
                             AgentType::Claude => self.claude_extensions = Some(ext),
                         }
+                        if let Some(Modal::Extensions(ref mut m)) = self.modal
+                            && m.agent == agent
+                        {
+                            m.error = None;
+                        }
                         self.status_text = "Extension updated".to_string();
                     }
                     Err(err) => {
-                        if let Some(Modal::Extensions(ref mut m)) = self.modal {
+                        self.set_extensions_error(agent, Some(err.clone()));
+                        if let Some(Modal::Extensions(ref mut m)) = self.modal
+                            && m.agent == agent
+                        {
                             m.error = Some(err.clone());
                         }
                         self.status_text = format!("Extension toggle failed: {err}");
@@ -3949,5 +4056,171 @@ mod tests {
             msgs[0].tool_calls.as_ref().unwrap()[0].output.as_deref(),
             Some("done")
         );
+    }
+
+    #[test]
+    fn detect_launch_preset_matches_full_lite_and_custom() {
+        assert_eq!(
+            detect_launch_preset(None, false, false, None),
+            LaunchPreset::Full
+        );
+        let empty: [String; 0] = [];
+        assert_eq!(
+            detect_launch_preset(Some(EffortLevel::Low), true, false, Some(&empty)),
+            LaunchPreset::Lite
+        );
+        assert_eq!(
+            detect_launch_preset(Some(EffortLevel::Medium), false, false, None),
+            LaunchPreset::Custom
+        );
+        assert_eq!(
+            detect_launch_preset(None, false, true, None),
+            LaunchPreset::Custom
+        );
+        let one = vec!["context7".to_string()];
+        assert_eq!(
+            detect_launch_preset(None, false, false, Some(&one)),
+            LaunchPreset::Custom
+        );
+    }
+
+    #[test]
+    fn toggle_mcp_id_transitions_from_default_none_and_custom() {
+        let items = vec![
+            ExtensionItem {
+                id: "context7".into(),
+                name: "context7".into(),
+                enabled: true,
+                summary: None,
+            },
+            ExtensionItem {
+                id: "obsidian".into(),
+                name: "obsidian".into(),
+                enabled: false,
+                summary: None,
+            },
+            ExtensionItem {
+                id: "playwright".into(),
+                name: "playwright".into(),
+                enabled: true,
+                summary: None,
+            },
+        ];
+
+        // From global default, disabling one keeps the other globally enabled ones.
+        assert_eq!(
+            toggle_mcp_id(None, &items, "context7"),
+            vec!["playwright".to_string()]
+        );
+        // From global default, enabling an off one includes all enabled ones + it.
+        assert_eq!(
+            toggle_mcp_id(None, &items, "obsidian"),
+            vec![
+                "context7".to_string(),
+                "obsidian".to_string(),
+                "playwright".to_string()
+            ]
+        );
+        // From None (empty list), enabling one selects only that server.
+        assert_eq!(
+            toggle_mcp_id(Some(&[]), &items, "obsidian"),
+            vec!["obsidian".to_string()]
+        );
+        // From Custom, toggling removes or adds cleanly in sorted order.
+        let custom = vec!["playwright".to_string()];
+        assert_eq!(
+            toggle_mcp_id(Some(&custom), &items, "context7"),
+            vec!["context7".to_string(), "playwright".to_string()]
+        );
+        assert!(toggle_mcp_id(Some(&custom), &items, "playwright").is_empty());
+    }
+
+    #[test]
+    fn launch_options_toggle_mcp_server_updates_mode_and_preset() {
+        let items = vec![
+            ExtensionItem {
+                id: "context7".into(),
+                name: "context7".into(),
+                enabled: true,
+                summary: None,
+            },
+            ExtensionItem {
+                id: "playwright".into(),
+                name: "playwright".into(),
+                enabled: false,
+                summary: None,
+            },
+        ];
+        let mut opts = LaunchOptions::default();
+        opts.toggle_mcp_server(&items, "playwright");
+        assert_eq!(opts.preset, LaunchPreset::Custom);
+        assert_eq!(
+            opts.to_enabled_mcps(),
+            Some(vec!["context7".to_string(), "playwright".to_string()])
+        );
+        opts.toggle_mcp_server(&items, "context7");
+        assert_eq!(opts.to_enabled_mcps(), Some(vec!["playwright".to_string()]));
+        // Toggling off the last server normalizes to McpSelectionMode::None.
+        opts.toggle_mcp_server(&items, "playwright");
+        assert_eq!(opts.mcp_mode, McpSelectionMode::None);
+        assert_eq!(opts.to_enabled_mcps(), Some(vec![]));
+
+        // Syncing preset restores Lite when settings match Lite, and Full when matching Full.
+        opts.effort = Some(EffortLevel::Low);
+        opts.disable_skills = true;
+        opts.safe_mode = false;
+        opts.sync_preset(AgentType::Agy);
+        assert_eq!(opts.preset, LaunchPreset::Lite);
+
+        opts.effort = None;
+        opts.disable_skills = false;
+        opts.mcp_mode = McpSelectionMode::Default;
+        opts.sync_preset(AgentType::Agy);
+        assert_eq!(opts.preset, LaunchPreset::Full);
+    }
+
+    #[tokio::test]
+    async fn extensions_errors_are_tracked_per_agent() {
+        let cfg = crate::config::AppConfig {
+            base_url: "http://127.0.0.1:7890".into(),
+            auth_token: "test".into(),
+            projects_root: None,
+        };
+        let client = DaemonClient::new(&cfg).unwrap();
+        let rt = tokio::runtime::Handle::current();
+        let mut app = HelmApp::new(rt, client, "/tmp".into(), None, None);
+        app.handle_action(AppAction::ExtensionsLoaded {
+            agent: AgentType::Agy,
+            result: Err("agy boom".into()),
+        });
+        app.handle_action(AppAction::ExtensionsLoaded {
+            agent: AgentType::Claude,
+            result: Err("claude boom".into()),
+        });
+        assert_eq!(app.extensions_error(AgentType::Agy), Some("agy boom"));
+        assert_eq!(app.extensions_error(AgentType::Claude), Some("claude boom"));
+
+        // Loading agy clears only agy's error.
+        app.handle_action(AppAction::ExtensionsLoaded {
+            agent: AgentType::Agy,
+            result: Ok(ExtensionsResponse {
+                agent: AgentType::Agy,
+                mcps: vec![],
+                plugins: vec![],
+            }),
+        });
+        assert_eq!(app.extensions_error(AgentType::Agy), None);
+        assert_eq!(app.extensions_error(AgentType::Claude), Some("claude boom"));
+
+        // Toggling claude successfully clears claude's error without touching agy.
+        app.handle_action(AppAction::ExtensionToggled {
+            agent: AgentType::Claude,
+            result: Ok(ExtensionsResponse {
+                agent: AgentType::Claude,
+                mcps: vec![],
+                plugins: vec![],
+            }),
+        });
+        assert_eq!(app.extensions_error(AgentType::Claude), None);
     }
 }
