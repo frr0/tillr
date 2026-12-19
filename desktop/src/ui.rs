@@ -3763,7 +3763,7 @@ fn draw_composer(app: &mut HelmApp, ui: &mut Ui) {
 
                     // Options modal trigger pill
                     let opts_open = app.is_options_modal_open(false);
-                    let can_toggle_opts = !is_running || opts_open;
+                    let can_toggle_opts = !is_running;
                     let opts_resp = draw_control_pill(
                         ui,
                         ui.make_persistent_id("chat_options_trigger"),
@@ -4757,7 +4757,10 @@ fn draw_modals(app: &mut HelmApp, ctx: &egui::Context) {
                                             m.project_idx = m.project_idx.saturating_sub(1);
                                             moved_selection = true;
                                         }
-                                        if !search_focused && i.key_pressed(Key::P) {
+                                        if !search_focused
+                                            && m.agent == AgentType::Claude
+                                            && i.key_pressed(Key::P)
+                                        {
                                             m.permission_idx =
                                                 (m.permission_idx + 1) % ClaudePermissionMode::ALL.len();
                                             sync_perm = true;
@@ -5598,35 +5601,43 @@ fn draw_modals(app: &mut HelmApp, ctx: &egui::Context) {
                                     ui.set_width(ui.available_width());
                                     if let Some(ref s) = active_session {
                                         let view = active_session_options_view(s);
-                                        let card_out = ui
-                                            .add_enabled_ui(!is_running, |ui| {
-                                                draw_unified_options_body(
-                                                    ui,
-                                                    ui.id().with("options_modal_active_body"),
-                                                    s.agent,
-                                                    &view,
-                                                    &mut opts.global_defaults_open,
-                                                    ext_data.as_ref(),
-                                                    app.extensions_toggling_id.as_deref(),
-                                                    ext_error,
-                                                )
-                                            })
-                                            .inner;
-                                        pending_session_action = card_out.action;
-                                        pending_toggle = card_out.pending_toggle;
-                                        retry_extensions = card_out.retry_extensions;
-                                    } else {
-                                        let bar_out = draw_launch_options_bar(
+                                        let card_out = draw_unified_options_body(
                                             ui,
-                                            agent,
-                                            &mut app.launch_opts,
+                                            ui.id().with("options_modal_active_body"),
+                                            s.agent,
+                                            &view,
+                                            !is_running,
                                             &mut opts.global_defaults_open,
                                             ext_data.as_ref(),
                                             app.extensions_toggling_id.as_deref(),
                                             ext_error,
                                         );
-                                        pending_toggle = bar_out.pending_toggle;
-                                        retry_extensions = bar_out.retry_extensions;
+                                        pending_session_action = card_out.action;
+                                        pending_toggle = card_out.pending_toggle;
+                                        retry_extensions = card_out.retry_extensions;
+                                    } else {
+                                        let view = launch_options_view(&app.launch_opts, agent);
+                                        let card_out = draw_unified_options_body(
+                                            ui,
+                                            ui.id().with("options_modal_launch_body"),
+                                            agent,
+                                            &view,
+                                            true,
+                                            &mut opts.global_defaults_open,
+                                            ext_data.as_ref(),
+                                            app.extensions_toggling_id.as_deref(),
+                                            ext_error,
+                                        );
+                                        if let Some(action) = card_out.action {
+                                            apply_launch_options_action(
+                                                &mut app.launch_opts,
+                                                agent,
+                                                ext_data.as_ref(),
+                                                action,
+                                            );
+                                        }
+                                        pending_toggle = card_out.pending_toggle;
+                                        retry_extensions = card_out.retry_extensions;
                                     }
                                 });
                         });
@@ -5690,7 +5701,7 @@ fn draw_modals(app: &mut HelmApp, ctx: &egui::Context) {
                         ui.vertical(|ui| {
                             ui.spacing_mut().item_spacing.y = 2.0;
                             ui.label(
-                                RichText::new("Commands")
+                                RichText::new(format!("Commands · {}", agent.label()))
                                     .size(16.0)
                                     .strong()
                                     .color(theme::TEXT_PRIMARY),
@@ -5927,20 +5938,17 @@ fn draw_modals(app: &mut HelmApp, ctx: &egui::Context) {
                                         let s = app.active_session.as_ref().unwrap().clone();
                                         let is_running = s.status == SessionStatus::Running;
                                         let view = active_session_options_view(&s);
-                                        let out = ui
-                                            .add_enabled_ui(!is_running, |ui| {
-                                                draw_unified_options_card(
-                                                    ui,
-                                                    ui.id().with("ext_modal_active_card"),
-                                                    ext.agent,
-                                                    &view,
-                                                    &mut ext.global_defaults_open,
-                                                    ext_data.as_ref(),
-                                                    active_toggling,
-                                                    ext_error,
-                                                )
-                                            })
-                                            .inner;
+                                        let out = draw_unified_options_card(
+                                            ui,
+                                            ui.id().with("ext_modal_active_card"),
+                                            ext.agent,
+                                            &view,
+                                            !is_running,
+                                            &mut ext.global_defaults_open,
+                                            ext_data.as_ref(),
+                                            active_toggling,
+                                            ext_error,
+                                        );
                                         if out.retry_extensions {
                                             retry_extensions = true;
                                         }
@@ -5951,28 +5959,13 @@ fn draw_modals(app: &mut HelmApp, ctx: &egui::Context) {
                                             pending_session_action = Some((s, action));
                                         }
                                     } else {
-                                        let mcp_state = match &app.launch_opts.mcp_mode {
-                                            McpSelectionMode::Default => McpState::Default,
-                                            McpSelectionMode::None => McpState::None,
-                                            McpSelectionMode::Custom(set) => {
-                                                McpState::CustomSet(set)
-                                            }
-                                        };
-                                        let view = SessionOptionsView {
-                                            preset: app.launch_opts.preset,
-                                            effort: app.launch_opts.effort_for(ext.agent),
-                                            disable_skills: app.launch_opts.disable_skills,
-                                            safe_mode: app.launch_opts.safe_mode,
-                                            chrome: None,
-                                            permission_mode: (ext.agent == AgentType::Claude)
-                                                .then_some(app.launch_opts.effective_permission_mode()),
-                                            mcp_state,
-                                        };
+                                        let view = launch_options_view(&app.launch_opts, ext.agent);
                                         let out = draw_unified_options_card(
                                             ui,
                                             ui.id().with("ext_modal_launch_card"),
                                             ext.agent,
                                             &view,
+                                            true,
                                             &mut ext.global_defaults_open,
                                             ext_data.as_ref(),
                                             active_toggling,
@@ -6805,52 +6798,22 @@ fn draw_quick_commands_body(
 ) -> Option<QuickCommand> {
     let mut clicked: Option<QuickCommand> = None;
     let cmds = quick_commands_for_agent(agent);
-    let show_hint = ui.available_width() >= 360.0;
 
     ui.set_width(ui.available_width());
 
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 7.0;
-        icons::draw_icon(ui, 13.0, theme::ACCENT, icons::paint_terminal);
-        ui.add(
-            egui::Label::new(
-                RichText::new(format!("Quick Commands · {}", agent.label()))
-                    .size(12.0)
-                    .strong()
-                    .color(theme::TEXT_PRIMARY),
-            )
-            .wrap_mode(egui::TextWrapMode::Extend)
-            .selectable(false),
-        );
-        draw_count_pill(ui, cmds.len());
-        if show_hint {
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.add(
-                    egui::Label::new(
-                        RichText::new(if send_will_insert {
-                            "Commands insert into draft"
-                        } else {
-                            "Send = instant · Insert = draft"
-                        })
-                        .size(10.5)
-                        .color(theme::TEXT_DIM),
-                    )
-                    .wrap_mode(egui::TextWrapMode::Extend)
-                    .selectable(false),
-                );
-            });
-        }
-    });
-
+    let mut first_group = true;
     for group in CommandGroup::ALL {
         let group_cmds: Vec<&QuickCommand> = cmds.iter().filter(|c| c.group == group).collect();
         if group_cmds.is_empty() {
             continue;
         }
 
-        ui.add_space(10.0);
-        draw_hairline(ui);
-        ui.add_space(8.0);
+        if !first_group {
+            ui.add_space(10.0);
+            draw_hairline(ui);
+            ui.add_space(8.0);
+        }
+        first_group = false;
 
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 7.0;
@@ -7461,12 +7424,31 @@ fn draw_global_extension_section(
     toggled
 }
 
+fn launch_options_view(opts: &LaunchOptions, agent: AgentType) -> SessionOptionsView<'_> {
+    let mcp_state = match &opts.mcp_mode {
+        McpSelectionMode::Default => McpState::Default,
+        McpSelectionMode::None => McpState::None,
+        McpSelectionMode::Custom(set) => McpState::CustomSet(set),
+    };
+    SessionOptionsView {
+        preset: opts.preset,
+        effort: opts.effort_for(agent),
+        disable_skills: opts.disable_skills,
+        safe_mode: opts.safe_mode,
+        chrome: None,
+        permission_mode: (agent == AgentType::Claude)
+            .then_some(opts.effective_permission_mode()),
+        mcp_state,
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn draw_unified_options_card(
     ui: &mut Ui,
     base_id: egui::Id,
     agent: AgentType,
     view: &SessionOptionsView<'_>,
+    session_controls_enabled: bool,
     global_defaults_open: &mut bool,
     ext_data: Option<&ExtensionsResponse>,
     toggling_id: Option<&str>,
@@ -7483,6 +7465,7 @@ fn draw_unified_options_card(
                 base_id,
                 agent,
                 view,
+                session_controls_enabled,
                 global_defaults_open,
                 ext_data,
                 toggling_id,
@@ -7498,6 +7481,7 @@ fn draw_unified_options_body(
     base_id: egui::Id,
     agent: AgentType,
     view: &SessionOptionsView<'_>,
+    session_controls_enabled: bool,
     global_defaults_open: &mut bool,
     ext_data: Option<&ExtensionsResponse>,
     toggling_id: Option<&str>,
@@ -7507,8 +7491,10 @@ fn draw_unified_options_body(
 
     ui.set_width(ui.available_width());
 
-    // a. Preset row: label + Full | Lite segmented control + optional Custom badge
-    ui.horizontal(|ui| {
+    // Per-session controls (locked while an active turn is running; Global defaults stay enabled).
+    ui.add_enabled_ui(session_controls_enabled, |ui| {
+        // a. Preset row: label + Full | Lite segmented control + optional Custom badge
+        ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 8.0;
         ui.add(
             egui::Label::new(RichText::new("Preset").size(11.0).color(theme::TEXT_MUTED))
@@ -7840,8 +7826,9 @@ fn draw_unified_options_body(
             });
         });
     }
+    });
 
-    // Single status/error banner when loading or errored
+    // Single status/error banner when loading or errored (kept enabled while turn runs)
     ui.add_space(10.0);
     draw_hairline(ui);
     ui.add_space(10.0);
@@ -7869,8 +7856,10 @@ fn draw_unified_options_body(
                 ui.add_space(10.0);
             }
 
-            // c. Single MCPs section (Default | Off + wrapped server chips)
-            draw_session_mcps_section(ui, base_id, &view.mcp_state, &data.mcps, &mut out.action);
+            // c. Single MCPs section (Default | Off + wrapped server chips; locked while turn runs)
+            ui.add_enabled_ui(session_controls_enabled, |ui| {
+                draw_session_mcps_section(ui, base_id, &view.mcp_state, &data.mcps, &mut out.action);
+            });
         }
     }
 
@@ -8049,28 +8038,14 @@ fn draw_launch_options_bar(
     ext_error: Option<&str>,
 ) -> LaunchOptionsBarOutput {
     let base_id = ui.id().with("launch_options_card");
-
-    let mcp_state = match &opts.mcp_mode {
-        McpSelectionMode::Default => McpState::Default,
-        McpSelectionMode::None => McpState::None,
-        McpSelectionMode::Custom(set) => McpState::CustomSet(set),
-    };
-    let view = SessionOptionsView {
-        preset: opts.preset,
-        effort: opts.effort_for(agent),
-        disable_skills: opts.disable_skills,
-        safe_mode: opts.safe_mode,
-        chrome: None,
-        permission_mode: (agent == AgentType::Claude)
-            .then_some(opts.effective_permission_mode()),
-        mcp_state,
-    };
+    let view = launch_options_view(opts, agent);
 
     let card_out = draw_unified_options_card(
         ui,
         base_id,
         agent,
         &view,
+        true,
         global_defaults_open,
         ext_data,
         toggling_id,

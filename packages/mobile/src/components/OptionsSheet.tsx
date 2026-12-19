@@ -351,7 +351,9 @@ export function OptionsContent({
         {hasExtensions && (
           <>
             {extensionsError && !extensions && (
-              <p className="text-xs text-red-400">{extensionsError}</p>
+              <p role="alert" className="text-xs text-red-400">
+                {extensionsError}
+              </p>
             )}
             {loadingExtensions && !extensions ? (
               <p className="text-xs text-zinc-500 py-1">Loading MCP servers...</p>
@@ -416,7 +418,7 @@ export function OptionsContent({
 
           {globalExpanded && (
             <div className="px-3.5 pb-3 pt-1 border-t border-white/[0.06] space-y-3">
-              {extensionsError && (
+              {extensionsError && extensions && (
                 <p role="alert" className="text-xs text-red-400">
                   {extensionsError}
                 </p>

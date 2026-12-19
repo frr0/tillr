@@ -1211,6 +1211,37 @@ impl HelmApp {
         });
     }
 
+    fn build_create_session_request(
+        &self,
+        agent: AgentType,
+        cwd: String,
+        permission_mode: Option<ClaudePermissionMode>,
+    ) -> CreateSessionRequest {
+        CreateSessionRequest {
+            agent,
+            cwd,
+            conversation_id: None,
+            permission_mode: if agent == AgentType::Claude {
+                permission_mode
+            } else {
+                None
+            },
+            model: self.launch_opts.model_for(agent).map(|s| s.to_string()),
+            effort: self.launch_opts.effort_for(agent),
+            disable_skills: if self.launch_opts.disable_skills {
+                Some(true)
+            } else {
+                None
+            },
+            safe_mode: if self.launch_opts.safe_mode {
+                Some(true)
+            } else {
+                None
+            },
+            enabled_mcps: self.launch_opts.to_enabled_mcps(),
+        }
+    }
+
     pub fn create_new_session(
         &mut self,
         agent: AgentType,
@@ -1245,29 +1276,7 @@ impl HelmApp {
         let client = self.client.clone();
         let tx = self.action_tx.clone();
         let repaint = self.repaint_ctx.clone();
-        let req = CreateSessionRequest {
-            agent,
-            cwd,
-            conversation_id: None,
-            permission_mode: if agent == AgentType::Claude {
-                permission_mode.or(self.launch_opts.permission_mode)
-            } else {
-                None
-            },
-            model: self.launch_opts.model_for(agent).map(|s| s.to_string()),
-            effort: self.launch_opts.effort_for(agent),
-            disable_skills: if self.launch_opts.disable_skills {
-                Some(true)
-            } else {
-                None
-            },
-            safe_mode: if self.launch_opts.safe_mode {
-                Some(true)
-            } else {
-                None
-            },
-            enabled_mcps: self.launch_opts.to_enabled_mcps(),
-        };
+        let req = self.build_create_session_request(agent, cwd, permission_mode);
         self.rt.spawn(async move {
             let res = client.create_session(&req).await.map_err(|e| e.to_string());
             Self::send_action(
@@ -1285,7 +1294,12 @@ impl HelmApp {
     pub fn start_launch_session(&mut self, agent: AgentType) {
         self.home_agent = agent;
         let cwd = self.active_cwd();
-        self.create_new_session(agent, cwd, None);
+        let permission_mode = if agent == AgentType::Claude {
+            self.launch_opts.permission_mode
+        } else {
+            None
+        };
+        self.create_new_session(agent, cwd, permission_mode);
     }
 
     /// Starts an empty chat with the active chat's agent and folder (home when no chat is open).
@@ -4582,5 +4596,33 @@ mod tests {
         opts.set_permission_mode(ClaudePermissionMode::Auto);
         assert_eq!(opts.permission_mode, None);
         assert_eq!(opts.effective_permission_mode(), ClaudePermissionMode::Auto);
+    }
+
+    #[tokio::test]
+    async fn create_session_request_does_not_inherit_launch_permission_mode_when_none() {
+        let mut app = general_app("/home/francesco", Some(GENERAL)).await;
+        app.launch_opts
+            .set_permission_mode(ClaudePermissionMode::BypassPermissions);
+
+        let inherited_none = app.build_create_session_request(
+            AgentType::Claude,
+            "/home/francesco/Progetti/alpha".into(),
+            None,
+        );
+        assert_eq!(inherited_none.permission_mode, None);
+
+        let explicit = app.build_create_session_request(
+            AgentType::Claude,
+            "/home/francesco/Progetti/alpha".into(),
+            Some(ClaudePermissionMode::Plan),
+        );
+        assert_eq!(explicit.permission_mode, Some(ClaudePermissionMode::Plan));
+
+        let agy_req = app.build_create_session_request(
+            AgentType::Agy,
+            "/home/francesco/Progetti/alpha".into(),
+            Some(ClaudePermissionMode::BypassPermissions),
+        );
+        assert_eq!(agy_req.permission_mode, None);
     }
 }
