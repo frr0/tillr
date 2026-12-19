@@ -81,12 +81,17 @@ impl EffortLevel {
         }
     }
 
-    pub fn cycle_next(cur: Option<Self>) -> Option<Self> {
+    /// Levels offered when the model does not say which ones it accepts.
+    pub const DEFAULTS: &'static [Self] = &[Self::Low, Self::Medium, Self::High];
+
+    /// Next step in the cycle Auto -> lowest -> ... -> highest -> Auto.
+    pub fn cycle_next(cur: Option<Self>, efforts: &[Self]) -> Option<Self> {
         match cur {
-            None => Some(EffortLevel::Low),
-            Some(EffortLevel::Low) => Some(EffortLevel::Medium),
-            Some(EffortLevel::Medium) => Some(EffortLevel::High),
-            Some(EffortLevel::High) | Some(EffortLevel::Xhigh) | Some(EffortLevel::Max) => None,
+            None => efforts.first().copied(),
+            Some(cur) => {
+                let pos = efforts.iter().position(|e| *e == cur)?;
+                efforts.get(pos + 1).copied()
+            }
         }
     }
 }
@@ -351,8 +356,9 @@ pub struct CreateSessionResponse {
 #[derive(Debug, Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UpdateSessionRequest {
+    /// `Some(None)` goes back to the agent's default model.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub model: Option<String>,
+    pub model: Option<Option<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub chrome: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -391,6 +397,9 @@ pub struct ModelOption {
     pub description: Option<String>,
     #[serde(default)]
     pub group: String,
+    /// Effort levels the model accepts; `None` when unknown, empty when not configurable.
+    #[serde(default)]
+    pub efforts: Option<Vec<EffortLevel>>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -613,6 +622,28 @@ pub enum NotificationStreamEvent {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn effort_cycle_follows_the_levels_of_the_model() {
+        use EffortLevel::*;
+        let levels = [Low, High, Xhigh];
+        assert_eq!(EffortLevel::cycle_next(None, &levels), Some(Low));
+        assert_eq!(EffortLevel::cycle_next(Some(High), &levels), Some(Xhigh));
+        assert_eq!(EffortLevel::cycle_next(Some(Xhigh), &levels), None);
+        assert_eq!(EffortLevel::cycle_next(Some(Medium), &levels), None);
+        assert_eq!(EffortLevel::cycle_next(None, &[]), None);
+    }
+
+    #[test]
+    fn resetting_the_model_sends_an_explicit_null() {
+        let reset = UpdateSessionRequest {
+            model: Some(None),
+            ..Default::default()
+        };
+        assert_eq!(serde_json::to_string(&reset).unwrap(), r#"{"model":null}"#);
+        let untouched = UpdateSessionRequest::default();
+        assert_eq!(serde_json::to_string(&untouched).unwrap(), "{}");
+    }
 
     #[test]
     fn deserializes_stream_events() {

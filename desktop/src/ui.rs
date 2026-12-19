@@ -2,8 +2,8 @@ use crate::icons;
 use crate::markdown::render_markdown;
 use crate::protocol::{
     AgentType, ClaudePermissionMode, EffortLevel, MarkNotificationsReadRequest, MessagePart,
-    MessageRole, SessionStatus, ToolCallBlock, ToolStatus, UpdateEnergySettingsRequest,
-    UpdateSessionRequest,
+    MessageRole, ModelOption, SessionStatus, ToolCallBlock, ToolStatus,
+    UpdateEnergySettingsRequest, UpdateSessionRequest,
 };
 use crate::state::{
     AgentFilter, Focus, HelmApp, LaunchOptions, LaunchPreset, McpSelectionMode, Modal,
@@ -2419,6 +2419,7 @@ fn draw_chat_messages(app: &mut HelmApp, ui: &mut Ui) {
                                         ui.set_width(picker_w);
                                         draw_launch_options_bar(
                                             ui,
+                                            app.home_agent,
                                             &mut app.launch_opts,
                                             &mut open_ext,
                                         );
@@ -2447,7 +2448,7 @@ fn draw_chat_messages(app: &mut HelmApp, ui: &mut Ui) {
                         ui.add_space(24.0);
 
                         if clear_launch_model {
-                            app.launch_opts.set_model_for(app.home_agent, None, None);
+                            app.launch_opts.set_model_for(app.home_agent, None, None, None);
                         }
                         if open_model_picker {
                             app.open_launch_model_picker(app.home_agent);
@@ -4472,7 +4473,12 @@ fn draw_modals(app: &mut HelmApp, ctx: &egui::Context) {
                     // Credit-saving preset & quick options (both agy & claude)
                     ui.add_space(10.0);
                     let mut open_ext_from_modal = false;
-                    draw_launch_options_bar(ui, &mut app.launch_opts, &mut open_ext_from_modal);
+                    draw_launch_options_bar(
+                        ui,
+                        m.agent,
+                        &mut app.launch_opts,
+                        &mut open_ext_from_modal,
+                    );
                     if open_ext_from_modal {
                         open_ext_agent = Some(m.agent);
                     }
@@ -5049,7 +5055,7 @@ fn draw_modals(app: &mut HelmApp, ctx: &egui::Context) {
         }
         Modal::ModelPicker(mut picker) => {
             let mut close = backdrop_clicked;
-            let mut chosen: Option<(String, String)> = None;
+            let mut chosen: Option<ModelOption> = None;
             let mut reset_default = false;
             let current_model = if picker.for_launch {
                 app.launch_opts
@@ -5125,7 +5131,7 @@ fn draw_modals(app: &mut HelmApp, ctx: &egui::Context) {
                             if i.key_pressed(Key::Enter)
                                 && let Some(opt) = picker.models.get(picker.selected)
                             {
-                                chosen = Some((opt.value.clone(), opt.label.clone()));
+                                chosen = Some(opt.clone());
                             }
                         }
                     });
@@ -5139,7 +5145,7 @@ fn draw_modals(app: &mut HelmApp, ctx: &egui::Context) {
                         ui.label(RichText::new(err).color(theme::RED));
                     } else {
                         ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
-                            if picker.for_launch {
+                            {
                                 let is_cur = current_model.is_none();
                                 let def_resp = egui::Frame::new()
                                     .fill(if is_cur {
@@ -5262,7 +5268,7 @@ fn draw_modals(app: &mut HelmApp, ctx: &egui::Context) {
                                     resp.scroll_to_me(Some(Align::Center));
                                 }
                                 if resp.clicked() {
-                                    chosen = Some((opt.value.clone(), opt.label.clone()));
+                                    chosen = Some(opt.clone());
                                 }
                             }
                         });
@@ -5271,15 +5277,23 @@ fn draw_modals(app: &mut HelmApp, ctx: &egui::Context) {
 
             if reset_default {
                 app.modal = None;
-                app.launch_opts
-                    .set_model_for(picker.target_agent, None, None);
-            } else if let Some((model, label)) = chosen {
-                app.modal = None;
                 if picker.for_launch {
                     app.launch_opts
-                        .set_model_for(picker.target_agent, Some(model), Some(label));
+                        .set_model_for(picker.target_agent, None, None, None);
                 } else {
-                    app.apply_model(model);
+                    app.apply_model(None);
+                }
+            } else if let Some(opt) = chosen {
+                app.modal = None;
+                if picker.for_launch {
+                    app.launch_opts.set_model_for(
+                        picker.target_agent,
+                        Some(opt.value),
+                        Some(opt.label),
+                        opt.efforts,
+                    );
+                } else {
+                    app.apply_model(Some(opt.value));
                 }
             } else if close {
                 app.modal = None;
@@ -5589,16 +5603,22 @@ fn draw_modals(app: &mut HelmApp, ctx: &egui::Context) {
                                                     .size(11.5)
                                                     .color(theme::TEXT_DIM),
                                             );
-                                            for (lvl, lbl) in [
-                                                (None, "Auto"),
-                                                (Some(EffortLevel::Low), "Low"),
-                                                (Some(EffortLevel::Medium), "Med"),
-                                                (Some(EffortLevel::High), "High"),
-                                            ] {
+                                            let current = app.launch_opts.effort_for(ext.agent);
+                                            let levels: Vec<Option<EffortLevel>> =
+                                                std::iter::once(None)
+                                                    .chain(
+                                                        app.launch_opts
+                                                            .efforts_for(ext.agent)
+                                                            .iter()
+                                                            .copied()
+                                                            .map(Some),
+                                                    )
+                                                    .collect();
+                                            for lvl in levels {
                                                 if pill_button(
                                                     ui,
-                                                    lbl,
-                                                    app.launch_opts.effort == lvl,
+                                                    lvl.map_or("Auto", |l| l.label()),
+                                                    current == lvl,
                                                 ) {
                                                     app.launch_opts.effort = lvl;
                                                     app.launch_opts.preset = LaunchPreset::Custom;
@@ -6232,7 +6252,12 @@ fn pill_button(ui: &mut Ui, label: &str, selected: bool) -> bool {
     resp.clicked()
 }
 
-fn draw_launch_options_bar(ui: &mut Ui, opts: &mut LaunchOptions, open_extensions: &mut bool) {
+fn draw_launch_options_bar(
+    ui: &mut Ui,
+    agent: AgentType,
+    opts: &mut LaunchOptions,
+    open_extensions: &mut bool,
+) {
     egui::Frame::new()
         .fill(theme::BG_BASE)
         .stroke(Stroke::new(1.0_f32, theme::BORDER))
@@ -6259,12 +6284,15 @@ fn draw_launch_options_bar(ui: &mut Ui, opts: &mut LaunchOptions, open_extension
 
                 ui.label(RichText::new("·").size(11.0).color(theme::TEXT_DIM));
 
-                let effort_lbl = match opts.effort {
+                let effort = opts.effort_for(agent);
+                let effort_lbl = match effort {
                     Some(e) => format!("Effort: {}", e.label()),
                     None => "Effort: Auto".to_string(),
                 };
-                if pill_button(ui, &effort_lbl, opts.effort.is_some()) {
-                    opts.effort = EffortLevel::cycle_next(opts.effort);
+                if pill_button(ui, &effort_lbl, effort.is_some())
+                    && !opts.efforts_for(agent).is_empty()
+                {
+                    opts.effort = EffortLevel::cycle_next(effort, opts.efforts_for(agent));
                     opts.preset = LaunchPreset::Custom;
                 }
 

@@ -235,8 +235,9 @@ pub struct CreateSessionResponse {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UpdateSessionRequest {
+    /// `Some(None)` goes back to the agent's default model.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub model: Option<String>,
+    pub model: Option<Option<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub chrome: Option<bool>,
 }

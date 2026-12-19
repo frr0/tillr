@@ -8,6 +8,7 @@ import type {
 } from '@shellgui/shared';
 import { Check, ChevronDown, Globe, Terminal, X } from 'lucide-react';
 import type { ShellGuiClient } from '../api/client';
+import { cycleEffort, effortLabel, effortsFor } from '../effort';
 
 type McpMode = 'default' | 'none' | 'custom';
 
@@ -240,18 +241,6 @@ const QUICK_COMMANDS: Record<AgentType, QuickCommand[]> = {
   ],
 };
 
-function cycleEffort(cur: EffortLevel | undefined): EffortLevel | undefined {
-  if (!cur) return 'low';
-  if (cur === 'low') return 'medium';
-  if (cur === 'medium') return 'high';
-  return undefined;
-}
-
-function effortLabel(effort: EffortLevel | undefined): string {
-  if (!effort) return 'Auto';
-  return effort.charAt(0).toUpperCase() + effort.slice(1);
-}
-
 interface ChatSettingsBarProps {
   client: ShellGuiClient;
   sessionId: string;
@@ -332,13 +321,10 @@ export function ChatSettingsBar({
     onError(null);
     try {
       const saved = await client.updateSession(sessionId, changes);
-      if ('model' in saved) setModel(saved.model);
+      // The response holds every setting; a missing model or effort means "default".
+      setModel(saved.model);
+      setEffort(saved.effort);
       if (typeof saved.chrome === 'boolean') setChrome(saved.chrome);
-      if ('effort' in saved) {
-        setEffort(saved.effort);
-      } else if ('effort' in changes) {
-        setEffort(changes.effort ?? undefined);
-      }
       if (typeof saved.disableSkills === 'boolean') {
         setDisableSkills(saved.disableSkills);
       } else if (typeof changes.disableSkills === 'boolean') {
@@ -354,6 +340,28 @@ export function ChatSettingsBar({
     } finally {
       setSaving(false);
     }
+  };
+
+  const efforts = effortsFor(available?.models, model);
+
+  const changeEffort = async () => {
+    let levels = efforts;
+    if (model && !available) {
+      // The list is loaded lazily, but the levels depend on the selected model.
+      setSaving(true);
+      try {
+        const list = await client.listModels(agent);
+        setAvailable(list);
+        levels = effortsFor(list.models, model);
+      } catch (err) {
+        onError((err as Error).message || 'Failed to load models');
+        return;
+      } finally {
+        setSaving(false);
+      }
+      if (levels.length === 0) return;
+    }
+    await save({ effort: cycleEffort(effort, levels) ?? null });
   };
 
   const toggleDraftMcp = (id: string) => {
@@ -410,11 +418,8 @@ export function ChatSettingsBar({
 
       <button
         type="button"
-        onClick={() => {
-          const next = cycleEffort(effort);
-          void save({ effort: next ?? null });
-        }}
-        disabled={locked}
+        onClick={() => void changeEffort()}
+        disabled={locked || efforts.length === 0}
         aria-label={`Effort: ${effortText}`}
         className={chipClass(Boolean(effort))}
       >
@@ -505,6 +510,24 @@ export function ChatSettingsBar({
             {!available && !listError && <p className="text-xs text-zinc-500">Loading models...</p>}
 
             <div className="max-h-[60vh] overflow-y-auto space-y-3">
+              <button
+                type="button"
+                aria-pressed={!model}
+                disabled={locked}
+                onClick={() => {
+                  setShowModels(false);
+                  void save({ model: null });
+                }}
+                className="w-full flex items-center gap-2.5 rounded-xl bg-[#171715] border border-white/[0.06] px-3.5 py-2.5 text-left text-sm text-zinc-200 disabled:opacity-50"
+              >
+                <span className="flex-1 min-w-0">
+                  <span className="block truncate">Default model (auto)</span>
+                  <span className="block truncate text-xs text-zinc-500">
+                    Use the agent&apos;s default model
+                  </span>
+                </span>
+                {!model && <Check className="w-4 h-4 text-[#d97757] shrink-0" />}
+              </button>
               {groups.map((group) => (
                 <section key={group}>
                   <h3 className="mb-1.5 text-xs font-medium text-zinc-400">{group}</h3>

@@ -222,6 +222,8 @@ describe('SessionManager', () => {
 
     const reattached = await sm.createSession({ agent: 'claude', cwd: tmpDir, conversationId: 'conv-1' });
     expect(reattached).toMatchObject({ sessionId, model: 'haiku', chrome: true });
+    adapter.lastProcess!.emit({ type: 'turn_complete', conversationId: 'conv-1' });
+    expect(sm.updateSession(sessionId, { model: null }).model).toBeUndefined();
     sm.shutdownAll();
   });
 
