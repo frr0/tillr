@@ -1,3 +1,4 @@
+use crate::commands::{CommandGroup, CommandMode, QuickCommand, quick_commands_for_agent};
 use crate::icons;
 use crate::markdown::render_markdown;
 use crate::protocol::{
@@ -6,8 +7,8 @@ use crate::protocol::{
     ToolCallBlock, ToolStatus, UpdateEnergySettingsRequest, UpdateSessionRequest,
 };
 use crate::state::{
-    AgentFilter, Focus, HelmApp, LaunchOptions, LaunchPreset, McpSelectionMode, Modal,
-    detect_launch_preset, toggle_mcp_id,
+    ActiveSession, AgentFilter, Focus, HelmApp, LaunchOptions, LaunchPreset, McpSelectionMode,
+    Modal, detect_launch_preset, toggle_mcp_id,
 };
 use crate::theme;
 use egui::{
@@ -432,6 +433,16 @@ fn handle_keyboard(app: &mut HelmApp, ctx: &egui::Context) {
         } else if !app.sidebar_search.is_empty() {
             app.sidebar_search.clear();
             app.selected_conv_idx = 0;
+            return;
+        } else if app.active_session.is_some() && (app.show_chat_options || app.show_chat_commands)
+        {
+            app.show_chat_options = false;
+            app.show_chat_commands = false;
+            return;
+        } else if app.active_session.is_none() && (app.show_home_options || app.show_home_commands)
+        {
+            app.show_home_options = false;
+            app.show_home_commands = false;
             return;
         } else if app.show_right_sidebar {
             app.close_right_sidebar();
@@ -1760,7 +1771,11 @@ fn draw_chat_messages(app: &mut HelmApp, ui: &mut Ui) {
                         let mut launch_empty_agent: Option<AgentType> = None;
 
                         let home_h_id = ui.make_persistent_id("home_content_height");
-                        let fallback_h = if app.show_home_options { 460.0 } else { 205.0 };
+                        let fallback_h = if app.show_home_options || app.show_home_commands {
+                            460.0
+                        } else {
+                            205.0
+                        };
                         let cached_h = ui
                             .ctx()
                             .data(|d| d.get_temp::<f32>(home_h_id))
@@ -2482,11 +2497,17 @@ fn draw_chat_messages(app: &mut HelmApp, ui: &mut Ui) {
                                         LaunchPreset::Lite => "Lite",
                                         LaunchPreset::Custom => "Custom",
                                     };
-                                    let opts_active = app.show_home_options
-                                        || app.launch_opts.preset != LaunchPreset::Full;
-                                    let opts_reserve = 94.0;
-                                    let model_w = (ui.available_width() - opts_reserve - 8.0)
-                                        .max(120.0);
+                                    let opts_count =
+                                        launch_opts_override_count(&app.launch_opts, app.home_agent);
+                                    let opts_active = app.launch_opts.preset != LaunchPreset::Full
+                                        || opts_count > 0;
+                                    let pills_w_id = ui.make_persistent_id("home_right_pills_w");
+                                    let cached_pills_w = ui
+                                        .ctx()
+                                        .data(|d| d.get_temp::<f32>(pills_w_id))
+                                        .unwrap_or(218.0);
+                                    let model_w = (ui.available_width() - cached_pills_w - 8.0)
+                                        .max(100.0);
 
                                     let trigger_id = ui.make_persistent_id("home_model_trigger");
                                     let trigger_hovered = ui.rect_contains_pointer(
@@ -2519,7 +2540,7 @@ fn draw_chat_messages(app: &mut HelmApp, ui: &mut Ui) {
                                         .corner_radius(CornerRadius::same(theme::RADIUS_MD))
                                         .inner_margin(Margin::symmetric(10, 7))
                                         .show(ui, |ui| {
-                                            ui.set_width((model_w - 22.0).max(80.0));
+                                            ui.set_width((model_w - 22.0).max(70.0));
                                             ui.horizontal(|ui| {
                                                 ui.spacing_mut().item_spacing.x = 6.0;
                                                 ui.add(
@@ -2580,80 +2601,59 @@ fn draw_chat_messages(app: &mut HelmApp, ui: &mut Ui) {
                                         open_model_picker = true;
                                     }
 
-                                    // 3. Options toggle pill
-                                    let opts_id = ui.make_persistent_id("home_options_trigger");
-                                    let opts_hovered = ui.rect_contains_pointer(
-                                        ui.ctx()
-                                            .data(|d| d.get_temp::<egui::Rect>(opts_id))
-                                            .unwrap_or(egui::Rect::NOTHING),
+                                    // 3. Options & Commands toggle pills
+                                    let opts_resp = draw_control_pill(
+                                        ui,
+                                        ui.make_persistent_id("home_options_trigger"),
+                                        opts_label,
+                                        opts_active,
+                                        app.show_home_options,
+                                        (opts_count > 0).then_some(opts_count),
+                                        icons::paint_settings,
+                                        "Launch options (Full/Lite, Effort, Skills, MCP, Safe)",
                                     );
-                                    let opts_resp = egui::Frame::new()
-                                        .fill(if opts_active {
-                                            theme::ACCENT_SOFT
-                                        } else if opts_hovered {
-                                            theme::BG_ELEVATED
-                                        } else {
-                                            theme::BG_SURFACE
-                                        })
-                                        .stroke(Stroke::new(
-                                            1.0_f32,
-                                            if opts_active {
-                                                theme::ACCENT
-                                            } else if opts_hovered {
-                                                theme::BORDER_STRONG
-                                            } else {
-                                                theme::BORDER
-                                            },
-                                        ))
-                                        .corner_radius(CornerRadius::same(theme::RADIUS_MD))
-                                        .inner_margin(Margin::symmetric(10, 7))
-                                        .show(ui, |ui| {
-                                            ui.horizontal(|ui| {
-                                                ui.spacing_mut().item_spacing.x = 5.0;
-                                                icons::draw_icon(
-                                                    ui,
-                                                    13.0,
-                                                    if opts_active {
-                                                        theme::ACCENT
-                                                    } else {
-                                                        theme::TEXT_MUTED
-                                                    },
-                                                    icons::paint_settings,
-                                                );
-                                                ui.label(
-                                                    RichText::new(opts_label)
-                                                        .size(12.0)
-                                                        .color(if opts_active {
-                                                            theme::ACCENT
-                                                        } else {
-                                                            theme::TEXT_BODY
-                                                        }),
-                                                );
-                                            });
-                                        })
-                                        .response
-                                        .interact(Sense::click())
-                                        .on_hover_text("Launch options (Full/Lite, Effort, Skills, MCP, Safe)");
-
-                                    ui.ctx().data_mut(|d| {
-                                        d.insert_temp(opts_id, opts_resp.rect);
-                                    });
-                                    if opts_resp.hovered() {
-                                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                                    }
                                     if opts_resp.clicked() {
                                         app.show_home_options = !app.show_home_options;
-                                        if app.show_home_options
-                                            && app.extensions_for(app.home_agent).is_none()
-                                            && !app.extensions_loading(app.home_agent)
-                                        {
-                                            app.fetch_extensions(app.home_agent);
+                                        if app.show_home_options {
+                                            app.show_home_commands = false;
+                                            if app.extensions_for(app.home_agent).is_none()
+                                                && !app.extensions_loading(app.home_agent)
+                                            {
+                                                app.fetch_extensions(app.home_agent);
+                                            }
                                         }
+                                    }
+
+                                    let cmds_resp = draw_control_pill(
+                                        ui,
+                                        ui.make_persistent_id("home_commands_trigger"),
+                                        "Commands",
+                                        false,
+                                        app.show_home_commands,
+                                        None,
+                                        icons::paint_terminal,
+                                        "Quick CLI commands",
+                                    );
+                                    if cmds_resp.clicked() {
+                                        app.show_home_commands = !app.show_home_commands;
+                                        if app.show_home_commands {
+                                            app.show_home_options = false;
+                                        }
+                                    }
+
+                                    let measured_pills_w =
+                                        (cmds_resp.rect.right() - opts_resp.rect.left()).max(160.0);
+                                    if (measured_pills_w - cached_pills_w).abs() > 1.0 {
+                                        ui.ctx().data_mut(|d| {
+                                            d.insert_temp(pills_w_id, measured_pills_w);
+                                        });
+                                        ui.ctx().request_repaint();
                                     }
                                 },
                             );
                         });
 
+                        let mut clicked_home_cmd: Option<QuickCommand> = None;
                         if app.show_home_options {
                             app.ensure_extensions_loaded(app.home_agent);
                             ui.add_space(8.0);
@@ -2695,6 +2695,30 @@ fn draw_chat_messages(app: &mut HelmApp, ui: &mut Ui) {
                             if let Some((ag, kind, id, en)) = bar_out.pending_toggle {
                                 app.toggle_global_extension(ag, kind, id, en);
                             }
+                        } else if app.show_home_commands {
+                            ui.add_space(8.0);
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 0.0;
+                                if picker_pad > 0.0 {
+                                    ui.add_space(picker_pad);
+                                }
+                                ui.allocate_ui_with_layout(
+                                    vec2(picker_w, 0.0),
+                                    Layout::top_down(Align::LEFT),
+                                    |ui| {
+                                        ui.set_width(picker_w);
+                                        clicked_home_cmd = draw_quick_commands_card(
+                                            ui,
+                                            ui.id().with("home_quick_commands_card"),
+                                            app.home_agent,
+                                            true,
+                                        );
+                                    },
+                                );
+                            });
+                        }
+                        if let Some(cmd) = clicked_home_cmd {
+                            app.run_quick_command(&cmd);
                         }
 
                         ui.add_space(14.0);
@@ -3714,252 +3738,247 @@ fn draw_composer(app: &mut HelmApp, ui: &mut Ui) {
                 ui.add_space(6.0);
             }
 
-            // Session settings bar right above the composer (matching Helm APK ChatSettingsBar)
+            // Inline unified Options / Quick Commands panel + compact control row
             if let Some(s) = app.active_session.clone() {
                 let mut open_model = false;
-                let mut cycle_effort = false;
-                let mut toggle_skills = false;
-                let mut open_mcp = false;
-                let mut toggle_chrome = false;
+                let mut pending_session_action: Option<SessionOptionsAction> = None;
+                let mut pending_toggle: Option<(AgentType, &'static str, String, bool)> = None;
+                let mut retry_extensions = false;
+                let mut clicked_cmd: Option<QuickCommand> = None;
+                let ext_data = app.extensions_for(s.agent).cloned();
+                let max_panel_h = (ui.ctx().screen_rect().height() * 0.46).clamp(200.0, 440.0);
 
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing = vec2(6.0, 5.0);
+                if app.show_chat_options {
+                    app.ensure_extensions_loaded(s.agent);
+                    let ext_error = match s.agent {
+                        AgentType::Agy => app.extensions_error_agy.as_deref(),
+                        AgentType::Claude => app.extensions_error_claude.as_deref(),
+                    };
+                    ScrollArea::vertical()
+                        .id_salt("chat_options_panel_scroll")
+                        .max_height(max_panel_h)
+                        .auto_shrink([false, true])
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            let view = active_session_options_view(&s);
+                            let card_out = ui
+                                .add_enabled_ui(!is_running, |ui| {
+                                    draw_unified_options_card(
+                                        ui,
+                                        ui.id().with("chat_active_options_card"),
+                                        s.agent,
+                                        &view,
+                                        ext_data.as_ref(),
+                                        app.extensions_toggling_id.as_deref(),
+                                        ext_error,
+                                    )
+                                })
+                                .inner;
+                            pending_session_action = card_out.action;
+                            pending_toggle = card_out.pending_toggle;
+                            retry_extensions = card_out.retry_extensions;
+                        });
+                    ui.add_space(6.0);
+                } else if app.show_chat_commands {
+                    let send_will_insert =
+                        is_running || !app.queued_messages.is_empty() || app.opening_session;
+                    ScrollArea::vertical()
+                        .id_salt("chat_commands_panel_scroll")
+                        .max_height(max_panel_h)
+                        .auto_shrink([false, true])
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            clicked_cmd = draw_quick_commands_card(
+                                ui,
+                                ui.id().with("chat_quick_commands_card"),
+                                s.agent,
+                                send_will_insert,
+                            );
+                        });
+                    ui.add_space(6.0);
+                }
 
-                    // Model selector chip
-                    let model_label = s.model.as_deref().unwrap_or("Default model");
+                let preset = detect_launch_preset(
+                    s.effort,
+                    s.disable_skills,
+                    s.safe_mode,
+                    s.enabled_mcps.as_deref(),
+                );
+                let opts_count = active_session_override_count(&s);
+                let opts_label = match preset {
+                    LaunchPreset::Full => "Options",
+                    LaunchPreset::Lite => "Lite",
+                    LaunchPreset::Custom => "Custom",
+                };
+                let opts_active = preset != LaunchPreset::Full || opts_count > 0;
+
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+
+                    let pills_w_id = ui.make_persistent_id("chat_right_pills_w");
+                    let cached_pills_w = ui
+                        .ctx()
+                        .data(|d| d.get_temp::<f32>(pills_w_id))
+                        .unwrap_or(218.0);
+                    let model_max_w = (ui.available_width() - cached_pills_w - 8.0).max(100.0);
+
+                    // Model trigger pill (matching Home control row)
+                    let model_label = s.model.as_deref().unwrap_or("Auto model");
+                    let has_custom_model = s.model.is_some();
                     let model_id = ui.make_persistent_id("composer_model_chip");
                     let model_hovered = ui.rect_contains_pointer(
                         ui.ctx()
                             .data(|d| d.get_temp::<egui::Rect>(model_id))
                             .unwrap_or(egui::Rect::NOTHING),
                     );
-                    let model_resp = egui::Frame::new()
-                        .fill(if model_hovered {
-                            theme::BG_ELEVATED
-                        } else {
-                            theme::BG_SURFACE
+                    let model_resp = ui
+                        .add_enabled_ui(!is_running, |ui| {
+                            egui::Frame::new()
+                                .fill(if !is_running && model_hovered {
+                                    theme::BG_ELEVATED
+                                } else {
+                                    theme::BG_SURFACE
+                                })
+                                .stroke(Stroke::new(
+                                    1.0_f32,
+                                    if !is_running && model_hovered {
+                                        theme::BORDER_STRONG
+                                    } else if has_custom_model {
+                                        theme::ACCENT
+                                    } else {
+                                        theme::BORDER
+                                    },
+                                ))
+                                .corner_radius(CornerRadius::same(theme::RADIUS_MD))
+                                .inner_margin(Margin::symmetric(10, 7))
+                                .show(ui, |ui| {
+                                    let inner_max_w = (model_max_w - 22.0).max(70.0);
+                                    ui.set_max_width(inner_max_w);
+                                    ui.horizontal(|ui| {
+                                        ui.spacing_mut().item_spacing.x = 6.0;
+                                        let text_max_w = (inner_max_w - 17.0).max(48.0);
+                                        ui.allocate_ui_with_layout(
+                                            vec2(text_max_w, 16.0),
+                                            Layout::left_to_right(Align::Center),
+                                            |ui| {
+                                                ui.set_max_width(text_max_w);
+                                                ui.add(
+                                                    egui::Label::new(
+                                                        RichText::new(model_label)
+                                                            .size(12.0)
+                                                            .strong()
+                                                            .color(if is_running {
+                                                                theme::TEXT_DIM
+                                                            } else if has_custom_model {
+                                                                theme::TEXT_PRIMARY
+                                                            } else {
+                                                                theme::TEXT_BODY
+                                                            }),
+                                                    )
+                                                    .truncate(),
+                                                );
+                                            },
+                                        );
+                                        icons::draw_icon(
+                                            ui,
+                                            11.0,
+                                            theme::TEXT_MUTED,
+                                            icons::paint_chevron_down,
+                                        );
+                                    });
+                                })
+                                .response
+                                .interact(Sense::click())
+                                .on_hover_text(if is_running {
+                                    "Locked while turn is running"
+                                } else {
+                                    "Switch model (m / Ctrl+M)"
+                                })
                         })
-                        .stroke(Stroke::new(1.0_f32, theme::BORDER_STRONG))
-                        .corner_radius(CornerRadius::same(theme::RADIUS_PILL))
-                        .inner_margin(Margin::symmetric(12, 4))
-                        .show(ui, |ui| {
-                            ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing.x = 5.0;
-                                ui.label(
-                                    RichText::new(model_label)
-                                        .size(11.5)
-                                        .color(theme::TEXT_BODY),
-                                );
-                                icons::draw_icon(
-                                    ui,
-                                    10.0,
-                                    theme::TEXT_MUTED,
-                                    icons::paint_chevron_down,
-                                );
-                            });
-                        })
-                        .response
-                        .interact(Sense::click())
-                        .on_hover_text("Switch model (m / Ctrl+M)");
+                        .inner
+                        .on_disabled_hover_text("Locked while turn is running");
                     ui.ctx()
                         .data_mut(|d| d.insert_temp(model_id, model_resp.rect));
-                    if model_resp.hovered() {
+                    if !is_running && model_resp.hovered() {
                         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                     }
                     if model_resp.clicked() && !is_running {
                         open_model = true;
                     }
 
-                    // Effort chip
-                    let effort_label = match s.effort {
-                        Some(e) => format!("Effort: {}", e.label()),
-                        None => "Effort: Auto".to_string(),
-                    };
-                    let effort_active = s.effort.is_some();
-                    let effort_resp = egui::Frame::new()
-                        .fill(if effort_active {
-                            theme::ACCENT_SOFT
-                        } else {
-                            theme::BG_SURFACE
-                        })
-                        .stroke(Stroke::new(
-                            1.0_f32,
-                            if effort_active {
-                                theme::ACCENT
-                            } else {
-                                theme::BORDER_STRONG
-                            },
-                        ))
-                        .corner_radius(CornerRadius::same(theme::RADIUS_PILL))
-                        .inner_margin(Margin::symmetric(12, 4))
-                        .show(ui, |ui| {
-                            ui.label(
-                                RichText::new(effort_label).size(11.5).color(if effort_active {
-                                    theme::CLAUDE
+                    // Options toggle pill (remains clickable when open so it can always be closed)
+                    let can_toggle_opts = !is_running || app.show_chat_options;
+                    let opts_resp = ui
+                        .add_enabled_ui(can_toggle_opts, |ui| {
+                            draw_control_pill(
+                                ui,
+                                ui.make_persistent_id("chat_options_trigger"),
+                                opts_label,
+                                opts_active,
+                                app.show_chat_options,
+                                (opts_count > 0).then_some(opts_count),
+                                icons::paint_settings,
+                                if is_running && app.show_chat_options {
+                                    "Close session options"
+                                } else if is_running {
+                                    "Locked while turn is running"
                                 } else {
-                                    theme::TEXT_BODY
-                                }),
-                            );
-                        })
-                        .response
-                        .interact(Sense::click())
-                        .on_hover_text("Cycle reasoning effort (Auto / Low / Med / High)");
-                    if effort_resp.hovered() {
-                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                    }
-                    if effort_resp.clicked() && !is_running {
-                        cycle_effort = true;
-                    }
-
-                    // Skills toggle chip
-                    let skills_label = if s.disable_skills {
-                        "Skills: Off"
-                    } else {
-                        "Skills: On"
-                    };
-                    let skills_resp = egui::Frame::new()
-                        .fill(if s.disable_skills {
-                            theme::ACCENT_SOFT
-                        } else {
-                            theme::BG_SURFACE
-                        })
-                        .stroke(Stroke::new(
-                            1.0_f32,
-                            if s.disable_skills {
-                                theme::ACCENT
-                            } else {
-                                theme::BORDER_STRONG
-                            },
-                        ))
-                        .corner_radius(CornerRadius::same(theme::RADIUS_PILL))
-                        .inner_margin(Margin::symmetric(12, 4))
-                        .show(ui, |ui| {
-                            ui.label(
-                                RichText::new(skills_label)
-                                    .size(11.5)
-                                    .color(if s.disable_skills {
-                                        theme::CLAUDE
-                                    } else {
-                                        theme::TEXT_BODY
-                                    }),
-                            );
-                        })
-                        .response
-                        .interact(Sense::click())
-                        .on_hover_text("Toggle agent skills for this session");
-                    if skills_resp.hovered() {
-                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                    }
-                    if skills_resp.clicked() && !is_running {
-                        toggle_skills = true;
-                    }
-
-                    // MCP chip (opens MCP & Plugins modal)
-                    let mcp_label = match s.enabled_mcps.as_deref() {
-                        None => "MCP: Default".to_string(),
-                        Some([]) => "MCP: Off".to_string(),
-                        Some(list) => format!("MCP: {}", list.len()),
-                    };
-                    let mcp_active = s.enabled_mcps.is_some();
-                    let mcp_resp = egui::Frame::new()
-                        .fill(if mcp_active {
-                            theme::ACCENT_SOFT
-                        } else {
-                            theme::BG_SURFACE
-                        })
-                        .stroke(Stroke::new(
-                            1.0_f32,
-                            if mcp_active {
-                                theme::ACCENT
-                            } else {
-                                theme::BORDER_STRONG
-                            },
-                        ))
-                        .corner_radius(CornerRadius::same(theme::RADIUS_PILL))
-                        .inner_margin(Margin::symmetric(12, 4))
-                        .show(ui, |ui| {
-                            ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing.x = 4.0;
-                                ui.label(
-                                    RichText::new(mcp_label).size(11.5).color(if mcp_active {
-                                        theme::CLAUDE
-                                    } else {
-                                        theme::TEXT_BODY
-                                    }),
-                                );
-                                icons::draw_icon(
-                                    ui,
-                                    9.5,
-                                    theme::TEXT_MUTED,
-                                    icons::paint_chevron_down,
-                                );
-                            });
-                        })
-                        .response
-                        .interact(Sense::click())
-                        .on_hover_text("Configure session & global MCP servers");
-                    if mcp_resp.hovered() {
-                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                    }
-                    if mcp_resp.clicked() && !is_running {
-                        open_mcp = true;
-                    }
-
-                    // Claude Chrome toggle chip
-                    if s.agent == AgentType::Claude {
-                        let chr_resp = egui::Frame::new()
-                            .fill(if s.chrome {
-                                theme::CLAUDE_BG
-                            } else {
-                                theme::BG_SURFACE
-                            })
-                            .stroke(Stroke::new(
-                                1.0_f32,
-                                if s.chrome {
-                                    theme::ACCENT
-                                } else {
-                                    theme::BORDER_STRONG
+                                    "Session options (Preset, Effort, Skills, MCP, Safe, Chrome)"
                                 },
-                            ))
-                            .corner_radius(CornerRadius::same(theme::RADIUS_PILL))
-                            .inner_margin(Margin::symmetric(12, 4))
-                            .show(ui, |ui| {
-                                ui.label(
-                                    RichText::new(if s.chrome { "Chrome on" } else { "Chrome off" })
-                                        .size(11.5)
-                                        .color(if s.chrome {
-                                            theme::CLAUDE
-                                        } else {
-                                            theme::TEXT_MUTED
-                                        }),
-                                );
-                            })
-                            .response
-                            .interact(Sense::click())
-                            .on_hover_text("Toggle Chrome MCP (c)");
-                        if chr_resp.hovered() {
-                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                            )
+                        })
+                        .inner
+                        .on_disabled_hover_text("Locked while turn is running");
+                    if opts_resp.clicked() && can_toggle_opts {
+                        app.show_chat_options = !app.show_chat_options;
+                        if app.show_chat_options {
+                            app.show_chat_commands = false;
+                            app.ensure_extensions_loaded(s.agent);
                         }
-                        if chr_resp.clicked() && !is_running {
-                            toggle_chrome = true;
+                    }
+
+                    // Commands toggle pill (always available; inserts into composer if busy)
+                    let cmds_resp = draw_control_pill(
+                        ui,
+                        ui.make_persistent_id("chat_commands_trigger"),
+                        "Commands",
+                        false,
+                        app.show_chat_commands,
+                        None,
+                        icons::paint_terminal,
+                        "Quick CLI commands",
+                    );
+                    if cmds_resp.clicked() {
+                        app.show_chat_commands = !app.show_chat_commands;
+                        if app.show_chat_commands {
+                            app.show_chat_options = false;
                         }
+                    }
+
+                    let measured_pills_w =
+                        (cmds_resp.rect.right() - opts_resp.rect.left()).max(160.0);
+                    if (measured_pills_w - cached_pills_w).abs() > 1.0 {
+                        ui.ctx().data_mut(|d| {
+                            d.insert_temp(pills_w_id, measured_pills_w);
+                        });
+                        ui.ctx().request_repaint();
                     }
                 });
 
                 if open_model {
                     app.open_model_picker();
                 }
-                if cycle_effort {
-                    app.cycle_session_effort();
+                if retry_extensions {
+                    app.fetch_extensions(s.agent);
                 }
-                if toggle_skills {
-                    app.toggle_session_skills();
+                if let Some(action) = pending_session_action {
+                    apply_session_options_action(app, &s, ext_data.as_ref(), action);
                 }
-                if open_mcp {
-                    app.open_extensions_modal(s.agent);
+                if let Some((ag, kind, id, en)) = pending_toggle {
+                    app.toggle_global_extension(ag, kind, id, en);
                 }
-                if toggle_chrome {
-                    app.toggle_claude_chrome();
+                if let Some(cmd) = clicked_cmd {
+                    app.run_quick_command(&cmd);
                 }
                 ui.add_space(6.0);
             }
@@ -4148,6 +4167,23 @@ fn draw_composer(app: &mut HelmApp, ui: &mut Ui) {
                                             if app.focus_composer {
                                                 resp.request_focus();
                                                 app.focus_composer = false;
+                                            }
+                                            if app.composer_cursor_to_end {
+                                                if let Some(mut state) =
+                                                    egui::text_edit::TextEditState::load(
+                                                        ui.ctx(),
+                                                        resp.id,
+                                                    )
+                                                {
+                                                    let end = egui::text::CCursor::new(
+                                                        app.composer.chars().count(),
+                                                    );
+                                                    state.cursor.set_char_range(Some(
+                                                        egui::text::CCursorRange::one(end),
+                                                    ));
+                                                    state.store(ui.ctx(), resp.id);
+                                                }
+                                                app.composer_cursor_to_end = false;
                                             }
                                             if app.unfocus_composer {
                                                 resp.surrender_focus();
@@ -5653,8 +5689,7 @@ fn draw_modals(app: &mut HelmApp, ctx: &egui::Context) {
         Modal::Extensions(mut ext) => {
             let mut close = backdrop_clicked || ctx.input(|i| i.key_pressed(Key::Escape));
             let mut pending_toggle: Option<(AgentType, &'static str, String, bool)> = None;
-            let mut pending_session_update: Option<UpdateSessionRequest> = None;
-            let mut cycle_active_effort = false;
+            let mut pending_session_action: Option<(ActiveSession, SessionOptionsAction)> = None;
             let mut retry_extensions = false;
             let mut switch_agent: Option<AgentType> = None;
 
@@ -5819,32 +5854,21 @@ fn draw_modals(app: &mut HelmApp, ctx: &egui::Context) {
 
                                     if editing_active {
                                         let s = app.active_session.as_ref().unwrap().clone();
-                                        let mcp_state = match s.enabled_mcps.as_deref() {
-                                            None => McpState::Default,
-                                            Some([]) => McpState::None,
-                                            Some(list) => McpState::CustomList(list),
-                                        };
-                                        let view = SessionOptionsView {
-                                            preset: detect_launch_preset(
-                                                s.effort,
-                                                s.disable_skills,
-                                                s.safe_mode,
-                                                s.enabled_mcps.as_deref(),
-                                            ),
-                                            effort: s.effort,
-                                            disable_skills: s.disable_skills,
-                                            safe_mode: s.safe_mode,
-                                            mcp_state,
-                                        };
-                                        let out = draw_unified_options_card(
-                                            ui,
-                                            ui.id().with("ext_modal_active_card"),
-                                            ext.agent,
-                                            &view,
-                                            ext_data.as_ref(),
-                                            active_toggling,
-                                            ext_error,
-                                        );
+                                        let is_running = s.status == SessionStatus::Running;
+                                        let view = active_session_options_view(&s);
+                                        let out = ui
+                                            .add_enabled_ui(!is_running, |ui| {
+                                                draw_unified_options_card(
+                                                    ui,
+                                                    ui.id().with("ext_modal_active_card"),
+                                                    ext.agent,
+                                                    &view,
+                                                    ext_data.as_ref(),
+                                                    active_toggling,
+                                                    ext_error,
+                                                )
+                                            })
+                                            .inner;
                                         if out.retry_extensions {
                                             retry_extensions = true;
                                         }
@@ -5852,93 +5876,7 @@ fn draw_modals(app: &mut HelmApp, ctx: &egui::Context) {
                                             pending_toggle = out.pending_toggle;
                                         }
                                         if let Some(action) = out.action {
-                                            match action {
-                                                SessionOptionsAction::ApplyPreset(
-                                                    LaunchPreset::Full,
-                                                ) => {
-                                                    pending_session_update =
-                                                        Some(UpdateSessionRequest {
-                                                            effort: Some(None),
-                                                            disable_skills: Some(false),
-                                                            safe_mode: Some(false),
-                                                            enabled_mcps: Some(None),
-                                                            ..Default::default()
-                                                        });
-                                                }
-                                                SessionOptionsAction::ApplyPreset(
-                                                    LaunchPreset::Lite,
-                                                ) => {
-                                                    pending_session_update =
-                                                        Some(UpdateSessionRequest {
-                                                            effort: Some(Some(EffortLevel::Low)),
-                                                            disable_skills: Some(true),
-                                                            safe_mode: Some(false),
-                                                            enabled_mcps: Some(Some(Vec::new())),
-                                                            ..Default::default()
-                                                        });
-                                                }
-                                                SessionOptionsAction::ApplyPreset(
-                                                    LaunchPreset::Custom,
-                                                ) => {}
-                                                SessionOptionsAction::CycleEffort => {
-                                                    cycle_active_effort = true;
-                                                }
-                                                SessionOptionsAction::ToggleSkills => {
-                                                    pending_session_update =
-                                                        Some(UpdateSessionRequest {
-                                                            disable_skills: Some(!s.disable_skills),
-                                                            ..Default::default()
-                                                        });
-                                                }
-                                                SessionOptionsAction::ToggleSafeMode => {
-                                                    pending_session_update =
-                                                        Some(UpdateSessionRequest {
-                                                            safe_mode: Some(!s.safe_mode),
-                                                            ..Default::default()
-                                                        });
-                                                }
-                                                SessionOptionsAction::ToggleMcpQuick => {
-                                                    let next = match s.enabled_mcps.as_deref() {
-                                                        None => Some(Vec::new()),
-                                                        Some(_) => None,
-                                                    };
-                                                    pending_session_update =
-                                                        Some(UpdateSessionRequest {
-                                                            enabled_mcps: Some(next),
-                                                            ..Default::default()
-                                                        });
-                                                }
-                                                SessionOptionsAction::SetMcpDefault => {
-                                                    pending_session_update =
-                                                        Some(UpdateSessionRequest {
-                                                            enabled_mcps: Some(None),
-                                                            ..Default::default()
-                                                        });
-                                                }
-                                                SessionOptionsAction::SetMcpNone => {
-                                                    pending_session_update =
-                                                        Some(UpdateSessionRequest {
-                                                            enabled_mcps: Some(Some(Vec::new())),
-                                                            ..Default::default()
-                                                        });
-                                                }
-                                                SessionOptionsAction::ToggleMcpServer(id) => {
-                                                    let mcps = ext_data
-                                                        .as_ref()
-                                                        .map(|d| d.mcps.as_slice())
-                                                        .unwrap_or(&[]);
-                                                    let next = toggle_mcp_id(
-                                                        s.enabled_mcps.as_deref(),
-                                                        mcps,
-                                                        &id,
-                                                    );
-                                                    pending_session_update =
-                                                        Some(UpdateSessionRequest {
-                                                            enabled_mcps: Some(Some(next)),
-                                                            ..Default::default()
-                                                        });
-                                                }
-                                            }
+                                            pending_session_action = Some((s, action));
                                         }
                                     } else {
                                         let mcp_state = match &app.launch_opts.mcp_mode {
@@ -5953,6 +5891,7 @@ fn draw_modals(app: &mut HelmApp, ctx: &egui::Context) {
                                             effort: app.launch_opts.effort_for(ext.agent),
                                             disable_skills: app.launch_opts.disable_skills,
                                             safe_mode: app.launch_opts.safe_mode,
+                                            chrome: None,
                                             mcp_state,
                                         };
                                         let out = draw_unified_options_card(
@@ -5997,11 +5936,9 @@ fn draw_modals(app: &mut HelmApp, ctx: &egui::Context) {
             } else {
                 app.modal = Some(Modal::Extensions(ext));
             }
-            if cycle_active_effort {
-                app.cycle_session_effort();
-            }
-            if let Some(req) = pending_session_update {
-                app.update_session_settings(req);
+            if let Some((s, action)) = pending_session_action {
+                let ext_data = app.extensions_for(s.agent).cloned();
+                apply_session_options_action(app, &s, ext_data.as_ref(), action);
             }
             if let Some((ag, kind, id, en)) = pending_toggle {
                 app.toggle_global_extension(ag, kind, id, en);
@@ -6559,6 +6496,7 @@ struct SessionOptionsView<'a> {
     effort: Option<EffortLevel>,
     disable_skills: bool,
     safe_mode: bool,
+    chrome: Option<bool>,
     mcp_state: McpState<'a>,
 }
 
@@ -6567,10 +6505,477 @@ enum SessionOptionsAction {
     CycleEffort,
     ToggleSkills,
     ToggleSafeMode,
+    ToggleChrome,
     ToggleMcpQuick,
     SetMcpDefault,
     SetMcpNone,
     ToggleMcpServer(String),
+}
+
+fn active_session_options_view(s: &ActiveSession) -> SessionOptionsView<'_> {
+    let mcp_state = match s.enabled_mcps.as_deref() {
+        None => McpState::Default,
+        Some([]) => McpState::None,
+        Some(list) => McpState::CustomList(list),
+    };
+    SessionOptionsView {
+        preset: detect_launch_preset(
+            s.effort,
+            s.disable_skills,
+            s.safe_mode,
+            s.enabled_mcps.as_deref(),
+        ),
+        effort: s.effort,
+        disable_skills: s.disable_skills,
+        safe_mode: s.safe_mode,
+        chrome: (s.agent == AgentType::Claude).then_some(s.chrome),
+        mcp_state,
+    }
+}
+
+fn active_session_override_count(s: &ActiveSession) -> usize {
+    usize::from(s.effort.is_some())
+        + usize::from(s.disable_skills)
+        + usize::from(s.safe_mode)
+        + usize::from(s.enabled_mcps.is_some())
+        + usize::from(s.agent == AgentType::Claude && s.chrome)
+}
+
+fn launch_opts_override_count(opts: &LaunchOptions, agent: AgentType) -> usize {
+    usize::from(opts.effort_for(agent).is_some())
+        + usize::from(opts.disable_skills)
+        + usize::from(opts.safe_mode)
+        + usize::from(!matches!(opts.mcp_mode, McpSelectionMode::Default))
+}
+
+fn apply_session_options_action(
+    app: &mut HelmApp,
+    session: &ActiveSession,
+    ext_data: Option<&ExtensionsResponse>,
+    action: SessionOptionsAction,
+) {
+    match action {
+        SessionOptionsAction::ApplyPreset(LaunchPreset::Full) => {
+            app.update_session_settings(UpdateSessionRequest {
+                effort: Some(None),
+                disable_skills: Some(false),
+                safe_mode: Some(false),
+                enabled_mcps: Some(None),
+                ..Default::default()
+            });
+        }
+        SessionOptionsAction::ApplyPreset(LaunchPreset::Lite) => {
+            app.update_session_settings(UpdateSessionRequest {
+                effort: Some(Some(EffortLevel::Low)),
+                disable_skills: Some(true),
+                safe_mode: Some(false),
+                enabled_mcps: Some(Some(Vec::new())),
+                ..Default::default()
+            });
+        }
+        SessionOptionsAction::ApplyPreset(LaunchPreset::Custom) => {}
+        SessionOptionsAction::CycleEffort => {
+            app.cycle_session_effort();
+        }
+        SessionOptionsAction::ToggleSkills => {
+            app.toggle_session_skills();
+        }
+        SessionOptionsAction::ToggleSafeMode => {
+            app.update_session_settings(UpdateSessionRequest {
+                safe_mode: Some(!session.safe_mode),
+                ..Default::default()
+            });
+        }
+        SessionOptionsAction::ToggleChrome => {
+            app.toggle_claude_chrome();
+        }
+        SessionOptionsAction::ToggleMcpQuick => {
+            let next = match session.enabled_mcps.as_deref() {
+                None => Some(Vec::new()),
+                Some(_) => None,
+            };
+            app.update_session_settings(UpdateSessionRequest {
+                enabled_mcps: Some(next),
+                ..Default::default()
+            });
+        }
+        SessionOptionsAction::SetMcpDefault => {
+            app.update_session_settings(UpdateSessionRequest {
+                enabled_mcps: Some(None),
+                ..Default::default()
+            });
+        }
+        SessionOptionsAction::SetMcpNone => {
+            app.update_session_settings(UpdateSessionRequest {
+                enabled_mcps: Some(Some(Vec::new())),
+                ..Default::default()
+            });
+        }
+        SessionOptionsAction::ToggleMcpServer(id) => {
+            let mcps = ext_data.map(|d| d.mcps.as_slice()).unwrap_or(&[]);
+            let next = toggle_mcp_id(session.enabled_mcps.as_deref(), mcps, &id);
+            app.update_session_settings(UpdateSessionRequest {
+                enabled_mcps: Some(Some(next)),
+                ..Default::default()
+            });
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_control_pill<F>(
+    ui: &mut Ui,
+    id: egui::Id,
+    label: &str,
+    active: bool,
+    open: bool,
+    count_badge: Option<usize>,
+    paint_icon: F,
+    tooltip: &str,
+) -> egui::Response
+where
+    F: FnOnce(&egui::Painter, egui::Rect, Color32),
+{
+    let highlighted = active || open;
+    let enabled = ui.is_enabled();
+    let hovered = enabled
+        && ui.rect_contains_pointer(
+            ui.ctx()
+                .data(|d| d.get_temp::<egui::Rect>(id))
+                .unwrap_or(egui::Rect::NOTHING),
+        );
+    let fill = if highlighted {
+        theme::ACCENT_SOFT
+    } else if hovered {
+        theme::BG_ELEVATED
+    } else {
+        theme::BG_SURFACE
+    };
+    let border_col = if highlighted {
+        theme::ACCENT
+    } else if hovered {
+        theme::BORDER_STRONG
+    } else {
+        theme::BORDER
+    };
+    let fg_col = if !enabled {
+        theme::TEXT_DIM
+    } else if highlighted {
+        theme::ACCENT
+    } else {
+        theme::TEXT_BODY
+    };
+    let icon_col = if !enabled {
+        theme::TEXT_DIM
+    } else if highlighted {
+        theme::ACCENT
+    } else {
+        theme::TEXT_MUTED
+    };
+
+    let resp = egui::Frame::new()
+        .fill(fill)
+        .stroke(Stroke::new(1.0_f32, border_col))
+        .corner_radius(CornerRadius::same(theme::RADIUS_MD))
+        .inner_margin(Margin::symmetric(10, 7))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 5.0;
+                icons::draw_icon(ui, 13.0, icon_col, paint_icon);
+                ui.add(
+                    egui::Label::new(RichText::new(label).size(12.0).color(fg_col))
+                        .wrap_mode(egui::TextWrapMode::Extend)
+                        .selectable(false),
+                );
+                if let Some(count) = count_badge
+                    && count > 0
+                {
+                    egui::Frame::new()
+                        .fill(if highlighted {
+                            theme::ACCENT.gamma_multiply(0.22)
+                        } else {
+                            theme::BG_ELEVATED
+                        })
+                        .corner_radius(CornerRadius::same(theme::RADIUS_PILL))
+                        .inner_margin(Margin::symmetric(5, 0))
+                        .show(ui, |ui| {
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(count.to_string())
+                                        .size(10.0)
+                                        .strong()
+                                        .color(fg_col),
+                                )
+                                .wrap_mode(egui::TextWrapMode::Extend)
+                                .selectable(false),
+                            );
+                        });
+                }
+                icons::draw_icon(
+                    ui,
+                    10.0,
+                    icon_col,
+                    if open {
+                        icons::paint_chevron_up
+                    } else {
+                        icons::paint_chevron_down
+                    },
+                );
+            });
+        })
+        .response
+        .interact(Sense::click())
+        .on_hover_text(tooltip);
+
+    ui.ctx().data_mut(|d| d.insert_temp(id, resp.rect));
+    if enabled && resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    resp
+}
+
+fn draw_quick_commands_card(
+    ui: &mut Ui,
+    base_id: egui::Id,
+    agent: AgentType,
+    send_will_insert: bool,
+) -> Option<QuickCommand> {
+    let mut clicked: Option<QuickCommand> = None;
+    let cmds = quick_commands_for_agent(agent);
+
+    egui::Frame::new()
+        .fill(theme::BG_SUBTLE)
+        .stroke(Stroke::new(1.0_f32, theme::BORDER))
+        .corner_radius(CornerRadius::same(16))
+        .inner_margin(Margin::symmetric(14, 12))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 7.0;
+                icons::draw_icon(ui, 13.0, theme::ACCENT, icons::paint_terminal);
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(format!("Quick Commands · {}", agent.label()))
+                            .size(12.0)
+                            .strong()
+                            .color(theme::TEXT_PRIMARY),
+                    )
+                    .wrap_mode(egui::TextWrapMode::Extend)
+                    .selectable(false),
+                );
+                draw_count_pill(ui, cmds.len());
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(if send_will_insert {
+                                "Commands insert into draft"
+                            } else {
+                                "Send = instant · Insert = draft"
+                            })
+                            .size(10.5)
+                            .color(theme::TEXT_DIM),
+                        )
+                        .wrap_mode(egui::TextWrapMode::Extend)
+                        .selectable(false),
+                    );
+                });
+            });
+
+            for group in CommandGroup::ALL {
+                let group_cmds: Vec<&QuickCommand> =
+                    cmds.iter().filter(|c| c.group == group).collect();
+                if group_cmds.is_empty() {
+                    continue;
+                }
+
+                ui.add_space(10.0);
+                draw_hairline(ui);
+                ui.add_space(8.0);
+
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 7.0;
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(group.label())
+                                .size(11.5)
+                                .strong()
+                                .color(theme::TEXT_BODY),
+                        )
+                        .wrap_mode(egui::TextWrapMode::Extend)
+                        .selectable(false),
+                    );
+                    draw_count_pill(ui, group_cmds.len());
+                });
+                ui.add_space(6.0);
+
+                let col_gap = 8.0_f32;
+                let cols = if ui.available_width() >= 420.0 { 2 } else { 1 };
+                let cell_w = if cols == 2 {
+                    ((ui.available_width() - col_gap) * 0.5).max(160.0)
+                } else {
+                    ui.available_width().max(160.0)
+                };
+
+                for (row_idx, chunk) in group_cmds.chunks(cols).enumerate() {
+                    if row_idx > 0 {
+                        ui.add_space(6.0);
+                    }
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = col_gap;
+                        for cmd in chunk {
+                            if draw_quick_command_tile(
+                                ui,
+                                base_id.with(cmd.id),
+                                cmd,
+                                cell_w,
+                                send_will_insert,
+                            )
+                            .clicked()
+                            {
+                                clicked = Some(**cmd);
+                            }
+                        }
+                    });
+                }
+            }
+        });
+
+    clicked
+}
+
+fn draw_quick_command_tile(
+    ui: &mut Ui,
+    id: egui::Id,
+    cmd: &QuickCommand,
+    width: f32,
+    send_will_insert: bool,
+) -> egui::Response {
+    let hovered = ui.rect_contains_pointer(
+        ui.ctx()
+            .data(|d| d.get_temp::<egui::Rect>(id))
+            .unwrap_or(egui::Rect::NOTHING),
+    );
+    let is_instant = cmd.mode == CommandMode::Send && !send_will_insert;
+    let badge_label = if is_instant { "Send" } else { "Insert" };
+    let tooltip = match (cmd.mode, send_will_insert) {
+        (CommandMode::Send, false) => {
+            format!("{} — sends '{}' immediately", cmd.description, cmd.command)
+        }
+        (CommandMode::Send, true) => format!(
+            "{} — inserts '{}' into prompt (cannot send right now)",
+            cmd.description, cmd.command
+        ),
+        (CommandMode::Insert, _) => {
+            format!(
+                "{} — inserts '{}' into prompt",
+                cmd.description, cmd.command
+            )
+        }
+    };
+
+    let resp = egui::Frame::new()
+        .fill(if hovered {
+            theme::BG_ELEVATED
+        } else {
+            theme::BG_SURFACE
+        })
+        .stroke(Stroke::new(
+            1.0_f32,
+            if hovered {
+                theme::BORDER_STRONG
+            } else {
+                theme::BORDER
+            },
+        ))
+        .corner_radius(CornerRadius::same(theme::RADIUS_MD))
+        .inner_margin(Margin::symmetric(10, 7))
+        .show(ui, |ui| {
+            let inner_w = (width - 22.0).max(100.0);
+            ui.set_width(inner_w);
+            ui.set_max_width(inner_w);
+            ui.spacing_mut().item_spacing.y = 2.0;
+
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                let badge_reserve = 50.0_f32;
+                let label_w = (inner_w - badge_reserve - 6.0).max(56.0);
+                ui.allocate_ui_with_layout(
+                    vec2(label_w, 16.0),
+                    Layout::left_to_right(Align::Center),
+                    |ui| {
+                        ui.set_max_width(label_w);
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(cmd.label)
+                                    .monospace()
+                                    .size(11.5)
+                                    .strong()
+                                    .color(if hovered {
+                                        theme::ACCENT
+                                    } else {
+                                        theme::TEXT_PRIMARY
+                                    }),
+                            )
+                            .wrap_mode(egui::TextWrapMode::Truncate)
+                            .selectable(false),
+                        );
+                    },
+                );
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    egui::Frame::new()
+                        .fill(if is_instant {
+                            theme::ACCENT_SOFT
+                        } else {
+                            theme::BG_BASE
+                        })
+                        .stroke(Stroke::new(
+                            1.0_f32,
+                            if is_instant {
+                                theme::ACCENT.gamma_multiply(0.45)
+                            } else {
+                                theme::BORDER
+                            },
+                        ))
+                        .corner_radius(CornerRadius::same(theme::RADIUS_PILL))
+                        .inner_margin(Margin::symmetric(6, 1))
+                        .show(ui, |ui| {
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(badge_label).size(9.5).strong().color(
+                                        if is_instant {
+                                            theme::ACCENT
+                                        } else {
+                                            theme::TEXT_MUTED
+                                        },
+                                    ),
+                                )
+                                .wrap_mode(egui::TextWrapMode::Extend)
+                                .selectable(false),
+                            );
+                        });
+                });
+            });
+
+            ui.add(
+                egui::Label::new(
+                    RichText::new(cmd.description)
+                        .size(10.5)
+                        .color(theme::TEXT_DIM),
+                )
+                .wrap_mode(egui::TextWrapMode::Truncate)
+                .selectable(false),
+            );
+        })
+        .response
+        .interact(Sense::click())
+        .on_hover_text(tooltip);
+
+    ui.ctx().data_mut(|d| d.insert_temp(id, resp.rect));
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    resp
 }
 
 #[derive(Default)]
@@ -7270,6 +7675,49 @@ fn draw_unified_options_card(
                 );
             });
 
+            // Optional Row 3 (active Claude sessions): Chrome MCP toggle
+            if let Some(chrome_on) = view.chrome {
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = col_gap;
+                    ui.allocate_ui_with_layout(
+                        vec2(col_w, row_h),
+                        Layout::left_to_right(Align::Center),
+                        |ui| {
+                            ui.set_min_width(col_w);
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new("Chrome").size(12.0).color(theme::TEXT_BODY),
+                                )
+                                .wrap_mode(egui::TextWrapMode::Extend)
+                                .selectable(false),
+                            );
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                ui.spacing_mut().item_spacing.x = 7.0;
+                                if draw_toggle_switch(ui, chrome_on, "Toggle Chrome MCP (c)")
+                                    .clicked()
+                                {
+                                    out.action = Some(SessionOptionsAction::ToggleChrome);
+                                }
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(if chrome_on { "On" } else { "Off" })
+                                            .size(11.0)
+                                            .color(if chrome_on {
+                                                theme::TEXT_MUTED
+                                            } else {
+                                                theme::TEXT_DIM
+                                            }),
+                                    )
+                                    .wrap_mode(egui::TextWrapMode::Extend)
+                                    .selectable(false),
+                                );
+                            });
+                        },
+                    );
+                });
+            }
+
             // Single status/error banner when loading or errored
             ui.add_space(10.0);
             draw_hairline(ui);
@@ -7366,6 +7814,7 @@ fn apply_launch_options_action(
         SessionOptionsAction::ToggleSafeMode => {
             opts.safe_mode = !opts.safe_mode;
         }
+        SessionOptionsAction::ToggleChrome => {}
         SessionOptionsAction::ToggleMcpQuick => {
             opts.mcp_mode = match opts.mcp_mode {
                 McpSelectionMode::Default => McpSelectionMode::None,
@@ -7406,6 +7855,7 @@ fn draw_launch_options_bar(
         effort: opts.effort_for(agent),
         disable_skills: opts.disable_skills,
         safe_mode: opts.safe_mode,
+        chrome: None,
         mcp_state,
     };
 
@@ -8524,5 +8974,69 @@ fn draw_right_sidebar(app: &mut HelmApp, ui: &mut Ui) {
         app.modal = Some(next_modal);
     } else if close {
         app.close_right_sidebar();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_session(agent: AgentType) -> ActiveSession {
+        ActiveSession {
+            session_id: "s1".into(),
+            agent,
+            cwd: "/tmp".into(),
+            conversation_id: None,
+            title: "Test".into(),
+            status: SessionStatus::Idle,
+            model: None,
+            chrome: false,
+            effort: None,
+            disable_skills: false,
+            safe_mode: false,
+            enabled_mcps: None,
+            last_seq: 0,
+            resume_user_seq: None,
+        }
+    }
+
+    #[test]
+    fn active_session_override_count_counts_overrides_and_claude_chrome() {
+        let mut s = sample_session(AgentType::Agy);
+        assert_eq!(active_session_override_count(&s), 0);
+
+        s.chrome = true;
+        assert_eq!(active_session_override_count(&s), 0);
+
+        s.agent = AgentType::Claude;
+        assert_eq!(active_session_override_count(&s), 1);
+
+        s.effort = Some(EffortLevel::High);
+        s.disable_skills = true;
+        s.safe_mode = true;
+        s.enabled_mcps = Some(Vec::new());
+        assert_eq!(active_session_override_count(&s), 5);
+    }
+
+    #[test]
+    fn launch_opts_override_count_respects_agent_efforts_and_mcp_mode() {
+        let mut opts = LaunchOptions::default();
+        assert_eq!(launch_opts_override_count(&opts, AgentType::Agy), 0);
+
+        opts.effort = Some(EffortLevel::Low);
+        opts.disable_skills = true;
+        opts.safe_mode = true;
+        opts.mcp_mode = McpSelectionMode::None;
+        assert_eq!(launch_opts_override_count(&opts, AgentType::Agy), 4);
+
+        opts.set_model_for(
+            AgentType::Agy,
+            Some("model-x".into()),
+            None,
+            Some(vec![EffortLevel::High]),
+        );
+        // Low is not accepted by model-x, so effort_for returns None.
+        assert_eq!(launch_opts_override_count(&opts, AgentType::Agy), 3);
+        assert_eq!(launch_opts_override_count(&opts, AgentType::Claude), 4);
     }
 }

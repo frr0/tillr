@@ -509,6 +509,7 @@ pub struct HelmApp {
 
     pub composer: String,
     pub focus_composer: bool,
+    pub composer_cursor_to_end: bool,
     pub unfocus_composer: bool,
     pub pending_images: Vec<(ImageAttachment, usize)>,
     pub pending_initial_message: Option<(String, Vec<(ImageAttachment, usize)>)>,
@@ -522,6 +523,9 @@ pub struct HelmApp {
     pub home_folder_popup_was_open: bool,
     pub open_home_folder_popup: bool,
     pub show_home_options: bool,
+    pub show_home_commands: bool,
+    pub show_chat_options: bool,
+    pub show_chat_commands: bool,
     pub extensions_loading_agy: bool,
     pub extensions_loading_claude: bool,
     pub extensions_toggling_id: Option<String>,
@@ -600,6 +604,7 @@ impl HelmApp {
             show_all_details: false,
             composer: String::new(),
             focus_composer: false,
+            composer_cursor_to_end: false,
             unfocus_composer: false,
             pending_images: Vec::new(),
             pending_initial_message: None,
@@ -613,6 +618,9 @@ impl HelmApp {
             home_folder_popup_was_open: false,
             open_home_folder_popup: false,
             show_home_options: false,
+            show_home_commands: false,
+            show_chat_options: false,
+            show_chat_commands: false,
             extensions_loading_agy: false,
             extensions_loading_claude: false,
             extensions_toggling_id: None,
@@ -1124,6 +1132,10 @@ impl HelmApp {
         self.expanded_tools.clear();
         self.start_new_assistant = true;
         self.scroll_to_bottom = true;
+        self.show_chat_options = false;
+        self.show_chat_commands = false;
+        self.show_home_options = false;
+        self.show_home_commands = false;
         self.status_text = format!("Opening {} ({})...", conv.title, conv.agent.label());
 
         let client = self.client.clone();
@@ -1204,6 +1216,10 @@ impl HelmApp {
         self.expanded_tools.clear();
         self.start_new_assistant = true;
         self.scroll_to_bottom = true;
+        self.show_chat_options = false;
+        self.show_chat_commands = false;
+        self.show_home_options = false;
+        self.show_home_commands = false;
         self.status_text = format!("Starting new {} session...", agent.label());
 
         let project_name = std::path::Path::new(&cwd)
@@ -1297,6 +1313,10 @@ impl HelmApp {
         self.modal = None;
         self.home_folder_search.clear();
         self.open_home_folder_popup = false;
+        self.show_chat_options = false;
+        self.show_chat_commands = false;
+        self.show_home_options = false;
+        self.show_home_commands = false;
         self.status_text = "Ready".to_string();
     }
 
@@ -1614,6 +1634,38 @@ impl HelmApp {
         });
     }
 
+    pub fn insert_into_composer(&mut self, text: &str) {
+        self.composer = crate::commands::insert_command_text(&self.composer, text);
+        self.focus_composer = true;
+        self.composer_cursor_to_end = true;
+    }
+
+    pub fn run_quick_command(&mut self, cmd: &crate::commands::QuickCommand) {
+        self.show_chat_commands = false;
+        self.show_home_commands = false;
+
+        match cmd.mode {
+            crate::commands::CommandMode::Insert => {
+                self.insert_into_composer(cmd.command);
+            }
+            crate::commands::CommandMode::Send => {
+                if let Some(session) = self.active_session.as_ref() {
+                    let is_busy = session.status == SessionStatus::Running
+                        || !self.queued_messages.is_empty()
+                        || self.opening_session;
+                    if is_busy {
+                        self.insert_into_composer(cmd.command);
+                    } else {
+                        self.send_text_and_images(cmd.command.to_string(), None);
+                    }
+                } else {
+                    // On Home, always insert into draft rather than spawning an empty session.
+                    self.insert_into_composer(cmd.command);
+                }
+            }
+        }
+    }
+
     pub fn send_composer(&mut self) {
         let text = self.composer.trim().to_string();
         if text.is_empty() && self.pending_images.is_empty() {
@@ -1809,6 +1861,7 @@ impl HelmApp {
             self.status_text = "Select agy or claude to start a new chat first".to_string();
             return;
         };
+        self.show_chat_options = false;
         if let Some(last) = self.messages.last_mut() {
             last.question_options = None;
         }
@@ -4304,5 +4357,130 @@ mod tests {
         assert!(!app.extensions_loading(AgentType::Agy));
         assert_eq!(app.extensions_error(AgentType::Agy), None);
         assert!(!app.should_auto_fetch_extensions(AgentType::Agy));
+    }
+
+    #[tokio::test]
+    async fn run_quick_command_inserts_or_defers_when_busy_and_resets_panels() {
+        let cfg = crate::config::AppConfig {
+            base_url: "http://127.0.0.1:7890".into(),
+            auth_token: "test".into(),
+            projects_root: None,
+        };
+        let client = DaemonClient::new(&cfg).unwrap();
+        let rt = tokio::runtime::Handle::current();
+        let mut app = HelmApp::new(rt, client, String::new(), None, None);
+
+        // Insert command sets composer, closes card, focuses input, and moves caret to end.
+        let plan_cmd = crate::commands::quick_commands_for_agent(AgentType::Claude)
+            .iter()
+            .find(|c| c.id == "plan")
+            .unwrap();
+        app.show_home_commands = true;
+        app.composer = "refactor ui".into();
+        app.run_quick_command(plan_cmd);
+        assert!(!app.show_home_commands);
+        assert_eq!(app.composer, "/plan refactor ui");
+        assert!(app.focus_composer);
+        assert!(app.composer_cursor_to_end);
+
+        // On Home, Send command also inserts into draft without spawning a session
+        // or disturbing existing pending images.
+        let compact_cmd = crate::commands::quick_commands_for_agent(AgentType::Claude)
+            .iter()
+            .find(|c| c.id == "compact")
+            .unwrap();
+        let draft_img = ImageAttachment {
+            name: "draft.png".into(),
+            mime_type: "image/png".into(),
+            data_base64: "AAAA".into(),
+        };
+        app.composer.clear();
+        app.pending_images = vec![(draft_img.clone(), 4)];
+        app.focus_composer = false;
+        app.composer_cursor_to_end = false;
+        app.show_home_commands = true;
+        app.run_quick_command(compact_cmd);
+        assert!(!app.show_home_commands);
+        assert_eq!(app.composer, "/compact");
+        assert_eq!(app.pending_images.len(), 1);
+        assert_eq!(app.pending_images[0].0.name, draft_img.name);
+        assert!(app.pending_initial_message.is_none());
+        assert!(!app.opening_session);
+        assert!(app.focus_composer);
+        assert!(app.composer_cursor_to_end);
+
+        // Idle active chat: Send command dispatches immediately without modifying draft/images.
+        app.active_session = Some(ActiveSession {
+            session_id: "s1".into(),
+            agent: AgentType::Claude,
+            cwd: "/tmp".into(),
+            conversation_id: None,
+            title: "Test".into(),
+            status: SessionStatus::Idle,
+            model: None,
+            chrome: false,
+            effort: None,
+            disable_skills: false,
+            safe_mode: false,
+            enabled_mcps: None,
+            last_seq: 0,
+            resume_user_seq: None,
+        });
+        app.composer = "keep my draft".into();
+        app.focus_composer = false;
+        app.composer_cursor_to_end = false;
+        app.show_chat_commands = true;
+        app.show_chat_options = true;
+        app.run_quick_command(compact_cmd);
+        assert!(!app.show_chat_commands);
+        assert!(!app.show_chat_options);
+        assert_eq!(app.composer, "keep my draft");
+        assert_eq!(app.pending_images.len(), 1);
+        assert_eq!(app.pending_images[0].0.name, draft_img.name);
+        assert_eq!(
+            app.messages.last().map(|m| m.text.as_str()),
+            Some("/compact")
+        );
+
+        // Running active chat: Send command falls back to insert_into_composer.
+        app.active_session.as_mut().unwrap().status = SessionStatus::Running;
+        app.composer.clear();
+        app.focus_composer = false;
+        app.composer_cursor_to_end = false;
+        app.show_chat_commands = true;
+        app.run_quick_command(compact_cmd);
+        assert!(!app.show_chat_commands);
+        assert_eq!(app.composer, "/compact");
+        assert!(app.focus_composer);
+        assert!(app.composer_cursor_to_end);
+
+        // Idle active chat with non-empty queued_messages: Send command also inserts into draft.
+        app.active_session.as_mut().unwrap().status = SessionStatus::Idle;
+        app.queued_messages.push(QueuedMessage {
+            id: "q1".into(),
+            text: "queued".into(),
+            images: Vec::new(),
+        });
+        app.composer.clear();
+        app.focus_composer = false;
+        app.composer_cursor_to_end = false;
+        app.show_chat_commands = true;
+        app.run_quick_command(compact_cmd);
+        assert!(!app.show_chat_commands);
+        assert_eq!(app.composer, "/compact");
+        assert!(app.focus_composer);
+        assert!(app.composer_cursor_to_end);
+        app.queued_messages.clear();
+
+        // Returning home resets both chat and home panel toggles.
+        app.show_chat_commands = true;
+        app.show_chat_options = true;
+        app.show_home_commands = true;
+        app.show_home_options = true;
+        app.go_home();
+        assert!(!app.show_chat_commands);
+        assert!(!app.show_chat_options);
+        assert!(!app.show_home_commands);
+        assert!(!app.show_home_options);
     }
 }
