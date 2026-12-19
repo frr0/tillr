@@ -54,6 +54,7 @@ export function App() {
   const [showSetup, setShowSetup] = useState(true);
   const [conversations, setConversations] = useState<ConversationSummary[]>([]);
   const [projects, setProjects] = useState<ProjectInfo[]>([]);
+  const [generalDir, setGeneralDir] = useState<string | undefined>();
   const [quota, setQuota] = useState<QuotaResponse | null>(null);
   const [loading, setLoading] = useState(false);
   const [creatingSession, setCreatingSession] = useState(false);
@@ -95,9 +96,14 @@ export function App() {
     async (c: ShellGuiClient, forceQuota = false) => {
       setLoading(true);
       try {
-        const [convs, projs] = await Promise.all([c.listConversations(), c.listProjects()]);
+        const [convs, projs, health] = await Promise.all([
+          c.listConversations(),
+          c.listProjects(),
+          c.health().catch(() => null),
+        ]);
         setConversations(convs);
         setProjects(projs);
+        if (health) setGeneralDir(health.generalDir);
       } catch {
         // Keep previous list if offline temporarily.
       } finally {
@@ -407,7 +413,7 @@ export function App() {
         client.getConversation(conv.agent, conv.id),
         client.createSession({
           agent: conv.agent,
-          cwd: conv.cwd || '/home/francesco/Progetti',
+          cwd: conv.cwd || generalDir || '/home/francesco/Progetti',
           conversationId: conv.id,
         }),
       ]);
@@ -496,6 +502,7 @@ export function App() {
       ) : (
         <NewChatPage
           projects={projects}
+          generalDir={generalDir}
           quota={quota}
           unreadCount={unreadConversationIds.size}
           loading={loading}

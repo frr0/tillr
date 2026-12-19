@@ -9,6 +9,8 @@ export interface DaemonConfig {
   port: number;
   authToken: string;
   projectsRoot: string;
+  /** Neutral folder for chats that do not belong to any project. */
+  generalDir?: string;
 }
 
 export interface LoadConfigOptions {
@@ -32,6 +34,11 @@ export function defaultDetectTailscaleIp(): string | null {
 
 export function defaultConfigPath(): string {
   return path.join(os.homedir(), '.config', 'shellgui', 'config.json');
+}
+
+/** The basename doubles as the label clients derive from a cwd, hence the capital letter. */
+export function defaultGeneralDir(): string {
+  return path.join(os.homedir(), '.local', 'share', 'shellgui', 'General');
 }
 
 export interface LoadConfigResult {
@@ -63,6 +70,9 @@ export async function loadOrCreateConfigWithStatus(
           port: parsed.port,
           authToken: parsed.authToken,
           projectsRoot: parsed.projectsRoot,
+          ...(typeof parsed.generalDir === 'string' && parsed.generalDir.trim()
+            ? { generalDir: parsed.generalDir }
+            : {}),
         },
         created: false,
         configPath,

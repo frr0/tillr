@@ -18,12 +18,12 @@ import {
   Folder,
   FolderPlus,
   RefreshCw,
-  Search,
   Settings,
   SlidersHorizontal,
   Sparkles,
   X,
 } from 'lucide-react';
+import { ProjectFolderList } from '../components/ProjectFolderList';
 import { AgentIcon } from '../components/AgentIcon';
 import { Composer } from '../components/Composer';
 import { HelmLogo } from '../components/HelmLogo';
@@ -56,6 +56,8 @@ function folderNameFromPath(p: string): string {
 
 export interface NewChatPageProps {
   projects: ProjectInfo[];
+  /** Neutral folder preselected when available. */
+  generalDir?: string;
   quota?: QuotaResponse | null;
   unreadCount?: number;
   loading: boolean;
@@ -77,6 +79,7 @@ export interface NewChatPageProps {
 
 export function NewChatPage({
   projects,
+  generalDir,
   quota = null,
   unreadCount = 0,
   loading,
@@ -91,8 +94,9 @@ export function NewChatPage({
   onGetExtensions,
   onToggleExtension,
 }: NewChatPageProps) {
+  const defaultCwd = generalDir ?? projects[0]?.path ?? '';
   const [agent, setAgent] = useState<AgentType>('agy');
-  const [cwd, setCwd] = useState(projects[0]?.path ?? '');
+  const [cwd, setCwd] = useState(defaultCwd);
   const [permissionMode, setPermissionMode] = useState<ClaudePermissionMode>('auto');
   const [selectedModels, setSelectedModels] = useState<Partial<Record<AgentType, string>>>({});
   const [modelsByAgent, setModelsByAgent] = useState<Partial<Record<AgentType, ModelsResponse>>>({});
@@ -122,10 +126,8 @@ export function NewChatPage({
   const [extError, setExtError] = useState<string | null>(null);
 
   useEffect(() => {
-    if (!cwd && projects[0]?.path) {
-      setCwd(projects[0].path);
-    }
-  }, [cwd, projects]);
+    if (!cwd && defaultCwd) setCwd(defaultCwd);
+  }, [cwd, defaultCwd]);
 
   useEffect(() => {
     if (!showModelPicker || !onListModels || modelsByAgent[agent]) return;
@@ -225,7 +227,7 @@ export function NewChatPage({
   };
 
   const buildRequest = (): CreateSessionRequest | null => {
-    const targetCwd = cwd.trim() || projects[0]?.path || '/home/francesco/Progetti';
+    const targetCwd = cwd.trim() || defaultCwd || '/home/francesco/Progetti';
     if (!targetCwd) return null;
     const req: CreateSessionRequest = {
       agent,
@@ -260,11 +262,6 @@ export function NewChatPage({
 
   const mcpSummary =
     mcpMode === 'default' ? 'Default' : mcpMode === 'none' ? 'Off' : `${customMcps.length} sel`;
-
-  const q = folderQuery.trim().toLowerCase();
-  const filteredProjects = q
-    ? projects.filter((p) => p.name.toLowerCase().includes(q) || p.path.toLowerCase().includes(q))
-    : projects;
 
   const pillClass = (active: boolean) =>
     `px-3 py-1.5 rounded-full text-[11px] font-medium border text-center transition-colors ${
@@ -591,73 +588,20 @@ export function NewChatPage({
 
             {folderError && <p className="text-xs text-red-400">{folderError}</p>}
 
-            {projects.length > 0 ? (
-              <>
-                <div className="relative">
-                  <Search className="w-4 h-4 text-zinc-500 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-                  <input
-                    type="text"
-                    value={folderQuery}
-                    onChange={(e) => setFolderQuery(e.target.value)}
-                    placeholder="Search project folder..."
-                    className="w-full rounded-full bg-[#171715] border border-white/[0.08] pl-10 pr-3.5 py-2.5 text-sm text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-[#d97757]/60"
-                  />
-                </div>
-                <div className="max-h-64 overflow-y-auto rounded-[24px] bg-[#171715] border border-white/[0.06] divide-y divide-white/[0.04]">
-                  {filteredProjects.length === 0 ? (
-                    <div className="px-3.5 py-4 text-center space-y-2">
-                      <p className="text-xs text-zinc-500">No matching folders</p>
-                      {onCreateProject && folderQuery.trim() && (
-                        <button
-                          type="button"
-                          disabled={creatingFolder}
-                          onClick={() => handleCreateFolder(folderQuery.trim())}
-                          className="inline-flex items-center gap-1.5 rounded-full bg-[#d97757]/15 border border-[#d97757]/40 px-3 py-1.5 text-xs font-medium text-[#e8967a]"
-                        >
-                          <FolderPlus className="w-3.5 h-3.5" />
-                          Create &quot;{folderQuery.trim()}&quot;
-                        </button>
-                      )}
-                    </div>
-                  ) : (
-                    filteredProjects.map((p) => {
-                      const selected = cwd === p.path;
-                      return (
-                        <button
-                          key={p.path}
-                          type="button"
-                          onClick={() => {
-                            setCwd(p.path);
-                            setShowFolderPicker(false);
-                          }}
-                          className={`w-full flex items-center gap-2.5 px-3.5 py-3 text-left text-sm transition-colors ${
-                            selected
-                              ? 'bg-[#d97757]/15 text-[#f4f3ee] font-medium'
-                              : 'text-zinc-300 hover:bg-white/[0.03]'
-                          }`}
-                        >
-                          <Folder
-                            className={`w-4 h-4 shrink-0 ${
-                              selected ? 'text-[#d97757]' : 'text-zinc-500'
-                            }`}
-                          />
-                          <span className="truncate flex-1">{p.name}</span>
-                          {selected && <Check className="w-4 h-4 text-[#d97757] shrink-0" />}
-                        </button>
-                      );
-                    })
-                  )}
-                </div>
-              </>
-            ) : (
-              <input
-                type="text"
-                value={cwd}
-                onChange={(e) => setCwd(e.target.value)}
-                placeholder="/home/francesco/Progetti/..."
-                className="w-full rounded-xl bg-[#171715] border border-white/[0.08] px-3.5 py-3 text-sm text-zinc-100"
-              />
-            )}
+            <ProjectFolderList
+              projects={projects}
+              generalDir={generalDir}
+              cwd={cwd}
+              query={folderQuery}
+              onQueryChange={setFolderQuery}
+              onSelect={(path) => {
+                setCwd(path);
+                if (projects.length > 0 || generalDir) setShowFolderPicker(false);
+              }}
+              onCreateFolder={onCreateProject ? handleCreateFolder : undefined}
+              creatingFolder={creatingFolder}
+              listClassName="max-h-64 rounded-[24px]"
+            />
           </div>
         </div>
       )}
