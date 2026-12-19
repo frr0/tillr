@@ -79,6 +79,8 @@ describe('AgentAdapter argument building', () => {
       '--verbose',
       '--permission-mode',
       'auto',
+      '--settings',
+      expect.any(String),
     ]);
 
     expect(
@@ -95,6 +97,8 @@ describe('AgentAdapter argument building', () => {
       'plan',
       '--resume',
       'sess-9',
+      '--settings',
+      expect.any(String),
     ]);
   });
 });

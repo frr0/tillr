@@ -1,4 +1,8 @@
-import { writeSessionMcpOverride } from '../extensions.js';
+import {
+  buildClaudeSessionSettings,
+  CLAUDE_AI_CONNECTORS_ID,
+  writeSessionMcpOverride,
+} from '../extensions.js';
 import { spawnStreamJsonProcess } from './streamJsonProcess.js';
 import type { AgentAdapter, AgentProcess, SpawnOptions } from './types.js';
 
@@ -36,7 +40,8 @@ export class ClaudeAdapter implements AgentAdapter {
       if (opts.disableSkills) {
         args.push('--disable-slash-commands');
       }
-      if (opts.enabledMcps !== undefined) {
+      args.push('--settings', buildClaudeSessionSettings(opts.enabledMcps));
+      if (opts.enabledMcps && !opts.enabledMcps.includes(CLAUDE_AI_CONNECTORS_ID)) {
         args.push('--strict-mcp-config');
         if (opts.enabledMcps.length > 0) {
           const overridePath = writeSessionMcpOverride('claude', opts.enabledMcps);

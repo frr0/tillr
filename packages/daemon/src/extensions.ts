@@ -32,6 +32,48 @@ function claudeSettingsPath(homeDir: string = os.homedir()): string {
   return path.join(homeDir, '.claude', 'settings.json');
 }
 
+/** Pseudo MCP id that stands for all the claude.ai account connectors (Notion, Calendar, ...). */
+export const CLAUDE_AI_CONNECTORS_ID = 'claude.ai';
+const CONNECTORS_ENV = 'ENABLE_CLAUDEAI_MCP_SERVERS';
+
+function settingsEnv(settings: Record<string, unknown>): Record<string, unknown> {
+  return settings.env && typeof settings.env === 'object'
+    ? (settings.env as Record<string, unknown>)
+    : {};
+}
+
+/** Off unless explicitly enabled: the connectors add about 14k tokens to every request. */
+function connectorsEnabled(settings: Record<string, unknown>): boolean {
+  const value = settingsEnv(settings)[CONNECTORS_ENV] ?? process.env[CONNECTORS_ENV];
+  return String(value ?? 'false').toLowerCase() === 'true' || value === '1';
+}
+
+/**
+ * Value for `claude --settings` that keeps the fixed context of a chat small: no claude.ai
+ * connectors and no skills/plugins synced from claude.ai, unless the user enabled them in
+ * `~/.claude/settings.json` or picked the connectors for this chat through `enabledMcps`.
+ */
+export function buildClaudeSessionSettings(
+  enabledMcps?: string[],
+  homeDir: string = os.homedir(),
+): string {
+  const settings = readJsonSync(claudeSettingsPath(homeDir));
+  const connectors = enabledMcps
+    ? enabledMcps.includes(CLAUDE_AI_CONNECTORS_ID)
+    : connectorsEnabled(settings);
+  const out: Record<string, unknown> = { env: { [CONNECTORS_ENV]: String(connectors) } };
+  for (const key of ['syncClaudeAiSkills', 'syncClaudeAiPlugins']) {
+    if (settings[key] === undefined) out[key] = false;
+  }
+  if (enabledMcps && connectors) {
+    // --strict-mcp-config would drop the connectors too, so deny the unselected servers instead.
+    out.deniedMcpServers = listClaudeMcpsSync(homeDir)
+      .filter((mcp) => !enabledMcps.includes(mcp.id))
+      .map((mcp) => ({ serverName: mcp.id }));
+  }
+  return JSON.stringify(out);
+}
+
 function readJsonSync(filePath: string): Record<string, unknown> {
   try {
     const raw = fs.readFileSync(filePath, 'utf8');
@@ -84,9 +126,11 @@ export function listClaudeMcpsSync(homeDir: string = os.homedir()): ExtensionIte
       }
     }
   }
-  const servers = claudeJson.mcpServers;
-  if (!servers || typeof servers !== 'object') return [];
-  return Object.entries(servers as Record<string, Record<string, unknown>>)
+  const servers =
+    claudeJson.mcpServers && typeof claudeJson.mcpServers === 'object'
+      ? (claudeJson.mcpServers as Record<string, Record<string, unknown>>)
+      : {};
+  const local = Object.entries(servers)
     .filter(([, v]) => v && typeof v === 'object')
     .map(([name]) => ({
       id: name,
@@ -94,6 +138,14 @@ export function listClaudeMcpsSync(homeDir: string = os.homedir()): ExtensionIte
       enabled: !denied.has(name),
     }))
     .sort((a, b) => a.name.localeCompare(b.name));
+  return [
+    ...local,
+    {
+      id: CLAUDE_AI_CONNECTORS_ID,
+      name: 'claude.ai connectors',
+      enabled: connectorsEnabled(settings),
+    },
+  ];
 }
 
 async function listAgyPlugins(): Promise<ExtensionItem[]> {
@@ -225,6 +277,11 @@ export async function toggleExtension(
   // claude global MCP toggle via deniedMcpServers in ~/.claude/settings.json
   const filePath = claudeSettingsPath(homeDir);
   const settings = await readJsonAsync(filePath);
+  if (req.id === CLAUDE_AI_CONNECTORS_ID) {
+    const env = { ...settingsEnv(settings), [CONNECTORS_ENV]: String(req.enabled) };
+    await writeJsonAtomic(filePath, { ...settings, env });
+    return listExtensions('claude', homeDir);
+  }
   const current = Array.isArray(settings.deniedMcpServers)
     ? (settings.deniedMcpServers as Array<{ serverName?: string }>)
     : [];
