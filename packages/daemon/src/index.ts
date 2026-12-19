@@ -1,5 +1,6 @@
 import { formatPairingUri } from '@shellgui/shared';
-import { loadOrCreateConfigWithStatus } from './config.js';
+import { defaultGeneralDir, loadOrCreateConfigWithStatus } from './config.js';
+import { ensureGeneralDir } from './projects.js';
 import { AgyAdapter } from './adapters/agyAdapter.js';
 import { ClaudeAdapter } from './adapters/claudeAdapter.js';
 import { SessionManager } from './sessions/sessionManager.js';
@@ -8,12 +9,18 @@ import { buildServer } from './server.js';
 
 async function main() {
   const { config, created, configPath } = await loadOrCreateConfigWithStatus();
+  try {
+    config.generalDir = await ensureGeneralDir(config.generalDir ?? defaultGeneralDir());
+  } catch (err) {
+    console.warn('General folder unavailable:', (err as Error).message);
+    config.generalDir = undefined;
+  }
   const sessionManager = new SessionManager(
     {
       agy: new AgyAdapter(),
       claude: new ClaudeAdapter(),
     },
-    { projectsRoot: config.projectsRoot },
+    { projectsRoot: config.projectsRoot, generalDir: config.generalDir },
   );
 
   const systemMonitor = new SystemMonitor();

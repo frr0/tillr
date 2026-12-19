@@ -76,6 +76,38 @@ describe('Desktop-style NewChatPage & ChatsDrawer', () => {
     );
   });
 
+  it('preselects General once the daemon reports it and lists it before the projects', () => {
+    const onStartChat = vi.fn();
+    const props = {
+      loading: false,
+      onOpenDrawer: () => {},
+      onRefresh: () => {},
+      onOpenSettings: () => {},
+      onStartChat,
+    };
+    const generalDir = '/home/francesco/.local/share/shellgui/General';
+    const { rerender } = render(<NewChatPage {...props} projects={[]} />);
+    rerender(<NewChatPage {...props} projects={projects} generalDir={generalDir} />);
+
+    fireEvent.change(screen.getByPlaceholderText(/message agent/i), {
+      target: { value: 'Why did my PC crash?' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /^send$/i }));
+    expect(onStartChat.mock.calls[0][0].cwd).toBe(generalDir);
+
+    fireEvent.click(screen.getByRole('button', { name: /select project folder/i }));
+    const dialog = screen.getByRole('dialog', { name: /project folder/i });
+    const rows = within(dialog).getAllByRole('button', { name: /general|app\d/i });
+    expect(rows.map((r) => r.textContent)).toEqual(['GeneralNo project', 'app1', 'app2']);
+
+    fireEvent.change(within(dialog).getByPlaceholderText(/search project folder/i), {
+      target: { value: 'app2' },
+    });
+    expect(within(dialog).queryByRole('button', { name: /general/i })).not.toBeInTheDocument();
+    fireEvent.click(within(dialog).getByRole('button', { name: 'app2' }));
+    expect(screen.getByRole('button', { name: /select project folder/i })).toHaveTextContent('app2');
+  });
+
   it('filters chats in ChatsDrawer, opens a conversation, and triggers New Chat', () => {
     const onOpenConversation = vi.fn();
     const onNewChat = vi.fn();

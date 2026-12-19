@@ -249,4 +249,18 @@ describe('conversation history readers', () => {
     const third = await listAgyConversations(brainDir, new Set(), '/home/francesco/Progetti');
     expect(third[0].updatedAt).toBe('2026-12-14T12:00:00Z');
   });
+
+  it('infers the General folder for agy chats that mention it more than any project', async () => {
+    const general = path.join(tmpDir, 'General');
+    const logs = path.join(brainDir, 'agy-general', '.system_generated', 'logs');
+    await fs.mkdir(logs, { recursive: true });
+    await fs.writeFile(
+      path.join(logs, 'transcript.jsonl'),
+      JSON.stringify({ type: 'USER_INPUT', content: `List the files in ${general}` }) + '\n',
+    );
+    const root = '/home/francesco/Progetti';
+    const list = await listAgyConversations(brainDir, new Set(), root, general);
+    expect(list.find((c) => c.id === 'agy-general')?.cwd).toBe(general);
+    expect(list.find((c) => c.id === 'agy-conv-1')?.cwd).toBe(`${root}/shellgui`);
+  });
 });

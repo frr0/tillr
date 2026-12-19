@@ -1939,18 +1939,14 @@ fn draw_chat_messages(app: &mut HelmApp, ui: &mut Ui) {
                                                     );
                                                 });
 
-                                            let filtered: Vec<(String, String)> = app
-                                                .filtered_projects(&app.home_folder_search)
-                                                .into_iter()
-                                                .map(|p| (p.name.clone(), p.path.clone()))
-                                                .collect();
+                                            let filtered = app.project_entries(&app.home_folder_search);
 
                                             if ui.input(|i| i.key_pressed(Key::Escape)) {
                                                 close_popup = true;
                                             }
                                             if ui.input(|i| i.key_pressed(Key::Enter))
-                                                && let Some((_, path)) = filtered.first() {
-                                                    picked_cwd = Some(path.clone());
+                                                && let Some(first) = filtered.first() {
+                                                    picked_cwd = Some(first.path.clone());
                                                     close_popup = true;
                                                 }
 
@@ -1973,7 +1969,8 @@ fn draw_chat_messages(app: &mut HelmApp, ui: &mut Ui) {
                                                         });
                                                         ui.add_space(8.0);
                                                     } else {
-                                                        for (name, path) in &filtered {
+                                                        for entry in &filtered {
+                                                            let (name, path) = (&entry.name, &entry.path);
                                                             let is_cur = path == &cwd;
                                                             let row_resp = egui::Frame::new()
                                                                 .fill(if is_cur {
@@ -2015,7 +2012,11 @@ fn draw_chat_messages(app: &mut HelmApp, ui: &mut Ui) {
                                                                         );
                                                                         ui.label(
                                                                             RichText::new(
-                                                                                shorten_home(path),
+                                                                                if entry.is_general {
+                                                                                    "No project".to_string()
+                                                                                } else {
+                                                                                    shorten_home(path)
+                                                                                },
                                                                             )
                                                                             .size(11.0)
                                                                             .color(theme::TEXT_DIM),
@@ -4415,11 +4416,7 @@ fn draw_modals(app: &mut HelmApp, ctx: &egui::Context) {
 
                     ui.add_space(12.0);
 
-                    let filtered: Vec<_> = app
-                        .filtered_projects(&m.query)
-                        .into_iter()
-                        .cloned()
-                        .collect();
+                    let filtered = app.project_entries(&m.query);
 
                     // Project Search Box
                     let search_id = ui.make_persistent_id("new_chat_search");
@@ -4471,7 +4468,7 @@ fn draw_modals(app: &mut HelmApp, ctx: &egui::Context) {
                                             RichText::new(format!(
                                                 "{}/{}",
                                                 filtered.len(),
-                                                app.projects.len()
+                                                app.project_entries("").len()
                                             ))
                                             .size(11.0)
                                             .color(theme::TEXT_DIM),
@@ -4589,9 +4586,13 @@ fn draw_modals(app: &mut HelmApp, ctx: &egui::Context) {
                                                 );
                                                 ui.add(
                                                     egui::Label::new(
-                                                        RichText::new(shorten_home(&p.path))
-                                                            .size(11.0)
-                                                            .color(theme::TEXT_DIM),
+                                                        RichText::new(if p.is_general {
+                                                            "No project".to_string()
+                                                        } else {
+                                                            shorten_home(&p.path)
+                                                        })
+                                                        .size(11.0)
+                                                        .color(theme::TEXT_DIM),
                                                     )
                                                     .truncate(),
                                                 );
@@ -4779,10 +4780,9 @@ fn draw_modals(app: &mut HelmApp, ctx: &egui::Context) {
                         .cloned()
                         .collect();
                     let projs: Vec<_> = app
-                        .filtered_projects(&p.query)
+                        .project_entries(&p.query)
                         .into_iter()
                         .take(6)
-                        .cloned()
                         .collect();
                     let total = convs.len() + projs.len();
 
@@ -4892,7 +4892,11 @@ fn draw_modals(app: &mut HelmApp, ctx: &egui::Context) {
                                             );
                                             ui.add(
                                                 egui::Label::new(
-                                                    RichText::new(shorten_home(&pr.path))
+                                                    RichText::new(if pr.is_general {
+                                                        "No project".to_string()
+                                                    } else {
+                                                        shorten_home(&pr.path)
+                                                    })
                                                         .size(11.0)
                                                         .color(theme::TEXT_DIM),
                                                 )

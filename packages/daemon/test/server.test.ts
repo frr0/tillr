@@ -322,6 +322,39 @@ describe('daemon HTTP/WS server', () => {
     expect(dotConv.statusCode).toBe(400);
   });
 
+  it('reports generalDir in health and accepts it as cwd without listing it', async () => {
+    const root = path.join(tmpDir, 'root');
+    const generalDir = path.join(tmpDir, 'data', 'General');
+    await fs.mkdir(path.join(root, 'repo'), { recursive: true });
+    await fs.mkdir(generalDir, { recursive: true });
+    const adapter = new EchoAdapter();
+    const generalApp = buildServer({
+      config: { host: '127.0.0.1', port: 0, authToken: token, projectsRoot: root, generalDir },
+      sessionManager: new SessionManager(
+        { claude: adapter, agy: adapter },
+        { projectsRoot: root, generalDir },
+      ),
+    });
+    await generalApp.ready();
+    try {
+      const headers = { authorization: `Bearer ${token}` };
+      const health = await generalApp.inject({ method: 'GET', url: '/api/health', headers });
+      expect(health.json().generalDir).toBe(generalDir);
+      const projects = await generalApp.inject({ method: 'GET', url: '/api/projects', headers });
+      expect(projects.json().map((p: { name: string }) => p.name)).toEqual(['repo']);
+      const created = await generalApp.inject({
+        method: 'POST',
+        url: '/api/sessions',
+        headers,
+        payload: { agent: 'claude', cwd: generalDir },
+      });
+      expect(created.statusCode).toBeLessThan(300);
+      expect(created.json().cwd).toBe(generalDir);
+    } finally {
+      await generalApp.close();
+    }
+  });
+
   it('rate-limits repeated failed auth attempts with 429', async () => {
     const adapter = new EchoAdapter();
     const sm = new SessionManager({ claude: adapter, agy: adapter });
