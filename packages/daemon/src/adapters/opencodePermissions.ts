@@ -1,0 +1,211 @@
+import { execFile } from 'node:child_process';
+
+/**
+ * Per-session restrictions for opencode. `opencode run` talks to a shared background server, so
+ * env/config overrides do not reach it; the session permission rules are the supported channel.
+ * Rules are ordered and the last matching one wins.
+ */
+export interface OpencodeRule {
+  action: string;
+  resource: string;
+  effect: 'allow' | 'deny';
+}
+
+export interface OpencodeRuleInput {
+  disableSkills?: boolean;
+  /** undefined: leave MCP servers alone; []: deny them all. */
+  enabledMcps?: string[];
+  /** Every MCP server known to opencode for the working directory. */
+  serverNames: string[];
+}
+
+const API_TIMEOUT_MS = 15_000;
+const SKILL_RULE: OpencodeRule = { action: 'skill', resource: '*', effect: 'deny' };
+
+/** opencode prefixes the tools of a server with its name, every unusual character becoming "_". */
+export function mcpNamespace(serverName: string): string {
+  return serverName.replace(/[^A-Za-z0-9_-]/g, '_');
+}
+
+const mcpAction = (ns: string) => `${ns}_*`;
+
+function isSkillRule(r: OpencodeRule): boolean {
+  return r.action === SKILL_RULE.action && r.resource === '*' && r.effect === 'deny';
+}
+
+export function buildOpencodeRules(input: OpencodeRuleInput): OpencodeRule[] {
+  const rules: OpencodeRule[] = [];
+  if (input.disableSkills) rules.push({ ...SKILL_RULE });
+  if (input.enabledMcps === undefined) return rules;
+
+  const enabledNames = new Set(input.enabledMcps);
+  // namespace -> denied. Two servers can share a namespace; the restrictive choice wins.
+  const byNs = new Map<string, boolean>();
+  for (const name of input.serverNames) {
+    const ns = mcpNamespace(name);
+    const denied = !enabledNames.has(name);
+    byNs.set(ns, (byNs.get(ns) ?? false) || denied);
+  }
+  const deniedNs = [...byNs].filter(([, denied]) => denied).map(([ns]) => ns);
+  const mcpRules: Array<{ ns: string; effect: 'allow' | 'deny' }> = [];
+  for (const [ns, denied] of byNs) {
+    if (denied) {
+      mcpRules.push({ ns, effect: 'deny' });
+    } else if (deniedNs.some((d) => ns.startsWith(`${d}_`))) {
+      // "foo_*" would also hit the enabled server "foo_bar": re-allow it afterwards.
+      mcpRules.push({ ns, effect: 'allow' });
+    }
+  }
+  // A tool is matched by its own namespace rule and by every shorter prefix namespace; the longest
+  // one must come last so that it wins.
+  mcpRules.sort((a, b) => a.ns.length - b.ns.length || a.ns.localeCompare(b.ns));
+  for (const r of mcpRules) rules.push({ action: mcpAction(r.ns), resource: '*', effect: r.effect });
+  return rules;
+}
+
+/** Removes the rules this module owns from the rules of an existing session, keeping foreign ones. */
+export function stripOwnedRules(existing: OpencodeRule[], serverNames: string[]): OpencodeRule[] {
+  const owned = new Set(serverNames.map((n) => mcpAction(mcpNamespace(n))));
+  return existing.filter((r) => !isSkillRule(r) && !(r.resource === '*' && owned.has(r.action)));
+}
+
+/** Rules that may belong to an MCP server, used to decide whether the server list is needed. */
+function hasMcpLikeRule(rules: OpencodeRule[]): boolean {
+  return rules.some((r) => r.resource === '*' && r.action.endsWith('_*'));
+}
+
+function stable(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(stable).join(',')}]`;
+  if (value && typeof value === 'object') {
+    const o = value as Record<string, unknown>;
+    return `{${Object.keys(o)
+      .sort()
+      .map((k) => `${JSON.stringify(k)}:${stable(o[k])}`)
+      .join(',')}}`;
+  }
+  return JSON.stringify(value);
+}
+
+export function sameRules(a: OpencodeRule[], b: OpencodeRule[]): boolean {
+  return stable(a) === stable(b);
+}
+
+/** `opencode api <METHOD> <path> [-d json]`; resolves the parsed stdout (undefined when empty). */
+export function opencodeApi(
+  binary: string,
+  cwd: string,
+  method: string,
+  apiPath: string,
+  body: unknown,
+  signal?: AbortSignal,
+): Promise<any> {
+  const args = ['api', method, apiPath];
+  if (body !== undefined) args.push('-d', JSON.stringify(body));
+  return new Promise((resolve, reject) => {
+    execFile(
+      binary,
+      args,
+      {
+        cwd,
+        timeout: API_TIMEOUT_MS,
+        maxBuffer: 16 * 1024 * 1024,
+        signal,
+        env: { ...process.env, FORCE_COLOR: '0' },
+      },
+      (err, stdout, stderr) => {
+        if (err) {
+          const detail = String(stderr || '').trim() || err.message;
+          reject(new Error(`opencode api ${method} ${apiPath} failed: ${detail}`));
+          return;
+        }
+        const text = String(stdout).trim();
+        if (!text) return resolve(undefined);
+        try {
+          resolve(JSON.parse(text));
+        } catch {
+          reject(new Error(`opencode api ${method} ${apiPath} returned invalid JSON`));
+        }
+      },
+    );
+  });
+}
+
+async function listServerNames(binary: string, cwd: string, signal?: AbortSignal): Promise<string[]> {
+  const res = await opencodeApi(
+    binary,
+    cwd,
+    'GET',
+    `/api/mcp?location%5Bdirectory%5D=${encodeURIComponent(cwd)}`,
+    undefined,
+    signal,
+  );
+  const data = res?.data;
+  if (!Array.isArray(data)) throw new Error('opencode api returned an unexpected MCP list');
+  return data.map((s: any) => s?.name).filter((n: unknown): n is string => typeof n === 'string');
+}
+
+export interface PrepareSessionInput {
+  binary: string;
+  cwd: string;
+  /** Existing session to update; absent for a new chat. */
+  sessionId?: string;
+  disableSkills?: boolean;
+  enabledMcps?: string[];
+  signal?: AbortSignal;
+}
+
+export const wantsRestrictions = (i: { disableSkills?: boolean; enabledMcps?: string[] }): boolean =>
+  Boolean(i.disableSkills) || i.enabledMcps !== undefined;
+
+/**
+ * Applies the rules before a turn. For a new chat with restrictions it creates the session (and
+ * returns its id); for a resumed chat it replaces the rules we own and keeps the foreign ones.
+ * A new chat without restrictions needs no call and returns undefined.
+ */
+export async function prepareOpencodeSession(input: PrepareSessionInput): Promise<string | undefined> {
+  const { binary, cwd, signal } = input;
+  const restricted = wantsRestrictions(input);
+
+  if (!input.sessionId) {
+    if (!restricted) return undefined;
+    const serverNames =
+      input.enabledMcps !== undefined ? await listServerNames(binary, cwd, signal) : [];
+    const permissions = buildOpencodeRules({
+      disableSkills: input.disableSkills,
+      enabledMcps: input.enabledMcps,
+      serverNames,
+    });
+    const res = await opencodeApi(
+      binary,
+      cwd,
+      'POST',
+      '/api/session',
+      { location: { directory: cwd }, permissions },
+      signal,
+    );
+    const id = res?.data?.id;
+    if (typeof id !== 'string' || !id) throw new Error('opencode api did not return a session id');
+    return id;
+  }
+
+  const sessionPath = `/api/session/${encodeURIComponent(input.sessionId)}`;
+  const session = await opencodeApi(binary, cwd, 'GET', sessionPath, undefined, signal);
+  const existing: OpencodeRule[] = Array.isArray(session?.data?.permissions)
+    ? session.data.permissions
+    : [];
+  const needNames = input.enabledMcps !== undefined || hasMcpLikeRule(existing);
+  if (!restricted && existing.length === 0) return undefined;
+  const serverNames = needNames ? await listServerNames(binary, cwd, signal) : [];
+  const next = [
+    ...stripOwnedRules(existing, serverNames),
+    ...buildOpencodeRules({
+      disableSkills: input.disableSkills,
+      enabledMcps: input.enabledMcps,
+      serverNames,
+    }),
+  ];
+  if (!sameRules(existing, next)) {
+    await opencodeApi(binary, cwd, 'PATCH', sessionPath, { permissions: next }, signal);
+  }
+  return undefined;
+}

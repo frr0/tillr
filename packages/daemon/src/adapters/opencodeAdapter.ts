@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import type { ImageAttachment, StreamEventPayload } from '@shellgui/shared';
 import { NdjsonLineSplitter } from './ndjsonLineSplitter.js';
+import { prepareOpencodeSession, wantsRestrictions } from './opencodePermissions.js';
 import type { AgentAdapter, AgentProcess, SpawnOptions } from './types.js';
 
 /** Free model used for new sessions, so opencode never falls back to a billed provider. */
@@ -89,6 +90,8 @@ export function spawnOpencodeProcess(
   let cancelled = false;
   let killed = false;
   let exited = false;
+  let rulesApplied = false;
+  let setupAbort: AbortController | null = null;
 
   const emit = (ev: StreamEventPayload) => {
     for (const cb of eventListeners) cb(ev);
@@ -211,8 +214,38 @@ export function spawnOpencodeProcess(
     };
 
     try {
+      // Skills/MCP restrictions live in the session permissions, applied once per spawned process.
+      const freshSession = !sessionId;
+      if (!rulesApplied) {
+        const restricted = wantsRestrictions(opts);
+        const abort = new AbortController();
+        setupAbort = abort;
+        try {
+          const created = await prepareOpencodeSession({
+            binary,
+            cwd: opts.cwd,
+            sessionId,
+            disableSkills: opts.disableSkills,
+            enabledMcps: opts.enabledMcps,
+            signal: abort.signal,
+          });
+          if (created) {
+            sessionId = created;
+            announcedSession = true;
+            emit({ type: 'session_started', sessionId: created, conversationId: created });
+          }
+          rulesApplied = true;
+        } catch (err) {
+          if (restricted && !cancelled && !killed) {
+            emitError(`Could not apply the skills/MCP options: ${(err as Error).message}`);
+            return finish(null, null);
+          }
+        } finally {
+          setupAbort = null;
+        }
+      }
       let model = opts.model;
-      if (!model && !sessionId) model = await defaultModel().catch(() => OPENCODE_FALLBACK_MODEL);
+      if (!model && freshSession) model = await defaultModel().catch(() => OPENCODE_FALLBACK_MODEL);
       if (cancelled || killed) return finish(null, null);
       const args = buildArgs({ ...opts, model, conversationId: sessionId });
       if (images && images.length > 0) {
@@ -250,6 +283,7 @@ export function spawnOpencodeProcess(
     cancel() {
       cancelled = true;
       pending.length = 0;
+      setupAbort?.abort();
       try {
         child?.kill('SIGINT');
       } catch {
@@ -260,6 +294,7 @@ export function spawnOpencodeProcess(
       if (killed) return;
       killed = true;
       pending.length = 0;
+      setupAbort?.abort();
       if (child) {
         try {
           child.kill('SIGTERM');

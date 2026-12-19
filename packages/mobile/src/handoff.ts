@@ -58,6 +58,43 @@ function tail(text: string, max: number): string {
   return chars.length > max ? `[...truncated]\n${chars.slice(chars.length - max).join('')}` : text;
 }
 
+const REQUEST_HEADING = '## Last user request\n\n';
+const REPLY_HEADING = '## Last assistant reply\n\n';
+
+export interface HandoffSections {
+  request?: string;
+  reply?: string;
+}
+
+/**
+ * Splits a context built by {@link buildHandoffContext} into its two sections for display.
+ * Only the known top-level headings are recognised (first reply heading after the request),
+ * so headings inside the reply stay part of the reply. Returns null for unknown text.
+ */
+export function parseHandoffContext(context: string): HandoffSections | null {
+  let request: string | undefined;
+  let reply: string | undefined;
+  let rest = context;
+  if (rest.startsWith(REQUEST_HEADING)) {
+    rest = rest.slice(REQUEST_HEADING.length);
+    const sep = `\n\n${REPLY_HEADING}`;
+    const at = rest.indexOf(sep);
+    if (at === -1) {
+      request = rest;
+      rest = '';
+    } else {
+      request = rest.slice(0, at);
+      rest = rest.slice(at + sep.length);
+      reply = rest;
+    }
+  } else if (rest.startsWith(REPLY_HEADING)) {
+    reply = rest.slice(REPLY_HEADING.length);
+  } else {
+    return null;
+  }
+  return { request, reply };
+}
+
 /**
  * Compact context for a handoff: only the last user request and the last meaningful
  * assistant reply (usage-limit errors skipped). The repo state (git) carries the rest.
@@ -72,8 +109,8 @@ export function buildHandoffContext(messages: ChatMessage[]): string {
   const request = texts('user')[0] ?? '';
   const reply = texts('assistant').find((t) => !looksLikeUsageLimit(t)) ?? '';
   const parts: string[] = [];
-  if (request) parts.push(`## Last user request\n\n${head(request, HANDOFF_MAX_REQUEST_CHARS)}`);
-  if (reply) parts.push(`## Last assistant reply\n\n${tail(reply, HANDOFF_MAX_REPLY_CHARS)}`);
+  if (request) parts.push(`${REQUEST_HEADING}${head(request, HANDOFF_MAX_REQUEST_CHARS)}`);
+  if (reply) parts.push(`${REPLY_HEADING}${tail(reply, HANDOFF_MAX_REPLY_CHARS)}`);
   return parts.join('\n\n');
 }
 

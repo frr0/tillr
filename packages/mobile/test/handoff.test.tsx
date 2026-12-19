@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor, within } from '@testing-library/react';
 import type { ChatMessage } from '@shellgui/shared';
 import type { ShellGuiClient } from '../src/api/client';
 import { ChatScreen } from '../src/screens/ChatScreen';
@@ -10,6 +10,7 @@ import {
   handoffTargets,
   lastReplyHitUsageLimit,
   looksLikeUsageLimit,
+  parseHandoffContext,
 } from '../src/handoff';
 import { agentSubscription } from '../src/agents';
 
@@ -44,6 +45,22 @@ describe('handoff helpers', () => {
     expect(looksLikeUsageLimit(longReply)).toBe(false);
     expect(lastReplyHitUsageLimit([msg('assistant', 'usage limit reached'), msg('user', 'ok')])).toBe(true);
     expect(lastReplyHitUsageLimit([msg('assistant', 'usage limit reached'), msg('assistant', 'done')])).toBe(false);
+  });
+
+  it('parses only the known top-level headings of the handoff context', () => {
+    const ctx = buildHandoffContext([
+      msg('user', 'fix it'),
+      msg('assistant', '## Foo\n\ndetails\n\n## Last words\nbye'),
+    ]);
+    expect(parseHandoffContext(ctx)).toEqual({
+      request: 'fix it',
+      reply: '## Foo\n\ndetails\n\n## Last words\nbye',
+    });
+    expect(parseHandoffContext(buildHandoffContext([msg('user', 'only')]))).toEqual({
+      request: 'only',
+      reply: undefined,
+    });
+    expect(parseHandoffContext('free text')).toBeNull();
   });
 
   it('lists every other harness in display order', () => {
@@ -129,12 +146,16 @@ describe('ChatScreen handoff', () => {
     const preview = screen.getByTestId('handoff-context-preview');
     expect(preview).toHaveTextContent('fix the bug');
     expect(preview).toHaveTextContent('Edited foo.ts, tests pass.');
+    expect(within(preview).getByText('Last user request')).toBeInTheDocument();
+    expect(within(preview).getByText('Last assistant reply')).toBeInTheDocument();
+    expect(preview).not.toHaveTextContent('## Last');
     const nextRequest = screen.getByLabelText(/Your next request/i);
     fireEvent.change(nextRequest, { target: { value: 'run the tests' } });
     expect(onHandoff).not.toHaveBeenCalled();
 
     // Going back keeps the typed request, then choosing again returns to step 2.
-    fireEvent.click(screen.getByRole('button', { name: /Choose another harness/i }));
+    expect(screen.queryByRole('button', { name: /Choose another harness/i })).not.toBeInTheDocument();
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Back' }));
     expect(screen.queryByRole('button', { name: 'Continue with Antigravity' })).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: /^Antigravity,/ }));
     expect(screen.getByLabelText(/Your next request/i)).toHaveValue('run the tests');

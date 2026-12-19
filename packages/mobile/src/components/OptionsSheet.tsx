@@ -13,11 +13,18 @@ export type LaunchPreset = 'full' | 'lite' | 'custom';
 export type McpMode = 'default' | 'none' | 'custom';
 
 export function derivePreset(opts: {
+  /** OpenCode has no effort or safe mode, so those never affect its preset. */
+  agent?: AgentType;
   effort?: EffortLevel;
   disableSkills: boolean;
   safeMode: boolean;
   mcpMode: McpMode;
 }): LaunchPreset {
+  if (opts.agent === 'opencode') {
+    if (!opts.disableSkills && opts.mcpMode === 'default') return 'full';
+    if (opts.disableSkills && opts.mcpMode === 'none') return 'lite';
+    return 'custom';
+  }
   if (!opts.effort && !opts.disableSkills && !opts.safeMode && opts.mcpMode === 'default') {
     return 'full';
   }
@@ -172,7 +179,7 @@ export function OptionsContent({
     onGlobalExpandedChange?.(next);
   };
 
-  // OpenCode has no effort/skills/MCP/extension controls: only the basics are shown.
+  // OpenCode supports skills and MCPs only: no presets, effort, safe mode, plugins or permissions.
   const isOpencode = agent === 'opencode';
   const skillsEnabled = !disableSkills;
   const effortText = effortLabel(effort);
@@ -182,9 +189,14 @@ export function OptionsContent({
 
   const mcps = extensions?.mcps ?? [];
   const plugins = extensions?.plugins ?? [];
+  const mcpCountLabel = `${mcps.length} MCP${mcps.length === 1 ? '' : 's'}`;
   const globalSummary = extensions
-    ? `${plugins.length} ${plugins.length === 1 ? 'plugin' : 'plugins'} · ${mcps.length} MCP${mcps.length === 1 ? '' : 's'}`
-    : 'Plugins & MCPs';
+    ? isOpencode
+      ? mcpCountLabel
+      : `${plugins.length} ${plugins.length === 1 ? 'plugin' : 'plugins'} · ${mcpCountLabel}`
+    : isOpencode
+      ? 'MCPs'
+      : 'Plugins & MCPs';
 
   return (
     <div className="space-y-3.5">
@@ -198,7 +210,6 @@ export function OptionsContent({
       )}
 
       {/* Preset row: Full | Lite + conditional Custom badge */}
-      {!isOpencode && (
       <div className="flex items-center justify-between gap-2">
         <span className="text-xs font-medium text-zinc-400">Preset</span>
         <div className="flex items-center gap-2">
@@ -233,18 +244,10 @@ export function OptionsContent({
           </div>
         </div>
       </div>
-      )}
-
-      {isOpencode && (
-        <p className="py-4 text-center text-sm text-zinc-500">
-          No launch options for OpenCode. Pick a model to get started.
-        </p>
-      )}
 
       {/* Chat controls (no duplicate MCP pill) */}
-      {!isOpencode && (
       <div className="rounded-xl bg-[#171715] border border-white/[0.06] divide-y divide-white/[0.04]">
-        {efforts.length > 0 && (
+        {!isOpencode && efforts.length > 0 && (
         <div className="flex items-center justify-between gap-3 px-3.5 py-2.5">
           <span className="text-xs font-medium text-zinc-200">Effort</span>
           <button
@@ -269,6 +272,7 @@ export function OptionsContent({
           />
         </div>
 
+        {!isOpencode && (
         <div className="flex items-center justify-between gap-3 px-3.5 py-2.5">
           <span className="text-xs font-medium text-zinc-200">Safe mode</span>
           <ToggleSwitch
@@ -278,6 +282,7 @@ export function OptionsContent({
             onClick={onToggleSafeMode}
           />
         </div>
+        )}
 
         {showChrome && onToggleChrome && (
           <div className="flex items-center justify-between gap-3 px-3.5 py-2.5">
@@ -323,10 +328,8 @@ export function OptionsContent({
           </div>
         )}
       </div>
-      )}
 
       {/* Single MCPs section */}
-      {!isOpencode && (
       <div className="rounded-xl bg-[#171715] border border-white/[0.06] p-3 space-y-2.5">
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2 min-w-0">
@@ -373,7 +376,16 @@ export function OptionsContent({
             {loadingExtensions && !extensions ? (
               <p className="text-xs text-zinc-500 py-1">Loading MCP servers...</p>
             ) : extensions && mcps.length === 0 ? (
-              <p className="text-xs text-zinc-500 py-1">No MCP servers configured</p>
+              <div className="py-1">
+                <p className="text-xs text-zinc-500">
+                  {isOpencode ? 'No MCP servers configured in OpenCode' : 'No MCP servers configured'}
+                </p>
+                {isOpencode && (
+                  <p className="text-[11px] text-zinc-600 mt-0.5">
+                    Add one with: <code className="font-mono">opencode mcp add --global</code>
+                  </p>
+                )}
+              </div>
             ) : mcps.length > 0 ? (
               <div className="flex flex-wrap gap-1.5">
                 {mcps.map((m) => {
@@ -389,19 +401,30 @@ export function OptionsContent({
                       : mcpMode === 'default' && isSelected
                         ? 'bg-white/[0.05] border-white/[0.16] text-zinc-200 hover:border-white/[0.25]'
                         : 'bg-[#21201e] border-white/[0.06] text-zinc-500 hover:text-zinc-300';
+                  // OpenCode cannot enable per chat what is disabled globally.
+                  const globallyOff = isOpencode && !m.enabled;
                   return (
                     <button
                       key={m.id}
                       type="button"
-                      aria-pressed={isSelected}
-                      disabled={locked}
+                      aria-pressed={isSelected && !globallyOff}
+                      disabled={locked || globallyOff}
                       onClick={() => onToggleMcp(m.id)}
-                      className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-medium border transition-colors disabled:opacity-50 ${chipClass}`}
+                      className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-medium border transition-colors disabled:opacity-50 ${
+                        globallyOff
+                          ? 'bg-[#21201e] border-white/[0.06] text-zinc-600 cursor-not-allowed'
+                          : chipClass
+                      }`}
                     >
-                      {mcpMode === 'custom' && isSelected && (
+                      {mcpMode === 'custom' && isSelected && !globallyOff && (
                         <Check className="w-3 h-3 shrink-0" />
                       )}
                       <span>{m.name}</span>
+                      {globallyOff && (
+                        <span className="text-[10px] text-zinc-500">
+                          {m.summary || 'Disabled globally'}
+                        </span>
+                      )}
                     </button>
                   );
                 })}
@@ -410,10 +433,9 @@ export function OptionsContent({
           </>
         )}
       </div>
-      )}
 
       {/* Collapsible Global defaults disclosure (collapsed by default) */}
-      {hasExtensions && !isOpencode && (
+      {hasExtensions && (
         <div className="rounded-xl bg-[#171715] border border-white/[0.06] overflow-hidden">
           <button
             type="button"
@@ -446,6 +468,7 @@ export function OptionsContent({
                 </p>
               ) : extensions ? (
                 <>
+                  {!isOpencode && (
                   <div className="space-y-1.5">
                     <p className="text-[11px] font-medium text-zinc-400">Global Plugins</p>
                     {plugins.length === 0 ? (
@@ -482,6 +505,7 @@ export function OptionsContent({
                       </div>
                     )}
                   </div>
+                  )}
 
                   <div className="space-y-1.5">
                     <p className="text-[11px] font-medium text-zinc-400">Global MCP Servers</p>
@@ -556,12 +580,12 @@ export function OptionsSheet({
       ? contentProps.agent === 'claude'
         ? 'Preset, tools, MCPs, and Claude permissions'
         : contentProps.agent === 'opencode'
-          ? 'Model only'
+          ? 'Skills and MCPs'
           : 'Preset, effort, tools, and MCPs'
       : contentProps.agent === 'claude'
         ? 'Effort, skills, safe mode, Chrome, and MCPs'
         : contentProps.agent === 'opencode'
-          ? 'Model only'
+          ? 'Skills and MCPs'
           : 'Effort, skills, safe mode, and MCPs');
 
   return (

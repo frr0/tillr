@@ -53,6 +53,9 @@ pub const RADIUS_CARD: u8 = 20;
 pub const RADIUS_SM: u8 = RADIUS_PILL;
 pub const RADIUS_MD: u8 = RADIUS_PILL;
 pub const RADIUS_LG: u8 = RADIUS_CARD;
+/// Rounded rectangle for multi-line boxes (text areas, previews); the pill radii above
+/// turn tall frames into ovals.
+pub const RADIUS_BOX: u8 = 12;
 
 pub fn modal_shadow() -> Shadow {
     Shadow {

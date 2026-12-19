@@ -46,7 +46,7 @@ describe('opencode agent', () => {
     expect(req.enabledMcps).toBeUndefined();
   });
 
-  it('hides effort, skills and MCPs in launch options', () => {
+  it('shows only skills, MCPs and the preset in launch options', () => {
     render(
       <NewChatPage
         projects={projects}
@@ -60,11 +60,11 @@ describe('opencode agent', () => {
     fireEvent.click(screen.getByRole('button', { name: /^opencode$/i }));
     fireEvent.click(screen.getByRole('button', { name: /launch options/i }));
     const dialog = screen.getByRole('dialog', { name: 'Launch options' });
+    expect(within(dialog).getByText('Skills')).toBeInTheDocument();
+    expect(within(dialog).getByText('MCPs')).toBeInTheDocument();
+    expect(within(dialog).getByRole('group', { name: 'Preset' })).toBeInTheDocument();
     expect(within(dialog).queryByText('Effort')).not.toBeInTheDocument();
-    expect(within(dialog).queryByText('Skills')).not.toBeInTheDocument();
     expect(within(dialog).queryByText('Safe mode')).not.toBeInTheDocument();
-    expect(within(dialog).getByText(/No launch options for OpenCode/)).toBeInTheDocument();
-    expect(within(dialog).queryByText('MCPs')).not.toBeInTheDocument();
     expect(within(dialog).queryByRole('group', { name: 'Permission mode' })).not.toBeInTheDocument();
   });
 

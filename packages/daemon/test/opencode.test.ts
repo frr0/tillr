@@ -1,10 +1,11 @@
-import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type { StreamEventPayload } from '@shellgui/shared';
 import { OpencodeAdapter, OPENCODE_FALLBACK_MODEL } from '../src/adapters/opencodeAdapter.js';
+import { buildOpencodeRules, mcpNamespace, stripOwnedRules } from '../src/adapters/opencodePermissions.js';
 import { parseOpencodeModels, pickOpencodeDefaultModel } from '../src/models.js';
 import { isAgentType } from '../src/agents.js';
 import { isValidConversationId, listAllConversations } from '../src/history/index.js';
@@ -308,17 +309,301 @@ describe('opencode agent plumbing', () => {
     expect(isAgentType(undefined)).toBe(false);
   });
 
-  it('returns empty extensions and rejects toggles', async () => {
-    expect(await listExtensions('opencode')).toEqual({ agent: 'opencode', mcps: [], plugins: [] });
-    await expect(
-      toggleExtension({ agent: 'opencode', kind: 'plugin', id: 'x', enabled: true }),
-    ).rejects.toThrow(/not supported for opencode/);
-  });
 });
 
 describe('opencode default model without the preferred one', () => {
   it('prefers a -free model over other opencode models', () => {
     const models = parseOpencodeModels('opencode/aaa-paid\nopencode/zzz-free\ngithub-copilot/auto\n');
     expect(pickOpencodeDefaultModel(models)).toBe('opencode/zzz-free');
+  });
+});
+
+describe('opencode permission rules', () => {
+  const rule = (action: string, effect: 'allow' | 'deny' = 'deny') => ({ action, resource: '*', effect });
+
+  it('builds nothing when there is nothing to restrict', () => {
+    expect(buildOpencodeRules({ serverNames: ['a'] })).toEqual([]);
+    expect(buildOpencodeRules({ enabledMcps: undefined, serverNames: ['a'] })).toEqual([]);
+  });
+
+  it('denies skills, all servers for [] and the missing ones otherwise', () => {
+    expect(buildOpencodeRules({ disableSkills: true, serverNames: [] })).toEqual([rule('skill')]);
+    expect(buildOpencodeRules({ enabledMcps: [], serverNames: ['a', 'b'] })).toEqual([
+      rule('a_*'), rule('b_*'),
+    ]);
+    expect(buildOpencodeRules({ enabledMcps: ['a', 'ghost'], serverNames: ['a', 'b'] })).toEqual([rule('b_*')]);
+  });
+
+  it('normalises server names', () => {
+    expect(mcpNamespace('probe.b x')).toBe('probe_b_x');
+    expect(mcpNamespace('probe-a')).toBe('probe-a');
+    expect(buildOpencodeRules({ enabledMcps: [], serverNames: ['probe.b x', 'probe-a'] })).toEqual([
+      rule('probe-a_*'), rule('probe_b_x_*'),
+    ].sort((x, y) => x.action.length - y.action.length || x.action.localeCompare(y.action)));
+  });
+
+  it('re-allows an enabled server hit by a denied prefix, keeping longer denies last', () => {
+    // foo denied, foo_bar enabled, foo_bar_baz denied: allow must sit between the two denies.
+    expect(
+      buildOpencodeRules({ enabledMcps: ['foo_bar'], serverNames: ['foo', 'foo_bar', 'foo_bar_baz'] }),
+    ).toEqual([rule('foo_*'), rule('foo_bar_*', 'allow'), rule('foo_bar_baz_*')]);
+    // No collision: no allow rule.
+    expect(buildOpencodeRules({ enabledMcps: ['x'], serverNames: ['foo', 'x'] })).toEqual([rule('foo_*')]);
+  });
+
+  it('denies when two servers share a namespace and one is disabled', () => {
+    expect(buildOpencodeRules({ enabledMcps: ['a.b'], serverNames: ['a.b', 'a_b'] })).toEqual([rule('a_b_*')]);
+  });
+
+  it('strips only the rules it owns', () => {
+    const foreign = { action: 'bash', resource: 'rm *', effect: 'deny' as const };
+    const other = rule('other_*');
+    expect(stripOwnedRules([rule('skill'), foreign, rule('a_*'), rule('a_*', 'allow'), other], ['a'])).toEqual([
+      foreign, other,
+    ]);
+  });
+});
+
+// Fake `opencode` that serves `api` calls from files in OC_STATE and logs every call.
+const FAKE_API_CLI = `#!/usr/bin/env node
+const fs = require('node:fs');
+const path = require('node:path');
+const argv = process.argv.slice(2);
+const dir = process.env.OC_STATE;
+const read = (n, d) => { try { return JSON.parse(fs.readFileSync(path.join(dir, n), 'utf8')); } catch { return d; } };
+const write = (n, v) => fs.writeFileSync(path.join(dir, n), JSON.stringify(v));
+if (argv[0] === 'api') {
+  const [, method, p, flag, body] = argv;
+  fs.appendFileSync(path.join(dir, 'calls.log'), JSON.stringify({ method, p, body: flag === '-d' ? JSON.parse(body) : undefined }) + '\\n');
+  if (read('fail.json', false)) { console.error('server down'); process.exit(1); }
+  const delay = read('delay.json', 0);
+  setTimeout(() => {
+    if (method === 'GET' && p.startsWith('/api/mcp')) return console.log(JSON.stringify({ data: read('mcp.json', []).map((name) => ({ name, status: { status: 'connected' } })) }));
+    if (method === 'POST' && p === '/api/session') { write('session.json', { id: 'ses_new', permissions: JSON.parse(body).permissions }); return console.log(JSON.stringify({ data: { id: 'ses_new' } })); }
+    if (method === 'GET') return console.log(JSON.stringify({ data: read('session.json', { id: 'x' }) }));
+    if (method === 'PATCH') { const s = read('session.json', {}); s.permissions = JSON.parse(body).permissions; write('session.json', s); return; }
+    process.exit(1);
+  }, delay);
+} else {
+  const si = argv.indexOf('-s');
+  fs.appendFileSync(path.join(dir, 'calls.log'), JSON.stringify({ run: argv }) + '\\n');
+  console.log(JSON.stringify({ timestamp: 1, sessionID: si >= 0 ? argv[si + 1] : 'ses_run', type: 'text', part: { id: 'x', text: 'ok' } }));
+}
+`;
+
+describe('OpencodeAdapter session restrictions', () => {
+  let state: string;
+  let bin: string;
+  const calls = () =>
+    fs.existsSync(path.join(state, 'calls.log'))
+      ? fs.readFileSync(path.join(state, 'calls.log'), 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l))
+      : [];
+  const put = (n: string, v: unknown) => fs.writeFileSync(path.join(state, n), JSON.stringify(v));
+  const runs = () => calls().filter((c) => c.run).map((c) => c.run as string[]);
+
+  beforeEach(() => {
+    state = fs.mkdtempSync(path.join(tmp, 'state-'));
+    bin = path.join(state, 'opencode');
+    fs.writeFileSync(bin, FAKE_API_CLI, { mode: 0o755 });
+    process.env.OC_STATE = state;
+  });
+  afterEach(() => {
+    delete process.env.OC_STATE;
+  });
+
+  function go(opts: Record<string, unknown>, defaultModel: () => Promise<string> = async () => 'opencode/free') {
+    const proc = new OpencodeAdapter(defaultModel).spawn({ cwd: tmp, binary: bin, ...opts });
+    const events: StreamEventPayload[] = [];
+    const exits: unknown[] = [];
+    proc.onEvent((e) => events.push(e));
+    proc.onExit((...a) => exits.push(a));
+    const turn = async (text = 'hi') => {
+      const from = events.length;
+      proc.sendUserMessage(text);
+      while (!events.slice(from).some((e) => e.type === 'turn_complete')) await new Promise((r) => setTimeout(r, 10));
+      return events.slice(from);
+    };
+    return { proc, events, exits, turn };
+  }
+
+  it('makes no API call for an unrestricted new chat', async () => {
+    const { turn } = go({});
+    const evs = await turn();
+    expect(calls().filter((c) => c.method)).toEqual([]);
+    expect(runs()[0]).toContain('-m');
+    expect(evs.map((e) => e.type)).toEqual(['session_started', 'text_delta', 'turn_complete']);
+  });
+
+  it('creates the session with rules for a restricted new chat and keeps the default model', async () => {
+    put('mcp.json', ['a', 'b']);
+    const { turn } = go({ disableSkills: true, enabledMcps: ['a'] });
+    const evs = await turn();
+    const post = calls().find((c) => c.method === 'POST');
+    expect(post.body).toEqual({
+      location: { directory: tmp },
+      permissions: [
+        { action: 'skill', resource: '*', effect: 'deny' },
+        { action: 'b_*', resource: '*', effect: 'deny' },
+      ],
+    });
+    const run = runs()[0];
+    expect(run[run.indexOf('-s') + 1]).toBe('ses_new');
+    expect(run[run.indexOf('-m') + 1]).toBe('opencode/free');
+    expect(evs.filter((e) => e.type === 'session_started')).toEqual([
+      { type: 'session_started', sessionId: 'ses_new', conversationId: 'ses_new' },
+    ]);
+    // Second turn does not touch the API again.
+    const before = calls().length;
+    await turn();
+    expect(calls().slice(before).every((c) => c.run)).toBe(true);
+  });
+
+  it('replaces owned rules on a resumed chat and keeps foreign ones', async () => {
+    put('mcp.json', ['a', 'b']);
+    const foreign = { action: 'bash', resource: 'rm *', effect: 'deny' };
+    put('session.json', {
+      id: 'ses_1',
+      permissions: [{ action: 'skill', resource: '*', effect: 'deny' }, foreign, { action: 'a_*', resource: '*', effect: 'deny' }],
+    });
+    const { turn } = go({ conversationId: 'ses_1', enabledMcps: ['a'] });
+    await turn();
+    const patch = calls().find((c) => c.method === 'PATCH');
+    expect(patch.p).toBe('/api/session/ses_1');
+    expect(patch.body.permissions).toEqual([foreign, { action: 'b_*', resource: '*', effect: 'deny' }]);
+  });
+
+  it('does not PATCH when nothing changes and clears denies when unrestricted', async () => {
+    put('mcp.json', ['a']);
+    put('session.json', { id: 'ses_1', permissions: [{ action: 'a_*', resource: '*', effect: 'deny' }] });
+    const same = go({ conversationId: 'ses_1', enabledMcps: [] });
+    await same.turn();
+    expect(calls().some((c) => c.method === 'PATCH')).toBe(false);
+    const cleared = go({ conversationId: 'ses_1' });
+    await cleared.turn();
+    expect(calls().find((c) => c.method === 'PATCH').body).toEqual({ permissions: [] });
+  });
+
+  it('stops with an error when restrictions cannot be applied, then retries next turn', async () => {
+    put('fail.json', true);
+    const { turn, events } = go({ disableSkills: true });
+    const evs = await turn();
+    expect(evs.map((e) => e.type)).toEqual(['error', 'turn_complete']);
+    expect(runs()).toEqual([]);
+    put('fail.json', false);
+    const evs2 = await turn();
+    expect(evs2.some((e) => e.type === 'error')).toBe(false);
+    expect(runs()).toHaveLength(1);
+    expect(events.filter((e) => e.type === 'turn_complete')).toHaveLength(2);
+  });
+
+  it('ignores failures when no restriction is requested', async () => {
+    put('fail.json', true);
+    put('session.json', { id: 'ses_1', permissions: [{ action: 'a_*', resource: '*', effect: 'deny' }] });
+    const { turn } = go({ conversationId: 'ses_1' });
+    const evs = await turn();
+    expect(evs.some((e) => e.type === 'error')).toBe(false);
+    expect(runs()).toHaveLength(1);
+  });
+
+  it('honours cancel and kill during setup', async () => {
+    put('delay.json', 3000);
+    const c = go({ disableSkills: true });
+    c.proc.sendUserMessage('hi');
+    await new Promise((r) => setTimeout(r, 150));
+    c.proc.cancel();
+    while (!c.events.some((e) => e.type === 'turn_complete')) await new Promise((r) => setTimeout(r, 10));
+    expect(c.events.some((e) => e.type === 'error')).toBe(false);
+    expect(runs()).toEqual([]);
+    c.proc.kill();
+    await new Promise((r) => setTimeout(r, 50));
+    expect(c.exits).toHaveLength(1);
+
+    const k = go({ disableSkills: true });
+    k.proc.sendUserMessage('hi');
+    await new Promise((r) => setTimeout(r, 150));
+    k.proc.kill();
+    while (k.exits.length === 0) await new Promise((r) => setTimeout(r, 10));
+    await new Promise((r) => setTimeout(r, 100));
+    expect(k.events.filter((e) => e.type === 'turn_complete')).toHaveLength(1);
+    expect(k.exits).toHaveLength(1);
+    expect(runs()).toEqual([]);
+  });
+});
+
+describe('opencode global MCP config', () => {
+  let home: string;
+  const dir = () => path.join(home, '.config', 'opencode');
+  beforeEach(() => {
+    home = fs.mkdtempSync(path.join(tmp, 'home-'));
+    fs.mkdirSync(dir(), { recursive: true });
+  });
+
+  it('lists nothing without a config file', async () => {
+    expect(await listExtensions('opencode', home)).toEqual({ agent: 'opencode', mcps: [], plugins: [] });
+  });
+
+  it('lists servers from JSONC and toggles while preserving comments', async () => {
+    const file = path.join(dir(), 'opencode.jsonc');
+    fs.writeFileSync(
+      file,
+      `{
+  // keep me
+  "theme": "x",
+  "mcp": {
+    "servers": {
+      "a": { "type": "local", "command": ["a"], }, // trailing
+      "__proto__": { "disabled": true },
+    },
+  },
+}
+`,
+      { mode: 0o640 },
+    );
+    const listed = await listExtensions('opencode', home);
+    expect(listed.mcps).toEqual([
+      { id: '__proto__', name: '__proto__', enabled: false, summary: 'Disabled globally' },
+      { id: 'a', name: 'a', enabled: true },
+    ]);
+    const res = await toggleExtension({ agent: 'opencode', kind: 'mcp', id: 'a', enabled: false }, home);
+    expect(res.mcps.find((m) => m.id === 'a')?.enabled).toBe(false);
+    let text = fs.readFileSync(file, 'utf8');
+    expect(text).toContain('// keep me');
+    expect(text).toContain('// trailing');
+    expect(text).toContain('"theme": "x"');
+    expect(fs.statSync(file).mode & 0o777).toBe(0o640);
+    await toggleExtension({ agent: 'opencode', kind: 'mcp', id: 'a', enabled: true }, home);
+    text = fs.readFileSync(file, 'utf8');
+    expect((await listExtensions('opencode', home)).mcps.find((m) => m.id === 'a')?.enabled).toBe(true);
+    await toggleExtension({ agent: 'opencode', kind: 'mcp', id: '__proto__', enabled: true }, home);
+    expect((await listExtensions('opencode', home)).mcps.find((m) => m.id === '__proto__')?.enabled).toBe(true);
+  });
+
+  it('toggles in the file that defines the server, following symlinks', async () => {
+    const real = path.join(home, 'real.json');
+    fs.writeFileSync(real, '{"mcp":{"servers":{"s":{"type":"local"}}}}');
+    fs.symlinkSync(real, path.join(dir(), 'opencode.json'));
+    fs.writeFileSync(path.join(dir(), 'opencode.jsonc'), '{"mcp":{"servers":{"other":{}}}}');
+    await toggleExtension({ agent: 'opencode', kind: 'mcp', id: 's', enabled: false }, home);
+    expect(fs.lstatSync(path.join(dir(), 'opencode.json')).isSymbolicLink()).toBe(true);
+    expect(JSON.parse(fs.readFileSync(real, 'utf8')).mcp.servers.s.disabled).toBe(true);
+    expect((await listExtensions('opencode', home)).mcps.map((m) => m.id)).toEqual(['other', 's']);
+  });
+
+  it('rejects unknown servers, inherited names, plugins and unparseable files', async () => {
+    fs.writeFileSync(path.join(dir(), 'opencode.json'), '{"mcp":{"servers":{"a":{}}}}');
+    for (const id of ['nope', 'constructor', '__proto__']) {
+      await expect(toggleExtension({ agent: 'opencode', kind: 'mcp', id, enabled: false }, home)).rejects.toThrow(
+        `MCP server not found: ${id}`,
+      );
+    }
+    await expect(
+      toggleExtension({ agent: 'opencode', kind: 'plugin', id: 'x', enabled: true }, home),
+    ).rejects.toThrow(/Plugins are not supported/);
+    const broken = '{"mcp": {"servers": {"a": ';
+    fs.writeFileSync(path.join(dir(), 'opencode.jsonc'), broken);
+    await expect(toggleExtension({ agent: 'opencode', kind: 'mcp', id: 'a', enabled: false }, home)).rejects.toThrow(
+      /Cannot parse/,
+    );
+    expect(fs.readFileSync(path.join(dir(), 'opencode.jsonc'), 'utf8')).toBe(broken);
   });
 });
