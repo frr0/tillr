@@ -2175,6 +2175,7 @@ impl HelmApp {
                     if let Some(ref mut s) = self.active_session {
                         s.status = SessionStatus::Idle;
                     }
+                    settle_running_tool_calls(&mut self.messages, ToolStatus::Done);
                 }
             }
         }
@@ -2467,15 +2468,21 @@ pub fn apply_stream_event(
             output,
             is_error,
         } => {
-            let msg = ensure_assistant_message(messages, start_new_assistant, &ev.timestamp);
-            let tools = msg.tool_calls.get_or_insert_with(Vec::new);
-            if let Some(tool) = tools.iter_mut().find(|t| t.id == *id) {
-                tool.output = Some(output.clone());
-                tool.status = if is_error.unwrap_or(false) {
-                    ToolStatus::Error
-                } else {
-                    ToolStatus::Done
-                };
+            for msg in messages.iter_mut().rev() {
+                if msg.role != MessageRole::Assistant {
+                    continue;
+                }
+                if let Some(tools) = msg.tool_calls.as_mut()
+                    && let Some(tool) = tools.iter_mut().find(|t| t.id == *id)
+                {
+                    tool.output = Some(output.clone());
+                    tool.status = if is_error.unwrap_or(false) {
+                        ToolStatus::Error
+                    } else {
+                        ToolStatus::Done
+                    };
+                    break;
+                }
             }
             false
         }
@@ -2494,9 +2501,11 @@ pub fn apply_stream_event(
                     s.conversation_id = Some(cid.clone());
                 }
             }
+            settle_running_tool_calls(messages, ToolStatus::Done);
             true
         }
         StreamEventPayload::Error { message } => {
+            settle_running_tool_calls(messages, ToolStatus::Error);
             *start_new_assistant = true;
             if let Some(s) = session {
                 s.status = SessionStatus::Idle;
@@ -2512,9 +2521,27 @@ pub fn apply_stream_event(
             if let Some(s) = session {
                 s.status = *status;
             }
+            if *status == SessionStatus::Idle {
+                settle_running_tool_calls(messages, ToolStatus::Done);
+            }
             false
         }
         StreamEventPayload::QueueUpdated { .. } => false,
+    }
+}
+
+fn settle_running_tool_calls(messages: &mut [ChatMessage], final_status: ToolStatus) {
+    for msg in messages.iter_mut() {
+        if msg.role != MessageRole::Assistant {
+            continue;
+        }
+        if let Some(tools) = msg.tool_calls.as_mut() {
+            for tool in tools.iter_mut() {
+                if tool.status == ToolStatus::Running {
+                    tool.status = final_status;
+                }
+            }
+        }
     }
 }
 
@@ -3226,6 +3253,179 @@ mod tests {
                     text: "Second step.".into()
                 },
             ])
+        );
+    }
+
+    #[test]
+    fn settles_orphan_running_tool_calls_on_turn_end_idle_and_error() {
+        let mk_ev = |seq, event| SequencedEvent {
+            seq,
+            timestamp: String::new(),
+            event,
+        };
+
+        // 1. TurnComplete settles orphan tools even if a user message arrived after tool_use
+        let mut msgs = Vec::new();
+        let mut start_new = true;
+        apply_stream_event(
+            &mut msgs,
+            None,
+            &mut start_new,
+            &mk_ev(
+                1,
+                StreamEventPayload::ToolUse {
+                    id: "task-94".into(),
+                    name: "run_command".into(),
+                    input: serde_json::json!({ "CommandLine": "gh pr create" }),
+                },
+            ),
+        );
+        apply_stream_event(
+            &mut msgs,
+            None,
+            &mut start_new,
+            &mk_ev(
+                2,
+                StreamEventPayload::UserMessage {
+                    text: "status?".into(),
+                    images: None,
+                },
+            ),
+        );
+        assert_eq!(
+            msgs[0].tool_calls.as_ref().unwrap()[0].status,
+            ToolStatus::Running
+        );
+        apply_stream_event(
+            &mut msgs,
+            None,
+            &mut start_new,
+            &mk_ev(
+                3,
+                StreamEventPayload::TurnComplete {
+                    conversation_id: None,
+                    cost_usd: None,
+                },
+            ),
+        );
+        assert_eq!(
+            msgs[0].tool_calls.as_ref().unwrap()[0].status,
+            ToolStatus::Done
+        );
+
+        // 2. StatusChange(Idle) settles orphan tools (e.g. cancelled turn)
+        let mut msgs = Vec::new();
+        let mut start_new = true;
+        apply_stream_event(
+            &mut msgs,
+            None,
+            &mut start_new,
+            &mk_ev(
+                1,
+                StreamEventPayload::ToolUse {
+                    id: "task-95".into(),
+                    name: "run_command".into(),
+                    input: serde_json::json!({}),
+                },
+            ),
+        );
+        apply_stream_event(
+            &mut msgs,
+            None,
+            &mut start_new,
+            &mk_ev(
+                2,
+                StreamEventPayload::StatusChange {
+                    status: SessionStatus::Idle,
+                },
+            ),
+        );
+        assert_eq!(
+            msgs[0].tool_calls.as_ref().unwrap()[0].status,
+            ToolStatus::Done
+        );
+
+        // 3. Error settles orphan tools as Error
+        let mut msgs = Vec::new();
+        let mut start_new = true;
+        apply_stream_event(
+            &mut msgs,
+            None,
+            &mut start_new,
+            &mk_ev(
+                1,
+                StreamEventPayload::ToolUse {
+                    id: "task-96".into(),
+                    name: "run_command".into(),
+                    input: serde_json::json!({}),
+                },
+            ),
+        );
+        apply_stream_event(
+            &mut msgs,
+            None,
+            &mut start_new,
+            &mk_ev(
+                2,
+                StreamEventPayload::Error {
+                    message: "boom".into(),
+                },
+            ),
+        );
+        assert_eq!(
+            msgs[0].tool_calls.as_ref().unwrap()[0].status,
+            ToolStatus::Error
+        );
+
+        // 4. Late ToolResult attaches to earlier assistant message without creating an empty bubble
+        let mut msgs = Vec::new();
+        let mut start_new = true;
+        apply_stream_event(
+            &mut msgs,
+            None,
+            &mut start_new,
+            &mk_ev(
+                1,
+                StreamEventPayload::ToolUse {
+                    id: "task-97".into(),
+                    name: "run_command".into(),
+                    input: serde_json::json!({}),
+                },
+            ),
+        );
+        apply_stream_event(
+            &mut msgs,
+            None,
+            &mut start_new,
+            &mk_ev(
+                2,
+                StreamEventPayload::UserMessage {
+                    text: "next".into(),
+                    images: None,
+                },
+            ),
+        );
+        apply_stream_event(
+            &mut msgs,
+            None,
+            &mut start_new,
+            &mk_ev(
+                3,
+                StreamEventPayload::ToolResult {
+                    id: "task-97".into(),
+                    output: "done".into(),
+                    is_error: Some(false),
+                },
+            ),
+        );
+        assert_eq!(msgs.len(), 2);
+        assert_eq!(
+            msgs[0].tool_calls.as_ref().unwrap()[0].status,
+            ToolStatus::Done
+        );
+        assert_eq!(
+            msgs[0].tool_calls.as_ref().unwrap()[0].output.as_deref(),
+            Some("done")
         );
     }
 }
