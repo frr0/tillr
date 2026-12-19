@@ -38,6 +38,7 @@ pub enum AgentFilter {
     All,
     Agy,
     Claude,
+    Opencode,
 }
 
 impl AgentFilter {
@@ -45,7 +46,8 @@ impl AgentFilter {
         match self {
             AgentFilter::All => AgentFilter::Agy,
             AgentFilter::Agy => AgentFilter::Claude,
-            AgentFilter::Claude => AgentFilter::All,
+            AgentFilter::Claude => AgentFilter::Opencode,
+            AgentFilter::Opencode => AgentFilter::All,
         }
     }
 
@@ -54,6 +56,7 @@ impl AgentFilter {
             AgentFilter::All => "All",
             AgentFilter::Agy => "agy",
             AgentFilter::Claude => "claude",
+            AgentFilter::Opencode => "opencode",
         }
     }
 
@@ -62,6 +65,7 @@ impl AgentFilter {
             AgentFilter::All => true,
             AgentFilter::Agy => agent == AgentType::Agy,
             AgentFilter::Claude => agent == AgentType::Claude,
+            AgentFilter::Opencode => agent == AgentType::Opencode,
         }
     }
 }
@@ -1872,7 +1876,8 @@ impl App {
                         (KeyCode::Tab, _) => {
                             m.agent = match m.agent {
                                 AgentType::Agy => AgentType::Claude,
-                                AgentType::Claude => AgentType::Agy,
+                                AgentType::Claude => AgentType::Opencode,
+                                AgentType::Opencode => AgentType::Agy,
                             };
                         }
                         (KeyCode::Backspace, _) => {
@@ -1912,7 +1917,8 @@ impl App {
                     | (KeyCode::Tab, _) => {
                         m.agent = match m.agent {
                             AgentType::Agy => AgentType::Claude,
-                            AgentType::Claude => AgentType::Agy,
+                            AgentType::Claude => AgentType::Opencode,
+                            AgentType::Opencode => AgentType::Agy,
                         };
                     }
                     (KeyCode::Down, _) | (KeyCode::Char('j'), KeyModifiers::NONE) => {
@@ -3040,5 +3046,45 @@ mod tests {
         assert_eq!(app.filtered_conversations().len(), 22);
         assert_eq!(app.hidden_conversations_count(), 0);
         assert_eq!(app.sidebar_item_count(), 22);
+    }
+
+    #[test]
+    fn agent_filter_cycles_through_opencode_and_matches_it() {
+        let mut f = AgentFilter::All;
+        let mut seen = Vec::new();
+        for _ in 0..4 {
+            f = f.next();
+            seen.push(f);
+        }
+        assert_eq!(
+            seen,
+            [
+                AgentFilter::Agy,
+                AgentFilter::Claude,
+                AgentFilter::Opencode,
+                AgentFilter::All
+            ]
+        );
+        assert!(AgentFilter::Opencode.matches(AgentType::Opencode));
+        assert!(!AgentFilter::Opencode.matches(AgentType::Claude));
+        assert!(!AgentFilter::Claude.matches(AgentType::Opencode));
+        assert_eq!(AgentFilter::Opencode.label(), "opencode");
+    }
+
+    #[test]
+    fn new_chat_modal_tab_cycles_agents_including_opencode() {
+        let mut app = mk_app();
+        app.handle_key(key(KeyCode::Char('n')));
+        let agent = |app: &App| match app.modal {
+            Some(Modal::NewChat(ref m)) => m.agent,
+            _ => panic!("expected new chat modal"),
+        };
+        assert_eq!(agent(&app), AgentType::Agy);
+        app.handle_key(key(KeyCode::Tab));
+        assert_eq!(agent(&app), AgentType::Claude);
+        app.handle_key(key(KeyCode::Tab));
+        assert_eq!(agent(&app), AgentType::Opencode);
+        app.handle_key(key(KeyCode::Tab));
+        assert_eq!(agent(&app), AgentType::Agy);
     }
 }

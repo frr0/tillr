@@ -1040,6 +1040,7 @@ fn draw_sidebar(app: &mut HelmApp, ui: &mut Ui) {
             (AgentFilter::All, "All", "Show all conversations"),
             (AgentFilter::Agy, "agy", "Filter: Antigravity (agy)"),
             (AgentFilter::Claude, "claude", "Filter: Claude Code"),
+            (AgentFilter::Opencode, "opencode", "Filter: OpenCode"),
         ] {
             let selected = app.agent_filter == filter;
             let chip_id = ui.make_persistent_id(("agent_chip", label));
@@ -1088,6 +1089,14 @@ fn draw_sidebar(app: &mut HelmApp, ui: &mut Ui) {
                             theme::CLAUDE
                         };
                         icons::draw_icon(ui, 14.0, col, icons::paint_claude_logo);
+                    }
+                    AgentFilter::Opencode => {
+                        let col = if selected {
+                            Color32::WHITE
+                        } else {
+                            theme::OPENCODE
+                        };
+                        icons::draw_icon(ui, 14.0, col, icons::paint_opencode_logo);
                     }
                 })
                 .response
@@ -1179,6 +1188,7 @@ fn draw_sidebar(app: &mut HelmApp, ui: &mut Ui) {
                             let badge_fg = match conv.agent {
                                 AgentType::Agy => theme::AGY,
                                 AgentType::Claude => theme::CLAUDE,
+                                AgentType::Opencode => theme::OPENCODE,
                             };
                             icons::draw_icon(ui, 15.0, badge_fg, |p, r, c| {
                                 icons::paint_agent_logo(conv.agent, p, r, c);
@@ -1285,6 +1295,7 @@ fn draw_handoff_button(app: &mut HelmApp, ui: &mut Ui, current: AgentType) {
     let fg = match target {
         AgentType::Agy => theme::AGY,
         AgentType::Claude => theme::CLAUDE,
+        AgentType::Opencode => theme::OPENCODE,
     };
     let resp = egui::Frame::new()
         .fill(theme::BG_ELEVATED)
@@ -1368,6 +1379,7 @@ fn draw_session_header(app: &mut HelmApp, ui: &mut Ui) {
             let badge_fg = match s.agent {
                 AgentType::Agy => theme::AGY,
                 AgentType::Claude => theme::CLAUDE,
+                AgentType::Opencode => theme::OPENCODE,
             };
             icons::draw_icon(ui, 16.0, badge_fg, |p, r, c| {
                 icons::paint_agent_logo(s.agent, p, r, c);
@@ -2383,6 +2395,13 @@ fn draw_chat_messages(app: &mut HelmApp, ui: &mut Ui) {
                                                         theme::CLAUDE_BG,
                                                         theme::CLAUDE_RING,
                                                     ),
+                                                    (
+                                                        AgentType::Opencode,
+                                                        "OpenCode",
+                                                        theme::OPENCODE,
+                                                        theme::OPENCODE_BG,
+                                                        theme::OPENCODE_RING,
+                                                    ),
                                                 ]
                                                 .into_iter()
                                                 .enumerate()
@@ -2399,7 +2418,7 @@ fn draw_chat_messages(app: &mut HelmApp, ui: &mut Ui) {
                                                     let quota_tip = app
                                                         .quota
                                                         .as_ref()
-                                                        .map(|q| {
+                                                        .and_then(|q| {
                                                             let (p5, p7) = match ag {
                                                                 AgentType::Agy => (
                                                                     q.agy.five_hour_remaining,
@@ -2409,12 +2428,14 @@ fn draw_chat_messages(app: &mut HelmApp, ui: &mut Ui) {
                                                                     q.claude.five_hour_remaining,
                                                                     q.claude.weekly_remaining,
                                                                 ),
+                                                                // No quota is reported for OpenCode.
+                                                                AgentType::Opencode => return None,
                                                             };
-                                                            format!(
+                                                            Some(format!(
                                                                 "{sub} ({}/{})",
                                                                 fmt_pct(p5),
                                                                 fmt_pct(p7)
-                                                            )
+                                                            ))
                                                         })
                                                         .unwrap_or_else(|| sub.to_string());
 
@@ -4476,7 +4497,7 @@ fn draw_modals(app: &mut HelmApp, ctx: &egui::Context) {
                                     ui.set_width(ui.available_width());
 
                                     // Agent Segmented Cards
-                                    ui.columns(2, |cols| {
+                                    ui.columns(3, |cols| {
                                         for (idx, (ag, name, desc, accent, bg)) in [
                                             (
                                                 AgentType::Agy,
@@ -4491,6 +4512,13 @@ fn draw_modals(app: &mut HelmApp, ctx: &egui::Context) {
                                                 "Claude Code",
                                                 theme::CLAUDE,
                                                 theme::CLAUDE_BG,
+                                            ),
+                                            (
+                                                AgentType::Opencode,
+                                                "opencode",
+                                                "OpenCode",
+                                                theme::OPENCODE,
+                                                theme::OPENCODE_BG,
                                             ),
                                         ]
                                         .into_iter()
@@ -4604,6 +4632,8 @@ fn draw_modals(app: &mut HelmApp, ctx: &egui::Context) {
                                                                     );
                                                                 });
                                                             }
+                                                            // No quota is reported for OpenCode.
+                                                            AgentType::Opencode => {}
                                                         }
                                                     }
                                                 })
@@ -4634,6 +4664,7 @@ fn draw_modals(app: &mut HelmApp, ctx: &egui::Context) {
                                             app.claude_extensions.as_ref(),
                                             app.extensions_error_claude.as_deref(),
                                         ),
+                                        AgentType::Opencode => (None, None),
                                     };
                                     let global_open_id = ui.id().with("new_chat_global_defaults_open");
                                     let mut global_defaults_open = ui
@@ -4756,7 +4787,8 @@ fn draw_modals(app: &mut HelmApp, ctx: &egui::Context) {
                                         if i.key_pressed(Key::Tab) {
                                             m.agent = match m.agent {
                                                 AgentType::Agy => AgentType::Claude,
-                                                AgentType::Claude => AgentType::Agy,
+                                                AgentType::Claude => AgentType::Opencode,
+                                                AgentType::Opencode => AgentType::Agy,
                                             };
                                         }
                                         if (i.key_pressed(Key::ArrowDown)
@@ -4789,7 +4821,8 @@ fn draw_modals(app: &mut HelmApp, ctx: &egui::Context) {
                                         {
                                             m.agent = match m.agent {
                                                 AgentType::Agy => AgentType::Claude,
-                                                AgentType::Claude => AgentType::Agy,
+                                                AgentType::Claude => AgentType::Opencode,
+                                                AgentType::Opencode => AgentType::Agy,
                                             };
                                         }
                                         if i.key_pressed(Key::Enter)
@@ -5167,10 +5200,10 @@ fn draw_modals(app: &mut HelmApp, ctx: &egui::Context) {
                                                 RichText::new(c.agent.label())
                                                     .size(11.0)
                                                     .strong()
-                                                    .color(if c.agent == AgentType::Agy {
-                                                        theme::AGY
-                                                    } else {
-                                                        theme::CLAUDE
+                                                    .color(match c.agent {
+                                                        AgentType::Agy => theme::AGY,
+                                                        AgentType::Claude => theme::CLAUDE,
+                                                        AgentType::Opencode => theme::OPENCODE,
                                                     }),
                                             );
                                             ui.add(
@@ -5541,6 +5574,7 @@ fn draw_modals(app: &mut HelmApp, ctx: &egui::Context) {
             let ext_error = match agent {
                 AgentType::Agy => app.extensions_error_agy.as_deref(),
                 AgentType::Claude => app.extensions_error_claude.as_deref(),
+                AgentType::Opencode => None,
             };
 
             let mut pending_session_action: Option<SessionOptionsAction> = None;
@@ -5935,6 +5969,7 @@ fn draw_modals(app: &mut HelmApp, ctx: &egui::Context) {
                     let ext_error = ext.error.as_deref().or(match ext.agent {
                         AgentType::Agy => app.extensions_error_agy.as_deref(),
                         AgentType::Claude => app.extensions_error_claude.as_deref(),
+                        AgentType::Opencode => None,
                     });
                     let active_toggling = ext
                         .toggling_id
@@ -7478,6 +7513,18 @@ fn draw_unified_options_card(
         .corner_radius(CornerRadius::same(16))
         .inner_margin(Margin::symmetric(14, 12))
         .show(ui, |ui| {
+            if agent == AgentType::Opencode {
+                // OpenCode ignores effort, permission mode, skills, MCPs and safe mode.
+                ui.set_width(ui.available_width());
+                ui.label(
+                    RichText::new(
+                        "OpenCode has no per-chat options. Pick a model from the model picker.",
+                    )
+                    .size(11.5)
+                    .color(theme::TEXT_MUTED),
+                );
+                return UnifiedOptionsCardOutput::default();
+            }
             draw_unified_options_body(
                 ui,
                 base_id,

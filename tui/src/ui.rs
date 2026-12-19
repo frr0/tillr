@@ -19,6 +19,7 @@ mod theme {
     pub const BORDER: Color = Color::Rgb(54, 53, 49); // subtle white/[0.06] on #171715
     pub const ACCENT: Color = Color::Rgb(217, 119, 87); // #d97757 Helm terracotta
     pub const AGY: Color = Color::Rgb(125, 211, 252); // sky-300 #7dd3fc
+    pub const OPENCODE: Color = Color::Rgb(110, 231, 183); // emerald-300 #6ee7b7
     pub const CLAUDE: Color = Color::Rgb(232, 150, 122); // #e8967a
     pub const TEXT_PRIMARY: Color = Color::Rgb(244, 243, 238); // #f4f3ee
     pub const TEXT_BODY: Color = Color::Rgb(236, 235, 230); // #ecebe6
@@ -143,6 +144,7 @@ fn draw_top_bar(frame: &mut Frame, app: &App, area: Rect) {
         let agent_color = match s.agent {
             AgentType::Agy => theme::AGY,
             AgentType::Claude => theme::CLAUDE,
+            AgentType::Opencode => theme::OPENCODE,
         };
         let model = s.model.as_deref().unwrap_or("default");
         spans.push(Span::styled(
@@ -238,6 +240,7 @@ fn draw_sidebar(frame: &mut Frame, app: &mut App, area: Rect) {
             let badge_color = match conv.agent {
                 AgentType::Agy => theme::AGY,
                 AgentType::Claude => theme::CLAUDE,
+                AgentType::Opencode => theme::OPENCODE,
             };
             let run_dot = if conv.running {
                 Span::styled("● ", Style::default().fg(theme::EMERALD))
@@ -356,6 +359,7 @@ fn draw_messages(frame: &mut Frame, app: &mut App, area: Rect) {
         .map(|s| match s.agent {
             AgentType::Agy => theme::AGY,
             AgentType::Claude => theme::CLAUDE,
+            AgentType::Opencode => theme::OPENCODE,
         })
         .unwrap_or(theme::CLAUDE);
 
@@ -896,12 +900,23 @@ fn draw_new_chat_modal(frame: &mut Frame, app: &App, m: &crate::app::NewChatModa
         Style::default().fg(theme::TEXT_DIM)
     };
 
+    let opencode_style = if m.agent == AgentType::Opencode {
+        Style::default()
+            .fg(theme::BG_BASE)
+            .bg(theme::OPENCODE)
+            .add_modifier(Modifier::BOLD)
+    } else {
+        Style::default().fg(theme::TEXT_DIM)
+    };
+
     frame.render_widget(
         Paragraph::new(Line::from(vec![
             Span::styled(" Agent:  ", Style::default().fg(theme::TEXT_MUTED)),
             Span::styled(" agy ", agy_style),
             Span::raw("  "),
             Span::styled(" claude ", claude_style),
+            Span::raw("  "),
+            Span::styled(" opencode ", opencode_style),
         ])),
         chunks[0],
     );

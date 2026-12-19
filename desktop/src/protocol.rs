@@ -8,6 +8,7 @@ use serde_json::Value;
 pub enum AgentType {
     Agy,
     Claude,
+    Opencode,
 }
 
 impl AgentType {
@@ -15,6 +16,7 @@ impl AgentType {
         match self {
             AgentType::Agy => "agy",
             AgentType::Claude => "claude",
+            AgentType::Opencode => "opencode",
         }
     }
 
@@ -22,6 +24,7 @@ impl AgentType {
         match self {
             AgentType::Agy => "agy",
             AgentType::Claude => "claude",
+            AgentType::Opencode => "opencode",
         }
     }
 
@@ -30,6 +33,8 @@ impl AgentType {
         match self {
             AgentType::Agy => AgentType::Claude,
             AgentType::Claude => AgentType::Agy,
+            // OpenCode hands off to Claude.
+            AgentType::Opencode => AgentType::Claude,
         }
     }
 }
@@ -649,6 +654,28 @@ mod tests {
         assert_eq!(EffortLevel::cycle_next(Some(Xhigh), &levels), None);
         assert_eq!(EffortLevel::cycle_next(Some(Medium), &levels), None);
         assert_eq!(EffortLevel::cycle_next(None, &[]), None);
+    }
+
+    #[test]
+    fn deserializes_conversations_with_opencode() {
+        let json = r#"[
+            {"id":"a","agent":"agy","title":"t","cwd":"/x","updatedAt":"2026-12-15T09:00:00Z"},
+            {"id":"b","agent":"opencode","title":"t","cwd":"/x","updatedAt":"2026-12-15T09:00:00Z"}
+        ]"#;
+        let convs: Vec<ConversationSummary> = serde_json::from_str(json).unwrap();
+        assert_eq!(convs[1].agent, AgentType::Opencode);
+        assert_eq!(AgentType::Opencode.as_str(), "opencode");
+        assert_eq!(
+            serde_json::to_string(&AgentType::Opencode).unwrap(),
+            "\"opencode\""
+        );
+    }
+
+    #[test]
+    fn handoff_pairs_agents() {
+        assert_eq!(AgentType::Agy.other(), AgentType::Claude);
+        assert_eq!(AgentType::Claude.other(), AgentType::Agy);
+        assert_eq!(AgentType::Opencode.other(), AgentType::Claude);
     }
 
     #[test]
