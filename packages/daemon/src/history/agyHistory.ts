@@ -46,7 +46,11 @@ function parseJsonLines(raw: string): Record<string, unknown>[] {
   return items;
 }
 
-function inferCwdFromRawTranscript(raw: string, projectsRoot?: string): string {
+function inferCwdFromRawTranscript(
+  raw: string,
+  projectsRoot?: string,
+  generalDir?: string,
+): string {
   if (!projectsRoot) return '';
   const root = projectsRoot.replace(/\/+$/, '');
   const escaped = root.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -56,6 +60,7 @@ function inferCwdFromRawTranscript(raw: string, projectsRoot?: string): string {
     const project = m[1];
     counts.set(project, (counts.get(project) ?? 0) + 1);
   }
+  // Most-mentioned folder wins; the General folder competes like any project.
   let best = '';
   let bestCount = 0;
   for (const [proj, count] of counts) {
@@ -64,6 +69,7 @@ function inferCwdFromRawTranscript(raw: string, projectsRoot?: string): string {
       bestCount = count;
     }
   }
+  if (generalDir && raw.split(generalDir).length - 1 > bestCount) return generalDir;
   return best ? `${root}/${best}` : '';
 }
 
@@ -71,6 +77,7 @@ interface AgySummaryCacheEntry {
   mtimeMs: number;
   size: number;
   projectsRoot: string;
+  generalDir?: string;
   summary: Omit<ConversationSummary, 'running'> | null;
 }
 
@@ -81,6 +88,7 @@ function summarizeAgyTranscript(
   raw: string,
   mtimeIso: string,
   projectsRoot?: string,
+  generalDir?: string,
 ): Omit<ConversationSummary, 'running'> | null {
   const rawLines = raw.split(/\r?\n/);
 
@@ -128,7 +136,7 @@ function summarizeAgyTranscript(
 
   const cwd =
     (typeof firstUser.cwd === 'string' && firstUser.cwd) ||
-    inferCwdFromRawTranscript(raw, projectsRoot);
+    inferCwdFromRawTranscript(raw, projectsRoot, generalDir);
 
   return {
     id,
@@ -143,6 +151,7 @@ export async function listAgyConversations(
   brainDir: string = defaultAgyBrainDir(),
   activeIds: Set<string> = new Set(),
   projectsRoot?: string,
+  generalDir?: string,
 ): Promise<ConversationSummary[]> {
   let entries;
   try {
@@ -174,7 +183,8 @@ export async function listAgyConversations(
         cached &&
         cached.mtimeMs === stat.mtimeMs &&
         cached.size === stat.size &&
-        cached.projectsRoot === normalizedRoot
+        cached.projectsRoot === normalizedRoot &&
+        cached.generalDir === generalDir
       ) {
         summary = cached.summary;
       } else {
@@ -184,11 +194,13 @@ export async function listAgyConversations(
           raw,
           stat.mtime.toISOString(),
           projectsRoot,
+          generalDir,
         );
         agySummaryCache.set(transcriptPath, {
           mtimeMs: stat.mtimeMs,
           size: stat.size,
           projectsRoot: normalizedRoot,
+          generalDir,
           summary,
         });
       }

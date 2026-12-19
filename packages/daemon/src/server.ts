@@ -81,6 +81,8 @@ export function buildInteractiveShellScript(shellPath: string): string {
 
 export function buildServer(deps: ServerDeps): FastifyInstance {
   const { config, sessionManager, brainDir, claudeProjectsDir } = deps;
+  const validateCwd = (cwd: string) =>
+    validateProjectCwd(cwd, config.projectsRoot, config.generalDir);
   const maxAuthFailures = deps.maxAuthFailuresPerMin ?? 20;
   const maxConcurrentExec = deps.maxConcurrentExec ?? 4;
   const quotaService = new QuotaService();
@@ -231,6 +233,7 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
     ok: true,
     version: '0.1.0',
     projectsRoot: config.projectsRoot,
+    generalDir: config.generalDir,
   }));
 
   app.get('/api/projects', async () => {
@@ -402,7 +405,7 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
     }
     let validCwd: string;
     try {
-      validCwd = await validateProjectCwd(body.cwd, config.projectsRoot);
+      validCwd = await validateCwd(body.cwd);
     } catch (err) {
       if (err instanceof InvalidCwdError) {
         return reply.code(400).send({ error: err.message });
@@ -441,7 +444,7 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
     }
     let validCwd: string;
     try {
-      validCwd = await validateProjectCwd(query.cwd, config.projectsRoot);
+      validCwd = await validateCwd(query.cwd);
     } catch (err) {
       if (err instanceof InvalidCwdError) {
         return reply.code(400).send({ error: err.message });
@@ -469,7 +472,7 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
 
     let validCwd: string;
     try {
-      validCwd = await validateProjectCwd(body.cwd, config.projectsRoot);
+      validCwd = await validateCwd(body.cwd);
     } catch (err) {
       if (err instanceof InvalidCwdError) {
         return reply.code(400).send({ error: err.message });
@@ -534,7 +537,7 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
           try {
             const rawCwd = (await fs.readFile(cwdFile, 'utf8')).trim();
             if (rawCwd) {
-              effectiveCwd = await validateProjectCwd(rawCwd, config.projectsRoot);
+              effectiveCwd = await validateCwd(rawCwd);
             }
           } catch {
             // Keep previous validCwd if file missing or outside projectsRoot
@@ -563,6 +566,7 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
       agent: query.agent,
       project: query.project,
       projectsRoot: config.projectsRoot,
+      generalDir: config.generalDir,
       brainDir,
       claudeProjectsDir,
       activeIds: sessionManager.getActiveConversationIds(),
@@ -629,7 +633,7 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
       return reply.code(400).send({ error: 'Invalid enabledMcps' });
     }
     try {
-      const validCwd = await validateProjectCwd(body.cwd, config.projectsRoot);
+      const validCwd = await validateCwd(body.cwd);
       if (body.model !== undefined && !(await modelService.isAvailable(body.agent, body.model))) {
         return reply.code(400).send({ error: `Model not available for ${body.agent}` });
       }

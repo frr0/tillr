@@ -36,7 +36,23 @@ export async function createProject(projectsRoot: string, name: string): Promise
   return { name: trimmed, path: fullPath };
 }
 
-export async function validateProjectCwd(cwd: string, projectsRoot?: string): Promise<string> {
+function isInside(target: string, root: string): boolean {
+  const prefix = root.endsWith(path.sep) ? root : `${root}${path.sep}`;
+  return target === root || target.startsWith(prefix);
+}
+
+/** Creates the neutral "General" folder if needed and returns its real path. */
+export async function ensureGeneralDir(generalDir: string): Promise<string> {
+  await fs.mkdir(generalDir, { recursive: true });
+  return fs.realpath(generalDir);
+}
+
+/** Accepts directories inside `projectsRoot` or, when configured, the neutral `generalDir`. */
+export async function validateProjectCwd(
+  cwd: string,
+  projectsRoot?: string,
+  generalDir?: string,
+): Promise<string> {
   if (!cwd || !cwd.trim()) {
     throw new InvalidCwdError('cwd is required');
   }
@@ -53,6 +69,11 @@ export async function validateProjectCwd(cwd: string, projectsRoot?: string): Pr
     throw new InvalidCwdError(`Directory does not exist: ${resolved}`);
   }
 
+  if (generalDir) {
+    const realGeneral = await fs.realpath(path.resolve(generalDir)).catch(() => null);
+    if (realGeneral && isInside(realCwd, realGeneral)) return realCwd;
+  }
+
   if (projectsRoot) {
     let realRoot: string;
     try {
@@ -60,8 +81,7 @@ export async function validateProjectCwd(cwd: string, projectsRoot?: string): Pr
     } catch {
       throw new InvalidCwdError(`Projects root does not exist: ${projectsRoot}`);
     }
-    const rootPrefix = realRoot.endsWith(path.sep) ? realRoot : `${realRoot}${path.sep}`;
-    if (realCwd !== realRoot && !realCwd.startsWith(rootPrefix)) {
+    if (!isInside(realCwd, realRoot)) {
       throw new InvalidCwdError(`cwd must be inside projectsRoot (${realRoot})`);
     }
   }

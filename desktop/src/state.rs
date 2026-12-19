@@ -212,6 +212,18 @@ pub struct ActiveSession {
     pub resume_user_seq: Option<u64>,
 }
 
+/// Name of the neutral folder shown as "General" in the pickers.
+pub const GENERAL_NAME: &str = "General";
+
+/// One selectable row in the project pickers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProjectEntry {
+    pub name: String,
+    pub path: String,
+    /// True for the neutral "General" folder (no project).
+    pub is_general: bool,
+}
+
 #[derive(Debug, Clone)]
 pub struct NewChatModal {
     pub agent: AgentType,
@@ -359,6 +371,8 @@ pub struct HelmApp {
     pub daemon_online: bool,
     pub daemon_version: Option<String>,
     pub projects_root: Option<String>,
+    /// Neutral "General" folder reported by the daemon (None on older daemons).
+    pub general_dir: Option<String>,
     pub launch_cwd: String,
     pub status_text: String,
 
@@ -448,6 +462,7 @@ impl HelmApp {
             daemon_online: false,
             daemon_version: None,
             projects_root,
+            general_dir: None,
             launch_cwd,
             status_text: "Connecting to shellgui-daemon...".to_string(),
             should_quit: false,
@@ -626,16 +641,36 @@ impl HelmApp {
         }
     }
 
-    pub fn filtered_projects(&self, query: &str) -> Vec<&ProjectInfo> {
+    /// Ordered, filtered entries shown by every project picker: the neutral
+    /// "General" folder first (when known and matching), then the projects.
+    pub fn project_entries(&self, query: &str) -> Vec<ProjectEntry> {
         let q = query.trim().to_lowercase();
-        self.projects
-            .iter()
-            .filter(|p| {
-                q.is_empty()
-                    || p.name.to_lowercase().contains(&q)
-                    || p.path.to_lowercase().contains(&q)
-            })
-            .collect()
+        let mut out = Vec::new();
+        if let Some(dir) = &self.general_dir
+            // Name only: its path contains "shellgui" and must not shadow that repo.
+            && GENERAL_NAME.to_lowercase().contains(&q)
+        {
+            out.push(ProjectEntry {
+                name: GENERAL_NAME.to_string(),
+                path: dir.clone(),
+                is_general: true,
+            });
+        }
+        out.extend(
+            self.projects
+                .iter()
+                .filter(|p| {
+                    q.is_empty()
+                        || p.name.to_lowercase().contains(&q)
+                        || p.path.to_lowercase().contains(&q)
+                })
+                .map(|p| ProjectEntry {
+                    name: p.name.clone(),
+                    path: p.path.clone(),
+                    is_general: false,
+                }),
+        );
+        out
     }
 
     pub fn active_cwd(&self) -> String {
@@ -643,13 +678,28 @@ impl HelmApp {
             return s.cwd.clone();
         }
         if !self.launch_cwd.is_empty() {
+            let launch = &self.launch_cwd;
+            let in_general = self
+                .general_dir
+                .as_deref()
+                .is_some_and(|g| is_same_or_subpath(launch, g));
+            let in_root = self
+                .projects_root
+                .as_deref()
+                .is_some_and(|r| is_same_or_subpath(launch, r));
+            if in_general || in_root {
+                return launch.clone();
+            }
+            if let Some(ref g) = self.general_dir {
+                return g.clone();
+            }
             if let Some(ref root) = self.projects_root {
-                if is_same_or_subpath(&self.launch_cwd, root) {
-                    return self.launch_cwd.clone();
-                }
                 return root.clone();
             }
-            return self.launch_cwd.clone();
+            return launch.clone();
+        }
+        if let Some(ref g) = self.general_dir {
+            return g.clone();
         }
         if let Some(p) = self.projects.first() {
             return p.path.clone();
@@ -933,7 +983,11 @@ impl HelmApp {
         let title = conv.title.clone();
         let req = CreateSessionRequest {
             agent: conv.agent,
-            cwd: conv.cwd.clone(),
+            cwd: if conv.cwd.trim().is_empty() {
+                self.general_dir.clone().unwrap_or_default()
+            } else {
+                conv.cwd.clone()
+            },
             conversation_id: Some(conv.id.clone()),
             permission_mode: None,
             model: None,
@@ -1060,12 +1114,12 @@ impl HelmApp {
     #[allow(dead_code)]
     pub fn open_new_chat_modal(&mut self) {
         let target_cwd = self.active_cwd();
-        let default_idx = self
-            .projects
+        let entries = self.project_entries("");
+        let default_idx = entries
             .iter()
             .position(|p| normalize_path(&p.path) == normalize_path(&target_cwd))
             .or_else(|| {
-                self.projects
+                entries
                     .iter()
                     .position(|p| is_same_or_subpath(&target_cwd, &p.path))
             })
@@ -1783,6 +1837,7 @@ impl HelmApp {
                 let ver = h.version.clone();
                 self.daemon_version = Some(h.version);
                 self.projects_root = Some(h.projects_root);
+                self.general_dir = h.general_dir.filter(|d| !d.trim().is_empty());
                 self.status_text = format!("Connected to {}", self.client.base_url());
                 if self.right_sidebar.testing_connection {
                     self.right_sidebar.testing_connection = false;
@@ -3048,6 +3103,97 @@ mod tests {
         assert_eq!(app.active_cwd(), "/home/francesco/Progetti");
     }
 
+    async fn general_app(launch: &str, general: Option<&str>) -> HelmApp {
+        let cfg = crate::config::AppConfig {
+            base_url: "http://127.0.0.1:7890".into(),
+            auth_token: "test".into(),
+            projects_root: Some("/home/francesco/Progetti".into()),
+        };
+        let client = DaemonClient::new(&cfg).unwrap();
+        let mut app = HelmApp::new(
+            tokio::runtime::Handle::current(),
+            client,
+            launch.into(),
+            Some("/home/francesco/Progetti".into()),
+            None,
+        );
+        app.general_dir = general.map(String::from);
+        app.projects = vec![
+            ProjectInfo {
+                name: "alpha".into(),
+                path: "/home/francesco/Progetti/alpha".into(),
+            },
+            ProjectInfo {
+                name: "beta".into(),
+                path: "/home/francesco/Progetti/beta".into(),
+            },
+        ];
+        app
+    }
+
+    const GENERAL: &str = "/home/francesco/.local/share/shellgui/General";
+
+    #[tokio::test]
+    async fn launch_outside_root_defaults_to_general() {
+        let app = general_app("/home/francesco", Some(GENERAL)).await;
+        assert_eq!(app.active_cwd(), GENERAL);
+    }
+
+    #[tokio::test]
+    async fn launch_inside_repo_or_root_keeps_it() {
+        let app = general_app("/home/francesco/Progetti/alpha", Some(GENERAL)).await;
+        assert_eq!(app.active_cwd(), "/home/francesco/Progetti/alpha");
+        let app = general_app("/home/francesco/Progetti", Some(GENERAL)).await;
+        assert_eq!(app.active_cwd(), "/home/francesco/Progetti");
+    }
+
+    #[tokio::test]
+    async fn picking_general_sticks() {
+        let mut app = general_app("/home/francesco/Progetti/alpha", Some(GENERAL)).await;
+        app.launch_cwd = GENERAL.into();
+        assert_eq!(app.active_cwd(), GENERAL);
+    }
+
+    #[tokio::test]
+    async fn missing_general_dir_falls_back_to_projects_root() {
+        let app = general_app("/home/francesco", None).await;
+        assert_eq!(app.active_cwd(), "/home/francesco/Progetti");
+    }
+
+    #[tokio::test]
+    async fn project_entries_put_general_first_and_filter() {
+        let app = general_app("/home/francesco", Some(GENERAL)).await;
+        let all = app.project_entries("");
+        let names: Vec<_> = all.iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(names, ["General", "alpha", "beta"]);
+        assert!(all[0].is_general && !all[1].is_general);
+        let q = app.project_entries("alp");
+        assert_eq!(q.len(), 1);
+        assert_eq!(q[0].name, "alpha");
+        let g = app.project_entries("gener");
+        assert_eq!(g.len(), 1);
+        assert!(g[0].is_general);
+        assert!(app.project_entries("shellgui").is_empty());
+        let app = general_app("/home/francesco", None).await;
+        assert_eq!(app.project_entries("").len(), 2);
+    }
+
+    #[tokio::test]
+    async fn new_chat_modal_preselects_general() {
+        let mut app = general_app("/home/francesco", Some(GENERAL)).await;
+        app.open_new_chat_modal();
+        let Some(Modal::NewChat(m)) = &app.modal else {
+            panic!("expected NewChat modal");
+        };
+        assert_eq!(m.project_idx, 0);
+        let mut app = general_app("/home/francesco/Progetti/beta", Some(GENERAL)).await;
+        app.open_new_chat_modal();
+        let Some(Modal::NewChat(m)) = &app.modal else {
+            panic!("expected NewChat modal");
+        };
+        assert_eq!(m.project_idx, 2);
+    }
+
     #[tokio::test]
     async fn chat_follows_bottom_until_user_scrolls_up() {
         let cfg = crate::config::AppConfig {
@@ -3261,6 +3407,7 @@ mod tests {
             ok: true,
             version: "0.2.0".into(),
             projects_root: "/home/francesco/Progetti".into(),
+            general_dir: None,
         })));
         assert!(!app.right_sidebar.testing_connection);
         assert_eq!(

@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { createProject, listProjects, validateProjectCwd, InvalidCwdError } from '../src/projects.js';
+import { createProject, ensureGeneralDir, listProjects, validateProjectCwd, InvalidCwdError } from '../src/projects.js';
 
 describe('projects', () => {
   let tmpDir: string;
@@ -46,6 +46,23 @@ describe('projects', () => {
 
     await expect(createProject(tmpDir, '../escape')).rejects.toThrow(InvalidCwdError);
     await expect(createProject(tmpDir, '.secret')).rejects.toThrow(InvalidCwdError);
+  });
+
+  it('accepts the General folder outside projectsRoot without listing it', async () => {
+    const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'shellgui-data-'));
+    try {
+      const general = await ensureGeneralDir(path.join(dataDir, 'shellgui', 'General'));
+      expect(await validateProjectCwd(general, tmpDir, general)).toBe(general);
+      await expect(validateProjectCwd(general, tmpDir)).rejects.toThrow(InvalidCwdError);
+      await expect(validateProjectCwd(dataDir, tmpDir, general)).rejects.toThrow(InvalidCwdError);
+      await fs.mkdir(`${general}-sibling`);
+      await expect(validateProjectCwd(`${general}-sibling`, tmpDir, general)).rejects.toThrow(
+        InvalidCwdError,
+      );
+      expect((await listProjects(tmpDir)).map((p) => p.path)).not.toContain(general);
+    } finally {
+      await fs.rm(dataDir, { recursive: true, force: true });
+    }
   });
 
   it('confines cwd within projectsRoot and blocks symlink escapes', async () => {

@@ -18,6 +18,7 @@ import { HelmLogo } from '../components/HelmLogo';
 interface SessionsScreenProps {
   conversations: ConversationSummary[];
   projects: ProjectInfo[];
+  generalDir?: string;
   quota?: QuotaResponse | null;
   unreadConversationIds?: Set<string>;
   loading: boolean;
@@ -55,6 +56,7 @@ function formatRelativeTime(iso: string): string {
 export function SessionsScreen({
   conversations,
   projects,
+  generalDir,
   quota = null,
   unreadConversationIds,
   loading,
@@ -363,6 +365,7 @@ export function SessionsScreen({
       {showNewSheet && (
         <NewChatSheet
           projects={projects}
+          generalDir={generalDir}
           onClose={() => setShowNewSheet(false)}
           onCreateProject={onCreateProject}
           onListModels={onListModels}

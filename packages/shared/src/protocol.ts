@@ -194,6 +194,8 @@ export interface HealthResponse {
   ok: true;
   version: string;
   projectsRoot: string;
+  /** Neutral folder for chats without a project; absent when the daemon has none. */
+  generalDir?: string;
 }
 
 export interface QuotaBreakdown {

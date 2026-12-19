@@ -31,6 +31,7 @@ const mocks = vi.hoisted(() => {
   const clientMethods = {
     listConversations: vi.fn(),
     listProjects: vi.fn(),
+    health: vi.fn(),
     getQuota: vi.fn(),
     getConversation: vi.fn(),
     createSession: vi.fn(),
@@ -206,6 +207,7 @@ function resetMocks() {
     },
   ]);
   mocks.clientMethods.listProjects.mockResolvedValue([]);
+  mocks.clientMethods.health.mockResolvedValue({ ok: true, version: 'test', projectsRoot: '/p' });
   mocks.clientMethods.getQuota.mockResolvedValue(null);
   mocks.clientMethods.getConversation.mockResolvedValue([
     {

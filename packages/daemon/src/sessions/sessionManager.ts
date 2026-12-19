@@ -66,6 +66,7 @@ export interface SessionManagerOptions {
   maxTurnBufferSize?: number;
   cancelGraceMs?: number;
   projectsRoot?: string;
+  generalDir?: string;
   maxSessions?: number;
   idleTtlMs?: number;
   maxRunningProcesses?: number;
@@ -102,6 +103,7 @@ export class SessionManager {
   private readonly maxTurnBufferSize: number;
   private readonly cancelGraceMs: number;
   private readonly projectsRoot?: string;
+  private readonly generalDir?: string;
   private readonly maxSessions: number;
   private readonly idleTtlMs: number;
   private readonly maxRunningProcesses: number;
@@ -116,6 +118,7 @@ export class SessionManager {
     this.maxTurnBufferSize = Math.max(this.maxBufferSize, options.maxTurnBufferSize ?? 50_000);
     this.cancelGraceMs = options.cancelGraceMs ?? 3000;
     this.projectsRoot = options.projectsRoot;
+    this.generalDir = options.generalDir;
     this.maxSessions = options.maxSessions ?? 50;
     this.idleTtlMs = options.idleTtlMs ?? 6 * 60 * 60 * 1000;
     this.maxRunningProcesses = options.maxRunningProcesses ?? 10;
@@ -164,7 +167,7 @@ export class SessionManager {
   }
 
   async createSession(req: CreateSessionRequest): Promise<CreateSessionResponse> {
-    const validCwd = await validateProjectCwd(req.cwd, this.projectsRoot);
+    const validCwd = await validateProjectCwd(req.cwd, this.projectsRoot, this.generalDir);
 
     // Re-attach to an existing active session matching agent + conversationId
     if (req.conversationId) {
