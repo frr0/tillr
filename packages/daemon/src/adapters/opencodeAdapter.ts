@@ -243,6 +243,7 @@ export function spawnOpencodeProcess(
         } finally {
           setupAbort = null;
         }
+        if (cancelled || killed) return finish(null, null);
       }
       let model = opts.model;
       if (!model && freshSession) model = await defaultModel().catch(() => OPENCODE_FALLBACK_MODEL);

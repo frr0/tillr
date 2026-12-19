@@ -6298,7 +6298,7 @@ fn draw_modals(app: &mut HelmApp, ctx: &egui::Context) {
                                         .frame(false)
                                         .desired_rows(3)
                                         .desired_width(f32::INFINITY)
-                                        .hint_text("Optional: what should the new agent do next?"),
+                                        .hint_text(RichText::new("Optional: what should the new agent do next?").color(theme::TEXT_DIM)),
                                 );
                                 if handoff.focus_request {
                                     resp.request_focus();
@@ -7477,12 +7477,19 @@ fn draw_count_pill(ui: &mut Ui, count: usize) {
         });
 }
 
-fn draw_mcp_chip(ui: &mut Ui, id: egui::Id, label: &str, active: bool) -> egui::Response {
-    let hovered = ui.rect_contains_pointer(
-        ui.ctx()
-            .data(|d| d.get_temp::<egui::Rect>(id))
-            .unwrap_or(egui::Rect::NOTHING),
-    );
+fn draw_mcp_chip(
+    ui: &mut Ui,
+    id: egui::Id,
+    label: &str,
+    active: bool,
+    locked: bool,
+) -> egui::Response {
+    let hovered = !locked
+        && ui.rect_contains_pointer(
+            ui.ctx()
+                .data(|d| d.get_temp::<egui::Rect>(id))
+                .unwrap_or(egui::Rect::NOTHING),
+        );
     let (fill, stroke_col, text_col, icon_col) = if active {
         (
             theme::ACCENT_SOFT,
@@ -7506,7 +7513,9 @@ fn draw_mcp_chip(ui: &mut Ui, id: egui::Id, label: &str, active: bool) -> egui::
             } else {
                 theme::BORDER
             },
-            if hovered {
+            if locked {
+                theme::TEXT_DIM
+            } else if hovered {
                 theme::TEXT_BODY
             } else {
                 theme::TEXT_MUTED
@@ -7537,7 +7546,7 @@ fn draw_mcp_chip(ui: &mut Ui, id: egui::Id, label: &str, active: bool) -> egui::
         .response
         .interact(Sense::click());
     ui.ctx().data_mut(|d| d.insert_temp(id, resp.rect));
-    if resp.hovered() {
+    if resp.hovered() && !locked {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
     resp
@@ -7595,11 +7604,7 @@ fn draw_session_mcps_section(
                         ui.spacing_mut().item_spacing.x = 2.0;
                         for (label, active, next_action) in [
                             (
-                                if agent == AgentType::Opencode {
-                                    "All"
-                                } else {
-                                    "Default"
-                                },
+                                "Default",
                                 mcp_state.is_default(),
                                 SessionOptionsAction::SetMcpDefault,
                             ),
@@ -7685,16 +7690,14 @@ fn draw_session_mcps_section(
                 } else {
                     "Click to enable for this session"
                 };
-                let resp = ui
-                    .add_enabled_ui(!locked, |ui| {
-                        draw_mcp_chip(ui, base_id.with(("mcp_chip", &mcp.id)), &mcp.name, active)
-                    })
-                    .inner;
-                let resp = if locked {
-                    resp.on_disabled_hover_text(tip)
-                } else {
-                    resp.on_hover_text(tip)
-                };
+                let resp = draw_mcp_chip(
+                    ui,
+                    base_id.with(("mcp_chip", &mcp.id)),
+                    &mcp.name,
+                    active,
+                    locked,
+                )
+                .on_hover_text(tip);
                 if resp.clicked() && !locked {
                     *action = Some(SessionOptionsAction::ToggleMcpServer(mcp.id.clone()));
                 }
@@ -8006,12 +8009,13 @@ fn draw_unified_options_body(
                 );
             }
 
-            // Row 1, Col 2 — Skills
+            // Row 1, Col 2 — Skills (the only control, so full width, for OpenCode)
+            let skills_w = if is_oc { ui.available_width() } else { col_w };
             ui.allocate_ui_with_layout(
-                vec2(col_w, row_h),
+                vec2(skills_w, row_h),
                 Layout::left_to_right(Align::Center),
                 |ui| {
-                    ui.set_min_width(col_w);
+                    ui.set_min_width(skills_w);
                     ui.add(
                         egui::Label::new(
                             RichText::new("Skills").size(12.0).color(theme::TEXT_BODY),
@@ -8045,10 +8049,9 @@ fn draw_unified_options_body(
             );
         });
 
-        ui.add_space(6.0);
-
         // OpenCode has no safe mode or Chrome toggle.
         if !is_oc {
+            ui.add_space(6.0);
             // Row 2: Safe mode | optional Chrome (Claude active chat only)
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = col_gap;

@@ -179,7 +179,7 @@ export function OptionsContent({
     onGlobalExpandedChange?.(next);
   };
 
-  // OpenCode supports skills and MCPs only: no presets, effort, safe mode, plugins or permissions.
+  // OpenCode supports skills and MCPs only: no effort, safe mode, plugins or permissions.
   const isOpencode = agent === 'opencode';
   const skillsEnabled = !disableSkills;
   const effortText = effortLabel(effort);
