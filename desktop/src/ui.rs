@@ -7,8 +7,8 @@ use crate::protocol::{
     ToolCallBlock, ToolStatus, UpdateEnergySettingsRequest, UpdateSessionRequest,
 };
 use crate::state::{
-    ActiveSession, AgentFilter, Focus, HelmApp, LaunchOptions, LaunchPreset, McpSelectionMode,
-    Modal, detect_launch_preset, toggle_mcp_id,
+    ActiveSession, AgentFilter, Focus, HandoffStep, HelmApp, LaunchOptions, LaunchPreset,
+    McpSelectionMode, Modal, detect_launch_preset, toggle_mcp_id,
 };
 use crate::theme;
 use egui::{
@@ -1289,14 +1289,17 @@ fn draw_sidebar(app: &mut HelmApp, ui: &mut Ui) {
     }
 }
 
-/// "Continue with <other agent>" pill: hands the chat off to the other subscription.
-fn draw_handoff_button(app: &mut HelmApp, ui: &mut Ui, current: AgentType) {
-    let target = current.other();
-    let fg = match target {
+fn agent_accent(agent: AgentType) -> Color32 {
+    match agent {
         AgentType::Agy => theme::AGY,
         AgentType::Claude => theme::CLAUDE,
         AgentType::Opencode => theme::OPENCODE,
-    };
+    }
+}
+
+/// "Continue with another subscription" pill: opens the two-step handoff modal.
+fn draw_handoff_button(app: &mut HelmApp, ui: &mut Ui, current: AgentType) {
+    let fg = agent_accent(current);
     let resp = egui::Frame::new()
         .fill(theme::BG_ELEVATED)
         .stroke(Stroke::new(1.0_f32, theme::BORDER))
@@ -1306,10 +1309,10 @@ fn draw_handoff_button(app: &mut HelmApp, ui: &mut Ui, current: AgentType) {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 5.0;
                 icons::draw_icon(ui, 13.0, fg, |p, r, c| {
-                    icons::paint_agent_logo(target, p, r, c);
+                    icons::paint_agent_logo(current, p, r, c);
                 });
                 ui.label(
-                    RichText::new(format!("Continue with {}", target.label()))
+                    RichText::new("Continue with another subscription")
                         .size(11.5)
                         .color(theme::TEXT_BODY),
                 );
@@ -1317,17 +1320,12 @@ fn draw_handoff_button(app: &mut HelmApp, ui: &mut Ui, current: AgentType) {
         })
         .response
         .interact(Sense::click())
-        .on_hover_text(format!(
-            "Out of credits? Continue this chat with {} (other subscription): opens a new {} \
-             session in the same folder with the conversation so far",
-            target.label(),
-            target.label()
-        ));
+        .on_hover_text("Out of credits? Continue this chat with another subscription");
     if resp.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
     if resp.clicked() {
-        app.continue_with_other_agent();
+        app.open_handoff_modal();
     }
 }
 
@@ -3448,12 +3446,11 @@ fn draw_composer(app: &mut HelmApp, ui: &mut Ui) {
                 ui.set_width(row_w);
                 ui.set_max_width(row_w);
 
-            // Usage-limit banner: offer to continue the chat with the other subscription
+            // Usage-limit banner: offer to continue the chat with another subscription
             if !is_running
                 && let Some(current) = app.active_session.as_ref().map(|s| s.agent)
                 && app.last_reply_hit_usage_limit()
             {
-                let target = current.other();
                 let mut handoff = false;
                 egui::Frame::new()
                     .fill(theme::BG_SUBTLE)
@@ -3466,9 +3463,8 @@ fn draw_composer(app: &mut HelmApp, ui: &mut Ui) {
                             ui.spacing_mut().item_spacing.x = 8.0;
                             ui.label(
                                 RichText::new(format!(
-                                    "{} seems to be out of credits. Continue this chat with {}?",
-                                    current.label(),
-                                    target.label()
+                                    "{} seems to be out of credits. Continue this chat with another subscription?",
+                                    current.label()
                                 ))
                                 .size(12.0)
                                 .color(theme::TEXT_BODY),
@@ -3476,7 +3472,7 @@ fn draw_composer(app: &mut HelmApp, ui: &mut Ui) {
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                 let btn = ui.add(
                                     egui::Button::new(
-                                        RichText::new(format!("Continue with {}", target.label()))
+                                        RichText::new("Continue with another subscription")
                                             .size(12.0)
                                             .color(theme::TEXT_PRIMARY),
                                     )
@@ -3494,7 +3490,7 @@ fn draw_composer(app: &mut HelmApp, ui: &mut Ui) {
                     });
                 ui.add_space(6.0);
                 if handoff {
-                    app.continue_with_other_agent();
+                    app.open_handoff_modal();
                 }
             }
 
@@ -6077,6 +6073,299 @@ fn draw_modals(app: &mut HelmApp, ctx: &egui::Context) {
             }
             if let Some((ag, kind, id, en)) = pending_toggle {
                 app.toggle_global_extension(ag, kind, id, en);
+            }
+        }
+        Modal::Handoff(mut handoff) => {
+            let mut close = backdrop_clicked || ctx.input(|i| i.key_pressed(Key::Escape));
+            let mut confirm = false;
+
+            egui::Window::new("handoff_modal")
+                .title_bar(false)
+                .collapsible(false)
+                .resizable(false)
+                .order(egui::Order::Foreground)
+                .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+                .default_width(500.0)
+                .min_width(500.0)
+                .max_width(500.0)
+                .frame(modal_frame())
+                .show(ctx, |ui| {
+                    match handoff.step() {
+                        HandoffStep::ChooseHarness => {
+                            ui.horizontal(|ui| {
+                                ui.vertical(|ui| {
+                                    ui.spacing_mut().item_spacing.y = 2.0;
+                                    ui.label(
+                                        RichText::new("Continue with another subscription")
+                                            .size(15.5)
+                                            .strong()
+                                            .color(theme::TEXT_PRIMARY),
+                                    );
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "Pick the harness that will continue this chat (handoff from {})",
+                                            handoff.source.label()
+                                        ))
+                                        .size(11.0)
+                                        .color(theme::TEXT_DIM),
+                                    );
+                                });
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    if icons::icon_button(
+                                        ui,
+                                        26.0,
+                                        theme::BG_ELEVATED,
+                                        "Close (Esc)",
+                                        icons::paint_close,
+                                        theme::TEXT_MUTED,
+                                        theme::TEXT_PRIMARY,
+                                    )
+                                    .clicked()
+                                    {
+                                        close = true;
+                                    }
+                                });
+                            });
+                            ui.add_space(10.0);
+
+                            for target in AgentType::handoff_targets(handoff.source) {
+                                let accent = agent_accent(target);
+                                let row_id = ui.id().with(("handoff_row", target.as_str()));
+                                let hovered = ui.rect_contains_pointer(
+                                    ui.ctx()
+                                        .data(|d| d.get_temp::<egui::Rect>(row_id))
+                                        .unwrap_or(egui::Rect::NOTHING),
+                                );
+                                let resp = egui::Frame::new()
+                                    .fill(if hovered {
+                                        theme::BG_ELEVATED
+                                    } else {
+                                        theme::BG_SUBTLE
+                                    })
+                                    .stroke(Stroke::new(
+                                        1.0_f32,
+                                        if hovered {
+                                            accent.gamma_multiply(0.65)
+                                        } else {
+                                            theme::BORDER
+                                        },
+                                    ))
+                                    .corner_radius(CornerRadius::same(14))
+                                    .inner_margin(Margin::symmetric(12, 10))
+                                    .show(ui, |ui| {
+                                        ui.set_width((ui.available_width() - 2.0).max(100.0));
+                                        ui.horizontal(|ui| {
+                                            ui.spacing_mut().item_spacing.x = 10.0;
+                                            icons::draw_icon(ui, 22.0, accent, |p, r, c| {
+                                                icons::paint_agent_logo(target, p, r, c);
+                                            });
+                                            ui.vertical(|ui| {
+                                                ui.spacing_mut().item_spacing.y = 1.0;
+                                                ui.label(
+                                                    RichText::new(target.label())
+                                                        .size(13.5)
+                                                        .strong()
+                                                        .color(theme::TEXT_PRIMARY),
+                                                );
+                                                ui.label(
+                                                    RichText::new(target.subscription_subtitle())
+                                                        .size(11.0)
+                                                        .color(theme::TEXT_MUTED),
+                                                );
+                                            });
+                                        });
+                                    })
+                                    .response
+                                    .interact(Sense::click());
+                                ui.ctx().data_mut(|d| {
+                                    d.insert_temp(row_id, resp.rect);
+                                });
+                                if resp.hovered() {
+                                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                                }
+                                if resp.clicked() {
+                                    handoff.choose(target);
+                                }
+                                ui.add_space(6.0);
+                            }
+                        }
+                        HandoffStep::Compose => {
+                            let target = handoff.target.unwrap_or(handoff.source);
+                            let accent = agent_accent(target);
+                            ui.horizontal(|ui| {
+                                ui.vertical(|ui| {
+                                    ui.spacing_mut().item_spacing.y = 2.0;
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "Continue with {}",
+                                            target.label()
+                                        ))
+                                        .size(15.5)
+                                        .strong()
+                                        .color(theme::TEXT_PRIMARY),
+                                    );
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "New {} session in the same folder (handoff from {})",
+                                            target.label(),
+                                            handoff.source.label()
+                                        ))
+                                        .size(11.0)
+                                        .color(theme::TEXT_DIM),
+                                    );
+                                });
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    if icons::icon_button(
+                                        ui,
+                                        26.0,
+                                        theme::BG_ELEVATED,
+                                        "Close (Esc)",
+                                        icons::paint_close,
+                                        theme::TEXT_MUTED,
+                                        theme::TEXT_PRIMARY,
+                                    )
+                                    .clicked()
+                                    {
+                                        close = true;
+                                    }
+                                });
+                            });
+                            ui.add_space(4.0);
+                            let back_resp = ui.add(
+                                egui::Button::new(
+                                    RichText::new("← Choose another harness")
+                                        .size(11.5)
+                                        .color(theme::TEXT_MUTED),
+                                )
+                                .frame(false),
+                            );
+                            if back_resp.hovered() {
+                                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                            }
+                            if back_resp.clicked() {
+                                handoff.back();
+                            }
+                            ui.add_space(6.0);
+
+                            ui.label(
+                                RichText::new("Summary that will be sent")
+                                    .size(11.0)
+                                    .strong()
+                                    .color(theme::TEXT_MUTED),
+                            );
+                            ui.add_space(4.0);
+                            egui::Frame::new()
+                                .fill(theme::BG_BASE)
+                                .stroke(Stroke::new(1.0_f32, theme::BORDER))
+                                .corner_radius(CornerRadius::same(theme::RADIUS_MD))
+                                .inner_margin(Margin::same(10))
+                                .show(ui, |ui| {
+                                    ui.set_width(ui.available_width());
+                                    ScrollArea::vertical()
+                                        .id_salt("handoff_context_preview")
+                                        .max_height(220.0)
+                                        .auto_shrink([false, true])
+                                        .show(ui, |ui| {
+                                            ui.add(
+                                                egui::Label::new(
+                                                    RichText::new(&handoff.context)
+                                                        .size(11.5)
+                                                        .color(theme::TEXT_BODY),
+                                                )
+                                                .wrap()
+                                                .selectable(true),
+                                            );
+                                        });
+                                });
+                            ui.add_space(10.0);
+
+                            ui.label(
+                                RichText::new(
+                                    "Your next request (added at the end of the summary)",
+                                )
+                                .size(11.0)
+                                .strong()
+                                .color(theme::TEXT_MUTED),
+                            );
+                            ui.add_space(4.0);
+                            egui::Frame::new()
+                                .fill(theme::BG_BASE)
+                                .stroke(Stroke::new(1.0_f32, theme::BORDER))
+                                .corner_radius(CornerRadius::same(theme::RADIUS_MD))
+                                .inner_margin(Margin::symmetric(10, 7))
+                                .show(ui, |ui| {
+                                    ui.set_width(ui.available_width());
+                                    let resp = ui.add(
+                                        TextEdit::multiline(&mut handoff.next_request)
+                                            .id_salt("handoff_next_request")
+                                            .frame(false)
+                                            .desired_rows(3)
+                                            .desired_width(f32::INFINITY)
+                                            .hint_text(
+                                                "Optional: what should the new agent do next?",
+                                            ),
+                                    );
+                                    if handoff.focus_request {
+                                        resp.request_focus();
+                                        handoff.focus_request = false;
+                                    }
+                                });
+                            ui.add_space(12.0);
+
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 8.0;
+                                let back_btn = ui.add(
+                                    egui::Button::new(
+                                        RichText::new("Back")
+                                            .size(12.0)
+                                            .color(theme::TEXT_BODY),
+                                    )
+                                    .fill(theme::BG_ELEVATED)
+                                    .stroke(Stroke::new(1.0_f32, theme::BORDER))
+                                    .corner_radius(CornerRadius::same(theme::RADIUS_PILL)),
+                                );
+                                if back_btn.hovered() {
+                                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                                }
+                                if back_btn.clicked() {
+                                    handoff.back();
+                                }
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    let btn = ui.add(
+                                        egui::Button::new(
+                                            RichText::new(format!(
+                                                "Continue with {}",
+                                                target.label()
+                                            ))
+                                            .size(12.0)
+                                            .strong()
+                                            .color(theme::TEXT_PRIMARY),
+                                        )
+                                        .fill(theme::ACCENT_SOFT)
+                                        .stroke(Stroke::new(
+                                            1.0_f32,
+                                            accent.gamma_multiply(0.65),
+                                        ))
+                                        .corner_radius(CornerRadius::same(theme::RADIUS_PILL)),
+                                    );
+                                    if btn.hovered() {
+                                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                                    }
+                                    if btn.clicked() {
+                                        confirm = true;
+                                    }
+                                });
+                            });
+                        }
+                    }
+                });
+
+            if confirm {
+                app.confirm_handoff(&handoff);
+            } else if close {
+                app.modal = None;
+            } else {
+                app.modal = Some(Modal::Handoff(handoff));
             }
         }
         Modal::QuotaDetail => {

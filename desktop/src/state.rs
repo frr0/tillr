@@ -398,6 +398,61 @@ pub struct CommandsModal {
     pub for_launch: bool,
 }
 
+/// Step currently shown by the two-step handoff modal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HandoffStep {
+    /// Pick the harness that will continue the chat.
+    ChooseHarness,
+    /// Preview the summary and type the next request.
+    Compose,
+}
+
+#[derive(Debug, Clone)]
+pub struct HandoffModal {
+    pub source: AgentType,
+    pub cwd: String,
+    /// Compact last-exchange summary sent to the new session.
+    pub context: String,
+    /// Chosen target harness; `None` means step 1 is showing.
+    pub target: Option<AgentType>,
+    /// Next request appended after the summary when confirming.
+    pub next_request: String,
+    /// Focus the next-request field on the next frame.
+    pub focus_request: bool,
+}
+
+impl HandoffModal {
+    pub fn step(&self) -> HandoffStep {
+        if self.target.is_some() {
+            HandoffStep::Compose
+        } else {
+            HandoffStep::ChooseHarness
+        }
+    }
+
+    /// Selects the target harness and moves to the compose step.
+    pub fn choose(&mut self, target: AgentType) {
+        self.target = Some(target);
+        self.focus_request = true;
+    }
+
+    /// Returns to step 1, keeping the typed next request.
+    pub fn back(&mut self) {
+        self.target = None;
+        self.focus_request = false;
+    }
+
+    /// First message the handoff will send: summary + next request (default if empty).
+    pub fn prompt(&self) -> String {
+        build_handoff_prompt(
+            self.source,
+            &self.cwd,
+            &self.context,
+            self.next_request.trim(),
+        )
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct SettingsSidebarState {
     pub show_tariff: bool,
@@ -433,6 +488,7 @@ pub enum Modal {
     Commands(CommandsModal),
     CommandPalette(CommandPaletteModal),
     Extensions(ExtensionsModal),
+    Handoff(HandoffModal),
     QuotaDetail,
     Help,
 }
@@ -2238,9 +2294,9 @@ impl HelmApp {
         )
     }
 
-    /// Continues the current chat with the other agent (other subscription): opens a new session
-    /// in the same folder and sends it the last exchange, plus the composer draft if any.
-    pub fn continue_with_other_agent(&mut self) {
+    /// Opens the two-step handoff modal (choose harness, then review + next request).
+    /// Does not start any session or touch the composer: cancelling leaves everything as-is.
+    pub fn open_handoff_modal(&mut self) {
         let Some(session) = self.active_session.clone() else {
             return;
         };
@@ -2253,19 +2309,38 @@ impl HelmApp {
             self.status_text = "Nothing to hand off yet".to_string();
             return;
         }
-        let target = session.agent.other();
-        let draft = self.composer.trim().to_string();
+        self.modal = Some(Modal::Handoff(HandoffModal {
+            source: session.agent,
+            cwd: session.cwd,
+            context,
+            target: None,
+            next_request: self.composer.trim().to_string(),
+            focus_request: false,
+        }));
+    }
+
+    /// Confirms the handoff modal: opens a new session with the chosen harness in the same
+    /// folder and sends it the summary plus the (optional) next request.
+    pub fn confirm_handoff(&mut self, handoff: &HandoffModal) {
+        let Some(target) = handoff.target else {
+            return;
+        };
+        if self.pending_initial_message.is_some() || self.opening_session {
+            self.status_text = "Starting session, please wait...".to_string();
+            return;
+        }
         let raw_images: Vec<(ImageAttachment, usize)> = std::mem::take(&mut self.pending_images);
         self.composer.clear();
-        let prompt = build_handoff_prompt(session.agent, &session.cwd, &context, &draft);
+        let prompt = handoff.prompt();
         self.home_agent = target;
         self.pending_initial_message = Some((prompt, raw_images));
-        self.create_new_session(target, session.cwd.clone(), None);
+        self.create_new_session(target, handoff.cwd.clone(), None);
         self.status_text = format!(
             "Continuing chat with {} (handoff from {})...",
             target.label(),
-            session.agent.label()
+            handoff.source.label()
         );
+        self.modal = None;
     }
 
     pub fn copy_full_conversation(&mut self) {
@@ -3529,6 +3604,171 @@ mod tests {
         assert!(c.ends_with("TAIL"));
         assert!(!c.contains(&"é".repeat(super::HANDOFF_MAX_REPLY_CHARS + 1)));
         assert_eq!(super::build_handoff_context("", ""), "");
+    }
+
+    fn handoff_msg(role: MessageRole, text: &str) -> ChatMessage {
+        ChatMessage {
+            id: String::new(),
+            role,
+            text: text.into(),
+            images: None,
+            thinking: None,
+            tool_calls: None,
+            parts: None,
+            question_options: None,
+            usage: None,
+            created_at: String::new(),
+        }
+    }
+
+    async fn handoff_app(agent: AgentType) -> HelmApp {
+        let mut app = general_app("/home/francesco/Progetti/alpha", Some(GENERAL)).await;
+        app.active_session = Some(ActiveSession {
+            session_id: "s1".into(),
+            agent,
+            cwd: "/home/francesco/Progetti/alpha".into(),
+            conversation_id: None,
+            title: "Handoff".into(),
+            status: SessionStatus::Idle,
+            model: None,
+            chrome: false,
+            effort: None,
+            disable_skills: false,
+            safe_mode: false,
+            enabled_mcps: None,
+            last_seq: 2,
+            resume_user_seq: None,
+        });
+        app.messages = vec![
+            handoff_msg(MessageRole::User, "fix bug"),
+            handoff_msg(MessageRole::Assistant, "done"),
+        ];
+        app
+    }
+
+    #[test]
+    fn handoff_targets_exclude_source_in_order() {
+        assert_eq!(
+            AgentType::handoff_targets(AgentType::Agy),
+            vec![AgentType::Claude, AgentType::Opencode]
+        );
+        assert_eq!(
+            AgentType::handoff_targets(AgentType::Claude),
+            vec![AgentType::Agy, AgentType::Opencode]
+        );
+        assert_eq!(
+            AgentType::handoff_targets(AgentType::Opencode),
+            vec![AgentType::Agy, AgentType::Claude]
+        );
+    }
+
+    #[tokio::test]
+    async fn open_handoff_modal_prefills_context_source_and_draft() {
+        let mut app = handoff_app(AgentType::Agy).await;
+        app.composer = "  now add tests  ".to_string();
+        app.open_handoff_modal();
+        let Some(Modal::Handoff(m)) = app.modal.clone() else {
+            panic!("expected handoff modal");
+        };
+        assert_eq!(m.source, AgentType::Agy);
+        assert_eq!(m.cwd, "/home/francesco/Progetti/alpha");
+        assert_eq!(m.step(), HandoffStep::ChooseHarness);
+        assert_eq!(m.target, None);
+        assert_eq!(m.next_request, "now add tests");
+        assert!(m.context.contains("fix bug"));
+        assert!(m.context.contains("done"));
+        // Opening the modal never starts a session or touches the draft/images.
+        assert!(app.pending_initial_message.is_none());
+        assert!(!app.opening_session);
+        assert_eq!(app.composer, "  now add tests  ");
+    }
+
+    #[tokio::test]
+    async fn handoff_modal_requires_context_and_idle_session() {
+        let mut app = handoff_app(AgentType::Agy).await;
+        app.messages.clear();
+        app.open_handoff_modal();
+        assert!(app.modal.is_none());
+        assert_eq!(app.status_text, "Nothing to hand off yet");
+
+        let mut app = handoff_app(AgentType::Agy).await;
+        app.pending_initial_message = Some(("busy".into(), Vec::new()));
+        app.open_handoff_modal();
+        assert!(app.modal.is_none());
+        assert_eq!(app.status_text, "Starting session, please wait...");
+    }
+
+    #[tokio::test]
+    async fn confirm_handoff_appends_next_request_and_starts_session() {
+        let mut app = handoff_app(AgentType::Agy).await;
+        app.composer = "now add tests".to_string();
+        app.open_handoff_modal();
+        let Some(Modal::Handoff(mut m)) = app.modal.clone() else {
+            panic!("expected handoff modal");
+        };
+        m.choose(AgentType::Opencode);
+        m.next_request = "  also update docs  ".to_string();
+        app.confirm_handoff(&m);
+
+        assert!(app.modal.is_none());
+        assert_eq!(app.home_agent, AgentType::Opencode);
+        assert!(app.opening_session);
+        assert!(app.composer.is_empty());
+        assert_eq!(
+            app.status_text,
+            "Continuing chat with opencode (handoff from agy)..."
+        );
+        let (prompt, _) = app.pending_initial_message.clone().expect("pending message");
+        assert!(prompt.starts_with("[Handoff]"));
+        assert!(prompt.contains("(agy)"));
+        assert!(prompt.contains("## Last user request\n\nfix bug"));
+        assert!(prompt.contains("## Last assistant reply\n\ndone"));
+        assert!(prompt.ends_with("My next request:\n\nalso update docs"));
+    }
+
+    #[tokio::test]
+    async fn confirm_handoff_with_empty_request_keeps_default_continuation() {
+        let mut app = handoff_app(AgentType::Agy).await;
+        app.open_handoff_modal();
+        let Some(Modal::Handoff(mut m)) = app.modal.clone() else {
+            panic!("expected handoff modal");
+        };
+        assert_eq!(m.next_request, "");
+        m.choose(AgentType::Claude);
+        app.confirm_handoff(&m);
+
+        assert_eq!(app.home_agent, AgentType::Claude);
+        assert_eq!(
+            app.status_text,
+            "Continuing chat with claude (handoff from agy)..."
+        );
+        let (prompt, _) = app.pending_initial_message.clone().expect("pending message");
+        assert!(prompt.contains("Briefly confirm what was being done"));
+        assert!(prompt.ends_with("wait for my next request."));
+        assert!(!prompt.contains("My next request:"));
+    }
+
+    #[tokio::test]
+    async fn handoff_back_resets_only_target_and_keeps_typed_request() {
+        let mut app = handoff_app(AgentType::Agy).await;
+        app.open_handoff_modal();
+        let Some(Modal::Handoff(mut m)) = app.modal.clone() else {
+            panic!("expected handoff modal");
+        };
+        m.choose(AgentType::Claude);
+        assert_eq!(m.step(), HandoffStep::Compose);
+        assert_eq!(m.target, Some(AgentType::Claude));
+        assert!(m.focus_request);
+        m.next_request = "typed next request".to_string();
+        m.back();
+        assert_eq!(m.step(), HandoffStep::ChooseHarness);
+        assert_eq!(m.target, None);
+        assert!(!m.focus_request);
+        assert_eq!(m.next_request, "typed next request");
+        assert_eq!(m.context, app.handoff_context());
+        // Going back never starts a session.
+        assert!(app.pending_initial_message.is_none());
+        assert!(!app.opening_session);
     }
 
     use super::*;

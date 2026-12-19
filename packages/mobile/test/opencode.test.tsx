@@ -6,7 +6,7 @@ import { SessionsScreen } from '../src/screens/SessionsScreen';
 import { CommandsSheet } from '../src/components/CommandsSheet';
 import { ChatQuotaPill } from '../src/components/QuotaStrip';
 import { agentMeta } from '../src/agents';
-import { otherAgent } from '../src/handoff';
+import { handoffTargets } from '../src/handoff';
 import { extractTapTarget } from '../src/notifications';
 
 const projects = [{ name: 'app1', path: '/home/francesco/Progetti/app1' }];
@@ -115,13 +115,13 @@ describe('opencode agent', () => {
     expect(container).toBeEmptyDOMElement();
   });
 
-  it('accepts opencode in notification taps and hands off to claude', () => {
+  it('accepts opencode in notification taps and offers every other harness for handoff', () => {
     expect(extractTapTarget({ agent: 'opencode', cwd: '/repo' })).toEqual({
       agent: 'opencode',
       cwd: '/repo',
     });
-    expect(otherAgent('opencode')).toBe('claude');
-    expect(otherAgent('claude')).toBe('agy');
-    expect(otherAgent('agy')).toBe('claude');
+    expect(handoffTargets('opencode')).toEqual(['agy', 'claude']);
+    expect(handoffTargets('claude')).toEqual(['agy', 'opencode']);
+    expect(handoffTargets('agy')).toEqual(['claude', 'opencode']);
   });
 });

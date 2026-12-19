@@ -1,8 +1,9 @@
 import type { AgentType, ChatMessage } from '@shellgui/shared';
+import { AGENT_ORDER } from './agents';
 
-/** The agent backed by the other subscription (used to continue a chat when one runs out; opencode continues with claude). */
-export function otherAgent(agent: AgentType): AgentType {
-  return agent === 'agy' ? 'claude' : agent === 'claude' ? 'agy' : 'claude';
+/** Every harness except the current one, in display order (agy, claude, opencode). */
+export function handoffTargets(agent: AgentType): AgentType[] {
+  return AGENT_ORDER.filter((candidate) => candidate !== agent);
 }
 
 const LIMIT_NEEDLES = [
