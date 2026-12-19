@@ -420,6 +420,10 @@ pub enum AppAction {
     TurnCancelled(Result<bool, String>),
     ModelsLoaded(Result<ModelsResponse, String>),
     NotificationEvent(NotificationStreamEvent),
+    ObsidianOpened {
+        path: String,
+        result: Result<OpenObsidianResponse, String>,
+    },
     QueueSynced {
         session_id: String,
         pending_id: Option<String>,
@@ -2011,6 +2015,59 @@ impl HelmApp {
         }
     }
 
+    fn active_project_name(&self) -> Option<String> {
+        let cwd = self
+            .active_session
+            .as_ref()
+            .map(|s| s.cwd.as_str())
+            .unwrap_or(self.launch_cwd.as_str());
+        if cwd.is_empty() {
+            return None;
+        }
+        std::path::Path::new(cwd)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .filter(|n| !n.is_empty())
+            .map(str::to_string)
+    }
+
+    pub fn open_link(&mut self, url: String) {
+        let trimmed = url.trim().to_string();
+        if trimmed.is_empty() {
+            return;
+        }
+        if trimmed.starts_with("obsidian://")
+            || trimmed.starts_with("http://")
+            || trimmed.starts_with("https://")
+        {
+            match open_external_uri(&trimmed) {
+                Ok(()) => self.status_text = format!("Opened {trimmed}"),
+                Err(err) => self.status_text = format!("Failed to open link: {err}"),
+            }
+            return;
+        }
+        if is_markdown_file_link(&trimmed) {
+            let client = self.client.clone();
+            let tx = self.action_tx.clone();
+            let repaint = self.repaint_ctx.clone();
+            let project = self.active_project_name();
+            let path = trimmed.clone();
+            self.status_text = "Opening in Obsidian...".to_string();
+            self.rt.spawn(async move {
+                let result = client
+                    .open_in_obsidian(&path, project.as_deref())
+                    .await
+                    .map_err(|e| e.to_string());
+                Self::send_action(&tx, &repaint, AppAction::ObsidianOpened { path, result });
+            });
+            return;
+        }
+        match open_external_uri(&trimmed) {
+            Ok(()) => self.status_text = format!("Opened {trimmed}"),
+            Err(err) => self.status_text = format!("Failed to open link: {err}"),
+        }
+    }
+
     pub fn copy_text_with_id(&mut self, id: &str, text: &str, label: &str) {
         match copy_to_clipboard(text) {
             Ok(()) => {
@@ -2523,6 +2580,24 @@ impl HelmApp {
                     }
                 }
             }
+            AppAction::ObsidianOpened { path, result } => match result {
+                Ok(resp) => match open_external_uri(&resp.uri) {
+                    Ok(()) => {
+                        let action = if resp.imported {
+                            "Imported and opened"
+                        } else {
+                            "Opened"
+                        };
+                        self.status_text = format!("{action} {} in Obsidian", resp.vault_file);
+                    }
+                    Err(err) => {
+                        self.status_text = format!("Failed to open Obsidian URI: {err}");
+                    }
+                },
+                Err(err) => {
+                    self.status_text = format!("Failed to open {path} in Obsidian: {err}");
+                }
+            },
             AppAction::NotificationEvent(ev) => match ev {
                 NotificationStreamEvent::Snapshot { notifications } => {
                     self.unread_notifications =
@@ -4485,4 +4560,50 @@ mod tests {
         assert!(!app.show_home_commands);
         assert!(!app.show_home_options);
     }
+
+    #[test]
+    fn classifies_markdown_file_links() {
+        assert!(is_markdown_file_link("file:///home/user/plan.md"));
+        assert!(is_markdown_file_link(
+            "file:///home/user/notes.MARKDOWN#section-1"
+        ));
+        assert!(is_markdown_file_link("/tmp/report.md"));
+        assert!(is_markdown_file_link("/tmp/report.md#L10"));
+        assert!(!is_markdown_file_link(
+            "obsidian://open?vault=Obsidian%20Vault&file=plan.md"
+        ));
+        assert!(!is_markdown_file_link("https://example.com/readme.md"));
+        assert!(!is_markdown_file_link("file:///home/user/app.rs"));
+        assert!(!is_markdown_file_link("relative/plan.md"));
+    }
+}
+
+/// Returns `true` if `url` points to a local Markdown file (either `file://` or an absolute path),
+/// ignoring any `#fragment`.
+pub fn is_markdown_file_link(url: &str) -> bool {
+    let trimmed = url.trim();
+    let without_fragment = trimmed.split('#').next().unwrap_or(trimmed);
+    let path = if let Some(rest) = without_fragment.strip_prefix("file://") {
+        rest
+    } else if without_fragment.starts_with('/') {
+        without_fragment
+    } else {
+        return false;
+    };
+    let lower = path.to_ascii_lowercase();
+    lower.ends_with(".md") || lower.ends_with(".markdown")
+}
+
+fn open_external_uri(uri: &str) -> std::io::Result<()> {
+    #[cfg(target_os = "macos")]
+    let cmd = "open";
+    #[cfg(not(target_os = "macos"))]
+    let cmd = "xdg-open";
+    std::process::Command::new(cmd)
+        .arg(uri)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map(|_| ())
 }

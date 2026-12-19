@@ -349,7 +349,73 @@ fn find_seq(chars: &[char], from: usize, seq: &[char]) -> Option<usize> {
     (from..=chars.len() - seq.len()).find(|&j| chars[j..j + seq.len()] == *seq)
 }
 
-fn append_inline(job: &mut LayoutJob, chars: &[char], style: InlineStyle) {
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MarkdownAction {
+    CopyCode(String),
+    OpenLink(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct LinkSpan {
+    start_char: usize,
+    end_char: usize,
+    url: String,
+}
+
+fn link_at_char_index(links: &[LinkSpan], idx: usize) -> Option<&str> {
+    links
+        .iter()
+        .find(|span| idx >= span.start_char && idx < span.end_char)
+        .map(|span| span.url.as_str())
+}
+
+fn try_match_autolink(chars: &[char], start: usize) -> Option<usize> {
+    const SCHEMES: [&str; 4] = ["obsidian://", "https://", "http://", "file://"];
+    if start > 0 && chars[start - 1].is_alphanumeric() {
+        return None;
+    }
+    let matched_len = SCHEMES.iter().find_map(|scheme| {
+        let s_len = scheme.len();
+        if start + s_len <= chars.len()
+            && scheme
+                .chars()
+                .zip(&chars[start..start + s_len])
+                .all(|(a, b)| a == b.to_ascii_lowercase())
+        {
+            Some(s_len)
+        } else {
+            None
+        }
+    })?;
+    let mut end = start + matched_len;
+    while end < chars.len() {
+        let ch = chars[end];
+        if ch.is_whitespace() || matches!(ch, '<' | '"' | '`') {
+            break;
+        }
+        end += 1;
+    }
+    while end > start + matched_len
+        && matches!(
+            chars[end - 1],
+            '.' | ',' | ';' | ':' | '!' | '?' | ')' | '>' | ']'
+        )
+    {
+        end -= 1;
+    }
+    if end > start + matched_len {
+        Some(end)
+    } else {
+        None
+    }
+}
+
+fn append_inline(
+    job: &mut LayoutJob,
+    chars: &[char],
+    style: InlineStyle,
+    links: &mut Vec<LinkSpan>,
+) {
     let len = chars.len();
     let mut i = 0;
     let mut buf = String::new();
@@ -396,6 +462,7 @@ fn append_inline(job: &mut LayoutJob, chars: &[char], style: InlineStyle) {
                         bold: true,
                         ..style
                     },
+                    links,
                 );
                 i = end + 2;
                 continue;
@@ -417,6 +484,7 @@ fn append_inline(job: &mut LayoutJob, chars: &[char], style: InlineStyle) {
                     strike: true,
                     ..style
                 },
+                links,
             );
             i = end + 2;
             continue;
@@ -445,13 +513,14 @@ fn append_inline(job: &mut LayoutJob, chars: &[char], style: InlineStyle) {
                         italic: true,
                         ..style
                     },
+                    links,
                 );
                 i = end + 1;
                 continue;
             }
         }
 
-        // Markdown link [label](url) -> show label in accent color
+        // Markdown link [label](url) -> show label in accent color and record span
         if c == '['
             && let Some(close_bracket) = (i + 1..len).find(|&j| chars[j] == ']')
             && close_bracket + 1 < len
@@ -460,11 +529,46 @@ fn append_inline(job: &mut LayoutJob, chars: &[char], style: InlineStyle) {
         {
             flush(job, &mut buf);
             let label: String = chars[i + 1..close_bracket].iter().collect();
+            let url: String = chars[close_bracket + 2..close_paren]
+                .iter()
+                .collect::<String>()
+                .trim()
+                .to_string();
             let mut fmt = style.format();
             fmt.color = theme::ACCENT;
             fmt.underline = Stroke::new(1.0_f32, theme::ACCENT);
+            let start_char = job.text.chars().count();
             job.append(&label, 0.0, fmt);
+            let end_char = job.text.chars().count();
+            if end_char > start_char && !url.is_empty() {
+                links.push(LinkSpan {
+                    start_char,
+                    end_char,
+                    url,
+                });
+            }
             i = close_paren + 1;
+            continue;
+        }
+
+        // Bare autolink (obsidian://, https://, http://, file://)
+        if let Some(end) = try_match_autolink(chars, i) {
+            flush(job, &mut buf);
+            let url: String = chars[i..end].iter().collect();
+            let mut fmt = style.format();
+            fmt.color = theme::ACCENT;
+            fmt.underline = Stroke::new(1.0_f32, theme::ACCENT);
+            let start_char = job.text.chars().count();
+            job.append(&url, 0.0, fmt);
+            let end_char = job.text.chars().count();
+            if end_char > start_char {
+                links.push(LinkSpan {
+                    start_char,
+                    end_char,
+                    url,
+                });
+            }
+            i = end;
             continue;
         }
 
@@ -480,8 +584,9 @@ fn build_inline_job_styled(
     base_size: f32,
     base_color: Color32,
     bold: bool,
-) -> LayoutJob {
+) -> (LayoutJob, Vec<LinkSpan>) {
     let mut job = LayoutJob::default();
+    let mut links = Vec::new();
     let chars: Vec<char> = text.chars().collect();
     append_inline(
         &mut job,
@@ -493,12 +598,47 @@ fn build_inline_job_styled(
             italic: false,
             strike: false,
         },
+        &mut links,
     );
-    job
+    (job, links)
 }
 
-fn build_inline_job(text: &str, base_size: f32, base_color: Color32) -> LayoutJob {
+fn build_inline_job(text: &str, base_size: f32, base_color: Color32) -> (LayoutJob, Vec<LinkSpan>) {
     build_inline_job_styled(text, base_size, base_color, false)
+}
+
+fn render_inline_label(ui: &mut Ui, mut job: LayoutJob, links: &[LinkSpan]) -> Option<String> {
+    if links.is_empty() {
+        ui.add(egui::Label::new(job).wrap().selectable(true));
+        return None;
+    }
+    job.wrap.max_width = ui.available_width().max(1.0);
+    let galley = ui.fonts(|f| f.layout_job(job));
+    let (rect, resp) = ui.allocate_exact_size(galley.size(), Sense::click());
+    ui.painter().galley(rect.min, galley.clone(), theme::TEXT_BODY);
+
+    let link_at = |pos: Pos2| {
+        let local = pos - rect.min;
+        let idx = galley.cursor_from_pos(local).ccursor.index;
+        link_at_char_index(links, idx)
+    };
+
+    let hovered_url = resp.hover_pos().and_then(link_at);
+    let clicked_url = if resp.clicked() {
+        resp.interact_pointer_pos()
+            .or_else(|| resp.hover_pos())
+            .and_then(link_at)
+            .map(str::to_string)
+    } else {
+        None
+    };
+
+    if let Some(url) = hovered_url {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        resp.on_hover_text(url);
+    }
+
+    clicked_url
 }
 
 // ---------------------------------------------------------------------------
@@ -537,7 +677,12 @@ fn fit_column_widths(natural: &[f32], avail: f32, min_w: f32) -> Vec<f32> {
     widths
 }
 
-fn render_table(ui: &mut Ui, header: &[String], aligns: &[Align], rows: &[Vec<String>]) {
+fn render_table(
+    ui: &mut Ui,
+    header: &[String],
+    aligns: &[Align],
+    rows: &[Vec<String>],
+) -> Option<String> {
     const PAD_X: f32 = 10.0;
     const PAD_Y: f32 = 6.0;
     const FONT: f32 = 13.5;
@@ -550,17 +695,17 @@ fn render_table(ui: &mut Ui, header: &[String], aligns: &[Align], rows: &[Vec<St
         .max()
         .unwrap_or(0);
     if ncols == 0 {
-        return;
+        return None;
     }
 
     let cell_job = |text: &str, is_header: bool, wrap: f32| {
-        let mut job = if is_header {
+        let (mut job, links) = if is_header {
             build_inline_job_styled(text, FONT, theme::TEXT_PRIMARY, true)
         } else {
             build_inline_job(text, FONT, theme::TEXT_BODY)
         };
         job.wrap.max_width = wrap;
-        job
+        (job, links)
     };
 
     let all_rows: Vec<(&[String], bool)> = std::iter::once((header, true))
@@ -572,7 +717,8 @@ fn render_table(ui: &mut Ui, header: &[String], aligns: &[Align], rows: &[Vec<St
     for (cells, is_header) in &all_rows {
         for (c, nat) in natural.iter_mut().enumerate() {
             let text = cells.get(c).map(String::as_str).unwrap_or("");
-            let galley = ui.fonts(|f| f.layout_job(cell_job(text, *is_header, f32::INFINITY)));
+            let (job, _) = cell_job(text, *is_header, f32::INFINITY);
+            let galley = ui.fonts(|f| f.layout_job(job));
             *nat = nat.max(galley.size().x.ceil() + 2.0 * PAD_X);
         }
     }
@@ -580,6 +726,7 @@ fn render_table(ui: &mut Ui, header: &[String], aligns: &[Align], rows: &[Vec<St
     let avail = ui.available_width().max(100.0);
     let widths = fit_column_widths(&natural, avail, 70.0);
     let table_w: f32 = widths.iter().sum();
+    let mut clicked_link: Option<String> = None;
 
     ui.add_space(4.0);
     egui::ScrollArea::horizontal()
@@ -595,12 +742,18 @@ fn render_table(ui: &mut Ui, header: &[String], aligns: &[Align], rows: &[Vec<St
                     .map(|c| {
                         let text = cells.get(c).map(String::as_str).unwrap_or("");
                         let wrap = (widths[c] - 2.0 * PAD_X).max(10.0);
-                        ui.fonts(|f| f.layout_job(cell_job(text, *is_header, wrap)))
+                        let (job, links) = cell_job(text, *is_header, wrap);
+                        let galley = ui.fonts(|f| f.layout_job(job));
+                        (galley, links)
                     })
                     .collect();
-                let row_h = galleys.iter().map(|g| g.size().y).fold(0.0, f32::max) + 2.0 * PAD_Y;
+                let row_h = galleys
+                    .iter()
+                    .map(|(g, _)| g.size().y)
+                    .fold(0.0, f32::max)
+                    + 2.0 * PAD_Y;
                 let (rect, _) = ui.allocate_exact_size(Vec2::new(table_w, row_h), Sense::hover());
-                let painter = ui.painter();
+                let painter = ui.painter().clone();
                 top.get_or_insert(rect.min);
                 bottom = rect.max.y;
 
@@ -634,7 +787,7 @@ fn render_table(ui: &mut Ui, header: &[String], aligns: &[Align], rows: &[Vec<St
                 }
 
                 let mut x = rect.min.x;
-                for (c, galley) in galleys.into_iter().enumerate() {
+                for (c, (galley, links)) in galleys.into_iter().enumerate() {
                     let w = widths[c];
                     let align = aligns.get(c).copied().unwrap_or(Align::Min);
                     let gx = match align {
@@ -642,7 +795,30 @@ fn render_table(ui: &mut Ui, header: &[String], aligns: &[Align], rows: &[Vec<St
                         Align::Center => x + (w - galley.size().x) / 2.0,
                         Align::Max => x + w - PAD_X - galley.size().x,
                     };
-                    painter.galley(Pos2::new(gx, rect.min.y + PAD_Y), galley, theme::TEXT_BODY);
+                    let origin = Pos2::new(gx, rect.min.y + PAD_Y);
+                    if !links.is_empty() {
+                        let cell_rect = egui::Rect::from_min_size(origin, galley.size());
+                        let cell_id = ui.id().with(("md_table_link", r, c));
+                        let resp = ui.interact(cell_rect, cell_id, Sense::click());
+                        let link_at = |pos: Pos2| {
+                            let local = pos - origin;
+                            let idx = galley.cursor_from_pos(local).ccursor.index;
+                            link_at_char_index(&links, idx)
+                        };
+                        if let Some(url) = resp.hover_pos().and_then(link_at) {
+                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                            resp.clone().on_hover_text(url);
+                        }
+                        if resp.clicked()
+                            && let Some(url) = resp
+                                .interact_pointer_pos()
+                                .or_else(|| resp.hover_pos())
+                                .and_then(link_at)
+                        {
+                            clicked_link = Some(url.to_string());
+                        }
+                    }
+                    painter.galley(origin, galley, theme::TEXT_BODY);
                     if c > 0 {
                         painter.vline(x, rect.y_range(), Stroke::new(1.0_f32, theme::BORDER));
                     }
@@ -670,15 +846,16 @@ fn render_table(ui: &mut Ui, header: &[String], aligns: &[Align], rows: &[Vec<St
             }
         });
     ui.add_space(4.0);
+    clicked_link
 }
 
 // ---------------------------------------------------------------------------
 // Public entry point
 // ---------------------------------------------------------------------------
 
-/// Renders markdown inside an `egui::Ui`. Returns `Some(copied_text)` if the user clicked a Copy button.
-pub fn render_markdown(ui: &mut Ui, md: &str) -> Option<String> {
-    let mut copied: Option<String> = None;
+/// Renders markdown inside an `egui::Ui`. Returns an action if the user clicked Copy or a link.
+pub fn render_markdown(ui: &mut Ui, md: &str) -> Option<MarkdownAction> {
+    let mut action: Option<MarkdownAction> = None;
     let blocks = parse_blocks(md);
 
     for block in blocks {
@@ -696,17 +873,21 @@ pub fn render_markdown(ui: &mut Ui, md: &str) -> Option<String> {
                 } else {
                     theme::TEXT_PRIMARY
                 };
-                let mut job = build_inline_job_styled(&text, size, color, true);
+                let (mut job, links) = build_inline_job_styled(&text, size, color, true);
                 if level <= 2 {
                     for section in &mut job.sections {
                         section.format.color = color;
                     }
                 }
-                ui.add(egui::Label::new(job).wrap().selectable(true));
+                if let Some(url) = render_inline_label(ui, job, &links) {
+                    action = Some(MarkdownAction::OpenLink(url));
+                }
             }
             MdBlock::Paragraph(text) => {
-                let job = build_inline_job(&text, 14.0, theme::TEXT_BODY);
-                ui.add(egui::Label::new(job).wrap().selectable(true));
+                let (job, links) = build_inline_job(&text, 14.0, theme::TEXT_BODY);
+                if let Some(url) = render_inline_label(ui, job, &links) {
+                    action = Some(MarkdownAction::OpenLink(url));
+                }
             }
             MdBlock::BulletItem { indent, text, task } => {
                 ui.horizontal_top(|ui| {
@@ -720,8 +901,10 @@ pub fn render_markdown(ui: &mut Ui, md: &str) -> Option<String> {
                         }
                     };
                     ui.add_space(6.0);
-                    let job = build_inline_job(&text, 14.0, theme::TEXT_BODY);
-                    ui.add(egui::Label::new(job).wrap().selectable(true));
+                    let (job, links) = build_inline_job(&text, 14.0, theme::TEXT_BODY);
+                    if let Some(url) = render_inline_label(ui, job, &links) {
+                        action = Some(MarkdownAction::OpenLink(url));
+                    }
                 });
             }
             MdBlock::OrderedItem {
@@ -737,8 +920,10 @@ pub fn render_markdown(ui: &mut Ui, md: &str) -> Option<String> {
                             .color(theme::TEXT_MUTED),
                     );
                     ui.add_space(6.0);
-                    let job = build_inline_job(&text, 14.0, theme::TEXT_BODY);
-                    ui.add(egui::Label::new(job).wrap().selectable(true));
+                    let (job, links) = build_inline_job(&text, 14.0, theme::TEXT_BODY);
+                    if let Some(url) = render_inline_label(ui, job, &links) {
+                        action = Some(MarkdownAction::OpenLink(url));
+                    }
                 });
             }
             MdBlock::Quote(text) => {
@@ -749,8 +934,10 @@ pub fn render_markdown(ui: &mut Ui, md: &str) -> Option<String> {
                     .inner_margin(Margin::symmetric(10, 6))
                     .show(ui, |ui| {
                         ui.set_max_width(ui.available_width());
-                        let job = build_inline_job(&text, 13.5, theme::TEXT_MUTED);
-                        ui.add(egui::Label::new(job).wrap().selectable(true));
+                        let (job, links) = build_inline_job(&text, 13.5, theme::TEXT_MUTED);
+                        if let Some(url) = render_inline_label(ui, job, &links) {
+                            action = Some(MarkdownAction::OpenLink(url));
+                        }
                     });
             }
             MdBlock::Table {
@@ -758,7 +945,9 @@ pub fn render_markdown(ui: &mut Ui, md: &str) -> Option<String> {
                 aligns,
                 rows,
             } => {
-                render_table(ui, &header, &aligns, &rows);
+                if let Some(url) = render_table(ui, &header, &aligns, &rows) {
+                    action = Some(MarkdownAction::OpenLink(url));
+                }
             }
             MdBlock::Rule => {
                 ui.add_space(4.0);
@@ -811,7 +1000,7 @@ pub fn render_markdown(ui: &mut Ui, md: &str) -> Option<String> {
                                             )
                                             .clicked()
                                             {
-                                                copied = Some(code.clone());
+                                                action = Some(MarkdownAction::CopyCode(code.clone()));
                                             }
                                         },
                                     );
@@ -841,7 +1030,7 @@ pub fn render_markdown(ui: &mut Ui, md: &str) -> Option<String> {
         }
     }
 
-    copied
+    action
 }
 
 #[cfg(test)]
@@ -920,5 +1109,60 @@ mod tests {
         let w = fit_column_widths(&[50.0, 400.0, 400.0], 450.0, 70.0);
         assert_eq!(w[0], 50.0);
         assert!((w[1] - 200.0).abs() < 0.01 && (w[2] - 200.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn markdown_links_track_char_ranges_with_multibyte_utf8() {
+        let text = "Perch\u{e8} \u{2014} \u{1f680} vedi [la nota](obsidian://open?vault=Obsidian%20Vault&file=plan.md) e [file](file:///home/user/plan.md).";
+        let (job, links) = build_inline_job(text, 14.0, theme::TEXT_BODY);
+        assert_eq!(links.len(), 2);
+
+        let chars: Vec<char> = job.text.chars().collect();
+        let label1: String = chars[links[0].start_char..links[0].end_char].iter().collect();
+        let label2: String = chars[links[1].start_char..links[1].end_char].iter().collect();
+        assert_eq!(label1, "la nota");
+        assert_eq!(
+            links[0].url,
+            "obsidian://open?vault=Obsidian%20Vault&file=plan.md"
+        );
+        assert_eq!(label2, "file");
+        assert_eq!(links[1].url, "file:///home/user/plan.md");
+
+        assert_eq!(
+            link_at_char_index(&links, links[0].start_char),
+            Some("obsidian://open?vault=Obsidian%20Vault&file=plan.md")
+        );
+        assert_eq!(
+            link_at_char_index(&links, links[0].end_char - 1),
+            Some("obsidian://open?vault=Obsidian%20Vault&file=plan.md")
+        );
+        assert_eq!(link_at_char_index(&links, links[0].end_char), None);
+        assert_eq!(link_at_char_index(&links, 0), None);
+    }
+
+    #[test]
+    fn bare_autolinks_strip_trailing_punctuation() {
+        let text = "Apri obsidian://open?vault=Obsidian%20Vault&file=test.md, poi (https://example.com/path?a=1).";
+        let (job, links) = build_inline_job(text, 14.0, theme::TEXT_BODY);
+        assert_eq!(links.len(), 2);
+
+        let chars: Vec<char> = job.text.chars().collect();
+        let rendered0: String = chars[links[0].start_char..links[0].end_char].iter().collect();
+        let rendered1: String = chars[links[1].start_char..links[1].end_char].iter().collect();
+        assert_eq!(
+            rendered0,
+            "obsidian://open?vault=Obsidian%20Vault&file=test.md"
+        );
+        assert_eq!(links[0].url, rendered0);
+        assert_eq!(rendered1, "https://example.com/path?a=1");
+        assert_eq!(links[1].url, rendered1);
+    }
+
+    #[test]
+    fn inline_code_skips_autolinks() {
+        let text = "Usa `obsidian://open?file=ignored.md` oppure https://example.com!";
+        let (_, links) = build_inline_job(text, 14.0, theme::TEXT_BODY);
+        assert_eq!(links.len(), 1);
+        assert_eq!(links[0].url, "https://example.com");
     }
 }

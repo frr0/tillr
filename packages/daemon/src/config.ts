@@ -11,6 +11,10 @@ export interface DaemonConfig {
   projectsRoot: string;
   /** Neutral folder for chats that do not belong to any project. */
   generalDir?: string;
+  /** Optional explicit path to the Obsidian vault directory. */
+  obsidianVaultPath?: string;
+  /** Optional explicit Obsidian vault name (defaults to basename of vault path). */
+  obsidianVaultName?: string;
 }
 
 export interface LoadConfigOptions {
@@ -64,6 +68,18 @@ export async function loadOrCreateConfigWithStatus(
       parsed.authToken.trim() &&
       typeof parsed.projectsRoot === 'string'
     ) {
+      const envVaultPath = process.env.SHELLGUI_OBSIDIAN_VAULT?.trim();
+      const envVaultName = process.env.SHELLGUI_OBSIDIAN_VAULT_NAME?.trim();
+      const obsidianVaultPath =
+        envVaultPath ||
+        (typeof parsed.obsidianVaultPath === 'string' && parsed.obsidianVaultPath.trim()
+          ? parsed.obsidianVaultPath.trim()
+          : undefined);
+      const obsidianVaultName =
+        envVaultName ||
+        (typeof parsed.obsidianVaultName === 'string' && parsed.obsidianVaultName.trim()
+          ? parsed.obsidianVaultName.trim()
+          : undefined);
       return {
         config: {
           host: parsed.host,
@@ -73,6 +89,8 @@ export async function loadOrCreateConfigWithStatus(
           ...(typeof parsed.generalDir === 'string' && parsed.generalDir.trim()
             ? { generalDir: parsed.generalDir }
             : {}),
+          ...(obsidianVaultPath ? { obsidianVaultPath } : {}),
+          ...(obsidianVaultName ? { obsidianVaultName } : {}),
         },
         created: false,
         configPath,
@@ -83,11 +101,15 @@ export async function loadOrCreateConfigWithStatus(
   }
 
   const detectedIp = detect();
+  const envVaultPath = process.env.SHELLGUI_OBSIDIAN_VAULT?.trim();
+  const envVaultName = process.env.SHELLGUI_OBSIDIAN_VAULT_NAME?.trim();
   const config: DaemonConfig = {
     host: process.env.SHELLGUI_HOST ?? detectedIp ?? '127.0.0.1',
     port: process.env.SHELLGUI_PORT ? Number(process.env.SHELLGUI_PORT) : 7890,
     authToken: crypto.randomBytes(32).toString('hex'),
     projectsRoot: process.env.SHELLGUI_PROJECTS_ROOT ?? '/home/francesco/Progetti',
+    ...(envVaultPath ? { obsidianVaultPath: envVaultPath } : {}),
+    ...(envVaultName ? { obsidianVaultName: envVaultName } : {}),
   };
 
   await fs.mkdir(path.dirname(configPath), { recursive: true, mode: 0o700 });

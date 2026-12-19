@@ -532,6 +532,24 @@ export function ChatScreen({
     setDraftInsert((prev) => ({ text: command, seq: (prev?.seq ?? 0) + 1 }));
   };
 
+  const handleOpenLink = (href: string) => {
+    if (href.toLowerCase().startsWith('obsidian://')) {
+      window.location.href = href;
+      return;
+    }
+    if (href.toLowerCase().startsWith('file://') || /\.markdown?(?:#.*)?$/i.test(href)) {
+      setErrorBanner(null);
+      void client
+        .openInObsidian(href, projectName)
+        .then((res) => {
+          window.location.href = res.uri;
+        })
+        .catch((err) => {
+          setErrorBanner((err as Error).message || 'Failed to open file in Obsidian');
+        });
+    }
+  };
+
   return (
     <div className="h-full flex flex-col bg-[#171715] safe-top">
       <header className="relative z-20 flex items-center gap-2.5 px-3 py-3 border-b border-white/[0.06] bg-[#171715]/90 backdrop-blur-md">
@@ -674,7 +692,12 @@ export function ChatScreen({
         ) : (
           <>
             {messages.map((msg) => (
-              <MessageBubble key={msg.id} message={msg} onSelectOption={handleSend} />
+              <MessageBubble
+                key={msg.id}
+                message={msg}
+                onSelectOption={handleSend}
+                onOpenLink={handleOpenLink}
+              />
             ))}
             {running && (
               <div className="inline-flex items-center gap-2.5 px-3.5 py-2 rounded-full bg-[#21201e] border border-white/[0.06] text-xs text-zinc-300">

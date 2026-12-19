@@ -10,6 +10,46 @@ import { ToolCallCard } from './ToolCallCard';
 interface MessageBubbleProps {
   message: ChatMessage;
   onSelectOption?: (value: string) => void;
+  onOpenLink?: (href: string) => void;
+}
+
+const ALLOWED_PROTOCOLS = new Set(['http:', 'https:', 'mailto:', 'obsidian:', 'file:']);
+
+export function safeUrlTransform(url: string): string {
+  const trimmed = url.trim();
+  if (!trimmed) return '';
+  if (
+    trimmed.startsWith('#') ||
+    trimmed.startsWith('/') ||
+    trimmed.startsWith('./') ||
+    trimmed.startsWith('../')
+  ) {
+    return trimmed;
+  }
+  const normalized = trimmed.replace(/[\u0000-\u0020]+/g, '');
+  const colon = normalized.indexOf(':');
+  const question = normalized.indexOf('?');
+  const hash = normalized.indexOf('#');
+  const slash = normalized.indexOf('/');
+  const hasProtocol =
+    colon !== -1 &&
+    (question === -1 || colon < question) &&
+    (hash === -1 || colon < hash) &&
+    (slash === -1 || colon < slash);
+  if (!hasProtocol) {
+    return trimmed;
+  }
+  const protocol = normalized.slice(0, colon + 1).toLowerCase();
+  return ALLOWED_PROTOCOLS.has(protocol) ? trimmed : '';
+}
+
+function isObsidianOrMarkdownHref(href: string): boolean {
+  const lower = href.toLowerCase();
+  return (
+    lower.startsWith('obsidian://') ||
+    lower.startsWith('file://') ||
+    /\.markdown?(?:#.*)?$/i.test(href)
+  );
 }
 
 export async function copyText(text: string): Promise<void> {
@@ -58,12 +98,61 @@ function CodeBlock({ className, children }: { className?: string; children?: Rea
   );
 }
 
-function MarkdownBlock({ text }: { text: string }) {
+function MarkdownBlock({
+  text,
+  onOpenLink,
+}: {
+  text: string;
+  onOpenLink?: (href: string) => void;
+}) {
   return (
-    <div className="max-w-none break-words space-y-2 [&_h1]:text-lg [&_h1]:font-semibold [&_h2]:text-base [&_h2]:font-semibold [&_h3]:text-sm [&_h3]:font-semibold [&_p]:my-2 [&_ul]:list-disc [&_ul]:pl-5 [&_ul]:my-1.5 [&_ol]:list-decimal [&_ol]:pl-5 [&_ol]:my-1.5 [&_li]:my-0.5 [&_blockquote]:border-l-2 [&_blockquote]:border-zinc-700 [&_blockquote]:pl-3 [&_blockquote]:text-zinc-400 [&_table]:w-full [&_table]:border-collapse [&_th]:border [&_th]:border-zinc-800 [&_th]:px-2 [&_th]:py-1 [&_th]:text-left [&_td]:border [&_td]:border-zinc-800 [&_td]:px-2 [&_td]:py-1 [&_a]:text-amber-400 [&_a]:underline">
+    <div className="max-w-none break-words space-y-2 [&_h1]:text-lg [&_h1]:font-semibold [&_h2]:text-base [&_h2]:font-semibold [&_h3]:text-sm [&_h3]:font-semibold [&_p]:my-2 [&_ul]:list-disc [&_ul]:pl-5 [&_ul]:my-1.5 [&_ol]:list-decimal [&_ol]:pl-5 [&_ol]:my-1.5 [&_li]:my-0.5 [&_blockquote]:border-l-2 [&_blockquote]:border-zinc-700 [&_blockquote]:pl-3 [&_blockquote]:text-zinc-400 [&_table]:w-full [&_table]:border-collapse [&_th]:border [&_th]:border-zinc-800 [&_th]:px-2 [&_th]:py-1 [&_th]:text-left [&_td]:border [&_td]:border-zinc-800 [&_td]:px-2 [&_td]:py-1 [&_a]:text-amber-400 [&_a]:underline [&_a]:cursor-pointer">
       <ReactMarkdown
         remarkPlugins={[remarkGfm]}
+        urlTransform={safeUrlTransform}
         components={{
+          a({ href, children, ...rest }) {
+            if (!href) {
+              return <span {...rest}>{children}</span>;
+            }
+            if (isObsidianOrMarkdownHref(href)) {
+              return (
+                <a
+                  href={href}
+                  className="text-amber-400 underline cursor-pointer"
+                  onClick={(e) => {
+                    e.preventDefault();
+                    onOpenLink?.(href);
+                  }}
+                  {...rest}
+                >
+                  {children}
+                </a>
+              );
+            }
+            if (/^https?:\/\//i.test(href)) {
+              return (
+                <a
+                  href={href}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="text-amber-400 underline cursor-pointer"
+                  {...rest}
+                >
+                  {children}
+                </a>
+              );
+            }
+            return (
+              <a
+                href={href}
+                className="text-amber-400 underline cursor-pointer"
+                {...rest}
+              >
+                {children}
+              </a>
+            );
+          },
           pre({ children }) {
             return <>{children}</>;
           },
@@ -129,7 +218,7 @@ function buildRenderGroups(message: ChatMessage): RenderGroup[] | null {
   return groups.length > 0 ? groups : null;
 }
 
-export function MessageBubble({ message, onSelectOption }: MessageBubbleProps) {
+export function MessageBubble({ message, onSelectOption, onOpenLink }: MessageBubbleProps) {
   const [showThinking, setShowThinking] = useState(false);
   const [copiedReply, setCopiedReply] = useState(false);
 
@@ -196,7 +285,7 @@ export function MessageBubble({ message, onSelectOption }: MessageBubbleProps) {
               ))}
             </div>
           ) : (
-            <MarkdownBlock key={`text-${idx}`} text={group.text} />
+            <MarkdownBlock key={`text-${idx}`} text={group.text} onOpenLink={onOpenLink} />
           ),
         )
       ) : (
@@ -209,7 +298,7 @@ export function MessageBubble({ message, onSelectOption }: MessageBubbleProps) {
             </div>
           )}
 
-          {message.text && <MarkdownBlock text={message.text} />}
+          {message.text && <MarkdownBlock text={message.text} onOpenLink={onOpenLink} />}
         </>
       )}
 

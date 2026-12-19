@@ -393,6 +393,24 @@ impl DaemonClient {
         Ok(())
     }
 
+    pub async fn open_in_obsidian(
+        &self,
+        path: &str,
+        project: Option<&str>,
+    ) -> Result<OpenObsidianResponse> {
+        let payload = OpenObsidianRequest {
+            path: path.to_string(),
+            project: project.map(str::to_string),
+        };
+        let resp = self
+            .http
+            .post(self.url("/api/obsidian/open"))
+            .json(&payload)
+            .send()
+            .await?;
+        Self::parse_response(resp).await
+    }
+
     pub fn spawn_notifications_stream(
         &self,
         rt: &tokio::runtime::Handle,
