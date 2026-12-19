@@ -144,6 +144,27 @@ pub fn paint_check(p: &egui::Painter, r: Rect, color: Color32) {
     p.line_segment([p2, p3], stroke);
 }
 
+/// Push-pin icon; `filled` paints the head solid (pinned state).
+pub fn paint_pin(p: &egui::Painter, r: Rect, color: Color32, filled: bool) {
+    let c = r.center();
+    let w = r.width().min(r.height());
+    let stroke = Stroke::new(1.5_f32, color);
+    let head = pos2(c.x + w * 0.08, c.y - w * 0.12);
+    let rad = w * 0.26;
+    if filled {
+        p.circle_filled(head, rad, color);
+    } else {
+        p.circle_stroke(head, rad, stroke);
+    }
+    p.line_segment(
+        [
+            pos2(head.x - rad * 0.6, head.y + rad * 0.8),
+            pos2(c.x - w * 0.4, c.y + w * 0.42),
+        ],
+        stroke,
+    );
+}
+
 /// Upward send arrow icon
 pub fn paint_send_arrow(p: &egui::Painter, r: Rect, color: Color32) {
     let c = r.center();

@@ -195,19 +195,58 @@ pub struct ActiveSession {
 /// Name of the neutral folder shown as "General" in the pickers.
 pub const GENERAL_NAME: &str = "General";
 
+/// Section a picker row belongs to; rows are ordered by section.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProjectSection {
+    General,
+    Pinned,
+    Recent,
+    Other,
+}
+
+/// Header to draw before a row of section `cur` following one of `prev`.
+pub fn section_header(prev: Option<ProjectSection>, cur: ProjectSection) -> Option<&'static str> {
+    if prev == Some(cur) {
+        return None;
+    }
+    match cur {
+        ProjectSection::General => None,
+        ProjectSection::Pinned => Some("Pinned"),
+        ProjectSection::Recent => Some("Recent"),
+        // Only worth a header when something precedes it besides General.
+        ProjectSection::Other => match prev {
+            Some(ProjectSection::Pinned | ProjectSection::Recent) => Some("All projects"),
+            _ => None,
+        },
+    }
+}
+
+/// Max unpinned projects listed under "Recent".
+pub const RECENT_PROJECTS_LIMIT: usize = 5;
+
 /// One selectable row in the project pickers.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ProjectEntry {
-    pub name: String,
-    pub path: String,
-    /// True for the neutral "General" folder (no project).
-    pub is_general: bool,
+pub struct ProjectEntry<'a> {
+    pub name: &'a str,
+    pub path: &'a str,
+    pub section: ProjectSection,
+}
+
+impl ProjectEntry<'_> {
+    pub fn is_general(&self) -> bool {
+        self.section == ProjectSection::General
+    }
+    pub fn is_pinned(&self) -> bool {
+        self.section == ProjectSection::Pinned
+    }
 }
 
 #[derive(Debug, Clone)]
 pub struct NewChatModal {
     pub agent: AgentType,
     pub project_idx: usize,
+    /// Path of the highlighted project; keeps the selection across list reorders.
+    pub selected_path: Option<String>,
     pub permission_idx: usize,
     pub query: String,
     pub focus_search: bool,
@@ -561,6 +600,8 @@ impl HelmApp {
                     _ = conv_tick.tick() => {
                         let res = client.list_conversations(None).await.map_err(|e| e.to_string());
                         Self::send_action(&tx, &repaint, AppAction::ConversationsLoaded(res));
+                        let res = client.list_projects().await.map_err(|e| e.to_string());
+                        Self::send_action(&tx, &repaint, AppAction::ProjectsLoaded(res));
                     }
                     _ = quota_tick.tick() => {
                         let res = client.get_quota(false).await.map_err(|e| e.to_string());
@@ -621,36 +662,96 @@ impl HelmApp {
         }
     }
 
-    /// Ordered, filtered entries shown by every project picker: the neutral
-    /// "General" folder first (when known and matching), then the projects.
-    pub fn project_entries(&self, query: &str) -> Vec<ProjectEntry> {
+    /// Ordered, filtered entries shown by every project picker: General,
+    /// Pinned (daemon order), Recent (unpinned, newest first, capped), then the rest.
+    pub fn project_entries(&self, query: &str) -> Vec<ProjectEntry<'_>> {
         let q = query.trim().to_lowercase();
+        let recent = self.recent_project_indices();
         let mut out = Vec::new();
         if let Some(dir) = &self.general_dir
             // Name only: its path contains "shellgui" and must not shadow that repo.
             && GENERAL_NAME.to_lowercase().contains(&q)
         {
             out.push(ProjectEntry {
-                name: GENERAL_NAME.to_string(),
-                path: dir.clone(),
-                is_general: true,
+                name: GENERAL_NAME,
+                path: dir,
+                section: ProjectSection::General,
             });
         }
-        out.extend(
-            self.projects
-                .iter()
-                .filter(|p| {
-                    q.is_empty()
-                        || p.name.to_lowercase().contains(&q)
-                        || p.path.to_lowercase().contains(&q)
-                })
-                .map(|p| ProjectEntry {
-                    name: p.name.clone(),
-                    path: p.path.clone(),
-                    is_general: false,
-                }),
-        );
+        let matches = |p: &ProjectInfo| {
+            q.is_empty() || p.name.to_lowercase().contains(&q) || p.path.to_lowercase().contains(&q)
+        };
+        fn entry(p: &ProjectInfo, section: ProjectSection) -> ProjectEntry<'_> {
+            ProjectEntry {
+                name: &p.name,
+                path: &p.path,
+                section,
+            }
+        }
+        for p in self.projects.iter().filter(|p| p.pinned && matches(p)) {
+            out.push(entry(p, ProjectSection::Pinned));
+        }
+        for &i in &recent {
+            let p = &self.projects[i];
+            if matches(p) {
+                out.push(entry(p, ProjectSection::Recent));
+            }
+        }
+        for (i, p) in self.projects.iter().enumerate() {
+            if !p.pinned && !recent.contains(&i) && matches(p) {
+                out.push(entry(p, ProjectSection::Other));
+            }
+        }
         out
+    }
+
+    /// Indices into `self.projects` of the unpinned projects used most recently,
+    /// newest first. Last use = newest conversation whose cwd is in the project.
+    fn recent_project_indices(&self) -> Vec<usize> {
+        let paths: Vec<String> = self
+            .projects
+            .iter()
+            .map(|p| normalize_path(&p.path))
+            .collect();
+        let mut last: Vec<Option<&str>> = vec![None; self.projects.len()];
+        for c in &self.conversations {
+            let cwd = normalize_path(&c.cwd);
+            for (i, pp) in paths.iter().enumerate() {
+                if self.projects[i].pinned || !path_within(&cwd, pp) {
+                    continue;
+                }
+                if last[i].is_none_or(|l| c.updated_at.as_str() > l) {
+                    last[i] = Some(c.updated_at.as_str());
+                }
+            }
+        }
+        let mut used: Vec<(usize, &str)> = last
+            .into_iter()
+            .enumerate()
+            .filter_map(|(i, l)| l.map(|l| (i, l)))
+            .collect();
+        // Newest first; stable sort keeps daemon order on ties.
+        used.sort_by(|a, b| b.1.cmp(a.1));
+        used.into_iter()
+            .take(RECENT_PROJECTS_LIMIT)
+            .map(|(i, _)| i)
+            .collect()
+    }
+
+    /// Ask the daemon to (un)pin a project; the list updates when it answers.
+    pub fn toggle_project_pin(&self, path: &str) {
+        let pinned = !self.projects.iter().any(|p| p.path == path && p.pinned);
+        let client = self.client.clone();
+        let tx = self.action_tx.clone();
+        let repaint = self.repaint_ctx.clone();
+        let path = path.to_string();
+        self.rt.spawn(async move {
+            let res = client
+                .set_project_pinned(&path, pinned)
+                .await
+                .map_err(|e| e.to_string());
+            Self::send_action(&tx, &repaint, AppAction::ProjectsLoaded(res));
+        });
     }
 
     pub fn active_cwd(&self) -> String {
@@ -1097,11 +1198,11 @@ impl HelmApp {
         let entries = self.project_entries("");
         let default_idx = entries
             .iter()
-            .position(|p| normalize_path(&p.path) == normalize_path(&target_cwd))
+            .position(|p| normalize_path(p.path) == normalize_path(&target_cwd))
             .or_else(|| {
                 entries
                     .iter()
-                    .position(|p| is_same_or_subpath(&target_cwd, &p.path))
+                    .position(|p| is_same_or_subpath(&target_cwd, p.path))
             })
             .unwrap_or(0);
         let default_agent = self
@@ -1112,6 +1213,7 @@ impl HelmApp {
         self.modal = Some(Modal::NewChat(NewChatModal {
             agent: default_agent,
             project_idx: default_idx,
+            selected_path: entries.get(default_idx).map(|e| e.path.to_string()),
             permission_idx: 0,
             query: String::new(),
             focus_search: true,
@@ -2343,6 +2445,19 @@ fn normalize_path(p: &str) -> String {
     trimmed.trim_end_matches('/').to_string()
 }
 
+/// Like `is_same_or_subpath` for already normalized paths.
+fn path_within(c: &str, p: &str) -> bool {
+    if p.is_empty() || c.is_empty() {
+        return false;
+    }
+    c == p
+        || if p == "/" {
+            c.starts_with('/')
+        } else {
+            c.strip_prefix(p).is_some_and(|r| r.starts_with('/'))
+        }
+}
+
 pub fn is_same_or_subpath(child: &str, parent: &str) -> bool {
     let c = normalize_path(child);
     let p = normalize_path(parent);
@@ -3068,10 +3183,12 @@ mod tests {
             ProjectInfo {
                 name: "alpha".into(),
                 path: "/home/francesco/Progetti/alpha".into(),
+                pinned: false,
             },
             ProjectInfo {
                 name: "beta".into(),
                 path: "/home/francesco/Progetti/beta".into(),
+                pinned: false,
             },
         ];
         app
@@ -3110,18 +3227,155 @@ mod tests {
     async fn project_entries_put_general_first_and_filter() {
         let app = general_app("/home/francesco", Some(GENERAL)).await;
         let all = app.project_entries("");
-        let names: Vec<_> = all.iter().map(|e| e.name.as_str()).collect();
+        let names: Vec<_> = all.iter().map(|e| e.name).collect();
         assert_eq!(names, ["General", "alpha", "beta"]);
-        assert!(all[0].is_general && !all[1].is_general);
+        assert!(all[0].is_general() && !all[1].is_general());
         let q = app.project_entries("alp");
         assert_eq!(q.len(), 1);
         assert_eq!(q[0].name, "alpha");
         let g = app.project_entries("gener");
         assert_eq!(g.len(), 1);
-        assert!(g[0].is_general);
+        assert!(g[0].is_general());
         assert!(app.project_entries("shellgui").is_empty());
         let app = general_app("/home/francesco", None).await;
         assert_eq!(app.project_entries("").len(), 2);
+    }
+
+    fn proj(name: &str, pinned: bool) -> ProjectInfo {
+        ProjectInfo {
+            name: name.into(),
+            path: format!("/home/francesco/Progetti/{name}"),
+            pinned,
+        }
+    }
+
+    fn conv(cwd: &str, updated_at: &str) -> ConversationSummary {
+        ConversationSummary {
+            id: format!("{cwd}{updated_at}"),
+            agent: AgentType::Claude,
+            title: "t".into(),
+            cwd: cwd.into(),
+            updated_at: updated_at.into(),
+            running: false,
+        }
+    }
+
+    fn order(app: &HelmApp, q: &str) -> Vec<String> {
+        app.project_entries(q)
+            .iter()
+            .map(|e| format!("{}:{:?}", e.name, e.section))
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn entries_are_ordered_general_pinned_recent_other_without_duplicates() {
+        let mut app = general_app("/home/francesco", Some(GENERAL)).await;
+        app.projects = vec![
+            proj("a", false),
+            proj("b", true),
+            proj("c", false),
+            proj("d", true),
+            proj("e", false),
+        ];
+        app.conversations = vec![
+            conv("/home/francesco/Progetti/c", "2026-01-02"),
+            conv("/home/francesco/Progetti/a/sub/dir", "2026-01-03"),
+            conv("/home/francesco/Progetti/b", "2026-01-09"),
+        ];
+        assert_eq!(
+            order(&app, ""),
+            [
+                "General:General",
+                "b:Pinned",
+                "d:Pinned",
+                "a:Recent",
+                "c:Recent",
+                "e:Other"
+            ]
+        );
+        let paths: Vec<_> = app.project_entries("").iter().map(|e| e.path).collect();
+        let mut dedup = paths.clone();
+        dedup.sort();
+        dedup.dedup();
+        assert_eq!(paths.len(), dedup.len());
+    }
+
+    #[tokio::test]
+    async fn recent_is_capped_and_ignores_prefix_siblings() {
+        let mut app = general_app("/home/francesco", None).await;
+        app.projects = (0..8).map(|i| proj(&format!("p{i}"), false)).collect();
+        app.conversations = (0..8)
+            .map(|i| {
+                conv(
+                    &format!("/home/francesco/Progetti/p{i}"),
+                    &format!("2026-01-0{i}"),
+                )
+            })
+            .collect();
+        // Sibling sharing a name prefix must not count for "p1".
+        app.conversations
+            .push(conv("/home/francesco/Progetti/p1-extra", "2026-02-01"));
+        let o = order(&app, "");
+        assert_eq!(
+            &o[..5],
+            [
+                "p7:Recent",
+                "p6:Recent",
+                "p5:Recent",
+                "p4:Recent",
+                "p3:Recent"
+            ]
+        );
+        assert!(o[5..].iter().all(|e| e.ends_with(":Other")));
+        assert_eq!(o.len(), 8);
+    }
+
+    #[tokio::test]
+    async fn filtering_keeps_sections_stable() {
+        let mut app = general_app("/home/francesco", Some(GENERAL)).await;
+        app.projects = vec![proj("a1", false), proj("a2", true), proj("b1", false)];
+        app.conversations = vec![conv("/home/francesco/Progetti/b1", "2026-01-01")];
+        assert_eq!(order(&app, "1"), ["b1:Recent", "a1:Other"]);
+        assert_eq!(order(&app, "2"), ["a2:Pinned"]);
+        assert_eq!(order(&app, "gener"), ["General:General"]);
+    }
+
+    #[test]
+    fn section_headers() {
+        use ProjectSection::*;
+        assert_eq!(section_header(None, General), None);
+        assert_eq!(section_header(Some(General), Pinned), Some("Pinned"));
+        assert_eq!(section_header(Some(Pinned), Pinned), None);
+        assert_eq!(section_header(Some(Pinned), Recent), Some("Recent"));
+        assert_eq!(section_header(Some(Recent), Other), Some("All projects"));
+        assert_eq!(section_header(Some(General), Other), None);
+        assert_eq!(section_header(None, Other), None);
+    }
+
+    #[test]
+    fn project_without_pinned_field_deserialises_to_unpinned() {
+        let p: ProjectInfo = serde_json::from_str(r#"{"name":"a","path":"/x/a"}"#).unwrap();
+        assert!(!p.pinned);
+        let p: ProjectInfo =
+            serde_json::from_str(r#"{"name":"a","path":"/x/a","pinned":true}"#).unwrap();
+        assert!(p.pinned);
+    }
+
+    #[tokio::test]
+    async fn modal_selection_follows_project_across_reorder() {
+        let mut app = general_app("/home/francesco", None).await;
+        app.projects = vec![proj("a", false), proj("b", false), proj("c", false)];
+        let target = "/home/francesco/Progetti/c";
+        let idx = |app: &HelmApp| {
+            app.project_entries("")
+                .iter()
+                .position(|e| e.path == target)
+                .unwrap()
+        };
+        assert_eq!(idx(&app), 2);
+        // Pinning c moves it to the top; the path is the stable key.
+        app.projects[2].pinned = true;
+        assert_eq!(idx(&app), 0);
     }
 
     #[tokio::test]

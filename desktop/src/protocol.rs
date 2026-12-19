@@ -125,6 +125,8 @@ pub struct ToggleExtensionRequest {
 pub struct ProjectInfo {
     pub name: String,
     pub path: String,
+    #[serde(default)]
+    pub pinned: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
