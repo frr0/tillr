@@ -22,9 +22,9 @@ import {
   Settings,
   SlidersHorizontal,
   Sparkles,
-  X,
 } from 'lucide-react';
 import { cycleEffort, effortLabel, effortsFor } from '../effort';
+import { BottomSheet } from '../components/BottomSheet';
 import { ProjectFolderList } from '../components/ProjectFolderList';
 import { AgentIcon } from '../components/AgentIcon';
 import { Composer } from '../components/Composer';
@@ -33,6 +33,7 @@ import { HomeQuotaBar } from '../components/QuotaStrip';
 
 type LaunchPreset = 'full' | 'lite' | 'custom';
 type McpMode = 'default' | 'none' | 'custom';
+type NewChatSheet = 'folder' | 'model' | 'options' | 'configure';
 
 function shortenPath(p: string): string {
   return p.replace(/^\/home\/[^/]+/, '~');
@@ -105,16 +106,13 @@ export function NewChatPage({
   const [mcpMode, setMcpMode] = useState<McpMode>('default');
   const [customMcps, setCustomMcps] = useState<string[]>([]);
 
-  const [showFolderPicker, setShowFolderPicker] = useState(false);
+  const [activeSheet, setActiveSheet] = useState<NewChatSheet | null>(null);
   const [folderQuery, setFolderQuery] = useState('');
   const [showCreateInput, setShowCreateInput] = useState(false);
   const [newFolderName, setNewFolderName] = useState('');
   const [creatingFolder, setCreatingFolder] = useState(false);
   const [folderError, setFolderError] = useState<string | null>(null);
 
-  const [showModelPicker, setShowModelPicker] = useState(false);
-  const [showOptions, setShowOptions] = useState(false);
-  const [showConfigure, setShowConfigure] = useState(false);
   const [extensions, setExtensions] = useState<ExtensionsResponse | null>(null);
   const [loadingExt, setLoadingExt] = useState(false);
   const [togglingExtId, setTogglingExtId] = useState<string | null>(null);
@@ -125,7 +123,7 @@ export function NewChatPage({
   }, [cwd, defaultCwd]);
 
   useEffect(() => {
-    if (!showModelPicker || !onListModels || modelsByAgent[agent]) return;
+    if (activeSheet !== 'model' || !onListModels || modelsByAgent[agent]) return;
     let cancelled = false;
     setLoadingModels(true);
     setModelsError(null);
@@ -144,10 +142,10 @@ export function NewChatPage({
     return () => {
       cancelled = true;
     };
-  }, [showModelPicker, agent, onListModels, modelsByAgent]);
+  }, [activeSheet, agent, onListModels, modelsByAgent]);
 
   useEffect(() => {
-    if (!showConfigure || !onGetExtensions) return;
+    if (activeSheet !== 'configure' || !onGetExtensions) return;
     let cancelled = false;
     setLoadingExt(true);
     setExtError(null);
@@ -164,7 +162,7 @@ export function NewChatPage({
     return () => {
       cancelled = true;
     };
-  }, [showConfigure, agent, onGetExtensions]);
+  }, [activeSheet, agent, onGetExtensions]);
 
   const applyPreset = (next: 'full' | 'lite') => {
     setPreset(next);
@@ -213,7 +211,7 @@ export function NewChatPage({
       setFolderQuery('');
       setNewFolderName('');
       setShowCreateInput(false);
-      setShowFolderPicker(false);
+      setActiveSheet((cur) => (cur === 'folder' ? null : cur));
     } catch (err) {
       setFolderError((err as Error).message || 'Failed to create folder');
     } finally {
@@ -330,7 +328,7 @@ export function NewChatPage({
               setFolderQuery('');
               setShowCreateInput(false);
               setFolderError(null);
-              setShowFolderPicker(true);
+              setActiveSheet('folder');
             }}
             aria-label="Select project folder"
             className="w-full flex items-center gap-2.5 rounded-full bg-[#21201e] hover:bg-[#272623] active:scale-[0.99] border border-white/[0.08] px-4 py-3 text-left transition-all"
@@ -387,7 +385,7 @@ export function NewChatPage({
             {onListModels && (
               <button
                 type="button"
-                onClick={() => setShowModelPicker(true)}
+                onClick={() => setActiveSheet('model')}
                 aria-label={`Model: ${selectedModelLabel}`}
                 className={`flex-1 min-w-0 h-10 flex items-center justify-between gap-1.5 rounded-full px-3.5 text-xs font-medium border transition-colors ${
                   selectedModel
@@ -405,10 +403,12 @@ export function NewChatPage({
 
             <button
               type="button"
-              onClick={() => setShowOptions((v) => !v)}
+              onClick={() => setActiveSheet('options')}
               aria-label="Launch options"
               className={`h-10 inline-flex items-center gap-1.5 rounded-full px-3.5 text-xs font-medium border transition-colors shrink-0 ${
-                showOptions || preset !== 'full' || (agent === 'claude' && permissionMode !== 'auto')
+                activeSheet === 'options' ||
+                preset !== 'full' ||
+                (agent === 'claude' && permissionMode !== 'auto')
                   ? 'bg-[#d97757]/12 border-[#d97757]/55 text-[#e8967a]'
                   : 'bg-[#21201e] border-white/[0.08] text-zinc-300 hover:text-zinc-100'
               }`}
@@ -419,103 +419,6 @@ export function NewChatPage({
               </span>
             </button>
           </div>
-
-          {/* Expandable launch options */}
-          {showOptions && (
-            <div className="rounded-[24px] bg-[#21201e] border border-white/[0.08] p-3.5 space-y-3">
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-1.5">
-                  <span className="text-[11px] font-medium text-zinc-400 mr-0.5">Mode</span>
-                  <button
-                    type="button"
-                    onClick={() => applyPreset('full')}
-                    className={pillClass(preset === 'full')}
-                  >
-                    Full
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => applyPreset('lite')}
-                    className={pillClass(preset === 'lite')}
-                  >
-                    Lite
-                  </button>
-                  {preset === 'custom' && <span className={pillClass(true)}>Custom</span>}
-                </div>
-                {onGetExtensions && (
-                  <button
-                    type="button"
-                    onClick={() => setShowConfigure(true)}
-                    className={pillClass(false)}
-                  >
-                    Configure...
-                  </button>
-                )}
-              </div>
-
-              <div className="grid grid-cols-2 gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setEffort(cycleEffort(activeEffort, efforts));
-                    setPreset('custom');
-                  }}
-                  disabled={efforts.length === 0}
-                  className={pillClass(Boolean(activeEffort))}
-                >
-                  Effort: {effortLabel(activeEffort)}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setDisableSkills((v) => !v);
-                    setPreset('custom');
-                  }}
-                  className={pillClass(disableSkills)}
-                >
-                  Skills: {disableSkills ? 'Off' : 'On'}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setMcpMode((cur) => (cur === 'default' ? 'none' : 'default'));
-                    setPreset('custom');
-                  }}
-                  className={pillClass(mcpMode !== 'default')}
-                >
-                  MCP: {mcpSummary}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSafeMode((v) => !v);
-                    setPreset('custom');
-                  }}
-                  className={pillClass(safeMode)}
-                >
-                  Safe
-                </button>
-              </div>
-
-              {agent === 'claude' && (
-                <div className="space-y-1.5">
-                  <span className="block text-[11px] font-medium text-zinc-400">Claude Mode</span>
-                  <div className="grid grid-cols-3 gap-1.5">
-                    {(['auto', 'bypassPermissions', 'plan'] as const).map((mode) => (
-                      <button
-                        key={mode}
-                        type="button"
-                        onClick={() => setPermissionMode(mode)}
-                        className={pillClass(permissionMode === mode)}
-                      >
-                        {mode === 'bypassPermissions' ? 'bypass' : mode}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              )}
-            </div>
-          )}
         </div>
       </main>
 
@@ -526,375 +429,435 @@ export function NewChatPage({
         onStop={() => {}}
       />
 
-      {/* Project Folder Picker Sheet */}
-      {showFolderPicker && (
-        <div
-          role="dialog"
-          aria-label="Project Folder"
-          className="fixed inset-0 z-50 flex items-end bg-black/60 backdrop-blur-xs"
-        >
-          <div className="w-full max-w-lg mx-auto rounded-t-[28px] bg-[#21201e] border-t border-white/[0.08] px-5 pt-3 pb-6 safe-bottom space-y-3.5 shadow-2xl">
-            <div className="w-10 h-1 rounded-full bg-zinc-700 mx-auto" />
-            <div className="flex items-center justify-between">
-              <h2 className="text-base font-semibold text-[#f4f3ee]">Project Folder</h2>
-              <div className="flex items-center gap-2">
-                {onCreateProject && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setShowCreateInput((v) => !v);
-                      setFolderError(null);
-                    }}
-                    className="inline-flex items-center gap-1 text-xs font-medium text-[#e8967a] hover:text-[#f0a88f]"
-                  >
-                    <FolderPlus className="w-3.5 h-3.5" />
-                    <span>{showCreateInput ? 'Cancel' : 'New folder'}</span>
-                  </button>
-                )}
-                <button
-                  type="button"
-                  aria-label="Close folder picker"
-                  onClick={() => setShowFolderPicker(false)}
-                  className="w-8 h-8 flex items-center justify-center rounded-full text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.06]"
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              </div>
-            </div>
-
-            {showCreateInput && onCreateProject && (
-              <div className="flex items-center gap-2">
-                <input
-                  type="text"
-                  value={newFolderName}
-                  onChange={(e) => setNewFolderName(e.target.value)}
-                  placeholder="my-new-project"
-                  autoCapitalize="none"
-                  autoCorrect="off"
-                  className="flex-1 rounded-xl bg-[#171715] border border-[#d97757]/50 px-3 py-2 text-sm text-zinc-100 placeholder:text-zinc-500 focus:outline-none"
-                />
-                <button
-                  type="button"
-                  disabled={creatingFolder || !newFolderName.trim()}
-                  onClick={() => handleCreateFolder(newFolderName)}
-                  className="rounded-xl bg-[#d97757] hover:bg-[#e08364] disabled:opacity-50 px-3.5 py-2 text-xs font-semibold text-white shrink-0"
-                >
-                  {creatingFolder ? '...' : 'Create'}
-                </button>
-              </div>
-            )}
-
-            {folderError && <p className="text-xs text-red-400">{folderError}</p>}
-
-            <ProjectFolderList
-              projects={projects}
-              generalDir={generalDir}
-              conversations={conversations}
-              onTogglePin={onTogglePin}
-              cwd={cwd}
-              query={folderQuery}
-              onQueryChange={setFolderQuery}
-              onSelect={(path) => {
-                setCwd(path);
-                if (projects.length > 0 || generalDir) setShowFolderPicker(false);
-              }}
-              onCreateFolder={onCreateProject ? handleCreateFolder : undefined}
-              creatingFolder={creatingFolder}
-              listClassName="max-h-64 rounded-[24px]"
-            />
+      {/* Launch Options Sheet */}
+      <BottomSheet
+        open={activeSheet === 'options'}
+        onClose={() => setActiveSheet(null)}
+        title="Launch options"
+        subtitle={
+          agent === 'claude'
+            ? 'Configure preset, tools, and Claude permissions'
+            : 'Configure preset, effort, and tools'
+        }
+        bodyClassName="space-y-4"
+      >
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-1.5">
+            <span className="text-[11px] font-medium text-zinc-400 mr-0.5">Mode</span>
+            <button
+              type="button"
+              onClick={() => applyPreset('full')}
+              className={pillClass(preset === 'full')}
+            >
+              Full
+            </button>
+            <button
+              type="button"
+              onClick={() => applyPreset('lite')}
+              className={pillClass(preset === 'lite')}
+            >
+              Lite
+            </button>
+            {preset === 'custom' && <span className={pillClass(true)}>Custom</span>}
           </div>
+          {onGetExtensions && (
+            <button
+              type="button"
+              onClick={() => setActiveSheet('configure')}
+              className={pillClass(false)}
+            >
+              Configure...
+            </button>
+          )}
         </div>
-      )}
 
-      {/* Model Picker Sheet */}
-      {showModelPicker && (
-        <div
-          role="dialog"
-          aria-label={`Select Model (${agent})`}
-          className="fixed inset-0 z-50 flex items-end bg-black/60 backdrop-blur-xs"
-        >
-          <div className="w-full max-w-lg max-h-[85vh] overflow-y-auto mx-auto rounded-t-[28px] bg-[#21201e] border-t border-white/[0.08] px-5 pt-3 pb-6 safe-bottom space-y-3 shadow-2xl">
-            <div className="w-10 h-1 rounded-full bg-zinc-700 mx-auto" />
-            <div className="flex items-center justify-between">
-              <h2 className="text-base font-semibold text-[#f4f3ee]">Select Model ({agent})</h2>
-              <button
-                type="button"
-                aria-label="Close model picker"
-                onClick={() => setShowModelPicker(false)}
-                className="w-8 h-8 flex items-center justify-center rounded-full text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.06]"
-              >
-                <X className="w-4 h-4" />
-              </button>
+        <div className="grid grid-cols-2 gap-2">
+          <button
+            type="button"
+            onClick={() => {
+              setEffort(cycleEffort(activeEffort, efforts));
+              setPreset('custom');
+            }}
+            disabled={efforts.length === 0}
+            className={pillClass(Boolean(activeEffort))}
+          >
+            Effort: {effortLabel(activeEffort)}
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setDisableSkills((v) => !v);
+              setPreset('custom');
+            }}
+            className={pillClass(disableSkills)}
+          >
+            Skills: {disableSkills ? 'Off' : 'On'}
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setMcpMode((cur) => (cur === 'default' ? 'none' : 'default'));
+              setPreset('custom');
+            }}
+            className={pillClass(mcpMode !== 'default')}
+          >
+            MCP: {mcpSummary}
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setSafeMode((v) => !v);
+              setPreset('custom');
+            }}
+            className={pillClass(safeMode)}
+          >
+            Safe
+          </button>
+        </div>
+
+        {agent === 'claude' && (
+          <div className="space-y-1.5">
+            <span className="block text-[11px] font-medium text-zinc-400">Claude Mode</span>
+            <div className="grid grid-cols-3 gap-2">
+              {(['auto', 'bypassPermissions', 'plan'] as const).map((mode) => (
+                <button
+                  key={mode}
+                  type="button"
+                  onClick={() => setPermissionMode(mode)}
+                  className={pillClass(permissionMode === mode)}
+                >
+                  {mode === 'bypassPermissions' ? 'bypass' : mode}
+                </button>
+              ))}
             </div>
+          </div>
+        )}
+      </BottomSheet>
 
-            {modelsError && <p className="text-xs text-red-400">{modelsError}</p>}
-
+      {/* Project Folder Picker Sheet */}
+      <BottomSheet
+        open={activeSheet === 'folder'}
+        onClose={() => setActiveSheet(null)}
+        title="Project Folder"
+        headerRight={
+          onCreateProject ? (
             <button
               type="button"
               onClick={() => {
-                setSelectedModels((prev) => ({ ...prev, [agent]: undefined }));
-                setShowModelPicker(false);
+                setShowCreateInput((v) => !v);
+                setFolderError(null);
               }}
-              className={`w-full flex items-center justify-between gap-2 rounded-full px-4 py-2.5 text-left border transition-colors ${
-                !selectedModel
-                  ? 'bg-[#d97757]/15 border-[#d97757] text-[#f4f3ee]'
-                  : 'bg-[#171715] border-white/[0.06] text-zinc-300 hover:bg-white/[0.03]'
-              }`}
+              className="inline-flex items-center gap-1 rounded-full px-2.5 py-1.5 text-xs font-medium text-[#e8967a] hover:text-[#f0a88f] hover:bg-white/[0.06] transition-colors"
             >
-              <div className="min-w-0">
-                <p className="text-sm font-medium">Default model (auto)</p>
-                <p className="text-xs text-zinc-500">Use the agent&apos;s default model</p>
-              </div>
-              {!selectedModel && <Check className="w-4 h-4 text-[#d97757] shrink-0" />}
+              <FolderPlus className="w-3.5 h-3.5" />
+              <span>{showCreateInput ? 'Cancel' : 'New folder'}</span>
             </button>
-
-            {loadingModels && !agentModels ? (
-              <p className="text-xs text-zinc-500 text-center py-4">Loading models...</p>
-            ) : agentModels ? (
-              <div className="space-y-3 max-h-[52vh] overflow-y-auto pr-0.5">
-                {modelGroups.map((group) => (
-                  <div key={group} className="space-y-1.5">
-                    {group && (
-                      <p className="text-[11px] font-semibold uppercase tracking-wider text-zinc-500 px-1">
-                        {group}
-                      </p>
-                    )}
-                    <div className="rounded-[24px] bg-[#171715] border border-white/[0.06] divide-y divide-white/[0.04] overflow-hidden">
-                      {agentModels.models
-                        .filter((m) => m.group === group)
-                        .map((opt) => {
-                          const isSelected = selectedModel === opt.value;
-                          return (
-                            <button
-                              key={opt.value}
-                              type="button"
-                              onClick={() => {
-                                setSelectedModels((prev) => ({ ...prev, [agent]: opt.value }));
-                                setShowModelPicker(false);
-                              }}
-                              className={`w-full flex items-center justify-between gap-2 px-3.5 py-2.5 text-left transition-colors ${
-                                isSelected
-                                  ? 'bg-[#d97757]/15 text-[#f4f3ee]'
-                                  : 'text-zinc-300 hover:bg-white/[0.03]'
-                              }`}
-                            >
-                              <div className="min-w-0">
-                                <p className="text-sm font-medium truncate">{opt.label}</p>
-                                {opt.description && (
-                                  <p className="text-xs text-zinc-500 line-clamp-2">
-                                    {opt.description}
-                                  </p>
-                                )}
-                              </div>
-                              {isSelected && <Check className="w-4 h-4 text-[#d97757] shrink-0" />}
-                            </button>
-                          );
-                        })}
-                    </div>
-                  </div>
-                ))}
-              </div>
-            ) : null}
-          </div>
-        </div>
-      )}
-
-      {/* Configure Extensions Sheet */}
-      {showConfigure && (
-        <div
-          role="dialog"
-          aria-label={`Configure (${agent})`}
-          className="fixed inset-0 z-50 flex items-end bg-black/60 backdrop-blur-xs"
-        >
-          <div className="w-full max-w-lg max-h-[85vh] overflow-y-auto mx-auto rounded-t-[28px] bg-[#21201e] border-t border-white/[0.08] px-5 pt-3 pb-6 safe-bottom space-y-4 shadow-2xl">
-            <div className="w-10 h-1 rounded-full bg-zinc-700 mx-auto" />
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => setShowConfigure(false)}
-                  aria-label="Back"
-                  className="w-8 h-8 flex items-center justify-center rounded-full text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.06]"
-                >
-                  <ChevronLeft className="w-4 h-4" />
-                </button>
-                <h2 className="text-base font-semibold text-[#f4f3ee]">Configure ({agent})</h2>
-              </div>
-              <button
-                type="button"
-                aria-label="Close configure"
-                onClick={() => setShowConfigure(false)}
-                className="w-8 h-8 flex items-center justify-center rounded-full text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.06]"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            {extError && <p className="text-xs text-red-400">{extError}</p>}
-
-            <div className="rounded-xl bg-[#171715] border border-white/[0.06] p-3 space-y-2.5">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-medium text-zinc-300">Session MCPs</span>
-                <div className="flex items-center gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setMcpMode('default');
-                      setPreset('custom');
-                    }}
-                    className={pillClass(mcpMode === 'default')}
-                  >
-                    Default
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setMcpMode('none');
-                      setPreset('custom');
-                    }}
-                    className={pillClass(mcpMode === 'none')}
-                  >
-                    Off
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (mcpMode !== 'custom' && extensions) {
-                        setCustomMcps(
-                          extensions.mcps.filter((m) => m.enabled).map((m) => m.id).sort(),
-                        );
-                      }
-                      setMcpMode('custom');
-                      setPreset('custom');
-                    }}
-                    className={pillClass(mcpMode === 'custom')}
-                  >
-                    Custom
-                  </button>
-                </div>
-              </div>
-              {mcpMode === 'custom' && extensions && (
-                <div className="max-h-40 overflow-y-auto divide-y divide-white/[0.04] rounded-xl border border-white/[0.06]">
-                  {extensions.mcps.length === 0 ? (
-                    <p className="px-3 py-2 text-xs text-zinc-500">No MCP servers configured</p>
-                  ) : (
-                    extensions.mcps.map((m) => {
-                      const checked = customMcps.includes(m.id);
-                      return (
-                        <button
-                          key={m.id}
-                          type="button"
-                          onClick={() => toggleCustomMcp(m.id)}
-                          className="w-full flex items-center justify-between gap-2 px-3 py-2 text-left text-xs text-zinc-200 hover:bg-white/[0.03]"
-                        >
-                          <span className="truncate">{m.name}</span>
-                          <span
-                            className={`w-4 h-4 rounded-md flex items-center justify-center border ${
-                              checked
-                                ? 'bg-[#d97757] border-[#d97757] text-white'
-                                : 'border-zinc-600'
-                            }`}
-                          >
-                            {checked && <Check className="w-3 h-3" />}
-                          </span>
-                        </button>
-                      );
-                    })
-                  )}
-                </div>
-              )}
-            </div>
-
-            {loadingExt ? (
-              <p className="text-xs text-zinc-500 text-center py-4">Loading MCPs & plugins...</p>
-            ) : extensions ? (
-              <>
-                <div className="space-y-1.5">
-                  <p className="text-xs font-medium text-zinc-400">
-                    Global MCP Servers ({extensions.mcps.length})
-                  </p>
-                  <div className="max-h-44 overflow-y-auto rounded-xl bg-[#171715] border border-white/[0.06] divide-y divide-white/[0.04]">
-                    {extensions.mcps.length === 0 ? (
-                      <p className="px-3.5 py-3 text-xs text-zinc-500">No MCP servers found</p>
-                    ) : (
-                      extensions.mcps.map((item) => (
-                        <div
-                          key={item.id}
-                          className="flex items-center justify-between gap-2 px-3.5 py-2.5"
-                        >
-                          <div className="min-w-0">
-                            <p className="text-xs font-medium text-zinc-200 truncate">
-                              {item.name}
-                            </p>
-                            {item.summary && (
-                              <p className="text-[11px] text-zinc-500 truncate">{item.summary}</p>
-                            )}
-                          </div>
-                          {onToggleExtension && (
-                            <button
-                              type="button"
-                              disabled={togglingExtId === `mcp:${item.id}`}
-                              onClick={() => handleToggleGlobalExt('mcp', item.id, !item.enabled)}
-                              className={pillClass(item.enabled)}
-                            >
-                              {item.enabled ? 'On' : 'Off'}
-                            </button>
-                          )}
-                        </div>
-                      ))
-                    )}
-                  </div>
-                </div>
-
-                {extensions.plugins.length > 0 && (
-                  <div className="space-y-1.5">
-                    <p className="text-xs font-medium text-zinc-400">
-                      Plugins ({extensions.plugins.length})
-                    </p>
-                    <div className="max-h-40 overflow-y-auto rounded-xl bg-[#171715] border border-white/[0.06] divide-y divide-white/[0.04]">
-                      {extensions.plugins.map((item) => (
-                        <div
-                          key={item.id}
-                          className="flex items-center justify-between gap-2 px-3.5 py-2.5"
-                        >
-                          <div className="min-w-0">
-                            <p className="text-xs font-medium text-zinc-200 truncate">
-                              {item.name}
-                            </p>
-                            {item.summary && (
-                              <p className="text-[11px] text-zinc-500 truncate">{item.summary}</p>
-                            )}
-                          </div>
-                          {onToggleExtension && (
-                            <button
-                              type="button"
-                              disabled={togglingExtId === `plugin:${item.id}`}
-                              onClick={() =>
-                                handleToggleGlobalExt('plugin', item.id, !item.enabled)
-                              }
-                              className={pillClass(item.enabled)}
-                            >
-                              {item.enabled ? 'On' : 'Off'}
-                            </button>
-                          )}
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                )}
-              </>
-            ) : null}
-
+          ) : undefined
+        }
+        bodyClassName="space-y-3.5"
+      >
+        {showCreateInput && onCreateProject && (
+          <div className="flex items-center gap-2">
+            <input
+              type="text"
+              value={newFolderName}
+              onChange={(e) => setNewFolderName(e.target.value)}
+              placeholder="my-new-project"
+              autoCapitalize="none"
+              autoCorrect="off"
+              className="flex-1 rounded-xl bg-[#171715] border border-[#d97757]/50 px-3 py-2 text-sm text-zinc-100 placeholder:text-zinc-500 focus:outline-none"
+            />
             <button
               type="button"
-              onClick={() => setShowConfigure(false)}
-              className="w-full rounded-full bg-[#d97757] hover:bg-[#e08364] py-3 text-sm font-semibold text-white transition-all"
+              disabled={creatingFolder || !newFolderName.trim()}
+              onClick={() => handleCreateFolder(newFolderName)}
+              className="rounded-xl bg-[#d97757] hover:bg-[#e08364] disabled:opacity-50 px-3.5 py-2 text-xs font-semibold text-white shrink-0"
+            >
+              {creatingFolder ? '...' : 'Create'}
+            </button>
+          </div>
+        )}
+
+        {folderError && <p className="text-xs text-red-400">{folderError}</p>}
+
+        <ProjectFolderList
+          projects={projects}
+          generalDir={generalDir}
+          conversations={conversations}
+          onTogglePin={onTogglePin}
+          cwd={cwd}
+          query={folderQuery}
+          onQueryChange={setFolderQuery}
+          onSelect={(path) => {
+            setCwd(path);
+            if (projects.length > 0 || generalDir) setActiveSheet(null);
+          }}
+          onCreateFolder={onCreateProject ? handleCreateFolder : undefined}
+          creatingFolder={creatingFolder}
+          listClassName="rounded-[24px]"
+        />
+      </BottomSheet>
+
+      {/* Model Picker Sheet */}
+      <BottomSheet
+        open={activeSheet === 'model'}
+        onClose={() => setActiveSheet(null)}
+        title={`Select Model (${agent})`}
+        subtitle={agentModels?.plan ?? `Available to your ${agent} account`}
+        bodyClassName="space-y-3"
+      >
+        {modelsError && <p className="text-xs text-red-400">{modelsError}</p>}
+
+        <button
+          type="button"
+          onClick={() => {
+            setSelectedModels((prev) => ({ ...prev, [agent]: undefined }));
+            setActiveSheet(null);
+          }}
+          className={`w-full flex items-center justify-between gap-2 rounded-full px-4 py-2.5 text-left border transition-colors ${
+            !selectedModel
+              ? 'bg-[#d97757]/15 border-[#d97757] text-[#f4f3ee]'
+              : 'bg-[#171715] border-white/[0.06] text-zinc-300 hover:bg-white/[0.03]'
+          }`}
+        >
+          <div className="min-w-0">
+            <p className="text-sm font-medium">Default model (auto)</p>
+            <p className="text-xs text-zinc-500">Use the agent&apos;s default model</p>
+          </div>
+          {!selectedModel && <Check className="w-4 h-4 text-[#d97757] shrink-0" />}
+        </button>
+
+        {loadingModels && !agentModels ? (
+          <p className="text-xs text-zinc-500 text-center py-4">Loading models...</p>
+        ) : agentModels ? (
+          <div className="space-y-3">
+            {modelGroups.map((group) => (
+              <div key={group} className="space-y-1.5">
+                {group && (
+                  <p className="text-[11px] font-semibold uppercase tracking-wider text-zinc-500 px-1">
+                    {group}
+                  </p>
+                )}
+                <div className="rounded-[24px] bg-[#171715] border border-white/[0.06] divide-y divide-white/[0.04] overflow-hidden">
+                  {agentModels.models
+                    .filter((m) => m.group === group)
+                    .map((opt) => {
+                      const isSelected = selectedModel === opt.value;
+                      return (
+                        <button
+                          key={opt.value}
+                          type="button"
+                          onClick={() => {
+                            setSelectedModels((prev) => ({ ...prev, [agent]: opt.value }));
+                            setActiveSheet(null);
+                          }}
+                          className={`w-full flex items-center justify-between gap-2 px-4 py-3 text-left transition-colors ${
+                            isSelected
+                              ? 'bg-[#d97757]/15 text-[#f4f3ee]'
+                              : 'text-zinc-300 hover:bg-white/[0.03]'
+                          }`}
+                        >
+                          <div className="min-w-0">
+                            <p className="text-sm font-medium truncate">{opt.label}</p>
+                            {opt.description && (
+                              <p className="text-xs text-zinc-500 line-clamp-2">
+                                {opt.description}
+                              </p>
+                            )}
+                          </div>
+                          {isSelected && <Check className="w-4 h-4 text-[#d97757] shrink-0" />}
+                        </button>
+                      );
+                    })}
+                </div>
+              </div>
+            ))}
+          </div>
+        ) : null}
+      </BottomSheet>
+
+      {/* Configure Extensions Sheet */}
+      <BottomSheet
+        open={activeSheet === 'configure'}
+        onClose={() => setActiveSheet(null)}
+        title={`Configure (${agent})`}
+        subtitle="Session MCPs and global extensions"
+        bodyClassName="space-y-4"
+        footer={
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setActiveSheet('options')}
+              className="inline-flex items-center justify-center gap-1 rounded-full bg-[#171715] border border-white/[0.08] px-4 py-3 text-sm font-medium text-zinc-200 hover:bg-white/[0.05] transition-colors shrink-0"
+            >
+              <ChevronLeft className="w-4 h-4" />
+              <span>Back</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveSheet(null)}
+              className="flex-1 rounded-full bg-[#d97757] hover:bg-[#e08364] py-3 text-sm font-semibold text-white transition-all"
             >
               Done
             </button>
           </div>
+        }
+      >
+        {extError && <p className="text-xs text-red-400">{extError}</p>}
+
+        <div className="rounded-xl bg-[#171715] border border-white/[0.06] p-3 space-y-2.5">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-medium text-zinc-300">Session MCPs</span>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => {
+                  setMcpMode('default');
+                  setPreset('custom');
+                }}
+                className={pillClass(mcpMode === 'default')}
+              >
+                Default
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setMcpMode('none');
+                  setPreset('custom');
+                }}
+                className={pillClass(mcpMode === 'none')}
+              >
+                Off
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  if (mcpMode !== 'custom' && extensions) {
+                    setCustomMcps(
+                      extensions.mcps.filter((m) => m.enabled).map((m) => m.id).sort(),
+                    );
+                  }
+                  setMcpMode('custom');
+                  setPreset('custom');
+                }}
+                className={pillClass(mcpMode === 'custom')}
+              >
+                Custom
+              </button>
+            </div>
+          </div>
+          {mcpMode === 'custom' && extensions && (
+            <div className="divide-y divide-white/[0.04] rounded-xl border border-white/[0.06]">
+              {extensions.mcps.length === 0 ? (
+                <p className="px-3 py-2 text-xs text-zinc-500">No MCP servers configured</p>
+              ) : (
+                extensions.mcps.map((m) => {
+                  const checked = customMcps.includes(m.id);
+                  return (
+                    <button
+                      key={m.id}
+                      type="button"
+                      onClick={() => toggleCustomMcp(m.id)}
+                      className="w-full flex items-center justify-between gap-2 px-3 py-2.5 text-left text-xs text-zinc-200 hover:bg-white/[0.03]"
+                    >
+                      <span className="truncate">{m.name}</span>
+                      <span
+                        className={`w-4 h-4 rounded-md flex items-center justify-center border ${
+                          checked
+                            ? 'bg-[#d97757] border-[#d97757] text-white'
+                            : 'border-zinc-600'
+                        }`}
+                      >
+                        {checked && <Check className="w-3 h-3" />}
+                      </span>
+                    </button>
+                  );
+                })
+              )}
+            </div>
+          )}
         </div>
-      )}
+
+        {loadingExt ? (
+          <p className="text-xs text-zinc-500 text-center py-4">Loading MCPs & plugins...</p>
+        ) : extensions ? (
+          <>
+            <div className="space-y-1.5">
+              <p className="text-xs font-medium text-zinc-400">
+                Global MCP Servers ({extensions.mcps.length})
+              </p>
+              <div className="rounded-xl bg-[#171715] border border-white/[0.06] divide-y divide-white/[0.04]">
+                {extensions.mcps.length === 0 ? (
+                  <p className="px-3.5 py-3 text-xs text-zinc-500">No MCP servers found</p>
+                ) : (
+                  extensions.mcps.map((item) => (
+                    <div
+                      key={item.id}
+                      className="flex items-center justify-between gap-2 px-3.5 py-2.5"
+                    >
+                      <div className="min-w-0">
+                        <p className="text-xs font-medium text-zinc-200 truncate">
+                          {item.name}
+                        </p>
+                        {item.summary && (
+                          <p className="text-[11px] text-zinc-500 truncate">{item.summary}</p>
+                        )}
+                      </div>
+                      {onToggleExtension && (
+                        <button
+                          type="button"
+                          disabled={togglingExtId === `mcp:${item.id}`}
+                          onClick={() => handleToggleGlobalExt('mcp', item.id, !item.enabled)}
+                          className={pillClass(item.enabled)}
+                        >
+                          {item.enabled ? 'On' : 'Off'}
+                        </button>
+                      )}
+                    </div>
+                  ))
+                )}
+              </div>
+            </div>
+
+            {extensions.plugins.length > 0 && (
+              <div className="space-y-1.5">
+                <p className="text-xs font-medium text-zinc-400">
+                  Plugins ({extensions.plugins.length})
+                </p>
+                <div className="rounded-xl bg-[#171715] border border-white/[0.06] divide-y divide-white/[0.04]">
+                  {extensions.plugins.map((item) => (
+                    <div
+                      key={item.id}
+                      className="flex items-center justify-between gap-2 px-3.5 py-2.5"
+                    >
+                      <div className="min-w-0">
+                        <p className="text-xs font-medium text-zinc-200 truncate">
+                          {item.name}
+                        </p>
+                        {item.summary && (
+                          <p className="text-[11px] text-zinc-500 truncate">{item.summary}</p>
+                        )}
+                      </div>
+                      {onToggleExtension && (
+                        <button
+                          type="button"
+                          disabled={togglingExtId === `plugin:${item.id}`}
+                          onClick={() =>
+                            handleToggleGlobalExt('plugin', item.id, !item.enabled)
+                          }
+                          className={pillClass(item.enabled)}
+                        >
+                          {item.enabled ? 'On' : 'Off'}
+                        </button>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </>
+        ) : null}
+      </BottomSheet>
     </div>
   );
 }

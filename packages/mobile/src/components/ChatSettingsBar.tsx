@@ -6,11 +6,13 @@ import type {
   ModelsResponse,
   UpdateSessionRequest,
 } from '@shellgui/shared';
-import { Check, ChevronDown, Globe, Terminal, X } from 'lucide-react';
+import { Check, ChevronDown, Globe, Terminal } from 'lucide-react';
 import type { ShellGuiClient } from '../api/client';
 import { cycleEffort, effortLabel, effortsFor } from '../effort';
+import { BottomSheet } from './BottomSheet';
 
 type McpMode = 'default' | 'none' | 'custom';
+type SettingsSheet = 'models' | 'mcp' | 'commands';
 
 export interface QuickCommand {
   id: string;
@@ -276,9 +278,7 @@ export function ChatSettingsBar({
   const [enabledMcps, setEnabledMcps] = useState<string[] | undefined>(initialEnabledMcps);
   const [available, setAvailable] = useState<ModelsResponse | null>(null);
   const [listError, setListError] = useState<string | null>(null);
-  const [showModels, setShowModels] = useState(false);
-  const [showMcp, setShowMcp] = useState(false);
-  const [showCommands, setShowCommands] = useState(false);
+  const [activeSheet, setActiveSheet] = useState<SettingsSheet | null>(null);
   const [extensions, setExtensions] = useState<ExtensionsResponse | null>(null);
   const [mcpError, setMcpError] = useState<string | null>(null);
   const [loadingMcp, setLoadingMcp] = useState(false);
@@ -288,7 +288,7 @@ export function ChatSettingsBar({
   const locked = disabled || saving;
 
   const openModels = async () => {
-    setShowModels(true);
+    setActiveSheet('models');
     setListError(null);
     try {
       setAvailable(await client.listModels(agent));
@@ -302,7 +302,7 @@ export function ChatSettingsBar({
       enabledMcps === undefined ? 'default' : enabledMcps.length === 0 ? 'none' : 'custom';
     setDraftMcpMode(mode);
     setDraftCustomMcps(enabledMcps ? [...enabledMcps].sort() : []);
-    setShowMcp(true);
+    setActiveSheet('mcp');
     setMcpError(null);
     if (!client.getExtensions) return;
     setLoadingMcp(true);
@@ -372,7 +372,7 @@ export function ChatSettingsBar({
   };
 
   const applyMcp = () => {
-    setShowMcp(false);
+    setActiveSheet(null);
     if (draftMcpMode === 'default') {
       void save({ enabledMcps: null });
     } else if (draftMcpMode === 'none') {
@@ -450,7 +450,7 @@ export function ChatSettingsBar({
       {onSelectCommand && (
         <button
           type="button"
-          onClick={() => setShowCommands(true)}
+          onClick={() => setActiveSheet('commands')}
           aria-label="Commands"
           className="shrink-0 inline-flex items-center gap-1 rounded-full bg-[#21201e] border border-white/[0.08] px-3 py-1.5 text-xs text-zinc-300 transition-colors"
         >
@@ -482,248 +482,196 @@ export function ChatSettingsBar({
         <span className="shrink-0 text-[11px] text-amber-300">Uses your logins</span>
       )}
 
-      {showModels && (
-        <div
-          role="dialog"
-          aria-label="Choose model"
-          className="fixed inset-0 z-50 flex items-end bg-black/60 backdrop-blur-xs"
+      <BottomSheet
+        open={activeSheet === 'models'}
+        onClose={() => setActiveSheet(null)}
+        title="Choose model"
+        subtitle={available?.plan ?? `Available to your ${agent} account`}
+        bodyClassName="space-y-3"
+      >
+        {listError && <p className="text-xs text-red-400">{listError}</p>}
+        {!available && !listError && <p className="text-xs text-zinc-500">Loading models...</p>}
+
+        <button
+          type="button"
+          aria-pressed={!model}
+          disabled={locked}
+          onClick={() => {
+            setActiveSheet(null);
+            void save({ model: null });
+          }}
+          className="w-full flex items-center gap-2.5 rounded-xl bg-[#171715] border border-white/[0.06] px-4 py-3 text-left text-sm text-zinc-200 hover:bg-white/[0.03] disabled:opacity-50"
         >
-          <div className="w-full max-w-lg mx-auto rounded-t-2xl bg-[#21201e] border-t border-white/[0.08] px-5 pt-4 pb-6 safe-bottom space-y-3 shadow-2xl">
-            <div className="flex items-center justify-between">
-              <div>
-                <h2 className="text-lg font-semibold text-[#f4f3ee]">Choose model</h2>
-                <p className="text-xs text-zinc-500">
-                  {available?.plan ?? `Available to your ${agent} account`}
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setShowModels(false)}
-                aria-label="Close"
-                className="w-9 h-9 flex items-center justify-center rounded-lg text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.06]"
-              >
-                <X className="w-5 h-5" />
-              </button>
+          <span className="flex-1 min-w-0">
+            <span className="block truncate font-medium">Default model (auto)</span>
+            <span className="block truncate text-xs text-zinc-500">
+              Use the agent&apos;s default model
+            </span>
+          </span>
+          {!model && <Check className="w-4 h-4 text-[#d97757] shrink-0" />}
+        </button>
+        {groups.map((group) => (
+          <section key={group}>
+            <h3 className="mb-1.5 px-1 text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
+              {group}
+            </h3>
+            <div className="rounded-xl overflow-hidden bg-[#171715] border border-white/[0.06] divide-y divide-white/[0.04]">
+              {available?.models
+                .filter((m) => m.group === group)
+                .map((m) => (
+                  <button
+                    key={m.value}
+                    type="button"
+                    aria-pressed={m.value === model}
+                    disabled={locked}
+                    onClick={() => {
+                      setActiveSheet(null);
+                      void save({ model: m.value });
+                    }}
+                    className="w-full flex items-center gap-2.5 px-4 py-3 text-left text-sm text-zinc-200 hover:bg-white/[0.03] disabled:opacity-50"
+                  >
+                    <span className="flex-1 min-w-0">
+                      <span className="block truncate font-medium">{m.label}</span>
+                      {m.description && (
+                        <span className="block truncate text-xs text-zinc-500">{m.description}</span>
+                      )}
+                    </span>
+                    {m.value === model && <Check className="w-4 h-4 text-[#d97757] shrink-0" />}
+                  </button>
+                ))}
             </div>
+          </section>
+        ))}
+      </BottomSheet>
 
-            {listError && <p className="text-xs text-red-400">{listError}</p>}
-            {!available && !listError && <p className="text-xs text-zinc-500">Loading models...</p>}
-
-            <div className="max-h-[60vh] overflow-y-auto space-y-3">
-              <button
-                type="button"
-                aria-pressed={!model}
-                disabled={locked}
-                onClick={() => {
-                  setShowModels(false);
-                  void save({ model: null });
-                }}
-                className="w-full flex items-center gap-2.5 rounded-xl bg-[#171715] border border-white/[0.06] px-3.5 py-2.5 text-left text-sm text-zinc-200 disabled:opacity-50"
-              >
-                <span className="flex-1 min-w-0">
-                  <span className="block truncate">Default model (auto)</span>
-                  <span className="block truncate text-xs text-zinc-500">
-                    Use the agent&apos;s default model
-                  </span>
-                </span>
-                {!model && <Check className="w-4 h-4 text-[#d97757] shrink-0" />}
-              </button>
-              {groups.map((group) => (
-                <section key={group}>
-                  <h3 className="mb-1.5 text-xs font-medium text-zinc-400">{group}</h3>
-                  <div className="rounded-xl overflow-hidden bg-[#171715] border border-white/[0.06] divide-y divide-white/[0.04]">
-                    {available?.models
-                      .filter((m) => m.group === group)
-                      .map((m) => (
-                        <button
-                          key={m.value}
-                          type="button"
-                          aria-pressed={m.value === model}
-                          disabled={locked}
-                          onClick={() => {
-                            setShowModels(false);
-                            void save({ model: m.value });
-                          }}
-                          className="w-full flex items-center gap-2.5 px-3.5 py-2.5 text-left text-sm text-zinc-200 disabled:opacity-50"
-                        >
-                          <span className="flex-1 min-w-0">
-                            <span className="block truncate">{m.label}</span>
-                            {m.description && (
-                              <span className="block truncate text-xs text-zinc-500">{m.description}</span>
-                            )}
-                          </span>
-                          {m.value === model && <Check className="w-4 h-4 text-[#d97757] shrink-0" />}
-                        </button>
-                      ))}
-                  </div>
-                </section>
-              ))}
-            </div>
-          </div>
-        </div>
-      )}
-
-      {showMcp && (
-        <div
-          role="dialog"
-          aria-label="Configure MCP"
-          className="fixed inset-0 z-50 flex items-end bg-black/60 backdrop-blur-xs"
-        >
-          <div className="w-full max-w-lg mx-auto rounded-t-2xl bg-[#21201e] border-t border-white/[0.08] px-5 pt-4 pb-6 safe-bottom space-y-3.5 shadow-2xl">
-            <div className="flex items-center justify-between">
-              <div>
-                <h2 className="text-lg font-semibold text-[#f4f3ee]">Session MCP</h2>
-                <p className="text-xs text-zinc-500">Applies from the next message</p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setShowMcp(false)}
-                aria-label="Close"
-                className="w-9 h-9 flex items-center justify-center rounded-lg text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.06]"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            <div className="grid grid-cols-3 gap-2">
-              {(['default', 'none', 'custom'] as const).map((mode) => (
-                <button
-                  key={mode}
-                  type="button"
-                  onClick={() => {
-                    if (mode === 'custom' && draftMcpMode !== 'custom' && extensions) {
-                      setDraftCustomMcps(
-                        extensions.mcps.filter((m) => m.enabled).map((m) => m.id).sort(),
-                      );
-                    }
-                    setDraftMcpMode(mode);
-                  }}
-                  className={`rounded-lg py-2 text-xs font-medium border text-center transition-colors ${
-                    draftMcpMode === mode
-                      ? 'bg-[#d97757]/15 border-[#d97757] text-[#e8967a]'
-                      : 'bg-[#171715] border-white/[0.08] text-zinc-300'
-                  }`}
-                >
-                  {mode === 'default' ? 'Default' : mode === 'none' ? 'Off' : 'Custom'}
-                </button>
-              ))}
-            </div>
-
-            {mcpError && <p className="text-xs text-red-400">{mcpError}</p>}
-
-            {draftMcpMode === 'custom' && (
-              <div className="max-h-56 overflow-y-auto rounded-xl bg-[#171715] border border-white/[0.06] divide-y divide-white/[0.04]">
-                {loadingMcp ? (
-                  <p className="px-3.5 py-3 text-xs text-zinc-500 text-center">Loading MCP servers...</p>
-                ) : !extensions || extensions.mcps.length === 0 ? (
-                  <p className="px-3.5 py-3 text-xs text-zinc-500 text-center">No MCP servers configured</p>
-                ) : (
-                  extensions.mcps.map((m) => {
-                    const checked = draftCustomMcps.includes(m.id);
-                    return (
-                      <button
-                        key={m.id}
-                        type="button"
-                        onClick={() => toggleDraftMcp(m.id)}
-                        className="w-full flex items-center justify-between gap-2 px-3.5 py-2.5 text-left text-xs text-zinc-200 hover:bg-white/[0.03]"
-                      >
-                        <span className="truncate">{m.name}</span>
-                        <span
-                          className={`w-4 h-4 rounded-md flex items-center justify-center border shrink-0 ${
-                            checked
-                              ? 'bg-[#d97757] border-[#d97757] text-white'
-                              : 'border-zinc-600'
-                          }`}
-                        >
-                          {checked && <Check className="w-3 h-3" />}
-                        </span>
-                      </button>
-                    );
-                  })
-                )}
-              </div>
-            )}
-
+      <BottomSheet
+        open={activeSheet === 'mcp'}
+        onClose={() => setActiveSheet(null)}
+        title="Session MCP"
+        subtitle="Applies from the next message"
+        bodyClassName="space-y-3.5"
+        footer={
+          <button
+            type="button"
+            disabled={locked}
+            onClick={applyMcp}
+            className="w-full rounded-xl bg-[#d97757] hover:bg-[#e08364] disabled:opacity-50 py-3 text-sm font-semibold text-white transition-all"
+          >
+            Apply
+          </button>
+        }
+      >
+        <div className="grid grid-cols-3 gap-2">
+          {(['default', 'none', 'custom'] as const).map((mode) => (
             <button
+              key={mode}
               type="button"
-              disabled={locked}
-              onClick={applyMcp}
-              className="w-full rounded-xl bg-[#d97757] hover:bg-[#e08364] disabled:opacity-50 py-3 text-sm font-semibold text-white transition-all"
+              onClick={() => {
+                if (mode === 'custom' && draftMcpMode !== 'custom' && extensions) {
+                  setDraftCustomMcps(
+                    extensions.mcps.filter((m) => m.enabled).map((m) => m.id).sort(),
+                  );
+                }
+                setDraftMcpMode(mode);
+              }}
+              className={`rounded-lg py-2.5 text-xs font-medium border text-center transition-colors ${
+                draftMcpMode === mode
+                  ? 'bg-[#d97757]/15 border-[#d97757] text-[#e8967a]'
+                  : 'bg-[#171715] border-white/[0.08] text-zinc-300'
+              }`}
             >
-              Apply
+              {mode === 'default' ? 'Default' : mode === 'none' ? 'Off' : 'Custom'}
             </button>
-          </div>
+          ))}
         </div>
-      )}
 
-      {showCommands && onSelectCommand && (
-        <div
-          role="dialog"
-          aria-label="Quick commands"
-          className="fixed inset-0 z-50 flex items-end bg-black/60 backdrop-blur-xs"
-        >
-          <div className="w-full max-w-lg mx-auto rounded-t-2xl bg-[#21201e] border-t border-white/[0.08] px-5 pt-4 pb-6 safe-bottom space-y-3 shadow-2xl">
-            <div className="flex items-center justify-between">
-              <div>
-                <h2 className="text-lg font-semibold text-[#f4f3ee]">Quick commands</h2>
-                <p className="text-xs text-zinc-500">
-                  Send or insert {agent} CLI commands
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setShowCommands(false)}
-                aria-label="Close"
-                className="w-9 h-9 flex items-center justify-center rounded-lg text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.06]"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
+        {mcpError && <p className="text-xs text-red-400">{mcpError}</p>}
 
-            <div className="max-h-[60vh] overflow-y-auto space-y-4">
-              {COMMAND_GROUPS.map((group) => {
-                const items = QUICK_COMMANDS[agent].filter((cmd) => cmd.group === group);
-                if (items.length === 0) return null;
+        {draftMcpMode === 'custom' && (
+          <div className="rounded-xl bg-[#171715] border border-white/[0.06] divide-y divide-white/[0.04]">
+            {loadingMcp ? (
+              <p className="px-4 py-4 text-xs text-zinc-500 text-center">Loading MCP servers...</p>
+            ) : !extensions || extensions.mcps.length === 0 ? (
+              <p className="px-4 py-4 text-xs text-zinc-500 text-center">No MCP servers configured</p>
+            ) : (
+              extensions.mcps.map((m) => {
+                const checked = draftCustomMcps.includes(m.id);
                 return (
-                  <section key={group}>
-                    <h3 className="mb-1.5 text-xs font-medium text-zinc-400">{group}</h3>
-                    <div className="rounded-xl overflow-hidden bg-[#171715] border border-white/[0.06] divide-y divide-white/[0.04]">
-                      {items.map((cmd) => (
-                        <button
-                          key={cmd.id}
-                          type="button"
-                          onClick={() => {
-                            setShowCommands(false);
-                            onSelectCommand(cmd.command, cmd.mode);
-                          }}
-                          className="w-full flex items-center gap-3 px-3.5 py-2.5 text-left hover:bg-white/[0.03]"
-                        >
-                          <span className="flex-1 min-w-0">
-                            <span className="block font-mono font-semibold text-sm text-zinc-200 truncate">
-                              {cmd.label}
-                            </span>
-                            <span className="block text-xs text-zinc-500 truncate">
-                              {cmd.description}
-                            </span>
-                          </span>
-                          <span
-                            className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-medium border ${
-                              cmd.mode === 'send'
-                                ? 'bg-[#d97757]/15 border-[#d97757]/40 text-[#e8967a]'
-                                : 'bg-white/[0.04] border-white/[0.08] text-zinc-400'
-                            }`}
-                          >
-                            {cmd.mode === 'send' ? 'Send' : 'Insert'}
-                          </span>
-                        </button>
-                      ))}
-                    </div>
-                  </section>
+                  <button
+                    key={m.id}
+                    type="button"
+                    onClick={() => toggleDraftMcp(m.id)}
+                    className="w-full flex items-center justify-between gap-3 px-4 py-3 text-left text-sm text-zinc-200 hover:bg-white/[0.03]"
+                  >
+                    <span className="truncate">{m.name}</span>
+                    <span
+                      className={`w-4.5 h-4.5 rounded-md flex items-center justify-center border shrink-0 ${
+                        checked
+                          ? 'bg-[#d97757] border-[#d97757] text-white'
+                          : 'border-zinc-600'
+                      }`}
+                    >
+                      {checked && <Check className="w-3 h-3" />}
+                    </span>
+                  </button>
                 );
-              })}
-            </div>
+              })
+            )}
           </div>
-        </div>
+        )}
+      </BottomSheet>
+
+      {onSelectCommand && (
+        <BottomSheet
+          open={activeSheet === 'commands'}
+          onClose={() => setActiveSheet(null)}
+          title="Quick commands"
+          subtitle={`Send or insert ${agent} CLI commands`}
+          bodyClassName="space-y-5"
+        >
+          {COMMAND_GROUPS.map((group) => {
+            const items = QUICK_COMMANDS[agent].filter((cmd) => cmd.group === group);
+            if (items.length === 0) return null;
+            return (
+              <section key={group}>
+                <h3 className="mb-2 px-1 text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
+                  {group}
+                </h3>
+                <div className="rounded-xl overflow-hidden bg-[#171715] border border-white/[0.06] divide-y divide-white/[0.04]">
+                  {items.map((cmd) => (
+                    <button
+                      key={cmd.id}
+                      type="button"
+                      onClick={() => {
+                        setActiveSheet(null);
+                        onSelectCommand(cmd.command, cmd.mode);
+                      }}
+                      className="w-full min-h-[54px] flex items-center gap-3.5 px-4 py-3 text-left hover:bg-white/[0.04] active:bg-white/[0.06] transition-colors"
+                    >
+                      <span className="flex-1 min-w-0 space-y-0.5">
+                        <span className="block font-mono font-semibold text-sm text-[#f4f3ee] truncate">
+                          {cmd.label}
+                        </span>
+                        <span className="block text-xs text-zinc-400 leading-snug">
+                          {cmd.description}
+                        </span>
+                      </span>
+                      <span
+                        className={`shrink-0 rounded-full px-2.5 py-1 text-[11px] font-medium border ${
+                          cmd.mode === 'send'
+                            ? 'bg-[#d97757]/15 border-[#d97757]/40 text-[#e8967a]'
+                            : 'bg-white/[0.05] border-white/[0.1] text-zinc-300'
+                        }`}
+                      >
+                        {cmd.mode === 'send' ? 'Send' : 'Insert'}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              </section>
+            );
+          })}
+        </BottomSheet>
       )}
     </div>
   );
