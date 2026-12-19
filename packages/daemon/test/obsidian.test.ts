@@ -158,8 +158,8 @@ describe('obsidian path normalization & vault resolution', () => {
     );
   });
 
-  it('imports external markdown files preserving project-relative subpaths and encodes URI', async () => {
-    const projectFile = path.join(projectsRoot, 'shellgui', 'docs', 'design plan.md');
+  it('imports external markdown files preserving project-relative subpaths and derives folder from projectsRoot', async () => {
+    const projectFile = path.join(projectsRoot, 'other', 'docs', 'design plan.md');
     await fs.mkdir(path.dirname(projectFile), { recursive: true });
     await fs.writeFile(projectFile, '# Design');
 
@@ -171,17 +171,46 @@ describe('obsidian path normalization & vault resolution', () => {
       obsidianVaultPath: vaultDir,
     };
 
-    const res = await openInObsidian({ path: projectFile, project: '../shellgui/app' }, config);
+    const res = await openInObsidian({ path: projectFile, project: 'shellgui' }, config);
 
     expect(res.imported).toBe(true);
     expect(res.vault).toBe('MyVault');
-    expect(res.vaultFile).toBe('Progetti/shellgui-app/docs/design plan.md');
+    expect(res.vaultFile).toBe('Progetti/other/docs/design plan.md');
     expect(res.uri).toBe(
-      `obsidian://open?vault=MyVault&file=${encodeURIComponent('Progetti/shellgui-app/docs/design plan.md')}`,
+      `obsidian://open?vault=MyVault&file=${encodeURIComponent('Progetti/other/docs/design plan.md')}`,
     );
 
     const copied = await fs.readFile(path.join(vaultDir, res.vaultFile), 'utf8');
     expect(copied).toBe('# Design');
+  });
+
+  it('disambiguates files outside projectsRoot using their path relative to homedir', async () => {
+    const fileA = path.join(fakeHome, 'dir-a', 'plan.md');
+    const fileB = path.join(fakeHome, 'dir-b', 'plan.md');
+    await fs.mkdir(path.dirname(fileA), { recursive: true });
+    await fs.mkdir(path.dirname(fileB), { recursive: true });
+    await fs.writeFile(fileA, '# Plan A');
+    await fs.writeFile(fileB, '# Plan B');
+
+    vi.spyOn(os, 'homedir').mockReturnValue(fakeHome);
+
+    const config: DaemonConfig = {
+      host: '127.0.0.1',
+      port: 0,
+      authToken: 'tok',
+      projectsRoot,
+      obsidianVaultPath: vaultDir,
+    };
+
+    const resA = await openInObsidian({ path: fileA, project: 'shellgui' }, config);
+    const resB = await openInObsidian({ path: fileB, project: 'shellgui' }, config);
+
+    expect(resA.imported).toBe(true);
+    expect(resA.vaultFile).toBe('Progetti/Import/dir-a/plan.md');
+    expect(resB.imported).toBe(true);
+    expect(resB.vaultFile).toBe('Progetti/Import/dir-b/plan.md');
+    expect(await fs.readFile(path.join(vaultDir, resA.vaultFile), 'utf8')).toBe('# Plan A');
+    expect(await fs.readFile(path.join(vaultDir, resB.vaultFile), 'utf8')).toBe('# Plan B');
   });
 
   it('preserves project-relative subpaths so README.md and docs/README.md do not collide', async () => {

@@ -122,7 +122,7 @@ function MarkdownBlock({
         remarkPlugins={[remarkGfm]}
         urlTransform={safeUrlTransform}
         components={{
-          a({ href, children, ...rest }) {
+          a({ node: _node, href, children, ...rest }) {
             if (!href) {
               return <span {...rest}>{children}</span>;
             }

@@ -3187,12 +3187,53 @@ fn has_uri_scheme(s: &str) -> bool {
     before_slash.contains(':')
 }
 
+/// Returns the remainder after a case-insensitive `file://` prefix.
+fn strip_file_scheme_ci(s: &str) -> Option<&str> {
+    if s.get(..7)
+        .is_some_and(|p| p.eq_ignore_ascii_case("file://"))
+    {
+        Some(&s[7..])
+    } else {
+        None
+    }
+}
+
+/// Decodes `%XX` byte escapes into UTF-8, leaving invalid sequences untouched.
+fn percent_decode_utf8(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let (Some(hi), Some(lo)) = (hex_val(bytes[i + 1]), hex_val(bytes[i + 2]))
+        {
+            out.push((hi << 4) | lo);
+            i += 3;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn hex_val(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
 /// Returns `true` if `url` points to a local Markdown file (`file://` or absolute path),
 /// ignoring any `#fragment`.
+#[cfg(test)]
 pub fn is_markdown_file_link(url: &str) -> bool {
     let trimmed = url.trim();
     let without_fragment = trimmed.split('#').next().unwrap_or(trimmed);
-    let path = if let Some(rest) = without_fragment.strip_prefix("file://") {
+    let path = if let Some(rest) = strip_file_scheme_ci(without_fragment) {
         rest
     } else if without_fragment.starts_with('/') {
         without_fragment
@@ -3203,28 +3244,43 @@ pub fn is_markdown_file_link(url: &str) -> bool {
 }
 
 /// Resolves a link to a local Markdown file path suitable for `POST /api/obsidian/open`.
-/// Allows `file://` URLs, absolute paths, and relative `.md`/`.markdown` paths (resolved against
-/// `base_cwd` when available). Rejects non-markdown paths and unknown URI schemes.
+/// Allows `file://` URLs (case-insensitive, kept intact for the daemon), absolute paths,
+/// and relative `.md`/`.markdown` paths (percent-decoded and resolved against `base_cwd`
+/// when available). Rejects non-markdown paths and unknown URI schemes.
 pub fn resolve_markdown_file_link(url: &str, base_cwd: Option<&str>) -> Option<String> {
     let trimmed = url.trim();
     if trimmed.is_empty() {
         return None;
     }
-    if is_markdown_file_link(trimmed) {
-        return Some(trimmed.to_string());
+    let (without_fragment, fragment) = match trimmed.split_once('#') {
+        Some((p, f)) => (p, Some(f)),
+        None => (trimmed, None),
+    };
+    if let Some(rest) = strip_file_scheme_ci(without_fragment) {
+        return has_markdown_extension(rest).then(|| trimmed.to_string());
     }
-    let without_fragment = trimmed.split('#').next().unwrap_or(trimmed);
-    if without_fragment.starts_with('/')
-        || has_uri_scheme(without_fragment)
-        || !has_markdown_extension(without_fragment)
-    {
+    if without_fragment.starts_with('/') {
+        let decoded = percent_decode_utf8(without_fragment);
+        if !has_markdown_extension(&decoded) {
+            return None;
+        }
+        return Some(match fragment {
+            Some(f) => format!("{decoded}#{f}"),
+            None => decoded,
+        });
+    }
+    if has_uri_scheme(without_fragment) {
+        return None;
+    }
+    let decoded = percent_decode_utf8(without_fragment);
+    if !has_markdown_extension(&decoded) {
         return None;
     }
     let cwd = base_cwd?.trim();
     if cwd.is_empty() {
         return None;
     }
-    let joined = std::path::Path::new(cwd).join(without_fragment);
+    let joined = std::path::Path::new(cwd).join(decoded);
     Some(joined.to_string_lossy().into_owned())
 }
 
@@ -4659,12 +4715,29 @@ mod tests {
             Some("file:///home/user/plan.md".to_string())
         );
         assert_eq!(
+            resolve_markdown_file_link("FILE:///tmp/a.md", None),
+            Some("FILE:///tmp/a.md".to_string())
+        );
+        assert!(is_markdown_file_link("FILE:///tmp/a.md"));
+        assert_eq!(
             resolve_markdown_file_link("/tmp/report.md#L10", None),
             Some("/tmp/report.md#L10".to_string())
         );
         assert_eq!(
+            resolve_markdown_file_link("/home/u/Obsidian%20Vault/plan.md", None),
+            Some("/home/u/Obsidian Vault/plan.md".to_string())
+        );
+        assert_eq!(
             resolve_markdown_file_link("docs/plan.md#overview", Some("/repo/project")),
             Some("/repo/project/docs/plan.md".to_string())
+        );
+        assert_eq!(
+            resolve_markdown_file_link("docs/my%20plan.md", Some("/repo/project")),
+            Some("/repo/project/docs/my plan.md".to_string())
+        );
+        assert_eq!(
+            resolve_markdown_file_link("Perch%C3%A9.md", Some("/repo/project")),
+            Some("/repo/project/Perché.md".to_string())
         );
         assert_eq!(resolve_markdown_file_link("docs/plan.md", None), None);
         assert_eq!(

@@ -76,19 +76,32 @@ function settleRunningToolCalls(
   });
 }
 
-function resolveLocalMarkdownHref(href: string, baseCwd?: string): string | null {
+function safeDecodePath(value: string): string {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
+}
+
+export function resolveLocalMarkdownHref(href: string, baseCwd?: string): string | null {
   const trimmed = href.trim();
-  if (trimmed.toLowerCase().startsWith('file://') || trimmed.startsWith('/')) {
+  if (trimmed.toLowerCase().startsWith('file://')) {
     return trimmed;
+  }
+
+  const hashIdx = trimmed.indexOf('#');
+  const rawPath = hashIdx === -1 ? trimmed : trimmed.slice(0, hashIdx);
+  const fragment = hashIdx === -1 ? '' : trimmed.slice(hashIdx);
+  const decodedPath = safeDecodePath(rawPath);
+
+  if (decodedPath.startsWith('/')) {
+    return `${decodedPath}${fragment}`;
   }
   if (!baseCwd) return null;
 
-  const hashIdx = trimmed.indexOf('#');
-  const relPart = hashIdx === -1 ? trimmed : trimmed.slice(0, hashIdx);
-  const fragment = hashIdx === -1 ? '' : trimmed.slice(hashIdx);
-
   const stack = baseCwd.split('/').filter(Boolean);
-  for (const segment of relPart.split('/')) {
+  for (const segment of decodedPath.split('/')) {
     if (!segment || segment === '.') continue;
     if (segment === '..') {
       stack.pop();

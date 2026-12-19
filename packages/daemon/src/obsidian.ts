@@ -222,26 +222,35 @@ export async function openInObsidian(
     vaultFile = path.relative(realVaultPath, realPath).split(path.sep).join('/');
     imported = false;
   } else {
-    let folder = 'Import';
-    let relativeInsideFolder = path.basename(realPath);
-
     if (isInsideDir(realPath, realProjectsRoot)) {
       const relFromProjects = path.relative(realProjectsRoot, realPath);
       const segments = relFromProjects.split(path.sep);
       if (segments.length > 1 && segments[0]) {
-        folder =
+        const folder = sanitizeFolderName(segments[0]);
+        const relativeInsideFolder = segments.slice(1).join('/');
+        vaultFile = `Progetti/${folder}/${relativeInsideFolder}`;
+      } else {
+        const folder =
           typeof req.project === 'string' && req.project.trim()
             ? sanitizeFolderName(req.project)
-            : sanitizeFolderName(segments[0]);
-        relativeInsideFolder = segments.slice(1).join('/');
-      } else if (typeof req.project === 'string' && req.project.trim()) {
-        folder = sanitizeFolderName(req.project);
+            : 'Import';
+        vaultFile = `Progetti/${folder}/${path.basename(realPath)}`;
       }
-    } else if (typeof req.project === 'string' && req.project.trim()) {
-      folder = sanitizeFolderName(req.project);
+    } else if (isInsideDir(realPath, realHome)) {
+      const relFromHome = path.relative(realHome, realPath);
+      const homeSegments = relFromHome.split(path.sep).filter(Boolean);
+      const sanitizedSegments = homeSegments.map((seg, idx) =>
+        idx < homeSegments.length - 1 ? sanitizeFolderName(seg) : seg,
+      );
+      vaultFile = `Progetti/Import/${sanitizedSegments.join('/')}`;
+    } else {
+      const folder =
+        typeof req.project === 'string' && req.project.trim()
+          ? sanitizeFolderName(req.project)
+          : 'Import';
+      vaultFile = `Progetti/${folder}/${path.basename(realPath)}`;
     }
 
-    vaultFile = `Progetti/${folder}/${relativeInsideFolder}`;
     const destFile = path.join(realVaultPath, ...vaultFile.split('/'));
     await fs.mkdir(path.dirname(destFile), { recursive: true });
     try {

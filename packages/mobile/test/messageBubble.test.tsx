@@ -6,6 +6,7 @@ import {
   isLocalMarkdownLink,
   safeUrlTransform,
 } from '../src/components/MessageBubble';
+import { resolveLocalMarkdownHref } from '../src/screens/ChatScreen';
 
 function assistantMessage(text: string): ChatMessage {
   return {
@@ -106,5 +107,21 @@ describe('MessageBubble clickable Obsidian & markdown links', () => {
 
     expect(screen.queryByRole('link', { name: 'Bad' })).not.toBeInTheDocument();
     expect(onOpenLink).not.toHaveBeenCalled();
+  });
+
+  it('resolves and percent-decodes local markdown paths while keeping file:// URIs intact', () => {
+    expect(
+      resolveLocalMarkdownHref('docs/Perch%C3%A9.md#sec', '/home/u/Progetti/shellgui'),
+    ).toBe('/home/u/Progetti/shellgui/docs/Perché.md#sec');
+    expect(
+      resolveLocalMarkdownHref('/home/u/Obsidian%20Vault/plan.md', '/home/u/Progetti/shellgui'),
+    ).toBe('/home/u/Obsidian Vault/plan.md');
+    expect(
+      resolveLocalMarkdownHref('../shared/README.md', '/home/u/Progetti/shellgui'),
+    ).toBe('/home/u/Progetti/shared/README.md');
+    expect(
+      resolveLocalMarkdownHref('file:///home/u/Obsidian%20Vault/plan.md#L1', '/home/u/Progetti'),
+    ).toBe('file:///home/u/Obsidian%20Vault/plan.md#L1');
+    expect(resolveLocalMarkdownHref('docs/guide.md')).toBeNull();
   });
 });

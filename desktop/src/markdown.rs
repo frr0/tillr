@@ -369,6 +369,39 @@ fn link_at_char_index(links: &[LinkSpan], idx: usize) -> Option<&str> {
         .map(|span| span.url.as_str())
 }
 
+fn find_link_close_paren(chars: &[char], start: usize) -> Option<usize> {
+    let mut depth = 1usize;
+    let mut in_angle = false;
+    let mut i = start;
+    while i < chars.len() {
+        let ch = chars[i];
+        if i == start && ch == '<' {
+            in_angle = true;
+            i += 1;
+            continue;
+        }
+        if in_angle {
+            if ch == '>' {
+                in_angle = false;
+            }
+            i += 1;
+            continue;
+        }
+        match ch {
+            '(' => depth += 1,
+            ')' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(i);
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    None
+}
+
 fn try_match_autolink(chars: &[char], start: usize) -> Option<usize> {
     const SCHEMES: [&str; 4] = ["obsidian://", "https://", "http://", "file://"];
     if start > 0 && chars[start - 1].is_alphanumeric() {
@@ -533,13 +566,16 @@ fn append_inline(
             && let Some(close_bracket) = (i + 1..len).find(|&j| chars[j] == ']')
             && close_bracket + 1 < len
             && chars[close_bracket + 1] == '('
-            && let Some(close_paren) = (close_bracket + 2..len).find(|&j| chars[j] == ')')
+            && let Some(close_paren) = find_link_close_paren(chars, close_bracket + 2)
         {
             flush(job, &mut buf);
             let label: String = chars[i + 1..close_bracket].iter().collect();
-            let url: String = chars[close_bracket + 2..close_paren]
-                .iter()
-                .collect::<String>()
+            let raw_url: String = chars[close_bracket + 2..close_paren].iter().collect();
+            let trimmed_url = raw_url.trim();
+            let url = trimmed_url
+                .strip_prefix('<')
+                .and_then(|s| s.strip_suffix('>'))
+                .unwrap_or(trimmed_url)
                 .trim()
                 .to_string();
             let mut fmt = style.format();
@@ -623,7 +659,8 @@ fn render_inline_label(ui: &mut Ui, mut job: LayoutJob, links: &[LinkSpan]) -> O
     job.wrap.max_width = ui.available_width().max(1.0);
     let galley = ui.fonts(|f| f.layout_job(job));
     let (rect, resp) = ui.allocate_exact_size(galley.size(), Sense::click());
-    ui.painter().galley(rect.min, galley.clone(), theme::TEXT_BODY);
+    ui.painter()
+        .galley(rect.min, galley.clone(), theme::TEXT_BODY);
 
     let link_at = |pos: Pos2| {
         let local = pos - rect.min;
@@ -755,11 +792,8 @@ fn render_table(
                         (galley, links)
                     })
                     .collect();
-                let row_h = galleys
-                    .iter()
-                    .map(|(g, _)| g.size().y)
-                    .fold(0.0, f32::max)
-                    + 2.0 * PAD_Y;
+                let row_h =
+                    galleys.iter().map(|(g, _)| g.size().y).fold(0.0, f32::max) + 2.0 * PAD_Y;
                 let (rect, _) = ui.allocate_exact_size(Vec2::new(table_w, row_h), Sense::hover());
                 let painter = ui.painter().clone();
                 top.get_or_insert(rect.min);
@@ -1008,7 +1042,8 @@ pub fn render_markdown(ui: &mut Ui, md: &str) -> Option<MarkdownAction> {
                                             )
                                             .clicked()
                                             {
-                                                action = Some(MarkdownAction::CopyCode(code.clone()));
+                                                action =
+                                                    Some(MarkdownAction::CopyCode(code.clone()));
                                             }
                                         },
                                     );
@@ -1126,8 +1161,12 @@ mod tests {
         assert_eq!(links.len(), 2);
 
         let chars: Vec<char> = job.text.chars().collect();
-        let label1: String = chars[links[0].start_char..links[0].end_char].iter().collect();
-        let label2: String = chars[links[1].start_char..links[1].end_char].iter().collect();
+        let label1: String = chars[links[0].start_char..links[0].end_char]
+            .iter()
+            .collect();
+        let label2: String = chars[links[1].start_char..links[1].end_char]
+            .iter()
+            .collect();
         assert_eq!(label1, "la nota");
         assert_eq!(
             links[0].url,
@@ -1155,9 +1194,15 @@ mod tests {
         assert_eq!(links.len(), 3);
 
         let chars: Vec<char> = job.text.chars().collect();
-        let rendered0: String = chars[links[0].start_char..links[0].end_char].iter().collect();
-        let rendered1: String = chars[links[1].start_char..links[1].end_char].iter().collect();
-        let rendered2: String = chars[links[2].start_char..links[2].end_char].iter().collect();
+        let rendered0: String = chars[links[0].start_char..links[0].end_char]
+            .iter()
+            .collect();
+        let rendered1: String = chars[links[1].start_char..links[1].end_char]
+            .iter()
+            .collect();
+        let rendered2: String = chars[links[2].start_char..links[2].end_char]
+            .iter()
+            .collect();
         assert_eq!(
             rendered0,
             "obsidian://open?vault=Obsidian%20Vault&file=test.md"
@@ -1175,5 +1220,24 @@ mod tests {
         let (_, links) = build_inline_job(text, 14.0, theme::TEXT_BODY);
         assert_eq!(links.len(), 1);
         assert_eq!(links[0].url, "https://example.com");
+    }
+
+    #[test]
+    fn markdown_links_support_balanced_parens_and_angle_brackets() {
+        let text = "Vedi [Foo](https://en.wikipedia.org/wiki/Foo_(bar)) e [plan](<my plan.md>).";
+        let (job, links) = build_inline_job(text, 14.0, theme::TEXT_BODY);
+        assert_eq!(links.len(), 2);
+
+        let chars: Vec<char> = job.text.chars().collect();
+        let label0: String = chars[links[0].start_char..links[0].end_char]
+            .iter()
+            .collect();
+        let label1: String = chars[links[1].start_char..links[1].end_char]
+            .iter()
+            .collect();
+        assert_eq!(label0, "Foo");
+        assert_eq!(links[0].url, "https://en.wikipedia.org/wiki/Foo_(bar)");
+        assert_eq!(label1, "plan");
+        assert_eq!(links[1].url, "my plan.md");
     }
 }
