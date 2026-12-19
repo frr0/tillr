@@ -2697,9 +2697,6 @@ fn draw_chat_messages(app: &mut HelmApp, ui: &mut Ui) {
                             }
                         } else if app.show_home_commands {
                             ui.add_space(8.0);
-                            let home_send_will_insert = app.active_cwd().trim().is_empty()
-                                || app.pending_initial_message.is_some()
-                                || app.opening_session;
                             ui.horizontal(|ui| {
                                 ui.spacing_mut().item_spacing.x = 0.0;
                                 if picker_pad > 0.0 {
@@ -2714,7 +2711,7 @@ fn draw_chat_messages(app: &mut HelmApp, ui: &mut Ui) {
                                             ui,
                                             ui.id().with("home_quick_commands_card"),
                                             app.home_agent,
-                                            home_send_will_insert,
+                                            true,
                                         );
                                     },
                                 );
@@ -3898,7 +3895,8 @@ fn draw_composer(app: &mut HelmApp, ui: &mut Ui) {
                                     "Switch model (m / Ctrl+M)"
                                 })
                         })
-                        .inner;
+                        .inner
+                        .on_disabled_hover_text("Locked while turn is running");
                     ui.ctx()
                         .data_mut(|d| d.insert_temp(model_id, model_resp.rect));
                     if !is_running && model_resp.hovered() {
@@ -3929,7 +3927,8 @@ fn draw_composer(app: &mut HelmApp, ui: &mut Ui) {
                                 },
                             )
                         })
-                        .inner;
+                        .inner
+                        .on_disabled_hover_text("Locked while turn is running");
                     if opts_resp.clicked() && can_toggle_opts {
                         app.show_chat_options = !app.show_chat_options;
                         if app.show_chat_options {
@@ -4168,6 +4167,23 @@ fn draw_composer(app: &mut HelmApp, ui: &mut Ui) {
                                             if app.focus_composer {
                                                 resp.request_focus();
                                                 app.focus_composer = false;
+                                            }
+                                            if app.composer_cursor_to_end {
+                                                if let Some(mut state) =
+                                                    egui::text_edit::TextEditState::load(
+                                                        ui.ctx(),
+                                                        resp.id,
+                                                    )
+                                                {
+                                                    let end = egui::text::CCursor::new(
+                                                        app.composer.chars().count(),
+                                                    );
+                                                    state.cursor.set_char_range(Some(
+                                                        egui::text::CCursorRange::one(end),
+                                                    ));
+                                                    state.store(ui.ctx(), resp.id);
+                                                }
+                                                app.composer_cursor_to_end = false;
                                             }
                                             if app.unfocus_composer {
                                                 resp.surrender_focus();
@@ -5838,16 +5854,21 @@ fn draw_modals(app: &mut HelmApp, ctx: &egui::Context) {
 
                                     if editing_active {
                                         let s = app.active_session.as_ref().unwrap().clone();
+                                        let is_running = s.status == SessionStatus::Running;
                                         let view = active_session_options_view(&s);
-                                        let out = draw_unified_options_card(
-                                            ui,
-                                            ui.id().with("ext_modal_active_card"),
-                                            ext.agent,
-                                            &view,
-                                            ext_data.as_ref(),
-                                            active_toggling,
-                                            ext_error,
-                                        );
+                                        let out = ui
+                                            .add_enabled_ui(!is_running, |ui| {
+                                                draw_unified_options_card(
+                                                    ui,
+                                                    ui.id().with("ext_modal_active_card"),
+                                                    ext.agent,
+                                                    &view,
+                                                    ext_data.as_ref(),
+                                                    active_toggling,
+                                                    ext_error,
+                                                )
+                                            })
+                                            .inner;
                                         if out.retry_extensions {
                                             retry_extensions = true;
                                         }
