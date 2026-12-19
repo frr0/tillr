@@ -45,9 +45,9 @@ interface ChatScreenProps {
   initialImages?: ImageAttachment[];
   /** Called once the initial prompt/images have been dispatched so remounts do not re-send them. */
   onInitialPromptConsumed?: () => void;
-  /** Continue this chat with the other agent/subscription, passing the handoff prompt. */
   /** Starts an empty chat with the same agent in the same folder. */
   onNewChatHere?: () => Promise<void>;
+  /** Continue this chat with the other agent/subscription, passing the handoff prompt. */
   onHandoff?: (target: AgentType, prompt: string) => Promise<void>;
 }
 
