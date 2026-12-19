@@ -33,7 +33,7 @@ export function parseAgyModels(output: string): ModelOption[] {
     if (!model) {
       model = {
         value,
-        label: variant ? label.replace(/\s*\((?:low|medium|high|xhigh|max)\)\s*$/i, '') : label.trim(),
+        label: variant ? label.replace(/\s*\((?:low|medium|high|xhigh|max)\)\s*$/i, '').trim() : label.trim(),
         group: value.startsWith('claude-') ? 'Claude' : 'Gemini',
         efforts: [],
       };

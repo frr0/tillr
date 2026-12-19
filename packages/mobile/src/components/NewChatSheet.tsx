@@ -676,7 +676,7 @@ export function NewChatSheet({
                   setPreset('custom');
                 }}
                 disabled={efforts.length === 0}
-                  className={pillClass(Boolean(activeEffort))}
+                className={pillClass(Boolean(activeEffort))}
               >
                 Effort: {effortLabel(activeEffort)}
               </button>

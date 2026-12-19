@@ -12,7 +12,9 @@ export function cycleEffort(
   cur: EffortLevel | undefined,
   efforts: EffortLevel[],
 ): EffortLevel | undefined {
-  return cur ? efforts[efforts.indexOf(cur) + 1 || efforts.length] : efforts[0];
+  if (!cur) return efforts[0];
+  const index = efforts.indexOf(cur);
+  return index === -1 ? undefined : efforts[index + 1];
 }
 
 export function effortLabel(effort: EffortLevel | undefined): string {

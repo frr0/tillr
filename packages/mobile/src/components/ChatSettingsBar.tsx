@@ -321,13 +321,10 @@ export function ChatSettingsBar({
     onError(null);
     try {
       const saved = await client.updateSession(sessionId, changes);
-      if ('model' in saved) setModel(saved.model);
+      // The response holds every setting; a missing model or effort means "default".
+      setModel(saved.model);
+      setEffort(saved.effort);
       if (typeof saved.chrome === 'boolean') setChrome(saved.chrome);
-      if ('effort' in saved) {
-        setEffort(saved.effort);
-      } else if ('effort' in changes) {
-        setEffort(changes.effort ?? undefined);
-      }
       if (typeof saved.disableSkills === 'boolean') {
         setDisableSkills(saved.disableSkills);
       } else if (typeof changes.disableSkills === 'boolean') {

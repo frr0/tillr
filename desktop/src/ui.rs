@@ -6173,7 +6173,9 @@ fn draw_launch_options_bar(
                     Some(e) => format!("Effort: {}", e.label()),
                     None => "Effort: Auto".to_string(),
                 };
-                if pill_button(ui, &effort_lbl, effort.is_some()) {
+                if pill_button(ui, &effort_lbl, effort.is_some())
+                    && !opts.efforts_for(agent).is_empty()
+                {
                     opts.effort = EffortLevel::cycle_next(effort, opts.efforts_for(agent));
                     opts.preset = LaunchPreset::Custom;
                 }

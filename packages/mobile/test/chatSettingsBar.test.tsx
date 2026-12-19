@@ -55,13 +55,19 @@ describe('ChatSettingsBar', () => {
   });
 
   it('goes back to the default model mid-chat', async () => {
-    const { updateSession } = setup('agy', false, undefined, { initialModel: 'helium' });
+    const { updateSession } = setup('agy', false, undefined, {
+      initialModel: 'helium',
+      initialEffort: 'xhigh',
+    });
     updateSession.mockResolvedValue({ chrome: false });
 
     fireEvent.click(screen.getByRole('button', { name: 'Model: helium' }));
     fireEvent.click(await screen.findByRole('button', { name: /default model \(auto\)/i }));
 
     expect(updateSession).toHaveBeenCalledWith('s1', { model: null });
+    // The daemon omits cleared settings from the response.
+    expect(await screen.findByRole('button', { name: 'Model: Default model' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Effort: Auto' })).toBeInTheDocument();
   });
 
   it('cycles only the efforts offered by the selected model', async () => {
