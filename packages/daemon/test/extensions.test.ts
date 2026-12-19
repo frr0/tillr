@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AgyAdapter } from '../src/adapters/agyAdapter.js';
 import { ClaudeAdapter } from '../src/adapters/claudeAdapter.js';
 import {
@@ -20,7 +20,12 @@ function makeTempHome(): string {
   return dir;
 }
 
+beforeEach(() => {
+  vi.stubEnv('ENABLE_CLAUDEAI_MCP_SERVERS', undefined);
+});
+
 afterEach(() => {
+  vi.unstubAllEnvs();
   while (tmpDirs.length > 0) {
     const dir = tmpDirs.pop()!;
     fs.rmSync(dir, { recursive: true, force: true });

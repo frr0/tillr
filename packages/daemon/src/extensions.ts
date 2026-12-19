@@ -37,7 +37,7 @@ export const CLAUDE_AI_CONNECTORS_ID = 'claude.ai';
 const CONNECTORS_ENV = 'ENABLE_CLAUDEAI_MCP_SERVERS';
 
 function settingsEnv(settings: Record<string, unknown>): Record<string, unknown> {
-  return settings.env && typeof settings.env === 'object'
+  return settings.env && typeof settings.env === 'object' && !Array.isArray(settings.env)
     ? (settings.env as Record<string, unknown>)
     : {};
 }
@@ -45,7 +45,7 @@ function settingsEnv(settings: Record<string, unknown>): Record<string, unknown>
 /** Off unless explicitly enabled: the connectors add about 14k tokens to every request. */
 function connectorsEnabled(settings: Record<string, unknown>): boolean {
   const value = settingsEnv(settings)[CONNECTORS_ENV] ?? process.env[CONNECTORS_ENV];
-  return String(value ?? 'false').toLowerCase() === 'true' || value === '1';
+  return ['true', '1'].includes(String(value).toLowerCase());
 }
 
 /**

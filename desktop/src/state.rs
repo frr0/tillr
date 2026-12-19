@@ -188,8 +188,8 @@ pub struct ActiveSession {
     pub safe_mode: bool,
     pub enabled_mcps: Option<Vec<String>>,
     pub last_seq: u64,
-    /// Seq of the user message replayed when a chat is reopened mid-turn.
-    pub resume_user_seq: u64,
+    /// Seq of the user message replayed when a chat is reopened mid-turn, `None` if it was idle.
+    pub resume_user_seq: Option<u64>,
 }
 
 #[derive(Debug, Clone)]
@@ -1866,7 +1866,8 @@ impl HelmApp {
                             safe_mode: resp.safe_mode.unwrap_or(false),
                             enabled_mcps: resp.enabled_mcps,
                             last_seq: since_seq,
-                            resume_user_seq: since_seq + 1,
+                            resume_user_seq: (resp.status == SessionStatus::Running)
+                                .then_some(since_seq + 1),
                         });
                         if let Some(s) = &self.active_session {
                             // Keep the terminal opened on the home screen for this folder.
@@ -2337,7 +2338,7 @@ pub fn apply_stream_event(
             }
             // Mid-turn reopen: history already holds this prompt plus the partial reply, with one
             // assistant entry per content block. Drop the whole tail, the replay rebuilds it.
-            let is_resume_replay = session.is_none_or(|s| s.resume_user_seq == ev.seq);
+            let is_resume_replay = session.is_none_or(|s| s.resume_user_seq == Some(ev.seq));
             let last_user = messages.iter().rposition(|m| m.role == MessageRole::User);
             if let Some(idx) = last_user.filter(|&i| {
                 is_resume_replay && normalize_user_text_for_dedup(&messages[i].text) == ev_norm
@@ -2728,8 +2729,8 @@ mod tests {
         assert_eq!(msgs[1].text, "done");
     }
 
-    #[test]
-    fn mid_turn_replay_replaces_every_partial_assistant_block() {
+    /// Replays "question" + "full reply" from seq 1 over a history with a three-block reply.
+    fn replay_over_history(resume_user_seq: Option<u64>) -> Vec<String> {
         let message = |role: MessageRole, text: &str| ChatMessage {
             id: text.into(),
             role,
@@ -2747,6 +2748,22 @@ mod tests {
             message(MessageRole::Assistant, "block 2"),
             message(MessageRole::Assistant, "block 3"),
         ];
+        let mut session = ActiveSession {
+            session_id: "s1".into(),
+            agent: AgentType::Claude,
+            cwd: "/tmp".into(),
+            conversation_id: None,
+            title: String::new(),
+            status: SessionStatus::Running,
+            model: None,
+            chrome: false,
+            effort: None,
+            disable_skills: false,
+            safe_mode: false,
+            enabled_mcps: None,
+            last_seq: 0,
+            resume_user_seq,
+        };
         let mut start_new = true;
         for (seq, event) in [
             StreamEventPayload::UserMessage {
@@ -2762,7 +2779,7 @@ mod tests {
         {
             apply_stream_event(
                 &mut msgs,
-                None,
+                Some(&mut session),
                 &mut start_new,
                 &SequencedEvent {
                     seq: seq as u64 + 1,
@@ -2771,8 +2788,26 @@ mod tests {
                 },
             );
         }
-        let texts: Vec<_> = msgs.iter().map(|m| m.text.as_str()).collect();
-        assert_eq!(texts, ["question", "full reply"]);
+        msgs.into_iter().map(|m| m.text).collect()
+    }
+
+    #[test]
+    fn mid_turn_replay_replaces_every_partial_assistant_block() {
+        assert_eq!(replay_over_history(Some(1)), ["question", "full reply"]);
+    }
+
+    #[test]
+    fn repeated_prompt_outside_a_resume_keeps_the_previous_reply() {
+        let expected = [
+            "question",
+            "block 1",
+            "block 2",
+            "block 3",
+            "question",
+            "full reply",
+        ];
+        assert_eq!(replay_over_history(None), expected);
+        assert_eq!(replay_over_history(Some(9)), expected);
     }
 
     #[tokio::test]
@@ -2913,7 +2948,7 @@ mod tests {
             safe_mode: false,
             enabled_mcps: None,
             last_seq: 1,
-            resume_user_seq: 2,
+            resume_user_seq: None,
         });
 
         app.composer = "follow up".into();
@@ -2997,7 +3032,7 @@ mod tests {
             safe_mode: false,
             enabled_mcps: None,
             last_seq: 1,
-            resume_user_seq: 2,
+            resume_user_seq: None,
         });
 
         app.composer = "urgent change".into();
