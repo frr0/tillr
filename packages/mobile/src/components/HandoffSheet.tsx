@@ -85,7 +85,7 @@ export function HandoffSheet({
                 key={candidate}
                 type="button"
                 onClick={() => setTarget(candidate)}
-                aria-label={meta.label}
+                aria-label={`${meta.label}, ${agentSubscription(candidate)}`}
                 className="w-full min-h-[60px] flex items-center gap-3.5 px-4 py-3 text-left hover:bg-white/[0.04] active:bg-white/[0.06] transition-colors"
               >
                 <span
@@ -141,6 +141,7 @@ export function HandoffSheet({
               value={nextRequest}
               onChange={(e) => setNextRequest(e.target.value)}
               rows={3}
+              disabled={busy}
               placeholder="e.g. continue the task, run the tests…"
               className="w-full resize-none rounded-xl bg-[#171715] border border-white/[0.08] px-3.5 py-2.5 text-sm text-[#f4f3ee] placeholder:text-zinc-600 focus:outline-none focus:border-[#d97757]/60"
             />

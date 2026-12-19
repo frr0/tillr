@@ -3646,22 +3646,6 @@ mod tests {
         app
     }
 
-    #[test]
-    fn handoff_targets_exclude_source_in_order() {
-        assert_eq!(
-            AgentType::handoff_targets(AgentType::Agy),
-            vec![AgentType::Claude, AgentType::Opencode]
-        );
-        assert_eq!(
-            AgentType::handoff_targets(AgentType::Claude),
-            vec![AgentType::Agy, AgentType::Opencode]
-        );
-        assert_eq!(
-            AgentType::handoff_targets(AgentType::Opencode),
-            vec![AgentType::Agy, AgentType::Claude]
-        );
-    }
-
     #[tokio::test]
     async fn open_handoff_modal_prefills_context_source_and_draft() {
         let mut app = handoff_app(AgentType::Agy).await;

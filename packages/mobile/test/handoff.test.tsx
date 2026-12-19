@@ -115,8 +115,8 @@ describe('ChatScreen handoff', () => {
     expect(onHandoff).not.toHaveBeenCalled();
 
     // Only the other harnesses are listed, with their subscription subtitles.
-    expect(screen.getByRole('button', { name: 'Antigravity' })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'OpenCode' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /^Antigravity,/ })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /^OpenCode,/ })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Claude Code' })).not.toBeInTheDocument();
     expect(screen.getByText('Google Antigravity · Gemini subscription')).toBeInTheDocument();
     expect(screen.getByText('OpenCode free · GitHub Copilot')).toBeInTheDocument();
@@ -124,7 +124,7 @@ describe('ChatScreen handoff', () => {
     expect(screen.queryByRole('button', { name: 'Continue with claude' })).not.toBeInTheDocument();
 
     // Choosing a harness moves to step 2 with the summary and next-request field.
-    fireEvent.click(screen.getByRole('button', { name: 'Antigravity' }));
+    fireEvent.click(screen.getByRole('button', { name: /^Antigravity,/ }));
     expect(screen.getByRole('heading', { name: 'Continue with Antigravity' })).toBeInTheDocument();
     const preview = screen.getByTestId('handoff-context-preview');
     expect(preview).toHaveTextContent('fix the bug');
@@ -136,7 +136,7 @@ describe('ChatScreen handoff', () => {
     // Going back keeps the typed request, then choosing again returns to step 2.
     fireEvent.click(screen.getByRole('button', { name: /Choose another harness/i }));
     expect(screen.queryByRole('button', { name: 'Continue with Antigravity' })).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: 'Antigravity' }));
+    fireEvent.click(screen.getByRole('button', { name: /^Antigravity,/ }));
     expect(screen.getByLabelText(/Your next request/i)).toHaveValue('run the tests');
 
     fireEvent.click(screen.getByRole('button', { name: 'Continue with Antigravity' }));
@@ -174,8 +174,8 @@ describe('ChatScreen handoff', () => {
     expect(buttons).toHaveLength(2); // header button + limit banner
     fireEvent.click(buttons[1]);
     expect(screen.getByRole('dialog')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Antigravity' })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'OpenCode' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /^Antigravity,/ })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /^OpenCode,/ })).toBeInTheDocument();
     expect(onHandoff).not.toHaveBeenCalled();
   });
 
@@ -198,8 +198,8 @@ describe('ChatScreen handoff', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Continue with another subscription' }));
     // From opencode the choices are agy and claude.
-    expect(screen.getByRole('button', { name: 'Claude Code' })).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: 'Claude Code' }));
+    expect(screen.getByRole('button', { name: /^Claude Code,/ })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /^Claude Code,/ }));
     fireEvent.click(screen.getByRole('button', { name: 'Continue with Claude Code' }));
     await waitFor(() => expect(onHandoff).toHaveBeenCalledTimes(1));
     const [target, prompt] = onHandoff.mock.calls[0];
@@ -226,7 +226,7 @@ describe('ChatScreen handoff', () => {
     );
     expect(screen.queryByText(/out of credits\. Continue/i)).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Continue with another subscription' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Claude Code' }));
+    fireEvent.click(screen.getByRole('button', { name: /^Claude Code,/ }));
     fireEvent.click(screen.getByRole('button', { name: 'Continue with Claude Code' }));
     expect(await screen.findByText('claude not installed')).toBeInTheDocument();
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
