@@ -5,6 +5,7 @@ import path from 'node:path';
 import type { AgentType, ImageAttachment, QuestionOption, StreamEventPayload } from '@shellgui/shared';
 import { NdjsonLineSplitter } from './ndjsonLineSplitter.js';
 import type { AgentProcess } from './types.js';
+import { parseStopHookUsage, readAgyUsage, recordClaudeLimits } from '../usageLine.js';
 
 function stringifyContent(content: unknown): string {
   if (typeof content === 'string') return content;
@@ -72,6 +73,9 @@ export function spawnStreamJsonProcess(
   let stderrBuf = '';
   let lastUserText = '';
   let lastAgyTextStepIndex: number | null = null;
+  let turnStartMs = 0;
+  let turnUsage: string | undefined;
+  let pendingTurnEnd: Promise<void> | null = null;
 
   const emittedAgyTools = new Set<string>();
 
@@ -233,7 +237,21 @@ export function spawnStreamJsonProcess(
       sawTextDelta = false;
       sawThinkingDelta = false;
       lastAgyTextStepIndex = null;
-      emit({ type: 'turn_complete', conversationId: cid, costUsd: undefined });
+      const completeTurn = (usage?: string) =>
+        emit({
+          type: 'turn_complete',
+          conversationId: cid,
+          costUsd: undefined,
+          ...(usage ? { usage } : {}),
+        });
+      if (cid) {
+        pendingTurnEnd = readAgyUsage(cid, turnStartMs).then((usage) => {
+          pendingTurnEnd = null;
+          completeTurn(usage);
+        });
+      } else {
+        completeTurn();
+      }
       return true;
     }
 
@@ -244,6 +262,16 @@ export function spawnStreamJsonProcess(
     if (handleAgyEvent(obj)) return;
 
     const type = obj.type;
+
+    if (type === 'rate_limit_event') {
+      void recordClaudeLimits(obj.rate_limit_info);
+      return;
+    }
+
+    if (type === 'system' && obj.subtype === 'informational') {
+      turnUsage = parseStopHookUsage(obj.content) ?? turnUsage;
+      return;
+    }
 
     if (type === 'system' && (obj.subtype === 'init' || typeof obj.session_id === 'string')) {
       const sid = String(obj.session_id ?? obj.conversation_id ?? '');
@@ -353,7 +381,9 @@ export function spawnStreamJsonProcess(
         type: 'turn_complete',
         conversationId: convId,
         costUsd: typeof obj.total_cost_usd === 'number' ? obj.total_cost_usd : undefined,
+        ...(turnUsage ? { usage: turnUsage } : {}),
       });
+      turnUsage = undefined;
     }
   };
 
@@ -396,7 +426,12 @@ export function spawnStreamJsonProcess(
       const msg = stderrBuf.trim() || `${binary} exited with code ${code}`;
       emit({ type: 'error', message: msg });
     }
-    for (const cb of exitListeners) cb(code, signal);
+    const notifyExit = () => {
+      for (const cb of exitListeners) cb(code, signal);
+    };
+    // Keep turn_complete before the exit notification.
+    if (pendingTurnEnd) void pendingTurnEnd.then(notifyExit);
+    else notifyExit();
   });
 
   const pruneOldUploads = (dir: string, maxAgeMs = 24 * 60 * 60 * 1000) => {
@@ -440,6 +475,8 @@ export function spawnStreamJsonProcess(
     sendUserMessage(text: string, images?: ImageAttachment[]) {
       if (closed || child.stdin.destroyed || child.stdin.writableEnded) return;
       lastUserText = text;
+      turnStartMs = Date.now();
+      turnUsage = undefined;
       resetTurnTextState();
       if (protocol === 'agy' && (!images || images.length === 0) && AGY_CLI_SLASH_CMD.test(text.trim())) {
         runAgyOneShotSlash(text.trim());

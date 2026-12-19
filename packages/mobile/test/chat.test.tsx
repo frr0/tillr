@@ -310,8 +310,9 @@ describe('ChatScreen', () => {
     mock.emit({ seq: 2, timestamp: '2026-12-17T10:00:01Z', event: { type: 'tool_use', id: 't1', name: 'Bash', input: { command: 'git status' } } });
     mock.emit({ seq: 3, timestamp: '2026-12-17T10:00:02Z', event: { type: 'tool_result', id: 't1', output: 'clean' } });
     mock.emit({ seq: 4, timestamp: '2026-12-17T10:00:03Z', event: { type: 'text_delta', text: 'Second step narration.' } });
-    mock.emit({ seq: 5, timestamp: '2026-12-17T10:00:04Z', event: { type: 'turn_complete', conversationId: 'c-1' } });
+    mock.emit({ seq: 5, timestamp: '2026-12-17T10:00:04Z', event: { type: 'turn_complete', conversationId: 'c-1', usage: 'opus 100% | 12K eq' } });
 
+    expect(screen.getByText('opus 100% | 12K eq')).toBeInTheDocument();
     const first = screen.getByText('First step narration.');
     const toolBtn = screen.getByRole('button', { name: /Bash/i });
     const second = screen.getByText('Second step narration.');

@@ -213,7 +213,13 @@ export function ChatScreen({
           startNewAssistantRef.current = true;
           onTurnComplete?.();
           // Safety net: settle any still-running tool cards across assistant messages
-          setMessages((prev) => settleRunningToolCalls(prev, 'done'));
+          const { usage } = ev;
+          setMessages((prev) => {
+            const settled = settleRunningToolCalls(prev, 'done');
+            const last = settled[settled.length - 1];
+            if (!usage || last?.role !== 'assistant') return settled;
+            return [...settled.slice(0, -1), { ...last, usage }];
+          });
           return;
         }
 

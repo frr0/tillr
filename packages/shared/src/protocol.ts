@@ -77,6 +77,8 @@ export interface ChatMessage {
   toolCalls?: ToolCallBlock[];
   parts?: MessagePart[];
   questionOptions?: QuestionOption[];
+  /** One-line usage summary of the turn that ended with this reply. */
+  usage?: string;
   createdAt: string;
 }
 
@@ -88,7 +90,7 @@ export type StreamEventPayload =
   | { type: 'tool_use'; id: string; name: string; input: unknown }
   | { type: 'tool_result'; id: string; output: string; isError?: boolean }
   | { type: 'question_options'; options: QuestionOption[] }
-  | { type: 'turn_complete'; conversationId?: string; costUsd?: number }
+  | { type: 'turn_complete'; conversationId?: string; costUsd?: number; usage?: string }
   | { type: 'error'; message: string }
   | { type: 'status_change'; status: 'running' | 'idle' }
   | { type: 'queue_updated'; queue: QueuedMessage[] };

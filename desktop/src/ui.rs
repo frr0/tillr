@@ -2930,6 +2930,13 @@ fn draw_chat_messages(app: &mut HelmApp, ui: &mut Ui) {
                                     });
                                 }
 
+                                if let Some(ref usage) = msg.usage {
+                                    ui.add_space(3.0);
+                                    ui.label(
+                                        RichText::new(usage).size(10.5).color(theme::TEXT_DIM),
+                                    );
+                                }
+
                                 // Quick Reply chips (1..9 numbered like LazyHelm!)
                                 if let Some(ref opts) = msg.question_options
                                     && !opts.is_empty()
