@@ -131,6 +131,35 @@ describe('SessionManager', () => {
     sm.shutdownAll();
   });
 
+  it('force-kills every hung process when turns are cancelled in quick succession', async () => {
+    const adapter = new FakeAdapter();
+    const sm = new SessionManager({ claude: adapter, agy: adapter }, { cancelGraceMs: 20 });
+    const { sessionId } = await sm.createSession({ agent: 'claude', cwd: tmpDir });
+
+    sm.sendMessage(sessionId, 'first');
+    const first = adapter.lastProcess!;
+    sm.cancelTurn(sessionId);
+    sm.sendMessage(sessionId, 'second');
+    const second = adapter.lastProcess!;
+    sm.cancelTurn(sessionId);
+    second.triggerExit();
+
+    await new Promise((r) => setTimeout(r, 40));
+    expect(first.killed).toBe(true);
+    expect(second.killed).toBe(false);
+    sm.shutdownAll();
+  });
+
+  it('force-kills cancelled processes still pending at shutdown', async () => {
+    const adapter = new FakeAdapter();
+    const sm = new SessionManager({ claude: adapter, agy: adapter }, { cancelGraceMs: 10_000 });
+    const { sessionId } = await sm.createSession({ agent: 'claude', cwd: tmpDir });
+    sm.sendMessage(sessionId, 'task');
+    sm.cancelTurn(sessionId);
+    sm.shutdownAll();
+    expect(adapter.lastProcess!.killed).toBe(true);
+  });
+
   it('prunes expired idle sessions and enforces maxRunningProcesses', async () => {
     const adapter = new FakeAdapter();
     const sm = new SessionManager(

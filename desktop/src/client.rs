@@ -6,8 +6,9 @@ use reqwest::header::{AUTHORIZATION, HeaderMap, HeaderValue};
 use serde::de::DeserializeOwned;
 use tokio::sync::mpsc;
 use tokio_tungstenite::connect_async;
-use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
+use tokio_tungstenite::tungstenite::{Error as WsError, Message};
 use url::Url;
 
 #[derive(Debug, Clone)]
@@ -23,10 +24,90 @@ pub enum StreamSignal {
         session_id: String,
         event: SequencedEvent,
     },
+    Connected {
+        session_id: String,
+    },
+    /// Transient failure: the stream retries on its own.
+    Reconnecting {
+        session_id: String,
+        reason: String,
+    },
+    /// The stream is gone for good (session lost or credentials rejected).
     Disconnected {
         session_id: String,
         reason: String,
     },
+}
+
+/// Why a single stream connection ended.
+enum StreamEnd {
+    Retry(String),
+    Fatal(String),
+    ReceiverGone,
+}
+
+/// 1.5s growing by 1.5x per attempt up to 10s, same policy as the mobile client.
+fn reconnect_delay(attempt: u32) -> std::time::Duration {
+    let ms = 1500.0 * 1.5_f64.powi(attempt.min(16) as i32);
+    std::time::Duration::from_millis(ms.min(10_000.0) as u64)
+}
+
+/// Runs one stream connection, advancing `last_seq` so the next one resumes without gaps.
+async fn run_stream_once(
+    base_url: &str,
+    token: &str,
+    session_id: &str,
+    last_seq: &mut u64,
+    attempt: &mut u32,
+    emit: &impl Fn(StreamSignal) -> bool,
+) -> StreamEnd {
+    let mut request = match build_ws_url(base_url, session_id, *last_seq)
+        .and_then(|url| Ok(url.into_client_request()?))
+    {
+        Ok(r) => r,
+        Err(err) => return StreamEnd::Fatal(err.to_string()),
+    };
+    if let Ok(val) = format!("Bearer {token}").parse() {
+        request.headers_mut().insert("Authorization", val);
+    }
+
+    let mut stream = match connect_async(request).await {
+        Ok((stream, _)) => stream,
+        Err(WsError::Http(resp)) if matches!(resp.status().as_u16(), 401 | 403) => {
+            return StreamEnd::Fatal(format!("Daemon rejected stream: {}", resp.status()));
+        }
+        Err(err) => return StreamEnd::Retry(format!("WS connect failed: {err}")),
+    };
+    if !emit(StreamSignal::Connected {
+        session_id: session_id.to_string(),
+    }) {
+        return StreamEnd::ReceiverGone;
+    }
+
+    while let Some(msg) = stream.next().await {
+        match msg {
+            Ok(Message::Text(text)) => {
+                // Reset only once data flows, so an accept-then-drop daemon still backs off.
+                *attempt = 0;
+                if let Ok(event) = serde_json::from_str::<SequencedEvent>(&text) {
+                    *last_seq = (*last_seq).max(event.seq);
+                    if !emit(StreamSignal::Event {
+                        session_id: session_id.to_string(),
+                        event,
+                    }) {
+                        return StreamEnd::ReceiverGone;
+                    }
+                }
+            }
+            Ok(Message::Close(Some(frame))) if frame.code == CloseCode::Policy => {
+                return StreamEnd::Fatal(frame.reason.to_string());
+            }
+            Ok(Message::Close(_)) => break,
+            Ok(_) => {}
+            Err(err) => return StreamEnd::Retry(format!("WS error: {err}")),
+        }
+    }
+    StreamEnd::Retry("Stream closed".to_string())
 }
 
 impl DaemonClient {
@@ -364,87 +445,42 @@ impl DaemonClient {
         let token = self.token.clone();
 
         rt.spawn(async move {
-            let notify = |ctx: &Option<egui::Context>| {
-                if let Some(c) = ctx {
-                    c.request_repaint();
+            let emit = |signal: StreamSignal| {
+                let ok = tx.send(signal).is_ok();
+                if let Some(ref ctx) = repaint {
+                    ctx.request_repaint();
                 }
+                ok
             };
-
-            let ws_url = match build_ws_url(&base_url, &session_id, since_seq) {
-                Ok(u) => u,
-                Err(err) => {
-                    let _ = tx.send(StreamSignal::Disconnected {
-                        session_id,
-                        reason: err.to_string(),
-                    });
-                    notify(&repaint);
-                    return;
-                }
-            };
-
-            let mut request = match ws_url.into_client_request() {
-                Ok(r) => r,
-                Err(err) => {
-                    let _ = tx.send(StreamSignal::Disconnected {
-                        session_id,
-                        reason: err.to_string(),
-                    });
-                    notify(&repaint);
-                    return;
-                }
-            };
-
-            if let Ok(val) = format!("Bearer {token}").parse() {
-                request.headers_mut().insert("Authorization", val);
-            }
-
-            let (ws_stream, _) = match connect_async(request).await {
-                Ok(pair) => pair,
-                Err(err) => {
-                    let _ = tx.send(StreamSignal::Disconnected {
-                        session_id,
-                        reason: format!("WS connect failed: {err}"),
-                    });
-                    notify(&repaint);
-                    return;
-                }
-            };
-
-            let (_, mut read) = ws_stream.split();
-            while let Some(msg) = read.next().await {
-                match msg {
-                    Ok(Message::Text(text)) => {
-                        if let Ok(ev) = serde_json::from_str::<SequencedEvent>(&text) {
-                            let ok = tx
-                                .send(StreamSignal::Event {
-                                    session_id: session_id.clone(),
-                                    event: ev,
-                                })
-                                .is_ok();
-                            notify(&repaint);
-                            if !ok {
-                                break;
-                            }
+            let mut last_seq = since_seq;
+            let mut attempt = 0;
+            loop {
+                match run_stream_once(
+                    &base_url,
+                    &token,
+                    &session_id,
+                    &mut last_seq,
+                    &mut attempt,
+                    &emit,
+                )
+                .await
+                {
+                    StreamEnd::ReceiverGone => return,
+                    StreamEnd::Fatal(reason) => {
+                        emit(StreamSignal::Disconnected { session_id, reason });
+                        return;
+                    }
+                    StreamEnd::Retry(reason) => {
+                        if !emit(StreamSignal::Reconnecting {
+                            session_id: session_id.clone(),
+                            reason,
+                        }) {
+                            return;
                         }
                     }
-                    Ok(Message::Close(_)) => {
-                        let _ = tx.send(StreamSignal::Disconnected {
-                            session_id,
-                            reason: "Stream closed".to_string(),
-                        });
-                        notify(&repaint);
-                        return;
-                    }
-                    Ok(_) => {}
-                    Err(err) => {
-                        let _ = tx.send(StreamSignal::Disconnected {
-                            session_id,
-                            reason: format!("WS error: {err}"),
-                        });
-                        notify(&repaint);
-                        return;
-                    }
                 }
+                tokio::time::sleep(reconnect_delay(attempt)).await;
+                attempt += 1;
             }
         })
     }
@@ -476,4 +512,91 @@ pub fn build_notifications_ws_url(base_url: &str) -> Result<String> {
     url.set_path("/api/notifications/stream");
     url.set_query(None);
     Ok(url.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use futures_util::SinkExt;
+    use tokio::net::TcpListener;
+    use tokio_tungstenite::tungstenite::handshake::server::{Request, Response};
+    use tokio_tungstenite::tungstenite::protocol::CloseFrame;
+
+    #[test]
+    fn reconnect_delay_backs_off_up_to_ten_seconds() {
+        assert_eq!(reconnect_delay(0).as_millis(), 1500);
+        assert_eq!(reconnect_delay(1).as_millis(), 2250);
+        assert_eq!(reconnect_delay(50).as_millis(), 10_000);
+    }
+
+    #[tokio::test]
+    async fn stream_resumes_from_last_seq_and_stops_when_session_is_lost() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let mut uris = Vec::new();
+            while uris.len() < 2 {
+                let (tcp, _) = listener.accept().await.unwrap();
+                #[allow(clippy::result_large_err)]
+                let on_request = |req: &Request, resp: Response| {
+                    uris.push(req.uri().to_string());
+                    Ok(resp)
+                };
+                // Local port scanners may hit the listener with plain HTTP: skip them.
+                let Ok(mut ws) = tokio_tungstenite::accept_hdr_async(tcp, on_request).await else {
+                    continue;
+                };
+                if uris.len() == 1 {
+                    let event =
+                        r#"{"seq":7,"timestamp":"t","event":{"type":"text_delta","text":"hi"}}"#;
+                    ws.send(Message::text(event)).await.unwrap();
+                    // Dropped without a close frame, like a daemon crash.
+                } else {
+                    let frame = CloseFrame {
+                        code: CloseCode::Policy,
+                        reason: "Session not found".into(),
+                    };
+                    ws.close(Some(frame)).await.unwrap();
+                    while ws.next().await.is_some() {}
+                }
+            }
+            uris
+        });
+
+        let client = DaemonClient::new(&AppConfig {
+            base_url: format!("http://{addr}"),
+            auth_token: "test".into(),
+            projects_root: None,
+        })
+        .unwrap();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        client.spawn_stream(&tokio::runtime::Handle::current(), "s1".into(), 3, tx, None);
+
+        let mut seen = Vec::new();
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(8);
+        while let Some(signal) = tokio::time::timeout_at(deadline, rx.recv())
+            .await
+            .unwrap_or_else(|_| panic!("stream stalled after {seen:?}"))
+        {
+            seen.push(match signal {
+                StreamSignal::Connected { .. } => "connected".to_string(),
+                StreamSignal::Event { event, .. } => format!("event {}", event.seq),
+                StreamSignal::Reconnecting { .. } => "reconnecting".to_string(),
+                StreamSignal::Disconnected { reason, .. } => format!("lost: {reason}"),
+            });
+        }
+        assert_eq!(
+            seen,
+            [
+                "connected",
+                "event 7",
+                "reconnecting",
+                "connected",
+                "lost: Session not found"
+            ]
+        );
+        let uris = server.await.unwrap();
+        assert!(uris[0].ends_with("sinceSeq=3"));
+        assert!(uris[1].ends_with("sinceSeq=7"));
+    }
 }

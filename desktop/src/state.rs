@@ -333,6 +333,7 @@ pub struct HelmApp {
     pub stream_tx: mpsc::UnboundedSender<StreamSignal>,
     pub stream_rx: mpsc::UnboundedReceiver<StreamSignal>,
     stream_handle: Option<JoinHandle<()>>,
+    stream_reconnecting: bool,
     pub repaint_ctx: Option<egui::Context>,
 
     pub daemon_online: bool,
@@ -422,6 +423,7 @@ impl HelmApp {
             stream_tx,
             stream_rx,
             stream_handle: None,
+            stream_reconnecting: false,
             repaint_ctx,
             daemon_online: false,
             daemon_version: None,
@@ -1709,6 +1711,7 @@ impl HelmApp {
         if let Some(handle) = self.stream_handle.take() {
             handle.abort();
         }
+        self.stream_reconnecting = false;
         self.stream_handle = Some(self.client.spawn_stream(
             &self.rt,
             session_id,
@@ -2143,7 +2146,6 @@ impl HelmApp {
                     &mut self.start_new_assistant,
                     &event,
                 );
-                self.scroll_to_bottom = true;
                 if let StreamEventPayload::Error { ref message } = event.event {
                     self.status_text = format!("Agent error: {message}");
                 }
@@ -2153,18 +2155,50 @@ impl HelmApp {
                     self.fetch_quota(true);
                 }
             }
+            StreamSignal::Connected { session_id } => {
+                if self.is_active_session(&session_id) && self.stream_reconnecting {
+                    self.stream_reconnecting = false;
+                    self.status_text = "Reconnected".to_string();
+                }
+            }
+            StreamSignal::Reconnecting { session_id, reason } => {
+                if self.is_active_session(&session_id) {
+                    self.stream_reconnecting = true;
+                    self.status_text = format!("Reconnecting to daemon... ({reason})");
+                }
+            }
             StreamSignal::Disconnected { session_id, reason } => {
-                let is_active = self
-                    .active_session
-                    .as_ref()
-                    .map(|s| s.session_id == session_id)
-                    .unwrap_or(false);
-                if is_active {
+                if self.is_active_session(&session_id) {
+                    self.stream_reconnecting = false;
                     self.status_text = format!("Stream disconnected: {reason}");
+                    // The turn died with the session: do not leave the chat stuck on "running".
+                    if let Some(ref mut s) = self.active_session {
+                        s.status = SessionStatus::Idle;
+                    }
                 }
             }
         }
     }
+
+    fn is_active_session(&self, session_id: &str) -> bool {
+        self.active_session
+            .as_ref()
+            .is_some_and(|s| s.session_id == session_id)
+    }
+
+    /// Updates bottom-following after a frame: moving up stops it, reaching the end resumes it, and
+    /// content growing below the viewport leaves it unchanged.
+    pub fn update_chat_scroll(&mut self, offset: f32, max_scroll: f32) {
+        let content_shrank = max_scroll < self.chat_max_scroll - 0.5;
+        if offset < self.chat_scroll_offset - 0.5 && !content_shrank {
+            self.chat_stick_to_bottom = false;
+        } else if offset >= max_scroll - 8.0 {
+            self.chat_stick_to_bottom = true;
+        }
+        self.chat_scroll_offset = offset;
+        self.chat_max_scroll = max_scroll;
+    }
+
     pub fn get_or_load_image_texture(
         &mut self,
         ctx: &egui::Context,
@@ -2917,6 +2951,35 @@ mod tests {
             None,
         );
         assert_eq!(app.active_cwd(), "/home/francesco/Progetti");
+    }
+
+    #[tokio::test]
+    async fn chat_follows_bottom_until_user_scrolls_up() {
+        let cfg = crate::config::AppConfig {
+            base_url: "http://127.0.0.1:7890".into(),
+            auth_token: "test".into(),
+            projects_root: None,
+        };
+        let client = DaemonClient::new(&cfg).unwrap();
+        let rt = tokio::runtime::Handle::current();
+        let mut app = HelmApp::new(rt, client, "/tmp".into(), None, None);
+
+        app.update_chat_scroll(100.0, 100.0);
+        app.update_chat_scroll(100.0, 180.0);
+        assert!(app.chat_stick_to_bottom, "growing content keeps following");
+        app.update_chat_scroll(180.0, 180.0);
+        app.update_chat_scroll(177.0, 180.0);
+        assert!(!app.chat_stick_to_bottom, "a small upward scroll detaches");
+        app.update_chat_scroll(120.0, 180.0);
+        app.update_chat_scroll(120.0, 400.0);
+        assert!(!app.chat_stick_to_bottom, "new content does not re-attach");
+        app.update_chat_scroll(400.0, 400.0);
+        assert!(app.chat_stick_to_bottom, "reaching the end re-attaches");
+        app.update_chat_scroll(50.0, 50.0);
+        assert!(
+            app.chat_stick_to_bottom,
+            "shrinking content keeps following"
+        );
     }
 
     #[tokio::test]
