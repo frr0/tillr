@@ -7,6 +7,7 @@ const CHANNEL_ID = 'helm-agent-updates';
 const TAP_DEDUPE_WINDOW_MS = 1500;
 let channelCreated = false;
 let nativeServiceActive = false;
+let initPromise: Promise<string> | null = null;
 
 export interface NotificationTapTarget {
   notificationId?: string;
@@ -231,19 +232,25 @@ export async function getNotificationPermission(): Promise<string> {
   }
 }
 
-export async function initNotifications(): Promise<string> {
-  try {
-    let perm = await LocalNotifications.checkPermissions();
-    if (perm.display !== 'granted') {
-      perm = await LocalNotifications.requestPermissions();
+export function initNotifications(): Promise<string> {
+  if (initPromise) return initPromise;
+  initPromise = (async () => {
+    try {
+      let perm = await LocalNotifications.checkPermissions();
+      if (perm.display !== 'granted') {
+        perm = await LocalNotifications.requestPermissions();
+      }
+      if (perm.display === 'granted') {
+        await ensureChannel();
+      }
+      return perm.display;
+    } catch {
+      return 'unavailable';
+    } finally {
+      initPromise = null;
     }
-    if (perm.display === 'granted') {
-      await ensureChannel();
-    }
-    return perm.display;
-  } catch {
-    return 'unavailable';
-  }
+  })();
+  return initPromise;
 }
 
 export async function sendTestNotification(delaySeconds = 3): Promise<{ ok: boolean; message: string }> {

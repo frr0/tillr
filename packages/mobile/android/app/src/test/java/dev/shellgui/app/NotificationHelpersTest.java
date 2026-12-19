@@ -61,4 +61,30 @@ public class NotificationHelpersTest {
         assertFalse(MinimalWebSocketClient.isAllowedHost("user@100.64.0.1"));
         assertFalse(MinimalWebSocketClient.isAllowedHost("100.64.0.1:8080"));
     }
+
+    @Test
+    public void shouldSuppressUsesOrLogicWhenInForeground() {
+        // Background never suppresses
+        HelmNotificationPlugin.setStateForTest(false, "sess-1", "conv-1");
+        assertFalse(HelmNotificationPlugin.shouldSuppress("sess-1", "conv-1"));
+
+        // Foreground: matches sessionId even if conversationId differs (OR logic)
+        HelmNotificationPlugin.setStateForTest(true, "sess-1", "conv-1");
+        assertTrue(HelmNotificationPlugin.shouldSuppress("sess-1", "conv-other"));
+        assertTrue(HelmNotificationPlugin.shouldSuppress("sess-1", null));
+
+        // Foreground: matches conversationId even if sessionId differs
+        assertTrue(HelmNotificationPlugin.shouldSuppress("sess-other", "conv-1"));
+        assertTrue(HelmNotificationPlugin.shouldSuppress(null, "conv-1"));
+
+        // Foreground: neither matches
+        assertFalse(HelmNotificationPlugin.shouldSuppress("sess-other", "conv-other"));
+        assertFalse(HelmNotificationPlugin.shouldSuppress(null, null));
+
+        // Foreground: empty/null active values do not match empty/null incoming values
+        HelmNotificationPlugin.setStateForTest(true, null, null);
+        assertFalse(HelmNotificationPlugin.shouldSuppress(null, null));
+        assertFalse(HelmNotificationPlugin.shouldSuppress("", ""));
+        assertFalse(HelmNotificationPlugin.shouldSuppress("sess-1", "conv-1"));
+    }
 }

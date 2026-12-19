@@ -125,7 +125,12 @@ vi.mock('../src/screens/ChatScreen', () => ({
 }));
 
 vi.mock('../src/screens/NewChatPage', () => ({
-  NewChatPage: () => React.createElement('div', { 'data-testid': 'new-chat-page' }, 'new-chat'),
+  NewChatPage: (props: { error?: string | null }) =>
+    React.createElement(
+      'div',
+      { 'data-testid': 'new-chat-page' },
+      props.error ? React.createElement('span', { 'data-testid': 'new-chat-error' }, props.error) : 'new-chat',
+    ),
 }));
 
 vi.mock('../src/components/ChatsDrawer', () => ({
@@ -138,6 +143,7 @@ vi.mock('../src/screens/SetupScreen', () => ({
 
 import {
   extractTapTarget,
+  initNotifications,
   isNativeNotificationServiceActive,
   notificationIntId,
   registerNotificationTapListener,
@@ -226,21 +232,57 @@ describe('notification helpers', () => {
     await stopBackgroundNotificationService();
   });
 
-  it('computes deterministic FNV-1a notification IDs in [1, 2147483646]', () => {
+  it('computes deterministic FNV-1a notification IDs matching Android vectors', () => {
+    expect(notificationIntId('')).toBe(18652616);
+    expect(notificationIntId('test-id')).toBe(1156563014);
+    expect(notificationIntId('550e8400-e29b-41d4-a716-446655440000')).toBe(144586027);
+
     const a = notificationIntId('notif-alpha');
     const b = notificationIntId('notif-alpha');
     const c = notificationIntId('notif-beta');
-    const empty = notificationIntId('');
-
     expect(a).toBe(b);
     expect(a).not.toBe(c);
-    for (const id of [a, c, empty]) {
+    for (const id of [a, c, notificationIntId('')]) {
       expect(Number.isInteger(id)).toBe(true);
       expect(id).toBeGreaterThanOrEqual(1);
       expect(id).toBeLessThanOrEqual(2147483646);
     }
-    // FNV-1a offset basis 2166136261 % 2147483646 + 1 === 18652616
-    expect(empty).toBe((2166136261 % 2147483646) + 1);
+  });
+
+  it('deduplicates concurrent initNotifications calls', async () => {
+    let resolveCheck!: (value: { display: string }) => void;
+    let resolveRequest!: (value: { display: string }) => void;
+    mocks.localCheckPermissions.mockReturnValue(
+      new Promise<{ display: string }>((resolve) => {
+        resolveCheck = resolve;
+      }),
+    );
+    mocks.localRequestPermissions.mockReturnValue(
+      new Promise<{ display: string }>((resolve) => {
+        resolveRequest = resolve;
+      }),
+    );
+
+    const p1 = initNotifications();
+    const p2 = initNotifications();
+    const p3 = initNotifications();
+
+    expect(mocks.localCheckPermissions).toHaveBeenCalledTimes(1);
+
+    resolveCheck({ display: 'prompt' });
+    await waitFor(() => {
+      expect(mocks.localRequestPermissions).toHaveBeenCalledTimes(1);
+    });
+    resolveRequest({ display: 'granted' });
+
+    expect(await Promise.all([p1, p2, p3])).toEqual(['granted', 'granted', 'granted']);
+    expect(mocks.localCheckPermissions).toHaveBeenCalledTimes(1);
+    expect(mocks.localRequestPermissions).toHaveBeenCalledTimes(1);
+
+    // Subsequent call after completion starts a fresh check.
+    mocks.localCheckPermissions.mockResolvedValueOnce({ display: 'granted' });
+    expect(await initNotifications()).toBe('granted');
+    expect(mocks.localCheckPermissions).toHaveBeenCalledTimes(2);
   });
 
   it('validates and extracts tap targets safely', () => {
@@ -527,6 +569,196 @@ describe('App notification tap routing', () => {
     expect(mocks.clientMethods.markNotificationsRead).toHaveBeenCalledWith({
       ids: ['notif-live'],
       sessionId: 'sess-only',
+    });
+  });
+
+  it('starts background notification service on connect and syncs setAppState when opening a chat', async () => {
+    mocks.isNativePlatform.mockReturnValue(true);
+    mocks.isPluginAvailable.mockReturnValue(true);
+
+    let nativeTapCb: ((t: NotificationTapTarget) => void) | undefined;
+    mocks.nativeAddListener.mockImplementation(
+      async (_ev: string, cb: (t: NotificationTapTarget) => void) => {
+        nativeTapCb = cb;
+        return { remove: vi.fn().mockResolvedValue(undefined) };
+      },
+    );
+
+    render(React.createElement(App));
+
+    await waitFor(() => {
+      expect(mocks.nativeStartService).toHaveBeenCalledWith({
+        host: '127.0.0.1',
+        port: 7331,
+        token: 'secret',
+      });
+    });
+
+    await act(async () => {
+      nativeTapCb?.({
+        notificationId: 'notif-1',
+        sessionId: 'sess-1',
+        conversationId: 'conv-1',
+        agent: 'claude',
+        cwd: '/home/francesco/Progetti/shellgui',
+        projectName: 'shellgui',
+      });
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId('chat-screen')).toBeInTheDocument();
+    });
+
+    await waitFor(() => {
+      expect(mocks.nativeSetAppState).toHaveBeenCalledWith(
+        expect.objectContaining({
+          activeSessionId: 'sess-resumed',
+          activeConversationId: 'conv-1',
+        }),
+      );
+    });
+  });
+
+  it('propagates getConversation error instead of opening an empty chat', async () => {
+    let localTapCb: ((e: { notification?: { extra?: unknown } }) => void) | undefined;
+    mocks.localAddListener.mockImplementation(
+      async (_ev: string, cb: (e: { notification?: { extra?: unknown } }) => void) => {
+        localTapCb = cb;
+        return { remove: vi.fn().mockResolvedValue(undefined) };
+      },
+    );
+    mocks.clientMethods.getConversation.mockRejectedValueOnce(new Error('History load failed'));
+
+    render(React.createElement(App));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('new-chat-page')).toBeInTheDocument();
+    });
+
+    await act(async () => {
+      localTapCb?.({
+        notification: {
+          extra: {
+            notificationId: 'notif-err',
+            sessionId: 'sess-err',
+            conversationId: 'conv-err',
+            agent: 'claude',
+            cwd: '/home/francesco/Progetti/shellgui',
+            projectName: 'shellgui',
+          },
+        },
+      });
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId('new-chat-error')).toHaveTextContent('History load failed');
+    });
+    expect(screen.queryByTestId('chat-screen')).not.toBeInTheDocument();
+    expect(mocks.clientMethods.markNotificationsRead).not.toHaveBeenCalled();
+  });
+
+  it('ignores stale overlapping notification taps', async () => {
+    let localTapCb: ((e: { notification?: { extra?: unknown } }) => void) | undefined;
+    mocks.localAddListener.mockImplementation(
+      async (_ev: string, cb: (e: { notification?: { extra?: unknown } }) => void) => {
+        localTapCb = cb;
+        return { remove: vi.fn().mockResolvedValue(undefined) };
+      },
+    );
+
+    let resolveFirstHistory!: (msgs: Array<{ id: string; role: string; text: string; createdAt: string }>) => void;
+    let resolveFirstSession!: (s: { sessionId: string; agent: string; cwd: string; resumeFromSeq: number }) => void;
+
+    mocks.clientMethods.getConversation
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveFirstHistory = resolve;
+          }),
+      )
+      .mockResolvedValueOnce([
+        { id: 'm2', role: 'assistant', text: 'Second chat', createdAt: '2026-12-19T11:01:00Z' },
+      ]);
+
+    mocks.clientMethods.createSession
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveFirstSession = resolve;
+          }),
+      )
+      .mockResolvedValueOnce({
+        sessionId: 'sess-second',
+        agent: 'agy',
+        cwd: '/home/francesco/Progetti/second',
+        resumeFromSeq: 2,
+        queuedMessages: [],
+      });
+
+    render(React.createElement(App));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('new-chat-page')).toBeInTheDocument();
+    });
+
+    // Fire tap 1 (slow)
+    await act(async () => {
+      localTapCb?.({
+        notification: {
+          extra: {
+            notificationId: 'notif-first',
+            conversationId: 'conv-first',
+            agent: 'claude',
+            cwd: '/home/francesco/Progetti/first',
+            projectName: 'first',
+          },
+        },
+      });
+    });
+
+    // Fire tap 2 (fast) before tap 1 resolves
+    await act(async () => {
+      localTapCb?.({
+        notification: {
+          extra: {
+            notificationId: 'notif-second',
+            conversationId: 'conv-second',
+            agent: 'agy',
+            cwd: '/home/francesco/Progetti/second',
+            projectName: 'second',
+          },
+        },
+      });
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId('chat-screen')).toHaveTextContent(
+        'agy:sess-second:second:/home/francesco/Progetti/second:1',
+      );
+    });
+
+    // Now let tap 1 finish; it must be ignored and must not overwrite tap 2 or mark read.
+    await act(async () => {
+      resolveFirstHistory([
+        { id: 'm1', role: 'assistant', text: 'First chat', createdAt: '2026-12-19T11:00:00Z' },
+      ]);
+      resolveFirstSession({
+        sessionId: 'sess-first',
+        agent: 'claude',
+        cwd: '/home/francesco/Progetti/first',
+        resumeFromSeq: 1,
+      });
+      await Promise.resolve();
+    });
+
+    expect(screen.getByTestId('chat-screen')).toHaveTextContent(
+      'agy:sess-second:second:/home/francesco/Progetti/second:1',
+    );
+    expect(mocks.clientMethods.markNotificationsRead).toHaveBeenCalledTimes(1);
+    expect(mocks.clientMethods.markNotificationsRead).toHaveBeenCalledWith({
+      ids: ['notif-second'],
+      conversationId: 'conv-second',
+      sessionId: 'sess-second',
     });
   });
 });

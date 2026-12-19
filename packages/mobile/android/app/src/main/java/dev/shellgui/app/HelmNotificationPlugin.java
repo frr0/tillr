@@ -19,6 +19,9 @@ public class HelmNotificationPlugin extends Plugin {
     public static final String KEY_HOST = "host";
     public static final String KEY_PORT = "port";
     public static final String KEY_TOKEN = "token";
+    public static final String KEY_SEEN_IDS = "seen_ids";
+    public static final String KEY_LAST_CREATED_AT = "last_created_at";
+    public static final String KEY_HAS_WATERMARK = "has_watermark";
 
     public static final String EXTRA_TAP = "helm_notif_tap";
     public static final String EXTRA_NOTIFICATION_ID = "notificationId";
@@ -55,21 +58,28 @@ public class HelmNotificationPlugin extends Plugin {
         inForeground = foreground;
     }
 
+    static void setStateForTest(boolean foreground, String sessionId, String conversationId) {
+        inForeground = foreground;
+        activeSessionId = normalizeNullable(sessionId);
+        activeConversationId = normalizeNullable(conversationId);
+    }
+
     public static boolean shouldSuppress(String sessionId, String conversationId) {
         if (!inForeground) return false;
-        String curConv = activeConversationId;
         String curSess = activeSessionId;
-        if (curConv != null && !curConv.isEmpty() && conversationId != null && !conversationId.isEmpty()) {
-            return curConv.equals(conversationId);
-        }
-        if (curSess != null && !curSess.isEmpty() && sessionId != null && !sessionId.isEmpty()) {
-            return curSess.equals(sessionId);
-        }
-        return false;
+        String curConv = activeConversationId;
+        boolean matchSession = curSess != null && !curSess.isEmpty() && curSess.equals(sessionId);
+        boolean matchConv = curConv != null && !curConv.isEmpty()
+                && conversationId != null && !conversationId.isEmpty()
+                && curConv.equals(conversationId);
+        return matchSession || matchConv;
     }
 
     public static void handleTapIntent(Intent intent) {
-        if (intent == null || !intent.getBooleanExtra(EXTRA_TAP, false)) {
+        if (intent == null || (intent.getFlags() & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0) {
+            return;
+        }
+        if (!intent.getBooleanExtra(EXTRA_TAP, false)) {
             return;
         }
         String notificationId = intent.getStringExtra(EXTRA_NOTIFICATION_ID);
@@ -94,13 +104,16 @@ public class HelmNotificationPlugin extends Plugin {
         payload.put(EXTRA_CWD, cwd);
         payload.put(EXTRA_PROJECT_NAME, projectName != null ? projectName : JSONObject.NULL);
 
-        synchronized (TAP_LOCK) {
-            pendingTap = payload;
-        }
-
         HelmNotificationPlugin instance = activeInstance.get();
-        if (instance != null) {
-            instance.notifyListeners("notificationTapped", payload, true);
+        if (instance != null && instance.hasListeners("notificationTapped")) {
+            synchronized (TAP_LOCK) {
+                pendingTap = null;
+            }
+            instance.notifyListeners("notificationTapped", payload, false);
+        } else {
+            synchronized (TAP_LOCK) {
+                pendingTap = payload;
+            }
         }
     }
 

@@ -497,23 +497,27 @@ public class MinimalWebSocketClient implements Closeable {
         }
         stopPingLoop();
         try {
-            OutputStream os = this.out;
-            if (os != null) {
-                byte[] mask = new byte[4];
-                random.nextBytes(mask);
-                byte[] frame = new byte[6];
-                frame[0] = (byte) (0x80 | OPCODE_CLOSE);
-                frame[1] = (byte) 0x80; // masked, len 0
-                System.arraycopy(mask, 0, frame, 2, 4);
-                synchronized (writeLock) {
-                    os.write(frame);
-                    os.flush();
-                }
-            }
-        } catch (IOException ignored) {
-            // Socket may already be broken
+            sendCloseFrame();
+        } catch (Throwable ignored) {
+            // Socket may already be broken or disallowed on current thread
+        } finally {
+            safeCloseSocket();
         }
-        safeCloseSocket();
+    }
+
+    private void sendCloseFrame() throws IOException {
+        OutputStream os = this.out;
+        if (os == null) return;
+        byte[] mask = new byte[4];
+        random.nextBytes(mask);
+        byte[] frame = new byte[6];
+        frame[0] = (byte) (0x80 | OPCODE_CLOSE);
+        frame[1] = (byte) 0x80; // masked, len 0
+        System.arraycopy(mask, 0, frame, 2, 4);
+        synchronized (writeLock) {
+            os.write(frame);
+            os.flush();
+        }
     }
 
     private void safeCloseSocket() {

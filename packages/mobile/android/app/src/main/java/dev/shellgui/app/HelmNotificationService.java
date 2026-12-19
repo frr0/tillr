@@ -28,10 +28,14 @@ import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.net.URLEncoder;
-import java.util.Iterator;
-import java.util.LinkedHashSet;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
 import java.util.Locale;
-import java.util.Set;
+import java.util.Map;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.json.JSONArray;
@@ -49,14 +53,19 @@ public class HelmNotificationService extends Service {
     private static final long INITIAL_BACKOFF_MS = 1_000L;
     private static final long MAX_BACKOFF_MS = 15_000L;
     private static final int HTTP_TIMEOUT_MS = 10_000;
-    private static final int MAX_SEEN_IDS = 2000;
 
     private static volatile boolean running = false;
 
     private final Object stateLock = new Object();
     private final Object sleepLock = new Object();
+    private boolean wakeRequested = false;
     private final AtomicBoolean stopped = new AtomicBoolean(false);
     private final AtomicInteger generation = new AtomicInteger(0);
+    private final ExecutorService closeExecutor = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "helm-ws-close");
+        t.setDaemon(true);
+        return t;
+    });
 
     private volatile MinimalWebSocketClient activeClient = null;
     private Thread workerThread = null;
@@ -67,6 +76,7 @@ public class HelmNotificationService extends Service {
     private ConnectivityManager connectivityManager = null;
     private ConnectivityManager.NetworkCallback networkCallback = null;
     private boolean networkCallbackRegistered = false;
+    private volatile Network lastNetwork = null;
 
     public static boolean isRunning() {
         return running;
@@ -138,7 +148,7 @@ public class HelmNotificationService extends Service {
             MinimalWebSocketClient prevClient = activeClient;
             activeClient = null;
             if (prevClient != null) {
-                prevClient.close();
+                closeClientAsync(prevClient);
             }
             if (workerThread != null) {
                 workerThread.interrupt();
@@ -165,25 +175,77 @@ public class HelmNotificationService extends Service {
 
         unregisterNetworkCallback();
 
+        MinimalWebSocketClient client;
         synchronized (stateLock) {
-            MinimalWebSocketClient client = activeClient;
+            client = activeClient;
             activeClient = null;
-            if (client != null) {
-                client.close();
-            }
             if (workerThread != null) {
                 workerThread.interrupt();
                 workerThread = null;
             }
         }
+        if (client != null) {
+            closeClientAsync(client);
+        }
+        closeExecutor.shutdown();
         wakeSleep();
 
         super.onDestroy();
     }
 
+    private void closeClientAsync(MinimalWebSocketClient client) {
+        if (client == null) return;
+        try {
+            closeExecutor.execute(client::close);
+        } catch (RejectedExecutionException e) {
+            Thread fallback = new Thread(client::close, "helm-ws-close-fallback");
+            fallback.setDaemon(true);
+            fallback.start();
+        }
+    }
+
+    private NotificationSnapshotTracker loadTracker() {
+        SharedPreferences prefs = getSharedPreferences(HelmNotificationPlugin.PREFS_NAME, MODE_PRIVATE);
+        boolean hasWatermark = prefs.getBoolean(HelmNotificationPlugin.KEY_HAS_WATERMARK, false);
+        String lastCreatedAt = prefs.getString(HelmNotificationPlugin.KEY_LAST_CREATED_AT, null);
+        String seenRaw = prefs.getString(HelmNotificationPlugin.KEY_SEEN_IDS, "");
+        List<String> seenIds = new ArrayList<>();
+        if (seenRaw != null && !seenRaw.isEmpty()) {
+            try {
+                JSONArray arr = new JSONArray(seenRaw);
+                for (int i = 0; i < arr.length(); i++) {
+                    String id = arr.optString(i, "");
+                    if (!id.isEmpty()) {
+                        seenIds.add(id);
+                    }
+                }
+            } catch (JSONException ignored) {
+                // Corrupt preference; fall back to empty list
+            }
+        }
+        return new NotificationSnapshotTracker(seenIds, lastCreatedAt, hasWatermark);
+    }
+
+    private void persistTracker(NotificationSnapshotTracker tracker) {
+        JSONArray arr = new JSONArray();
+        for (String id : tracker.getSeenIds()) {
+            arr.put(id);
+        }
+        String lastCreatedAt = tracker.getLastCreatedAt();
+        SharedPreferences prefs = getSharedPreferences(HelmNotificationPlugin.PREFS_NAME, MODE_PRIVATE);
+        SharedPreferences.Editor editor = prefs.edit()
+                .putString(HelmNotificationPlugin.KEY_SEEN_IDS, arr.toString())
+                .putBoolean(HelmNotificationPlugin.KEY_HAS_WATERMARK, tracker.hasWatermark());
+        if (lastCreatedAt != null) {
+            editor.putString(HelmNotificationPlugin.KEY_LAST_CREATED_AT, lastCreatedAt);
+        } else {
+            editor.remove(HelmNotificationPlugin.KEY_LAST_CREATED_AT);
+        }
+        editor.apply();
+    }
+
     private void runConnectionLoop(int gen, String host, int port, String token) {
-        final Set<String> seenIds = new LinkedHashSet<>();
-        final AtomicBoolean initializedSnapshot = new AtomicBoolean(false);
+        final NotificationSnapshotTracker tracker = loadTracker();
         final long[] backoffMs = new long[]{INITIAL_BACKOFF_MS};
 
         while (!stopped.get() && generation.get() == gen) {
@@ -220,7 +282,7 @@ public class HelmNotificationService extends Service {
 
                                 @Override
                                 public void onMessage(String text) {
-                                    handleStreamMessage(text, seenIds, initializedSnapshot);
+                                    handleStreamMessage(text, tracker);
                                 }
 
                                 @Override
@@ -313,7 +375,7 @@ public class HelmNotificationService extends Service {
         }
     }
 
-    private void handleStreamMessage(String raw, Set<String> seenIds, AtomicBoolean initializedSnapshot) {
+    private void handleStreamMessage(String raw, NotificationSnapshotTracker tracker) {
         if (raw == null || raw.isEmpty()) return;
         JSONObject msg;
         try {
@@ -326,30 +388,35 @@ public class HelmNotificationService extends Service {
         if ("snapshot".equals(type)) {
             JSONArray items = msg.optJSONArray("notifications");
             if (items == null) return;
-            boolean isFirst = !initializedSnapshot.getAndSet(true);
 
-            NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+            List<NotificationSnapshotTracker.Entry> entries = new ArrayList<>(items.length());
+            Map<String, JSONObject> byId = new HashMap<>(items.length());
             for (int i = 0; i < items.length(); i++) {
                 JSONObject item = items.optJSONObject(i);
                 if (item == null) continue;
                 String id = item.optString("id", "");
                 if (id.isEmpty()) continue;
+                String createdAt = optNullableString(item, "createdAt");
                 boolean read = item.optBoolean("read", false);
+                entries.add(new NotificationSnapshotTracker.Entry(id, createdAt, read));
+                byId.put(id, item);
+            }
 
-                if (isFirst) {
-                    recordSeenId(seenIds, id);
-                    if (read && nm != null) {
-                        nm.cancel(MinimalWebSocketClient.notificationIntId(id));
-                    }
-                } else {
-                    if (read) {
-                        recordSeenId(seenIds, id);
-                        if (nm != null) {
-                            nm.cancel(MinimalWebSocketClient.notificationIntId(id));
-                        }
-                    } else if (recordSeenId(seenIds, id)) {
-                        postAgentNotification(item);
-                    }
+            NotificationSnapshotTracker.SnapshotResult result = tracker.processSnapshot(entries);
+            if (result.dirty) {
+                persistTracker(tracker);
+            }
+
+            NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+            if (nm != null) {
+                for (String id : result.toCancel) {
+                    nm.cancel(MinimalWebSocketClient.notificationIntId(id));
+                }
+            }
+            for (NotificationSnapshotTracker.Entry entry : result.toNotify) {
+                JSONObject item = byId.get(entry.id);
+                if (item != null) {
+                    postAgentNotification(item);
                 }
             }
         } else if ("created".equals(type)) {
@@ -357,7 +424,10 @@ public class HelmNotificationService extends Service {
             if (notif == null) return;
             String id = notif.optString("id", "");
             if (id.isEmpty()) return;
-            recordSeenId(seenIds, id);
+            String createdAt = optNullableString(notif, "createdAt");
+            if (tracker.recordCreated(id, createdAt)) {
+                persistTracker(tracker);
+            }
             if (!notif.optBoolean("read", false)) {
                 postAgentNotification(notif);
             }
@@ -372,23 +442,6 @@ public class HelmNotificationService extends Service {
                     nm.cancel(MinimalWebSocketClient.notificationIntId(id));
                 }
             }
-        }
-    }
-
-    private static boolean recordSeenId(Set<String> seenIds, String id) {
-        synchronized (seenIds) {
-            if (seenIds.contains(id)) {
-                return false;
-            }
-            if (seenIds.size() >= MAX_SEEN_IDS) {
-                Iterator<String> it = seenIds.iterator();
-                if (it.hasNext()) {
-                    it.next();
-                    it.remove();
-                }
-            }
-            seenIds.add(id);
-            return true;
         }
     }
 
@@ -524,6 +577,18 @@ public class HelmNotificationService extends Service {
         ConnectivityManager.NetworkCallback cb = new ConnectivityManager.NetworkCallback() {
             @Override
             public void onAvailable(@NonNull Network network) {
+                boolean hadPrevious = (lastNetwork != null);
+                lastNetwork = network;
+                if (hadPrevious) {
+                    MinimalWebSocketClient stale;
+                    synchronized (stateLock) {
+                        stale = activeClient;
+                        activeClient = null;
+                    }
+                    if (stale != null) {
+                        closeClientAsync(stale);
+                    }
+                }
                 wakeSleep();
             }
         };
@@ -556,16 +621,23 @@ public class HelmNotificationService extends Service {
     private void sleepInterruptibly(long delayMs, int gen) {
         synchronized (sleepLock) {
             if (stopped.get() || generation.get() != gen) return;
+            if (wakeRequested) {
+                wakeRequested = false;
+                return;
+            }
             try {
                 sleepLock.wait(delayMs);
             } catch (InterruptedException e) {
                 // Woken for shutdown or restart
+            } finally {
+                wakeRequested = false;
             }
         }
     }
 
     private void wakeSleep() {
         synchronized (sleepLock) {
+            wakeRequested = true;
             sleepLock.notifyAll();
         }
     }

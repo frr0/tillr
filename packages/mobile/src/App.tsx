@@ -25,7 +25,6 @@ import {
   registerNotificationTapListener,
   showSyncedNotification,
   startBackgroundNotificationService,
-  stopBackgroundNotificationService,
   syncNotificationAppState,
   type NotificationTapTarget,
 } from './notifications';
@@ -65,7 +64,7 @@ export function App() {
   const [pendingTapTarget, setPendingTapTarget] = useState<NotificationTapTarget | null>(null);
 
   const inForegroundRef = useRef(typeof document !== 'undefined' ? !document.hidden : true);
-  const serviceStartedRef = useRef(false);
+  const tapRequestSeqRef = useRef(0);
   const stateRef = useRef({ activeChat, showSetup, showDrawer, client, conversations });
   stateRef.current = { activeChat, showSetup, showDrawer, client, conversations };
 
@@ -140,11 +139,7 @@ export function App() {
 
   useEffect(() => {
     if (config && client && !showSetup) {
-      serviceStartedRef.current = true;
       void startBackgroundNotificationService(config);
-    } else if (serviceStartedRef.current && (!config || !client)) {
-      serviceStartedRef.current = false;
-      void stopBackgroundNotificationService();
     }
   }, [config, client, showSetup]);
 
@@ -194,6 +189,7 @@ export function App() {
 
   const openChatFromNotification = useCallback(
     async (c: ShellGuiClient, target: NotificationTapTarget) => {
+      const seq = ++tapRequestSeqRef.current;
       setShowDrawer(false);
       setShowSetup(false);
 
@@ -220,13 +216,14 @@ export function App() {
         setError(null);
         try {
           const [history, session] = await Promise.all([
-            c.getConversation(target.agent, convId).catch(() => []),
+            c.getConversation(target.agent, convId),
             c.createSession({
               agent: target.agent,
               cwd: target.cwd,
               conversationId: convId,
             }),
           ]);
+          if (seq !== tapRequestSeqRef.current) return;
           const matched = stateRef.current.conversations.find(
             (conv) => conv.agent === target.agent && conv.id === convId,
           );
@@ -251,6 +248,7 @@ export function App() {
             sessionId: session.sessionId,
           }).catch(() => {});
         } catch (err) {
+          if (seq !== tapRequestSeqRef.current) return;
           setError((err as Error).message || 'Failed to open conversation');
         }
         return;

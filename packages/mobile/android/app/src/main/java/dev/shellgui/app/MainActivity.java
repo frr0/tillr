@@ -9,7 +9,9 @@ public class MainActivity extends BridgeActivity {
     public void onCreate(Bundle savedInstanceState) {
         registerPlugin(HelmNotificationPlugin.class);
         super.onCreate(savedInstanceState);
-        HelmNotificationPlugin.handleTapIntent(getIntent());
+        if (savedInstanceState == null) {
+            HelmNotificationPlugin.handleTapIntent(getIntent());
+        }
     }
 
     @Override
