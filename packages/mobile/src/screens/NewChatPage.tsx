@@ -175,7 +175,7 @@ export function NewChatPage({
       setSafeMode(false);
       setMcpMode('default');
     } else {
-      setEffort('low');
+      setEffort(agent === 'opencode' ? undefined : 'low');
       setDisableSkills(true);
       setSafeMode(false);
       setMcpMode('none');
@@ -240,16 +240,13 @@ export function NewChatPage({
     };
     const selectedModel = selectedModels[agent];
     if (selectedModel) req.model = selectedModel;
-    // OpenCode has no effort/skills/MCP launch options.
-    if (agent !== 'opencode') {
-      if (activeEffort) req.effort = activeEffort;
-      if (disableSkills) req.disableSkills = true;
-      if (safeMode) req.safeMode = true;
-      if (mcpMode === 'none') {
-        req.enabledMcps = [];
-      } else if (mcpMode === 'custom') {
-        req.enabledMcps = [...customMcps].sort();
-      }
+    if (activeEffort) req.effort = activeEffort;
+    if (disableSkills) req.disableSkills = true;
+    if (agent !== 'opencode' && safeMode) req.safeMode = true;
+    if (mcpMode === 'none') {
+      req.enabledMcps = [];
+    } else if (mcpMode === 'custom') {
+      req.enabledMcps = [...customMcps].sort();
     }
     return req;
   };
@@ -270,9 +267,11 @@ export function NewChatPage({
   const selectedModelLabel = selectedModel
     ? (agentModels?.models.find((m) => m.value === selectedModel)?.label ?? selectedModel)
     : 'Auto model';
-  const efforts = effortsFor(agentModels?.models, selectedModel);
+  // OpenCode has no effort levels.
+  const efforts = agent === 'opencode' ? [] : effortsFor(agentModels?.models, selectedModel);
   const activeEffort = effort && efforts.includes(effort) ? effort : undefined;
   const preset = derivePreset({
+    agent,
     effort: activeEffort,
     disableSkills,
     safeMode,
@@ -407,7 +406,7 @@ export function NewChatPage({
               aria-label="Launch options"
               className={`h-9 inline-flex items-center gap-1 rounded-full px-2 text-xs font-medium border transition-colors shrink-0 ${
                 activeSheet === 'options' ||
-                (agent !== 'opencode' && preset !== 'full') ||
+                preset !== 'full' ||
                 (agent === 'claude' && permissionMode !== 'auto')
                   ? 'bg-[#d97757]/12 border-[#d97757]/55 text-[#e8967a]'
                   : 'bg-[#21201e] border-white/[0.08] text-zinc-300 hover:text-zinc-100'
@@ -415,7 +414,7 @@ export function NewChatPage({
             >
               <SlidersHorizontal className="w-3.5 h-3.5 shrink-0" />
               <span>
-                {agent === 'opencode' || preset === 'full' ? 'Options' : preset === 'lite' ? 'Lite' : 'Custom'}
+                {preset === 'full' ? 'Options' : preset === 'lite' ? 'Lite' : 'Custom'}
               </span>
             </button>
 

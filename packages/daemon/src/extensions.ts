@@ -5,6 +5,14 @@ import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
+import {
+  applyEdits,
+  findNodeAtLocation,
+  modify,
+  parseTree,
+  type Node as JsonNode,
+  type ParseError,
+} from 'jsonc-parser';
 import type {
   AgentType,
   ExtensionItem,
@@ -216,12 +224,108 @@ async function listClaudePlugins(): Promise<ExtensionItem[]> {
   }
 }
 
+// ---- opencode global MCP servers (~/.config/opencode/opencode.json[c]) ----
+
+const OPENCODE_DISABLED_SUMMARY = 'Disabled globally';
+
+interface OpencodeConfigFile {
+  file: string;
+  /** null when the file does not exist. */
+  text: string | null;
+  /** Server name -> disabled flag, from own properties only. */
+  servers: Map<string, boolean>;
+  parseOk: boolean;
+}
+
+function opencodeConfigPaths(homeDir: string): string[] {
+  const dir = path.join(homeDir, '.config', 'opencode');
+  return [path.join(dir, 'opencode.json'), path.join(dir, 'opencode.jsonc')];
+}
+
+function parseOpencodeConfig(file: string, text: string | null): OpencodeConfigFile {
+  const servers = new Map<string, boolean>();
+  if (text === null) return { file, text, servers, parseOk: true };
+  const errors: ParseError[] = [];
+  const root = parseTree(text, errors, { allowTrailingComma: true });
+  if (errors.length > 0 || !root) {
+    // An empty file is not an error worth blocking on, but a broken one is.
+    return { file, text, servers, parseOk: text.trim() === '' };
+  }
+  const node = findNodeAtLocation(root, ['mcp', 'servers']);
+  if (node && node.type === 'object') {
+    for (const prop of node.children ?? []) {
+      const [key, value] = (prop.children ?? []) as [JsonNode | undefined, JsonNode | undefined];
+      if (!key || typeof key.value !== 'string' || !value || value.type !== 'object') continue;
+      const disabled = findNodeAtLocation(value, ['disabled']);
+      servers.set(key.value, disabled?.type === 'boolean' && disabled.value === true);
+    }
+  }
+  return { file, text, servers, parseOk: true };
+}
+
+function readOpencodeConfigs(homeDir: string): OpencodeConfigFile[] {
+  return opencodeConfigPaths(homeDir).map((file) => {
+    let text: string | null = null;
+    try {
+      text = fs.readFileSync(file, 'utf8');
+    } catch {
+      text = null;
+    }
+    return parseOpencodeConfig(file, text);
+  });
+}
+
+export function listOpencodeMcpsSync(homeDir: string = os.homedir()): ExtensionItem[] {
+  const merged = new Map<string, boolean>();
+  // opencode.jsonc is read last so that it wins over opencode.json.
+  for (const cfg of readOpencodeConfigs(homeDir)) {
+    for (const [name, disabled] of cfg.servers) merged.set(name, disabled);
+  }
+  return [...merged.entries()]
+    .map(([name, disabled]) => ({
+      id: name,
+      name,
+      enabled: !disabled,
+      ...(disabled ? { summary: OPENCODE_DISABLED_SUMMARY } : {}),
+    }))
+    .sort((a, b) => a.name.localeCompare(b.name));
+}
+
+async function toggleOpencodeMcp(id: string, enabled: boolean, homeDir: string): Promise<void> {
+  const configs = readOpencodeConfigs(homeDir);
+  const bad = configs.find((c) => !c.parseOk);
+  if (bad) throw new Error(`Cannot parse ${bad.file}; refusing to modify it`);
+  // The .jsonc file wins when it defines the server.
+  const target = [...configs].reverse().find((c) => c.servers.has(id));
+  if (!target || target.text === null) throw new Error(`MCP server not found: ${id}`);
+  const edits = modify(
+    target.text,
+    ['mcp', 'servers', id, 'disabled'],
+    enabled ? undefined : true,
+    { formattingOptions: { insertSpaces: true, tabSize: 2 } },
+  );
+  const next = applyEdits(target.text, edits);
+  if (next === target.text) return;
+  // Follow a symlink so that the link itself is kept, and keep the file mode.
+  const real = await fsp.realpath(target.file);
+  const mode = (await fsp.stat(real)).mode & 0o777;
+  const tmpPath = `${real}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+  try {
+    await fsp.writeFile(tmpPath, next, { mode });
+    await fsp.chmod(tmpPath, mode);
+    await fsp.rename(tmpPath, real);
+  } catch (err) {
+    await fsp.rm(tmpPath, { force: true });
+    throw err;
+  }
+}
+
 export async function listExtensions(
   agent: AgentType,
   homeDir: string = os.homedir(),
 ): Promise<ExtensionsResponse> {
   if (agent === 'opencode') {
-    return { agent, mcps: [], plugins: [] };
+    return { agent, mcps: listOpencodeMcpsSync(homeDir), plugins: [] };
   }
   if (agent === 'agy') {
     const [mcps, plugins] = await Promise.all([
@@ -245,7 +349,9 @@ export async function toggleExtension(
     throw new Error('Invalid extension id');
   }
   if (req.agent === 'opencode') {
-    throw new Error('Extensions are not supported for opencode');
+    if (req.kind === 'plugin') throw new Error('Plugins are not supported for opencode');
+    await toggleOpencodeMcp(req.id, req.enabled, homeDir);
+    return listExtensions('opencode', homeDir);
   }
 
   if (req.kind === 'plugin') {

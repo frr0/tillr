@@ -8,7 +8,7 @@ use crate::protocol::{
 };
 use crate::state::{
     ActiveSession, AgentFilter, Focus, HandoffStep, HelmApp, LaunchOptions, LaunchPreset,
-    McpSelectionMode, Modal, detect_launch_preset, toggle_mcp_id,
+    McpSelectionMode, Modal, detect_launch_preset_for, parse_handoff_context, toggle_mcp_id,
 };
 use crate::theme;
 use egui::{
@@ -3679,7 +3679,8 @@ fn draw_composer(app: &mut HelmApp, ui: &mut Ui) {
             if let Some(s) = app.active_session.clone() {
                 let mut open_model = false;
 
-                let preset = detect_launch_preset(
+                let preset = detect_launch_preset_for(
+                    s.agent,
                     s.effort,
                     s.disable_skills,
                     s.safe_mode,
@@ -5576,7 +5577,7 @@ fn draw_modals(app: &mut HelmApp, ctx: &egui::Context) {
             let ext_error = match agent {
                 AgentType::Agy => app.extensions_error_agy.as_deref(),
                 AgentType::Claude => app.extensions_error_claude.as_deref(),
-                AgentType::Opencode => None,
+                AgentType::Opencode => app.extensions_error_opencode.as_deref(),
             };
 
             let mut pending_session_action: Option<SessionOptionsAction> = None;
@@ -5971,7 +5972,7 @@ fn draw_modals(app: &mut HelmApp, ctx: &egui::Context) {
                     let ext_error = ext.error.as_deref().or(match ext.agent {
                         AgentType::Agy => app.extensions_error_agy.as_deref(),
                         AgentType::Claude => app.extensions_error_claude.as_deref(),
-                        AgentType::Opencode => None,
+                        AgentType::Opencode => app.extensions_error_opencode.as_deref(),
                     });
                     let active_toggling = ext
                         .toggling_id
@@ -6075,6 +6076,7 @@ fn draw_modals(app: &mut HelmApp, ctx: &egui::Context) {
         Modal::Handoff(mut handoff) => {
             let mut close = backdrop_clicked || ctx.input(|i| i.key_pressed(Key::Escape));
             let mut confirm = false;
+            let handoff_w = (ctx.screen_rect().width() - 32.0).clamp(300.0, 500.0);
 
             egui::Window::new("handoff_modal")
                 .title_bar(false)
@@ -6082,9 +6084,9 @@ fn draw_modals(app: &mut HelmApp, ctx: &egui::Context) {
                 .resizable(false)
                 .order(egui::Order::Foreground)
                 .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-                .default_width(500.0)
-                .min_width(500.0)
-                .max_width(500.0)
+                .default_width(handoff_w)
+                .min_width(handoff_w)
+                .max_width(handoff_w)
                 .frame(modal_frame())
                 .show(ctx, |ui| {
                     match handoff.step() {
@@ -6190,6 +6192,10 @@ fn draw_modals(app: &mut HelmApp, ctx: &egui::Context) {
                             let target = handoff.target.unwrap_or(handoff.source);
                             let accent = agent_accent(target);
                             ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 10.0;
+                                icons::draw_icon(ui, 26.0, accent, |p, r, c| {
+                                    icons::paint_agent_logo(target, p, r, c);
+                                });
                                 ui.vertical(|ui| {
                                     ui.spacing_mut().item_spacing.y = 2.0;
                                     ui.label(
@@ -6203,8 +6209,7 @@ fn draw_modals(app: &mut HelmApp, ctx: &egui::Context) {
                                     );
                                     ui.label(
                                         RichText::new(format!(
-                                            "New {} session in the same folder (handoff from {})",
-                                            target.label(),
+                                            "New session in the same folder, handoff from {}",
                                             handoff.source.label()
                                         ))
                                         .size(11.0)
@@ -6227,22 +6232,7 @@ fn draw_modals(app: &mut HelmApp, ctx: &egui::Context) {
                                     }
                                 });
                             });
-                            ui.add_space(4.0);
-                            let back_resp = ui.add(
-                                egui::Button::new(
-                                    RichText::new("← Choose another harness")
-                                        .size(11.5)
-                                        .color(theme::TEXT_MUTED),
-                                )
-                                .frame(false),
-                            );
-                            if back_resp.hovered() {
-                                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                            }
-                            if back_resp.clicked() {
-                                handoff.back();
-                            }
-                            ui.add_space(6.0);
+                            ui.add_space(14.0);
 
                             ui.label(
                                 RichText::new("Summary that will be sent")
@@ -6250,64 +6240,78 @@ fn draw_modals(app: &mut HelmApp, ctx: &egui::Context) {
                                     .strong()
                                     .color(theme::TEXT_MUTED),
                             );
-                            ui.add_space(4.0);
+                            ui.add_space(5.0);
+                            let preview_h = (ctx.screen_rect().height() - 380.0).clamp(80.0, 240.0);
                             egui::Frame::new()
                                 .fill(theme::BG_BASE)
                                 .stroke(Stroke::new(1.0_f32, theme::BORDER))
-                                .corner_radius(CornerRadius::same(theme::RADIUS_MD))
-                                .inner_margin(Margin::same(10))
+                                .corner_radius(CornerRadius::same(theme::RADIUS_BOX))
+                                .inner_margin(Margin::symmetric(12, 10))
                                 .show(ui, |ui| {
                                     ui.set_width(ui.available_width());
                                     ScrollArea::vertical()
                                         .id_salt("handoff_context_preview")
-                                        .max_height(220.0)
+                                        .max_height(preview_h)
                                         .auto_shrink([false, true])
                                         .show(ui, |ui| {
-                                            ui.add(
-                                                egui::Label::new(
-                                                    RichText::new(&handoff.context)
-                                                        .size(11.5)
-                                                        .color(theme::TEXT_BODY),
-                                                )
-                                                .wrap()
-                                                .selectable(true),
-                                            );
+                                            ui.set_width(ui.available_width());
+                                            let sections = parse_handoff_context(&handoff.context);
+                                            for (idx, (heading, body)) in
+                                                sections.iter().enumerate()
+                                            {
+                                                if idx > 0 {
+                                                    ui.add_space(10.0);
+                                                }
+                                                if !heading.is_empty() {
+                                                    ui.label(
+                                                        RichText::new(heading.to_uppercase())
+                                                            .size(10.0)
+                                                            .strong()
+                                                            .color(theme::TEXT_DIM),
+                                                    );
+                                                    ui.add_space(3.0);
+                                                }
+                                                let _ = render_markdown(ui, body);
+                                            }
                                         });
                                 });
-                            ui.add_space(10.0);
+                            ui.add_space(12.0);
 
                             ui.label(
-                                RichText::new(
-                                    "Your next request (added at the end of the summary)",
-                                )
-                                .size(11.0)
-                                .strong()
-                                .color(theme::TEXT_MUTED),
+                                RichText::new("Your next request (added after the summary)")
+                                    .size(11.0)
+                                    .strong()
+                                    .color(theme::TEXT_MUTED),
                             );
-                            ui.add_space(4.0);
-                            egui::Frame::new()
+                            ui.add_space(5.0);
+                            let mut prep = egui::Frame::new()
                                 .fill(theme::BG_BASE)
-                                .stroke(Stroke::new(1.0_f32, theme::BORDER))
-                                .corner_radius(CornerRadius::same(theme::RADIUS_MD))
-                                .inner_margin(Margin::symmetric(10, 7))
-                                .show(ui, |ui| {
-                                    ui.set_width(ui.available_width());
-                                    let resp = ui.add(
-                                        TextEdit::multiline(&mut handoff.next_request)
-                                            .id_salt("handoff_next_request")
-                                            .frame(false)
-                                            .desired_rows(3)
-                                            .desired_width(f32::INFINITY)
-                                            .hint_text(
-                                                "Optional: what should the new agent do next?",
-                                            ),
-                                    );
-                                    if handoff.focus_request {
-                                        resp.request_focus();
-                                        handoff.focus_request = false;
-                                    }
-                                });
-                            ui.add_space(12.0);
+                                .corner_radius(CornerRadius::same(theme::RADIUS_BOX))
+                                .inner_margin(Margin::symmetric(12, 9))
+                                .begin(ui);
+                            let focused = {
+                                let inner = &mut prep.content_ui;
+                                inner.set_width(inner.available_width());
+                                let resp = inner.add(
+                                    TextEdit::multiline(&mut handoff.next_request)
+                                        .id_salt("handoff_next_request")
+                                        .frame(false)
+                                        .desired_rows(3)
+                                        .desired_width(f32::INFINITY)
+                                        .hint_text(RichText::new("Optional: what should the new agent do next?").color(theme::TEXT_DIM)),
+                                );
+                                if handoff.focus_request {
+                                    resp.request_focus();
+                                    handoff.focus_request = false;
+                                }
+                                resp.has_focus()
+                            };
+                            prep.frame.stroke = Stroke::new(
+                                1.0_f32,
+                                if focused { theme::ACCENT } else { theme::BORDER },
+                            );
+                            prep.end(ui);
+                            ui.add_space(14.0);
 
                             ui.horizontal(|ui| {
                                 ui.spacing_mut().item_spacing.x = 8.0;
@@ -6319,7 +6323,8 @@ fn draw_modals(app: &mut HelmApp, ctx: &egui::Context) {
                                     )
                                     .fill(theme::BG_ELEVATED)
                                     .stroke(Stroke::new(1.0_f32, theme::BORDER))
-                                    .corner_radius(CornerRadius::same(theme::RADIUS_PILL)),
+                                    .corner_radius(CornerRadius::same(theme::RADIUS_PILL))
+                                    .min_size(vec2(64.0, 30.0)),
                                 );
                                 if back_btn.hovered() {
                                     ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -6334,16 +6339,14 @@ fn draw_modals(app: &mut HelmApp, ctx: &egui::Context) {
                                                 "Continue with {}",
                                                 target.label()
                                             ))
-                                            .size(12.0)
+                                            .size(12.5)
                                             .strong()
-                                            .color(theme::TEXT_PRIMARY),
+                                            .color(Color32::WHITE),
                                         )
-                                        .fill(theme::ACCENT_SOFT)
-                                        .stroke(Stroke::new(
-                                            1.0_f32,
-                                            accent.gamma_multiply(0.65),
-                                        ))
-                                        .corner_radius(CornerRadius::same(theme::RADIUS_PILL)),
+                                        .fill(theme::ACCENT)
+                                        .stroke(Stroke::NONE)
+                                        .corner_radius(CornerRadius::same(theme::RADIUS_PILL))
+                                        .min_size(vec2(150.0, 30.0)),
                                     );
                                     if btn.hovered() {
                                         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -6918,7 +6921,8 @@ fn active_session_options_view(s: &ActiveSession) -> SessionOptionsView<'_> {
         Some(list) => McpState::CustomList(list),
     };
     SessionOptionsView {
-        preset: detect_launch_preset(
+        preset: detect_launch_preset_for(
+            s.agent,
             s.effort,
             s.disable_skills,
             s.safe_mode,
@@ -6934,9 +6938,10 @@ fn active_session_options_view(s: &ActiveSession) -> SessionOptionsView<'_> {
 }
 
 fn active_session_override_count(s: &ActiveSession) -> usize {
-    usize::from(s.effort.is_some())
+    let has_effort_and_safe_mode = s.agent != AgentType::Opencode;
+    usize::from(has_effort_and_safe_mode && s.effort.is_some())
         + usize::from(s.disable_skills)
-        + usize::from(s.safe_mode)
+        + usize::from(has_effort_and_safe_mode && s.safe_mode)
         + usize::from(s.enabled_mcps.is_some())
         + usize::from(s.agent == AgentType::Claude && s.chrome)
 }
@@ -6944,7 +6949,7 @@ fn active_session_override_count(s: &ActiveSession) -> usize {
 fn launch_opts_override_count(opts: &LaunchOptions, agent: AgentType) -> usize {
     usize::from(opts.effort_for(agent).is_some())
         + usize::from(opts.disable_skills)
-        + usize::from(opts.safe_mode)
+        + usize::from(opts.safe_mode && agent != AgentType::Opencode)
         + usize::from(!matches!(opts.mcp_mode, McpSelectionMode::Default))
         + usize::from(
             agent == AgentType::Claude
@@ -6962,19 +6967,21 @@ fn apply_session_options_action(
 ) {
     match action {
         SessionOptionsAction::ApplyPreset(LaunchPreset::Full) => {
+            let generic = session.agent != AgentType::Opencode;
             app.update_session_settings(UpdateSessionRequest {
-                effort: Some(None),
+                effort: generic.then_some(None),
                 disable_skills: Some(false),
-                safe_mode: Some(false),
+                safe_mode: generic.then_some(false),
                 enabled_mcps: Some(None),
                 ..Default::default()
             });
         }
         SessionOptionsAction::ApplyPreset(LaunchPreset::Lite) => {
+            let generic = session.agent != AgentType::Opencode;
             app.update_session_settings(UpdateSessionRequest {
-                effort: Some(Some(EffortLevel::Low)),
+                effort: generic.then_some(Some(EffortLevel::Low)),
                 disable_skills: Some(true),
-                safe_mode: Some(false),
+                safe_mode: generic.then_some(false),
                 enabled_mcps: Some(Some(Vec::new())),
                 ..Default::default()
             });
@@ -7470,12 +7477,19 @@ fn draw_count_pill(ui: &mut Ui, count: usize) {
         });
 }
 
-fn draw_mcp_chip(ui: &mut Ui, id: egui::Id, label: &str, active: bool) -> egui::Response {
-    let hovered = ui.rect_contains_pointer(
-        ui.ctx()
-            .data(|d| d.get_temp::<egui::Rect>(id))
-            .unwrap_or(egui::Rect::NOTHING),
-    );
+fn draw_mcp_chip(
+    ui: &mut Ui,
+    id: egui::Id,
+    label: &str,
+    active: bool,
+    locked: bool,
+) -> egui::Response {
+    let hovered = !locked
+        && ui.rect_contains_pointer(
+            ui.ctx()
+                .data(|d| d.get_temp::<egui::Rect>(id))
+                .unwrap_or(egui::Rect::NOTHING),
+        );
     let (fill, stroke_col, text_col, icon_col) = if active {
         (
             theme::ACCENT_SOFT,
@@ -7499,7 +7513,9 @@ fn draw_mcp_chip(ui: &mut Ui, id: egui::Id, label: &str, active: bool) -> egui::
             } else {
                 theme::BORDER
             },
-            if hovered {
+            if locked {
+                theme::TEXT_DIM
+            } else if hovered {
                 theme::TEXT_BODY
             } else {
                 theme::TEXT_MUTED
@@ -7530,7 +7546,7 @@ fn draw_mcp_chip(ui: &mut Ui, id: egui::Id, label: &str, active: bool) -> egui::
         .response
         .interact(Sense::click());
     ui.ctx().data_mut(|d| d.insert_temp(id, resp.rect));
-    if resp.hovered() {
+    if resp.hovered() && !locked {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
     resp
@@ -7539,6 +7555,7 @@ fn draw_mcp_chip(ui: &mut Ui, id: egui::Id, label: &str, active: bool) -> egui::
 fn draw_session_mcps_section(
     ui: &mut Ui,
     base_id: egui::Id,
+    agent: AgentType,
     mcp_state: &McpState<'_>,
     mcps: &[ExtensionItem],
     action: &mut Option<SessionOptionsAction>,
@@ -7651,24 +7668,37 @@ fn draw_session_mcps_section(
 
     if mcps.is_empty() {
         ui.label(
-            RichText::new("No MCP servers configured")
-                .size(11.0)
-                .color(theme::TEXT_DIM),
+            RichText::new(if agent == AgentType::Opencode {
+                "No MCP servers configured in OpenCode"
+            } else {
+                "No MCP servers configured"
+            })
+            .size(11.0)
+            .color(theme::TEXT_DIM),
         );
     } else {
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
             for mcp in mcps {
-                let active = mcp_state.is_enabled(mcp);
-                let tip = if active {
+                // OpenCode: an MCP turned off globally cannot be enabled per chat.
+                let locked = agent == AgentType::Opencode && !mcp.enabled;
+                let active = !locked && mcp_state.is_enabled(mcp);
+                let tip = if locked {
+                    mcp.summary.as_deref().unwrap_or("Disabled globally")
+                } else if active {
                     "Click to disable for this session"
                 } else {
                     "Click to enable for this session"
                 };
-                if draw_mcp_chip(ui, base_id.with(("mcp_chip", &mcp.id)), &mcp.name, active)
-                    .on_hover_text(tip)
-                    .clicked()
-                {
+                let resp = draw_mcp_chip(
+                    ui,
+                    base_id.with(("mcp_chip", &mcp.id)),
+                    &mcp.name,
+                    active,
+                    locked,
+                )
+                .on_hover_text(tip);
+                if resp.clicked() && !locked {
                     *action = Some(SessionOptionsAction::ToggleMcpServer(mcp.id.clone()));
                 }
             }
@@ -7808,18 +7838,6 @@ fn draw_unified_options_card(
         .corner_radius(CornerRadius::same(16))
         .inner_margin(Margin::symmetric(14, 12))
         .show(ui, |ui| {
-            if agent == AgentType::Opencode {
-                // OpenCode ignores effort, permission mode, skills, MCPs and safe mode.
-                ui.set_width(ui.available_width());
-                ui.label(
-                    RichText::new(
-                        "OpenCode has no per-chat options. Pick a model from the model picker.",
-                    )
-                    .size(11.5)
-                    .color(theme::TEXT_MUTED),
-                );
-                return UnifiedOptionsCardOutput::default();
-            }
             draw_unified_options_body(
                 ui,
                 base_id,
@@ -7848,6 +7866,7 @@ fn draw_unified_options_body(
     ext_error: Option<&str>,
 ) -> UnifiedOptionsCardOutput {
     let mut out = UnifiedOptionsCardOutput::default();
+    let is_oc = agent == AgentType::Opencode;
 
     ui.set_width(ui.available_width());
 
@@ -7954,46 +7973,49 @@ fn draw_unified_options_body(
             ui.spacing_mut().item_spacing.x = col_gap;
 
             // Row 1, Col 1 — Effort
-            ui.allocate_ui_with_layout(
-                vec2(col_w, row_h),
-                Layout::left_to_right(Align::Center),
-                |ui| {
-                    ui.set_min_width(col_w);
-                    ui.add(
-                        egui::Label::new(
-                            RichText::new("Effort").size(12.0).color(theme::TEXT_BODY),
-                        )
-                        .wrap_mode(egui::TextWrapMode::Extend)
-                        .selectable(false),
-                    );
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let effort_lbl = view.effort.map(|e| e.label()).unwrap_or("Auto");
-                        let tone = if view.effort.is_some() {
-                            SelectorTone::Accent
-                        } else {
-                            SelectorTone::Neutral
-                        };
-                        let resp = option_selector_pill(
-                            ui,
-                            base_id.with("effort_pill"),
-                            effort_lbl,
-                            tone,
-                            true,
-                            "Click to cycle reasoning effort",
+            if !is_oc {
+                ui.allocate_ui_with_layout(
+                    vec2(col_w, row_h),
+                    Layout::left_to_right(Align::Center),
+                    |ui| {
+                        ui.set_min_width(col_w);
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new("Effort").size(12.0).color(theme::TEXT_BODY),
+                            )
+                            .wrap_mode(egui::TextWrapMode::Extend)
+                            .selectable(false),
                         );
-                        if resp.clicked() {
-                            out.action = Some(SessionOptionsAction::CycleEffort);
-                        }
-                    });
-                },
-            );
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            let effort_lbl = view.effort.map(|e| e.label()).unwrap_or("Auto");
+                            let tone = if view.effort.is_some() {
+                                SelectorTone::Accent
+                            } else {
+                                SelectorTone::Neutral
+                            };
+                            let resp = option_selector_pill(
+                                ui,
+                                base_id.with("effort_pill"),
+                                effort_lbl,
+                                tone,
+                                true,
+                                "Click to cycle reasoning effort",
+                            );
+                            if resp.clicked() {
+                                out.action = Some(SessionOptionsAction::CycleEffort);
+                            }
+                        });
+                    },
+                );
+            }
 
-            // Row 1, Col 2 — Skills
+            // Row 1, Col 2 — Skills (the only control, so full width, for OpenCode)
+            let skills_w = if is_oc { ui.available_width() } else { col_w };
             ui.allocate_ui_with_layout(
-                vec2(col_w, row_h),
+                vec2(skills_w, row_h),
                 Layout::left_to_right(Align::Center),
                 |ui| {
-                    ui.set_min_width(col_w);
+                    ui.set_min_width(skills_w);
                     ui.add(
                         egui::Label::new(
                             RichText::new("Skills").size(12.0).color(theme::TEXT_BODY),
@@ -8027,58 +8049,14 @@ fn draw_unified_options_body(
             );
         });
 
-        ui.add_space(6.0);
+        // OpenCode has no safe mode or Chrome toggle.
+        if !is_oc {
+            ui.add_space(6.0);
+            // Row 2: Safe mode | optional Chrome (Claude active chat only)
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = col_gap;
 
-        // Row 2: Safe mode | optional Chrome (Claude active chat only)
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = col_gap;
-
-            // Row 2, Col 1 — Safe mode
-            ui.allocate_ui_with_layout(
-                vec2(col_w, row_h),
-                Layout::left_to_right(Align::Center),
-                |ui| {
-                    ui.set_min_width(col_w);
-                    ui.add(
-                        egui::Label::new(
-                            RichText::new("Safe mode")
-                                .size(12.0)
-                                .color(theme::TEXT_BODY),
-                        )
-                        .wrap_mode(egui::TextWrapMode::Extend)
-                        .selectable(false),
-                    );
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        ui.spacing_mut().item_spacing.x = 7.0;
-                        let safe_on = view.safe_mode;
-                        if draw_toggle_switch(
-                            ui,
-                            safe_on,
-                            "Restrict potentially destructive actions",
-                        )
-                        .clicked()
-                        {
-                            out.action = Some(SessionOptionsAction::ToggleSafeMode);
-                        }
-                        ui.add(
-                            egui::Label::new(
-                                RichText::new(if safe_on { "On" } else { "Off" })
-                                    .size(11.0)
-                                    .color(if safe_on {
-                                        theme::TEXT_MUTED
-                                    } else {
-                                        theme::TEXT_DIM
-                                    }),
-                            )
-                            .wrap_mode(egui::TextWrapMode::Extend)
-                            .selectable(false),
-                        );
-                    });
-                },
-            );
-
-            // Row 2, Col 2 — optional Chrome MCP toggle (Claude active chat only)
-            if let Some(chrome_on) = view.chrome {
+                // Row 2, Col 1 — Safe mode
                 ui.allocate_ui_with_layout(
                     vec2(col_w, row_h),
                     Layout::left_to_right(Align::Center),
@@ -8086,22 +8064,30 @@ fn draw_unified_options_body(
                         ui.set_min_width(col_w);
                         ui.add(
                             egui::Label::new(
-                                RichText::new("Chrome").size(12.0).color(theme::TEXT_BODY),
+                                RichText::new("Safe mode")
+                                    .size(12.0)
+                                    .color(theme::TEXT_BODY),
                             )
                             .wrap_mode(egui::TextWrapMode::Extend)
                             .selectable(false),
                         );
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             ui.spacing_mut().item_spacing.x = 7.0;
-                            if draw_toggle_switch(ui, chrome_on, "Toggle Chrome MCP (c)").clicked()
+                            let safe_on = view.safe_mode;
+                            if draw_toggle_switch(
+                                ui,
+                                safe_on,
+                                "Restrict potentially destructive actions",
+                            )
+                            .clicked()
                             {
-                                out.action = Some(SessionOptionsAction::ToggleChrome);
+                                out.action = Some(SessionOptionsAction::ToggleSafeMode);
                             }
                             ui.add(
                                 egui::Label::new(
-                                    RichText::new(if chrome_on { "On" } else { "Off" })
+                                    RichText::new(if safe_on { "On" } else { "Off" })
                                         .size(11.0)
-                                        .color(if chrome_on {
+                                        .color(if safe_on {
                                             theme::TEXT_MUTED
                                         } else {
                                             theme::TEXT_DIM
@@ -8113,8 +8099,47 @@ fn draw_unified_options_body(
                         });
                     },
                 );
-            }
-        });
+
+                // Row 2, Col 2 — optional Chrome MCP toggle (Claude active chat only)
+                if let Some(chrome_on) = view.chrome {
+                    ui.allocate_ui_with_layout(
+                        vec2(col_w, row_h),
+                        Layout::left_to_right(Align::Center),
+                        |ui| {
+                            ui.set_min_width(col_w);
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new("Chrome").size(12.0).color(theme::TEXT_BODY),
+                                )
+                                .wrap_mode(egui::TextWrapMode::Extend)
+                                .selectable(false),
+                            );
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                ui.spacing_mut().item_spacing.x = 7.0;
+                                if draw_toggle_switch(ui, chrome_on, "Toggle Chrome MCP (c)")
+                                    .clicked()
+                                {
+                                    out.action = Some(SessionOptionsAction::ToggleChrome);
+                                }
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(if chrome_on { "On" } else { "Off" })
+                                            .size(11.0)
+                                            .color(if chrome_on {
+                                                theme::TEXT_MUTED
+                                            } else {
+                                                theme::TEXT_DIM
+                                            }),
+                                    )
+                                    .wrap_mode(egui::TextWrapMode::Extend)
+                                    .selectable(false),
+                                );
+                            });
+                        },
+                    );
+                }
+            });
+        }
 
         // Optional Row 3 (Claude new chat only): Permission mode selector
         if let Some(current_perm) = view.permission_mode {
@@ -8213,9 +8238,13 @@ fn draw_unified_options_body(
         None => {
             if ext_error.is_none() {
                 ui.label(
-                    RichText::new("Loading MCP servers & plugins…")
-                        .size(11.5)
-                        .color(theme::TEXT_DIM),
+                    RichText::new(if is_oc {
+                        "Loading MCP servers…"
+                    } else {
+                        "Loading MCP servers & plugins…"
+                    })
+                    .size(11.5)
+                    .color(theme::TEXT_DIM),
                 );
             }
         }
@@ -8231,6 +8260,7 @@ fn draw_unified_options_body(
                 draw_session_mcps_section(
                     ui,
                     base_id,
+                    agent,
                     &view.mcp_state,
                     &data.mcps,
                     &mut out.action,
@@ -8250,9 +8280,13 @@ fn draw_unified_options_body(
             .data(|d| d.get_temp::<egui::Rect>(disclosure_id))
             .unwrap_or(egui::Rect::NOTHING),
     );
-    let summary_text = match ext_data {
-        Some(data) => format!("{} plugins · {} MCPs", data.plugins.len(), data.mcps.len()),
-        None => "Plugins & MCPs".to_string(),
+    let summary_text = match (ext_data, is_oc) {
+        (Some(data), true) => format!("{} MCPs", data.mcps.len()),
+        (None, true) => "MCPs".to_string(),
+        (Some(data), false) => {
+            format!("{} plugins · {} MCPs", data.plugins.len(), data.mcps.len())
+        }
+        (None, false) => "Plugins & MCPs".to_string(),
     };
     let disc_resp = egui::Frame::new()
         .fill(if disc_hovered {
@@ -8319,25 +8353,31 @@ fn draw_unified_options_body(
         ui.add_space(10.0);
         match ext_data {
             Some(data) => {
-                if let Some((id, en)) = draw_global_extension_section(
-                    ui,
-                    "Global Plugins",
-                    &data.plugins,
-                    "No plugins installed",
-                    toggling_id,
-                ) {
-                    out.pending_toggle = Some((agent, "plugin", id, en));
-                }
+                if !is_oc {
+                    if let Some((id, en)) = draw_global_extension_section(
+                        ui,
+                        "Global Plugins",
+                        &data.plugins,
+                        "No plugins installed",
+                        toggling_id,
+                    ) {
+                        out.pending_toggle = Some((agent, "plugin", id, en));
+                    }
 
-                ui.add_space(10.0);
-                draw_hairline(ui);
-                ui.add_space(10.0);
+                    ui.add_space(10.0);
+                    draw_hairline(ui);
+                    ui.add_space(10.0);
+                }
 
                 if let Some((id, en)) = draw_global_extension_section(
                     ui,
                     "Global MCP Servers",
                     &data.mcps,
-                    "No MCP servers configured",
+                    if is_oc {
+                        "No MCP servers configured in OpenCode.\nAdd one with: opencode mcp add --global"
+                    } else {
+                        "No MCP servers configured"
+                    },
                     toggling_id,
                 ) {
                     out.pending_toggle = Some((agent, "mcp", id, en));
@@ -9579,6 +9619,22 @@ mod tests {
         s.safe_mode = true;
         s.enabled_mcps = Some(Vec::new());
         assert_eq!(active_session_override_count(&s), 5);
+    }
+
+    #[test]
+    fn opencode_options_ignore_effort_and_safe_mode() {
+        let mut s = sample_session(AgentType::Opencode);
+        s.effort = Some(EffortLevel::High);
+        s.safe_mode = true;
+        s.disable_skills = true;
+        s.enabled_mcps = Some(Vec::new());
+        assert_eq!(active_session_override_count(&s), 2);
+        assert_eq!(active_session_options_view(&s).preset, LaunchPreset::Lite);
+        let opts = LaunchOptions {
+            safe_mode: true,
+            ..Default::default()
+        };
+        assert_eq!(launch_opts_override_count(&opts, AgentType::Opencode), 0);
     }
 
     #[test]

@@ -109,7 +109,7 @@ function CodeBlock({ className, children }: { className?: string; children?: Rea
   );
 }
 
-function MarkdownBlock({
+export function MarkdownBlock({
   text,
   onOpenLink,
 }: {

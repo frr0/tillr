@@ -137,7 +137,9 @@ export function ChatSettingsBar({
     }
   };
 
-  const efforts = effortsFor(available?.models, model);
+  const isOpencode = agent === 'opencode';
+  // OpenCode has no effort levels, safe mode or Chrome.
+  const efforts = isOpencode ? [] : effortsFor(available?.models, model);
 
   const changeEffort = async () => {
     let levels = efforts;
@@ -165,10 +167,16 @@ export function ChatSettingsBar({
   const mcpMode: McpMode =
     enabledMcps === undefined ? 'default' : enabledMcps.length === 0 ? 'none' : 'custom';
   const selectedMcps = enabledMcps ? [...enabledMcps].sort() : [];
-  const preset = derivePreset({ effort, disableSkills, safeMode, mcpMode });
+  const preset = derivePreset({ agent, effort, disableSkills, safeMode, mcpMode });
 
   const applyPreset = (next: 'full' | 'lite') => {
-    if (next === 'full') {
+    if (isOpencode) {
+      void save(
+        next === 'full'
+          ? { disableSkills: false, enabledMcps: null }
+          : { disableSkills: true, enabledMcps: [] },
+      );
+    } else if (next === 'full') {
       void save({ effort: null, disableSkills: false, safeMode: false, enabledMcps: null });
     } else {
       void save({ effort: 'low', disableSkills: true, safeMode: false, enabledMcps: [] });
@@ -218,9 +226,9 @@ export function ChatSettingsBar({
   const groups = [...new Set(available?.models.map((m) => m.group))];
 
   const overrideCount =
-    (effort ? 1 : 0) +
+    (!isOpencode && effort ? 1 : 0) +
     (disableSkills ? 1 : 0) +
-    (safeMode ? 1 : 0) +
+    (!isOpencode && safeMode ? 1 : 0) +
     (enabledMcps !== undefined ? 1 : 0) +
     (agent === 'claude' && chrome ? 1 : 0);
 

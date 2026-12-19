@@ -229,12 +229,30 @@ impl LaunchOptions {
 
     pub fn sync_preset(&mut self, agent: AgentType) {
         let enabled_mcps = self.to_enabled_mcps();
-        self.preset = detect_launch_preset(
+        self.preset = detect_launch_preset_for(
+            agent,
             self.effort_for(agent),
             self.disable_skills,
             self.safe_mode,
             enabled_mcps.as_deref(),
         );
+    }
+}
+
+/// Like [`detect_launch_preset`], but ignores the options the agent does not support:
+/// OpenCode has no effort or safe mode, so Lite there means skills off and no MCPs.
+pub fn detect_launch_preset_for(
+    agent: AgentType,
+    effort: Option<EffortLevel>,
+    disable_skills: bool,
+    safe_mode: bool,
+    enabled_mcps: Option<&[String]>,
+) -> LaunchPreset {
+    if agent == AgentType::Opencode {
+        let effort = disable_skills.then_some(EffortLevel::Low);
+        detect_launch_preset(effort, disable_skills, false, enabled_mcps)
+    } else {
+        detect_launch_preset(effort, disable_skills, safe_mode, enabled_mcps)
     }
 }
 
@@ -630,9 +648,11 @@ pub struct HelmApp {
     pub open_home_folder_popup: bool,
     pub extensions_loading_agy: bool,
     pub extensions_loading_claude: bool,
+    pub extensions_loading_opencode: bool,
     pub extensions_toggling_id: Option<String>,
     pub extensions_error_agy: Option<String>,
     pub extensions_error_claude: Option<String>,
+    pub extensions_error_opencode: Option<String>,
     pub saw_v_press: bool,
     pub pasted_image_on_press: bool,
 
@@ -640,6 +660,7 @@ pub struct HelmApp {
     pub launch_opts: LaunchOptions,
     pub agy_extensions: Option<ExtensionsResponse>,
     pub claude_extensions: Option<ExtensionsResponse>,
+    pub opencode_extensions: Option<ExtensionsResponse>,
     pub quota: Option<QuotaResponse>,
     pub system: Option<SystemMetricsResponse>,
     pub unread_notifications: Vec<NotificationItem>,
@@ -721,15 +742,18 @@ impl HelmApp {
             open_home_folder_popup: false,
             extensions_loading_agy: false,
             extensions_loading_claude: false,
+            extensions_loading_opencode: false,
             extensions_toggling_id: None,
             extensions_error_agy: None,
             extensions_error_claude: None,
+            extensions_error_opencode: None,
             saw_v_press: false,
             pasted_image_on_press: false,
             modal: None,
             launch_opts: LaunchOptions::default(),
             agy_extensions: None,
             claude_extensions: None,
+            opencode_extensions: None,
             quota: None,
             system: None,
             unread_notifications: Vec::new(),
@@ -757,6 +781,7 @@ impl HelmApp {
         self.fetch_system();
         self.fetch_extensions(AgentType::Agy);
         self.fetch_extensions(AgentType::Claude);
+        self.fetch_extensions(AgentType::Opencode);
 
         // Global synced notifications stream
         let (notif_tx, mut notif_rx) = mpsc::unbounded_channel();
@@ -1306,22 +1331,18 @@ impl HelmApp {
             },
             model: self.launch_opts.model_for(agent).map(|s| s.to_string()),
             effort: self.launch_opts.effort_for(agent),
-            // OpenCode ignores skills, safe mode and MCPs; do not send them.
-            disable_skills: if self.launch_opts.disable_skills && agent != AgentType::Opencode {
+            disable_skills: if self.launch_opts.disable_skills {
                 Some(true)
             } else {
                 None
             },
+            // OpenCode has no safe mode.
             safe_mode: if self.launch_opts.safe_mode && agent != AgentType::Opencode {
                 Some(true)
             } else {
                 None
             },
-            enabled_mcps: if agent == AgentType::Opencode {
-                None
-            } else {
-                self.launch_opts.to_enabled_mcps()
-            },
+            enabled_mcps: self.launch_opts.to_enabled_mcps(),
         }
     }
 
@@ -1506,7 +1527,7 @@ impl HelmApp {
         match agent {
             AgentType::Agy => self.agy_extensions.as_ref(),
             AgentType::Claude => self.claude_extensions.as_ref(),
-            AgentType::Opencode => None,
+            AgentType::Opencode => self.opencode_extensions.as_ref(),
         }
     }
 
@@ -1514,7 +1535,7 @@ impl HelmApp {
         match agent {
             AgentType::Agy => self.extensions_loading_agy,
             AgentType::Claude => self.extensions_loading_claude,
-            AgentType::Opencode => false,
+            AgentType::Opencode => self.extensions_loading_opencode,
         }
     }
 
@@ -1522,7 +1543,7 @@ impl HelmApp {
         match agent {
             AgentType::Agy => self.extensions_loading_agy = loading,
             AgentType::Claude => self.extensions_loading_claude = loading,
-            AgentType::Opencode => {}
+            AgentType::Opencode => self.extensions_loading_opencode = loading,
         }
     }
 
@@ -1530,7 +1551,7 @@ impl HelmApp {
         match agent {
             AgentType::Agy => self.extensions_error_agy.as_deref(),
             AgentType::Claude => self.extensions_error_claude.as_deref(),
-            AgentType::Opencode => None,
+            AgentType::Opencode => self.extensions_error_opencode.as_deref(),
         }
     }
 
@@ -1538,13 +1559,12 @@ impl HelmApp {
         match agent {
             AgentType::Agy => self.extensions_error_agy = err,
             AgentType::Claude => self.extensions_error_claude = err,
-            AgentType::Opencode => {}
+            AgentType::Opencode => self.extensions_error_opencode = err,
         }
     }
 
     pub fn should_auto_fetch_extensions(&self, agent: AgentType) -> bool {
-        agent != AgentType::Opencode
-            && self.extensions_for(agent).is_none()
+        self.extensions_for(agent).is_none()
             && !self.extensions_loading(agent)
             && self.extensions_error(agent).is_none()
     }
@@ -1556,8 +1576,7 @@ impl HelmApp {
     }
 
     pub fn fetch_extensions(&mut self, agent: AgentType) {
-        // OpenCode has no extensions; the daemon always returns an empty list.
-        if agent == AgentType::Opencode || self.extensions_loading(agent) {
+        if self.extensions_loading(agent) {
             return;
         }
         self.set_extensions_loading(agent, true);
@@ -1780,10 +1799,6 @@ impl HelmApp {
         let Some(ref session) = self.active_session else {
             return;
         };
-        // OpenCode ignores per-session options.
-        if session.agent == AgentType::Opencode {
-            return;
-        }
         let session_id = session.session_id.clone();
         self.status_text = "Updating session options...".to_string();
         let client = self.client.clone();
@@ -2441,7 +2456,7 @@ impl HelmApp {
                         match agent {
                             AgentType::Agy => self.agy_extensions = Some(ext),
                             AgentType::Claude => self.claude_extensions = Some(ext),
-                            AgentType::Opencode => {}
+                            AgentType::Opencode => self.opencode_extensions = Some(ext),
                         }
                         if let Some(Modal::Extensions(ref mut m)) = self.modal
                             && m.agent == agent
@@ -2470,7 +2485,7 @@ impl HelmApp {
                         match agent {
                             AgentType::Agy => self.agy_extensions = Some(ext),
                             AgentType::Claude => self.claude_extensions = Some(ext),
-                            AgentType::Opencode => {}
+                            AgentType::Opencode => self.opencode_extensions = Some(ext),
                         }
                         if let Some(Modal::Extensions(ref mut m)) = self.modal
                             && m.agent == agent
@@ -3286,22 +3301,64 @@ fn tail_chars(text: &str, max: usize) -> String {
     format!("[...truncated]\n{}", &text[start..])
 }
 
+const HANDOFF_REQUEST_HEADING: &str = "Last user request";
+const HANDOFF_REPLY_HEADING: &str = "Last assistant reply";
+const HANDOFF_HEADINGS: [&str; 2] = [HANDOFF_REQUEST_HEADING, HANDOFF_REPLY_HEADING];
+
 /// Formats the last user request and last assistant reply for a handoff (empty parts skipped).
 pub fn build_handoff_context(request: &str, reply: &str) -> String {
     let mut parts = Vec::new();
     if !request.is_empty() {
         parts.push(format!(
-            "## Last user request\n\n{}",
+            "## {}\n\n{}",
+            HANDOFF_REQUEST_HEADING,
             head_chars(request, HANDOFF_MAX_REQUEST_CHARS)
         ));
     }
     if !reply.is_empty() {
         parts.push(format!(
-            "## Last assistant reply\n\n{}",
+            "## {}\n\n{}",
+            HANDOFF_REPLY_HEADING,
             tail_chars(reply, HANDOFF_MAX_REPLY_CHARS)
         ));
     }
     parts.join("\n\n")
+}
+
+/// Splits a handoff context into `(heading, body)` sections, for a readable preview.
+///
+/// Only the top-level headings written by [`build_handoff_context`] start a section, and
+/// each at most once, so markdown headings inside the reply stay part of its body. Any
+/// content before the first known heading gets an empty heading; empty sections are skipped.
+pub fn parse_handoff_context(context: &str) -> Vec<(String, String)> {
+    let mut sections: Vec<(String, String)> = Vec::new();
+    let mut heading = String::new();
+    let mut body = String::new();
+    let mut seen: Vec<&str> = Vec::new();
+    for line in context.lines() {
+        let known = HANDOFF_HEADINGS
+            .iter()
+            .find(|h| line.trim_end() == format!("## {h}"));
+        if let Some(h) = known
+            && !seen.contains(h)
+        {
+            seen.push(h);
+            let text = body.trim();
+            if !text.is_empty() {
+                sections.push((heading.clone(), text.to_string()));
+            }
+            heading = (*h).to_string();
+            body.clear();
+        } else {
+            body.push_str(line);
+            body.push('\n');
+        }
+    }
+    let text = body.trim();
+    if !text.is_empty() {
+        sections.push((heading, text.to_string()));
+    }
+    sections
 }
 
 /// Limit errors from the CLIs are a line or two; longer replies are normal answers that
@@ -3524,7 +3581,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn opencode_session_request_omits_ignored_options() {
+    async fn opencode_session_request_sends_skills_and_mcps() {
         let cfg = crate::config::AppConfig {
             base_url: "http://127.0.0.1:7890".into(),
             auth_token: "test".into(),
@@ -3547,12 +3604,14 @@ mod tests {
             "/tmp".into(),
             Some(ClaudePermissionMode::Plan),
         );
+        // Effort, permission mode and safe mode stay out of opencode sessions.
         assert_eq!(req.effort, None);
         assert_eq!(req.permission_mode, None);
-        assert_eq!(req.disable_skills, None);
         assert_eq!(req.safe_mode, None);
-        assert_eq!(req.enabled_mcps, None);
-        assert!(!app.should_auto_fetch_extensions(AgentType::Opencode));
+        // Skills and MCPs are real opencode options.
+        assert_eq!(req.disable_skills, Some(true));
+        assert_eq!(req.enabled_mcps, Some(Vec::new()));
+        assert!(app.should_auto_fetch_extensions(AgentType::Opencode));
     }
 
     #[test]
@@ -3604,6 +3663,36 @@ mod tests {
         assert!(c.ends_with("TAIL"));
         assert!(!c.contains(&"é".repeat(super::HANDOFF_MAX_REPLY_CHARS + 1)));
         assert_eq!(super::build_handoff_context("", ""), "");
+    }
+
+    #[test]
+    fn parse_handoff_context_keeps_reply_headings_in_body() {
+        let reply = "Done.\n\n## Cosa ho cambiato\n\n- a\n- b";
+        let c = super::build_handoff_context("fix it", reply);
+        let s = super::parse_handoff_context(&c);
+        assert_eq!(s.len(), 2);
+        assert_eq!(
+            s[0],
+            ("Last user request".to_string(), "fix it".to_string())
+        );
+        assert_eq!(s[1].0, "Last assistant reply");
+        assert!(s[1].1.contains("## Cosa ho cambiato"));
+        assert!(s[1].1.ends_with("- b"));
+    }
+
+    #[test]
+    fn parse_handoff_context_handles_partial_and_free_text() {
+        assert!(super::parse_handoff_context("").is_empty());
+        let only_reply = super::build_handoff_context("", "hello");
+        assert_eq!(
+            super::parse_handoff_context(&only_reply),
+            vec![("Last assistant reply".to_string(), "hello".to_string())]
+        );
+        // User-edited text without known headings is a single untitled section.
+        assert_eq!(
+            super::parse_handoff_context("## Other\n\nfoo"),
+            vec![(String::new(), "## Other\n\nfoo".to_string())]
+        );
     }
 
     fn handoff_msg(role: MessageRole, text: &str) -> ChatMessage {
@@ -4765,6 +4854,27 @@ mod tests {
     }
 
     #[test]
+    fn detect_launch_preset_for_opencode_ignores_effort_and_safe_mode() {
+        let empty: Vec<String> = vec![];
+        assert_eq!(
+            detect_launch_preset_for(AgentType::Opencode, None, true, false, Some(&empty)),
+            LaunchPreset::Lite
+        );
+        assert_eq!(
+            detect_launch_preset_for(AgentType::Opencode, None, false, true, None),
+            LaunchPreset::Full
+        );
+        assert_eq!(
+            detect_launch_preset_for(AgentType::Claude, None, true, false, Some(&empty)),
+            LaunchPreset::Custom
+        );
+        let mut opts = LaunchOptions::default();
+        opts.apply_preset(LaunchPreset::Lite);
+        opts.sync_preset(AgentType::Opencode);
+        assert_eq!(opts.preset, LaunchPreset::Lite);
+    }
+
+    #[test]
     fn detect_launch_preset_matches_full_lite_and_custom() {
         assert_eq!(
             detect_launch_preset(None, false, false, None),
@@ -4903,8 +5013,16 @@ mod tests {
             agent: AgentType::Claude,
             result: Err("claude boom".into()),
         });
+        app.handle_action(AppAction::ExtensionsLoaded {
+            agent: AgentType::Opencode,
+            result: Err("opencode boom".into()),
+        });
         assert_eq!(app.extensions_error(AgentType::Agy), Some("agy boom"));
         assert_eq!(app.extensions_error(AgentType::Claude), Some("claude boom"));
+        assert_eq!(
+            app.extensions_error(AgentType::Opencode),
+            Some("opencode boom")
+        );
 
         // Loading agy clears only agy's error.
         app.handle_action(AppAction::ExtensionsLoaded {
@@ -4928,6 +5046,29 @@ mod tests {
             }),
         });
         assert_eq!(app.extensions_error(AgentType::Claude), None);
+
+        // Opencode stores its own extensions and clears its error independently.
+        app.handle_action(AppAction::ExtensionToggled {
+            agent: AgentType::Opencode,
+            result: Ok(ExtensionsResponse {
+                agent: AgentType::Opencode,
+                mcps: vec![crate::protocol::ExtensionItem {
+                    id: "shellgui".into(),
+                    name: "shellgui".into(),
+                    enabled: true,
+                    summary: None,
+                }],
+                plugins: vec![],
+            }),
+        });
+        assert_eq!(app.extensions_error(AgentType::Opencode), None);
+        assert_eq!(
+            app.extensions_for(AgentType::Opencode)
+                .map(|e| e.mcps.len()),
+            Some(1)
+        );
+        assert!(app.extensions_for(AgentType::Agy).is_some());
+        assert!(app.extensions_for(AgentType::Claude).is_some());
     }
 
     #[tokio::test]
@@ -4941,15 +5082,33 @@ mod tests {
         let rt = tokio::runtime::Handle::current();
         let mut app = HelmApp::new(rt, client, "/tmp".into(), None, None);
 
-        // Fresh state should allow auto-fetch for both agents.
+        // Fresh state should allow auto-fetch for all agents.
         assert!(app.should_auto_fetch_extensions(AgentType::Agy));
         assert!(app.should_auto_fetch_extensions(AgentType::Claude));
+        assert!(app.should_auto_fetch_extensions(AgentType::Opencode));
 
         // First fetch sets in-flight flag and blocks duplicate auto-fetches.
         app.fetch_extensions(AgentType::Agy);
         assert!(app.extensions_loading(AgentType::Agy));
         assert!(!app.should_auto_fetch_extensions(AgentType::Agy));
         assert!(app.should_auto_fetch_extensions(AgentType::Claude));
+        assert!(app.should_auto_fetch_extensions(AgentType::Opencode));
+
+        // Opencode fetches like the others instead of early-returning.
+        app.fetch_extensions(AgentType::Opencode);
+        assert!(app.extensions_loading(AgentType::Opencode));
+        assert!(!app.should_auto_fetch_extensions(AgentType::Opencode));
+        app.handle_action(AppAction::ExtensionsLoaded {
+            agent: AgentType::Opencode,
+            result: Ok(ExtensionsResponse {
+                agent: AgentType::Opencode,
+                mcps: vec![],
+                plugins: vec![],
+            }),
+        });
+        assert!(!app.extensions_loading(AgentType::Opencode));
+        assert!(app.extensions_for(AgentType::Opencode).is_some());
+        assert!(!app.should_auto_fetch_extensions(AgentType::Opencode));
 
         // Error clears loading flag but keeps auto-fetch paused until explicit retry.
         app.handle_action(AppAction::ExtensionsLoaded {

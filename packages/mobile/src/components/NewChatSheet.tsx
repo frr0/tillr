@@ -121,7 +121,7 @@ export function NewChatSheet({
       setSafeMode(false);
       setMcpMode('default');
     } else {
-      setEffort('low');
+      setEffort(agent === 'opencode' ? undefined : 'low');
       setDisableSkills(true);
       setSafeMode(false);
       setMcpMode('none');
@@ -180,9 +180,11 @@ export function NewChatSheet({
   const selectedModelLabel = selectedModel
     ? (agentModels?.models.find((m) => m.value === selectedModel)?.label ?? selectedModel)
     : 'Default model (auto)';
-  const efforts = effortsFor(agentModels?.models, selectedModel);
+  // OpenCode has no effort levels.
+  const efforts = agent === 'opencode' ? [] : effortsFor(agentModels?.models, selectedModel);
   const activeEffort = effort && efforts.includes(effort) ? effort : undefined;
   const preset = derivePreset({
+    agent,
     effort: activeEffort,
     disableSkills,
     safeMode,
@@ -200,16 +202,13 @@ export function NewChatSheet({
       permissionMode: agent === 'claude' ? permissionMode : undefined,
     };
     if (selectedModel) req.model = selectedModel;
-    // OpenCode has no effort/skills/MCP launch options.
-    if (agent !== 'opencode') {
-      if (activeEffort) req.effort = activeEffort;
-      if (disableSkills) req.disableSkills = true;
-      if (safeMode) req.safeMode = true;
-      if (mcpMode === 'none') {
-        req.enabledMcps = [];
-      } else if (mcpMode === 'custom') {
-        req.enabledMcps = [...customMcps].sort();
-      }
+    if (activeEffort) req.effort = activeEffort;
+    if (disableSkills) req.disableSkills = true;
+    if (agent !== 'opencode' && safeMode) req.safeMode = true;
+    if (mcpMode === 'none') {
+      req.enabledMcps = [];
+    } else if (mcpMode === 'custom') {
+      req.enabledMcps = [...customMcps].sort();
     }
     onCreate(req);
   };
