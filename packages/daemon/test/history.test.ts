@@ -203,7 +203,8 @@ describe('conversation history readers', () => {
   });
 
   it('merges and filters all conversations by agent', async () => {
-    const all = await listAllConversations({ brainDir, claudeProjectsDir: claudeDir });
+    const opencodeDbPath = path.join(os.tmpdir(), 'no-such-opencode.db');
+    const all = await listAllConversations({ brainDir, claudeProjectsDir: claudeDir, opencodeDbPath });
     expect(all).toHaveLength(2);
 
     const onlyClaude = await listAllConversations({

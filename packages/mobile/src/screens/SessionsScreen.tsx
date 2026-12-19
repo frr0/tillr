@@ -11,6 +11,7 @@ import type {
 } from '@shellgui/shared';
 import { Plus, RefreshCw, Settings, Folder, Search, ChevronDown, Check, X } from 'lucide-react';
 import { AgentIcon } from '../components/AgentIcon';
+import { AGENT_ORDER, agentMeta } from '../agents';
 import { NewChatSheet } from '../components/NewChatSheet';
 import { HomeQuotaBar } from '../components/QuotaStrip';
 import { HelmLogo } from '../components/HelmLogo';
@@ -146,12 +147,12 @@ export function SessionsScreen({
 
         <div className="flex items-center gap-2">
           <div className="flex items-center gap-1.5 shrink-0">
-            {(['all', 'agy', 'claude'] as const).map((chip) => (
+            {(['all', ...AGENT_ORDER] as const).map((chip) => (
               <button
                 key={chip}
                 type="button"
                 aria-label={chip === 'all' ? 'All' : chip}
-                title={chip === 'all' ? 'All' : chip === 'agy' ? 'Antigravity' : 'Claude Code'}
+                title={chip === 'all' ? 'All' : agentMeta(chip).label}
                 onClick={() => setFilter(chip)}
                 className={`inline-flex items-center justify-center px-3 py-1.5 rounded-full text-xs font-medium transition-all ${
                   filter === chip
@@ -167,9 +168,7 @@ export function SessionsScreen({
                     className={`w-3.5 h-3.5 ${
                       filter === chip
                         ? 'text-white'
-                        : chip === 'agy'
-                          ? 'text-sky-300'
-                          : 'text-[#e8967a]'
+                        : agentMeta(chip).text
                     }`}
                   />
                 )}
@@ -210,7 +209,7 @@ export function SessionsScreen({
               {loading ? 'Loading sessions...' : 'No sessions found'}
             </p>
             {!loading && (
-              <p className="text-zinc-600 text-xs">Tap New Chat to start agy or claude on your PC.</p>
+              <p className="text-zinc-600 text-xs">Tap New Chat to start an agent on your PC.</p>
             )}
           </div>
         ) : (
@@ -225,10 +224,8 @@ export function SessionsScreen({
                 <div className="flex items-center gap-2 min-w-0">
                   <span
                     aria-label={conv.agent}
-                    title={conv.agent === 'agy' ? 'Antigravity' : 'Claude Code'}
-                    className={`inline-flex items-center justify-center shrink-0 ${
-                      conv.agent === 'agy' ? 'text-sky-300' : 'text-[#e8967a]'
-                    }`}
+                    title={agentMeta(conv.agent).label}
+                    className={`inline-flex items-center justify-center shrink-0 ${agentMeta(conv.agent).text}`}
                   >
                     <AgentIcon agent={conv.agent} className="w-4 h-4" />
                   </span>

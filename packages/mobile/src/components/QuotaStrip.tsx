@@ -1,3 +1,4 @@
+import { agentMeta } from '../agents';
 import { useState } from 'react';
 import type { AgentQuota, AgentType, QuotaResponse } from '@shellgui/shared';
 import { AgentIcon } from './AgentIcon';
@@ -101,9 +102,7 @@ function DualQuotaRing({
         </g>
       </svg>
       <span
-        className={`absolute inset-0 flex items-center justify-center pointer-events-none ${
-          agent === 'agy' ? 'text-sky-300' : 'text-[#e8967a]'
-        }`}
+        className={`absolute inset-0 flex items-center justify-center pointer-events-none ${agentMeta(agent).text}`}
       >
         <AgentIcon agent={agent} className="w-3 h-3" />
       </span>
@@ -148,7 +147,7 @@ function QuotaDetailsPopover({
   data: AgentQuota;
   onClose: () => void;
 }) {
-  const badgeClass = agent === 'agy' ? 'text-sky-300' : 'text-[#e8967a]';
+  const badgeClass = agentMeta(agent).text;
 
   return (
     <>
@@ -282,7 +281,8 @@ export function ChatQuotaPill({
 }) {
   const [open, setOpen] = useState(false);
 
-  if (!quota || (quota.fiveHourRemaining === null && quota.weeklyRemaining === null)) {
+  // QuotaResponse only covers agy and claude: never show another agent's quota on an opencode chat.
+  if (agent === 'opencode' || !quota || (quota.fiveHourRemaining === null && quota.weeklyRemaining === null)) {
     return null;
   }
 

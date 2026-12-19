@@ -220,6 +220,9 @@ export async function listExtensions(
   agent: AgentType,
   homeDir: string = os.homedir(),
 ): Promise<ExtensionsResponse> {
+  if (agent === 'opencode') {
+    return { agent, mcps: [], plugins: [] };
+  }
   if (agent === 'agy') {
     const [mcps, plugins] = await Promise.all([
       Promise.resolve(listAgyMcpsSync(homeDir)),
@@ -240,6 +243,9 @@ export async function toggleExtension(
 ): Promise<ExtensionsResponse> {
   if (!isValidExtensionId(req.id)) {
     throw new Error('Invalid extension id');
+  }
+  if (req.agent === 'opencode') {
+    throw new Error('Extensions are not supported for opencode');
   }
 
   if (req.kind === 'plugin') {

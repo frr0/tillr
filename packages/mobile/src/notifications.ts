@@ -95,7 +95,7 @@ export function extractTapTarget(raw: unknown): NotificationTapTarget | null {
   if (!raw || typeof raw !== 'object') return null;
   const obj = raw as Record<string, unknown>;
   const agent = obj.agent;
-  if (agent !== 'agy' && agent !== 'claude') return null;
+  if (agent !== 'agy' && agent !== 'claude' && agent !== 'opencode') return null;
   const cwd = obj.cwd;
   if (typeof cwd !== 'string' || cwd.trim().length === 0) return null;
 
@@ -215,7 +215,7 @@ async function ensureChannel(): Promise<void> {
   await LocalNotifications.createChannel({
     id: CHANNEL_ID,
     name: 'Agent Responses',
-    description: 'Notifications when agy or claude finishes a turn',
+    description: 'Notifications when an agent finishes a turn',
     importance: 4,
     visibility: 1,
     vibration: true,

@@ -1,8 +1,8 @@
 import type { AgentType, ChatMessage } from '@shellgui/shared';
 
-/** The agent backed by the other subscription (used to continue a chat when one runs out). */
+/** The agent backed by the other subscription (used to continue a chat when one runs out; opencode continues with claude). */
 export function otherAgent(agent: AgentType): AgentType {
-  return agent === 'claude' ? 'agy' : 'claude';
+  return agent === 'agy' ? 'claude' : agent === 'claude' ? 'agy' : 'claude';
 }
 
 const LIMIT_NEEDLES = [

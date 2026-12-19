@@ -17,6 +17,7 @@ import { ChatQuotaPill } from '../components/QuotaStrip';
 import { QuickTerminalSheet } from '../components/QuickTerminalSheet';
 import { buildHandoffContext, buildHandoffPrompt, lastReplyHitUsageLimit, otherAgent } from '../handoff';
 import { AgentIcon } from '../components/AgentIcon';
+import { agentMeta } from '../agents';
 import { HelmLogo } from '../components/HelmLogo';
 
 interface ChatScreenProps {
@@ -625,10 +626,8 @@ export function ChatScreen({
           <div className="flex items-center gap-2">
             <span
               aria-label={agent}
-              title={agent === 'agy' ? 'Antigravity' : 'Claude Code'}
-              className={`inline-flex items-center justify-center shrink-0 ${
-                agent === 'agy' ? 'text-sky-300' : 'text-[#e8967a]'
-              }`}
+              title={agentMeta(agent).label}
+              className={`inline-flex items-center justify-center shrink-0 ${agentMeta(agent).text}`}
             >
               <AgentIcon agent={agent} className="w-4 h-4" />
             </span>
@@ -669,7 +668,7 @@ export function ChatScreen({
             aria-label={`Continue with ${handoffTarget}`}
             title={`Out of credits? Continue this chat with ${handoffTarget}`}
             className={`relative w-9 h-9 flex items-center justify-center rounded-full hover:bg-white/[0.06] active:scale-95 transition-all shrink-0 ${
-              handoffTarget === 'agy' ? 'text-sky-300' : 'text-[#e8967a]'
+              agentMeta(handoffTarget).text
             }`}
           >
             <AgentIcon agent={handoffTarget} className="w-4 h-4" />

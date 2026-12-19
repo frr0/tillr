@@ -32,6 +32,7 @@ import {
 } from '../components/OptionsSheet';
 import { ProjectFolderList } from '../components/ProjectFolderList';
 import { AgentIcon } from '../components/AgentIcon';
+import { AGENT_ORDER, agentMeta } from '../agents';
 import { Composer } from '../components/Composer';
 import { HelmLogo } from '../components/HelmLogo';
 import { HomeQuotaBar } from '../components/QuotaStrip';
@@ -239,13 +240,16 @@ export function NewChatPage({
     };
     const selectedModel = selectedModels[agent];
     if (selectedModel) req.model = selectedModel;
-    if (activeEffort) req.effort = activeEffort;
-    if (disableSkills) req.disableSkills = true;
-    if (safeMode) req.safeMode = true;
-    if (mcpMode === 'none') {
-      req.enabledMcps = [];
-    } else if (mcpMode === 'custom') {
-      req.enabledMcps = [...customMcps].sort();
+    // OpenCode has no effort/skills/MCP launch options.
+    if (agent !== 'opencode') {
+      if (activeEffort) req.effort = activeEffort;
+      if (disableSkills) req.disableSkills = true;
+      if (safeMode) req.safeMode = true;
+      if (mcpMode === 'none') {
+        req.enabledMcps = [];
+      } else if (mcpMode === 'custom') {
+        req.enabledMcps = [...customMcps].sort();
+      }
     }
     return req;
   };
@@ -365,32 +369,20 @@ export function NewChatPage({
               aria-label="Subscription"
               className="inline-flex items-center p-0.5 rounded-full bg-[#21201e] border border-white/[0.08] shrink-0"
             >
-              <button
-                type="button"
-                aria-label="agy"
-                title="Antigravity"
-                onClick={() => setAgent('agy')}
-                className={`w-7 h-7 flex items-center justify-center rounded-full transition-all active:scale-95 ${
-                  agent === 'agy'
-                    ? 'bg-sky-500/20 text-sky-300 ring-1 ring-sky-400/50'
-                    : 'text-zinc-500 hover:text-zinc-200'
-                }`}
-              >
-                <AgentIcon agent="agy" className="w-3.5 h-3.5" />
-              </button>
-              <button
-                type="button"
-                aria-label="claude"
-                title="Claude Code"
-                onClick={() => setAgent('claude')}
-                className={`w-7 h-7 flex items-center justify-center rounded-full transition-all active:scale-95 ${
-                  agent === 'claude'
-                    ? 'bg-[#d97757]/20 text-[#e8967a] ring-1 ring-[#d97757]/60'
-                    : 'text-zinc-500 hover:text-zinc-200'
-                }`}
-              >
-                <AgentIcon agent="claude" className="w-3.5 h-3.5" />
-              </button>
+              {AGENT_ORDER.map((a) => (
+                <button
+                  key={a}
+                  type="button"
+                  aria-label={a}
+                  title={agentMeta(a).label}
+                  onClick={() => setAgent(a)}
+                  className={`w-7 h-7 flex items-center justify-center rounded-full transition-all active:scale-95 ${
+                    agent === a ? agentMeta(a).chipActive : 'text-zinc-500 hover:text-zinc-200'
+                  }`}
+                >
+                  <AgentIcon agent={a} className="w-3.5 h-3.5" />
+                </button>
+              ))}
             </div>
 
             {onListModels && (

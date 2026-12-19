@@ -14,6 +14,7 @@ import { cycleEffort, effortsFor } from '../effort';
 import { X, FolderPlus, Check, ChevronLeft, ChevronDown } from 'lucide-react';
 import { ProjectFolderList } from './ProjectFolderList';
 import { AgentIcon } from './AgentIcon';
+import { AGENT_ORDER, agentMeta } from '../agents';
 import { derivePreset, OptionsContent, type McpMode } from './OptionsSheet';
 
 interface NewChatSheetProps {
@@ -199,13 +200,16 @@ export function NewChatSheet({
       permissionMode: agent === 'claude' ? permissionMode : undefined,
     };
     if (selectedModel) req.model = selectedModel;
-    if (activeEffort) req.effort = activeEffort;
-    if (disableSkills) req.disableSkills = true;
-    if (safeMode) req.safeMode = true;
-    if (mcpMode === 'none') {
-      req.enabledMcps = [];
-    } else if (mcpMode === 'custom') {
-      req.enabledMcps = [...customMcps].sort();
+    // OpenCode has no effort/skills/MCP launch options.
+    if (agent !== 'opencode') {
+      if (activeEffort) req.effort = activeEffort;
+      if (disableSkills) req.disableSkills = true;
+      if (safeMode) req.safeMode = true;
+      if (mcpMode === 'none') {
+        req.enabledMcps = [];
+      } else if (mcpMode === 'custom') {
+        req.enabledMcps = [...customMcps].sort();
+      }
     }
     onCreate(req);
   };
@@ -321,33 +325,24 @@ export function NewChatSheet({
         <form onSubmit={handleSubmit} className="space-y-4">
           <div>
             <label className="block text-xs font-medium text-zinc-400 mb-2">Agent</label>
-            <div className="grid grid-cols-2 gap-2.5">
-              <button
-                type="button"
-                aria-label="agy"
-                onClick={() => setAgent('agy')}
-                className={`flex items-center justify-center gap-2 rounded-xl py-3 text-sm font-medium border transition-colors ${
-                  agent === 'agy'
-                    ? 'bg-sky-500/15 border-sky-400/60 text-sky-300'
-                    : 'bg-[#171715] border-white/[0.08] text-zinc-400'
-                }`}
-              >
-                <AgentIcon agent="agy" className="w-4 h-4" />
-                Antigravity
-              </button>
-              <button
-                type="button"
-                aria-label="claude"
-                onClick={() => setAgent('claude')}
-                className={`flex items-center justify-center gap-2 rounded-xl py-3 text-sm font-medium border transition-colors ${
-                  agent === 'claude'
-                    ? 'bg-[#d97757]/15 border-[#d97757] text-[#e8967a]'
-                    : 'bg-[#171715] border-white/[0.08] text-zinc-400'
-                }`}
-              >
-                <AgentIcon agent="claude" className="w-4 h-4" />
-                Claude Code
-              </button>
+            <div className="grid grid-cols-3 gap-2">
+              {AGENT_ORDER.map((a) => (
+                <button
+                  key={a}
+                  type="button"
+                  aria-label={a}
+                  title={agentMeta(a).label}
+                  onClick={() => setAgent(a)}
+                  className={`flex items-center justify-center gap-1.5 rounded-xl py-3 text-xs font-medium border transition-colors ${
+                    agent === a
+                      ? agentMeta(a).buttonActive
+                      : 'bg-[#171715] border-white/[0.08] text-zinc-400'
+                  }`}
+                >
+                  <AgentIcon agent={a} className="w-4 h-4 shrink-0" />
+                  <span className="truncate">{agentMeta(a).label}</span>
+                </button>
+              ))}
             </div>
           </div>
 

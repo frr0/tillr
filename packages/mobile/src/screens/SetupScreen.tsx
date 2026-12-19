@@ -132,8 +132,9 @@ export function SetupScreen({ initialConfig, onConnected, onClose }: SetupScreen
           </div>
           <h1 className="text-2xl font-semibold tracking-tight text-[#f4f3ee]">Helm</h1>
           <p className="text-sm text-zinc-400">
-            Connect to your PC daemon over Tailscale to run <span className="text-zinc-200">agy</span> and{' '}
-            <span className="text-zinc-200">claude</span> sessions.
+            Connect to your PC daemon over Tailscale to run <span className="text-zinc-200">agy</span>,{' '}
+            <span className="text-zinc-200">claude</span> and{' '}
+            <span className="text-zinc-200">opencode</span> sessions.
           </p>
         </div>
 

@@ -11,6 +11,7 @@ import {
   X,
 } from 'lucide-react';
 import { AgentIcon } from './AgentIcon';
+import { AGENT_ORDER, agentMeta } from '../agents';
 import { HelmLogo } from './HelmLogo';
 
 export interface ChatsDrawerProps {
@@ -173,12 +174,12 @@ export function ChatsDrawer({
 
           <div className="flex items-center gap-1.5">
             <div className="flex items-center gap-1 shrink-0">
-              {(['all', 'agy', 'claude'] as const).map((chip) => (
+              {(['all', ...AGENT_ORDER] as const).map((chip) => (
                 <button
                   key={chip}
                   type="button"
                   aria-label={chip === 'all' ? 'All' : chip}
-                  title={chip === 'all' ? 'All' : chip === 'agy' ? 'Antigravity' : 'Claude Code'}
+                  title={chip === 'all' ? 'All' : agentMeta(chip).label}
                   onClick={() => setFilter(chip)}
                   className={`inline-flex items-center justify-center px-2.5 py-1 rounded-full text-[11px] font-medium transition-all ${
                     filter === chip
@@ -194,9 +195,7 @@ export function ChatsDrawer({
                       className={`w-3 h-3 ${
                         filter === chip
                           ? 'text-white'
-                          : chip === 'agy'
-                            ? 'text-sky-300'
-                            : 'text-[#e8967a]'
+                          : agentMeta(chip).text
                       }`}
                     />
                   )}
@@ -261,10 +260,8 @@ export function ChatsDrawer({
                     <div className="flex items-center gap-1.5 min-w-0">
                       <span
                         aria-label={conv.agent}
-                        title={conv.agent === 'agy' ? 'Antigravity' : 'Claude Code'}
-                        className={`inline-flex items-center justify-center shrink-0 ${
-                          conv.agent === 'agy' ? 'text-sky-300' : 'text-[#e8967a]'
-                        }`}
+                        title={agentMeta(conv.agent).label}
+                        className={`inline-flex items-center justify-center shrink-0 ${agentMeta(conv.agent).text}`}
                       >
                         <AgentIcon agent={conv.agent} className="w-3.5 h-3.5" />
                       </span>

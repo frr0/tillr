@@ -1,5 +1,6 @@
 import type { AgentType } from '@shellgui/shared';
 import { BottomSheet } from './BottomSheet';
+import { agentMeta } from '../agents';
 
 export interface QuickCommand {
   id: string;
@@ -228,6 +229,8 @@ export const QUICK_COMMANDS: Record<AgentType, QuickCommand[]> = {
       mode: 'insert',
     },
   ],
+  // OpenCode runs headless per turn: no interactive slash commands are known to work.
+  opencode: [],
 };
 
 interface CommandsSheetProps {
@@ -257,6 +260,11 @@ export function CommandsSheet({
       }
       bodyClassName="space-y-5"
     >
+      {QUICK_COMMANDS[agent].length === 0 && (
+        <p className="py-6 text-center text-sm text-zinc-500">
+          No quick commands for {agentMeta(agent).label}
+        </p>
+      )}
       {COMMAND_GROUPS.map((group) => {
         const items = QUICK_COMMANDS[agent].filter((cmd) => cmd.group === group);
         if (items.length === 0) return null;
