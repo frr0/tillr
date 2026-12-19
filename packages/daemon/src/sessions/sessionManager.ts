@@ -519,10 +519,10 @@ export class SessionManager {
     proc.sendUserMessage(text, images);
   }
 
-  getAgent(sessionId: string): AgentType {
+  getLaunchSettings(sessionId: string): Pick<ManagedSession, 'agent' | 'model' | 'effort'> {
     const session = this.sessions.get(sessionId);
     if (!session) throw new SessionNotFoundError(sessionId);
-    return session.agent;
+    return { agent: session.agent, model: session.model, effort: session.effort };
   }
 
   updateSession(sessionId: string, changes: UpdateSessionRequest): SessionSettingsResponse {
@@ -530,7 +530,7 @@ export class SessionManager {
     if (!session) throw new SessionNotFoundError(sessionId);
     if (session.status === 'running') throw new SessionBusyError();
 
-    const model = changes.model ?? session.model;
+    const model = changes.model === undefined ? session.model : changes.model ?? undefined;
     const chrome = changes.chrome ?? session.chrome;
     const effort = changes.effort === undefined ? session.effort : changes.effort ?? undefined;
     const disableSkills = changes.disableSkills ?? session.disableSkills;

@@ -23,6 +23,7 @@ import {
   Sparkles,
   X,
 } from 'lucide-react';
+import { cycleEffort, effortLabel, effortsFor } from '../effort';
 import { ProjectFolderList } from '../components/ProjectFolderList';
 import { AgentIcon } from '../components/AgentIcon';
 import { Composer } from '../components/Composer';
@@ -31,18 +32,6 @@ import { HomeQuotaBar } from '../components/QuotaStrip';
 
 type LaunchPreset = 'full' | 'lite' | 'custom';
 type McpMode = 'default' | 'none' | 'custom';
-
-function cycleEffort(cur: EffortLevel | undefined): EffortLevel | undefined {
-  if (!cur) return 'low';
-  if (cur === 'low') return 'medium';
-  if (cur === 'medium') return 'high';
-  return undefined;
-}
-
-function effortLabel(effort: EffortLevel | undefined): string {
-  if (!effort) return 'Auto';
-  return effort.charAt(0).toUpperCase() + effort.slice(1);
-}
 
 function shortenPath(p: string): string {
   return p.replace(/^\/home\/[^/]+/, '~');
@@ -236,7 +225,7 @@ export function NewChatPage({
     };
     const selectedModel = selectedModels[agent];
     if (selectedModel) req.model = selectedModel;
-    if (effort) req.effort = effort;
+    if (activeEffort) req.effort = activeEffort;
     if (disableSkills) req.disableSkills = true;
     if (safeMode) req.safeMode = true;
     if (mcpMode === 'none') {
@@ -258,13 +247,15 @@ export function NewChatPage({
   const selectedModelLabel = selectedModel
     ? (agentModels?.models.find((m) => m.value === selectedModel)?.label ?? selectedModel)
     : 'Auto model';
+  const efforts = effortsFor(agentModels?.models, selectedModel);
+  const activeEffort = effort && efforts.includes(effort) ? effort : undefined;
   const modelGroups = [...new Set(agentModels?.models.map((m) => m.group))];
 
   const mcpSummary =
     mcpMode === 'default' ? 'Default' : mcpMode === 'none' ? 'Off' : `${customMcps.length} sel`;
 
   const pillClass = (active: boolean) =>
-    `px-3 py-1.5 rounded-full text-[11px] font-medium border text-center transition-colors ${
+    `px-3 py-1.5 rounded-full text-[11px] font-medium border text-center transition-colors disabled:opacity-50 ${
       active
         ? 'bg-[#d97757]/15 border-[#d97757] text-[#e8967a]'
         : 'bg-[#21201e] border-white/[0.08] text-zinc-300 hover:text-zinc-100'
@@ -460,12 +451,13 @@ export function NewChatPage({
                 <button
                   type="button"
                   onClick={() => {
-                    setEffort((cur) => cycleEffort(cur));
+                    setEffort(cycleEffort(activeEffort, efforts));
                     setPreset('custom');
                   }}
-                  className={pillClass(Boolean(effort))}
+                  disabled={efforts.length === 0}
+                  className={pillClass(Boolean(activeEffort))}
                 >
-                  Effort: {effortLabel(effort)}
+                  Effort: {effortLabel(activeEffort)}
                 </button>
                 <button
                   type="button"

@@ -1,7 +1,7 @@
 import { execFile, spawn } from 'node:child_process';
 import os from 'node:os';
 import { promisify } from 'node:util';
-import type { AgentType, ModelOption, ModelsResponse } from '@shellgui/shared';
+import type { AgentType, EffortLevel, ModelOption, ModelsResponse } from '@shellgui/shared';
 import { NdjsonLineSplitter } from './adapters/ndjsonLineSplitter.js';
 
 const execFileAsync = promisify(execFile);
@@ -13,20 +13,38 @@ export class ModelsUnavailableError extends Error {
   }
 }
 
-/** Parses the tab-separated `<id>\t<label>` lines printed by `agy models`. */
+const EFFORT_ORDER: EffortLevel[] = ['low', 'medium', 'high', 'xhigh', 'max'];
+
+/**
+ * Parses the tab-separated `<id>\t<label>` lines printed by `agy models`.
+ * agy lists one entry per effort (`gemini-helium-low`, `gemini-helium-high`, ...): these are
+ * merged into one model, since `--model gemini-helium --effort low` selects the same thing
+ * and a suffixed id conflicts with any other `--effort`.
+ */
 export function parseAgyModels(output: string): ModelOption[] {
-  const models: ModelOption[] = [];
+  const models = new Map<string, ModelOption & { efforts: EffortLevel[] }>();
   for (const line of output.split(/\r?\n/)) {
     const match = /^([a-z0-9][\w.-]*)\t+(.+)$/i.exec(line.trim());
     if (!match) continue;
-    const [, value, label] = match;
-    models.push({
-      value,
-      label: label.trim(),
-      group: value.startsWith('claude-') ? 'Claude' : 'Gemini',
-    });
+    const [, id, label] = match;
+    const variant = /^(.+)-(low|medium|high|xhigh|max)$/i.exec(id);
+    const value = variant ? variant[1] : id;
+    let model = models.get(value);
+    if (!model) {
+      model = {
+        value,
+        label: variant ? label.replace(/\s*\((?:low|medium|high|xhigh|max)\)\s*$/i, '').trim() : label.trim(),
+        group: value.startsWith('claude-') ? 'Claude' : 'Gemini',
+        efforts: [],
+      };
+      models.set(value, model);
+    }
+    if (variant) model.efforts.push(variant[2].toLowerCase() as EffortLevel);
   }
-  return models;
+  for (const model of models.values()) {
+    model.efforts = EFFORT_ORDER.filter((level) => model.efforts.includes(level));
+  }
+  return [...models.values()];
 }
 
 /** Parses the reply to an `initialize` control request; returns null for any other line. */
@@ -147,5 +165,12 @@ export class ModelService {
   async isAvailable(agent: AgentType, model: string): Promise<boolean> {
     const { models } = await this.getModels(agent);
     return models.some((m) => m.value === model);
+  }
+
+  /** agy refuses to start when the model does not offer the requested effort. */
+  async supportsEffort(agent: AgentType, model: string, effort: EffortLevel): Promise<boolean> {
+    const { models } = await this.getModels(agent);
+    const efforts = models.find((m) => m.value === model)?.efforts;
+    return !efforts || efforts.includes(effort);
   }
 }

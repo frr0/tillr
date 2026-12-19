@@ -77,6 +77,8 @@ pub struct LaunchOptions {
     pub agy_model_label: Option<String>,
     pub claude_model: Option<String>,
     pub claude_model_label: Option<String>,
+    pub agy_efforts: Option<Vec<EffortLevel>>,
+    pub claude_efforts: Option<Vec<EffortLevel>>,
 }
 
 impl Default for LaunchOptions {
@@ -91,6 +93,8 @@ impl Default for LaunchOptions {
             agy_model_label: None,
             claude_model: None,
             claude_model_label: None,
+            agy_efforts: None,
+            claude_efforts: None,
         }
     }
 }
@@ -116,20 +120,36 @@ impl LaunchOptions {
         }
     }
 
+    pub fn efforts_for(&self, agent: AgentType) -> &[EffortLevel] {
+        match agent {
+            AgentType::Agy => self.agy_efforts.as_deref(),
+            AgentType::Claude => self.claude_efforts.as_deref(),
+        }
+        .unwrap_or(EffortLevel::DEFAULTS)
+    }
+
+    /// The chosen effort, or `None` when the selected model does not accept it.
+    pub fn effort_for(&self, agent: AgentType) -> Option<EffortLevel> {
+        self.effort.filter(|e| self.efforts_for(agent).contains(e))
+    }
+
     pub fn set_model_for(
         &mut self,
         agent: AgentType,
         value: Option<String>,
         label: Option<String>,
+        efforts: Option<Vec<EffortLevel>>,
     ) {
         match agent {
             AgentType::Agy => {
                 self.agy_model = value;
                 self.agy_model_label = label;
+                self.agy_efforts = efforts;
             }
             AgentType::Claude => {
                 self.claude_model = value;
                 self.claude_model_label = label;
+                self.claude_efforts = efforts;
             }
         }
     }
@@ -1036,7 +1056,7 @@ impl HelmApp {
                 None
             },
             model: self.launch_opts.model_for(agent).map(|s| s.to_string()),
-            effort: self.launch_opts.effort,
+            effort: self.launch_opts.effort_for(agent),
             disable_skills: if self.launch_opts.disable_skills {
                 Some(true)
             } else {
@@ -1224,12 +1244,16 @@ impl HelmApp {
         });
     }
 
-    pub fn apply_model(&mut self, model: String) {
+    /// Switches the active session's model; `None` goes back to the agent's default.
+    pub fn apply_model(&mut self, model: Option<String>) {
         let Some(ref session) = self.active_session else {
             return;
         };
         let session_id = session.session_id.clone();
-        self.status_text = format!("Switching model to {model}...");
+        self.status_text = format!(
+            "Switching model to {}...",
+            model.as_deref().unwrap_or("default")
+        );
         let client = self.client.clone();
         let tx = self.action_tx.clone();
         let repaint = self.repaint_ctx.clone();
@@ -1279,10 +1303,40 @@ impl HelmApp {
         let Some(ref session) = self.active_session else {
             return;
         };
-        let next = EffortLevel::cycle_next(session.effort);
-        self.update_session_settings(UpdateSessionRequest {
-            effort: Some(next),
-            ..Default::default()
+        let session_id = session.session_id.clone();
+        let agent = session.agent;
+        let effort = session.effort;
+        let model = session.model.clone();
+        self.status_text = "Updating session options...".to_string();
+        let client = self.client.clone();
+        let tx = self.action_tx.clone();
+        let repaint = self.repaint_ctx.clone();
+        self.rt.spawn(async move {
+            let res = async {
+                // The levels depend on the model; the daemon caches the list.
+                let efforts = match model {
+                    Some(model) => client
+                        .get_models(agent)
+                        .await?
+                        .models
+                        .into_iter()
+                        .find(|m| m.value == model)
+                        .and_then(|m| m.efforts),
+                    None => None,
+                };
+                let next = EffortLevel::cycle_next(
+                    effort,
+                    efforts.as_deref().unwrap_or(EffortLevel::DEFAULTS),
+                );
+                let req = UpdateSessionRequest {
+                    effort: Some(next),
+                    ..Default::default()
+                };
+                client.update_session(&session_id, &req).await
+            }
+            .await
+            .map_err(|e| e.to_string());
+            Self::send_action(&tx, &repaint, AppAction::SessionUpdated(res));
         });
     }
 

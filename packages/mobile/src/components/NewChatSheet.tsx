@@ -9,24 +9,13 @@ import type {
   ProjectInfo,
   ToggleExtensionRequest,
 } from '@shellgui/shared';
+import { cycleEffort, effortLabel, effortsFor } from '../effort';
 import { X, FolderPlus, Check, ChevronLeft, ChevronDown } from 'lucide-react';
 import { ProjectFolderList } from './ProjectFolderList';
 import { AgentIcon } from './AgentIcon';
 
 type LaunchPreset = 'full' | 'lite' | 'custom';
 type McpMode = 'default' | 'none' | 'custom';
-
-function cycleEffort(cur: EffortLevel | undefined): EffortLevel | undefined {
-  if (!cur) return 'low';
-  if (cur === 'low') return 'medium';
-  if (cur === 'medium') return 'high';
-  return undefined;
-}
-
-function effortLabel(effort: EffortLevel | undefined): string {
-  if (!effort) return 'Auto';
-  return effort.charAt(0).toUpperCase() + effort.slice(1);
-}
 
 interface NewChatSheetProps {
   projects: ProjectInfo[];
@@ -184,6 +173,8 @@ export function NewChatSheet({
   const selectedModelLabel = selectedModel
     ? (agentModels?.models.find((m) => m.value === selectedModel)?.label ?? selectedModel)
     : 'Default model (auto)';
+  const efforts = effortsFor(agentModels?.models, selectedModel);
+  const activeEffort = effort && efforts.includes(effort) ? effort : undefined;
   const modelGroups = [...new Set(agentModels?.models.map((m) => m.group))];
 
   const handleSubmit = (e: React.FormEvent) => {
@@ -196,7 +187,7 @@ export function NewChatSheet({
       permissionMode: agent === 'claude' ? permissionMode : undefined,
     };
     if (selectedModel) req.model = selectedModel;
-    if (effort) req.effort = effort;
+    if (activeEffort) req.effort = activeEffort;
     if (disableSkills) req.disableSkills = true;
     if (safeMode) req.safeMode = true;
     if (mcpMode === 'none') {
@@ -208,7 +199,7 @@ export function NewChatSheet({
   };
 
   const pillClass = (active: boolean) =>
-    `px-2.5 py-1.5 rounded-lg text-[11px] font-medium border text-center transition-colors ${
+    `px-2.5 py-1.5 rounded-lg text-[11px] font-medium border text-center transition-colors disabled:opacity-50 ${
       active
         ? 'bg-[#d97757]/15 border-[#d97757] text-[#e8967a]'
         : 'bg-[#21201e] border-white/[0.08] text-zinc-300 hover:text-zinc-100'
@@ -626,12 +617,13 @@ export function NewChatSheet({
               <button
                 type="button"
                 onClick={() => {
-                  setEffort((cur) => cycleEffort(cur));
+                  setEffort(cycleEffort(activeEffort, efforts));
                   setPreset('custom');
                 }}
-                className={pillClass(Boolean(effort))}
+                disabled={efforts.length === 0}
+                className={pillClass(Boolean(activeEffort))}
               >
-                Effort: {effortLabel(effort)}
+                Effort: {effortLabel(activeEffort)}
               </button>
 
               <button

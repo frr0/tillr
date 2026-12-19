@@ -63,7 +63,11 @@ describe('daemon HTTP/WS server', () => {
         }),
         agy: async () => ({
           agent: 'agy',
-          models: [{ value: 'gemini-4', label: 'Gemini 4', group: 'Gemini' }],
+          models: [
+            { value: 'gemini-4', label: 'Gemini 4', group: 'Gemini' },
+            { value: 'helium', label: 'Helium', group: 'Gemini', efforts: ['low', 'xhigh'] },
+            { value: 'orchestrator', label: 'Orchestrator', group: 'Gemini', efforts: [] },
+          ],
         }),
       }),
       brainDir: path.join(tmpDir, 'brain'),
@@ -434,6 +438,22 @@ describe('daemon HTTP/WS server', () => {
     expect((await patch(agy, { model: 'gemini-4' })).statusCode).toBe(200);
     expect((await patch(agy, { chrome: true })).statusCode).toBe(400);
     expect((await patch('missing', { chrome: true })).statusCode).toBe(404);
+
+    // null goes back to the default model, and efforts the model lacks are never kept
+    expect((await patch(agy, { model: 'helium', effort: 'xhigh' })).json()).toMatchObject({
+      model: 'helium',
+      effort: 'xhigh',
+    });
+    expect((await patch(agy, { effort: 'medium' })).statusCode).toBe(400);
+    const reset = (await patch(agy, { model: null })).json();
+    expect(reset.model).toBeUndefined();
+    expect(reset.effort).toBeUndefined();
+    await patch(agy, { model: 'helium', effort: 'low' });
+    expect((await patch(agy, { model: null })).json().effort).toBe('low');
+    expect((await patch(agy, { model: 'orchestrator' })).json().effort).toBeUndefined();
+    const lite = await create({ agent: 'agy', cwd, model: 'orchestrator', effort: 'low' });
+    expect(lite.statusCode).toBe(201);
+    expect(lite.json().effort).toBeUndefined();
   });
 
   it('serves real PTY terminals over an authenticated websocket', async () => {

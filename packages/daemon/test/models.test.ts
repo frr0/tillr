@@ -2,12 +2,26 @@ import { describe, it, expect, vi } from 'vitest';
 import { ModelService, ModelsUnavailableError, parseAgyModels, parseClaudeModels } from '../src/models.js';
 
 describe('model list parsing', () => {
-  it('parses agy models and skips progress output', () => {
-    const out =
-      'Fetching available models...\ngemini-4-carbon-low\tGemini 4 Carbon (Low)\nclaude-opus-5-5-low\tClaude Opus 5.5 (Low)\n';
+  it('merges agy effort variants into one model and skips progress output', () => {
+    const out = [
+      'Fetching available models...',
+      'gemini-helium-high\tGemini Helium (High)',
+      'gemini-helium-xhigh\tGemini Helium (XHigh)',
+      'gemini-helium-low\tGemini Helium (Low)',
+      'gemini-pro-orchestrator-neon\tOrchestrator (Neon)',
+      'gemini-pro-orchestrator\tOrchestrator (Carbon)',
+      'claude-opus-5-5-low\tClaude Opus 5.5 (Low)',
+    ].join('\n');
     expect(parseAgyModels(out)).toEqual([
-      { value: 'gemini-4-carbon-low', label: 'Gemini 4 Carbon (Low)', group: 'Gemini' },
-      { value: 'claude-opus-5-5-low', label: 'Claude Opus 5.5 (Low)', group: 'Claude' },
+      {
+        value: 'gemini-helium',
+        label: 'Gemini Helium',
+        group: 'Gemini',
+        efforts: ['low', 'high', 'xhigh'],
+      },
+      { value: 'gemini-pro-orchestrator-neon', label: 'Orchestrator (Neon)', group: 'Gemini', efforts: [] },
+      { value: 'gemini-pro-orchestrator', label: 'Orchestrator (Carbon)', group: 'Gemini', efforts: [] },
+      { value: 'claude-opus-5-5', label: 'Claude Opus 5.5', group: 'Claude', efforts: ['low'] },
     ]);
   });
 
