@@ -3,6 +3,7 @@ import os from 'node:os';
 import { promisify } from 'node:util';
 import type { AgentType, EffortLevel, ModelOption, ModelsResponse } from '@shellgui/shared';
 import { NdjsonLineSplitter } from './adapters/ndjsonLineSplitter.js';
+import { OPENCODE_FALLBACK_MODEL, resolveOpencodeBinary } from './adapters/opencodeAdapter.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -45,6 +46,54 @@ export function parseAgyModels(output: string): ModelOption[] {
     model.efforts = EFFORT_ORDER.filter((level) => model.efforts.includes(level));
   }
   return [...models.values()];
+}
+
+const OPENCODE_GROUPS: Record<string, string> = {
+  'opencode/': 'OpenCode free',
+  'github-copilot/': 'GitHub Copilot',
+};
+
+function opencodeLabel(id: string): string {
+  return id
+    .replace(/-free$/, '')
+    .split('-')
+    .map((w) => (/^v\d/.test(w) ? w.toUpperCase() : w.charAt(0).toUpperCase() + w.slice(1)))
+    .join(' ');
+}
+
+/**
+ * Parses `opencode models` (one `provider/model` per line). Only the free `opencode/` models and
+ * the GitHub Copilot ones are offered: other providers (e.g. cloudflare-ai-gateway) bill per token.
+ */
+export function parseOpencodeModels(output: string): ModelOption[] {
+  const models: ModelOption[] = [];
+  for (const line of output.split(/\r?\n/)) {
+    const value = line.trim();
+    const prefix = Object.keys(OPENCODE_GROUPS).find((p) => value.startsWith(p));
+    if (!prefix || value.length === prefix.length || /\s/.test(value)) continue;
+    models.push({
+      value,
+      label: opencodeLabel(value.slice(prefix.length)),
+      group: OPENCODE_GROUPS[prefix],
+      efforts: [],
+    });
+  }
+  return models;
+}
+
+/** Model of a new opencode session that has none selected; always a free one. */
+export function pickOpencodeDefaultModel(models: ModelOption[]): string {
+  if (models.some((m) => m.value === OPENCODE_FALLBACK_MODEL)) return OPENCODE_FALLBACK_MODEL;
+  const own = models.filter((m) => m.value.startsWith('opencode/'));
+  return (own.find((m) => m.value.endsWith('-free')) ?? own[0])?.value ?? OPENCODE_FALLBACK_MODEL;
+}
+
+async function fetchOpencodeModels(): Promise<ModelsResponse> {
+  const { stdout } = await execFileAsync(resolveOpencodeBinary(), ['models'], {
+    timeout: 20_000,
+    env: { ...process.env, FORCE_COLOR: '0' },
+  });
+  return { agent: 'opencode', models: parseOpencodeModels(stdout) };
 }
 
 /** Parses the reply to an `initialize` control request; returns null for any other line. */
@@ -136,7 +185,7 @@ export class ModelService {
   private readonly inflight = new Map<AgentType, Promise<ModelsResponse>>();
 
   constructor(
-    private readonly fetchers: ModelFetchers = { agy: fetchAgyModels, claude: fetchClaudeModels },
+    private readonly fetchers: ModelFetchers = { agy: fetchAgyModels, claude: fetchClaudeModels, opencode: fetchOpencodeModels },
     private readonly ttlMs: number = 10 * 60_000,
   ) {}
 
@@ -160,6 +209,15 @@ export class ModelService {
       });
     this.inflight.set(agent, request);
     return request;
+  }
+
+  /** Default model for a new opencode session (see pickOpencodeDefaultModel). */
+  async opencodeDefaultModel(): Promise<string> {
+    try {
+      return pickOpencodeDefaultModel((await this.getModels('opencode')).models);
+    } catch {
+      return OPENCODE_FALLBACK_MODEL;
+    }
   }
 
   async isAvailable(agent: AgentType, model: string): Promise<boolean> {

@@ -3,6 +3,8 @@ import { defaultGeneralDir, loadOrCreateConfigWithStatus } from './config.js';
 import { ensureGeneralDir } from './projects.js';
 import { AgyAdapter } from './adapters/agyAdapter.js';
 import { ClaudeAdapter } from './adapters/claudeAdapter.js';
+import { OpencodeAdapter } from './adapters/opencodeAdapter.js';
+import { ModelService } from './models.js';
 import { SessionManager } from './sessions/sessionManager.js';
 import { SystemMonitor } from './systemMonitor.js';
 import { buildServer } from './server.js';
@@ -15,10 +17,12 @@ async function main() {
     console.warn('General folder unavailable:', (err as Error).message);
     config.generalDir = undefined;
   }
+  const modelService = new ModelService();
   const sessionManager = new SessionManager(
     {
       agy: new AgyAdapter(),
       claude: new ClaudeAdapter(),
+      opencode: new OpencodeAdapter(() => modelService.opencodeDefaultModel()),
     },
     { projectsRoot: config.projectsRoot, generalDir: config.generalDir },
   );
@@ -26,7 +30,7 @@ async function main() {
   const systemMonitor = new SystemMonitor();
   systemMonitor.start();
 
-  const server = buildServer({ config, sessionManager, systemMonitor });
+  const server = buildServer({ config, sessionManager, systemMonitor, modelService });
   await server.listen({ host: config.host, port: config.port });
 
   console.log(`ShellGUI daemon listening on http://${config.host}:${config.port}`);

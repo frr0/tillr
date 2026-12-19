@@ -22,6 +22,7 @@ pub enum AgentFilter {
     All,
     Agy,
     Claude,
+    Opencode,
 }
 
 impl AgentFilter {
@@ -29,7 +30,8 @@ impl AgentFilter {
         match self {
             AgentFilter::All => AgentFilter::Agy,
             AgentFilter::Agy => AgentFilter::Claude,
-            AgentFilter::Claude => AgentFilter::All,
+            AgentFilter::Claude => AgentFilter::Opencode,
+            AgentFilter::Opencode => AgentFilter::All,
         }
     }
 
@@ -38,6 +40,7 @@ impl AgentFilter {
             AgentFilter::All => true,
             AgentFilter::Agy => agent == AgentType::Agy,
             AgentFilter::Claude => agent == AgentType::Claude,
+            AgentFilter::Opencode => agent == AgentType::Opencode,
         }
     }
 }
@@ -78,6 +81,8 @@ pub struct LaunchOptions {
     pub agy_model_label: Option<String>,
     pub claude_model: Option<String>,
     pub claude_model_label: Option<String>,
+    pub opencode_model: Option<String>,
+    pub opencode_model_label: Option<String>,
     pub agy_efforts: Option<Vec<EffortLevel>>,
     pub claude_efforts: Option<Vec<EffortLevel>>,
 }
@@ -95,6 +100,8 @@ impl Default for LaunchOptions {
             agy_model_label: None,
             claude_model: None,
             claude_model_label: None,
+            opencode_model: None,
+            opencode_model_label: None,
             agy_efforts: None,
             claude_efforts: None,
         }
@@ -106,6 +113,7 @@ impl LaunchOptions {
         match agent {
             AgentType::Agy => self.agy_model.as_deref(),
             AgentType::Claude => self.claude_model.as_deref(),
+            AgentType::Opencode => self.opencode_model.as_deref(),
         }
     }
 
@@ -119,6 +127,10 @@ impl LaunchOptions {
                 .claude_model_label
                 .as_deref()
                 .or(self.claude_model.as_deref()),
+            AgentType::Opencode => self
+                .opencode_model_label
+                .as_deref()
+                .or(self.opencode_model.as_deref()),
         }
     }
 
@@ -126,6 +138,8 @@ impl LaunchOptions {
         match agent {
             AgentType::Agy => self.agy_efforts.as_deref(),
             AgentType::Claude => self.claude_efforts.as_deref(),
+            // OpenCode models take no effort level.
+            AgentType::Opencode => Some(&[][..]),
         }
         .unwrap_or(EffortLevel::DEFAULTS)
     }
@@ -152,6 +166,10 @@ impl LaunchOptions {
                 self.claude_model = value;
                 self.claude_model_label = label;
                 self.claude_efforts = efforts;
+            }
+            AgentType::Opencode => {
+                self.opencode_model = value;
+                self.opencode_model_label = label;
             }
         }
     }
@@ -1232,17 +1250,22 @@ impl HelmApp {
             },
             model: self.launch_opts.model_for(agent).map(|s| s.to_string()),
             effort: self.launch_opts.effort_for(agent),
-            disable_skills: if self.launch_opts.disable_skills {
+            // OpenCode ignores skills, safe mode and MCPs; do not send them.
+            disable_skills: if self.launch_opts.disable_skills && agent != AgentType::Opencode {
                 Some(true)
             } else {
                 None
             },
-            safe_mode: if self.launch_opts.safe_mode {
+            safe_mode: if self.launch_opts.safe_mode && agent != AgentType::Opencode {
                 Some(true)
             } else {
                 None
             },
-            enabled_mcps: self.launch_opts.to_enabled_mcps(),
+            enabled_mcps: if agent == AgentType::Opencode {
+                None
+            } else {
+                self.launch_opts.to_enabled_mcps()
+            },
         }
     }
 
@@ -1427,6 +1450,7 @@ impl HelmApp {
         match agent {
             AgentType::Agy => self.agy_extensions.as_ref(),
             AgentType::Claude => self.claude_extensions.as_ref(),
+            AgentType::Opencode => None,
         }
     }
 
@@ -1434,6 +1458,7 @@ impl HelmApp {
         match agent {
             AgentType::Agy => self.extensions_loading_agy,
             AgentType::Claude => self.extensions_loading_claude,
+            AgentType::Opencode => false,
         }
     }
 
@@ -1441,6 +1466,7 @@ impl HelmApp {
         match agent {
             AgentType::Agy => self.extensions_loading_agy = loading,
             AgentType::Claude => self.extensions_loading_claude = loading,
+            AgentType::Opencode => {}
         }
     }
 
@@ -1448,6 +1474,7 @@ impl HelmApp {
         match agent {
             AgentType::Agy => self.extensions_error_agy.as_deref(),
             AgentType::Claude => self.extensions_error_claude.as_deref(),
+            AgentType::Opencode => None,
         }
     }
 
@@ -1455,11 +1482,13 @@ impl HelmApp {
         match agent {
             AgentType::Agy => self.extensions_error_agy = err,
             AgentType::Claude => self.extensions_error_claude = err,
+            AgentType::Opencode => {}
         }
     }
 
     pub fn should_auto_fetch_extensions(&self, agent: AgentType) -> bool {
-        self.extensions_for(agent).is_none()
+        agent != AgentType::Opencode
+            && self.extensions_for(agent).is_none()
             && !self.extensions_loading(agent)
             && self.extensions_error(agent).is_none()
     }
@@ -1471,7 +1500,8 @@ impl HelmApp {
     }
 
     pub fn fetch_extensions(&mut self, agent: AgentType) {
-        if self.extensions_loading(agent) {
+        // OpenCode has no extensions; the daemon always returns an empty list.
+        if agent == AgentType::Opencode || self.extensions_loading(agent) {
             return;
         }
         self.set_extensions_loading(agent, true);
@@ -1639,6 +1669,9 @@ impl HelmApp {
         let Some(ref session) = self.active_session else {
             return;
         };
+        if session.agent == AgentType::Opencode {
+            return;
+        }
         let session_id = session.session_id.clone();
         let agent = session.agent;
         let effort = session.effort;
@@ -1691,6 +1724,10 @@ impl HelmApp {
         let Some(ref session) = self.active_session else {
             return;
         };
+        // OpenCode ignores per-session options.
+        if session.agent == AgentType::Opencode {
+            return;
+        }
         let session_id = session.session_id.clone();
         self.status_text = "Updating session options...".to_string();
         let client = self.client.clone();
@@ -2329,6 +2366,7 @@ impl HelmApp {
                         match agent {
                             AgentType::Agy => self.agy_extensions = Some(ext),
                             AgentType::Claude => self.claude_extensions = Some(ext),
+                            AgentType::Opencode => {}
                         }
                         if let Some(Modal::Extensions(ref mut m)) = self.modal
                             && m.agent == agent
@@ -2357,6 +2395,7 @@ impl HelmApp {
                         match agent {
                             AgentType::Agy => self.agy_extensions = Some(ext),
                             AgentType::Claude => self.claude_extensions = Some(ext),
+                            AgentType::Opencode => {}
                         }
                         if let Some(Modal::Extensions(ref mut m)) = self.modal
                             && m.agent == agent
@@ -3371,6 +3410,76 @@ fn open_external_uri(uri: &str) -> std::io::Result<()> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn agent_filter_cycles_through_opencode() {
+        let mut f = AgentFilter::All;
+        let mut seen = Vec::new();
+        for _ in 0..4 {
+            f = f.next();
+            seen.push(f);
+        }
+        assert_eq!(
+            seen,
+            [
+                AgentFilter::Agy,
+                AgentFilter::Claude,
+                AgentFilter::Opencode,
+                AgentFilter::All
+            ]
+        );
+        assert!(AgentFilter::Opencode.matches(AgentType::Opencode));
+        assert!(!AgentFilter::Opencode.matches(AgentType::Claude));
+        assert!(AgentFilter::All.matches(AgentType::Opencode));
+    }
+
+    #[test]
+    fn opencode_has_no_effort_levels() {
+        let mut opts = LaunchOptions::default();
+        opts.set_model_for(
+            AgentType::Opencode,
+            Some("opencode/x".into()),
+            Some("X".into()),
+            Some(vec![]),
+        );
+        opts.effort = Some(EffortLevel::High);
+        assert_eq!(opts.model_for(AgentType::Opencode), Some("opencode/x"));
+        assert_eq!(opts.model_label_for(AgentType::Opencode), Some("X"));
+        assert!(opts.efforts_for(AgentType::Opencode).is_empty());
+        assert_eq!(opts.effort_for(AgentType::Opencode), None);
+    }
+
+    #[tokio::test]
+    async fn opencode_session_request_omits_ignored_options() {
+        let cfg = crate::config::AppConfig {
+            base_url: "http://127.0.0.1:7890".into(),
+            auth_token: "test".into(),
+            projects_root: None,
+        };
+        let client = DaemonClient::new(&cfg).unwrap();
+        let mut app = HelmApp::new(
+            tokio::runtime::Handle::current(),
+            client,
+            "/tmp".into(),
+            None,
+            None,
+        );
+        app.launch_opts.effort = Some(EffortLevel::High);
+        app.launch_opts.disable_skills = true;
+        app.launch_opts.safe_mode = true;
+        app.launch_opts.mcp_mode = McpSelectionMode::None;
+        let req = app.build_create_session_request(
+            AgentType::Opencode,
+            "/tmp".into(),
+            Some(ClaudePermissionMode::Plan),
+        );
+        assert_eq!(req.effort, None);
+        assert_eq!(req.permission_mode, None);
+        assert_eq!(req.disable_skills, None);
+        assert_eq!(req.safe_mode, None);
+        assert_eq!(req.enabled_mcps, None);
+        assert!(!app.should_auto_fetch_extensions(AgentType::Opencode));
+    }
+
     #[test]
     fn detects_usage_limit_replies() {
         assert!(super::looks_like_usage_limit(

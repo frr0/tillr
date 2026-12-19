@@ -10,6 +10,11 @@ import {
   listClaudeConversations,
   readClaudeConversation,
 } from './claudeHistory.js';
+import {
+  defaultOpencodeDbPath,
+  listOpencodeConversations,
+  readOpencodeConversation,
+} from './opencodeHistory.js';
 
 export {
   defaultAgyBrainDir,
@@ -19,6 +24,9 @@ export {
   defaultClaudeProjectsDir,
   listClaudeConversations,
   readClaudeConversation,
+  defaultOpencodeDbPath,
+  listOpencodeConversations,
+  readOpencodeConversation,
 };
 
 export interface ListAllConversationsOptions {
@@ -28,6 +36,7 @@ export interface ListAllConversationsOptions {
   generalDir?: string;
   brainDir?: string;
   claudeProjectsDir?: string;
+  opencodeDbPath?: string;
   activeIds?: Set<string>;
 }
 
@@ -48,6 +57,9 @@ export async function listAllConversations(
   }
   if (!options.agent || options.agent === 'claude') {
     tasks.push(listClaudeConversations(options.claudeProjectsDir, options.activeIds));
+  }
+  if (!options.agent || options.agent === 'opencode') {
+    tasks.push(listOpencodeConversations(options.opencodeDbPath, options.activeIds));
   }
 
   const results = (await Promise.all(tasks)).flat();

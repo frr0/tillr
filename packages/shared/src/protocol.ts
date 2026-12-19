@@ -1,4 +1,4 @@
-export type AgentType = 'agy' | 'claude';
+export type AgentType = 'agy' | 'claude' | 'opencode';
 
 export type ClaudePermissionMode = 'auto' | 'bypassPermissions' | 'plan';
 

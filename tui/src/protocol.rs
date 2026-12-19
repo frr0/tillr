@@ -8,6 +8,7 @@ use serde_json::Value;
 pub enum AgentType {
     Agy,
     Claude,
+    Opencode,
 }
 
 impl AgentType {
@@ -15,6 +16,7 @@ impl AgentType {
         match self {
             AgentType::Agy => "agy",
             AgentType::Claude => "claude",
+            AgentType::Opencode => "opencode",
         }
     }
 
@@ -22,6 +24,7 @@ impl AgentType {
         match self {
             AgentType::Agy => "agy",
             AgentType::Claude => "claude",
+            AgentType::Opencode => "opencode",
         }
     }
 }
@@ -468,6 +471,21 @@ pub enum NotificationStreamEvent {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn deserializes_conversation_list_with_opencode() {
+        let json = r#"[
+            {"id":"a","agent":"agy","title":"A","cwd":"/x","updatedAt":"t"},
+            {"id":"b","agent":"opencode","title":"B","cwd":"/x","updatedAt":"t","running":true}
+        ]"#;
+        let list: Vec<ConversationSummary> = serde_json::from_str(json).unwrap();
+        assert_eq!(list[1].agent, AgentType::Opencode);
+        assert_eq!(AgentType::Opencode.as_str(), "opencode");
+        assert_eq!(
+            serde_json::to_string(&AgentType::Opencode).unwrap(),
+            "\"opencode\""
+        );
+    }
 
     #[test]
     fn deserializes_stream_events() {

@@ -47,7 +47,7 @@ describe('daemon HTTP/WS server', () => {
     tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'shellgui-srv-'));
     await fs.mkdir(path.join(tmpDir, 'projA'));
     const adapter = new EchoAdapter();
-    const sessionManager = new SessionManager({ claude: adapter, agy: adapter });
+    const sessionManager = new SessionManager({ claude: adapter, agy: adapter, opencode: adapter });
     app = buildServer({
       config: {
         host: '127.0.0.1',
@@ -62,6 +62,10 @@ describe('daemon HTTP/WS server', () => {
           agent: 'claude',
           models: [{ value: 'haiku', label: 'Haiku', group: 'Current models' }],
         }),
+        opencode: async () => ({
+          agent: 'opencode',
+          models: [{ value: 'opencode/big-pickle', label: 'Big Pickle', group: 'OpenCode free', efforts: [] }],
+        }),
         agy: async () => ({
           agent: 'agy',
           models: [
@@ -74,6 +78,7 @@ describe('daemon HTTP/WS server', () => {
       projectPinStore: new ProjectPinStore(path.join(tmpDir, 'pins.json')),
       brainDir: path.join(tmpDir, 'brain'),
       claudeProjectsDir: path.join(tmpDir, 'claude'),
+      opencodeDbPath: path.join(tmpDir, 'opencode.db'),
       // Plain sh keeps PTY tests hermetic (login rc files may exec tmux or print banners).
       terminalManager: new TerminalManager({ shell: '/bin/sh', login: false }),
     });
@@ -376,7 +381,7 @@ describe('daemon HTTP/WS server', () => {
       config: { host: '127.0.0.1', port: 0, authToken: token, projectsRoot: root, generalDir },
       projectPinStore: new ProjectPinStore(path.join(tmpDir, 'general-pins.json')),
       sessionManager: new SessionManager(
-        { claude: adapter, agy: adapter },
+        { claude: adapter, agy: adapter, opencode: adapter },
         { projectsRoot: root, generalDir },
       ),
     });
@@ -402,7 +407,7 @@ describe('daemon HTTP/WS server', () => {
 
   it('rate-limits repeated failed auth attempts with 429', async () => {
     const adapter = new EchoAdapter();
-    const sm = new SessionManager({ claude: adapter, agy: adapter });
+    const sm = new SessionManager({ claude: adapter, agy: adapter, opencode: adapter });
     const limitedApp = buildServer({
       config: { host: '127.0.0.1', port: 0, authToken: token, projectsRoot: tmpDir },
       sessionManager: sm,
@@ -450,6 +455,23 @@ describe('daemon HTTP/WS server', () => {
       payload: { pricePerKwh: -1 },
     });
     expect(badPatch.statusCode).toBe(400);
+  });
+
+  it('serves opencode models, empty extensions and rejects its extension toggles', async () => {
+    const headers = { authorization: `Bearer ${token}` };
+    const models = await app.inject({ method: 'GET', url: '/api/models?agent=opencode', headers });
+    expect(models.json().models[0].value).toBe('opencode/big-pickle');
+    const ext = await app.inject({ method: 'GET', url: '/api/extensions?agent=opencode', headers });
+    expect(ext.json()).toEqual({ agent: 'opencode', mcps: [], plugins: [] });
+    const toggle = await app.inject({
+      method: 'POST',
+      url: '/api/extensions/toggle',
+      headers,
+      payload: { agent: 'opencode', kind: 'plugin', id: 'x', enabled: true },
+    });
+    expect(toggle.statusCode).toBe(400);
+    const history = await app.inject({ method: 'GET', url: '/api/conversations/opencode/ses_abc', headers });
+    expect(history.json()).toEqual([]);
   });
 
   it('lists models and only accepts settings the agent supports', async () => {

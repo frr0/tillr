@@ -1,0 +1,39 @@
+import type { AgentType } from '@shellgui/shared';
+
+export interface AgentMeta {
+  label: string;
+  /** Text colour for badges and labels. */
+  text: string;
+  /** Classes for the selected compact (icon-only) agent button. */
+  chipActive: string;
+  /** Classes for the selected full-width agent button. */
+  buttonActive: string;
+}
+
+export const AGENT_ORDER: readonly AgentType[] = ['agy', 'claude', 'opencode'];
+
+export const AGENT_META: Record<AgentType, AgentMeta> = {
+  agy: {
+    label: 'Antigravity',
+    text: 'text-sky-300',
+    chipActive: 'bg-sky-500/20 text-sky-300 ring-1 ring-sky-400/50',
+    buttonActive: 'bg-sky-500/15 border-sky-400/60 text-sky-300',
+  },
+  claude: {
+    label: 'Claude Code',
+    text: 'text-[#e8967a]',
+    chipActive: 'bg-[#d97757]/20 text-[#e8967a] ring-1 ring-[#d97757]/60',
+    buttonActive: 'bg-[#d97757]/15 border-[#d97757] text-[#e8967a]',
+  },
+  opencode: {
+    label: 'OpenCode',
+    text: 'text-emerald-300',
+    chipActive: 'bg-emerald-500/20 text-emerald-300 ring-1 ring-emerald-400/50',
+    buttonActive: 'bg-emerald-500/15 border-emerald-400/60 text-emerald-300',
+  },
+};
+
+/** Metadata for an agent; unknown values fall back to Claude (legacy data). */
+export function agentMeta(agent: AgentType | string | undefined): AgentMeta {
+  return AGENT_META[agent as AgentType] ?? AGENT_META.claude;
+}

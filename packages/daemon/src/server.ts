@@ -37,6 +37,7 @@ import { isValidExtensionId, listExtensions, toggleExtension } from './extension
 import { InvalidCwdError, createProject, listProjects, validateProjectCwd } from './projects.js';
 import {
   isValidConversationId,
+  readOpencodeConversation,
   listAllConversations,
   readAgyConversation,
   readClaudeConversation,
@@ -48,6 +49,7 @@ import {
   TooManySessionsError,
 } from './sessions/sessionManager.js';
 import { ProjectPinStore } from './projectPins.js';
+import { isAgentType } from './agents.js';
 import { ModelService, ModelsUnavailableError } from './models.js';
 import { NotificationStore } from './notifications.js';
 import {
@@ -68,6 +70,7 @@ export interface ServerDeps {
   projectPinStore?: ProjectPinStore;
   brainDir?: string;
   claudeProjectsDir?: string;
+  opencodeDbPath?: string;
   maxAuthFailuresPerMin?: number;
   maxConcurrentExec?: number;
   terminalManager?: TerminalManager;
@@ -91,7 +94,7 @@ export function buildInteractiveShellScript(shellPath: string): string {
 }
 
 export function buildServer(deps: ServerDeps): FastifyInstance {
-  const { config, sessionManager, brainDir, claudeProjectsDir } = deps;
+  const { config, sessionManager, brainDir, claudeProjectsDir, opencodeDbPath } = deps;
   const validateCwd = (cwd: string) =>
     validateProjectCwd(cwd, config.projectsRoot, config.generalDir);
   const maxAuthFailures = deps.maxAuthFailuresPerMin ?? 20;
@@ -336,7 +339,7 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
 
   app.get('/api/models', async (request, reply) => {
     const { agent } = request.query as { agent?: string };
-    if (agent !== 'agy' && agent !== 'claude') {
+    if (!isAgentType(agent)) {
       return reply.code(400).send({ error: 'Invalid agent' });
     }
     try {
@@ -351,7 +354,7 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
 
   app.get('/api/extensions', async (request, reply) => {
     const { agent } = request.query as { agent?: string };
-    if (agent !== 'agy' && agent !== 'claude') {
+    if (!isAgentType(agent)) {
       return reply.code(400).send({ error: 'Invalid agent' });
     }
     return listExtensions(agent);
@@ -361,7 +364,7 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
     const body = request.body as Partial<ToggleExtensionRequest> | undefined;
     if (
       !body ||
-      (body.agent !== 'agy' && body.agent !== 'claude') ||
+      !isAgentType(body.agent) ||
       (body.kind !== 'mcp' && body.kind !== 'plugin') ||
       typeof body.id !== 'string' ||
       !isValidExtensionId(body.id) ||
@@ -604,6 +607,7 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
       generalDir: config.generalDir,
       brainDir,
       claudeProjectsDir,
+      opencodeDbPath,
       activeIds: sessionManager.getActiveConversationIds(),
     });
   });
@@ -619,12 +623,15 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
     if (params.agent === 'claude') {
       return readClaudeConversation(params.id, claudeProjectsDir);
     }
+    if (params.agent === 'opencode') {
+      return readOpencodeConversation(params.id, opencodeDbPath);
+    }
     return reply.code(400).send({ error: 'Invalid agent' });
   });
 
   app.post('/api/sessions', async (request, reply) => {
     const body = request.body as Partial<CreateSessionRequest> | undefined;
-    if (!body || (body.agent !== 'agy' && body.agent !== 'claude')) {
+    if (!body || !isAgentType(body.agent)) {
       return reply.code(400).send({ error: 'Invalid agent' });
     }
     if (typeof body.cwd !== 'string' || !body.cwd.trim()) {

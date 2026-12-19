@@ -521,7 +521,7 @@ export function App() {
           initialDisableSkills={activeChat.disableSkills}
           initialSafeMode={activeChat.safeMode}
           initialEnabledMcps={activeChat.enabledMcps}
-          quota={quota ? quota[activeChat.agent] : null}
+          quota={quota && activeChat.agent !== 'opencode' ? quota[activeChat.agent] : null}
           unreadCount={unreadConversationIds.size}
           onTurnComplete={() => refreshQuota(client, true)}
           initialPrompt={activeChat.initialPrompt}

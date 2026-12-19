@@ -1,6 +1,6 @@
 # ShellGUI
 
-Mobile Android APK + Linux PC daemon to control `agy` and `claude` AI coding agents over Tailscale with a Claude-app-style chat interface.
+Mobile Android APK + Linux PC daemon to control `agy`, `claude` and `opencode` AI coding agents over Tailscale with a Claude-app-style chat interface.
 
 ## 1. Start the PC Daemon
 
@@ -54,6 +54,10 @@ adb install -r packages/mobile/android/app/build/outputs/apk/debug/app-debug.apk
 1. Ensure Tailscale is connected on both PC and phone.
 2. Open **ShellGUI** on your phone and paste the `shellgui://...` pairing URI printed by the daemon.
 3. Tap **Test & Connect**, then tap **New Chat** to launch `agy` (`--sandbox --dangerously-skip-permissions`) or `claude` (`auto` / `bypassPermissions` / `plan`) in any project under `/home/francesco/Progetti`.
+
+### OpenCode
+
+OpenCode chats need `opencode` installed (`~/.opencode/bin/opencode`, or set `SHELLGUI_OPENCODE_BIN`) and signed in with `opencode auth login`. Only OpenCode (`opencode/*`) and GitHub Copilot (`github-copilot/*`) models are offered; other providers are hidden because they may bill per token. Tool permissions are auto-approved.
 
 ### Claude token usage
 

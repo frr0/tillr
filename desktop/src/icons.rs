@@ -460,6 +460,39 @@ pub fn paint_claude_logo(p: &egui::Painter, r: Rect, color: Color32) {
     p.circle_filled(c, (size * 0.15).clamp(1.5, 2.8), color);
 }
 
+/// Simple `</>` glyph for OpenCode.
+pub fn paint_opencode_logo(p: &egui::Painter, r: Rect, color: Color32) {
+    let c = r.center();
+    let size = r.width().min(r.height());
+    let h = size * 0.4;
+    let w = size * 0.2;
+    let stroke = Stroke::new((size * 0.12).clamp(1.25, 2.2), color);
+    let dx = size * 0.32;
+    // "<"
+    p.line_segment(
+        [pos2(c.x - dx + w, c.y - h * 0.8), pos2(c.x - dx - w, c.y)],
+        stroke,
+    );
+    p.line_segment(
+        [pos2(c.x - dx - w, c.y), pos2(c.x - dx + w, c.y + h * 0.8)],
+        stroke,
+    );
+    // ">"
+    p.line_segment(
+        [pos2(c.x + dx - w, c.y - h * 0.8), pos2(c.x + dx + w, c.y)],
+        stroke,
+    );
+    p.line_segment(
+        [pos2(c.x + dx + w, c.y), pos2(c.x + dx - w, c.y + h * 0.8)],
+        stroke,
+    );
+    // "/"
+    p.line_segment(
+        [pos2(c.x + w * 0.5, c.y - h), pos2(c.x - w * 0.5, c.y + h)],
+        stroke,
+    );
+}
+
 /// Dispatches the brand icon for an agent
 pub fn paint_agent_logo(
     agent: crate::protocol::AgentType,
@@ -470,5 +503,6 @@ pub fn paint_agent_logo(
     match agent {
         crate::protocol::AgentType::Agy => paint_agy_logo(p, r, color),
         crate::protocol::AgentType::Claude => paint_claude_logo(p, r, color),
+        crate::protocol::AgentType::Opencode => paint_opencode_logo(p, r, color),
     }
 }

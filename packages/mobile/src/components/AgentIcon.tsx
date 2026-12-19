@@ -23,6 +23,24 @@ export function AgentIcon({ agent, className = 'w-3.5 h-3.5' }: AgentIconProps) 
     );
   }
 
+  if (agent === 'opencode') {
+    return (
+      <svg
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="2.4"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        aria-hidden="true"
+        className={className}
+      >
+        <polyline points="8,7 3,12 8,17" />
+        <polyline points="16,7 21,12 16,17" />
+      </svg>
+    );
+  }
+
   return (
     <svg
       viewBox="0 0 24 24"

@@ -172,6 +172,8 @@ export function OptionsContent({
     onGlobalExpandedChange?.(next);
   };
 
+  // OpenCode has no effort/skills/MCP/extension controls: only the basics are shown.
+  const isOpencode = agent === 'opencode';
   const skillsEnabled = !disableSkills;
   const effortText = effortLabel(effort);
   const showChrome = mode === 'active' && agent === 'claude' && Boolean(onToggleChrome);
@@ -196,6 +198,7 @@ export function OptionsContent({
       )}
 
       {/* Preset row: Full | Lite + conditional Custom badge */}
+      {!isOpencode && (
       <div className="flex items-center justify-between gap-2">
         <span className="text-xs font-medium text-zinc-400">Preset</span>
         <div className="flex items-center gap-2">
@@ -230,9 +233,18 @@ export function OptionsContent({
           </div>
         </div>
       </div>
+      )}
+
+      {isOpencode && (
+        <p className="py-4 text-center text-sm text-zinc-500">
+          No launch options for OpenCode. Pick a model to get started.
+        </p>
+      )}
 
       {/* Chat controls (no duplicate MCP pill) */}
+      {!isOpencode && (
       <div className="rounded-xl bg-[#171715] border border-white/[0.06] divide-y divide-white/[0.04]">
+        {efforts.length > 0 && (
         <div className="flex items-center justify-between gap-3 px-3.5 py-2.5">
           <span className="text-xs font-medium text-zinc-200">Effort</span>
           <button
@@ -245,6 +257,7 @@ export function OptionsContent({
             {effortText}
           </button>
         </div>
+        )}
 
         <div className="flex items-center justify-between gap-3 px-3.5 py-2.5">
           <span className="text-xs font-medium text-zinc-200">Skills</span>
@@ -310,8 +323,10 @@ export function OptionsContent({
           </div>
         )}
       </div>
+      )}
 
       {/* Single MCPs section */}
+      {!isOpencode && (
       <div className="rounded-xl bg-[#171715] border border-white/[0.06] p-3 space-y-2.5">
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2 min-w-0">
@@ -395,9 +410,10 @@ export function OptionsContent({
           </>
         )}
       </div>
+      )}
 
       {/* Collapsible Global defaults disclosure (collapsed by default) */}
-      {hasExtensions && (
+      {hasExtensions && !isOpencode && (
         <div className="rounded-xl bg-[#171715] border border-white/[0.06] overflow-hidden">
           <button
             type="button"
@@ -539,10 +555,14 @@ export function OptionsSheet({
     (contentProps.mode === 'new'
       ? contentProps.agent === 'claude'
         ? 'Preset, tools, MCPs, and Claude permissions'
-        : 'Preset, effort, tools, and MCPs'
+        : contentProps.agent === 'opencode'
+          ? 'Model only'
+          : 'Preset, effort, tools, and MCPs'
       : contentProps.agent === 'claude'
         ? 'Effort, skills, safe mode, Chrome, and MCPs'
-        : 'Effort, skills, safe mode, and MCPs');
+        : contentProps.agent === 'opencode'
+          ? 'Model only'
+          : 'Effort, skills, safe mode, and MCPs');
 
   return (
     <BottomSheet
