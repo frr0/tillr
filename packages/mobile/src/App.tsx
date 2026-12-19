@@ -6,15 +6,18 @@ import type {
   ConversationSummary,
   CreateSessionRequest,
   EffortLevel,
+  ImageAttachment,
   NotificationItem,
   ProjectInfo,
+  QueuedMessage,
   QuotaResponse,
 } from '@shellgui/shared';
 import { ShellGuiClient, type ConnectionConfig } from './api/client';
 import { loadConnectionConfig, saveConnectionConfig } from './store/connectionStore';
 import { SetupScreen } from './screens/SetupScreen';
-import { SessionsScreen } from './screens/SessionsScreen';
+import { NewChatPage } from './screens/NewChatPage';
 import { ChatScreen } from './screens/ChatScreen';
+import { ChatsDrawer } from './components/ChatsDrawer';
 import {
   dismissSyncedNotifications,
   initNotifications,
@@ -30,13 +33,15 @@ interface ActiveChat {
   title: string;
   initialMessages: ChatMessage[];
   initialSinceSeq: number;
+  initialQueuedMessages?: QueuedMessage[];
   model?: string;
   chrome?: boolean;
   effort?: EffortLevel;
   disableSkills?: boolean;
   enabledMcps?: string[];
-  /** First message to send automatically (handoff from another agent). */
+  /** First message to send automatically (handoff or first prompt from NewChatPage). */
   initialPrompt?: string;
+  initialImages?: ImageAttachment[];
 }
 
 export function App() {
@@ -47,13 +52,14 @@ export function App() {
   const [projects, setProjects] = useState<ProjectInfo[]>([]);
   const [quota, setQuota] = useState<QuotaResponse | null>(null);
   const [loading, setLoading] = useState(false);
+  const [creatingSession, setCreatingSession] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [activeChat, setActiveChat] = useState<ActiveChat | null>(null);
-  const [showNewSheet, setShowNewSheet] = useState(false);
+  const [showDrawer, setShowDrawer] = useState(false);
   const [unreadNotifications, setUnreadNotifications] = useState<NotificationItem[]>([]);
 
-  const stateRef = useRef({ activeChat, showSetup, showNewSheet, client });
-  stateRef.current = { activeChat, showSetup, showNewSheet, client };
+  const stateRef = useRef({ activeChat, showSetup, showDrawer, client });
+  stateRef.current = { activeChat, showSetup, showDrawer, client };
 
   useEffect(() => {
     initNotifications();
@@ -98,18 +104,18 @@ export function App() {
   useEffect(() => {
     let handle: { remove: () => Promise<void> } | null = null;
     CapacitorApp.addListener('backButton', () => {
-      const { activeChat: chat, showSetup: setup, showNewSheet: sheet, client: c } = stateRef.current;
-      if (sheet) {
-        setShowNewSheet(false);
+      const { activeChat: chat, showSetup: setup, showDrawer: drawer, client: c } = stateRef.current;
+      if (drawer) {
+        setShowDrawer(false);
+        return;
+      }
+      if (setup && c) {
+        setShowSetup(false);
         return;
       }
       if (chat) {
         setActiveChat(null);
         if (c) refreshData(c);
-        return;
-      }
-      if (setup && c) {
-        setShowSetup(false);
         return;
       }
       CapacitorApp.minimizeApp().catch(() => {});
@@ -187,16 +193,22 @@ export function App() {
     return created;
   };
 
-  const handleCreateSession = async (req: CreateSessionRequest) => {
+  const handleCreateSession = async (
+    req: CreateSessionRequest,
+    initialPrompt?: string,
+    initialImages?: ImageAttachment[],
+  ) => {
     if (!client) return;
     setError(null);
+    setCreatingSession(true);
     try {
       const created = await client.createSession(req);
+      const trimmedPrompt = initialPrompt?.trim();
       setActiveChat({
         sessionId: created.sessionId,
         agent: created.agent,
         cwd: created.cwd,
-        title: `New ${created.agent} chat`,
+        title: trimmedPrompt ? trimmedPrompt.slice(0, 60) : `New ${created.agent} chat`,
         initialMessages: [],
         initialSinceSeq: created.resumeFromSeq ?? 0,
         model: created.model,
@@ -204,9 +216,13 @@ export function App() {
         effort: created.effort,
         disableSkills: created.disableSkills,
         enabledMcps: created.enabledMcps,
+        initialPrompt: trimmedPrompt || undefined,
+        initialImages,
       });
     } catch (err) {
       setError((err as Error).message || 'Failed to start session');
+    } finally {
+      setCreatingSession(false);
     }
   };
 
@@ -252,6 +268,7 @@ export function App() {
         title: conv.title,
         initialMessages: history,
         initialSinceSeq: session.resumeFromSeq ?? 0,
+        initialQueuedMessages: session.queuedMessages,
         model: session.model,
         chrome: session.chrome,
         effort: session.effort,
@@ -266,36 +283,20 @@ export function App() {
     }
   };
 
-  if (showSetup || !client) {
-    return <SetupScreen initialConfig={config} onConnected={handleConnected} />;
-  }
+  const handleInitialPromptConsumed = useCallback(() => {
+    setActiveChat((prev) =>
+      prev && (prev.initialPrompt !== undefined || prev.initialImages !== undefined)
+        ? { ...prev, initialPrompt: undefined, initialImages: undefined }
+        : prev,
+    );
+  }, []);
 
-  if (activeChat) {
-    const projectName = activeChat.cwd.split('/').filter(Boolean).pop() ?? activeChat.cwd;
+  if (showSetup || !client) {
     return (
-      <ChatScreen
-        key={activeChat.sessionId}
-        client={client}
-        sessionId={activeChat.sessionId}
-        agent={activeChat.agent}
-        cwd={activeChat.cwd}
-        projectName={projectName}
-        title={activeChat.title}
-        initialMessages={activeChat.initialMessages}
-        initialSinceSeq={activeChat.initialSinceSeq}
-        initialModel={activeChat.model}
-        initialChrome={activeChat.chrome}
-        initialEffort={activeChat.effort}
-        initialDisableSkills={activeChat.disableSkills}
-        initialEnabledMcps={activeChat.enabledMcps}
-        quota={quota ? quota[activeChat.agent] : null}
-        onTurnComplete={() => refreshQuota(client, true)}
-        initialPrompt={activeChat.initialPrompt}
-        onHandoff={handleHandoff}
-        onBack={() => {
-          setActiveChat(null);
-          refreshData(client);
-        }}
+      <SetupScreen
+        initialConfig={config}
+        onConnected={handleConnected}
+        onClose={client ? () => setShowSetup(false) : undefined}
       />
     );
   }
@@ -304,24 +305,81 @@ export function App() {
     unreadNotifications.map((n) => n.conversationId).filter((id): id is string => Boolean(id)),
   );
 
+  const openDrawer = () => {
+    setShowDrawer(true);
+    refreshData(client);
+  };
+
   return (
-    <SessionsScreen
-      conversations={conversations}
-      projects={projects}
-      quota={quota}
-      unreadConversationIds={unreadConversationIds}
-      loading={loading}
-      error={error}
-      showNewSheet={showNewSheet}
-      onShowNewSheetChange={setShowNewSheet}
-      onRefresh={() => refreshData(client, true)}
-      onOpenConversation={handleOpenConversation}
-      onCreateSession={handleCreateSession}
-      onCreateProject={handleCreateProject}
-      onListModels={(agent) => client.listModels(agent)}
-      onGetExtensions={(agent) => client.getExtensions(agent)}
-      onToggleExtension={(req) => client.toggleExtension(req)}
-      onOpenSettings={() => setShowSetup(true)}
-    />
+    <div className="relative h-full w-full overflow-hidden bg-[#171715]">
+      {activeChat ? (
+        <ChatScreen
+          key={activeChat.sessionId}
+          client={client}
+          sessionId={activeChat.sessionId}
+          agent={activeChat.agent}
+          cwd={activeChat.cwd}
+          projectName={activeChat.cwd.split('/').filter(Boolean).pop() ?? activeChat.cwd}
+          title={activeChat.title}
+          initialMessages={activeChat.initialMessages}
+          initialSinceSeq={activeChat.initialSinceSeq}
+          initialQueuedMessages={activeChat.initialQueuedMessages}
+          initialModel={activeChat.model}
+          initialChrome={activeChat.chrome}
+          initialEffort={activeChat.effort}
+          initialDisableSkills={activeChat.disableSkills}
+          initialEnabledMcps={activeChat.enabledMcps}
+          quota={quota ? quota[activeChat.agent] : null}
+          unreadCount={unreadConversationIds.size}
+          onTurnComplete={() => refreshQuota(client, true)}
+          initialPrompt={activeChat.initialPrompt}
+          initialImages={activeChat.initialImages}
+          onInitialPromptConsumed={handleInitialPromptConsumed}
+          onHandoff={handleHandoff}
+          onOpenDrawer={openDrawer}
+          onBack={() => {
+            setActiveChat(null);
+            refreshData(client);
+          }}
+        />
+      ) : (
+        <NewChatPage
+          projects={projects}
+          quota={quota}
+          unreadCount={unreadConversationIds.size}
+          loading={loading}
+          creating={creatingSession}
+          error={error}
+          onOpenDrawer={openDrawer}
+          onRefresh={() => refreshData(client, true)}
+          onOpenSettings={() => setShowSetup(true)}
+          onStartChat={handleCreateSession}
+          onCreateProject={handleCreateProject}
+          onListModels={(agent) => client.listModels(agent)}
+          onGetExtensions={(agent) => client.getExtensions(agent)}
+          onToggleExtension={(req) => client.toggleExtension(req)}
+        />
+      )}
+
+      <ChatsDrawer
+        open={showDrawer}
+        conversations={conversations}
+        activeConversationId={activeChat?.conversationId}
+        unreadConversationIds={unreadConversationIds}
+        loading={loading}
+        error={error}
+        onClose={() => setShowDrawer(false)}
+        onNewChat={() => {
+          setActiveChat(null);
+          setShowDrawer(false);
+        }}
+        onOpenConversation={handleOpenConversation}
+        onRefresh={() => refreshData(client, true)}
+        onOpenSettings={() => {
+          setShowDrawer(false);
+          setShowSetup(true);
+        }}
+      />
+    </div>
   );
 }

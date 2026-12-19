@@ -84,12 +84,12 @@ describe('SetupScreen', () => {
       expect(card).toHaveTextContent('2550 RPM');
     });
 
-    fireEvent.click(screen.getByRole('button', { name: 'Impostazioni tariffa' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Rate settings' }));
     const tariffInputs = screen.getAllByRole('textbox');
     // The first textbox inside the tariff form has value "0.25"
     const priceInput = tariffInputs.find((el) => (el as HTMLInputElement).value === '0.25')!;
     fireEvent.change(priceInput, { target: { value: '0.30' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Salva' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
 
     await waitFor(() => {
       expect(card).toHaveTextContent('0.3 €/kWh');

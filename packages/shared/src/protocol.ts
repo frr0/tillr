@@ -57,6 +57,17 @@ export interface ImageAttachment {
   dataBase64: string;
 }
 
+export interface QueuedMessage {
+  id: string;
+  text: string;
+  images?: ImageAttachment[];
+  createdAt: string;
+}
+
+export type MessagePart =
+  | { type: 'text'; text: string }
+  | { type: 'tool'; toolId: string };
+
 export interface ChatMessage {
   id: string;
   role: 'user' | 'assistant';
@@ -64,6 +75,7 @@ export interface ChatMessage {
   images?: ImageAttachment[];
   thinking?: string;
   toolCalls?: ToolCallBlock[];
+  parts?: MessagePart[];
   questionOptions?: QuestionOption[];
   createdAt: string;
 }
@@ -78,7 +90,8 @@ export type StreamEventPayload =
   | { type: 'question_options'; options: QuestionOption[] }
   | { type: 'turn_complete'; conversationId?: string; costUsd?: number }
   | { type: 'error'; message: string }
-  | { type: 'status_change'; status: 'running' | 'idle' };
+  | { type: 'status_change'; status: 'running' | 'idle' }
+  | { type: 'queue_updated'; queue: QueuedMessage[] };
 
 export interface SequencedEvent {
   seq: number;
@@ -113,6 +126,7 @@ export interface CreateSessionResponse {
   disableSkills?: boolean;
   safeMode?: boolean;
   enabledMcps?: string[];
+  queuedMessages?: QueuedMessage[];
 }
 
 /** Settings that can change mid-chat; they apply from the next message. */
@@ -153,6 +167,22 @@ export interface ModelsResponse {
 export interface SendMessageRequest {
   text: string;
   images?: ImageAttachment[];
+}
+
+export interface EnqueueMessageResponse {
+  queued: boolean;
+  item?: QueuedMessage;
+  queue: QueuedMessage[];
+}
+
+export interface RemoveQueuedResponse {
+  removed: boolean;
+  queue: QueuedMessage[];
+}
+
+export interface InterruptSendResponse {
+  sent: boolean;
+  queue: QueuedMessage[];
 }
 
 export interface HealthResponse {

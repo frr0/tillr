@@ -5,7 +5,11 @@ import type {
   CreateSessionRequest,
   CreateSessionResponse,
   EffortLevel,
+  EnqueueMessageResponse,
   ImageAttachment,
+  InterruptSendResponse,
+  QueuedMessage,
+  RemoveQueuedResponse,
   SequencedEvent,
   SessionSettingsResponse,
   StreamEventPayload,
@@ -46,6 +50,7 @@ interface ManagedSession {
   status: 'running' | 'idle';
   process: AgentProcess | null;
   events: BufferedEvent[];
+  queue: QueuedMessage[];
   nextSeq: number;
   currentTurnStartSeq: number;
   lastAssistantText: string;
@@ -131,6 +136,7 @@ export class SessionManager {
         s.status === 'idle' &&
         s.process === null &&
         s.listeners.size === 0 &&
+        s.queue.length === 0 &&
         now - s.lastActivityAt >= this.idleTtlMs
       ) {
         if (s.cancelTimer) clearTimeout(s.cancelTimer);
@@ -145,7 +151,7 @@ export class SessionManager {
     this.pruneIdleSessions();
     if (this.sessions.size < this.maxSessions) return;
     const evictable = [...this.sessions.values()]
-      .filter((s) => s.status === 'idle' && s.process === null && s.listeners.size === 0)
+      .filter((s) => s.status === 'idle' && s.process === null && s.listeners.size === 0 && s.queue.length === 0)
       .sort((a, b) => a.lastActivityAt - b.lastActivityAt);
     while (this.sessions.size >= this.maxSessions && evictable.length > 0) {
       const oldest = evictable.shift()!;
@@ -184,6 +190,7 @@ export class SessionManager {
             disableSkills: existing.disableSkills,
             safeMode: existing.safeMode,
             enabledMcps: existing.enabledMcps,
+            queuedMessages: this.cloneQueue(existing),
           };
         }
       }
@@ -207,6 +214,7 @@ export class SessionManager {
       status: 'idle',
       process: null,
       events: [],
+      queue: [],
       nextSeq: 1,
       currentTurnStartSeq: 1,
       lastAssistantText: '',
@@ -231,6 +239,7 @@ export class SessionManager {
       disableSkills: session.disableSkills,
       safeMode: session.safeMode,
       enabledMcps: session.enabledMcps,
+      queuedMessages: [],
     };
   }
 
@@ -286,6 +295,9 @@ export class SessionManager {
         }
       }
       this.pushEvent(session, ev);
+      if (ev.type === 'turn_complete') {
+        this.dispatchNextQueued(session);
+      }
     });
 
     proc.onExit(() => {
@@ -299,6 +311,7 @@ export class SessionManager {
         if (session.status === 'running') {
           session.status = 'idle';
           this.pushEvent(session, { type: 'status_change', status: 'idle' });
+          this.dispatchNextQueued(session);
         }
       }
     });
@@ -377,6 +390,111 @@ export class SessionManager {
         }
       }
     }
+  }
+
+  private cloneQueue(session: ManagedSession): QueuedMessage[] {
+    return session.queue.map((item) => ({
+      ...item,
+      ...(item.images ? { images: item.images.map((img) => ({ ...img })) } : {}),
+    }));
+  }
+
+  private dispatchNextQueued(session: ManagedSession): void {
+    if (session.status !== 'idle' || session.queue.length === 0) return;
+    const next = session.queue.shift()!;
+    this.pushEvent(session, { type: 'queue_updated', queue: this.cloneQueue(session) });
+    try {
+      this.sendMessage(session.sessionId, next.text, next.images);
+    } catch (err) {
+      session.queue.unshift(next);
+      this.pushEvent(session, { type: 'queue_updated', queue: this.cloneQueue(session) });
+      this.pushEvent(session, {
+        type: 'error',
+        message: err instanceof Error ? err.message : String(err),
+      });
+    }
+  }
+
+  enqueueMessage(
+    sessionId: string,
+    text: string,
+    images?: ImageAttachment[],
+  ): EnqueueMessageResponse {
+    const session = this.sessions.get(sessionId);
+    if (!session) throw new SessionNotFoundError(sessionId);
+    if (session.status === 'idle' && session.queue.length === 0) {
+      this.sendMessage(sessionId, text, images);
+      return { queued: false, queue: [] };
+    }
+    const item: QueuedMessage = {
+      id: crypto.randomUUID(),
+      text,
+      ...(images && images.length > 0 ? { images } : {}),
+      createdAt: new Date().toISOString(),
+    };
+    session.queue.push(item);
+    const queue = this.cloneQueue(session);
+    this.pushEvent(session, { type: 'queue_updated', queue });
+    if (session.status === 'idle') {
+      this.dispatchNextQueued(session);
+      return { queued: true, item, queue: this.cloneQueue(session) };
+    }
+    return { queued: true, item, queue };
+  }
+
+  removeQueuedMessage(sessionId: string, queueId: string): RemoveQueuedResponse {
+    const session = this.sessions.get(sessionId);
+    if (!session) throw new SessionNotFoundError(sessionId);
+    const idx = session.queue.findIndex((item) => item.id === queueId);
+    if (idx === -1) {
+      return { removed: false, queue: this.cloneQueue(session) };
+    }
+    session.queue.splice(idx, 1);
+    const queue = this.cloneQueue(session);
+    this.pushEvent(session, { type: 'queue_updated', queue });
+    return { removed: true, queue };
+  }
+
+  interruptAndSendNow(
+    sessionId: string,
+    text?: string,
+    images?: ImageAttachment[],
+  ): InterruptSendResponse {
+    const session = this.sessions.get(sessionId);
+    if (!session) throw new SessionNotFoundError(sessionId);
+
+    const hasDraftText = typeof text === 'string' && text.trim().length > 0;
+    const hasDraftImages = Array.isArray(images) && images.length > 0;
+
+    let targetText: string;
+    let targetImages: ImageAttachment[] | undefined;
+    let dequeued: QueuedMessage | undefined;
+
+    if (hasDraftText || hasDraftImages) {
+      targetText = text ?? '';
+      targetImages = hasDraftImages ? images : undefined;
+    } else if (session.queue.length > 0) {
+      dequeued = session.queue.shift()!;
+      this.pushEvent(session, { type: 'queue_updated', queue: this.cloneQueue(session) });
+      targetText = dequeued.text;
+      targetImages = dequeued.images;
+    } else {
+      return { sent: false, queue: [] };
+    }
+
+    if (session.status === 'running' || session.process !== null) {
+      this.cancelTurn(sessionId);
+    }
+    try {
+      this.sendMessage(sessionId, targetText, targetImages);
+    } catch (err) {
+      if (dequeued) {
+        session.queue.unshift(dequeued);
+        this.pushEvent(session, { type: 'queue_updated', queue: this.cloneQueue(session) });
+      }
+      throw err;
+    }
+    return { sent: true, queue: this.cloneQueue(session) };
   }
 
   sendMessage(sessionId: string, text: string, images?: ImageAttachment[]): void {

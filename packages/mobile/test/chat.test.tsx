@@ -7,11 +7,21 @@ import { ChatScreen } from '../src/screens/ChatScreen';
 function createMockClient() {
   let handlers: StreamHandlers | null = null;
   const sendMessage = vi.fn().mockResolvedValue({ ok: true });
+  const enqueueMessage = vi.fn().mockImplementation(async (_sid: string, text: string) => ({
+    queued: true,
+    item: { id: 'q-1', text, createdAt: '2026-12-15T10:00:01Z' },
+    queue: [{ id: 'q-1', text, createdAt: '2026-12-15T10:00:01Z' }],
+  }));
+  const removeQueuedMessage = vi.fn().mockResolvedValue({ removed: true, queue: [] });
+  const interruptAndSend = vi.fn().mockResolvedValue({ sent: true, queue: [] });
   const cancelTurn = vi.fn().mockResolvedValue({ cancelled: true });
   const close = vi.fn();
 
   const client = {
     sendMessage,
+    enqueueMessage,
+    removeQueuedMessage,
+    interruptAndSend,
     cancelTurn,
     connectStream: vi.fn((_sid: string, _since: number, h: StreamHandlers) => {
       handlers = h;
@@ -23,6 +33,9 @@ function createMockClient() {
   return {
     client,
     sendMessage,
+    enqueueMessage,
+    removeQueuedMessage,
+    interruptAndSend,
     cancelTurn,
     emit: (ev: SequencedEvent) => act(() => handlers?.onEvent(ev)),
     setStatus: (s: StreamConnectionStatus) => act(() => handlers?.onStatus?.(s)),
@@ -248,17 +261,110 @@ describe('ChatScreen', () => {
     fireEvent.click(screen.getByRole('button', { name: /queue message/i }));
 
     expect(mock.sendMessage).not.toHaveBeenCalled();
+    await waitFor(() => {
+      expect(mock.enqueueMessage).toHaveBeenCalledWith('sess-1', 'queued follow-up', undefined);
+    });
     expect(screen.getByText(/Queued \(1\)/)).toBeInTheDocument();
     expect(screen.getByText(/queued follow-up/)).toBeInTheDocument();
 
-    // Tapping "Send now" cancels the running turn and dispatches the queued message immediately
+    // Synced queue_updated from another client (e.g. desktop) updates the list
+    mock.emit({
+      seq: 2,
+      timestamp: '2026-12-15T10:00:02Z',
+      event: {
+        type: 'queue_updated',
+        queue: [
+          { id: 'q-1', text: 'queued follow-up', createdAt: '2026-12-15T10:00:01Z' },
+          { id: 'q-2', text: 'from desktop', createdAt: '2026-12-15T10:00:02Z' },
+        ],
+      },
+    });
+    expect(screen.getByText(/Queued \(2\)/)).toBeInTheDocument();
+    expect(screen.getByText(/from desktop/)).toBeInTheDocument();
+
+    // Tapping "Send now" calls daemon interruptAndSend
     fireEvent.click(screen.getByRole('button', { name: /send now/i }));
 
     await waitFor(() => {
-      expect(mock.cancelTurn).toHaveBeenCalledWith('sess-1');
-      expect(mock.sendMessage).toHaveBeenCalledWith('sess-1', 'queued follow-up');
+      expect(mock.interruptAndSend).toHaveBeenCalledWith('sess-1', undefined, undefined);
     });
-    expect(screen.queryByText(/Queued \(1\)/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Queued \(/)).not.toBeInTheDocument();
+  });
+
+  it('renders interleaved text blocks and tool calls in chronological order without gluing text', () => {
+    const mock = createMockClient();
+
+    render(
+      <ChatScreen
+        client={mock.client}
+        sessionId="sess-1"
+        agent="claude"
+        projectName="shellgui"
+        title="Test chat"
+        initialMessages={[]}
+        onBack={() => {}}
+      />,
+    );
+
+    mock.emit({ seq: 1, timestamp: '2026-12-17T10:00:00Z', event: { type: 'text_delta', text: 'First step narration.' } });
+    mock.emit({ seq: 2, timestamp: '2026-12-17T10:00:01Z', event: { type: 'tool_use', id: 't1', name: 'Bash', input: { command: 'git status' } } });
+    mock.emit({ seq: 3, timestamp: '2026-12-17T10:00:02Z', event: { type: 'tool_result', id: 't1', output: 'clean' } });
+    mock.emit({ seq: 4, timestamp: '2026-12-17T10:00:03Z', event: { type: 'text_delta', text: 'Second step narration.' } });
+    mock.emit({ seq: 5, timestamp: '2026-12-17T10:00:04Z', event: { type: 'turn_complete', conversationId: 'c-1' } });
+
+    const first = screen.getByText('First step narration.');
+    const toolBtn = screen.getByRole('button', { name: /Bash/i });
+    const second = screen.getByText('Second step narration.');
+
+    // Chronological DOM order: first text -> Bash tool card -> second text
+    expect(first.compareDocumentPosition(toolBtn) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(toolBtn.compareDocumentPosition(second) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it('scrolls the message list with ArrowUp/ArrowDown/PageUp/PageDown without hijacking textarea arrows', () => {
+    const mock = createMockClient();
+
+    const { container } = render(
+      <ChatScreen
+        client={mock.client}
+        sessionId="sess-1"
+        agent="claude"
+        projectName="shellgui"
+        title="Test chat"
+        initialMessages={[
+          { id: 'u1', role: 'user', text: 'hello', createdAt: '2026-12-17T10:00:00Z' },
+          { id: 'a1', role: 'assistant', text: 'world', createdAt: '2026-12-17T10:00:01Z' },
+        ]}
+        onBack={() => {}}
+      />,
+    );
+
+    const scrollEl = container.querySelector('.overflow-y-auto') as HTMLDivElement;
+    expect(scrollEl).not.toBeNull();
+    Object.defineProperty(scrollEl, 'scrollHeight', { value: 2000, configurable: true });
+    Object.defineProperty(scrollEl, 'clientHeight', { value: 500, configurable: true });
+    scrollEl.scrollTop = 1000;
+
+    fireEvent.keyDown(window, { key: 'ArrowUp' });
+    expect(scrollEl.scrollTop).toBe(936);
+
+    fireEvent.keyDown(window, { key: 'ArrowDown' });
+    expect(scrollEl.scrollTop).toBe(1000);
+
+    fireEvent.keyDown(window, { key: 'PageUp' });
+    expect(scrollEl.scrollTop).toBe(575);
+
+    fireEvent.keyDown(window, { key: 'PageDown' });
+    expect(scrollEl.scrollTop).toBe(1000);
+
+    // ArrowUp inside the composer textarea must not scroll the chat
+    const textarea = screen.getByPlaceholderText(/message agent/i);
+    fireEvent.keyDown(textarea, { key: 'ArrowUp' });
+    expect(scrollEl.scrollTop).toBe(1000);
+
+    // PageUp inside a non-overflowing textarea still scrolls the chat
+    fireEvent.keyDown(textarea, { key: 'PageUp' });
+    expect(scrollEl.scrollTop).toBe(575);
   });
 
   it('appends to partial assistant bubble on mid-turn reopen after a replay gap', () => {
@@ -368,5 +474,51 @@ describe('ChatScreen', () => {
     const input = screen.getByPlaceholderText(/message agent/i) as HTMLTextAreaElement;
     expect(input.value).toBe('/btw ');
     expect(mock.sendMessage).not.toHaveBeenCalled();
+  });
+
+  it('notifies onInitialPromptConsumed so remounting after visiting Settings does not re-send initialPrompt', async () => {
+    const mock = createMockClient();
+    let initialPrompt: string | undefined = 'First prompt from NewChatPage';
+    const onConsumed = vi.fn(() => {
+      initialPrompt = undefined;
+    });
+
+    const { unmount } = render(
+      <ChatScreen
+        client={mock.client}
+        sessionId="sess-1"
+        agent="claude"
+        projectName="shellgui"
+        title="Test chat"
+        initialMessages={[]}
+        initialPrompt={initialPrompt}
+        onInitialPromptConsumed={onConsumed}
+        onBack={() => {}}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(mock.sendMessage).toHaveBeenCalledTimes(1);
+    });
+    expect(mock.sendMessage).toHaveBeenCalledWith('sess-1', 'First prompt from NewChatPage');
+    expect(onConsumed).toHaveBeenCalledTimes(1);
+
+    // Simulate unmounting ChatScreen while Settings is open, then remounting it.
+    unmount();
+    render(
+      <ChatScreen
+        client={mock.client}
+        sessionId="sess-1"
+        agent="claude"
+        projectName="shellgui"
+        title="Test chat"
+        initialMessages={[]}
+        initialPrompt={initialPrompt}
+        onInitialPromptConsumed={onConsumed}
+        onBack={() => {}}
+      />,
+    );
+
+    expect(mock.sendMessage).toHaveBeenCalledTimes(1);
   });
 });

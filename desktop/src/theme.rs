@@ -47,7 +47,6 @@ pub const BACKDROP: Color32 = Color32::from_rgba_premultiplied(0, 0, 0, 155);
 /// and matching generous circular corners on multi-line containers/cards/modals.
 pub const RADIUS_PILL: u8 = 255;
 pub const RADIUS_CARD: u8 = 20;
-pub const RADIUS: u8 = RADIUS_PILL;
 pub const RADIUS_SM: u8 = RADIUS_PILL;
 pub const RADIUS_MD: u8 = RADIUS_PILL;
 pub const RADIUS_LG: u8 = RADIUS_CARD;

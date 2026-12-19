@@ -1,8 +1,9 @@
 use crate::icons;
 use crate::markdown::render_markdown;
 use crate::protocol::{
-    AgentType, ClaudePermissionMode, EffortLevel, MarkNotificationsReadRequest, MessageRole,
-    SessionStatus, ToolStatus, UpdateEnergySettingsRequest, UpdateSessionRequest,
+    AgentType, ClaudePermissionMode, EffortLevel, MarkNotificationsReadRequest, MessagePart,
+    MessageRole, SessionStatus, ToolCallBlock, ToolStatus, UpdateEnergySettingsRequest,
+    UpdateSessionRequest,
 };
 use crate::state::{
     AgentFilter, Focus, HelmApp, LaunchOptions, LaunchPreset, McpSelectionMode, Modal,
@@ -428,6 +429,80 @@ fn handle_keyboard(app: &mut HelmApp, ctx: &egui::Context) {
         }
     }
 
+    // Allow scrolling the chat with PageUp/PageDown (and ArrowUp/ArrowDown when composer is empty)
+    // even while the composer has keyboard focus.
+    if app.modal.is_none()
+        && !app.home_folder_popup_was_open
+        && wants_text
+        && app.active_session.is_some()
+    {
+        let mut scroll_delta = 0.0_f32;
+        let composer_empty = app.focus == Focus::Composer && app.composer.is_empty();
+        ctx.input_mut(|i| {
+            let no_ctrl_alt = !i.modifiers.ctrl && !i.modifiers.alt && !i.modifiers.command;
+            if !no_ctrl_alt {
+                return;
+            }
+            let mut consume_page_up = false;
+            let mut consume_page_down = false;
+            let mut consume_arrow_up = false;
+            let mut consume_arrow_down = false;
+            for ev in &i.events {
+                if let egui::Event::Key {
+                    key,
+                    pressed: true,
+                    modifiers,
+                    ..
+                } = ev
+                {
+                    if modifiers.ctrl || modifiers.alt || modifiers.command {
+                        continue;
+                    }
+                    match key {
+                        Key::PageUp => {
+                            scroll_delta -= 520.0;
+                            consume_page_up = true;
+                        }
+                        Key::PageDown => {
+                            scroll_delta += 520.0;
+                            consume_page_down = true;
+                        }
+                        Key::ArrowUp if composer_empty && !modifiers.shift => {
+                            scroll_delta -= 64.0;
+                            consume_arrow_up = true;
+                        }
+                        Key::ArrowDown if composer_empty && !modifiers.shift => {
+                            scroll_delta += 64.0;
+                            consume_arrow_down = true;
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            if consume_page_up || consume_page_down || consume_arrow_up || consume_arrow_down {
+                i.events.retain(|ev| {
+                    !matches!(
+                        ev,
+                        egui::Event::Key { key: Key::PageUp, .. } if consume_page_up
+                    ) && !matches!(
+                        ev,
+                        egui::Event::Key { key: Key::PageDown, .. } if consume_page_down
+                    ) && !matches!(
+                        ev,
+                        egui::Event::Key { key: Key::ArrowUp, .. } if consume_arrow_up
+                    ) && !matches!(
+                        ev,
+                        egui::Event::Key { key: Key::ArrowDown, .. } if consume_arrow_down
+                    )
+                });
+            }
+        });
+        if scroll_delta.abs() > 0.1 {
+            app.chat_scroll_delta += scroll_delta;
+            ctx.request_repaint();
+        }
+    }
+
     // If a modal or folder picker popup is open, or user is typing in a TextEdit,
     // skip single-key LazyHelm navigation
     if app.modal.is_some() || app.home_folder_popup_was_open || wants_text {
@@ -762,6 +837,12 @@ fn handle_normal_key(app: &mut HelmApp, key: Key, mods: egui::Modifiers) {
             Key::PageUp => {
                 app.chat_scroll_delta -= 520.0;
             }
+            Key::Home if no_ctrl_alt => {
+                app.scroll_to_top = true;
+            }
+            Key::End if no_ctrl_alt => {
+                app.scroll_to_bottom = true;
+            }
             Key::F if mods.ctrl => {
                 app.chat_scroll_delta += 520.0;
             }
@@ -803,12 +884,18 @@ fn handle_dropped_files(app: &mut HelmApp, ctx: &egui::Context) {
 }
 
 fn draw_sidebar(app: &mut HelmApp, ui: &mut Ui) {
-    // Top header: subtle HELM wordmark + Refresh icon + New Chat button
+    // Top header: H Helm brand + Refresh icon + Hide Sidebar button
     ui.horizontal(|ui| {
         let brand_resp = ui
             .horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 6.0;
-                icons::draw_icon(ui, 26.0, theme::ACCENT, icons::paint_helm_logo);
+                ui.spacing_mut().item_spacing.x = 7.0;
+                icons::draw_icon(ui, 24.0, theme::ACCENT, icons::paint_helm_logo);
+                ui.label(
+                    RichText::new("Helm")
+                        .size(15.0)
+                        .strong()
+                        .color(theme::TEXT_PRIMARY),
+                );
             })
             .response
             .interact(Sense::click())
@@ -880,7 +967,14 @@ fn draw_sidebar(app: &mut HelmApp, ui: &mut Ui) {
                     ui.spacing_mut().item_spacing.x = 7.0;
                     icons::draw_icon(ui, 13.0, theme::TEXT_DIM, icons::paint_search);
                     let has_clear = !app.sidebar_search.is_empty();
-                    let w = (ui.available_width() - if has_clear { 20.0 } else { 0.0 }).max(40.0);
+                    // Reserve exactly the clear button + its spacing, otherwise the
+                    // row overflows and the resizable SidePanel grows every frame.
+                    let clear_w = if has_clear {
+                        18.0 + ui.spacing().item_spacing.x
+                    } else {
+                        0.0
+                    };
+                    let w = (ui.available_width() - clear_w).max(40.0);
                     let resp = ui.add_sized(
                         vec2(w, row_h),
                         TextEdit::singleline(&mut app.sidebar_search)
@@ -1220,7 +1314,7 @@ fn draw_terminal_toggle_button(app: &mut HelmApp, ui: &mut Ui) {
         } else {
             theme::BG_ELEVATED
         },
-        "Terminal nella cartella corrente (Alt+T)",
+        "Terminal in current folder (Alt+T)",
         icons::paint_terminal,
         if active {
             theme::ACCENT
@@ -1290,7 +1384,7 @@ fn draw_session_header(app: &mut HelmApp, ui: &mut Ui) {
                     } else {
                         theme::BG_ELEVATED
                     },
-                    "Impostazioni (Stato PC, Consumi & Connessione)",
+                    "Settings (PC Status, Power & Connection)",
                     icons::paint_settings,
                     if app.show_right_sidebar {
                         theme::ACCENT
@@ -1389,7 +1483,9 @@ fn draw_session_header(app: &mut HelmApp, ui: &mut Ui) {
                 }
             });
         } else {
-            icons::draw_icon(ui, 24.0, theme::ACCENT, icons::paint_helm_logo);
+            if !app.show_sidebar {
+                icons::draw_icon(ui, 24.0, theme::ACCENT, icons::paint_helm_logo);
+            }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
 
@@ -1401,7 +1497,7 @@ fn draw_session_header(app: &mut HelmApp, ui: &mut Ui) {
                     } else {
                         theme::BG_ELEVATED
                     },
-                    "Impostazioni (Stato PC, Consumi & Connessione)",
+                    "Settings (PC Status, Power & Connection)",
                     icons::paint_settings,
                     if app.show_right_sidebar {
                         theme::ACCENT
@@ -1547,24 +1643,35 @@ fn draw_chat_messages(app: &mut HelmApp, ui: &mut Ui) {
         .unwrap_or(false);
     let time_secs = ui.input(|i| i.time);
 
-    let scroll = ScrollArea::vertical()
+    let mut scrolled_up_this_frame = false;
+    if app.scroll_to_bottom {
+        app.chat_stick_to_bottom = true;
+    } else if app.scroll_to_top || app.chat_scroll_delta < -0.1 {
+        app.chat_stick_to_bottom = false;
+        scrolled_up_this_frame = true;
+    }
+
+    let mut scroll = ScrollArea::vertical()
         .id_salt("chat_messages")
         .auto_shrink([false, false])
-        .stick_to_bottom(true);
+        .stick_to_bottom(app.chat_stick_to_bottom);
+
+    if app.scroll_to_top {
+        scroll = scroll.vertical_scroll_offset(0.0);
+        app.scroll_to_top = false;
+    } else if app.chat_scroll_delta.abs() > 0.1 {
+        let target_y =
+            (app.chat_scroll_offset + app.chat_scroll_delta).clamp(0.0, app.chat_max_scroll);
+        scroll = scroll.vertical_scroll_offset(target_y);
+        app.chat_scroll_delta = 0.0;
+    }
 
     let avail_w = (ui.available_width() - 10.0).max(240.0);
+    let avail_h = ui.available_height();
     let col_w = avail_w.min(MAX_CHAT_COL_W);
     let side_pad = ((avail_w - col_w) * 0.5).max(0.0);
 
     let scroll_out = scroll.show(ui, |ui| {
-        if app.scroll_to_top {
-            ui.scroll_to_cursor(Some(Align::TOP));
-            app.scroll_to_top = false;
-        }
-        if app.chat_scroll_delta.abs() > 0.1 {
-            ui.scroll_with_delta(vec2(0.0, -app.chat_scroll_delta));
-            app.chat_scroll_delta = 0.0;
-        }
 
         // Center the reading column with strict width bounds so lines wrap cleanly
         ui.horizontal(|ui| {
@@ -1586,7 +1693,7 @@ fn draw_chat_messages(app: &mut HelmApp, ui: &mut Ui) {
                             .and_then(|n| n.to_str())
                             .filter(|n| !n.is_empty())
                             .unwrap_or(&s.cwd);
-                        ui.add_space(90.0);
+                        ui.add_space(((avail_h - 95.0) * 0.5).max(32.0));
                         ui.vertical_centered(|ui| {
                             ui.label(
                                 RichText::new(format!("{} · {}", s.agent.label(), folder))
@@ -1608,7 +1715,7 @@ fn draw_chat_messages(app: &mut HelmApp, ui: &mut Ui) {
                             );
                         });
                     } else if app.opening_session {
-                        ui.add_space(100.0);
+                        ui.add_space(((avail_h - 24.0) * 0.5).max(32.0));
                         ui.vertical_centered(|ui| {
                             ui.label(
                                 RichText::new(&app.status_text)
@@ -1626,7 +1733,15 @@ fn draw_chat_messages(app: &mut HelmApp, ui: &mut Ui) {
                             .to_string();
                         let mut launch_empty_agent: Option<AgentType> = None;
 
-                        ui.add_space(56.0);
+                        let home_h_id = ui.make_persistent_id("home_content_height");
+                        let fallback_h = if app.show_home_options { 290.0 } else { 205.0 };
+                        let cached_h = ui
+                            .ctx()
+                            .data(|d| d.get_temp::<f32>(home_h_id))
+                            .unwrap_or(fallback_h);
+                        let top_pad = ((avail_h - cached_h) * 0.5).max(24.0);
+                        ui.add_space(top_pad);
+                        let content_top = ui.cursor().top();
                         ui.vertical_centered(|ui| {
                             ui.label(
                                 RichText::new("Helm")
@@ -1963,7 +2078,10 @@ fn draw_chat_messages(app: &mut HelmApp, ui: &mut Ui) {
                         });
 
                         ui.add_space(10.0);
-                        // Compact 2-way segmented agent switcher (replaces the two bulky cards)
+                        // Single compact row: Subscription (agent) + Model + Options
+                        let mut open_model_picker = false;
+                        let mut clear_launch_model = false;
+                        let mut open_ext = false;
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 0.0;
                             if picker_pad > 0.0 {
@@ -1971,21 +2089,24 @@ fn draw_chat_messages(app: &mut HelmApp, ui: &mut Ui) {
                             }
                             ui.allocate_ui_with_layout(
                                 vec2(picker_w, 0.0),
-                                Layout::top_down(Align::LEFT),
+                                Layout::left_to_right(Align::Center),
                                 |ui| {
                                     ui.set_width(picker_w);
+                                    ui.spacing_mut().item_spacing.x = 8.0;
+
+                                    // 1. Subscription segmented toggle (Antigravity | Claude)
+                                    let fmt_pct = |v: Option<f64>| {
+                                        v.map(|x| format!("{x:.0}%"))
+                                            .unwrap_or_else(|| "--".into())
+                                    };
                                     egui::Frame::new()
                                         .fill(theme::BG_SURFACE)
                                         .stroke(Stroke::new(1.0_f32, theme::BORDER))
-                                        .corner_radius(CornerRadius::same(theme::RADIUS))
-                                        .inner_margin(Margin::same(4))
+                                        .corner_radius(CornerRadius::same(theme::RADIUS_MD))
+                                        .inner_margin(Margin::same(3))
                                         .show(ui, |ui| {
-                                            ui.set_width(ui.available_width());
-                                            ui.columns(2, |cols| {
-                                                let fmt_pct = |v: Option<f64>| {
-                                                    v.map(|x| format!("{x:.0}%"))
-                                                        .unwrap_or_else(|| "--".into())
-                                                };
+                                            ui.horizontal(|ui| {
+                                                ui.spacing_mut().item_spacing.x = 3.0;
                                                 for (idx, (ag, sub, dot_col, sel_bg, sel_ring)) in [
                                                     (
                                                         AgentType::Agy,
@@ -2006,17 +2127,36 @@ fn draw_chat_messages(app: &mut HelmApp, ui: &mut Ui) {
                                                 .enumerate()
                                                 {
                                                     let selected = app.home_agent == ag;
-                                                    let seg_id = cols[idx].make_persistent_id(
-                                                        format!("launch_agent_seg_{idx}"),
-                                                    );
-                                                    let hovered = cols[idx].rect_contains_pointer(
-                                                        cols[idx]
-                                                            .ctx()
-                                                            .data(|d| {
-                                                                d.get_temp::<egui::Rect>(seg_id)
-                                                            })
+                                                    let seg_id = ui.make_persistent_id(format!(
+                                                        "launch_agent_seg_{idx}"
+                                                    ));
+                                                    let hovered = ui.rect_contains_pointer(
+                                                        ui.ctx()
+                                                            .data(|d| d.get_temp::<egui::Rect>(seg_id))
                                                             .unwrap_or(egui::Rect::NOTHING),
                                                     );
+                                                    let quota_tip = app
+                                                        .quota
+                                                        .as_ref()
+                                                        .map(|q| {
+                                                            let (p5, p7) = match ag {
+                                                                AgentType::Agy => (
+                                                                    q.agy.five_hour_remaining,
+                                                                    q.agy.weekly_remaining,
+                                                                ),
+                                                                AgentType::Claude => (
+                                                                    q.claude.five_hour_remaining,
+                                                                    q.claude.weekly_remaining,
+                                                                ),
+                                                            };
+                                                            format!(
+                                                                "{sub} ({}/{})",
+                                                                fmt_pct(p5),
+                                                                fmt_pct(p7)
+                                                            )
+                                                        })
+                                                        .unwrap_or_else(|| sub.to_string());
+
                                                     let resp = egui::Frame::new()
                                                         .fill(if selected {
                                                             sel_bg
@@ -2034,86 +2174,33 @@ fn draw_chat_messages(app: &mut HelmApp, ui: &mut Ui) {
                                                             },
                                                         ))
                                                         .corner_radius(CornerRadius::same(
-                                                            theme::RADIUS,
+                                                            theme::RADIUS_SM,
                                                         ))
-                                                        .inner_margin(Margin::symmetric(12, 8))
-                                                        .show(&mut cols[idx], |ui| {
-                                                            ui.set_width(ui.available_width());
-                                                            ui.horizontal(|ui| {
-                                                                ui.spacing_mut().item_spacing.x =
-                                                                    7.0;
-                                                                icons::draw_icon(
-                                                                    ui,
-                                                                    15.0,
-                                                                    if selected {
-                                                                        dot_col
-                                                                    } else {
-                                                                        theme::TEXT_MUTED
-                                                                    },
-                                                                    |p, r, c| {
-                                                                        icons::paint_agent_logo(
-                                                                            ag, p, r, c,
-                                                                        );
-                                                                    },
-                                                                );
-                                                                ui.label(
-                                                                    RichText::new(sub)
-                                                                        .size(13.0)
-                                                                        .strong()
-                                                                        .color(if selected {
-                                                                            theme::TEXT_PRIMARY
-                                                                        } else {
-                                                                            theme::TEXT_BODY
-                                                                        }),
-                                                                );
-                                                                if let Some(ref q) = app.quota {
-                                                                    let (p5, p7) = match ag {
-                                                                        AgentType::Agy => (
-                                                                            q.agy
-                                                                                .five_hour_remaining,
-                                                                            q.agy.weekly_remaining,
-                                                                        ),
-                                                                        AgentType::Claude => (
-                                                                            q.claude
-                                                                                .five_hour_remaining,
-                                                                            q.claude
-                                                                                .weekly_remaining,
-                                                                        ),
-                                                                    };
-                                                                    ui.with_layout(
-                                                                        Layout::right_to_left(
-                                                                            Align::Center,
-                                                                        ),
-                                                                        |ui| {
-                                                                            ui.label(
-                                                                                RichText::new(
-                                                                                    format!(
-                                                                                        "{}/{}",
-                                                                                        fmt_pct(p5),
-                                                                                        fmt_pct(p7),
-                                                                                    ),
-                                                                                )
-                                                                                .size(10.5)
-                                                                                .color(if selected {
-                                                                                    theme::quota_color(
-                                                                                        p5,
-                                                                                    )
-                                                                                } else {
-                                                                                    theme::TEXT_DIM
-                                                                                }),
-                                                                            );
-                                                                        },
+                                                        .inner_margin(Margin::symmetric(8, 5))
+                                                        .show(ui, |ui| {
+                                                            icons::draw_icon(
+                                                                ui,
+                                                                15.0,
+                                                                if selected {
+                                                                    dot_col
+                                                                } else {
+                                                                    theme::TEXT_MUTED
+                                                                },
+                                                                |p, r, c| {
+                                                                    icons::paint_agent_logo(
+                                                                        ag, p, r, c,
                                                                     );
-                                                                }
-                                                            });
+                                                                },
+                                                            );
                                                         })
                                                         .response
-                                                        .interact(Sense::click());
-                                                    cols[idx].ctx().data_mut(|d| {
+                                                        .interact(Sense::click())
+                                                        .on_hover_text(quota_tip);
+                                                    ui.ctx().data_mut(|d| {
                                                         d.insert_temp(seg_id, resp.rect);
                                                     });
                                                     if resp.hovered() {
-                                                        cols[idx].ctx().set_cursor_icon(
+                                                        ui.ctx().set_cursor_icon(
                                                             egui::CursorIcon::PointingHand,
                                                         );
                                                     }
@@ -2126,24 +2213,19 @@ fn draw_chat_messages(app: &mut HelmApp, ui: &mut Ui) {
                                                 }
                                             });
                                         });
-                                },
-                            );
-                        });
 
-                        ui.add_space(10.0);
-                        // Model selector for next new chat
-                        let mut open_model_picker = false;
-                        let mut clear_launch_model = false;
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 0.0;
-                            if picker_pad > 0.0 {
-                                ui.add_space(picker_pad);
-                            }
-                            ui.allocate_ui_with_layout(
-                                vec2(picker_w, 0.0),
-                                Layout::top_down(Align::LEFT),
-                                |ui| {
-                                    ui.set_width(picker_w);
+                                    // 3 (measured first for right-side reserve) + 2. Model trigger
+                                    let opts_label = match app.launch_opts.preset {
+                                        LaunchPreset::Full => "Options",
+                                        LaunchPreset::Lite => "Lite",
+                                        LaunchPreset::Custom => "Custom",
+                                    };
+                                    let opts_active = app.show_home_options
+                                        || app.launch_opts.preset != LaunchPreset::Full;
+                                    let opts_reserve = 94.0;
+                                    let model_w = (ui.available_width() - opts_reserve - 8.0)
+                                        .max(120.0);
+
                                     let trigger_id = ui.make_persistent_id("home_model_trigger");
                                     let trigger_hovered = ui.rect_contains_pointer(
                                         ui.ctx()
@@ -2173,60 +2255,41 @@ fn draw_chat_messages(app: &mut HelmApp, ui: &mut Ui) {
                                             },
                                         ))
                                         .corner_radius(CornerRadius::same(theme::RADIUS_MD))
-                                        .inner_margin(Margin::symmetric(12, 8))
+                                        .inner_margin(Margin::symmetric(10, 7))
                                         .show(ui, |ui| {
-                                            ui.set_width(ui.available_width());
+                                            ui.set_width((model_w - 22.0).max(80.0));
                                             ui.horizontal(|ui| {
-                                                ui.spacing_mut().item_spacing.x = 8.0;
-                                                icons::draw_icon(
-                                                    ui,
-                                                    13.0,
-                                                    if has_custom_model {
-                                                        theme::ACCENT
-                                                    } else {
-                                                        theme::TEXT_DIM
-                                                    },
-                                                    |p, r, c| {
-                                                        icons::paint_agent_logo(
-                                                            app.home_agent,
-                                                            p,
-                                                            r,
-                                                            c,
-                                                        );
-                                                    },
-                                                );
-                                                ui.label(
-                                                    RichText::new("Model")
-                                                        .size(11.5)
-                                                        .color(theme::TEXT_DIM),
-                                                );
-                                                ui.label(
-                                                    RichText::new(
-                                                        cur_model_label
-                                                            .as_deref()
-                                                            .unwrap_or("Default model (auto)"),
+                                                ui.spacing_mut().item_spacing.x = 6.0;
+                                                ui.add(
+                                                    egui::Label::new(
+                                                        RichText::new(
+                                                            cur_model_label
+                                                                .as_deref()
+                                                                .unwrap_or("Auto model"),
+                                                        )
+                                                        .size(12.0)
+                                                        .strong()
+                                                        .color(if has_custom_model {
+                                                            theme::TEXT_PRIMARY
+                                                        } else {
+                                                            theme::TEXT_BODY
+                                                        }),
                                                     )
-                                                    .size(12.5)
-                                                    .strong()
-                                                    .color(if has_custom_model {
-                                                        theme::TEXT_PRIMARY
-                                                    } else {
-                                                        theme::TEXT_BODY
-                                                    }),
+                                                    .truncate(),
                                                 );
                                                 ui.with_layout(
                                                     Layout::right_to_left(Align::Center),
                                                     |ui| {
                                                         icons::draw_icon(
                                                             ui,
-                                                            12.0,
+                                                            11.0,
                                                             theme::TEXT_MUTED,
                                                             icons::paint_chevron_down,
                                                         );
                                                         if has_custom_model
                                                             && icons::icon_button(
                                                                 ui,
-                                                                18.0,
+                                                                16.0,
                                                                 theme::BG_BASE,
                                                                 "Reset to default model",
                                                                 icons::paint_close,
@@ -2242,7 +2305,8 @@ fn draw_chat_messages(app: &mut HelmApp, ui: &mut Ui) {
                                             });
                                         })
                                         .response
-                                        .interact(Sense::click());
+                                        .interact(Sense::click())
+                                        .on_hover_text("Select model (m)");
 
                                     ui.ctx().data_mut(|d| {
                                         d.insert_temp(trigger_id, trigger_resp.rect);
@@ -2253,26 +2317,96 @@ fn draw_chat_messages(app: &mut HelmApp, ui: &mut Ui) {
                                     if trigger_resp.clicked() && !clear_launch_model {
                                         open_model_picker = true;
                                     }
+
+                                    // 3. Options toggle pill
+                                    let opts_id = ui.make_persistent_id("home_options_trigger");
+                                    let opts_hovered = ui.rect_contains_pointer(
+                                        ui.ctx()
+                                            .data(|d| d.get_temp::<egui::Rect>(opts_id))
+                                            .unwrap_or(egui::Rect::NOTHING),
+                                    );
+                                    let opts_resp = egui::Frame::new()
+                                        .fill(if opts_active {
+                                            theme::ACCENT_SOFT
+                                        } else if opts_hovered {
+                                            theme::BG_ELEVATED
+                                        } else {
+                                            theme::BG_SURFACE
+                                        })
+                                        .stroke(Stroke::new(
+                                            1.0_f32,
+                                            if opts_active {
+                                                theme::ACCENT
+                                            } else if opts_hovered {
+                                                theme::BORDER_STRONG
+                                            } else {
+                                                theme::BORDER
+                                            },
+                                        ))
+                                        .corner_radius(CornerRadius::same(theme::RADIUS_MD))
+                                        .inner_margin(Margin::symmetric(10, 7))
+                                        .show(ui, |ui| {
+                                            ui.horizontal(|ui| {
+                                                ui.spacing_mut().item_spacing.x = 5.0;
+                                                icons::draw_icon(
+                                                    ui,
+                                                    13.0,
+                                                    if opts_active {
+                                                        theme::ACCENT
+                                                    } else {
+                                                        theme::TEXT_MUTED
+                                                    },
+                                                    icons::paint_settings,
+                                                );
+                                                ui.label(
+                                                    RichText::new(opts_label)
+                                                        .size(12.0)
+                                                        .color(if opts_active {
+                                                            theme::ACCENT
+                                                        } else {
+                                                            theme::TEXT_BODY
+                                                        }),
+                                                );
+                                            });
+                                        })
+                                        .response
+                                        .interact(Sense::click())
+                                        .on_hover_text("Launch options (Full/Lite, Effort, Skills, MCP, Safe)");
+
+                                    ui.ctx().data_mut(|d| {
+                                        d.insert_temp(opts_id, opts_resp.rect);
+                                    });
+                                    if opts_resp.hovered() {
+                                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                                    }
+                                    if opts_resp.clicked() {
+                                        app.show_home_options = !app.show_home_options;
+                                    }
                                 },
                             );
                         });
 
-                        ui.add_space(10.0);
-                        let mut open_ext = false;
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 0.0;
-                            if picker_pad > 0.0 {
-                                ui.add_space(picker_pad);
-                            }
-                            ui.allocate_ui_with_layout(
-                                vec2(picker_w, 0.0),
-                                Layout::top_down(Align::LEFT),
-                                |ui| {
-                                    ui.set_width(picker_w);
-                                    draw_launch_options_bar(ui, &mut app.launch_opts, &mut open_ext);
-                                },
-                            );
-                        });
+                        if app.show_home_options {
+                            ui.add_space(8.0);
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 0.0;
+                                if picker_pad > 0.0 {
+                                    ui.add_space(picker_pad);
+                                }
+                                ui.allocate_ui_with_layout(
+                                    vec2(picker_w, 0.0),
+                                    Layout::top_down(Align::LEFT),
+                                    |ui| {
+                                        ui.set_width(picker_w);
+                                        draw_launch_options_bar(
+                                            ui,
+                                            &mut app.launch_opts,
+                                            &mut open_ext,
+                                        );
+                                    },
+                                );
+                            });
+                        }
 
                         ui.add_space(14.0);
                         ui.vertical_centered(|ui| {
@@ -2284,6 +2418,14 @@ fn draw_chat_messages(app: &mut HelmApp, ui: &mut Ui) {
                                 .color(theme::TEXT_DIM),
                             );
                         });
+                        let measured_h = (ui.cursor().top() - content_top).max(1.0);
+                        ui.ctx().data_mut(|d| {
+                            d.insert_temp(home_h_id, measured_h);
+                        });
+                        if (measured_h - cached_h).abs() > 1.0 {
+                            ui.ctx().request_repaint();
+                        }
+                        ui.add_space(24.0);
 
                         if clear_launch_model {
                             app.launch_opts.set_model_for(app.home_agent, None, None);
@@ -2302,7 +2444,7 @@ fn draw_chat_messages(app: &mut HelmApp, ui: &mut Ui) {
                 }
 
                 ui.add_space(6.0);
-                let max_bubble_w = (col_w * 0.80).min(640.0);
+                let max_bubble_w = (col_w * 0.72).min(560.0);
 
                 // Preload any uncached image textures for user messages (live base64 + history paths)
                 let ctx_clone = ui.ctx().clone();
@@ -2344,13 +2486,70 @@ fn draw_chat_messages(app: &mut HelmApp, ui: &mut Ui) {
                         MessageRole::User => {
                             let (display_text, attached_paths) =
                                 crate::state::extract_attached_image_paths(&msg.text);
+                            let text_w = if display_text.is_empty() {
+                                0.0
+                            } else {
+                                ui.fonts(|f| {
+                                    f.layout(
+                                        display_text.clone(),
+                                        egui::FontId::proportional(14.0),
+                                        theme::TEXT_PRIMARY,
+                                        max_bubble_w,
+                                    )
+                                })
+                                .size()
+                                .x
+                                .ceil()
+                                    + 2.0
+                            };
+                            let mut images_w: f32 = 0.0;
+                            let mut img_count: usize = 0;
+                            let mut add_img_w = |w: f32| {
+                                if img_count > 0 {
+                                    images_w += 8.0;
+                                }
+                                images_w += w;
+                                img_count += 1;
+                            };
+                            if let Some(ref imgs) = msg.images
+                                && !imgs.is_empty()
+                            {
+                                for (idx, img) in imgs.iter().enumerate() {
+                                    let key = format!("msg:{}:{}:{}", msg.id, idx, img.name);
+                                    if let Some(Some(tex)) = app.image_textures.get(&key) {
+                                        let sz = tex.size_vec2();
+                                        let scale = (260.0 / sz.x.max(1.0))
+                                            .min(200.0 / sz.y.max(1.0))
+                                            .min(1.0);
+                                        add_img_w((sz.x * scale).ceil());
+                                    } else {
+                                        add_img_w(160.0);
+                                    }
+                                }
+                            } else if !attached_paths.is_empty() {
+                                for path in &attached_paths {
+                                    let key = format!("file:{path}");
+                                    if let Some(Some(tex)) = app.image_textures.get(&key) {
+                                        let sz = tex.size_vec2();
+                                        let scale = (260.0 / sz.x.max(1.0))
+                                            .min(200.0 / sz.y.max(1.0))
+                                            .min(1.0);
+                                        add_img_w((sz.x * scale).ceil());
+                                    } else {
+                                        add_img_w(160.0);
+                                    }
+                                }
+                            }
+                            let bubble_w = text_w.max(images_w).clamp(24.0, max_bubble_w);
+
                             ui.with_layout(Layout::right_to_left(Align::TOP), |ui| {
                                 egui::Frame::new()
                                     .fill(theme::BG_ELEVATED)
                                     .corner_radius(CornerRadius::same(theme::RADIUS_LG))
-                                    .inner_margin(Margin::symmetric(15, 10))
+                                    .inner_margin(Margin::symmetric(14, 9))
                                     .show(ui, |ui| {
-                                        ui.set_max_width(max_bubble_w);
+                                        ui.set_width(bubble_w);
+                                        ui.set_max_width(bubble_w);
                                         ui.with_layout(Layout::top_down(Align::LEFT), |ui| {
                                             let mut drew_any_image = false;
                                             if let Some(ref imgs) = msg.images
@@ -2574,161 +2773,75 @@ fn draw_chat_messages(app: &mut HelmApp, ui: &mut Ui) {
                                     }
                                 }
 
-                                // Click-anywhere Collapsible Tool Call Disclosures
-                                if let Some(ref tools) = msg.tool_calls {
-                                    for tool in tools {
-                                        let open = app.show_all_details
-                                            || app.expanded_tools.contains(&tool.id);
-                                        let status_color = match tool.status {
-                                            ToolStatus::Running => theme::AMBER,
-                                            ToolStatus::Done => theme::EMERALD,
-                                            ToolStatus::Error => theme::RED,
-                                        };
-                                        let preview = summarize_tool_input(&tool.input);
-
-                                        let card_resp = egui::Frame::new()
-                                            .fill(theme::BG_SUBTLE)
-                                            .corner_radius(CornerRadius::same(if open {
-                                                theme::RADIUS_CARD
-                                            } else {
-                                                theme::RADIUS_PILL
-                                            }))
-                                            .inner_margin(Margin::symmetric(11, 6))
-                                            .show(ui, |ui| {
-                                                ui.set_width(ui.available_width());
-                                                let row = ui
-                                                    .horizontal(|ui| {
-                                                        ui.spacing_mut().item_spacing.x = 7.0;
-                                                        if open {
-                                                            icons::draw_icon(
-                                                                ui,
-                                                                12.0,
-                                                                theme::TEXT_MUTED,
-                                                                icons::paint_chevron_down,
-                                                            );
-                                                        } else {
-                                                            icons::draw_icon(
-                                                                ui,
-                                                                12.0,
-                                                                theme::TEXT_DIM,
-                                                                icons::paint_chevron_right,
-                                                            );
-                                                        }
-                                                        match tool.status {
-                                                            ToolStatus::Running => {
-                                                                icons::draw_icon(
-                                                                    ui,
-                                                                    12.0,
-                                                                    status_color,
-                                                                    |p, r, c| {
-                                                                        icons::paint_spinner_arc(
-                                                                            p, r, c, time_secs,
-                                                                        )
-                                                                    },
-                                                                );
-                                                            }
-                                                            ToolStatus::Done => {
-                                                                icons::draw_icon(
-                                                                    ui,
-                                                                    12.0,
-                                                                    status_color,
-                                                                    icons::paint_check,
-                                                                );
-                                                            }
-                                                            ToolStatus::Error => {
-                                                                icons::draw_icon(
-                                                                    ui,
-                                                                    12.0,
-                                                                    status_color,
-                                                                    icons::paint_close,
-                                                                );
-                                                            }
-                                                        }
-                                                        ui.label(
-                                                            RichText::new(&tool.name)
-                                                                .monospace()
-                                                                .size(12.0)
-                                                                .color(theme::TEXT_BODY),
-                                                        );
-                                                        if let Some(ref hint) = preview {
-                                                            ui.add(
-                                                                egui::Label::new(
-                                                                    RichText::new(hint)
-                                                                        .monospace()
-                                                                        .size(11.2)
-                                                                        .color(theme::TEXT_DIM),
-                                                                )
-                                                                .truncate(),
-                                                            );
-                                                        }
-                                                    })
-                                                    .response
-                                                    .interact(Sense::click());
-                                                if row.hovered() {
-                                                    ui.ctx().set_cursor_icon(
-                                                        egui::CursorIcon::PointingHand,
+                                // Interleaved parts (chronological text + tool calls) when available,
+                                // with fallback to tool_calls-then-text for older messages.
+                                if let Some(ref parts) = msg.parts
+                                    && !parts.is_empty()
+                                {
+                                    let mut rendered_tools = std::collections::HashSet::new();
+                                    for part in parts {
+                                        match part {
+                                            MessagePart::Text { text } => {
+                                                if !text.trim().is_empty() {
+                                                    ui.add_space(2.0);
+                                                    if let Some(code) = render_markdown(ui, text) {
+                                                        copied_code = Some(code);
+                                                    }
+                                                }
+                                            }
+                                            MessagePart::Tool { tool_id } => {
+                                                if let Some(tools) = msg.tool_calls.as_ref()
+                                                    && let Some(tool) =
+                                                        tools.iter().find(|t| t.id == *tool_id)
+                                                    && rendered_tools.insert(tool.id.as_str())
+                                                {
+                                                    draw_tool_call_card(
+                                                        ui,
+                                                        tool,
+                                                        app.show_all_details,
+                                                        &mut app.expanded_tools,
+                                                        time_secs,
                                                     );
                                                 }
-                                                if row.clicked() {
-                                                    if app.expanded_tools.contains(&tool.id) {
-                                                        app.expanded_tools.remove(&tool.id);
-                                                    } else {
-                                                        app.expanded_tools.insert(tool.id.clone());
-                                                    }
-                                                }
-                                                if open
-                                                    && let Some(ref out) = tool.output
-                                                        && !out.trim().is_empty()
-                                                    {
-                                                        ui.add_space(6.0);
-                                                        let clipped: String = out
-                                                            .lines()
-                                                            .take(28)
-                                                            .collect::<Vec<_>>()
-                                                            .join("\n");
-                                                        egui::Frame::new()
-                                                            .fill(theme::BG_CODE)
-                                                            .corner_radius(CornerRadius::same(
-                                                                theme::RADIUS_CARD,
-                                                            ))
-                                                            .inner_margin(Margin::symmetric(10, 8))
-                                                            .show(ui, |ui| {
-                                                                ui.set_width(ui.available_width());
-                                                                ui.add(
-                                                                    egui::Label::new(
-                                                                        RichText::new(clipped)
-                                                                            .monospace()
-                                                                            .size(11.5)
-                                                                            .color(theme::TEXT_MUTED),
-                                                                    )
-                                                                    .wrap()
-                                                                    .selectable(true),
-                                                                );
-                                                            });
-                                                    }
-                                            })
-                                            .response;
-                                        if !open {
-                                            let click = card_resp.interact(Sense::click());
-                                            if click.hovered() {
-                                                ui.ctx().set_cursor_icon(
-                                                    egui::CursorIcon::PointingHand,
+                                            }
+                                        }
+                                    }
+                                    if let Some(ref tools) = msg.tool_calls {
+                                        for tool in tools {
+                                            if !rendered_tools.contains(tool.id.as_str()) {
+                                                draw_tool_call_card(
+                                                    ui,
+                                                    tool,
+                                                    app.show_all_details,
+                                                    &mut app.expanded_tools,
+                                                    time_secs,
                                                 );
                                             }
-                                            if click.clicked() {
-                                                app.expanded_tools.insert(tool.id.clone());
-                                            }
+                                        }
+                                    }
+                                } else {
+                                    if let Some(ref tools) = msg.tool_calls {
+                                        for tool in tools {
+                                            draw_tool_call_card(
+                                                ui,
+                                                tool,
+                                                app.show_all_details,
+                                                &mut app.expanded_tools,
+                                                time_secs,
+                                            );
+                                        }
+                                    }
+
+                                    if !msg.text.trim().is_empty() {
+                                        ui.add_space(2.0);
+                                        if let Some(code) = render_markdown(ui, &msg.text) {
+                                            copied_code = Some(code);
                                         }
                                     }
                                 }
 
-                                // Markdown Body
+                                // Copy response button
                                 if !msg.text.trim().is_empty() {
-                                    ui.add_space(2.0);
-                                    if let Some(code) = render_markdown(ui, &msg.text) {
-                                        copied_code = Some(code);
-                                    }
-
                                     ui.add_space(4.0);
                                     let copy_key = format!("msg:{}", msg.id);
                                     let was_copied = last_copied_snapshot
@@ -2876,6 +2989,12 @@ fn draw_chat_messages(app: &mut HelmApp, ui: &mut Ui) {
         });
     });
 
+    app.chat_scroll_offset = scroll_out.state.offset.y;
+    app.chat_max_scroll = (scroll_out.content_size.y - scroll_out.inner_rect.height()).max(0.0);
+    if !scrolled_up_this_frame {
+        app.chat_stick_to_bottom = app.chat_scroll_offset >= app.chat_max_scroll - 8.0;
+    }
+
     // Clicking in chat canvas focuses Chat pane (and exits INSERT mode so Vim shortcuts work)
     if scroll_out
         .inner_rect
@@ -2903,6 +3022,119 @@ fn draw_chat_messages(app: &mut HelmApp, ui: &mut Ui) {
     }
 }
 
+fn draw_tool_call_card(
+    ui: &mut Ui,
+    tool: &ToolCallBlock,
+    show_all_details: bool,
+    expanded_tools: &mut std::collections::HashSet<String>,
+    time_secs: f64,
+) {
+    let open = show_all_details || expanded_tools.contains(&tool.id);
+    let status_color = match tool.status {
+        ToolStatus::Running => theme::AMBER,
+        ToolStatus::Done => theme::EMERALD,
+        ToolStatus::Error => theme::RED,
+    };
+    let preview = summarize_tool_input(&tool.input);
+
+    let card_resp = egui::Frame::new()
+        .fill(theme::BG_SUBTLE)
+        .corner_radius(CornerRadius::same(if open {
+            theme::RADIUS_CARD
+        } else {
+            theme::RADIUS_PILL
+        }))
+        .inner_margin(Margin::symmetric(11, 6))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            let row = ui
+                .horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 7.0;
+                    if open {
+                        icons::draw_icon(ui, 12.0, theme::TEXT_MUTED, icons::paint_chevron_down);
+                    } else {
+                        icons::draw_icon(ui, 12.0, theme::TEXT_DIM, icons::paint_chevron_right);
+                    }
+                    match tool.status {
+                        ToolStatus::Running => {
+                            icons::draw_icon(ui, 12.0, status_color, |p, r, c| {
+                                icons::paint_spinner_arc(p, r, c, time_secs)
+                            });
+                        }
+                        ToolStatus::Done => {
+                            icons::draw_icon(ui, 12.0, status_color, icons::paint_check);
+                        }
+                        ToolStatus::Error => {
+                            icons::draw_icon(ui, 12.0, status_color, icons::paint_close);
+                        }
+                    }
+                    ui.label(
+                        RichText::new(&tool.name)
+                            .monospace()
+                            .size(12.0)
+                            .color(theme::TEXT_BODY),
+                    );
+                    if let Some(ref hint) = preview {
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(hint)
+                                    .monospace()
+                                    .size(11.2)
+                                    .color(theme::TEXT_DIM),
+                            )
+                            .truncate(),
+                        );
+                    }
+                })
+                .response
+                .interact(Sense::click());
+            if row.hovered() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            }
+            if row.clicked() {
+                if expanded_tools.contains(&tool.id) {
+                    expanded_tools.remove(&tool.id);
+                } else {
+                    expanded_tools.insert(tool.id.clone());
+                }
+            }
+            if open
+                && let Some(ref out) = tool.output
+                && !out.trim().is_empty()
+            {
+                ui.add_space(6.0);
+                let clipped: String = out.lines().take(28).collect::<Vec<_>>().join("\n");
+                egui::Frame::new()
+                    .fill(theme::BG_CODE)
+                    .corner_radius(CornerRadius::same(theme::RADIUS_CARD))
+                    .inner_margin(Margin::symmetric(10, 8))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(clipped)
+                                    .monospace()
+                                    .size(11.5)
+                                    .color(theme::TEXT_MUTED),
+                            )
+                            .wrap()
+                            .selectable(true),
+                        );
+                    });
+            }
+        })
+        .response;
+    if !open {
+        let click = card_resp.interact(Sense::click());
+        if click.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        if click.clicked() {
+            expanded_tools.insert(tool.id.clone());
+        }
+    }
+}
+
 fn draw_composer(app: &mut HelmApp, ui: &mut Ui) {
     let is_running = app
         .active_session
@@ -2912,12 +3144,11 @@ fn draw_composer(app: &mut HelmApp, ui: &mut Ui) {
 
     let avail_w = (ui.available_width() - 10.0).max(240.0);
     let col_w = avail_w.min(MAX_CHAT_COL_W);
-    let new_btn_w = 82.0;
+    let new_btn_w = 34.0;
     let row_gap = 8.0;
     let card_w = (col_w - new_btn_w - row_gap).max(180.0);
     let row_w = card_w + row_gap + new_btn_w;
-    let max_card_left = (avail_w - row_w).max(0.0);
-    let side_pad = ((avail_w - card_w) * 0.5).clamp(0.0, max_card_left);
+    let side_pad = ((avail_w - row_w) * 0.5).max(0.0);
 
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 0.0;
@@ -3428,8 +3659,10 @@ fn draw_composer(app: &mut HelmApp, ui: &mut Ui) {
                 .unwrap_or(34.0)
                 .clamp(34.0, MAX_COMPOSER_H);
 
-            ui.with_layout(Layout::left_to_right(Align::BOTTOM), |ui| {
+            ui.with_layout(Layout::left_to_right(Align::TOP), |ui| {
                 ui.spacing_mut().item_spacing.x = row_gap;
+                let row_top = ui.cursor().top();
+                let mut send_btn_top: Option<f32> = None;
 
                 // Sleek floating composer card (Helm APK rounded-3xl pill)
                 ui.allocate_ui_with_layout(
@@ -3651,6 +3884,7 @@ fn draw_composer(app: &mut HelmApp, ui: &mut Ui) {
                                             Vec2::splat(34.0),
                                             Sense::click(),
                                         );
+                                        send_btn_top = Some(btn_rect.top());
                                         if is_running {
                                             if btn_resp.hovered() {
                                                 ui.ctx().set_cursor_icon(
@@ -3722,45 +3956,33 @@ fn draw_composer(app: &mut HelmApp, ui: &mut Ui) {
                     },
                 );
 
-                // "+ New" CTA button next to the composer bar
-                let new_btn_id = ui.make_persistent_id("composer_new_chat_btn");
-                let new_hovered = ui.rect_contains_pointer(
-                    ui.ctx()
-                        .data(|d| d.get_temp::<egui::Rect>(new_btn_id))
-                        .unwrap_or(egui::Rect::NOTHING),
-                );
-                let new_resp = egui::Frame::new()
-                    .fill(if new_hovered {
-                        theme::ACCENT_HOVER
-                    } else {
-                        theme::ACCENT
-                    })
-                    .stroke(Stroke::new(1.0_f32, theme::RING_SUBTLE))
-                    .corner_radius(CornerRadius::same(theme::RADIUS_PILL))
-                    .inner_margin(Margin::symmetric(14, 15))
-                    .show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 5.0;
-                            icons::draw_icon(ui, 13.0, Color32::WHITE, icons::paint_plus);
-                            ui.label(
-                                RichText::new("New")
-                                    .strong()
-                                    .size(12.5)
-                                    .color(Color32::WHITE),
-                            );
-                        });
-                    })
-                    .response
-                    .interact(Sense::click())
-                    .on_hover_text("New Chat (n / Ctrl+N)");
-                ui.ctx()
-                    .data_mut(|d| d.insert_temp(new_btn_id, new_resp.rect));
-                if new_resp.hovered() {
-                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                }
-                if new_resp.clicked() {
-                    app.go_home();
-                }
+                // "+" New Chat circular CTA button (matches 34x34 Send/Stop button, aligned with it)
+                let top_offset = send_btn_top.map(|y| (y - row_top).max(0.0)).unwrap_or(8.0);
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    if top_offset > 0.0 {
+                        ui.add_space(top_offset);
+                    }
+                    let (new_rect, new_resp) =
+                        ui.allocate_exact_size(Vec2::splat(new_btn_w), Sense::click());
+                    let p = ui.painter();
+                    p.rect_filled(
+                        new_rect,
+                        CornerRadius::same(theme::RADIUS_PILL),
+                        if new_resp.hovered() {
+                            theme::ACCENT_HOVER
+                        } else {
+                            theme::ACCENT
+                        },
+                    );
+                    icons::paint_plus(p, new_rect.shrink(9.0), Color32::WHITE);
+                    if new_resp.hovered() {
+                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                    }
+                    if new_resp.on_hover_text("New Chat (n / Ctrl+N)").clicked() {
+                        app.go_home();
+                    }
+                });
             });
         },
         );
@@ -3814,7 +4036,7 @@ fn draw_status_bar(app: &mut HelmApp, ui: &mut Ui) {
                         ))
                         .frame(false),
                     )
-                    .on_hover_text("Stato PC, Consumi & Impostazioni (s)");
+                    .on_hover_text("PC Status, Power & Settings (s)");
                 if r.hovered() {
                     ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                 }
@@ -5080,7 +5302,7 @@ fn draw_modals(app: &mut HelmApp, ctx: &egui::Context) {
                                                     ..Default::default()
                                                 });
                                             }
-                                            if pill_button(ui, "Lite (Risparmio)", false) {
+                                            if pill_button(ui, "Lite (Saver)", false) {
                                                 pending_session_update = Some(UpdateSessionRequest {
                                                     effort: Some(Some(EffortLevel::Low)),
                                                     disable_skills: Some(true),
@@ -5956,7 +6178,7 @@ fn draw_right_sidebar(app: &mut HelmApp, ui: &mut Ui) {
         let hours = (secs % 86400) / 3600;
         let mins = (secs % 3600) / 60;
         if days > 0 {
-            format!("{days}g {hours}h")
+            format!("{days}d {hours}h")
         } else if hours > 0 {
             format!("{hours}h {mins}m")
         } else {
@@ -6011,7 +6233,7 @@ fn draw_right_sidebar(app: &mut HelmApp, ui: &mut Ui) {
                 ui,
                 26.0,
                 theme::BG_ELEVATED,
-                "Chiudi (Esc)",
+                "Close (Esc)",
                 icons::paint_close,
                 theme::TEXT_MUTED,
                 theme::TEXT_PRIMARY,
@@ -6025,13 +6247,13 @@ fn draw_right_sidebar(app: &mut HelmApp, ui: &mut Ui) {
 
     ui.add_space(6.0);
     ui.label(
-        RichText::new("Impostazioni")
+        RichText::new("Settings")
             .size(17.5)
             .strong()
             .color(theme::TEXT_PRIMARY),
     );
     ui.label(
-        RichText::new("Stato PC, consumi energetici, connessione daemon e notifiche.")
+        RichText::new("PC status, energy usage, daemon connection and notifications.")
             .size(11.5)
             .color(theme::TEXT_MUTED),
     );
@@ -6043,7 +6265,7 @@ fn draw_right_sidebar(app: &mut HelmApp, ui: &mut Ui) {
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
 
-            // 1. Stato PC & Consumi card (matching Helm APK SystemStatusCard)
+            // 1. PC Status & Power card (matching Helm APK SystemStatusCard)
             egui::Frame::new()
                 .fill(theme::BG_SURFACE)
                 .stroke(Stroke::new(1.0_f32, theme::BORDER))
@@ -6055,7 +6277,7 @@ fn draw_right_sidebar(app: &mut HelmApp, ui: &mut Ui) {
                     ui.horizontal(|ui| {
                         ui.vertical(|ui| {
                             ui.label(
-                                RichText::new("Stato PC & Consumi")
+                                RichText::new("PC Status & Power")
                                     .size(13.0)
                                     .strong()
                                     .color(theme::TEXT_PRIMARY),
@@ -6078,7 +6300,7 @@ fn draw_right_sidebar(app: &mut HelmApp, ui: &mut Ui) {
                                 ui,
                                 24.0,
                                 theme::BG_ELEVATED,
-                                "Aggiorna stato PC",
+                                "Refresh PC status",
                                 icons::paint_refresh,
                                 theme::TEXT_MUTED,
                                 theme::TEXT_PRIMARY,
@@ -6106,7 +6328,7 @@ fn draw_right_sidebar(app: &mut HelmApp, ui: &mut Ui) {
                                 .corner_radius(CornerRadius::same(8))
                                 .inner_margin(Margin::symmetric(8, 3))
                                 .show(ui, |ui| {
-                                    ui.label(RichText::new("Tariffa").size(11.0).color(
+                                    ui.label(RichText::new("Rate").size(11.0).color(
                                         if show_tariff {
                                             theme::CLAUDE
                                         } else {
@@ -6150,7 +6372,7 @@ fn draw_right_sidebar(app: &mut HelmApp, ui: &mut Ui) {
                             });
                     }
 
-                    // Collapsible inline Tariffa & Overhead editor
+                    // Collapsible inline rate & overhead editor
                     if app.right_sidebar.show_tariff {
                         ui.add_space(8.0);
                         egui::Frame::new()
@@ -6162,7 +6384,7 @@ fn draw_right_sidebar(app: &mut HelmApp, ui: &mut Ui) {
                                 ui.set_width(ui.available_width());
                                 ui.columns(2, |cols| {
                                     cols[0].label(
-                                        RichText::new("Tariffa (€/kWh)")
+                                        RichText::new("Rate (€/kWh)")
                                             .size(10.5)
                                             .color(theme::TEXT_MUTED),
                                     );
@@ -6195,7 +6417,7 @@ fn draw_right_sidebar(app: &mut HelmApp, ui: &mut Ui) {
                                         .inner_margin(Margin::symmetric(8, 4))
                                         .show(ui, |ui| {
                                             ui.label(
-                                                RichText::new("Azzera oggi")
+                                                RichText::new("Reset today")
                                                     .size(10.5)
                                                     .color(theme::TEXT_BODY),
                                             );
@@ -6219,7 +6441,7 @@ fn draw_right_sidebar(app: &mut HelmApp, ui: &mut Ui) {
                                         .inner_margin(Margin::symmetric(8, 4))
                                         .show(ui, |ui| {
                                             ui.label(
-                                                RichText::new("Azzera mese")
+                                                RichText::new("Reset month")
                                                     .size(10.5)
                                                     .color(theme::TEXT_BODY),
                                             );
@@ -6243,9 +6465,9 @@ fn draw_right_sidebar(app: &mut HelmApp, ui: &mut Ui) {
                                         .show(ui, |ui| {
                                             ui.label(
                                                 RichText::new(if saving {
-                                                    "Salvo..."
+                                                    "Saving..."
                                                 } else {
-                                                    "Salva"
+                                                    "Save"
                                                 })
                                                 .size(11.0)
                                                 .strong()
@@ -6280,7 +6502,7 @@ fn draw_right_sidebar(app: &mut HelmApp, ui: &mut Ui) {
                                             }
                                             _ => {
                                                 app.right_sidebar.error = Some(
-                                                    "Inserisci valori numerici validi (>= 0)."
+                                                    "Enter valid numeric values (>= 0)."
                                                         .to_string(),
                                                 );
                                             }
@@ -6294,13 +6516,13 @@ fn draw_right_sidebar(app: &mut HelmApp, ui: &mut Ui) {
 
                     if let Some(ref s) = app.system {
                         let src_label = match s.power.source.as_str() {
-                            "battery-discharge" => "Batteria".to_string(),
+                            "battery-discharge" => "Battery".to_string(),
                             "apu-ppt" => format!(
                                 "APU {:.1}W + {}W",
                                 s.power.apu_watts.unwrap_or(0.0),
                                 s.power.overhead_watts
                             ),
-                            _ => "Stima base".to_string(),
+                            _ => "Base estimate".to_string(),
                         };
 
                         // Energy & Cost box
@@ -6313,7 +6535,7 @@ fn draw_right_sidebar(app: &mut HelmApp, ui: &mut Ui) {
                                 ui.set_width(ui.available_width());
                                 ui.horizontal(|ui| {
                                     ui.label(
-                                        RichText::new("Potenza stimata")
+                                        RichText::new("Estimated power")
                                             .size(11.5)
                                             .color(theme::TEXT_BODY),
                                     );
@@ -6340,13 +6562,13 @@ fn draw_right_sidebar(app: &mut HelmApp, ui: &mut Ui) {
                                 ui.add_space(8.0);
                                 let energy_cards = [
                                     (
-                                        "Oggi",
+                                        "Today",
                                         s.energy.today_cost_eur,
                                         s.energy.today_kwh,
                                         s.energy.today_seconds,
                                     ),
                                     (
-                                        "Questo mese",
+                                        "This month",
                                         s.energy.month_cost_eur,
                                         s.energy.month_kwh,
                                         s.energy.month_seconds,
@@ -6395,7 +6617,7 @@ fn draw_right_sidebar(app: &mut HelmApp, ui: &mut Ui) {
                                 ui.vertical_centered(|ui| {
                                     ui.label(
                                         RichText::new(format!(
-                                            "Proiezione 24/7: {}/g · {}/mese ({} €/kWh)",
+                                            "Projection 24/7: {}/day · {}/month ({} €/kWh)",
                                             format_eur(s.energy.projected_day_cost_eur),
                                             format_eur(s.energy.projected_month_cost_eur),
                                             s.energy.price_per_kwh
@@ -6548,7 +6770,7 @@ fn draw_right_sidebar(app: &mut HelmApp, ui: &mut Ui) {
 
                         ui.add_space(8.0);
 
-                        // Row 2: Temperature & Alimentazione
+                        // Row 2: Temperature & Power supply
                         ui.columns(2, |cols| {
                             // Temperature card
                             egui::Frame::new()
@@ -6612,7 +6834,7 @@ fn draw_right_sidebar(app: &mut HelmApp, ui: &mut Ui) {
                                     });
                                 });
 
-                            // Alimentazione card
+                            // Power supply card
                             egui::Frame::new()
                                 .fill(theme::BG_BASE)
                                 .stroke(Stroke::new(1.0_f32, theme::BORDER))
@@ -6622,7 +6844,7 @@ fn draw_right_sidebar(app: &mut HelmApp, ui: &mut Ui) {
                                     ui.set_width(ui.available_width());
                                     ui.vertical_centered(|ui| {
                                         ui.label(
-                                            RichText::new("Alimentazione")
+                                            RichText::new("Power supply")
                                                 .size(11.0)
                                                 .color(theme::TEXT_MUTED),
                                         );
@@ -6643,9 +6865,9 @@ fn draw_right_sidebar(app: &mut HelmApp, ui: &mut Ui) {
                                                     .color(theme::TEXT_PRIMARY),
                                             );
                                             let ac = if s.battery.ac_online.unwrap_or(false) {
-                                                "AC collegato"
+                                                "AC connected"
                                             } else {
-                                                "A batteria"
+                                                "On battery"
                                             };
                                             ui.label(
                                                 RichText::new(ac)
@@ -6655,7 +6877,7 @@ fn draw_right_sidebar(app: &mut HelmApp, ui: &mut Ui) {
                                             );
                                         } else {
                                             ui.label(
-                                                RichText::new("AC diretto")
+                                                RichText::new("AC direct")
                                                     .size(11.0)
                                                     .monospace()
                                                     .color(theme::TEXT_BODY),
@@ -6666,7 +6888,7 @@ fn draw_right_sidebar(app: &mut HelmApp, ui: &mut Ui) {
                         });
                     } else {
                         ui.label(
-                            RichText::new("Lettura sensori PC...")
+                            RichText::new("Reading PC sensors...")
                                 .size(11.0)
                                 .monospace()
                                 .color(theme::TEXT_DIM),
@@ -6676,7 +6898,7 @@ fn draw_right_sidebar(app: &mut HelmApp, ui: &mut Ui) {
 
             ui.add_space(10.0);
 
-            // 2. Connessione Daemon card (matching APK SetupScreen connection section)
+            // 2. Daemon Connection card (matching APK SetupScreen connection section)
             egui::Frame::new()
                 .fill(theme::BG_SURFACE)
                 .stroke(Stroke::new(1.0_f32, theme::BORDER))
@@ -6686,7 +6908,7 @@ fn draw_right_sidebar(app: &mut HelmApp, ui: &mut Ui) {
                     ui.set_width(ui.available_width());
                     ui.horizontal(|ui| {
                         ui.label(
-                            RichText::new("Connessione Daemon")
+                            RichText::new("Daemon Connection")
                                 .size(13.0)
                                 .strong()
                                 .color(theme::TEXT_PRIMARY),
@@ -6797,9 +7019,9 @@ fn draw_right_sidebar(app: &mut HelmApp, ui: &mut Ui) {
                             ui.vertical_centered(|ui| {
                                 ui.label(
                                     RichText::new(if testing {
-                                        "Verifica in corso..."
+                                        "Checking..."
                                     } else {
-                                        "Test connessione"
+                                        "Test connection"
                                     })
                                     .size(12.0)
                                     .strong()
@@ -6819,7 +7041,7 @@ fn draw_right_sidebar(app: &mut HelmApp, ui: &mut Ui) {
 
             ui.add_space(10.0);
 
-            // 3. Notifiche card (matching APK SetupScreen Notifications card)
+            // 3. Notifications card (matching APK SetupScreen Notifications card)
             egui::Frame::new()
                 .fill(theme::BG_SURFACE)
                 .stroke(Stroke::new(1.0_f32, theme::BORDER))
@@ -6830,16 +7052,16 @@ fn draw_right_sidebar(app: &mut HelmApp, ui: &mut Ui) {
                     let unread_count = app.unread_notifications.len();
                     ui.horizontal(|ui| {
                         ui.label(
-                            RichText::new("Notifiche")
+                            RichText::new("Notifications")
                                 .size(13.0)
                                 .strong()
                                 .color(theme::TEXT_PRIMARY),
                         );
                         ui.label(
                             RichText::new(if unread_count == 0 {
-                                "(0 non lette)".to_string()
+                                "(0 unread)".to_string()
                             } else {
-                                format!("({unread_count} non lette)")
+                                format!("({unread_count} unread)")
                             })
                             .size(10.5)
                             .monospace()
@@ -6877,7 +7099,7 @@ fn draw_right_sidebar(app: &mut HelmApp, ui: &mut Ui) {
                                     .inner_margin(Margin::symmetric(8, 4))
                                     .show(ui, |ui| {
                                         ui.label(
-                                            RichText::new("Segna lette")
+                                            RichText::new("Mark read")
                                                 .size(10.5)
                                                 .color(theme::TEXT_MUTED),
                                         );
@@ -6906,7 +7128,7 @@ fn draw_right_sidebar(app: &mut HelmApp, ui: &mut Ui) {
                     ui.add_space(4.0);
                     ui.label(
                         RichText::new(
-                            "Notifiche desktop sincronizzate con Helm APK tramite notify-send.",
+                            "Desktop notifications synced with the Helm APK via notify-send.",
                         )
                         .size(10.5)
                         .color(theme::TEXT_DIM),

@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { parsePairingUri } from '@shellgui/shared';
-import { CheckCircle2, AlertCircle, Wifi, Bell, Download } from 'lucide-react';
+import { CheckCircle2, AlertCircle, Wifi, Bell, Download, X } from 'lucide-react';
 import { ShellGuiClient, type ConnectionConfig } from '../api/client';
 import { SystemStatusCard } from '../components/SystemStatusCard';
 import { getNotificationPermission, sendTestNotification } from '../notifications';
@@ -9,9 +9,10 @@ import { formatAppVersion } from '../version';
 interface SetupScreenProps {
   initialConfig: ConnectionConfig | null;
   onConnected: (config: ConnectionConfig) => void;
+  onClose?: () => void;
 }
 
-export function SetupScreen({ initialConfig, onConnected }: SetupScreenProps) {
+export function SetupScreen({ initialConfig, onConnected, onClose }: SetupScreenProps) {
   const [pairingUri, setPairingUri] = useState('');
   const [host, setHost] = useState(initialConfig?.host ?? '');
   const [port, setPort] = useState(String(initialConfig?.port ?? 7890));
@@ -113,9 +114,21 @@ export function SetupScreen({ initialConfig, onConnected }: SetupScreenProps) {
     <div className="h-full overflow-y-auto px-5 py-8 safe-top safe-bottom bg-[#171715]">
       <div className="max-w-md w-full mx-auto space-y-6">
         <div className="space-y-2">
-          <div className="inline-flex items-center gap-2 px-3 py-1 rounded-lg bg-[#d97757]/15 text-[#e8967a] text-xs font-medium ring-1 ring-inset ring-[#d97757]/25">
-            <Wifi className="w-3.5 h-3.5" />
-            Tailscale Agent Client
+          <div className="flex items-center justify-between gap-2">
+            <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-[#d97757]/15 text-[#e8967a] text-xs font-medium ring-1 ring-inset ring-[#d97757]/25">
+              <Wifi className="w-3.5 h-3.5" />
+              Tailscale Agent Client
+            </div>
+            {onClose && (
+              <button
+                type="button"
+                onClick={onClose}
+                aria-label="Close settings"
+                className="w-9 h-9 flex items-center justify-center rounded-full text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.06] active:scale-95 transition-all shrink-0"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            )}
           </div>
           <h1 className="text-2xl font-semibold tracking-tight text-[#f4f3ee]">Helm</h1>
           <p className="text-sm text-zinc-400">

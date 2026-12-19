@@ -5,6 +5,7 @@ import type {
   ChatMessage,
   EffortLevel,
   ImageAttachment,
+  QueuedMessage,
   SequencedEvent,
 } from '@shellgui/shared';
 import { ArrowLeft, ArrowRight, Check, Copy, Terminal, WifiOff } from 'lucide-react';
@@ -16,6 +17,7 @@ import { ChatQuotaPill } from '../components/QuotaStrip';
 import { QuickTerminalSheet } from '../components/QuickTerminalSheet';
 import { buildHandoffContext, buildHandoffPrompt, lastReplyHitUsageLimit, otherAgent } from '../handoff';
 import { AgentIcon } from '../components/AgentIcon';
+import { HelmLogo } from '../components/HelmLogo';
 
 interface ChatScreenProps {
   client: ShellGuiClient;
@@ -26,16 +28,23 @@ interface ChatScreenProps {
   title: string;
   initialMessages: ChatMessage[];
   initialSinceSeq?: number;
+  initialQueuedMessages?: QueuedMessage[];
   initialModel?: string;
   initialChrome?: boolean;
   initialEffort?: EffortLevel;
   initialDisableSkills?: boolean;
   initialEnabledMcps?: string[];
   quota?: AgentQuota | null;
+  unreadCount?: number;
   onTurnComplete?: () => void;
   onBack: () => void;
-  /** Sent once on mount (used to start a handed-off chat). */
+  /** Opens the left slide-over chats drawer when tapping the top-left H logo. */
+  onOpenDrawer?: () => void;
+  /** Sent once on mount (used to start a handed-off chat or first prompt from NewChatPage). */
   initialPrompt?: string;
+  initialImages?: ImageAttachment[];
+  /** Called once the initial prompt/images have been dispatched so remounts do not re-send them. */
+  onInitialPromptConsumed?: () => void;
   /** Continue this chat with the other agent/subscription, passing the handoff prompt. */
   onHandoff?: (target: AgentType, prompt: string) => Promise<void>;
 }
@@ -53,22 +62,27 @@ export function ChatScreen({
   title,
   initialMessages,
   initialSinceSeq = 0,
+  initialQueuedMessages = [],
   initialModel,
   initialChrome = false,
   initialEffort,
   initialDisableSkills = false,
   initialEnabledMcps,
   quota = null,
+  unreadCount = 0,
   onTurnComplete,
   onBack,
+  onOpenDrawer,
   initialPrompt,
+  initialImages,
+  onInitialPromptConsumed,
   onHandoff,
 }: ChatScreenProps) {
   const [messages, setMessages] = useState<ChatMessage[]>(initialMessages);
   const [copiedChat, setCopiedChat] = useState(false);
   const [running, setRunning] = useState(false);
   const runningRef = useRef(false);
-  const [queuedMessages, setQueuedMessages] = useState<QueuedComposerMessage[]>([]);
+  const [queuedMessages, setQueuedMessages] = useState<QueuedComposerMessage[]>(initialQueuedMessages);
   const [draftInsert, setDraftInsert] = useState<{ text: string; seq: number } | null>(null);
   const [showTerminal, setShowTerminal] = useState(false);
   const [streamStatus, setStreamStatus] = useState<StreamConnectionStatus>('connecting');
@@ -80,8 +94,7 @@ export function ChatScreen({
   const resumeUserSeqRef = useRef(initialSinceSeq + 1);
   const latestAssistantTextRef = useRef('');
   const startNewAssistantRef = useRef(false);
-  const queuedRef = useRef<QueuedComposerMessage[]>([]);
-  const pendingInterruptSendRef = useRef(false);
+  const queuedRef = useRef<QueuedComposerMessage[]>(initialQueuedMessages);
   const sendNowRef = useRef<(text: string, images?: ImageAttachment[]) => Promise<void>>(async () => {});
 
   useEffect(() => {
@@ -149,23 +162,17 @@ export function ChatScreen({
           });
           return;
         }
-        const dispatchQueuedIfIdle = () => {
-          if (!pendingInterruptSendRef.current && queuedRef.current.length > 0) {
-            const [nextQueued, ...rest] = queuedRef.current;
-            queuedRef.current = rest;
-            setQueuedMessages(rest);
-            void sendNowRef.current(nextQueued.text, nextQueued.images);
-          }
-        };
-
+        if (ev.type === 'queue_updated') {
+          queuedRef.current = ev.queue;
+          setQueuedMessages(ev.queue);
+          return;
+        }
         if (ev.type === 'status_change') {
           runningRef.current = ev.status === 'running';
           setRunning(ev.status === 'running');
           if (ev.status === 'running') {
             setErrorBanner(null);
             latestAssistantTextRef.current = '';
-          } else {
-            dispatchQueuedIfIdle();
           }
           return;
         }
@@ -173,7 +180,6 @@ export function ChatScreen({
           runningRef.current = false;
           setRunning(false);
           setErrorBanner(ev.message);
-          dispatchQueuedIfIdle();
           return;
         }
         if (ev.type === 'turn_complete') {
@@ -196,8 +202,6 @@ export function ChatScreen({
             };
             return next;
           });
-          // Automatically dispatch next queued message when turn finishes
-          dispatchQueuedIfIdle();
           return;
         }
 
@@ -215,16 +219,45 @@ export function ChatScreen({
               id: `asst-${seqEv.seq}`,
               role: 'assistant',
               text: '',
+              parts: [],
               createdAt: seqEv.timestamp,
             };
             next.push(last);
           } else {
-            last = { ...last, toolCalls: last.toolCalls ? [...last.toolCalls] : undefined };
+            last = {
+              ...last,
+              toolCalls: last.toolCalls ? [...last.toolCalls] : undefined,
+              parts: last.parts ? [...last.parts] : undefined,
+            };
             next[next.length - 1] = last;
           }
 
           if (ev.type === 'text_delta') {
-            last.text += ev.text;
+            last.parts ??= last.text ? [{ type: 'text', text: last.text }] : [];
+            const prevPart = last.parts[last.parts.length - 1];
+            if (prevPart && prevPart.type === 'tool') {
+              if (last.text && !last.text.endsWith('\n') && !ev.text.startsWith('\n')) {
+                last.text += '\n\n';
+              }
+              last.text += ev.text;
+              const trimmedLeading = ev.text.replace(/^\n+/, '');
+              if (trimmedLeading) {
+                last.parts.push({ type: 'text', text: trimmedLeading });
+              }
+            } else {
+              last.text += ev.text;
+              if (prevPart && prevPart.type === 'text') {
+                last.parts[last.parts.length - 1] = {
+                  type: 'text',
+                  text: prevPart.text + ev.text,
+                };
+              } else {
+                const trimmedLeading = ev.text.replace(/^\n+/, '');
+                if (trimmedLeading) {
+                  last.parts.push({ type: 'text', text: trimmedLeading });
+                }
+              }
+            }
             latestAssistantTextRef.current = last.text;
           } else if (ev.type === 'thinking_delta') {
             last.thinking = (last.thinking ?? '') + ev.text;
@@ -236,6 +269,8 @@ export function ChatScreen({
               input: ev.input,
               status: 'running',
             });
+            last.parts ??= last.text ? [{ type: 'text', text: last.text }] : [];
+            last.parts.push({ type: 'tool', toolId: ev.id });
           } else if (ev.type === 'tool_result') {
             last.toolCalls ??= [];
             const idx = last.toolCalls.findIndex((t) => t.id === ev.id);
@@ -271,6 +306,62 @@ export function ChatScreen({
     autoScrollRef.current = distanceFromBottom < 80;
   };
 
+  useEffect(() => {
+    if (showTerminal) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey) return;
+      const el = listRef.current;
+      if (!el) return;
+
+      const target = e.target instanceof HTMLElement ? e.target : null;
+      if (target?.closest('[role="dialog"]')) return;
+
+      const tag = target?.tagName;
+      const isTextarea = tag === 'TEXTAREA';
+      const isEditable = Boolean(
+        target && (tag === 'INPUT' || isTextarea || tag === 'SELECT' || target.isContentEditable),
+      );
+
+      const isPageKey = e.key === 'PageUp' || e.key === 'PageDown';
+      const isArrowOrEdge =
+        e.key === 'ArrowUp' || e.key === 'ArrowDown' || e.key === 'Home' || e.key === 'End';
+      if (!isPageKey && !isArrowOrEdge) return;
+
+      if (isEditable) {
+        // Allow PageUp/PageDown to scroll the chat when the composer textarea doesn't overflow.
+        if (!(isPageKey && isTextarea && target && target.scrollHeight <= target.clientHeight)) {
+          return;
+        }
+      }
+
+      const maxScroll = Math.max(0, el.scrollHeight - el.clientHeight);
+      const lineStep = 64;
+      const pageStep = Math.max(120, Math.round(el.clientHeight * 0.85));
+
+      let nextTop = el.scrollTop;
+      if (e.key === 'ArrowUp') {
+        nextTop = Math.max(0, el.scrollTop - lineStep);
+      } else if (e.key === 'ArrowDown') {
+        nextTop = Math.min(maxScroll, el.scrollTop + lineStep);
+      } else if (e.key === 'PageUp') {
+        nextTop = Math.max(0, el.scrollTop - pageStep);
+      } else if (e.key === 'PageDown') {
+        nextTop = Math.min(maxScroll, el.scrollTop + pageStep);
+      } else if (e.key === 'Home') {
+        nextTop = 0;
+      } else if (e.key === 'End') {
+        nextTop = maxScroll;
+      }
+
+      e.preventDefault();
+      el.scrollTop = nextTop;
+      autoScrollRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [showTerminal]);
+
   const sendImmediately = async (text: string, images?: ImageAttachment[]) => {
     setErrorBanner(null);
     autoScrollRef.current = true;
@@ -300,10 +391,11 @@ export function ChatScreen({
 
   const initialPromptSentRef = useRef(false);
   useEffect(() => {
-    if (!initialPrompt || initialPromptSentRef.current) return;
+    if ((!initialPrompt && (!initialImages || initialImages.length === 0)) || initialPromptSentRef.current) return;
     initialPromptSentRef.current = true;
-    void sendNowRef.current(initialPrompt);
-  }, [initialPrompt]);
+    onInitialPromptConsumed?.();
+    void sendNowRef.current(initialPrompt ?? '', initialImages);
+  }, [initialPrompt, initialImages, onInitialPromptConsumed]);
 
   const handoffTarget = otherAgent(agent);
   const [handoffBusy, setHandoffBusy] = useState(false);
@@ -323,62 +415,60 @@ export function ChatScreen({
   const showLimitBanner = Boolean(onHandoff) && !running && lastReplyHitUsageLimit(messages);
 
   const handleSend = async (text: string, images?: ImageAttachment[]) => {
-    if (running) {
-      const next: QueuedComposerMessage = {
-        id: `q-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-        text,
-        images,
-      };
-      const updated = [...queuedRef.current, next];
+    if (running || queuedRef.current.length > 0) {
+      setErrorBanner(null);
+      const pendingId = `pending-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+      const optimistic: QueuedComposerMessage = { id: pendingId, text, images };
+      const updated = [...queuedRef.current, optimistic];
       queuedRef.current = updated;
       setQueuedMessages(updated);
+      try {
+        const res = await client.enqueueMessage(sessionId, text, images);
+        queuedRef.current = res.queue;
+        setQueuedMessages(res.queue);
+      } catch (err) {
+        const reverted = queuedRef.current.filter((m) => m.id !== pendingId);
+        queuedRef.current = reverted;
+        setQueuedMessages(reverted);
+        setErrorBanner((err as Error).message || 'Failed to queue message');
+      }
       return;
     }
     await sendImmediately(text, images);
   };
 
   const handleInterruptSend = async (text?: string, images?: ImageAttachment[]) => {
-    let queue = [...queuedRef.current];
-    if ((text && text.trim().length > 0) || (images && images.length > 0)) {
-      queue = [
-        {
-          id: `q-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-          text: (text ?? '').trim(),
-          images,
-        },
-        ...queue,
-      ];
+    const hasDraft = Boolean((text && text.trim().length > 0) || (images && images.length > 0));
+    if (!hasDraft && queuedRef.current.length === 0) return;
+    setErrorBanner(null);
+    try {
+      const res = await client.interruptAndSend(
+        sessionId,
+        hasDraft ? (text ?? '').trim() : undefined,
+        hasDraft ? images : undefined,
+      );
+      queuedRef.current = res.queue;
+      setQueuedMessages(res.queue);
+    } catch (err) {
+      setErrorBanner((err as Error).message || 'Failed to interrupt turn');
     }
-    if (queue.length === 0) return;
-
-    const [nextQueued, ...rest] = queue;
-    queuedRef.current = rest;
-    setQueuedMessages(rest);
-
-    if (running) {
-      pendingInterruptSendRef.current = true;
-      try {
-        await client.cancelTurn(sessionId);
-        await sendImmediately(nextQueued.text, nextQueued.images);
-      } catch (err) {
-        // Restore queued message on failure
-        const restored = [nextQueued, ...queuedRef.current];
-        queuedRef.current = restored;
-        setQueuedMessages(restored);
-        setErrorBanner((err as Error).message || 'Failed to interrupt turn');
-      } finally {
-        pendingInterruptSendRef.current = false;
-      }
-      return;
-    }
-
-    await sendImmediately(nextQueued.text, nextQueued.images);
   };
 
-  const handleRemoveQueued = (id: string) => {
-    const updated = queuedRef.current.filter((m) => m.id !== id);
+  const handleRemoveQueued = async (id: string) => {
+    const prev = queuedRef.current;
+    const updated = prev.filter((m) => m.id !== id);
     queuedRef.current = updated;
     setQueuedMessages(updated);
+    if (id.startsWith('pending-')) return;
+    try {
+      const res = await client.removeQueuedMessage(sessionId, id);
+      queuedRef.current = res.queue;
+      setQueuedMessages(res.queue);
+    } catch (err) {
+      queuedRef.current = prev;
+      setQueuedMessages(prev);
+      setErrorBanner((err as Error).message || 'Failed to remove queued message');
+    }
   };
 
   const handleStop = async () => {
@@ -400,14 +490,31 @@ export function ChatScreen({
   return (
     <div className="h-full flex flex-col bg-[#171715] safe-top">
       <header className="relative z-20 flex items-center gap-2.5 px-3 py-3 border-b border-white/[0.06] bg-[#171715]/90 backdrop-blur-md">
-        <button
-          type="button"
-          onClick={onBack}
-          aria-label="Back"
-          className="w-10 h-10 flex items-center justify-center rounded-full text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.06] active:scale-95 transition-all"
-        >
-          <ArrowLeft className="w-5 h-5" />
-        </button>
+        {onOpenDrawer ? (
+          <button
+            type="button"
+            onClick={onOpenDrawer}
+            aria-label="Open chats"
+            className="relative shrink-0 rounded-xl active:scale-95 transition-transform"
+          >
+            <HelmLogo className="w-8 h-8" />
+            {unreadCount > 0 && (
+              <span
+                aria-label={`${unreadCount} unread chats`}
+                className="absolute -top-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-[#d97757] ring-2 ring-[#171715]"
+              />
+            )}
+          </button>
+        ) : (
+          <button
+            type="button"
+            onClick={onBack}
+            aria-label="Back"
+            className="w-10 h-10 flex items-center justify-center rounded-full text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.06] active:scale-95 transition-all"
+          >
+            <ArrowLeft className="w-5 h-5" />
+          </button>
+        )}
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-2">
             <span
@@ -498,8 +605,9 @@ export function ChatScreen({
 
       <div
         ref={listRef}
+        tabIndex={-1}
         onScroll={handleScroll}
-        className="flex-1 overflow-y-auto px-4 py-4 space-y-5"
+        className="flex-1 overflow-y-auto px-4 py-4 space-y-5 outline-none"
       >
         {messages.length === 0 && !running ? (
           <div className="text-center py-16 text-zinc-500 text-sm">

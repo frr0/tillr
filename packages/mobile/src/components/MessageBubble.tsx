@@ -3,7 +3,7 @@ import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import hljs from 'highlight.js';
 import { Clipboard } from '@capacitor/clipboard';
-import type { ChatMessage } from '@shellgui/shared';
+import type { ChatMessage, ToolCallBlock } from '@shellgui/shared';
 import { Check, Copy, ChevronDown, ChevronRight, Brain } from 'lucide-react';
 import { ToolCallCard } from './ToolCallCard';
 
@@ -58,6 +58,77 @@ function CodeBlock({ className, children }: { className?: string; children?: Rea
   );
 }
 
+function MarkdownBlock({ text }: { text: string }) {
+  return (
+    <div className="max-w-none break-words space-y-2 [&_h1]:text-lg [&_h1]:font-semibold [&_h2]:text-base [&_h2]:font-semibold [&_h3]:text-sm [&_h3]:font-semibold [&_p]:my-2 [&_ul]:list-disc [&_ul]:pl-5 [&_ul]:my-1.5 [&_ol]:list-decimal [&_ol]:pl-5 [&_ol]:my-1.5 [&_li]:my-0.5 [&_blockquote]:border-l-2 [&_blockquote]:border-zinc-700 [&_blockquote]:pl-3 [&_blockquote]:text-zinc-400 [&_table]:w-full [&_table]:border-collapse [&_th]:border [&_th]:border-zinc-800 [&_th]:px-2 [&_th]:py-1 [&_th]:text-left [&_td]:border [&_td]:border-zinc-800 [&_td]:px-2 [&_td]:py-1 [&_a]:text-amber-400 [&_a]:underline">
+      <ReactMarkdown
+        remarkPlugins={[remarkGfm]}
+        components={{
+          pre({ children }) {
+            return <>{children}</>;
+          },
+          code({ className, children, ...rest }) {
+            const isBlock = Boolean(className) || String(children).includes('\n');
+            if (isBlock) {
+              return <CodeBlock className={className}>{children}</CodeBlock>;
+            }
+            return (
+              <code
+                className="rounded-full bg-zinc-800/90 px-2 py-0.5 text-[13px] font-mono text-amber-200"
+                {...rest}
+              >
+                {children}
+              </code>
+            );
+          },
+        }}
+      >
+        {text}
+      </ReactMarkdown>
+    </div>
+  );
+}
+
+type RenderGroup =
+  | { type: 'text'; text: string }
+  | { type: 'tools'; tools: ToolCallBlock[] };
+
+function buildRenderGroups(message: ChatMessage): RenderGroup[] | null {
+  if (!message.parts || message.parts.length === 0) return null;
+  const toolById = new Map((message.toolCalls ?? []).map((t) => [t.id, t]));
+  const renderedToolIds = new Set<string>();
+  const groups: RenderGroup[] = [];
+
+  for (const part of message.parts) {
+    if (part.type === 'text') {
+      if (!part.text.trim()) continue;
+      const prev = groups[groups.length - 1];
+      if (prev && prev.type === 'text') {
+        prev.text = `${prev.text}\n\n${part.text}`;
+      } else {
+        groups.push({ type: 'text', text: part.text });
+      }
+    } else if (part.type === 'tool') {
+      const tool = toolById.get(part.toolId);
+      if (!tool || renderedToolIds.has(tool.id)) continue;
+      renderedToolIds.add(tool.id);
+      const prev = groups[groups.length - 1];
+      if (prev && prev.type === 'tools') {
+        prev.tools.push(tool);
+      } else {
+        groups.push({ type: 'tools', tools: [tool] });
+      }
+    }
+  }
+
+  const remainingTools = (message.toolCalls ?? []).filter((t) => !renderedToolIds.has(t.id));
+  if (remainingTools.length > 0) {
+    groups.push({ type: 'tools', tools: remainingTools });
+  }
+
+  return groups.length > 0 ? groups : null;
+}
+
 export function MessageBubble({ message, onSelectOption }: MessageBubbleProps) {
   const [showThinking, setShowThinking] = useState(false);
   const [copiedReply, setCopiedReply] = useState(false);
@@ -91,6 +162,8 @@ export function MessageBubble({ message, onSelectOption }: MessageBubbleProps) {
     );
   }
 
+  const renderGroups = buildRenderGroups(message);
+
   return (
     <div className="space-y-2.5 text-[15px] leading-relaxed text-[#ecebe6]">
       {message.thinking && (
@@ -114,41 +187,30 @@ export function MessageBubble({ message, onSelectOption }: MessageBubbleProps) {
         </div>
       )}
 
-      {message.toolCalls && message.toolCalls.length > 0 && (
-        <div className="space-y-1.5">
-          {message.toolCalls.map((tool) => (
-            <ToolCallCard key={tool.id} tool={tool} />
-          ))}
-        </div>
-      )}
+      {renderGroups ? (
+        renderGroups.map((group, idx) =>
+          group.type === 'tools' ? (
+            <div key={`tools-${group.tools[0].id}-${idx}`} className="space-y-1.5">
+              {group.tools.map((tool) => (
+                <ToolCallCard key={tool.id} tool={tool} />
+              ))}
+            </div>
+          ) : (
+            <MarkdownBlock key={`text-${idx}`} text={group.text} />
+          ),
+        )
+      ) : (
+        <>
+          {message.toolCalls && message.toolCalls.length > 0 && (
+            <div className="space-y-1.5">
+              {message.toolCalls.map((tool) => (
+                <ToolCallCard key={tool.id} tool={tool} />
+              ))}
+            </div>
+          )}
 
-      {message.text && (
-        <div className="max-w-none break-words space-y-2 [&_h1]:text-lg [&_h1]:font-semibold [&_h2]:text-base [&_h2]:font-semibold [&_h3]:text-sm [&_h3]:font-semibold [&_p]:my-1.5 [&_ul]:list-disc [&_ul]:pl-5 [&_ul]:my-1.5 [&_ol]:list-decimal [&_ol]:pl-5 [&_ol]:my-1.5 [&_li]:my-0.5 [&_blockquote]:border-l-2 [&_blockquote]:border-zinc-700 [&_blockquote]:pl-3 [&_blockquote]:text-zinc-400 [&_table]:w-full [&_table]:border-collapse [&_th]:border [&_th]:border-zinc-800 [&_th]:px-2 [&_th]:py-1 [&_th]:text-left [&_td]:border [&_td]:border-zinc-800 [&_td]:px-2 [&_td]:py-1 [&_a]:text-amber-400 [&_a]:underline">
-          <ReactMarkdown
-            remarkPlugins={[remarkGfm]}
-            components={{
-              pre({ children }) {
-                return <>{children}</>;
-              },
-              code({ className, children, ...rest }) {
-                const isBlock = Boolean(className) || String(children).includes('\n');
-                if (isBlock) {
-                  return <CodeBlock className={className}>{children}</CodeBlock>;
-                }
-                return (
-                  <code
-                    className="rounded-full bg-zinc-800/90 px-2 py-0.5 text-[13px] font-mono text-amber-200"
-                    {...rest}
-                  >
-                    {children}
-                  </code>
-                );
-              },
-            }}
-          >
-            {message.text}
-          </ReactMarkdown>
-        </div>
+          {message.text && <MarkdownBlock text={message.text} />}
+        </>
       )}
 
       {message.text.trim() && (

@@ -1,7 +1,7 @@
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import type { ChatMessage, ConversationSummary, ToolCallBlock } from '@shellgui/shared';
+import type { ChatMessage, ConversationSummary, MessagePart, ToolCallBlock } from '@shellgui/shared';
 
 export function defaultClaudeProjectsDir(): string {
   return path.join(os.homedir(), '.claude', 'projects');
@@ -283,13 +283,23 @@ export async function readClaudeConversation(
       const textParts: string[] = [];
       const thinkingParts: string[] = [];
       const toolCalls: ToolCallBlock[] = [];
+      const parts: MessagePart[] = [];
 
       if (typeof content === 'string') {
         textParts.push(content);
+        if (content.trim()) parts.push({ type: 'text', text: content });
       } else if (Array.isArray(content)) {
         for (const block of content as Record<string, unknown>[]) {
           if (block.type === 'text' && typeof block.text === 'string') {
             textParts.push(block.text);
+            if (block.text.trim()) {
+              const prevPart = parts[parts.length - 1];
+              if (prevPart && prevPart.type === 'text') {
+                prevPart.text = `${prevPart.text}\n\n${block.text}`;
+              } else {
+                parts.push({ type: 'text', text: block.text });
+              }
+            }
           } else if (block.type === 'thinking' && typeof block.thinking === 'string') {
             thinkingParts.push(block.thinking);
           } else if (block.type === 'tool_use') {
@@ -302,6 +312,7 @@ export async function readClaudeConversation(
             };
             toolCalls.push(tc);
             toolMap.set(tcId, tc);
+            parts.push({ type: 'tool', toolId: tcId });
           }
         }
       }
@@ -310,9 +321,10 @@ export async function readClaudeConversation(
         messages.push({
           id: `claude-a-${i}`,
           role: 'assistant',
-          text: textParts.join('\n'),
+          text: textParts.join('\n\n'),
           thinking: thinkingParts.length > 0 ? thinkingParts.join('\n\n') : undefined,
           toolCalls: toolCalls.length > 0 ? toolCalls : undefined,
+          parts: parts.length > 0 ? parts : undefined,
           createdAt,
         });
       }

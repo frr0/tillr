@@ -164,6 +164,11 @@ describe('conversation history readers', () => {
       output: 'export const user = true;',
       status: 'done',
     });
+    expect(msgs[1].parts).toEqual([
+      { type: 'tool', toolId: 'tc-1-0' },
+      { type: 'tool', toolId: 'tc-1-1' },
+      { type: 'text', text: 'I fixed the login bug.' },
+    ]);
   });
 
   it('rejects path traversal in conversation IDs', async () => {
@@ -190,6 +195,10 @@ describe('conversation history readers', () => {
       output: 'function parse() {}',
       status: 'done',
     });
+    expect(msgs[1].parts).toEqual([
+      { type: 'text', text: 'Checking parser.ts now.' },
+      { type: 'tool', toolId: 'tu1' },
+    ]);
     expect(msgs[2].text).toBe('Tests added!');
   });
 
