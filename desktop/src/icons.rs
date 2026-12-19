@@ -190,6 +190,24 @@ pub fn paint_send_arrow(p: &egui::Painter, r: Rect, color: Color32) {
     p.line_segment([top, pos2(c.x + w, c.y - h + w)], stroke);
 }
 
+/// Two opposite horizontal arrows icon (handoff / switch)
+pub fn paint_swap(p: &egui::Painter, r: Rect, color: Color32) {
+    let c = r.center();
+    let s = r.width().min(r.height()) * 0.36;
+    let stroke = Stroke::new(1.8_f32, color);
+    let head = s * 0.55;
+    // top arrow pointing right
+    let y1 = c.y - s * 0.42;
+    p.line_segment([pos2(c.x - s, y1), pos2(c.x + s, y1)], stroke);
+    p.line_segment([pos2(c.x + s, y1), pos2(c.x + s - head, y1 - head)], stroke);
+    p.line_segment([pos2(c.x + s, y1), pos2(c.x + s - head, y1 + head)], stroke);
+    // bottom arrow pointing left
+    let y2 = c.y + s * 0.42;
+    p.line_segment([pos2(c.x + s, y2), pos2(c.x - s, y2)], stroke);
+    p.line_segment([pos2(c.x - s, y2), pos2(c.x - s + head, y2 - head)], stroke);
+    p.line_segment([pos2(c.x - s, y2), pos2(c.x - s + head, y2 + head)], stroke);
+}
+
 /// Stop rounded square icon
 pub fn paint_stop_square(p: &egui::Painter, r: Rect, color: Color32) {
     let side = r.width().min(r.height()) * 0.56;

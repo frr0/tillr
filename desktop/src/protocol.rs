@@ -11,6 +11,9 @@ pub enum AgentType {
     Opencode,
 }
 
+/// All harnesses in the order shown in pickers.
+pub const AGENT_ORDER: [AgentType; 3] = [AgentType::Agy, AgentType::Claude, AgentType::Opencode];
+
 impl AgentType {
     pub fn as_str(&self) -> &'static str {
         match self {
@@ -28,13 +31,20 @@ impl AgentType {
         }
     }
 
-    /// The agent backed by the other subscription (used to continue a chat when one runs out).
-    pub fn other(&self) -> AgentType {
+    /// Harnesses a chat can be handed off to, in picker order, excluding `source`.
+    pub fn handoff_targets(source: AgentType) -> Vec<AgentType> {
+        AGENT_ORDER
+            .into_iter()
+            .filter(|agent| *agent != source)
+            .collect()
+    }
+
+    /// Subscription / product one-liner shown under the agent name in the handoff picker.
+    pub fn subscription_subtitle(&self) -> &'static str {
         match self {
-            AgentType::Agy => AgentType::Claude,
-            AgentType::Claude => AgentType::Agy,
-            // OpenCode hands off to Claude.
-            AgentType::Opencode => AgentType::Claude,
+            AgentType::Agy => "Google Antigravity · Gemini subscription",
+            AgentType::Claude => "Claude subscription · Claude Code",
+            AgentType::Opencode => "OpenCode free · GitHub Copilot",
         }
     }
 }
@@ -672,10 +682,19 @@ mod tests {
     }
 
     #[test]
-    fn handoff_pairs_agents() {
-        assert_eq!(AgentType::Agy.other(), AgentType::Claude);
-        assert_eq!(AgentType::Claude.other(), AgentType::Agy);
-        assert_eq!(AgentType::Opencode.other(), AgentType::Claude);
+    fn handoff_targets_are_ordered_and_exclude_source() {
+        assert_eq!(
+            AgentType::handoff_targets(AgentType::Agy),
+            vec![AgentType::Claude, AgentType::Opencode]
+        );
+        assert_eq!(
+            AgentType::handoff_targets(AgentType::Claude),
+            vec![AgentType::Agy, AgentType::Opencode]
+        );
+        assert_eq!(
+            AgentType::handoff_targets(AgentType::Opencode),
+            vec![AgentType::Agy, AgentType::Claude]
+        );
     }
 
     #[test]

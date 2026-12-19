@@ -33,7 +33,19 @@ export const AGENT_META: Record<AgentType, AgentMeta> = {
   },
 };
 
+/** Subscription backing each harness, shown when continuing a chat with another one. */
+export const AGENT_SUBSCRIPTION: Record<AgentType, string> = {
+  agy: 'Google Antigravity · Gemini subscription',
+  claude: 'Claude subscription · Claude Code',
+  opencode: 'OpenCode free · GitHub Copilot',
+};
+
 /** Metadata for an agent; unknown values fall back to Claude (legacy data). */
 export function agentMeta(agent: AgentType | string | undefined): AgentMeta {
   return AGENT_META[agent as AgentType] ?? AGENT_META.claude;
+}
+
+/** Subscription subtitle for an agent; unknown values fall back to Claude (legacy data). */
+export function agentSubscription(agent: AgentType | string | undefined): string {
+  return AGENT_SUBSCRIPTION[agent as AgentType] ?? AGENT_SUBSCRIPTION.claude;
 }

@@ -8,14 +8,15 @@ import type {
   QueuedMessage,
   SequencedEvent,
 } from '@shellgui/shared';
-import { ArrowLeft, ArrowRight, Check, Copy, Plus, Terminal, WifiOff } from 'lucide-react';
+import { ArrowLeft, ArrowRightLeft, Check, Copy, Plus, Terminal, WifiOff } from 'lucide-react';
 import type { ShellGuiClient, StreamConnectionStatus } from '../api/client';
 import { MessageBubble, copyText, isLocalMarkdownLink } from '../components/MessageBubble';
 import { Composer, type QueuedComposerMessage } from '../components/Composer';
 import { ChatSettingsBar } from '../components/ChatSettingsBar';
 import { ChatQuotaPill } from '../components/QuotaStrip';
 import { QuickTerminalSheet } from '../components/QuickTerminalSheet';
-import { buildHandoffContext, buildHandoffPrompt, lastReplyHitUsageLimit, otherAgent } from '../handoff';
+import { buildHandoffContext, buildHandoffPrompt, lastReplyHitUsageLimit } from '../handoff';
+import { HandoffSheet } from '../components/HandoffSheet';
 import { AgentIcon } from '../components/AgentIcon';
 import { agentMeta } from '../agents';
 import { HelmLogo } from '../components/HelmLogo';
@@ -469,18 +470,28 @@ export function ChatScreen({
     void sendNowRef.current(initialPrompt ?? '', initialImages);
   }, [initialPrompt, initialImages, onInitialPromptConsumed]);
 
-  const handoffTarget = otherAgent(agent);
+  const [handoffOpen, setHandoffOpen] = useState(false);
+  const [handoffContext, setHandoffContext] = useState('');
   const [handoffBusy, setHandoffBusy] = useState(false);
-  const startHandoff = async () => {
+  const openHandoff = () => {
     if (!onHandoff || handoffBusy) return;
     const context = buildHandoffContext(messages);
     if (!context) return;
+    setErrorBanner(null);
+    setHandoffContext(context);
+    setHandoffOpen(true);
+  };
+  const confirmHandoff = async (target: AgentType, nextRequest: string) => {
+    if (!onHandoff || handoffBusy) return;
     setHandoffBusy(true);
     setErrorBanner(null);
     try {
-      await onHandoff(handoffTarget, buildHandoffPrompt(agent, cwd ?? projectName, context));
+      await onHandoff(target, buildHandoffPrompt(agent, cwd ?? projectName, handoffContext, nextRequest));
+      setHandoffOpen(false);
     } catch (err) {
-      setErrorBanner((err as Error).message || `Failed to start ${handoffTarget} session`);
+      setHandoffOpen(false);
+      setErrorBanner((err as Error).message || `Failed to start ${target} session`);
+    } finally {
       setHandoffBusy(false);
     }
   };
@@ -663,16 +674,13 @@ export function ChatScreen({
         {onHandoff && messages.length > 0 && (
           <button
             type="button"
-            onClick={() => void startHandoff()}
+            onClick={openHandoff}
             disabled={handoffBusy}
-            aria-label={`Continue with ${handoffTarget}`}
-            title={`Out of credits? Continue this chat with ${handoffTarget}`}
-            className={`relative w-9 h-9 flex items-center justify-center rounded-full hover:bg-white/[0.06] active:scale-95 transition-all shrink-0 ${
-              agentMeta(handoffTarget).text
-            }`}
+            aria-label="Continue with another subscription"
+            title="Out of credits? Continue with another subscription"
+            className="w-9 h-9 flex items-center justify-center rounded-full text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.06] active:scale-95 disabled:opacity-50 transition-all shrink-0"
           >
-            <AgentIcon agent={handoffTarget} className="w-4 h-4" />
-            <ArrowRight className="absolute bottom-1 right-0.5 w-2.5 h-2.5 text-zinc-300" />
+            <ArrowRightLeft className="w-4 h-4" />
           </button>
         )}
         {onNewChatHere && (
@@ -758,15 +766,15 @@ export function ChatScreen({
       {showLimitBanner && (
         <div className="mx-3 mb-2 flex items-center gap-3 rounded-2xl bg-amber-500/10 border border-amber-500/25 px-3.5 py-2.5">
           <span className="flex-1 text-xs text-amber-100/90">
-            {agent} seems to be out of credits. Continue this chat with {handoffTarget}?
+            {agent} seems to be out of credits. Continue this chat with another subscription?
           </span>
           <button
             type="button"
-            onClick={() => void startHandoff()}
+            onClick={openHandoff}
             disabled={handoffBusy}
-            className="shrink-0 rounded-full bg-[#d97757] text-[#171715] text-xs font-medium px-3 py-1.5 active:scale-95 transition-all"
+            className="shrink-0 rounded-full bg-[#d97757] text-[#171715] text-xs font-medium px-3 py-1.5 active:scale-95 disabled:opacity-60 transition-all"
           >
-            Continue with {handoffTarget}
+            Continue with another subscription
           </button>
         </div>
       )}
@@ -794,6 +802,17 @@ export function ChatScreen({
         onInterruptSend={handleInterruptSend}
         onRemoveQueued={handleRemoveQueued}
         onStop={handleStop}
+      />
+
+      <HandoffSheet
+        open={handoffOpen}
+        onClose={() => {
+          if (!handoffBusy) setHandoffOpen(false);
+        }}
+        agent={agent}
+        context={handoffContext}
+        busy={handoffBusy}
+        onConfirm={confirmHandoff}
       />
 
       {showTerminal && (

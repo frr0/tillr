@@ -7,10 +7,11 @@ import {
   HANDOFF_MAX_REPLY_CHARS,
   buildHandoffContext,
   buildHandoffPrompt,
+  handoffTargets,
   lastReplyHitUsageLimit,
   looksLikeUsageLimit,
-  otherAgent,
 } from '../src/handoff';
+import { agentSubscription } from '../src/agents';
 
 const msg = (role: 'user' | 'assistant', text: string, id = `${role}-${text.length}`): ChatMessage => ({
   id,
@@ -43,8 +44,18 @@ describe('handoff helpers', () => {
     expect(looksLikeUsageLimit(longReply)).toBe(false);
     expect(lastReplyHitUsageLimit([msg('assistant', 'usage limit reached'), msg('user', 'ok')])).toBe(true);
     expect(lastReplyHitUsageLimit([msg('assistant', 'usage limit reached'), msg('assistant', 'done')])).toBe(false);
-    expect(otherAgent('claude')).toBe('agy');
-    expect(otherAgent('agy')).toBe('claude');
+  });
+
+  it('lists every other harness in display order', () => {
+    expect(handoffTargets('agy')).toEqual(['claude', 'opencode']);
+    expect(handoffTargets('claude')).toEqual(['agy', 'opencode']);
+    expect(handoffTargets('opencode')).toEqual(['agy', 'claude']);
+  });
+
+  it('describes the subscription behind each harness', () => {
+    expect(agentSubscription('agy')).toBe('Google Antigravity · Gemini subscription');
+    expect(agentSubscription('claude')).toBe('Claude subscription · Claude Code');
+    expect(agentSubscription('opencode')).toBe('OpenCode free · GitHub Copilot');
   });
 
   it('builds the handoff prompt with the next request and a git hint', () => {
@@ -77,7 +88,7 @@ describe('handoff helpers', () => {
 });
 
 describe('ChatScreen handoff', () => {
-  it('offers the other agent and passes a prompt with the transcript', async () => {
+  it('opens the subscription picker from the header, then confirms the summary and next request', async () => {
     const { client } = mockClient();
     const onHandoff = vi.fn().mockResolvedValue(undefined);
     render(
@@ -88,27 +99,119 @@ describe('ChatScreen handoff', () => {
         cwd="/home/me/proj"
         projectName="proj"
         title="t"
+        initialMessages={[
+          msg('user', 'fix the bug'),
+          msg('assistant', 'Edited foo.ts, tests pass.'),
+        ]}
+        onBack={() => {}}
+        onHandoff={onHandoff}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Continue with another subscription' }));
+    // Opening only shows step 1; nothing is sent yet.
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+    expect(screen.getByText('Choose the harness that will continue this chat')).toBeInTheDocument();
+    expect(onHandoff).not.toHaveBeenCalled();
+
+    // Only the other harnesses are listed, with their subscription subtitles.
+    expect(screen.getByRole('button', { name: /^Antigravity,/ })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /^OpenCode,/ })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /^Claude Code,/ })).not.toBeInTheDocument();
+    expect(screen.getByText('Google Antigravity · Gemini subscription')).toBeInTheDocument();
+    expect(screen.getByText('OpenCode free · GitHub Copilot')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Continue with agy' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Continue with claude' })).not.toBeInTheDocument();
+
+    // Choosing a harness moves to step 2 with the summary and next-request field.
+    fireEvent.click(screen.getByRole('button', { name: /^Antigravity,/ }));
+    expect(screen.getByRole('heading', { name: 'Continue with Antigravity' })).toBeInTheDocument();
+    const preview = screen.getByTestId('handoff-context-preview');
+    expect(preview).toHaveTextContent('fix the bug');
+    expect(preview).toHaveTextContent('Edited foo.ts, tests pass.');
+    const nextRequest = screen.getByLabelText(/Your next request/i);
+    fireEvent.change(nextRequest, { target: { value: 'run the tests' } });
+    expect(onHandoff).not.toHaveBeenCalled();
+
+    // Going back keeps the typed request, then choosing again returns to step 2.
+    fireEvent.click(screen.getByRole('button', { name: /Choose another harness/i }));
+    expect(screen.queryByRole('button', { name: 'Continue with Antigravity' })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /^Antigravity,/ }));
+    expect(screen.getByLabelText(/Your next request/i)).toHaveValue('run the tests');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Continue with Antigravity' }));
+    await waitFor(() => expect(onHandoff).toHaveBeenCalledTimes(1));
+    const [target, prompt] = onHandoff.mock.calls[0];
+    expect(target).toBe('agy');
+    expect(prompt).toContain('`/home/me/proj`');
+    expect(prompt).toContain('<previous_conversation>');
+    expect(prompt).toContain('fix the bug');
+    expect(prompt).toContain('Edited foo.ts, tests pass.');
+    expect(prompt.endsWith('My next request:\n\nrun the tests')).toBe(true);
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+  });
+
+  it('opens the same picker from the limit banner without sending immediately', () => {
+    const { client } = mockClient();
+    const onHandoff = vi.fn().mockResolvedValue(undefined);
+    render(
+      <ChatScreen
+        client={client}
+        sessionId="s1"
+        agent="claude"
+        projectName="proj"
+        title="t"
         initialMessages={[msg('user', 'fix the bug'), msg('assistant', 'Claude AI usage limit reached')]}
         onBack={() => {}}
         onHandoff={onHandoff}
       />,
     );
 
-    // Limit banner + header button both target agy.
-    expect(screen.getByText(/seems to be out of credits/i)).toBeInTheDocument();
-    const buttons = screen.getAllByRole('button', { name: 'Continue with agy' });
-    expect(buttons).toHaveLength(2); // header pill + limit banner
+    expect(
+      screen.getByText('claude seems to be out of credits. Continue this chat with another subscription?'),
+    ).toBeInTheDocument();
+    const buttons = screen.getAllByRole('button', { name: 'Continue with another subscription' });
+    expect(buttons).toHaveLength(2); // header button + limit banner
     fireEvent.click(buttons[1]);
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /^Antigravity,/ })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /^OpenCode,/ })).toBeInTheDocument();
+    expect(onHandoff).not.toHaveBeenCalled();
+  });
+
+  it('still sends when the next request is left empty', async () => {
+    const { client } = mockClient();
+    const onHandoff = vi.fn().mockResolvedValue(undefined);
+    render(
+      <ChatScreen
+        client={client}
+        sessionId="s1"
+        agent="opencode"
+        cwd="/home/me/proj"
+        projectName="proj"
+        title="t"
+        initialMessages={[msg('user', 'do x'), msg('assistant', 'done')]}
+        onBack={() => {}}
+        onHandoff={onHandoff}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Continue with another subscription' }));
+    // From opencode the choices are agy and claude.
+    expect(screen.getByRole('button', { name: /^Claude Code,/ })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /^Claude Code,/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Continue with Claude Code' }));
     await waitFor(() => expect(onHandoff).toHaveBeenCalledTimes(1));
     const [target, prompt] = onHandoff.mock.calls[0];
-    expect(target).toBe('agy');
+    expect(target).toBe('claude');
     expect(prompt).toContain('`/home/me/proj`');
-    expect(prompt).toContain('fix the bug');
+    expect(prompt).not.toContain('My next request');
+    expect(prompt.endsWith('If nothing is left, wait for my next request.')).toBe(true);
   });
 
   it('shows the error in the chat when the new session cannot start', async () => {
     const { client } = mockClient();
-    const onHandoff = vi.fn().mockRejectedValue(new Error('agy not installed'));
+    const onHandoff = vi.fn().mockRejectedValue(new Error('claude not installed'));
     render(
       <ChatScreen
         client={client}
@@ -122,8 +225,11 @@ describe('ChatScreen handoff', () => {
       />,
     );
     expect(screen.queryByText(/out of credits\. Continue/i)).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: 'Continue with claude' }));
-    expect(await screen.findByText('agy not installed')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Continue with another subscription' }));
+    fireEvent.click(screen.getByRole('button', { name: /^Claude Code,/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Continue with Claude Code' }));
+    expect(await screen.findByText('claude not installed')).toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
   });
 
   it('sends the initial handoff prompt once on mount', async () => {
