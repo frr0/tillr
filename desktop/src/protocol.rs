@@ -632,7 +632,6 @@ pub struct OpenObsidianRequest {
 pub struct OpenObsidianResponse {
     pub uri: String,
     pub vault: String,
-    #[serde(rename = "vaultFile")]
     pub vault_file: String,
     pub imported: bool,
 }

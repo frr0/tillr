@@ -43,13 +43,24 @@ export function safeUrlTransform(url: string): string {
   return ALLOWED_PROTOCOLS.has(protocol) ? trimmed : '';
 }
 
+export function isLocalMarkdownLink(href: string): boolean {
+  const trimmed = href.trim();
+  if (!trimmed || trimmed.startsWith('#')) return false;
+  const lower = trimmed.toLowerCase();
+  if (
+    lower.startsWith('http://') ||
+    lower.startsWith('https://') ||
+    lower.startsWith('mailto:') ||
+    lower.startsWith('obsidian:')
+  ) {
+    return false;
+  }
+  const withoutFragment = trimmed.split('#', 1)[0];
+  return /\.(?:md|markdown)$/i.test(withoutFragment);
+}
+
 function isObsidianOrMarkdownHref(href: string): boolean {
-  const lower = href.toLowerCase();
-  return (
-    lower.startsWith('obsidian://') ||
-    lower.startsWith('file://') ||
-    /\.markdown?(?:#.*)?$/i.test(href)
-  );
+  return href.trim().toLowerCase().startsWith('obsidian://') || isLocalMarkdownLink(href);
 }
 
 export async function copyText(text: string): Promise<void> {

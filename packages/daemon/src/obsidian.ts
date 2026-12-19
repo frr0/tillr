@@ -1,3 +1,4 @@
+import { constants as fsConstants } from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -59,7 +60,7 @@ async function safeRealpath(p: string): Promise<string> {
 
 function isInsideDir(target: string, root: string): boolean {
   const rel = path.relative(root, target);
-  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+  return rel === '' || (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel));
 }
 
 function sanitizeFolderName(raw: string): string {
@@ -84,16 +85,14 @@ export function normalizeMarkdownPath(rawPath: string): string {
     candidate = candidate.slice(0, hashIdx);
   }
 
-  // Strip file:// prefix if present (handles file:///path and file://localhost/path)
+  // Only strip file:// prefix and percent-decode for file:// URIs
   if (/^file:\/\//i.test(candidate)) {
     candidate = candidate.replace(/^file:\/\/(?:localhost)?/i, '');
-  }
-
-  // Decode percent-encoded characters (e.g. %20)
-  try {
-    candidate = decodeURIComponent(candidate);
-  } catch {
-    throw new ObsidianValidationError('Invalid URL encoding in path');
+    try {
+      candidate = decodeURIComponent(candidate);
+    } catch {
+      throw new ObsidianValidationError('Invalid URL encoding in path');
+    }
   }
 
   return candidate;
@@ -196,6 +195,11 @@ export async function openInObsidian(
     throw new ObsidianValidationError('Path must refer to a regular file');
   }
 
+  const realExt = path.extname(realPath).toLowerCase();
+  if (realExt !== '.md' && realExt !== '.markdown') {
+    throw new ObsidianValidationError('Resolved file must be a Markdown (.md, .markdown) file');
+  }
+
   const { vaultPath, vaultName } = await resolveObsidianVault(config);
   const [realHome, realProjectsRoot, realVaultPath] = await Promise.all([
     safeRealpath(os.homedir()),
@@ -219,23 +223,37 @@ export async function openInObsidian(
     imported = false;
   } else {
     let folder = 'Import';
-    if (typeof req.project === 'string' && req.project.trim()) {
-      folder = sanitizeFolderName(req.project);
-    } else if (isInsideDir(realPath, realProjectsRoot)) {
-      const rel = path.relative(realProjectsRoot, realPath);
-      const segments = rel.split(path.sep);
+    let relativeInsideFolder = path.basename(realPath);
+
+    if (isInsideDir(realPath, realProjectsRoot)) {
+      const relFromProjects = path.relative(realProjectsRoot, realPath);
+      const segments = relFromProjects.split(path.sep);
       if (segments.length > 1 && segments[0]) {
-        folder = sanitizeFolderName(segments[0]);
+        folder =
+          typeof req.project === 'string' && req.project.trim()
+            ? sanitizeFolderName(req.project)
+            : sanitizeFolderName(segments[0]);
+        relativeInsideFolder = segments.slice(1).join('/');
+      } else if (typeof req.project === 'string' && req.project.trim()) {
+        folder = sanitizeFolderName(req.project);
       }
+    } else if (typeof req.project === 'string' && req.project.trim()) {
+      folder = sanitizeFolderName(req.project);
     }
 
-    const fileName = path.basename(realPath);
-    const destDir = path.join(realVaultPath, 'Progetti', folder);
-    const destFile = path.join(destDir, fileName);
-    await fs.mkdir(destDir, { recursive: true });
-    await fs.copyFile(realPath, destFile);
-    vaultFile = `Progetti/${folder}/${fileName}`;
-    imported = true;
+    vaultFile = `Progetti/${folder}/${relativeInsideFolder}`;
+    const destFile = path.join(realVaultPath, ...vaultFile.split('/'));
+    await fs.mkdir(path.dirname(destFile), { recursive: true });
+    try {
+      await fs.copyFile(realPath, destFile, fsConstants.COPYFILE_EXCL);
+      imported = true;
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException)?.code === 'EEXIST') {
+        imported = false;
+      } else {
+        throw err;
+      }
+    }
   }
 
   const uri = `obsidian://open?vault=${encodeURIComponent(vaultName)}&file=${encodeURIComponent(vaultFile)}`;

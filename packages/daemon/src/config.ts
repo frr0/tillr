@@ -51,6 +51,23 @@ export interface LoadConfigResult {
   configPath: string;
 }
 
+function readObsidianConfigOverrides(
+  parsed?: Partial<DaemonConfig>,
+): Pick<DaemonConfig, 'obsidianVaultPath' | 'obsidianVaultName'> {
+  const obsidianVaultPath =
+    process.env.SHELLGUI_OBSIDIAN_VAULT?.trim() ||
+    (typeof parsed?.obsidianVaultPath === 'string' ? parsed.obsidianVaultPath.trim() : '') ||
+    undefined;
+  const obsidianVaultName =
+    process.env.SHELLGUI_OBSIDIAN_VAULT_NAME?.trim() ||
+    (typeof parsed?.obsidianVaultName === 'string' ? parsed.obsidianVaultName.trim() : '') ||
+    undefined;
+  return {
+    ...(obsidianVaultPath ? { obsidianVaultPath } : {}),
+    ...(obsidianVaultName ? { obsidianVaultName } : {}),
+  };
+}
+
 export async function loadOrCreateConfigWithStatus(
   options: LoadConfigOptions = {},
 ): Promise<LoadConfigResult> {
@@ -68,18 +85,6 @@ export async function loadOrCreateConfigWithStatus(
       parsed.authToken.trim() &&
       typeof parsed.projectsRoot === 'string'
     ) {
-      const envVaultPath = process.env.SHELLGUI_OBSIDIAN_VAULT?.trim();
-      const envVaultName = process.env.SHELLGUI_OBSIDIAN_VAULT_NAME?.trim();
-      const obsidianVaultPath =
-        envVaultPath ||
-        (typeof parsed.obsidianVaultPath === 'string' && parsed.obsidianVaultPath.trim()
-          ? parsed.obsidianVaultPath.trim()
-          : undefined);
-      const obsidianVaultName =
-        envVaultName ||
-        (typeof parsed.obsidianVaultName === 'string' && parsed.obsidianVaultName.trim()
-          ? parsed.obsidianVaultName.trim()
-          : undefined);
       return {
         config: {
           host: parsed.host,
@@ -89,8 +94,7 @@ export async function loadOrCreateConfigWithStatus(
           ...(typeof parsed.generalDir === 'string' && parsed.generalDir.trim()
             ? { generalDir: parsed.generalDir }
             : {}),
-          ...(obsidianVaultPath ? { obsidianVaultPath } : {}),
-          ...(obsidianVaultName ? { obsidianVaultName } : {}),
+          ...readObsidianConfigOverrides(parsed),
         },
         created: false,
         configPath,
@@ -101,15 +105,12 @@ export async function loadOrCreateConfigWithStatus(
   }
 
   const detectedIp = detect();
-  const envVaultPath = process.env.SHELLGUI_OBSIDIAN_VAULT?.trim();
-  const envVaultName = process.env.SHELLGUI_OBSIDIAN_VAULT_NAME?.trim();
   const config: DaemonConfig = {
     host: process.env.SHELLGUI_HOST ?? detectedIp ?? '127.0.0.1',
     port: process.env.SHELLGUI_PORT ? Number(process.env.SHELLGUI_PORT) : 7890,
     authToken: crypto.randomBytes(32).toString('hex'),
     projectsRoot: process.env.SHELLGUI_PROJECTS_ROOT ?? '/home/francesco/Progetti',
-    ...(envVaultPath ? { obsidianVaultPath: envVaultPath } : {}),
-    ...(envVaultName ? { obsidianVaultName: envVaultName } : {}),
+    ...readObsidianConfigOverrides(),
   };
 
   await fs.mkdir(path.dirname(configPath), { recursive: true, mode: 0o700 });

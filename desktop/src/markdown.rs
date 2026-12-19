@@ -395,13 +395,21 @@ fn try_match_autolink(chars: &[char], start: usize) -> Option<usize> {
         }
         end += 1;
     }
-    while end > start + matched_len
-        && matches!(
-            chars[end - 1],
-            '.' | ',' | ';' | ':' | '!' | '?' | ')' | '>' | ']'
-        )
-    {
-        end -= 1;
+    while end > start + matched_len {
+        let last = chars[end - 1];
+        if last == ')' {
+            let slice = &chars[start..end];
+            let open_parens = slice.iter().filter(|&&c| c == '(').count();
+            let close_parens = slice.iter().filter(|&&c| c == ')').count();
+            if close_parens <= open_parens {
+                break;
+            }
+            end -= 1;
+        } else if matches!(last, '.' | ',' | ';' | ':' | '!' | '?' | '>' | ']') {
+            end -= 1;
+        } else {
+            break;
+        }
     }
     if end > start + matched_len {
         Some(end)
@@ -1142,13 +1150,14 @@ mod tests {
 
     #[test]
     fn bare_autolinks_strip_trailing_punctuation() {
-        let text = "Apri obsidian://open?vault=Obsidian%20Vault&file=test.md, poi (https://example.com/path?a=1).";
+        let text = "Apri obsidian://open?vault=Obsidian%20Vault&file=test.md, poi (https://example.com/path?a=1) e https://en.wikipedia.org/wiki/Foo_(bar).";
         let (job, links) = build_inline_job(text, 14.0, theme::TEXT_BODY);
-        assert_eq!(links.len(), 2);
+        assert_eq!(links.len(), 3);
 
         let chars: Vec<char> = job.text.chars().collect();
         let rendered0: String = chars[links[0].start_char..links[0].end_char].iter().collect();
         let rendered1: String = chars[links[1].start_char..links[1].end_char].iter().collect();
+        let rendered2: String = chars[links[2].start_char..links[2].end_char].iter().collect();
         assert_eq!(
             rendered0,
             "obsidian://open?vault=Obsidian%20Vault&file=test.md"
@@ -1156,6 +1165,8 @@ mod tests {
         assert_eq!(links[0].url, rendered0);
         assert_eq!(rendered1, "https://example.com/path?a=1");
         assert_eq!(links[1].url, rendered1);
+        assert_eq!(rendered2, "https://en.wikipedia.org/wiki/Foo_(bar)");
+        assert_eq!(links[2].url, rendered2);
     }
 
     #[test]

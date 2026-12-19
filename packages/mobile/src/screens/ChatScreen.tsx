@@ -10,7 +10,7 @@ import type {
 } from '@shellgui/shared';
 import { ArrowLeft, ArrowRight, Check, Copy, Plus, Terminal, WifiOff } from 'lucide-react';
 import type { ShellGuiClient, StreamConnectionStatus } from '../api/client';
-import { MessageBubble, copyText } from '../components/MessageBubble';
+import { MessageBubble, copyText, isLocalMarkdownLink } from '../components/MessageBubble';
 import { Composer, type QueuedComposerMessage } from '../components/Composer';
 import { ChatSettingsBar } from '../components/ChatSettingsBar';
 import { ChatQuotaPill } from '../components/QuotaStrip';
@@ -74,6 +74,29 @@ function settleRunningToolCalls(
       ),
     };
   });
+}
+
+function resolveLocalMarkdownHref(href: string, baseCwd?: string): string | null {
+  const trimmed = href.trim();
+  if (trimmed.toLowerCase().startsWith('file://') || trimmed.startsWith('/')) {
+    return trimmed;
+  }
+  if (!baseCwd) return null;
+
+  const hashIdx = trimmed.indexOf('#');
+  const relPart = hashIdx === -1 ? trimmed : trimmed.slice(0, hashIdx);
+  const fragment = hashIdx === -1 ? '' : trimmed.slice(hashIdx);
+
+  const stack = baseCwd.split('/').filter(Boolean);
+  for (const segment of relPart.split('/')) {
+    if (!segment || segment === '.') continue;
+    if (segment === '..') {
+      stack.pop();
+    } else {
+      stack.push(segment);
+    }
+  }
+  return `/${stack.join('/')}${fragment}`;
 }
 
 export function ChatScreen({
@@ -533,14 +556,19 @@ export function ChatScreen({
   };
 
   const handleOpenLink = (href: string) => {
-    if (href.toLowerCase().startsWith('obsidian://')) {
+    if (href.trim().toLowerCase().startsWith('obsidian://')) {
       window.location.href = href;
       return;
     }
-    if (href.toLowerCase().startsWith('file://') || /\.markdown?(?:#.*)?$/i.test(href)) {
+    if (isLocalMarkdownLink(href)) {
+      const targetPath = resolveLocalMarkdownHref(href, cwd);
+      if (!targetPath) {
+        setErrorBanner('Cannot resolve relative Markdown link without an active project directory');
+        return;
+      }
       setErrorBanner(null);
       void client
-        .openInObsidian(href, projectName)
+        .openInObsidian(targetPath, projectName)
         .then((res) => {
           window.location.href = res.uri;
         })

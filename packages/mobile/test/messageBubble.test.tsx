@@ -1,7 +1,11 @@
 import { describe, it, expect, vi } from 'vitest';
 import { render, screen, fireEvent } from '@testing-library/react';
 import type { ChatMessage } from '@shellgui/shared';
-import { MessageBubble, safeUrlTransform } from '../src/components/MessageBubble';
+import {
+  MessageBubble,
+  isLocalMarkdownLink,
+  safeUrlTransform,
+} from '../src/components/MessageBubble';
 
 function assistantMessage(text: string): ChatMessage {
   return {
@@ -13,13 +17,28 @@ function assistantMessage(text: string): ChatMessage {
 }
 
 describe('MessageBubble clickable Obsidian & markdown links', () => {
-  it('renders obsidian://, file://...md, and https:// links with preserved href and calls onOpenLink', () => {
+  it('classifies local markdown links correctly and excludes http(s), mailto, obsidian, and anchors', () => {
+    expect(isLocalMarkdownLink('/abs/path/plan.md')).toBe(true);
+    expect(isLocalMarkdownLink('/abs/path/plan.md#L10-L20')).toBe(true);
+    expect(isLocalMarkdownLink('./docs/guide.markdown#section')).toBe(true);
+    expect(isLocalMarkdownLink('file:///home/user/README.md')).toBe(true);
+    expect(isLocalMarkdownLink('file:///home/user/file.txt')).toBe(false);
+    expect(isLocalMarkdownLink('https://github.com/x/README.md')).toBe(false);
+    expect(isLocalMarkdownLink('http://example.com/plan.markdown#top')).toBe(false);
+    expect(isLocalMarkdownLink('mailto:user@example.com')).toBe(false);
+    expect(isLocalMarkdownLink('obsidian://open?vault=V&file=a.md')).toBe(false);
+    expect(isLocalMarkdownLink('#section.md')).toBe(false);
+  });
+
+  it('renders obsidian://, local .md/.markdown, and https:// links with proper behavior', () => {
     const onOpenLink = vi.fn();
     const md = [
       '[Vault Note](obsidian://open?vault=MyVault&file=Notes%2FPlan.md)',
       '[Local Doc](file:///home/user/Progetti/demo/README.md#L10-L20)',
+      '[Abs Plan](/abs/path/plan.md)',
       '[Relative Doc](./docs/guide.markdown#section)',
       '[Web Site](https://example.com)',
+      '[GitHub Readme](https://github.com/x/README.md)',
     ].join(' | ');
 
     render(<MessageBubble message={assistantMessage(md)} onOpenLink={onOpenLink} />);
@@ -44,6 +63,11 @@ describe('MessageBubble clickable Obsidian & markdown links', () => {
       'file:///home/user/Progetti/demo/README.md#L10-L20',
     );
 
+    const absLink = screen.getByRole('link', { name: 'Abs Plan' });
+    expect(absLink).toHaveAttribute('href', '/abs/path/plan.md');
+    fireEvent.click(absLink);
+    expect(onOpenLink).toHaveBeenCalledWith('/abs/path/plan.md');
+
     const relLink = screen.getByRole('link', { name: 'Relative Doc' });
     expect(relLink).toHaveAttribute('href', './docs/guide.markdown#section');
     fireEvent.click(relLink);
@@ -53,6 +77,14 @@ describe('MessageBubble clickable Obsidian & markdown links', () => {
     expect(webLink).toHaveAttribute('href', 'https://example.com');
     expect(webLink).toHaveAttribute('target', '_blank');
     expect(webLink).toHaveAttribute('rel', 'noopener noreferrer');
+
+    onOpenLink.mockClear();
+    const ghReadme = screen.getByRole('link', { name: 'GitHub Readme' });
+    expect(ghReadme).toHaveAttribute('href', 'https://github.com/x/README.md');
+    expect(ghReadme).toHaveAttribute('target', '_blank');
+    expect(ghReadme).toHaveAttribute('rel', 'noopener noreferrer');
+    fireEvent.click(ghReadme);
+    expect(onOpenLink).not.toHaveBeenCalled();
   });
 
   it('sanitizes javascript: and other unsafe URL schemes', () => {

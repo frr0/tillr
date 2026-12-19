@@ -49,7 +49,7 @@ describe('obsidian path normalization & vault resolution', () => {
     await fs.rm(tmpDir, { recursive: true, force: true });
   });
 
-  it('normalizes file:// URLs, strips fragments, and decodes percent-encoding', () => {
+  it('normalizes file:// URLs, strips fragments, and only percent-decodes file:// URIs', () => {
     expect(normalizeMarkdownPath('file:///home/user/My%20Notes/plan.md#L10-L20')).toBe(
       '/home/user/My Notes/plan.md',
     );
@@ -57,6 +57,7 @@ describe('obsidian path normalization & vault resolution', () => {
       '/tmp/test file.markdown',
     );
     expect(normalizeMarkdownPath('/home/user/doc.md#L5')).toBe('/home/user/doc.md');
+    expect(normalizeMarkdownPath('/home/user/100% plan.md#L2')).toBe('/home/user/100% plan.md');
   });
 
   it('resolves explicit vault path and name from config', async () => {
@@ -157,7 +158,7 @@ describe('obsidian path normalization & vault resolution', () => {
     );
   });
 
-  it('imports external markdown files into Progetti/<project>/ and encodes URI', async () => {
+  it('imports external markdown files preserving project-relative subpaths and encodes URI', async () => {
     const projectFile = path.join(projectsRoot, 'shellgui', 'docs', 'design plan.md');
     await fs.mkdir(path.dirname(projectFile), { recursive: true });
     await fs.writeFile(projectFile, '# Design');
@@ -174,19 +175,21 @@ describe('obsidian path normalization & vault resolution', () => {
 
     expect(res.imported).toBe(true);
     expect(res.vault).toBe('MyVault');
-    expect(res.vaultFile).toBe('Progetti/shellgui-app/design plan.md');
+    expect(res.vaultFile).toBe('Progetti/shellgui-app/docs/design plan.md');
     expect(res.uri).toBe(
-      `obsidian://open?vault=MyVault&file=${encodeURIComponent('Progetti/shellgui-app/design plan.md')}`,
+      `obsidian://open?vault=MyVault&file=${encodeURIComponent('Progetti/shellgui-app/docs/design plan.md')}`,
     );
 
     const copied = await fs.readFile(path.join(vaultDir, res.vaultFile), 'utf8');
     expect(copied).toBe('# Design');
   });
 
-  it('infers project folder from projectsRoot when project is omitted', async () => {
-    const projectFile = path.join(projectsRoot, 'demo-app', 'README.md');
-    await fs.mkdir(path.dirname(projectFile), { recursive: true });
-    await fs.writeFile(projectFile, '# Demo');
+  it('preserves project-relative subpaths so README.md and docs/README.md do not collide', async () => {
+    const rootReadme = path.join(projectsRoot, 'demo-app', 'README.md');
+    const docsReadme = path.join(projectsRoot, 'demo-app', 'docs', 'README.md');
+    await fs.mkdir(path.dirname(docsReadme), { recursive: true });
+    await fs.writeFile(rootReadme, '# Root README');
+    await fs.writeFile(docsReadme, '# Docs README');
 
     const config: DaemonConfig = {
       host: '127.0.0.1',
@@ -196,9 +199,80 @@ describe('obsidian path normalization & vault resolution', () => {
       obsidianVaultPath: vaultDir,
     };
 
-    const res = await openInObsidian({ path: projectFile }, config);
+    const resRoot = await openInObsidian({ path: rootReadme }, config);
+    const resDocs = await openInObsidian({ path: docsReadme }, config);
+
+    expect(resRoot.imported).toBe(true);
+    expect(resRoot.vaultFile).toBe('Progetti/demo-app/README.md');
+    expect(resDocs.imported).toBe(true);
+    expect(resDocs.vaultFile).toBe('Progetti/demo-app/docs/README.md');
+    expect(await fs.readFile(path.join(vaultDir, resRoot.vaultFile), 'utf8')).toBe('# Root README');
+    expect(await fs.readFile(path.join(vaultDir, resDocs.vaultFile), 'utf8')).toBe('# Docs README');
+  });
+
+  it('does not overwrite an existing vault file on re-click (preserves user edits)', async () => {
+    const sourceFile = path.join(projectsRoot, 'demo-app', 'notes.md');
+    await fs.mkdir(path.dirname(sourceFile), { recursive: true });
+    await fs.writeFile(sourceFile, '# Original');
+
+    const config: DaemonConfig = {
+      host: '127.0.0.1',
+      port: 0,
+      authToken: 'tok',
+      projectsRoot,
+      obsidianVaultPath: vaultDir,
+    };
+
+    const first = await openInObsidian({ path: sourceFile }, config);
+    expect(first.imported).toBe(true);
+
+    const destPath = path.join(vaultDir, first.vaultFile);
+    await fs.writeFile(destPath, '# Edited in Obsidian');
+    await fs.writeFile(sourceFile, '# Updated on disk');
+
+    const second = await openInObsidian({ path: sourceFile }, config);
+    expect(second.imported).toBe(false);
+    expect(second.vaultFile).toBe(first.vaultFile);
+    expect(second.uri).toBe(first.uri);
+    expect(await fs.readFile(destPath, 'utf8')).toBe('# Edited in Obsidian');
+  });
+
+  it('supports plain filesystem paths containing % without percent-decoding errors', async () => {
+    const percentFile = path.join(projectsRoot, 'demo-app', '100% plan.md');
+    await fs.mkdir(path.dirname(percentFile), { recursive: true });
+    await fs.writeFile(percentFile, '# 100%');
+
+    const config: DaemonConfig = {
+      host: '127.0.0.1',
+      port: 0,
+      authToken: 'tok',
+      projectsRoot,
+      obsidianVaultPath: vaultDir,
+    };
+
+    const res = await openInObsidian({ path: percentFile }, config);
     expect(res.imported).toBe(true);
-    expect(res.vaultFile).toBe('Progetti/demo-app/README.md');
+    expect(res.vaultFile).toBe('Progetti/demo-app/100% plan.md');
+  });
+
+  it('rejects a .md symlink whose resolved target is not a markdown file', async () => {
+    const secretFile = path.join(projectsRoot, 'demo-app', 'secret.env');
+    const symlinkFile = path.join(projectsRoot, 'demo-app', 'notes.md');
+    await fs.mkdir(path.dirname(secretFile), { recursive: true });
+    await fs.writeFile(secretFile, 'SECRET=123');
+    await fs.symlink(secretFile, symlinkFile);
+
+    const config: DaemonConfig = {
+      host: '127.0.0.1',
+      port: 0,
+      authToken: 'tok',
+      projectsRoot,
+      obsidianVaultPath: vaultDir,
+    };
+
+    await expect(openInObsidian({ path: symlinkFile }, config)).rejects.toBeInstanceOf(
+      ObsidianValidationError,
+    );
   });
 
   it('rejects non-markdown files, relative paths, missing files, and paths outside allowed dirs', async () => {
