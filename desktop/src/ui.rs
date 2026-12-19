@@ -1759,7 +1759,7 @@ fn draw_chat_messages(app: &mut HelmApp, ui: &mut Ui) {
                         let mut launch_empty_agent: Option<AgentType> = None;
 
                         let home_h_id = ui.make_persistent_id("home_content_height");
-                        let fallback_h = if app.show_home_options { 290.0 } else { 205.0 };
+                        let fallback_h = if app.show_home_options { 340.0 } else { 205.0 };
                         let cached_h = ui
                             .ctx()
                             .data(|d| d.get_temp::<f32>(home_h_id))
@@ -6284,80 +6284,499 @@ fn pill_button(ui: &mut Ui, label: &str, selected: bool) -> bool {
     resp.clicked()
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SelectorTone {
+    Neutral,
+    Accent,
+    Dim,
+}
+
+fn draw_toggle_switch(ui: &mut Ui, on: bool, tooltip: &str) -> egui::Response {
+    let desired = vec2(32.0, 18.0);
+    let (rect, resp) = ui.allocate_exact_size(desired, Sense::click());
+    let hovered = resp.hovered();
+    if hovered {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    if ui.is_rect_visible(rect) {
+        let how_on = ui.ctx().animate_bool_responsive(resp.id, on);
+        let radius = CornerRadius::same(theme::RADIUS_PILL);
+        let p = ui.painter();
+        if on {
+            let fill = if hovered {
+                theme::ACCENT_HOVER
+            } else {
+                theme::ACCENT
+            };
+            p.rect_filled(rect, radius, fill);
+        } else {
+            let stroke_col = if hovered {
+                theme::TEXT_DIM
+            } else {
+                theme::BORDER_STRONG
+            };
+            p.rect(
+                rect,
+                radius,
+                theme::BG_ELEVATED,
+                Stroke::new(1.0_f32, stroke_col),
+                egui::StrokeKind::Inside,
+            );
+        }
+        let knob_r = 6.5_f32;
+        let x_off = rect.left() + 9.0;
+        let x_on = rect.right() - 9.0;
+        let knob_x = egui::lerp(x_off..=x_on, how_on);
+        let knob_color = if on {
+            Color32::WHITE
+        } else if hovered {
+            theme::TEXT_BODY
+        } else {
+            theme::TEXT_MUTED
+        };
+        p.circle_filled(egui::pos2(knob_x, rect.center().y), knob_r, knob_color);
+    }
+    resp.on_hover_text(tooltip)
+}
+
+fn option_selector_pill(
+    ui: &mut Ui,
+    id: egui::Id,
+    label: &str,
+    tone: SelectorTone,
+    show_chevron: bool,
+    tooltip: &str,
+) -> egui::Response {
+    let hovered = ui.rect_contains_pointer(
+        ui.ctx()
+            .data(|d| d.get_temp::<egui::Rect>(id))
+            .unwrap_or(egui::Rect::NOTHING),
+    );
+    let (fill, stroke_col, text_col, icon_col) = match tone {
+        SelectorTone::Accent => (
+            theme::ACCENT_SOFT,
+            if hovered {
+                theme::ACCENT_HOVER
+            } else {
+                theme::ACCENT
+            },
+            theme::ACCENT,
+            theme::ACCENT,
+        ),
+        SelectorTone::Neutral => (
+            if hovered {
+                theme::BG_BASE
+            } else {
+                theme::BG_ELEVATED
+            },
+            if hovered {
+                theme::TEXT_DIM
+            } else {
+                theme::BORDER_STRONG
+            },
+            theme::TEXT_BODY,
+            theme::TEXT_MUTED,
+        ),
+        SelectorTone::Dim => (
+            if hovered {
+                theme::BG_ELEVATED
+            } else {
+                theme::BG_BASE
+            },
+            if hovered {
+                theme::BORDER_STRONG
+            } else {
+                theme::BORDER
+            },
+            theme::TEXT_MUTED,
+            theme::TEXT_DIM,
+        ),
+    };
+    let resp = egui::Frame::new()
+        .fill(fill)
+        .stroke(Stroke::new(1.0_f32, stroke_col))
+        .corner_radius(CornerRadius::same(theme::RADIUS_PILL))
+        .inner_margin(Margin::symmetric(10, 3))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                ui.add(
+                    egui::Label::new(RichText::new(label).size(11.0).strong().color(text_col))
+                        .wrap_mode(egui::TextWrapMode::Extend)
+                        .selectable(false),
+                );
+                if show_chevron {
+                    icons::draw_icon(ui, 10.0, icon_col, icons::paint_chevron_down);
+                }
+            });
+        })
+        .response
+        .interact(Sense::click())
+        .on_hover_text(tooltip);
+    ui.ctx().data_mut(|d| d.insert_temp(id, resp.rect));
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    resp
+}
+
 fn draw_launch_options_bar(
     ui: &mut Ui,
     agent: AgentType,
     opts: &mut LaunchOptions,
     open_extensions: &mut bool,
 ) {
+    let base_id = ui.id().with("launch_options_card");
     egui::Frame::new()
-        .fill(theme::BG_BASE)
+        .fill(theme::BG_SUBTLE)
         .stroke(Stroke::new(1.0_f32, theme::BORDER))
-        .corner_radius(CornerRadius::same(18))
-        .inner_margin(Margin::symmetric(12, 9))
+        .corner_radius(CornerRadius::same(16))
+        .inner_margin(Margin::symmetric(14, 12))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+
+            // Header row: Preset segmented control + Custom badge | Configure…
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
                 ui.add(
-                    egui::Label::new(RichText::new("Mode").size(11.0).color(theme::TEXT_DIM))
+                    egui::Label::new(RichText::new("Preset").size(11.0).color(theme::TEXT_MUTED))
                         .wrap_mode(egui::TextWrapMode::Extend)
                         .selectable(false),
                 );
-                if pill_button(ui, "Full", opts.preset == LaunchPreset::Full) {
-                    opts.apply_preset(LaunchPreset::Full);
-                }
-                if pill_button(ui, "Lite", opts.preset == LaunchPreset::Lite) {
-                    opts.apply_preset(LaunchPreset::Lite);
-                }
+
+                // Recessed segmented control (Full | Lite)
+                egui::Frame::new()
+                    .fill(theme::BG_BASE)
+                    .stroke(Stroke::new(1.0_f32, theme::BORDER))
+                    .corner_radius(CornerRadius::same(theme::RADIUS_PILL))
+                    .inner_margin(Margin::same(2))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 2.0;
+                            for preset in [LaunchPreset::Full, LaunchPreset::Lite] {
+                                let active = opts.preset == preset;
+                                let seg_id = base_id.with(("seg", preset.label()));
+                                let hovered = ui.rect_contains_pointer(
+                                    ui.ctx()
+                                        .data(|d| d.get_temp::<egui::Rect>(seg_id))
+                                        .unwrap_or(egui::Rect::NOTHING),
+                                );
+                                let fill = if active {
+                                    theme::ACCENT
+                                } else {
+                                    Color32::TRANSPARENT
+                                };
+                                let text_col = if active {
+                                    Color32::WHITE
+                                } else if hovered {
+                                    theme::TEXT_BODY
+                                } else {
+                                    theme::TEXT_MUTED
+                                };
+                                let resp = egui::Frame::new()
+                                    .fill(fill)
+                                    .corner_radius(CornerRadius::same(theme::RADIUS_PILL))
+                                    .inner_margin(Margin::symmetric(12, 3))
+                                    .show(ui, |ui| {
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(preset.label())
+                                                    .size(11.5)
+                                                    .strong()
+                                                    .color(text_col),
+                                            )
+                                            .wrap_mode(egui::TextWrapMode::Extend)
+                                            .selectable(false),
+                                        );
+                                    })
+                                    .response
+                                    .interact(Sense::click());
+                                ui.ctx().data_mut(|d| d.insert_temp(seg_id, resp.rect));
+                                if resp.hovered() {
+                                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                                }
+                                if resp.clicked() {
+                                    opts.apply_preset(preset);
+                                }
+                            }
+                        });
+                    });
+
                 if opts.preset == LaunchPreset::Custom {
-                    let _ = pill_button(ui, "Custom", true);
+                    egui::Frame::new()
+                        .fill(theme::ACCENT_SOFT)
+                        .stroke(Stroke::new(
+                            1.0_f32,
+                            theme::ACCENT.gamma_multiply(0.55),
+                        ))
+                        .corner_radius(CornerRadius::same(theme::RADIUS_PILL))
+                        .inner_margin(Margin::symmetric(8, 2))
+                        .show(ui, |ui| {
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new("Custom")
+                                        .size(10.5)
+                                        .strong()
+                                        .color(theme::ACCENT),
+                                )
+                                .wrap_mode(egui::TextWrapMode::Extend)
+                                .selectable(false),
+                            );
+                        });
                 }
 
-                ui.label(RichText::new("·").size(11.0).color(theme::TEXT_DIM));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let cfg_id = base_id.with("configure_btn");
+                    let hovered = ui.rect_contains_pointer(
+                        ui.ctx()
+                            .data(|d| d.get_temp::<egui::Rect>(cfg_id))
+                            .unwrap_or(egui::Rect::NOTHING),
+                    );
+                    let resp = egui::Frame::new()
+                        .fill(if hovered {
+                            theme::BG_ELEVATED
+                        } else {
+                            theme::BG_BASE
+                        })
+                        .stroke(Stroke::new(
+                            1.0_f32,
+                            if hovered {
+                                theme::BORDER_STRONG
+                            } else {
+                                theme::BORDER
+                            },
+                        ))
+                        .corner_radius(CornerRadius::same(theme::RADIUS_PILL))
+                        .inner_margin(Margin::symmetric(10, 3))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 4.0;
+                                icons::draw_icon(
+                                    ui,
+                                    11.5,
+                                    if hovered {
+                                        theme::TEXT_BODY
+                                    } else {
+                                        theme::TEXT_MUTED
+                                    },
+                                    icons::paint_settings,
+                                );
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new("Configure…").size(11.0).color(if hovered {
+                                            theme::TEXT_PRIMARY
+                                        } else {
+                                            theme::TEXT_BODY
+                                        }),
+                                    )
+                                    .wrap_mode(egui::TextWrapMode::Extend)
+                                    .selectable(false),
+                                );
+                            });
+                        })
+                        .response
+                        .interact(Sense::click())
+                        .on_hover_text("Configure MCP servers and extensions");
+                    ui.ctx().data_mut(|d| d.insert_temp(cfg_id, resp.rect));
+                    if resp.hovered() {
+                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                    }
+                    if resp.clicked() {
+                        *open_extensions = true;
+                    }
+                });
+            });
 
-                let effort = opts.effort_for(agent);
-                let effort_lbl = match effort {
-                    Some(e) => format!("Effort: {}", e.label()),
-                    None => "Effort: Auto".to_string(),
-                };
-                if pill_button(ui, &effort_lbl, effort.is_some())
-                    && !opts.efforts_for(agent).is_empty()
-                {
-                    opts.effort = EffortLevel::cycle_next(effort, opts.efforts_for(agent));
-                    opts.preset = LaunchPreset::Custom;
-                }
+            // Horizontal divider
+            ui.add_space(8.0);
+            let (div_rect, _) =
+                ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
+            ui.painter().hline(
+                div_rect.left()..=div_rect.right(),
+                div_rect.center().y,
+                Stroke::new(1.0_f32, theme::BORDER),
+            );
+            ui.add_space(8.0);
 
-                let skills_lbl = if opts.disable_skills {
-                    "Skills: Off"
-                } else {
-                    "Skills: On"
-                };
-                if pill_button(ui, skills_lbl, opts.disable_skills) {
-                    opts.disable_skills = !opts.disable_skills;
-                    opts.preset = LaunchPreset::Custom;
-                }
+            // 2x2 Settings Grid
+            let col_gap = 22.0_f32;
+            let col_w = ((ui.available_width() - col_gap) * 0.5).max(110.0);
 
-                if pill_button(ui, "Safe", opts.safe_mode) {
-                    opts.safe_mode = !opts.safe_mode;
-                    opts.preset = LaunchPreset::Custom;
-                }
+            // Row 1: Effort | Skills
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = col_gap;
 
-                let mcp_lbl = format!("MCP: {}", opts.mcp_summary());
-                let mcp_active = opts.mcp_mode != McpSelectionMode::Default;
-                if pill_button(ui, &mcp_lbl, mcp_active) {
-                    opts.mcp_mode = match opts.mcp_mode {
-                        McpSelectionMode::Default => McpSelectionMode::None,
-                        McpSelectionMode::None | McpSelectionMode::Custom(_) => {
-                            McpSelectionMode::Default
-                        }
-                    };
-                    opts.preset = LaunchPreset::Custom;
-                }
+                // Row 1, Col 1 — Effort
+                ui.allocate_ui_with_layout(
+                    vec2(col_w, 22.0),
+                    Layout::left_to_right(Align::Center),
+                    |ui| {
+                        ui.set_min_width(col_w);
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new("Effort").size(12.0).color(theme::TEXT_BODY),
+                            )
+                            .wrap_mode(egui::TextWrapMode::Extend)
+                            .selectable(false),
+                        );
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            let effort = opts.effort_for(agent);
+                            let effort_lbl = effort.map(|e| e.label()).unwrap_or("Auto");
+                            let tone = if effort.is_some() {
+                                SelectorTone::Accent
+                            } else {
+                                SelectorTone::Neutral
+                            };
+                            let resp = option_selector_pill(
+                                ui,
+                                base_id.with("effort_pill"),
+                                effort_lbl,
+                                tone,
+                                true,
+                                "Click to cycle reasoning effort",
+                            );
+                            if resp.clicked() && !opts.efforts_for(agent).is_empty() {
+                                opts.effort =
+                                    EffortLevel::cycle_next(effort, opts.efforts_for(agent));
+                                opts.preset = LaunchPreset::Custom;
+                            }
+                        });
+                    },
+                );
 
-                if pill_button(ui, "Configure...", false) {
-                    *open_extensions = true;
-                }
+                // Row 1, Col 2 — Skills
+                ui.allocate_ui_with_layout(
+                    vec2(col_w, 22.0),
+                    Layout::left_to_right(Align::Center),
+                    |ui| {
+                        ui.set_min_width(col_w);
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new("Skills").size(12.0).color(theme::TEXT_BODY),
+                            )
+                            .wrap_mode(egui::TextWrapMode::Extend)
+                            .selectable(false),
+                        );
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            ui.spacing_mut().item_spacing.x = 7.0;
+                            let skills_on = !opts.disable_skills;
+                            if draw_toggle_switch(
+                                ui,
+                                skills_on,
+                                "Enable or disable agent skills",
+                            )
+                            .clicked()
+                            {
+                                opts.disable_skills = !opts.disable_skills;
+                                opts.preset = LaunchPreset::Custom;
+                            }
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(if skills_on { "On" } else { "Off" })
+                                        .size(11.0)
+                                        .color(if skills_on {
+                                            theme::TEXT_MUTED
+                                        } else {
+                                            theme::TEXT_DIM
+                                        }),
+                                )
+                                .wrap_mode(egui::TextWrapMode::Extend)
+                                .selectable(false),
+                            );
+                        });
+                    },
+                );
+            });
+
+            ui.add_space(10.0);
+
+            // Row 2: MCP | Safe mode
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = col_gap;
+
+                // Row 2, Col 1 — MCP
+                ui.allocate_ui_with_layout(
+                    vec2(col_w, 22.0),
+                    Layout::left_to_right(Align::Center),
+                    |ui| {
+                        ui.set_min_width(col_w);
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new("MCP").size(12.0).color(theme::TEXT_BODY),
+                            )
+                            .wrap_mode(egui::TextWrapMode::Extend)
+                            .selectable(false),
+                        );
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            let mcp_lbl = opts.mcp_summary();
+                            let tone = match opts.mcp_mode {
+                                McpSelectionMode::Default => SelectorTone::Neutral,
+                                McpSelectionMode::None => SelectorTone::Dim,
+                                McpSelectionMode::Custom(_) => SelectorTone::Accent,
+                            };
+                            let resp = option_selector_pill(
+                                ui,
+                                base_id.with("mcp_pill"),
+                                &mcp_lbl,
+                                tone,
+                                false,
+                                "Click to toggle Default/Off, or use Configure… to pick servers",
+                            );
+                            if resp.clicked() {
+                                opts.mcp_mode = match opts.mcp_mode {
+                                    McpSelectionMode::Default => McpSelectionMode::None,
+                                    McpSelectionMode::None | McpSelectionMode::Custom(_) => {
+                                        McpSelectionMode::Default
+                                    }
+                                };
+                                opts.preset = LaunchPreset::Custom;
+                            }
+                        });
+                    },
+                );
+
+                // Row 2, Col 2 — Safe mode
+                ui.allocate_ui_with_layout(
+                    vec2(col_w, 22.0),
+                    Layout::left_to_right(Align::Center),
+                    |ui| {
+                        ui.set_min_width(col_w);
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new("Safe mode").size(12.0).color(theme::TEXT_BODY),
+                            )
+                            .wrap_mode(egui::TextWrapMode::Extend)
+                            .selectable(false),
+                        );
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            ui.spacing_mut().item_spacing.x = 7.0;
+                            let safe_on = opts.safe_mode;
+                            if draw_toggle_switch(
+                                ui,
+                                safe_on,
+                                "Restrict potentially destructive actions",
+                            )
+                            .clicked()
+                            {
+                                opts.safe_mode = !opts.safe_mode;
+                                opts.preset = LaunchPreset::Custom;
+                            }
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(if safe_on { "On" } else { "Off" })
+                                        .size(11.0)
+                                        .color(if safe_on {
+                                            theme::TEXT_MUTED
+                                        } else {
+                                            theme::TEXT_DIM
+                                        }),
+                                )
+                                .wrap_mode(egui::TextWrapMode::Extend)
+                                .selectable(false),
+                            );
+                        });
+                    },
+                );
             });
         });
 }
