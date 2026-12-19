@@ -206,6 +206,7 @@ fn handle_keyboard(app: &mut HelmApp, ctx: &egui::Context) {
     let mut toggle_right_sidebar = false;
     let mut toggle_terminal = false;
     let mut open_new = false;
+    let mut open_new_here = false;
     let mut open_palette = false;
     let mut open_model = false;
     let mut refresh = false;
@@ -321,7 +322,11 @@ fn handle_keyboard(app: &mut HelmApp, ctx: &egui::Context) {
             });
         }
         if i.modifiers.command && i.key_pressed(Key::N) {
-            open_new = true;
+            if i.modifiers.shift {
+                open_new_here = true;
+            } else {
+                open_new = true;
+            }
         }
         if i.modifiers.command && (i.key_pressed(Key::K) || i.key_pressed(Key::P)) {
             open_palette = true;
@@ -373,6 +378,10 @@ fn handle_keyboard(app: &mut HelmApp, ctx: &egui::Context) {
     }
     if toggle_right_sidebar && app.modal.is_none() {
         app.toggle_right_sidebar();
+        return;
+    }
+    if open_new_here {
+        app.new_chat_here();
         return;
     }
     if open_new {
@@ -744,6 +753,10 @@ fn handle_normal_key(app: &mut HelmApp, key: Key, mods: egui::Modifiers) {
     // Shift-modified global keys
     if no_ctrl_alt && mods.shift {
         match key {
+            Key::N => {
+                app.new_chat_here();
+                return;
+            }
             Key::Tab => {
                 app.focus = match app.focus {
                     Focus::Sidebar => {
@@ -1399,6 +1412,20 @@ fn draw_session_header(app: &mut HelmApp, ui: &mut Ui) {
                 }
 
                 draw_terminal_toggle_button(app, ui);
+
+                if icons::icon_button(
+                    ui,
+                    30.0,
+                    theme::BG_ELEVATED,
+                    "New chat here: same folder and agent (N / Ctrl+Shift+N)",
+                    icons::paint_plus,
+                    theme::TEXT_MUTED,
+                    theme::TEXT_PRIMARY,
+                )
+                .clicked()
+                {
+                    app.new_chat_here();
+                }
 
                 if !app.messages.is_empty() {
                     draw_handoff_button(app, ui, s.agent);
@@ -6111,6 +6138,7 @@ fn draw_modals(app: &mut HelmApp, ctx: &egui::Context) {
                         "ACTIONS",
                         &[
                             ("n / Ctrl+N", "New chat modal"),
+                            ("N / Ctrl+Shift+N", "New chat in the current folder"),
                             ("Ctrl+K / Ctrl+P", "Quick command palette"),
                             ("b / Ctrl+B / Alt+E", "Toggle sidebar"),
                             ("f", "Cycle agent filter (All / agy / claude)"),
