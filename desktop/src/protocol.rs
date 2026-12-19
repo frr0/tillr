@@ -12,11 +12,7 @@ pub enum AgentType {
 }
 
 /// All harnesses in the order shown in pickers.
-pub const AGENT_ORDER: [AgentType; 3] = [
-    AgentType::Agy,
-    AgentType::Claude,
-    AgentType::Opencode,
-];
+pub const AGENT_ORDER: [AgentType; 3] = [AgentType::Agy, AgentType::Claude, AgentType::Opencode];
 
 impl AgentType {
     pub fn as_str(&self) -> &'static str {

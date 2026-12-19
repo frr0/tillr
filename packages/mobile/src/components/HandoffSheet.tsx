@@ -143,7 +143,7 @@ export function HandoffSheet({
               rows={3}
               disabled={busy}
               placeholder="e.g. continue the task, run the tests…"
-              className="w-full resize-none rounded-xl bg-[#171715] border border-white/[0.08] px-3.5 py-2.5 text-sm text-[#f4f3ee] placeholder:text-zinc-600 focus:outline-none focus:border-[#d97757]/60"
+              className="w-full resize-none rounded-xl bg-[#171715] border border-white/[0.08] px-3.5 py-2.5 text-sm text-[#f4f3ee] placeholder:text-zinc-600 focus:outline-none focus:border-[#d97757]/60 disabled:opacity-50"
             />
           </section>
         </>

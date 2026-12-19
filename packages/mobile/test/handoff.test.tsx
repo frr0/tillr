@@ -117,7 +117,7 @@ describe('ChatScreen handoff', () => {
     // Only the other harnesses are listed, with their subscription subtitles.
     expect(screen.getByRole('button', { name: /^Antigravity,/ })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /^OpenCode,/ })).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: 'Claude Code' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /^Claude Code,/ })).not.toBeInTheDocument();
     expect(screen.getByText('Google Antigravity · Gemini subscription')).toBeInTheDocument();
     expect(screen.getByText('OpenCode free · GitHub Copilot')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Continue with agy' })).not.toBeInTheDocument();

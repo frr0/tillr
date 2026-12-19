@@ -3702,7 +3702,10 @@ mod tests {
             app.status_text,
             "Continuing chat with opencode (handoff from agy)..."
         );
-        let (prompt, _) = app.pending_initial_message.clone().expect("pending message");
+        let (prompt, _) = app
+            .pending_initial_message
+            .clone()
+            .expect("pending message");
         assert!(prompt.starts_with("[Handoff]"));
         assert!(prompt.contains("(agy)"));
         assert!(prompt.contains("## Last user request\n\nfix bug"));
@@ -3726,7 +3729,10 @@ mod tests {
             app.status_text,
             "Continuing chat with claude (handoff from agy)..."
         );
-        let (prompt, _) = app.pending_initial_message.clone().expect("pending message");
+        let (prompt, _) = app
+            .pending_initial_message
+            .clone()
+            .expect("pending message");
         assert!(prompt.contains("Briefly confirm what was being done"));
         assert!(prompt.ends_with("wait for my next request."));
         assert!(!prompt.contains("My next request:"));

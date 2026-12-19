@@ -1298,8 +1298,7 @@ fn agent_accent(agent: AgentType) -> Color32 {
 }
 
 /// "Continue with another subscription" pill: opens the two-step handoff modal.
-fn draw_handoff_button(app: &mut HelmApp, ui: &mut Ui, current: AgentType) {
-    let fg = agent_accent(current);
+fn draw_handoff_button(app: &mut HelmApp, ui: &mut Ui) {
     let resp = egui::Frame::new()
         .fill(theme::BG_ELEVATED)
         .stroke(Stroke::new(1.0_f32, theme::BORDER))
@@ -1308,9 +1307,7 @@ fn draw_handoff_button(app: &mut HelmApp, ui: &mut Ui, current: AgentType) {
         .show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 5.0;
-                icons::draw_icon(ui, 13.0, fg, |p, r, c| {
-                    icons::paint_agent_logo(current, p, r, c);
-                });
+                icons::draw_icon(ui, 13.0, theme::TEXT_BODY, icons::paint_swap);
                 ui.label(
                     RichText::new("Continue with another subscription")
                         .size(11.5)
@@ -1441,7 +1438,7 @@ fn draw_session_header(app: &mut HelmApp, ui: &mut Ui) {
                 }
 
                 if !app.messages.is_empty() {
-                    draw_handoff_button(app, ui, s.agent);
+                    draw_handoff_button(app, ui);
                 }
 
                 if !app.messages.is_empty() {
