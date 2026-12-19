@@ -88,6 +88,18 @@ pub struct NewChatModal {
     pub searching: bool,
 }
 
+/// Value of the picker entry that goes back to the agent's default model.
+const DEFAULT_MODEL_VALUE: &str = "";
+
+fn default_model_option() -> ModelOption {
+    ModelOption {
+        value: DEFAULT_MODEL_VALUE.to_string(),
+        label: "Default model".to_string(),
+        description: Some("Use the agent's default model".to_string()),
+        group: "Auto".to_string(),
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct ModelPickerModal {
     pub loading: bool,
@@ -1033,13 +1045,15 @@ impl App {
                             let current = self
                                 .active_session
                                 .as_ref()
-                                .and_then(|s| s.model.as_deref());
-                            if let Some(cur) = current
-                                && let Some(pos) = data.models.iter().position(|m| m.value == cur)
-                            {
-                                picker.selected = pos;
-                            }
-                            picker.models = data.models;
+                                .and_then(|s| s.model.as_deref())
+                                .unwrap_or(DEFAULT_MODEL_VALUE);
+                            picker.models = vec![default_model_option()];
+                            picker.models.extend(data.models);
+                            picker.selected = picker
+                                .models
+                                .iter()
+                                .position(|m| m.value == current)
+                                .unwrap_or(0);
                         }
                         Err(err) => {
                             picker.error = Some(err);
@@ -1975,10 +1989,11 @@ impl App {
                             && let Some(ref session) = self.active_session
                         {
                             let session_id = session.session_id.clone();
-                            let model = opt.value.clone();
+                            let model =
+                                (opt.value != DEFAULT_MODEL_VALUE).then(|| opt.value.clone());
                             let client = self.client.clone();
                             let tx = self.action_tx.clone();
-                            self.status_banner = format!("Switching model to {model}...");
+                            self.status_banner = format!("Switching model to {}...", opt.label);
                             tokio::spawn(async move {
                                 let res = client
                                     .update_session(

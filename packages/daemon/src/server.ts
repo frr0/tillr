@@ -633,8 +633,14 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
       if (body.model !== undefined && !(await modelService.isAvailable(body.agent, body.model))) {
         return reply.code(400).send({ error: `Model not available for ${body.agent}` });
       }
+      // Presets set an effort regardless of the model: fall back to its default when unsupported.
+      const dropEffort =
+        body.model !== undefined &&
+        body.effort !== undefined &&
+        !(await modelService.supportsEffort(body.agent, body.model, body.effort));
       const session = await sessionManager.createSession({
         ...(body as CreateSessionRequest),
+        ...(dropEffort ? { effort: undefined } : {}),
         cwd: validCwd,
       });
       return reply.code(201).send(session);
@@ -657,7 +663,7 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
     }
     const { model, chrome, effort, disableSkills, safeMode, enabledMcps } = body;
     const validEfforts: EffortLevel[] = ['low', 'medium', 'high', 'xhigh', 'max'];
-    if (model !== undefined && typeof model !== 'string') {
+    if (model !== undefined && model !== null && typeof model !== 'string') {
       return reply.code(400).send({ error: 'Invalid model' });
     }
     if (chrome !== undefined && typeof chrome !== 'boolean') {
@@ -681,17 +687,31 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
       return reply.code(400).send({ error: 'Invalid enabledMcps' });
     }
     try {
-      const agent = sessionManager.getAgent(id);
+      const current = sessionManager.getLaunchSettings(id);
+      const { agent } = current;
       if (chrome && agent !== 'claude') {
         return reply.code(400).send({ error: 'Chrome is only available for claude' });
       }
-      if (model !== undefined && !(await modelService.isAvailable(agent, model))) {
+      if (typeof model === 'string' && !(await modelService.isAvailable(agent, model))) {
         return reply.code(400).send({ error: `Model not available for ${agent}` });
+      }
+      let nextEffort = effort;
+      const nextModel = model === undefined ? current.model : model;
+      if (effort) {
+        if (nextModel && !(await modelService.supportsEffort(agent, nextModel, effort))) {
+          return reply.code(400).send({ error: `Effort ${effort} is not available for ${nextModel}` });
+        }
+      } else if (effort === undefined && model !== undefined && current.effort) {
+        // The effort chosen for the previous model may not exist on the new one.
+        const keep = nextModel
+          ? await modelService.supportsEffort(agent, nextModel, current.effort)
+          : ['low', 'medium', 'high'].includes(current.effort);
+        if (!keep) nextEffort = null;
       }
       return sessionManager.updateSession(id, {
         model,
         chrome,
-        effort,
+        effort: nextEffort,
         disableSkills,
         safeMode,
         enabledMcps,

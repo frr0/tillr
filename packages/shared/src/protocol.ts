@@ -133,7 +133,8 @@ export interface CreateSessionResponse {
 
 /** Settings that can change mid-chat; they apply from the next message. */
 export interface UpdateSessionRequest {
-  model?: string;
+  /** Pass null to go back to the agent's default model. */
+  model?: string | null;
   /** Claude only: connects the session to the Claude in Chrome extension. */
   chrome?: boolean;
   /** Pass null to reset to CLI default effort. */
@@ -158,6 +159,8 @@ export interface ModelOption {
   label: string;
   description?: string;
   group: string;
+  /** Effort levels the model accepts; empty = not configurable, undefined = unknown. */
+  efforts?: EffortLevel[];
 }
 
 export interface ModelsResponse {

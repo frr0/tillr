@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 import { render, screen, fireEvent } from '@testing-library/react';
-import type { AgentType } from '@shellgui/shared';
+import type { AgentType, EffortLevel } from '@shellgui/shared';
 import type { ShellGuiClient } from '../src/api/client';
 import { ChatSettingsBar } from '../src/components/ChatSettingsBar';
 
@@ -8,6 +8,7 @@ function setup(
   agent: AgentType,
   disabled = false,
   onSelectCommand?: (command: string, mode: 'send' | 'insert') => void,
+  initial: { initialModel?: string; initialEffort?: EffortLevel } = {},
 ) {
   const listModels = vi.fn().mockResolvedValue({
     agent,
@@ -33,6 +34,7 @@ function setup(
       disabled={disabled}
       onError={onError}
       onSelectCommand={onSelectCommand}
+      {...initial}
     />,
   );
   return { listModels, getExtensions, updateSession, onError };
@@ -50,6 +52,38 @@ describe('ChatSettingsBar', () => {
     expect(updateSession).toHaveBeenCalledWith('s1', { model: 'haiku' });
     expect(await screen.findByRole('button', { name: 'Model: Haiku 5.5' })).toBeInTheDocument();
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  });
+
+  it('goes back to the default model mid-chat', async () => {
+    const { updateSession } = setup('agy', false, undefined, { initialModel: 'helium' });
+    updateSession.mockResolvedValue({ chrome: false });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Model: helium' }));
+    fireEvent.click(await screen.findByRole('button', { name: /default model \(auto\)/i }));
+
+    expect(updateSession).toHaveBeenCalledWith('s1', { model: null });
+  });
+
+  it('cycles only the efforts offered by the selected model', async () => {
+    const { listModels, updateSession } = setup('agy', false, undefined, {
+      initialModel: 'helium',
+      initialEffort: 'high',
+    });
+    listModels.mockResolvedValue({
+      agent: 'agy',
+      models: [
+        { value: 'helium', label: 'Helium', group: 'Gemini', efforts: ['low', 'medium', 'high', 'xhigh'] },
+      ],
+    });
+    updateSession.mockResolvedValueOnce({ model: 'helium', chrome: false, effort: 'xhigh' });
+    fireEvent.click(screen.getByRole('button', { name: 'Effort: High' }));
+    const xhigh = await screen.findByRole('button', { name: 'Effort: XHigh' });
+    expect(updateSession).toHaveBeenLastCalledWith('s1', { effort: 'xhigh' });
+
+    await vi.waitFor(() => expect(xhigh).toBeEnabled());
+    updateSession.mockResolvedValueOnce({ model: 'helium', chrome: false });
+    fireEvent.click(xhigh);
+    await vi.waitFor(() => expect(updateSession).toHaveBeenLastCalledWith('s1', { effort: null }));
   });
 
   it('toggles Chrome for claude and keeps it off when the update fails', async () => {
