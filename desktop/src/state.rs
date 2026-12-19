@@ -1374,6 +1374,8 @@ impl HelmApp {
     }
 
     fn open_model_picker_for(&mut self, agent: AgentType, for_launch: bool) {
+        self.show_chat_options = false;
+        self.show_chat_commands = false;
         self.modal = Some(Modal::ModelPicker(ModelPickerModal {
             target_agent: agent,
             for_launch,
