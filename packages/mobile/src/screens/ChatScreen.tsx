@@ -53,6 +53,27 @@ function normalizeUserTextForDedup(text: string): string {
   return text.replace(/\n*\[Attached image:[^\]]*\]/g, '').trim();
 }
 
+function settleRunningToolCalls(
+  messages: ChatMessage[],
+  finalStatus: 'done' | 'error' = 'done',
+): ChatMessage[] {
+  const hasRunning = messages.some(
+    (m) => m.role === 'assistant' && m.toolCalls?.some((t) => t.status === 'running'),
+  );
+  if (!hasRunning) return messages;
+  return messages.map((m) => {
+    if (m.role !== 'assistant' || !m.toolCalls?.some((t) => t.status === 'running')) {
+      return m;
+    }
+    return {
+      ...m,
+      toolCalls: m.toolCalls.map((t) =>
+        t.status === 'running' ? { ...t, status: finalStatus } : t,
+      ),
+    };
+  });
+}
+
 export function ChatScreen({
   client,
   sessionId,
@@ -108,6 +129,7 @@ export function ChatScreen({
         runningRef.current = false;
         setRunning(false);
         setErrorBanner('Daemon restarted — go back and reopen the chat to resume.');
+        setMessages((prev) => settleRunningToolCalls(prev, 'done'));
       },
       onEvent: (seqEv: SequencedEvent) => {
         if (seqEv.seq <= lastSeqRef.current) return;
@@ -173,6 +195,8 @@ export function ChatScreen({
           if (ev.status === 'running') {
             setErrorBanner(null);
             latestAssistantTextRef.current = '';
+          } else {
+            setMessages((prev) => settleRunningToolCalls(prev, 'done'));
           }
           return;
         }
@@ -180,6 +204,7 @@ export function ChatScreen({
           runningRef.current = false;
           setRunning(false);
           setErrorBanner(ev.message);
+          setMessages((prev) => settleRunningToolCalls(prev, 'error'));
           return;
         }
         if (ev.type === 'turn_complete') {
@@ -187,25 +212,34 @@ export function ChatScreen({
           setRunning(false);
           startNewAssistantRef.current = true;
           onTurnComplete?.();
-          // Safety net: mark any still-running tool cards on the last assistant message as done
-          setMessages((prev) => {
-            const last = prev[prev.length - 1];
-            if (!last || last.role !== 'assistant' || !last.toolCalls?.some((t) => t.status === 'running')) {
-              return prev;
-            }
-            const next = [...prev];
-            next[next.length - 1] = {
-              ...last,
-              toolCalls: last.toolCalls.map((t) =>
-                t.status === 'running' ? { ...t, status: 'done' as const } : t,
-              ),
-            };
-            return next;
-          });
+          // Safety net: settle any still-running tool cards across assistant messages
+          setMessages((prev) => settleRunningToolCalls(prev, 'done'));
           return;
         }
 
         if (ev.type === 'session_started') return;
+
+        if (ev.type === 'tool_result') {
+          setMessages((prev) => {
+            for (let i = prev.length - 1; i >= 0; i--) {
+              const msg = prev[i];
+              if (msg.role !== 'assistant' || !msg.toolCalls) continue;
+              const idx = msg.toolCalls.findIndex((t) => t.id === ev.id);
+              if (idx === -1) continue;
+              const next = [...prev];
+              const nextTools = [...msg.toolCalls];
+              nextTools[idx] = {
+                ...nextTools[idx],
+                output: ev.output,
+                status: ev.isError ? 'error' : 'done',
+              };
+              next[i] = { ...msg, toolCalls: nextTools };
+              return next;
+            }
+            return prev;
+          });
+          return;
+        }
 
         // Decide outside the updater: React may run updaters lazily or twice, so they must not
         // read or mutate refs.
@@ -271,16 +305,6 @@ export function ChatScreen({
             });
             last.parts ??= last.text ? [{ type: 'text', text: last.text }] : [];
             last.parts.push({ type: 'tool', toolId: ev.id });
-          } else if (ev.type === 'tool_result') {
-            last.toolCalls ??= [];
-            const idx = last.toolCalls.findIndex((t) => t.id === ev.id);
-            if (idx !== -1) {
-              last.toolCalls[idx] = {
-                ...last.toolCalls[idx],
-                output: ev.output,
-                status: ev.isError ? 'error' : 'done',
-              };
-            }
           } else if (ev.type === 'question_options') {
             last.questionOptions = ev.options;
           }

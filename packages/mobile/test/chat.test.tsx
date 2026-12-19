@@ -521,4 +521,146 @@ describe('ChatScreen', () => {
 
     expect(mock.sendMessage).toHaveBeenCalledTimes(1);
   });
+
+  it('settles orphan running tool spinners on status_change idle (cancelled turn)', () => {
+    const mock = createMockClient();
+    const { container } = render(
+      <ChatScreen
+        client={mock.client}
+        sessionId="sess-1"
+        agent="agy"
+        projectName="shellgui"
+        title="Test chat"
+        initialMessages={[]}
+        onBack={() => {}}
+      />,
+    );
+
+    mock.emit({ seq: 1, timestamp: '2026-12-19T10:00:00Z', event: { type: 'status_change', status: 'running' } });
+    mock.emit({
+      seq: 2,
+      timestamp: '2026-12-19T10:00:01Z',
+      event: { type: 'tool_use', id: 'task-94', name: 'run_command', input: { CommandLine: 'gh pr create' } },
+    });
+    expect(container.querySelector('.animate-spin')).not.toBeNull();
+
+    // Cancelled turn emits status_change: idle without turn_complete or tool_result
+    mock.emit({ seq: 3, timestamp: '2026-12-19T10:00:02Z', event: { type: 'status_change', status: 'idle' } });
+    expect(container.querySelector('.animate-spin')).toBeNull();
+    expect(container.querySelector('.text-emerald-400')).not.toBeNull();
+  });
+
+  it('settles orphan running tool spinners on earlier assistant messages when turn_complete arrives after a user message', () => {
+    const mock = createMockClient();
+    const { container } = render(
+      <ChatScreen
+        client={mock.client}
+        sessionId="sess-1"
+        agent="agy"
+        projectName="shellgui"
+        title="Test chat"
+        initialMessages={[]}
+        onBack={() => {}}
+      />,
+    );
+
+    mock.emit({ seq: 1, timestamp: '2026-12-19T10:00:00Z', event: { type: 'status_change', status: 'running' } });
+    mock.emit({
+      seq: 2,
+      timestamp: '2026-12-19T10:00:01Z',
+      event: { type: 'tool_use', id: 'task-94', name: 'run_command', input: { CommandLine: 'gh pr create' } },
+    });
+    mock.emit({ seq: 3, timestamp: '2026-12-19T10:00:02Z', event: { type: 'user_message', text: 'follow-up' } });
+    expect(container.querySelector('.animate-spin')).not.toBeNull();
+
+    mock.emit({ seq: 4, timestamp: '2026-12-19T10:00:03Z', event: { type: 'turn_complete', conversationId: 'c-1' } });
+    expect(container.querySelector('.animate-spin')).toBeNull();
+    expect(container.querySelector('.text-emerald-400')).not.toBeNull();
+  });
+
+  it('settles orphan running tool spinners as error on error event', () => {
+    const mock = createMockClient();
+    const { container } = render(
+      <ChatScreen
+        client={mock.client}
+        sessionId="sess-1"
+        agent="agy"
+        projectName="shellgui"
+        title="Test chat"
+        initialMessages={[]}
+        onBack={() => {}}
+      />,
+    );
+
+    mock.emit({ seq: 1, timestamp: '2026-12-19T10:00:00Z', event: { type: 'status_change', status: 'running' } });
+    mock.emit({
+      seq: 2,
+      timestamp: '2026-12-19T10:00:01Z',
+      event: { type: 'tool_use', id: 'task-94', name: 'run_command', input: { CommandLine: 'gh pr create' } },
+    });
+    expect(container.querySelector('.animate-spin')).not.toBeNull();
+
+    mock.emit({ seq: 3, timestamp: '2026-12-19T10:00:02Z', event: { type: 'error', message: 'Process crashed' } });
+    expect(container.querySelector('.animate-spin')).toBeNull();
+    expect(container.querySelector('.text-red-400')).not.toBeNull();
+  });
+
+  it('settles orphan running tool spinners when daemon restarts (session lost)', () => {
+    const mock = createMockClient();
+    const { container } = render(
+      <ChatScreen
+        client={mock.client}
+        sessionId="sess-1"
+        agent="agy"
+        projectName="shellgui"
+        title="Test chat"
+        initialMessages={[]}
+        onBack={() => {}}
+      />,
+    );
+
+    mock.emit({ seq: 1, timestamp: '2026-12-19T10:00:00Z', event: { type: 'status_change', status: 'running' } });
+    mock.emit({
+      seq: 2,
+      timestamp: '2026-12-19T10:00:01Z',
+      event: { type: 'tool_use', id: 'task-94', name: 'run_command', input: { CommandLine: 'gh pr create' } },
+    });
+    expect(container.querySelector('.animate-spin')).not.toBeNull();
+
+    mock.triggerSessionLost();
+    expect(container.querySelector('.animate-spin')).toBeNull();
+    expect(container.querySelector('.text-emerald-400')).not.toBeNull();
+  });
+
+  it('attaches late tool_result to an earlier assistant message without creating an empty bubble', () => {
+    const mock = createMockClient();
+    const { container } = render(
+      <ChatScreen
+        client={mock.client}
+        sessionId="sess-1"
+        agent="agy"
+        projectName="shellgui"
+        title="Test chat"
+        initialMessages={[]}
+        onBack={() => {}}
+      />,
+    );
+
+    mock.emit({ seq: 1, timestamp: '2026-12-19T10:00:00Z', event: { type: 'status_change', status: 'running' } });
+    mock.emit({
+      seq: 2,
+      timestamp: '2026-12-19T10:00:01Z',
+      event: { type: 'tool_use', id: 'task-94', name: 'run_command', input: { CommandLine: 'gh pr create' } },
+    });
+    mock.emit({ seq: 3, timestamp: '2026-12-19T10:00:02Z', event: { type: 'user_message', text: 'status?' } });
+    mock.emit({
+      seq: 4,
+      timestamp: '2026-12-19T10:00:03Z',
+      event: { type: 'tool_result', id: 'task-94', output: 'https://github.com/org/repo/pull/18' },
+    });
+
+    expect(container.querySelector('.animate-spin')).toBeNull();
+    fireEvent.click(screen.getByText('run_command'));
+    expect(screen.getByText('https://github.com/org/repo/pull/18')).toBeInTheDocument();
+  });
 });
