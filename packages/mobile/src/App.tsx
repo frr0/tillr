@@ -22,7 +22,11 @@ import {
   dismissSyncedNotifications,
   initNotifications,
   isAppInForeground,
+  registerNotificationTapListener,
   showSyncedNotification,
+  startBackgroundNotificationService,
+  syncNotificationAppState,
+  type NotificationTapTarget,
 } from './notifications';
 
 interface ActiveChat {
@@ -57,9 +61,12 @@ export function App() {
   const [activeChat, setActiveChat] = useState<ActiveChat | null>(null);
   const [showDrawer, setShowDrawer] = useState(false);
   const [unreadNotifications, setUnreadNotifications] = useState<NotificationItem[]>([]);
+  const [pendingTapTarget, setPendingTapTarget] = useState<NotificationTapTarget | null>(null);
 
-  const stateRef = useRef({ activeChat, showSetup, showDrawer, client });
-  stateRef.current = { activeChat, showSetup, showDrawer, client };
+  const inForegroundRef = useRef(typeof document !== 'undefined' ? !document.hidden : true);
+  const tapRequestSeqRef = useRef(0);
+  const stateRef = useRef({ activeChat, showSetup, showDrawer, client, conversations });
+  stateRef.current = { activeChat, showSetup, showDrawer, client, conversations };
 
   useEffect(() => {
     initNotifications();
@@ -129,6 +136,150 @@ export function App() {
       handle?.remove().catch(() => {});
     };
   }, [refreshData]);
+
+  useEffect(() => {
+    if (config && client && !showSetup) {
+      void startBackgroundNotificationService(config);
+    }
+  }, [config, client, showSetup]);
+
+  useEffect(() => {
+    void syncNotificationAppState({
+      inForeground: inForegroundRef.current,
+      activeSessionId: activeChat?.sessionId ?? null,
+      activeConversationId: activeChat?.conversationId ?? null,
+    });
+  }, [activeChat?.sessionId, activeChat?.conversationId]);
+
+  useEffect(() => {
+    let cancelled = false;
+    let handle: { remove: () => Promise<void> } | null = null;
+    CapacitorApp.addListener('appStateChange', ({ isActive }) => {
+      inForegroundRef.current = isActive;
+      const { activeChat: chat, client: c, showSetup: setup } = stateRef.current;
+      void syncNotificationAppState({
+        inForeground: isActive,
+        activeSessionId: chat?.sessionId ?? null,
+        activeConversationId: chat?.conversationId ?? null,
+      });
+      if (isActive && c && !setup) {
+        refreshData(c);
+      }
+    })
+      .then((h) => {
+        if (cancelled) {
+          h.remove().catch(() => {});
+        } else {
+          handle = h;
+        }
+      })
+      .catch(() => {});
+
+    return () => {
+      cancelled = true;
+      handle?.remove().catch(() => {});
+    };
+  }, [refreshData]);
+
+  useEffect(() => {
+    return registerNotificationTapListener((target) => {
+      setPendingTapTarget(target);
+    });
+  }, []);
+
+  const openChatFromNotification = useCallback(
+    async (c: ShellGuiClient, target: NotificationTapTarget) => {
+      const seq = ++tapRequestSeqRef.current;
+      setShowDrawer(false);
+      setShowSetup(false);
+
+      const currentChat = stateRef.current.activeChat;
+      const viewingSameChat = Boolean(
+        currentChat &&
+          ((target.sessionId && currentChat.sessionId === target.sessionId) ||
+            (target.conversationId && currentChat.conversationId === target.conversationId)),
+      );
+      if (viewingSameChat) {
+        c.markNotificationsRead({
+          ids: target.notificationId ? [target.notificationId] : undefined,
+          conversationId: target.conversationId ?? currentChat?.conversationId,
+          sessionId: target.sessionId ?? currentChat?.sessionId,
+        }).catch(() => {});
+        return;
+      }
+
+      const fallbackTitle =
+        target.projectName || target.cwd.split('/').filter(Boolean).pop() || target.agent;
+
+      if (target.conversationId) {
+        const convId = target.conversationId;
+        setError(null);
+        try {
+          const [history, session] = await Promise.all([
+            c.getConversation(target.agent, convId),
+            c.createSession({
+              agent: target.agent,
+              cwd: target.cwd,
+              conversationId: convId,
+            }),
+          ]);
+          if (seq !== tapRequestSeqRef.current) return;
+          const matched = stateRef.current.conversations.find(
+            (conv) => conv.agent === target.agent && conv.id === convId,
+          );
+          setActiveChat({
+            sessionId: session.sessionId,
+            conversationId: convId,
+            agent: target.agent,
+            cwd: session.cwd,
+            title: matched?.title || fallbackTitle,
+            initialMessages: history,
+            initialSinceSeq: session.resumeFromSeq ?? 0,
+            initialQueuedMessages: session.queuedMessages,
+            model: session.model,
+            chrome: session.chrome,
+            effort: session.effort,
+            disableSkills: session.disableSkills,
+            enabledMcps: session.enabledMcps,
+          });
+          c.markNotificationsRead({
+            ids: target.notificationId ? [target.notificationId] : undefined,
+            conversationId: convId,
+            sessionId: session.sessionId,
+          }).catch(() => {});
+        } catch (err) {
+          if (seq !== tapRequestSeqRef.current) return;
+          setError((err as Error).message || 'Failed to open conversation');
+        }
+        return;
+      }
+
+      if (target.sessionId) {
+        const sessionId = target.sessionId;
+        setError(null);
+        setActiveChat({
+          sessionId,
+          agent: target.agent,
+          cwd: target.cwd,
+          title: fallbackTitle,
+          initialMessages: [],
+          initialSinceSeq: 0,
+        });
+        c.markNotificationsRead({
+          ids: target.notificationId ? [target.notificationId] : undefined,
+          sessionId,
+        }).catch(() => {});
+      }
+    },
+    [],
+  );
+
+  useEffect(() => {
+    if (!client || !pendingTapTarget) return;
+    const target = pendingTapTarget;
+    setPendingTapTarget(null);
+    void openChatFromNotification(client, target);
+  }, [client, pendingTapTarget, openChatFromNotification]);
 
   useEffect(() => {
     if (client && !showSetup) {
