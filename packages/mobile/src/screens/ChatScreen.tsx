@@ -33,6 +33,7 @@ interface ChatScreenProps {
   initialChrome?: boolean;
   initialEffort?: EffortLevel;
   initialDisableSkills?: boolean;
+  initialSafeMode?: boolean;
   initialEnabledMcps?: string[];
   quota?: AgentQuota | null;
   unreadCount?: number;
@@ -90,6 +91,7 @@ export function ChatScreen({
   initialChrome = false,
   initialEffort,
   initialDisableSkills = false,
+  initialSafeMode = false,
   initialEnabledMcps,
   quota = null,
   unreadCount = 0,
@@ -714,6 +716,7 @@ export function ChatScreen({
         initialChrome={initialChrome}
         initialEffort={initialEffort}
         initialDisableSkills={initialDisableSkills}
+        initialSafeMode={initialSafeMode}
         initialEnabledMcps={initialEnabledMcps}
         disabled={running}
         onError={setErrorBanner}

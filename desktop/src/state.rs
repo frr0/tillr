@@ -73,6 +73,7 @@ pub struct LaunchOptions {
     pub disable_skills: bool,
     pub safe_mode: bool,
     pub mcp_mode: McpSelectionMode,
+    pub permission_mode: Option<ClaudePermissionMode>,
     pub agy_model: Option<String>,
     pub agy_model_label: Option<String>,
     pub claude_model: Option<String>,
@@ -89,6 +90,7 @@ impl Default for LaunchOptions {
             disable_skills: false,
             safe_mode: false,
             mcp_mode: McpSelectionMode::Default,
+            permission_mode: None,
             agy_model: None,
             agy_model_label: None,
             claude_model: None,
@@ -170,6 +172,18 @@ impl LaunchOptions {
             }
             LaunchPreset::Custom => {}
         }
+    }
+
+    pub fn effective_permission_mode(&self) -> ClaudePermissionMode {
+        self.permission_mode.unwrap_or(ClaudePermissionMode::Auto)
+    }
+
+    pub fn set_permission_mode(&mut self, mode: ClaudePermissionMode) {
+        self.permission_mode = if mode == ClaudePermissionMode::Auto {
+            None
+        } else {
+            Some(mode)
+        };
     }
 
     pub fn to_enabled_mcps(&self) -> Option<Vec<String>> {
@@ -352,6 +366,18 @@ pub struct ExtensionsModal {
     pub agent: AgentType,
     pub toggling_id: Option<String>,
     pub error: Option<String>,
+    pub global_defaults_open: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct OptionsModal {
+    pub for_launch: bool,
+    pub global_defaults_open: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct CommandsModal {
+    pub for_launch: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -385,6 +411,8 @@ impl Default for SettingsSidebarState {
 pub enum Modal {
     NewChat(NewChatModal),
     ModelPicker(ModelPickerModal),
+    Options(OptionsModal),
+    Commands(CommandsModal),
     CommandPalette(CommandPaletteModal),
     Extensions(ExtensionsModal),
     QuotaDetail,
@@ -522,10 +550,6 @@ pub struct HelmApp {
     pub home_folder_search: String,
     pub home_folder_popup_was_open: bool,
     pub open_home_folder_popup: bool,
-    pub show_home_options: bool,
-    pub show_home_commands: bool,
-    pub show_chat_options: bool,
-    pub show_chat_commands: bool,
     pub extensions_loading_agy: bool,
     pub extensions_loading_claude: bool,
     pub extensions_toggling_id: Option<String>,
@@ -617,10 +641,6 @@ impl HelmApp {
             home_folder_search: String::new(),
             home_folder_popup_was_open: false,
             open_home_folder_popup: false,
-            show_home_options: false,
-            show_home_commands: false,
-            show_chat_options: false,
-            show_chat_commands: false,
             extensions_loading_agy: false,
             extensions_loading_claude: false,
             extensions_toggling_id: None,
@@ -1132,10 +1152,7 @@ impl HelmApp {
         self.expanded_tools.clear();
         self.start_new_assistant = true;
         self.scroll_to_bottom = true;
-        self.show_chat_options = false;
-        self.show_chat_commands = false;
-        self.show_home_options = false;
-        self.show_home_commands = false;
+        self.close_transient_modals();
         self.status_text = format!("Opening {} ({})...", conv.title, conv.agent.label());
 
         let client = self.client.clone();
@@ -1216,10 +1233,7 @@ impl HelmApp {
         self.expanded_tools.clear();
         self.start_new_assistant = true;
         self.scroll_to_bottom = true;
-        self.show_chat_options = false;
-        self.show_chat_commands = false;
-        self.show_home_options = false;
-        self.show_home_commands = false;
+        self.close_transient_modals();
         self.status_text = format!("Starting new {} session...", agent.label());
 
         let project_name = std::path::Path::new(&cwd)
@@ -1236,7 +1250,7 @@ impl HelmApp {
             cwd,
             conversation_id: None,
             permission_mode: if agent == AgentType::Claude {
-                permission_mode
+                permission_mode.or(self.launch_opts.permission_mode)
             } else {
                 None
             },
@@ -1313,10 +1327,6 @@ impl HelmApp {
         self.modal = None;
         self.home_folder_search.clear();
         self.open_home_folder_popup = false;
-        self.show_chat_options = false;
-        self.show_chat_commands = false;
-        self.show_home_options = false;
-        self.show_home_commands = false;
         self.status_text = "Ready".to_string();
     }
 
@@ -1338,11 +1348,15 @@ impl HelmApp {
             .as_ref()
             .map(|s| s.agent)
             .unwrap_or(AgentType::Agy);
+        let perm_idx = ClaudePermissionMode::ALL
+            .iter()
+            .position(|p| *p == self.launch_opts.effective_permission_mode())
+            .unwrap_or(0);
         self.modal = Some(Modal::NewChat(NewChatModal {
             agent: default_agent,
             project_idx: default_idx,
             selected_path: entries.get(default_idx).map(|e| e.path.to_string()),
-            permission_idx: 0,
+            permission_idx: perm_idx,
             query: String::new(),
             focus_search: true,
         }));
@@ -1374,8 +1388,6 @@ impl HelmApp {
     }
 
     fn open_model_picker_for(&mut self, agent: AgentType, for_launch: bool) {
-        self.show_chat_options = false;
-        self.show_chat_commands = false;
         self.modal = Some(Modal::ModelPicker(ModelPickerModal {
             target_agent: agent,
             for_launch,
@@ -1462,12 +1474,51 @@ impl HelmApp {
         });
     }
 
+    pub fn close_transient_modals(&mut self) {
+        if matches!(self.modal, Some(Modal::Options(_) | Modal::Commands(_))) {
+            self.modal = None;
+        }
+    }
+
+    pub fn open_options_modal(&mut self, for_launch: bool) {
+        let actual_for_launch = for_launch || self.active_session.is_none();
+        let agent = if actual_for_launch {
+            self.home_agent
+        } else {
+            self.active_session
+                .as_ref()
+                .map(|s| s.agent)
+                .unwrap_or(self.home_agent)
+        };
+        self.modal = Some(Modal::Options(OptionsModal {
+            for_launch: actual_for_launch,
+            global_defaults_open: false,
+        }));
+        self.ensure_extensions_loaded(agent);
+    }
+
+    pub fn open_commands_modal(&mut self, for_launch: bool) {
+        let actual_for_launch = for_launch || self.active_session.is_none();
+        self.modal = Some(Modal::Commands(CommandsModal {
+            for_launch: actual_for_launch,
+        }));
+    }
+
+    pub fn is_options_modal_open(&self, for_launch: bool) -> bool {
+        matches!(self.modal, Some(Modal::Options(ref m)) if m.for_launch == for_launch)
+    }
+
+    pub fn is_commands_modal_open(&self, for_launch: bool) -> bool {
+        matches!(self.modal, Some(Modal::Commands(ref m)) if m.for_launch == for_launch)
+    }
+
     pub fn open_extensions_modal(&mut self, agent: AgentType) {
         self.set_extensions_error(agent, None);
         self.modal = Some(Modal::Extensions(ExtensionsModal {
             agent,
             toggling_id: self.extensions_toggling_id.clone(),
             error: None,
+            global_defaults_open: true,
         }));
         self.fetch_extensions(agent);
     }
@@ -1643,8 +1694,9 @@ impl HelmApp {
     }
 
     pub fn run_quick_command(&mut self, cmd: &crate::commands::QuickCommand) {
-        self.show_chat_commands = false;
-        self.show_home_commands = false;
+        if matches!(self.modal, Some(Modal::Commands(_))) {
+            self.modal = None;
+        }
 
         match cmd.mode {
             crate::commands::CommandMode::Insert => {
@@ -1863,7 +1915,9 @@ impl HelmApp {
             self.status_text = "Select agy or claude to start a new chat first".to_string();
             return;
         };
-        self.show_chat_options = false;
+        if matches!(self.modal, Some(Modal::Options(_))) {
+            self.modal = None;
+        }
         if let Some(last) = self.messages.last_mut() {
             last.question_options = None;
         }
@@ -4377,10 +4431,11 @@ mod tests {
             .iter()
             .find(|c| c.id == "plan")
             .unwrap();
-        app.show_home_commands = true;
+        app.open_commands_modal(true);
         app.composer = "refactor ui".into();
         app.run_quick_command(plan_cmd);
-        assert!(!app.show_home_commands);
+        assert!(!app.is_commands_modal_open(true));
+        assert!(app.modal.is_none());
         assert_eq!(app.composer, "/plan refactor ui");
         assert!(app.focus_composer);
         assert!(app.composer_cursor_to_end);
@@ -4400,9 +4455,10 @@ mod tests {
         app.pending_images = vec![(draft_img.clone(), 4)];
         app.focus_composer = false;
         app.composer_cursor_to_end = false;
-        app.show_home_commands = true;
+        app.open_commands_modal(true);
         app.run_quick_command(compact_cmd);
-        assert!(!app.show_home_commands);
+        assert!(!app.is_commands_modal_open(true));
+        assert!(app.modal.is_none());
         assert_eq!(app.composer, "/compact");
         assert_eq!(app.pending_images.len(), 1);
         assert_eq!(app.pending_images[0].0.name, draft_img.name);
@@ -4431,11 +4487,11 @@ mod tests {
         app.composer = "keep my draft".into();
         app.focus_composer = false;
         app.composer_cursor_to_end = false;
-        app.show_chat_commands = true;
-        app.show_chat_options = true;
+        app.open_commands_modal(false);
+        assert!(app.is_commands_modal_open(false));
         app.run_quick_command(compact_cmd);
-        assert!(!app.show_chat_commands);
-        assert!(!app.show_chat_options);
+        assert!(!app.is_commands_modal_open(false));
+        assert!(app.modal.is_none());
         assert_eq!(app.composer, "keep my draft");
         assert_eq!(app.pending_images.len(), 1);
         assert_eq!(app.pending_images[0].0.name, draft_img.name);
@@ -4449,9 +4505,9 @@ mod tests {
         app.composer.clear();
         app.focus_composer = false;
         app.composer_cursor_to_end = false;
-        app.show_chat_commands = true;
+        app.open_commands_modal(false);
         app.run_quick_command(compact_cmd);
-        assert!(!app.show_chat_commands);
+        assert!(!app.is_commands_modal_open(false));
         assert_eq!(app.composer, "/compact");
         assert!(app.focus_composer);
         assert!(app.composer_cursor_to_end);
@@ -4466,23 +4522,65 @@ mod tests {
         app.composer.clear();
         app.focus_composer = false;
         app.composer_cursor_to_end = false;
-        app.show_chat_commands = true;
+        app.open_commands_modal(false);
         app.run_quick_command(compact_cmd);
-        assert!(!app.show_chat_commands);
+        assert!(!app.is_commands_modal_open(false));
         assert_eq!(app.composer, "/compact");
         assert!(app.focus_composer);
         assert!(app.composer_cursor_to_end);
         app.queued_messages.clear();
 
-        // Returning home resets both chat and home panel toggles.
-        app.show_chat_commands = true;
-        app.show_chat_options = true;
-        app.show_home_commands = true;
-        app.show_home_options = true;
+        // Mutual exclusion & Global defaults reset on reopen.
+        app.open_options_modal(false);
+        assert!(app.is_options_modal_open(false));
+        if let Some(Modal::Options(ref mut m)) = app.modal {
+            assert!(!m.global_defaults_open);
+            m.global_defaults_open = true;
+        } else {
+            panic!("expected Options modal");
+        }
+        app.open_commands_modal(false);
+        assert!(!app.is_options_modal_open(false));
+        assert!(app.is_commands_modal_open(false));
+        app.open_model_picker();
+        assert!(!app.is_commands_modal_open(false));
+        assert!(matches!(app.modal, Some(Modal::ModelPicker(_))));
+        app.open_options_modal(false);
+        assert!(app.is_options_modal_open(false));
+        if let Some(Modal::Options(ref m)) = app.modal {
+            assert!(!m.global_defaults_open);
+        } else {
+            panic!("expected Options modal");
+        }
+
+        // Sending a message closes Options modal.
+        app.send_text_and_images("hello".into(), None);
+        assert!(!app.is_options_modal_open(false));
+
+        // Returning home resets any open modal.
+        app.open_options_modal(true);
+        assert!(app.is_options_modal_open(true));
         app.go_home();
-        assert!(!app.show_chat_commands);
-        assert!(!app.show_chat_options);
-        assert!(!app.show_home_commands);
-        assert!(!app.show_home_options);
+        assert!(app.modal.is_none());
+    }
+
+    #[test]
+    fn launch_options_permission_mode_normalizes_and_survives_presets() {
+        let mut opts = LaunchOptions::default();
+        assert_eq!(opts.permission_mode, None);
+        assert_eq!(opts.effective_permission_mode(), ClaudePermissionMode::Auto);
+
+        opts.set_permission_mode(ClaudePermissionMode::Plan);
+        assert_eq!(opts.permission_mode, Some(ClaudePermissionMode::Plan));
+        assert_eq!(opts.effective_permission_mode(), ClaudePermissionMode::Plan);
+
+        opts.apply_preset(LaunchPreset::Lite);
+        assert_eq!(opts.permission_mode, Some(ClaudePermissionMode::Plan));
+        opts.apply_preset(LaunchPreset::Full);
+        assert_eq!(opts.permission_mode, Some(ClaudePermissionMode::Plan));
+
+        opts.set_permission_mode(ClaudePermissionMode::Auto);
+        assert_eq!(opts.permission_mode, None);
+        assert_eq!(opts.effective_permission_mode(), ClaudePermissionMode::Auto);
     }
 }

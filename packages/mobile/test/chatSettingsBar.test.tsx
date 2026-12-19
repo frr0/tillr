@@ -8,7 +8,7 @@ function setup(
   agent: AgentType,
   disabled = false,
   onSelectCommand?: (command: string, mode: 'send' | 'insert') => void,
-  initial: { initialModel?: string; initialEffort?: EffortLevel } = {},
+  initial: { initialModel?: string; initialEffort?: EffortLevel; initialSafeMode?: boolean } = {},
 ) {
   const listModels = vi.fn().mockResolvedValue({
     agent,
@@ -21,13 +21,21 @@ function setup(
       { id: 'github', name: 'github', enabled: true },
       { id: 'memory', name: 'memory', enabled: false },
     ],
-    plugins: [],
+    plugins: [{ id: 'p1', name: 'Sample plugin', enabled: true }],
+  });
+  const toggleExtension = vi.fn().mockResolvedValue({
+    agent,
+    mcps: [
+      { id: 'github', name: 'github', enabled: true },
+      { id: 'memory', name: 'memory', enabled: true },
+    ],
+    plugins: [{ id: 'p1', name: 'Sample plugin', enabled: true }],
   });
   const updateSession = vi.fn();
   const onError = vi.fn();
-  render(
+  const result = render(
     <ChatSettingsBar
-      client={{ listModels, getExtensions, updateSession } as unknown as ShellGuiClient}
+      client={{ listModels, getExtensions, toggleExtension, updateSession } as unknown as ShellGuiClient}
       sessionId="s1"
       agent={agent}
       initialChrome={false}
@@ -37,7 +45,7 @@ function setup(
       {...initial}
     />,
   );
-  return { listModels, getExtensions, updateSession, onError };
+  return { listModels, getExtensions, toggleExtension, updateSession, onError, ...result };
 }
 
 describe('ChatSettingsBar', () => {
@@ -113,11 +121,12 @@ describe('ChatSettingsBar', () => {
     await vi.waitFor(() => expect(updateSession).toHaveBeenLastCalledWith('s1', { effort: null }));
   });
 
-  it('toggles Chrome inside Options for claude and keeps it off when the update fails', async () => {
+  it('toggles Chrome inside Options for claude (and hides Permission mode) and keeps it off when update fails', async () => {
     const { updateSession, onError } = setup('claude');
     fireEvent.click(screen.getByRole('button', { name: 'Options' }));
     const optionsDialog = await screen.findByRole('dialog', { name: 'Options' });
     const toggle = within(optionsDialog).getByRole('switch', { name: 'Chrome' });
+    expect(within(optionsDialog).queryByRole('group', { name: 'Permission mode' })).not.toBeInTheDocument();
 
     updateSession.mockRejectedValueOnce(new Error('busy'));
     fireEvent.click(toggle);
@@ -135,36 +144,50 @@ describe('ChatSettingsBar', () => {
     expect(screen.getByRole('button', { name: 'Options, 1 override' })).toBeInTheDocument();
   });
 
-  it('hides Chrome for agy and locks Model and Options while a turn runs', () => {
-    setup('agy', true);
+  it('hides Chrome for agy and locks Model and Options while a turn runs (and allows closing an open sheet)', async () => {
+    const { rerender, listModels, getExtensions, toggleExtension, updateSession, onError } = setup('agy', false);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Options' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Options' });
+    expect(within(dialog).queryByRole('switch', { name: 'Chrome' })).not.toBeInTheDocument();
+
+    // Turn starts running while Options sheet is open -> controls lock, Close still works
+    rerender(
+      <ChatSettingsBar
+        client={{ listModels, getExtensions, toggleExtension, updateSession } as unknown as ShellGuiClient}
+        sessionId="s1"
+        agent="agy"
+        initialChrome={false}
+        disabled={true}
+        onError={onError}
+      />,
+    );
+
     expect(screen.getByRole('button', { name: /auto model/i })).toBeDisabled();
     expect(screen.getByRole('button', { name: 'Options' })).toBeDisabled();
-    expect(screen.queryByRole('switch', { name: 'Chrome' })).not.toBeInTheDocument();
+    expect(within(dialog).getByRole('button', { name: 'Full' })).toBeDisabled();
+    expect(within(dialog).getByRole('button', { name: 'Lite' })).toBeDisabled();
+    expect(within(dialog).getByRole('switch', { name: 'Skills' })).toBeDisabled();
+    expect(within(dialog).getByRole('switch', { name: 'Safe mode' })).toBeDisabled();
+    expect(within(dialog).getByRole('button', { name: 'Off' })).toBeDisabled();
+
+    const closeBtn = within(dialog).getByRole('button', { name: 'Close' });
+    expect(closeBtn).toBeEnabled();
+    fireEvent.click(closeBtn);
+    expect(screen.queryByRole('dialog', { name: 'Options' })).not.toBeInTheDocument();
   });
 
-  it('cycles effort, toggles skills, and configures MCP (including custom) in the unified Options sheet', async () => {
+  it('applies Preset, Effort, Skills, Safe mode, and MCP chips immediately without an Apply button', async () => {
     const { getExtensions, updateSession } = setup('agy');
 
     fireEvent.click(screen.getByRole('button', { name: 'Options' }));
     const optionsDialog = await screen.findByRole('dialog', { name: 'Options' });
     expect(getExtensions).toHaveBeenCalledWith('agy');
+    expect(within(optionsDialog).queryByRole('button', { name: /^apply$/i })).not.toBeInTheDocument();
+    expect(within(optionsDialog).queryByRole('button', { name: /^mcp:/i })).not.toBeInTheDocument();
     expect(within(optionsDialog).queryByRole('switch', { name: 'Chrome' })).not.toBeInTheDocument();
 
-    updateSession.mockResolvedValueOnce({ chrome: false, effort: 'low', disableSkills: false, safeMode: false });
-    fireEvent.click(within(optionsDialog).getByRole('button', { name: /effort: auto/i }));
-    expect(updateSession).toHaveBeenLastCalledWith('s1', { effort: 'low' });
-    expect(await within(optionsDialog).findByRole('button', { name: /effort: low/i })).toBeInTheDocument();
-
-    updateSession.mockResolvedValueOnce({ chrome: false, effort: 'low', disableSkills: true, safeMode: false });
-    fireEvent.click(within(optionsDialog).getByRole('button', { name: /skills: on/i }));
-    expect(updateSession).toHaveBeenLastCalledWith('s1', { disableSkills: true });
-    expect(await within(optionsDialog).findByRole('button', { name: /skills: off/i })).toBeInTheDocument();
-
-    // Apply is disabled until the MCP draft changes
-    const applyBtn = within(optionsDialog).getByRole('button', { name: /^apply$/i });
-    expect(applyBtn).toBeDisabled();
-
-    // Switch MCP to Off and Apply -> closes the Options sheet on success
+    // Lite preset applies effort/skills/safeMode/enabledMcps in one call
     updateSession.mockResolvedValueOnce({
       chrome: false,
       effort: 'low',
@@ -172,41 +195,127 @@ describe('ChatSettingsBar', () => {
       safeMode: false,
       enabledMcps: [],
     });
-    fireEvent.click(within(optionsDialog).getByRole('button', { name: /^off$/i }));
-    expect(applyBtn).toBeEnabled();
-    fireEvent.click(applyBtn);
-    expect(updateSession).toHaveBeenLastCalledWith('s1', { enabledMcps: [] });
-    await vi.waitFor(() => expect(screen.queryByRole('dialog', { name: 'Options' })).not.toBeInTheDocument());
+    fireEvent.click(within(optionsDialog).getByRole('button', { name: 'Lite' }));
+    expect(updateSession).toHaveBeenLastCalledWith('s1', {
+      effort: 'low',
+      disableSkills: true,
+      safeMode: false,
+      enabledMcps: [],
+    });
+    await vi.waitFor(() =>
+      expect(within(optionsDialog).getByRole('button', { name: 'Lite' })).toHaveAttribute('aria-pressed', 'true'),
+    );
 
-    // Reopen Options: trigger reflects 3 overrides, MCP shows Off, Apply is disabled again
-    const optionsTrigger = screen.getByRole('button', { name: 'Options, 3 overrides' });
-    expect(optionsTrigger).toHaveTextContent('3');
-    fireEvent.click(optionsTrigger);
-    const reopened = await screen.findByRole('dialog', { name: 'Options' });
-    expect(within(reopened).getByText('MCP: Off')).toBeInTheDocument();
-    expect(within(reopened).getByRole('button', { name: /^apply$/i })).toBeDisabled();
-
-    // Switch MCP to Custom, toggle a server, and Apply -> closes sheet on success
+    // Safe mode switch updates immediately and derives Custom preset
     updateSession.mockResolvedValueOnce({
       chrome: false,
       effort: 'low',
       disableSkills: true,
-      safeMode: false,
-      enabledMcps: ['github', 'memory'],
+      safeMode: true,
+      enabledMcps: [],
     });
-    fireEvent.click(within(reopened).getByRole('button', { name: /^custom$/i }));
-    const memoryRow = await within(reopened).findByRole('button', { name: 'memory' });
-    fireEvent.click(memoryRow);
-    const reopenedApply = within(reopened).getByRole('button', { name: /^apply$/i });
-    expect(reopenedApply).toBeEnabled();
-    fireEvent.click(reopenedApply);
-    expect(updateSession).toHaveBeenLastCalledWith('s1', { enabledMcps: ['github', 'memory'] });
-    await vi.waitFor(() => expect(screen.queryByRole('dialog', { name: 'Options' })).not.toBeInTheDocument());
+    fireEvent.click(within(optionsDialog).getByRole('switch', { name: 'Safe mode' }));
+    expect(updateSession).toHaveBeenLastCalledWith('s1', { safeMode: true });
+    expect(await within(optionsDialog).findByText('Custom')).toBeInTheDocument();
 
-    // Reopen to verify saved custom count
-    fireEvent.click(screen.getByRole('button', { name: 'Options, 3 overrides' }));
-    const thirdOpen = await screen.findByRole('dialog', { name: 'Options' });
-    expect(within(thirdOpen).getByText('MCP: 2')).toBeInTheDocument();
+    // Clicking an MCP chip applies immediately without needing an Apply button
+    const memoryChip = await within(optionsDialog).findByRole('button', { name: 'memory' });
+    updateSession.mockResolvedValueOnce({
+      chrome: false,
+      effort: 'low',
+      disableSkills: true,
+      safeMode: true,
+      enabledMcps: ['memory'],
+    });
+    fireEvent.click(memoryChip);
+    expect(updateSession).toHaveBeenLastCalledWith('s1', { enabledMcps: ['memory'] });
+    expect(await within(optionsDialog).findByText('1 selected')).toBeInTheDocument();
+
+    // Trigger badge counts effort + skills + safeMode + enabledMcps = 4 overrides
+    expect(screen.getByRole('button', { name: 'Options, 4 overrides' })).toHaveTextContent('4');
+
+    // Clicking Default clears session MCP override immediately
+    updateSession.mockResolvedValueOnce({
+      chrome: false,
+      effort: 'low',
+      disableSkills: true,
+      safeMode: true,
+      enabledMcps: undefined,
+    });
+    fireEvent.click(within(optionsDialog).getByRole('button', { name: 'Default' }));
+    expect(updateSession).toHaveBeenLastCalledWith('s1', { enabledMcps: null });
+    await vi.waitFor(() =>
+      expect(within(optionsDialog).getByRole('button', { name: 'Default' })).toHaveAttribute('aria-pressed', 'true'),
+    );
+
+    // Full preset resets everything cleanly
+    updateSession.mockResolvedValueOnce({
+      chrome: false,
+      effort: undefined,
+      disableSkills: false,
+      safeMode: false,
+      enabledMcps: undefined,
+    });
+    fireEvent.click(within(optionsDialog).getByRole('button', { name: 'Full' }));
+    expect(updateSession).toHaveBeenLastCalledWith('s1', {
+      effort: null,
+      disableSkills: false,
+      safeMode: false,
+      enabledMcps: null,
+    });
+    await vi.waitFor(() =>
+      expect(within(optionsDialog).getByRole('button', { name: 'Full' })).toHaveAttribute('aria-pressed', 'true'),
+    );
+    expect(within(optionsDialog).queryByText('Custom')).not.toBeInTheDocument();
+  });
+
+  it('keeps Global defaults collapsed by default, toggles global extensions without altering session enabledMcps, and collapses on reopen', async () => {
+    const { toggleExtension, updateSession } = setup('agy');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Options' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Options' });
+
+    // Set session override to Off first
+    updateSession.mockResolvedValueOnce({
+      chrome: false,
+      disableSkills: false,
+      safeMode: false,
+      enabledMcps: [],
+    });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Off' }));
+    await vi.waitFor(() =>
+      expect(within(dialog).getByRole('button', { name: 'Off' })).toHaveAttribute('aria-pressed', 'true'),
+    );
+
+    // Global defaults starts collapsed
+    const disclosure = within(dialog).getByRole('button', { name: /global defaults/i });
+    expect(disclosure).toHaveAttribute('aria-expanded', 'false');
+    fireEvent.click(disclosure);
+    expect(disclosure).toHaveAttribute('aria-expanded', 'true');
+    expect(await within(dialog).findByText('Sample plugin')).toBeInTheDocument();
+
+    // Toggling global MCP calls toggleExtension, NOT updateSession
+    updateSession.mockClear();
+    fireEvent.click(within(dialog).getByRole('switch', { name: 'Global MCP memory' }));
+    await vi.waitFor(() =>
+      expect(toggleExtension).toHaveBeenCalledWith({
+        agent: 'agy',
+        kind: 'mcp',
+        id: 'memory',
+        enabled: true,
+      }),
+    );
+    expect(updateSession).not.toHaveBeenCalled();
+    expect(within(dialog).getByRole('button', { name: 'Off' })).toHaveAttribute('aria-pressed', 'true');
+
+    // Close and reopen -> Global defaults is collapsed again
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Close' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Options, 1 override' }));
+    const reopened = await screen.findByRole('dialog', { name: 'Options' });
+    expect(within(reopened).getByRole('button', { name: /global defaults/i })).toHaveAttribute(
+      'aria-expanded',
+      'false',
+    );
   });
 
   it('opens quick commands sheet with claude-specific entries and dispatches send/insert', () => {
