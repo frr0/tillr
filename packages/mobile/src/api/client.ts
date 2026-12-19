@@ -143,6 +143,14 @@ export class ShellGuiClient {
     return this.request<ProjectInfo[]>('/api/projects');
   }
 
+  /** Returns the updated project list. */
+  setProjectPinned(path: string, pinned: boolean): Promise<ProjectInfo[]> {
+    return this.request<ProjectInfo[]>('/api/projects/pinned', {
+      method: 'PUT',
+      body: JSON.stringify({ path, pinned }),
+    });
+  }
+
   createProject(name: string): Promise<ProjectInfo> {
     return this.request<ProjectInfo>('/api/projects', {
       method: 'POST',

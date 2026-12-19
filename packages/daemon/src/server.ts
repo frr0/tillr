@@ -20,6 +20,8 @@ import type {
   ExecRequest,
   ExecResponse,
   HealthResponse,
+  ProjectInfo,
+  SetProjectPinnedRequest,
   ImageAttachment,
   MarkNotificationsReadRequest,
   NotificationsResponse,
@@ -44,6 +46,7 @@ import {
   SessionNotFoundError,
   TooManySessionsError,
 } from './sessions/sessionManager.js';
+import { ProjectPinStore } from './projectPins.js';
 import { ModelService, ModelsUnavailableError } from './models.js';
 import { NotificationStore } from './notifications.js';
 import { QuotaService } from './quota.js';
@@ -55,6 +58,7 @@ export interface ServerDeps {
   notificationStore?: NotificationStore;
   systemMonitor?: SystemMonitor;
   modelService?: ModelService;
+  projectPinStore?: ProjectPinStore;
   brainDir?: string;
   claudeProjectsDir?: string;
   maxAuthFailuresPerMin?: number;
@@ -89,6 +93,7 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
   const systemMonitor = deps.systemMonitor ?? new SystemMonitor();
   const modelService = deps.modelService ?? new ModelService();
   const notificationStore = deps.notificationStore ?? new NotificationStore();
+  const projectPinStore = deps.projectPinStore ?? new ProjectPinStore();
   const ticketStore = new TicketStore();
   const terminalManager = deps.terminalManager ?? new TerminalManager();
 
@@ -236,8 +241,31 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
     generalDir: config.generalDir,
   }));
 
-  app.get('/api/projects', async () => {
-    return listProjects(config.projectsRoot);
+  const listProjectsWithPins = async (): Promise<ProjectInfo[]> => {
+    const [projects, pins] = await Promise.all([
+      listProjects(config.projectsRoot),
+      // An unreadable pin file must not hide the projects.
+      projectPinStore.list().catch(() => new Set<string>()),
+    ]);
+    return projects.map((p) => (pins.has(p.path) ? { ...p, pinned: true } : p));
+  };
+
+  app.get('/api/projects', async () => listProjectsWithPins());
+
+  app.put('/api/projects/pinned', async (request, reply) => {
+    const body = request.body as Partial<SetProjectPinnedRequest> | undefined;
+    if (!body || typeof body.path !== 'string' || typeof body.pinned !== 'boolean') {
+      return reply.code(400).send({ error: 'path and pinned are required' });
+    }
+    // Unpinning stays allowed for projects that no longer exist.
+    if (body.pinned) {
+      const projects = await listProjects(config.projectsRoot);
+      if (!projects.some((p) => p.path === body.path)) {
+        return reply.code(400).send({ error: 'Unknown project' });
+      }
+    }
+    await projectPinStore.set(body.path, body.pinned);
+    return listProjectsWithPins();
   });
 
   app.post('/api/projects', async (request, reply) => {

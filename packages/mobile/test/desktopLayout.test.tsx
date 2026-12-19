@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { render, screen, fireEvent, within } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor, within } from '@testing-library/react';
 import { NewChatPage } from '../src/screens/NewChatPage';
 import { ChatsDrawer } from '../src/components/ChatsDrawer';
 
@@ -106,6 +106,40 @@ describe('Desktop-style NewChatPage & ChatsDrawer', () => {
     expect(within(dialog).queryByRole('button', { name: /general/i })).not.toBeInTheDocument();
     fireEvent.click(within(dialog).getByRole('button', { name: 'app2' }));
     expect(screen.getByRole('button', { name: /select project folder/i })).toHaveTextContent('app2');
+  });
+
+  it('groups the folder picker into Pinned, Recent and All projects and toggles pins', async () => {
+    const onTogglePin = vi.fn().mockRejectedValueOnce(new Error('offline')).mockResolvedValue(undefined);
+    render(
+      <NewChatPage
+        projects={[...projects, { name: 'app3', path: '/home/francesco/Progetti/app3', pinned: true }]}
+        conversations={[conversations[1]]}
+        onTogglePin={onTogglePin}
+        loading={false}
+        onOpenDrawer={() => {}}
+        onRefresh={() => {}}
+        onOpenSettings={() => {}}
+        onStartChat={() => {}}
+      />,
+    );
+    fireEvent.click(screen.getByRole('button', { name: /select project folder/i }));
+    const dialog = screen.getByRole('dialog', { name: /project folder/i });
+    const section = (name: string) => within(within(dialog).getByRole('group', { name }));
+    expect(section('Pinned').getByRole('button', { name: 'app3' })).toBeInTheDocument();
+    expect(section('Recent').getByRole('button', { name: 'app2' })).toBeInTheDocument();
+    expect(section('All projects').getByRole('button', { name: 'app1' })).toBeInTheDocument();
+
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Pin project app1' }));
+    expect(await within(dialog).findByText('offline')).toBeInTheDocument();
+    expect(onTogglePin).toHaveBeenCalledWith('/home/francesco/Progetti/app1', true);
+
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Unpin project app3' }));
+    expect(onTogglePin).toHaveBeenLastCalledWith('/home/francesco/Progetti/app3', false);
+    // Pinning neither selects the project nor closes the picker.
+    await waitFor(() =>
+      expect(within(dialog).getByRole('button', { name: 'Unpin project app3' })).toBeEnabled(),
+    );
+    expect(screen.getByRole('dialog', { name: /project folder/i })).toBeInTheDocument();
   });
 
   it('filters chats in ChatsDrawer, opens a conversation, and triggers New Chat', () => {

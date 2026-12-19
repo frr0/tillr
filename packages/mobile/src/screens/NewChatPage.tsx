@@ -7,6 +7,7 @@ import type {
   ExtensionsResponse,
   ImageAttachment,
   ModelsResponse,
+  ConversationSummary,
   ProjectInfo,
   QuotaResponse,
   ToggleExtensionRequest,
@@ -58,6 +59,9 @@ export interface NewChatPageProps {
   projects: ProjectInfo[];
   /** Neutral folder preselected when available. */
   generalDir?: string;
+  /** Used to list recently used projects first. */
+  conversations?: ConversationSummary[];
+  onTogglePin?: (path: string, pinned: boolean) => Promise<void>;
   quota?: QuotaResponse | null;
   unreadCount?: number;
   loading: boolean;
@@ -80,6 +84,8 @@ export interface NewChatPageProps {
 export function NewChatPage({
   projects,
   generalDir,
+  conversations,
+  onTogglePin,
   quota = null,
   unreadCount = 0,
   loading,
@@ -591,6 +597,8 @@ export function NewChatPage({
             <ProjectFolderList
               projects={projects}
               generalDir={generalDir}
+              conversations={conversations}
+              onTogglePin={onTogglePin}
               cwd={cwd}
               query={folderQuery}
               onQueryChange={setFolderQuery}

@@ -6,6 +6,7 @@ import type {
   EffortLevel,
   ExtensionsResponse,
   ModelsResponse,
+  ConversationSummary,
   ProjectInfo,
   ToggleExtensionRequest,
 } from '@shellgui/shared';
@@ -32,6 +33,9 @@ interface NewChatSheetProps {
   projects: ProjectInfo[];
   /** Neutral folder preselected when available. */
   generalDir?: string;
+  /** Used to list recently used projects first. */
+  conversations?: ConversationSummary[];
+  onTogglePin?: (path: string, pinned: boolean) => Promise<void>;
   onClose: () => void;
   onCreate: (req: CreateSessionRequest) => void;
   onCreateProject?: (name: string) => Promise<ProjectInfo>;
@@ -43,6 +47,8 @@ interface NewChatSheetProps {
 export function NewChatSheet({
   projects,
   generalDir,
+  conversations,
+  onTogglePin,
   onClose,
   onCreate,
   onCreateProject,
@@ -579,6 +585,8 @@ export function NewChatSheet({
             <ProjectFolderList
               projects={projects}
               generalDir={generalDir}
+              conversations={conversations}
+              onTogglePin={onTogglePin}
               cwd={cwd}
               query={folderQuery}
               onQueryChange={setFolderQuery}
