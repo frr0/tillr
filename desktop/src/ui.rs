@@ -5683,9 +5683,8 @@ fn draw_modals(app: &mut HelmApp, ctx: &egui::Context) {
                                             ),
                                         ] {
                                             let sel = ext.agent == ag;
-                                            let seg_id = ui
-                                                .id()
-                                                .with(("ext_modal_agent_seg", label));
+                                            let seg_id =
+                                                ui.id().with(("ext_modal_agent_seg", label));
                                             let hovered = ui.rect_contains_pointer(
                                                 ui.ctx()
                                                     .data(|d| d.get_temp::<egui::Rect>(seg_id))
@@ -5729,8 +5728,9 @@ fn draw_modals(app: &mut HelmApp, ctx: &egui::Context) {
                                                 d.insert_temp(seg_id, resp.rect);
                                             });
                                             if resp.hovered() {
-                                                ui.ctx()
-                                                    .set_cursor_icon(egui::CursorIcon::PointingHand);
+                                                ui.ctx().set_cursor_icon(
+                                                    egui::CursorIcon::PointingHand,
+                                                );
                                             }
                                             if resp.clicked() && !sel {
                                                 switch_agent = Some(ag);
@@ -6611,14 +6611,9 @@ fn draw_mcp_chip(ui: &mut Ui, id: egui::Id, label: &str, active: bool) -> egui::
                     icons::draw_icon(ui, 6.0, icon_col, icons::paint_dot);
                 }
                 ui.add(
-                    egui::Label::new(
-                        RichText::new(label)
-                            .size(11.0)
-                            .strong()
-                            .color(text_col),
-                    )
-                    .wrap_mode(egui::TextWrapMode::Extend)
-                    .selectable(false),
+                    egui::Label::new(RichText::new(label).size(11.0).strong().color(text_col))
+                        .wrap_mode(egui::TextWrapMode::Extend)
+                        .selectable(false),
                 );
             });
         })
@@ -6775,14 +6770,9 @@ fn draw_session_mcps_section(
                     } else {
                         "Click to enable for this session"
                     };
-                    if draw_mcp_chip(
-                        ui,
-                        base_id.with(("mcp_chip", &mcp.id)),
-                        &mcp.name,
-                        active,
-                    )
-                    .on_hover_text(tip)
-                    .clicked()
+                    if draw_mcp_chip(ui, base_id.with(("mcp_chip", &mcp.id)), &mcp.name, active)
+                        .on_hover_text(tip)
+                        .clicked()
                     {
                         *action = Some(SessionOptionsAction::ToggleMcpServer(mcp.id.clone()));
                     }
@@ -6962,7 +6952,9 @@ fn draw_session_options_card(
                             })
                             .response
                             .interact(Sense::click())
-                            .on_hover_text("Expand or collapse Session MCPs, Plugins, and Global MCP Servers");
+                            .on_hover_text(
+                                "Expand or collapse Session MCPs, Plugins, and Global MCP Servers",
+                            );
                         ui.ctx().data_mut(|d| d.insert_temp(cfg_id, resp.rect));
                         if resp.hovered() {
                             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -7231,14 +7223,13 @@ fn draw_global_extension_card(
                             ui.spacing_mut().item_spacing.y = 1.0;
                             ui.add(
                                 egui::Label::new(
-                                    RichText::new(&item.name)
-                                        .size(12.0)
-                                        .strong()
-                                        .color(if item.enabled {
+                                    RichText::new(&item.name).size(12.0).strong().color(
+                                        if item.enabled {
                                             theme::TEXT_PRIMARY
                                         } else {
                                             theme::TEXT_MUTED
-                                        }),
+                                        },
+                                    ),
                                 )
                                 .wrap_mode(egui::TextWrapMode::Truncate)
                                 .selectable(false),
@@ -7298,15 +7289,11 @@ fn draw_global_extensions_cards(
                     } else {
                         "Loading plugins & MCP servers…"
                     };
-                    ui.label(
-                        RichText::new(msg)
-                            .size(11.5)
-                            .color(if load_failed {
-                                theme::TEXT_DIM
-                            } else {
-                                theme::TEXT_MUTED
-                            }),
-                    );
+                    ui.label(RichText::new(msg).size(11.5).color(if load_failed {
+                        theme::TEXT_DIM
+                    } else {
+                        theme::TEXT_MUTED
+                    }));
                 });
         }
         Some(data) => {
@@ -7406,7 +7393,9 @@ fn draw_launch_options_bar(
         show_session_mcps: false,
     };
 
-    if let Some(action) = draw_session_options_card(ui, base_id, &view, ext_data, ext_error.is_some()) {
+    if let Some(action) =
+        draw_session_options_card(ui, base_id, &view, ext_data, ext_error.is_some())
+    {
         if matches!(action, SessionOptionsAction::ToggleExpand) {
             *expanded = !*expanded;
             if *expanded {
