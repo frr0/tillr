@@ -375,3 +375,15 @@ export type NotificationStreamEvent =
   | { type: 'snapshot'; notifications: NotificationItem[] }
   | { type: 'created'; notification: NotificationItem }
   | { type: 'read'; ids: string[] };
+
+export interface OpenObsidianRequest {
+  path: string;
+  project?: string;
+}
+
+export interface OpenObsidianResponse {
+  uri: string;
+  vault: string;
+  vaultFile: string;
+  imported: boolean;
+}

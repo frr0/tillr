@@ -448,6 +448,10 @@ pub enum AppAction {
     TurnCancelled(Result<bool, String>),
     ModelsLoaded(Result<ModelsResponse, String>),
     NotificationEvent(NotificationStreamEvent),
+    ObsidianOpened {
+        path: String,
+        result: Result<OpenObsidianResponse, String>,
+    },
     QueueSynced {
         session_id: String,
         pending_id: Option<String>,
@@ -2079,6 +2083,64 @@ impl HelmApp {
         }
     }
 
+    fn active_project_name(&self) -> Option<String> {
+        let cwd = self
+            .active_session
+            .as_ref()
+            .map(|s| s.cwd.as_str())
+            .unwrap_or(self.launch_cwd.as_str());
+        if cwd.is_empty() {
+            return None;
+        }
+        std::path::Path::new(cwd)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .filter(|n| !n.is_empty())
+            .map(str::to_string)
+    }
+
+    pub fn open_link(&mut self, url: String) {
+        let trimmed = url.trim().to_string();
+        if trimmed.is_empty() {
+            return;
+        }
+        let lower = trimmed.to_ascii_lowercase();
+        if lower.starts_with("obsidian://")
+            || lower.starts_with("http://")
+            || lower.starts_with("https://")
+        {
+            match open_external_uri(&trimmed) {
+                Ok(()) => self.status_text = format!("Opened {trimmed}"),
+                Err(err) => self.status_text = format!("Failed to open link: {err}"),
+            }
+            return;
+        }
+        let base_cwd = self.active_session.as_ref().map(|s| s.cwd.as_str());
+        if let Some(resolved_path) = resolve_markdown_file_link(&trimmed, base_cwd) {
+            let client = self.client.clone();
+            let tx = self.action_tx.clone();
+            let repaint = self.repaint_ctx.clone();
+            let project = self.active_project_name();
+            self.status_text = "Opening in Obsidian...".to_string();
+            self.rt.spawn(async move {
+                let result = client
+                    .open_in_obsidian(&resolved_path, project.as_deref())
+                    .await
+                    .map_err(|e| e.to_string());
+                Self::send_action(
+                    &tx,
+                    &repaint,
+                    AppAction::ObsidianOpened {
+                        path: resolved_path,
+                        result,
+                    },
+                );
+            });
+            return;
+        }
+        self.status_text = format!("Unsupported link blocked: {trimmed}");
+    }
+
     pub fn copy_text_with_id(&mut self, id: &str, text: &str, label: &str) {
         match copy_to_clipboard(text) {
             Ok(()) => {
@@ -2591,6 +2653,24 @@ impl HelmApp {
                     }
                 }
             }
+            AppAction::ObsidianOpened { path, result } => match result {
+                Ok(resp) => match open_external_uri(&resp.uri) {
+                    Ok(()) => {
+                        let action = if resp.imported {
+                            "Imported and opened"
+                        } else {
+                            "Opened"
+                        };
+                        self.status_text = format!("{action} {} in Obsidian", resp.vault_file);
+                    }
+                    Err(err) => {
+                        self.status_text = format!("Failed to open Obsidian URI: {err}");
+                    }
+                },
+                Err(err) => {
+                    self.status_text = format!("Failed to open {path} in Obsidian: {err}");
+                }
+            },
             AppAction::NotificationEvent(ev) => match ev {
                 NotificationStreamEvent::Snapshot { notifications } => {
                     self.unread_notifications =
@@ -3161,6 +3241,132 @@ pub fn build_handoff_prompt(from: AgentType, cwd: &str, context: &str, next: &st
         out.push_str(next);
     }
     out
+}
+
+/// Returns `true` if `path` ends with `.md` or `.markdown` (case-insensitive).
+fn has_markdown_extension(path: &str) -> bool {
+    let lower = path.to_ascii_lowercase();
+    lower.ends_with(".md") || lower.ends_with(".markdown")
+}
+
+/// Returns `true` if `url` has a URL scheme prefix (e.g. `javascript:` or `ftp://`).
+fn has_uri_scheme(s: &str) -> bool {
+    let before_slash = s.split('/').next().unwrap_or(s);
+    before_slash.contains(':')
+}
+
+/// Returns the remainder after a case-insensitive `file://` prefix.
+fn strip_file_scheme_ci(s: &str) -> Option<&str> {
+    if s.get(..7)
+        .is_some_and(|p| p.eq_ignore_ascii_case("file://"))
+    {
+        Some(&s[7..])
+    } else {
+        None
+    }
+}
+
+/// Decodes `%XX` byte escapes into UTF-8, leaving invalid sequences untouched.
+fn percent_decode_utf8(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let (Some(hi), Some(lo)) = (hex_val(bytes[i + 1]), hex_val(bytes[i + 2]))
+        {
+            out.push((hi << 4) | lo);
+            i += 3;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn hex_val(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+/// Returns `true` if `url` points to a local Markdown file (`file://` or absolute path),
+/// ignoring any `#fragment`.
+#[cfg(test)]
+pub fn is_markdown_file_link(url: &str) -> bool {
+    let trimmed = url.trim();
+    let without_fragment = trimmed.split('#').next().unwrap_or(trimmed);
+    let path = if let Some(rest) = strip_file_scheme_ci(without_fragment) {
+        rest
+    } else if without_fragment.starts_with('/') {
+        without_fragment
+    } else {
+        return false;
+    };
+    has_markdown_extension(path)
+}
+
+/// Resolves a link to a local Markdown file path suitable for `POST /api/obsidian/open`.
+/// Allows `file://` URLs (case-insensitive, kept intact for the daemon), absolute paths,
+/// and relative `.md`/`.markdown` paths (percent-decoded and resolved against `base_cwd`
+/// when available). Rejects non-markdown paths and unknown URI schemes.
+pub fn resolve_markdown_file_link(url: &str, base_cwd: Option<&str>) -> Option<String> {
+    let trimmed = url.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let (without_fragment, fragment) = match trimmed.split_once('#') {
+        Some((p, f)) => (p, Some(f)),
+        None => (trimmed, None),
+    };
+    if let Some(rest) = strip_file_scheme_ci(without_fragment) {
+        return has_markdown_extension(rest).then(|| trimmed.to_string());
+    }
+    if without_fragment.starts_with('/') {
+        let decoded = percent_decode_utf8(without_fragment);
+        if !has_markdown_extension(&decoded) {
+            return None;
+        }
+        return Some(match fragment {
+            Some(f) => format!("{decoded}#{f}"),
+            None => decoded,
+        });
+    }
+    if has_uri_scheme(without_fragment) {
+        return None;
+    }
+    let decoded = percent_decode_utf8(without_fragment);
+    if !has_markdown_extension(&decoded) {
+        return None;
+    }
+    let cwd = base_cwd?.trim();
+    if cwd.is_empty() {
+        return None;
+    }
+    let joined = std::path::Path::new(cwd).join(decoded);
+    Some(joined.to_string_lossy().into_owned())
+}
+
+fn open_external_uri(uri: &str) -> std::io::Result<()> {
+    #[cfg(target_os = "macos")]
+    let cmd = "open";
+    #[cfg(not(target_os = "macos"))]
+    let cmd = "xdg-open";
+    let mut child = std::process::Command::new(cmd)
+        .arg(uri)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()?;
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
+    Ok(())
 }
 
 #[cfg(test)]
@@ -4624,5 +4830,75 @@ mod tests {
             Some(ClaudePermissionMode::BypassPermissions),
         );
         assert_eq!(agy_req.permission_mode, None);
+    }
+
+    #[test]
+    fn classifies_markdown_file_links() {
+        assert!(is_markdown_file_link("file:///home/user/plan.md"));
+        assert!(is_markdown_file_link(
+            "file:///home/user/notes.MARKDOWN#section-1"
+        ));
+        assert!(is_markdown_file_link("/tmp/report.md"));
+        assert!(is_markdown_file_link("/tmp/report.md#L10"));
+        assert!(!is_markdown_file_link(
+            "obsidian://open?vault=Obsidian%20Vault&file=plan.md"
+        ));
+        assert!(!is_markdown_file_link("https://example.com/readme.md"));
+        assert!(!is_markdown_file_link("file:///home/user/app.rs"));
+        assert!(!is_markdown_file_link("relative/plan.md"));
+    }
+
+    #[test]
+    fn resolve_markdown_file_link_enforces_allowlist_and_resolves_relative_paths() {
+        assert_eq!(
+            resolve_markdown_file_link("file:///home/user/plan.md", None),
+            Some("file:///home/user/plan.md".to_string())
+        );
+        assert_eq!(
+            resolve_markdown_file_link("FILE:///tmp/a.md", None),
+            Some("FILE:///tmp/a.md".to_string())
+        );
+        assert!(is_markdown_file_link("FILE:///tmp/a.md"));
+        assert_eq!(
+            resolve_markdown_file_link("/tmp/report.md#L10", None),
+            Some("/tmp/report.md#L10".to_string())
+        );
+        assert_eq!(
+            resolve_markdown_file_link("/home/u/Obsidian%20Vault/plan.md", None),
+            Some("/home/u/Obsidian Vault/plan.md".to_string())
+        );
+        assert_eq!(
+            resolve_markdown_file_link("docs/plan.md#overview", Some("/repo/project")),
+            Some("/repo/project/docs/plan.md".to_string())
+        );
+        assert_eq!(
+            resolve_markdown_file_link("docs/my%20plan.md", Some("/repo/project")),
+            Some("/repo/project/docs/my plan.md".to_string())
+        );
+        assert_eq!(
+            resolve_markdown_file_link("Perch%C3%A9.md", Some("/repo/project")),
+            Some("/repo/project/Perché.md".to_string())
+        );
+        assert_eq!(resolve_markdown_file_link("docs/plan.md", None), None);
+        assert_eq!(
+            resolve_markdown_file_link("javascript:alert('x')", Some("/repo/project")),
+            None
+        );
+        assert_eq!(
+            resolve_markdown_file_link("javascript:foo.md", Some("/repo/project")),
+            None
+        );
+        assert_eq!(
+            resolve_markdown_file_link("file:///home/user/script.sh", Some("/repo/project")),
+            None
+        );
+        assert_eq!(
+            resolve_markdown_file_link("mailto:test@example.com", Some("/repo/project")),
+            None
+        );
+        assert_eq!(
+            resolve_markdown_file_link("ftp://example.com/readme.md", Some("/repo/project")),
+            None
+        );
     }
 }

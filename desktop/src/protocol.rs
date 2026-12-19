@@ -619,6 +619,23 @@ pub enum NotificationStreamEvent {
     },
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenObsidianRequest {
+    pub path: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenObsidianResponse {
+    pub uri: String,
+    pub vault: String,
+    pub vault_file: String,
+    pub imported: bool,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

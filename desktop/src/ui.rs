@@ -1,6 +1,6 @@
 use crate::commands::{CommandGroup, CommandMode, QuickCommand, quick_commands_for_agent};
 use crate::icons;
-use crate::markdown::render_markdown;
+use crate::markdown::{MarkdownAction, render_markdown};
 use crate::protocol::{
     AgentType, ClaudePermissionMode, EffortLevel, ExtensionItem, ExtensionsResponse,
     MarkNotificationsReadRequest, MessagePart, MessageRole, ModelOption, SessionStatus,
@@ -1664,6 +1664,7 @@ fn summarize_tool_input(input: &serde_json::Value) -> Option<String> {
 fn draw_chat_messages(app: &mut HelmApp, ui: &mut Ui) {
     let mut selected_option: Option<String> = None;
     let mut copied_code: Option<String> = None;
+    let mut clicked_link: Option<String> = None;
     let mut copied_msg: Option<(String, String)> = None;
     let last_copied_snapshot = app.last_copied.clone();
     let is_running = app
@@ -3005,8 +3006,16 @@ fn draw_chat_messages(app: &mut HelmApp, ui: &mut Ui) {
                                             MessagePart::Text { text } => {
                                                 if !text.trim().is_empty() {
                                                     ui.add_space(2.0);
-                                                    if let Some(code) = render_markdown(ui, text) {
-                                                        copied_code = Some(code);
+                                                    if let Some(action) = render_markdown(ui, text)
+                                                    {
+                                                        match action {
+                                                            MarkdownAction::CopyCode(code) => {
+                                                                copied_code = Some(code);
+                                                            }
+                                                            MarkdownAction::OpenLink(url) => {
+                                                                clicked_link = Some(url);
+                                                            }
+                                                        }
                                                     }
                                                 }
                                             }
@@ -3055,8 +3064,15 @@ fn draw_chat_messages(app: &mut HelmApp, ui: &mut Ui) {
 
                                     if !msg.text.trim().is_empty() {
                                         ui.add_space(2.0);
-                                        if let Some(code) = render_markdown(ui, &msg.text) {
-                                            copied_code = Some(code);
+                                        if let Some(action) = render_markdown(ui, &msg.text) {
+                                            match action {
+                                                MarkdownAction::CopyCode(code) => {
+                                                    copied_code = Some(code);
+                                                }
+                                                MarkdownAction::OpenLink(url) => {
+                                                    clicked_link = Some(url);
+                                                }
+                                            }
                                         }
                                     }
                                 }
@@ -3258,6 +3274,9 @@ fn draw_chat_messages(app: &mut HelmApp, ui: &mut Ui) {
 
     if let Some(code) = copied_code {
         app.copy_text(&code, "code block");
+    }
+    if let Some(url) = clicked_link {
+        app.open_link(url);
     }
     if let Some((id, text)) = copied_msg {
         let label = format!("reply ({} chars)", text.len());

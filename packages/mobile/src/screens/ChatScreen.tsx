@@ -10,7 +10,7 @@ import type {
 } from '@shellgui/shared';
 import { ArrowLeft, ArrowRight, Check, Copy, Plus, Terminal, WifiOff } from 'lucide-react';
 import type { ShellGuiClient, StreamConnectionStatus } from '../api/client';
-import { MessageBubble, copyText } from '../components/MessageBubble';
+import { MessageBubble, copyText, isLocalMarkdownLink } from '../components/MessageBubble';
 import { Composer, type QueuedComposerMessage } from '../components/Composer';
 import { ChatSettingsBar } from '../components/ChatSettingsBar';
 import { ChatQuotaPill } from '../components/QuotaStrip';
@@ -75,6 +75,42 @@ function settleRunningToolCalls(
       ),
     };
   });
+}
+
+function safeDecodePath(value: string): string {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
+}
+
+export function resolveLocalMarkdownHref(href: string, baseCwd?: string): string | null {
+  const trimmed = href.trim();
+  if (trimmed.toLowerCase().startsWith('file://')) {
+    return trimmed;
+  }
+
+  const hashIdx = trimmed.indexOf('#');
+  const rawPath = hashIdx === -1 ? trimmed : trimmed.slice(0, hashIdx);
+  const fragment = hashIdx === -1 ? '' : trimmed.slice(hashIdx);
+  const decodedPath = safeDecodePath(rawPath);
+
+  if (decodedPath.startsWith('/')) {
+    return `${decodedPath}${fragment}`;
+  }
+  if (!baseCwd) return null;
+
+  const stack = baseCwd.split('/').filter(Boolean);
+  for (const segment of decodedPath.split('/')) {
+    if (!segment || segment === '.') continue;
+    if (segment === '..') {
+      stack.pop();
+    } else {
+      stack.push(segment);
+    }
+  }
+  return `/${stack.join('/')}${fragment}`;
 }
 
 export function ChatScreen({
@@ -534,6 +570,29 @@ export function ChatScreen({
     setDraftInsert((prev) => ({ text: command, seq: (prev?.seq ?? 0) + 1 }));
   };
 
+  const handleOpenLink = (href: string) => {
+    if (href.trim().toLowerCase().startsWith('obsidian://')) {
+      window.location.href = href;
+      return;
+    }
+    if (isLocalMarkdownLink(href)) {
+      const targetPath = resolveLocalMarkdownHref(href, cwd);
+      if (!targetPath) {
+        setErrorBanner('Cannot resolve relative Markdown link without an active project directory');
+        return;
+      }
+      setErrorBanner(null);
+      void client
+        .openInObsidian(targetPath, projectName)
+        .then((res) => {
+          window.location.href = res.uri;
+        })
+        .catch((err) => {
+          setErrorBanner((err as Error).message || 'Failed to open file in Obsidian');
+        });
+    }
+  };
+
   return (
     <div className="h-full flex flex-col bg-[#171715] safe-top">
       <header className="relative z-20 flex items-center gap-2.5 px-3 py-3 border-b border-white/[0.06] bg-[#171715]/90 backdrop-blur-md">
@@ -676,7 +735,12 @@ export function ChatScreen({
         ) : (
           <>
             {messages.map((msg) => (
-              <MessageBubble key={msg.id} message={msg} onSelectOption={handleSend} />
+              <MessageBubble
+                key={msg.id}
+                message={msg}
+                onSelectOption={handleSend}
+                onOpenLink={handleOpenLink}
+              />
             ))}
             {running && (
               <div className="inline-flex items-center gap-2.5 px-3.5 py-2 rounded-full bg-[#21201e] border border-white/[0.06] text-xs text-zinc-300">

@@ -25,6 +25,7 @@ import type {
   ImageAttachment,
   MarkNotificationsReadRequest,
   NotificationsResponse,
+  OpenObsidianRequest,
   SendMessageRequest,
   ToggleExtensionRequest,
   UpdateEnergySettingsRequest,
@@ -49,6 +50,12 @@ import {
 import { ProjectPinStore } from './projectPins.js';
 import { ModelService, ModelsUnavailableError } from './models.js';
 import { NotificationStore } from './notifications.js';
+import {
+  ObsidianFileNotFoundError,
+  ObsidianValidationError,
+  ObsidianVaultNotFoundError,
+  openInObsidian,
+} from './obsidian.js';
 import { QuotaService } from './quota.js';
 import { SystemMonitor } from './systemMonitor.js';
 
@@ -873,6 +880,34 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
     } catch (err) {
       if (err instanceof SessionNotFoundError) {
         return reply.code(404).send({ error: err.message });
+      }
+      throw err;
+    }
+  });
+
+  app.post('/api/obsidian/open', async (request, reply) => {
+    const body = request.body as Partial<OpenObsidianRequest> | undefined;
+    if (!body || typeof body.path !== 'string' || !body.path.trim()) {
+      return reply.code(400).send({ error: 'path is required' });
+    }
+    if (body.project !== undefined && typeof body.project !== 'string') {
+      return reply.code(400).send({ error: 'project must be a string' });
+    }
+    try {
+      const result = await openInObsidian(
+        { path: body.path, project: body.project },
+        config,
+      );
+      return reply.code(200).send(result);
+    } catch (err) {
+      if (err instanceof ObsidianValidationError) {
+        return reply.code(400).send({ error: err.message });
+      }
+      if (err instanceof ObsidianFileNotFoundError) {
+        return reply.code(404).send({ error: err.message });
+      }
+      if (err instanceof ObsidianVaultNotFoundError) {
+        return reply.code(500).send({ error: err.message });
       }
       throw err;
     }

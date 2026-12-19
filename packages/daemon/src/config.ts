@@ -11,6 +11,10 @@ export interface DaemonConfig {
   projectsRoot: string;
   /** Neutral folder for chats that do not belong to any project. */
   generalDir?: string;
+  /** Optional explicit path to the Obsidian vault directory. */
+  obsidianVaultPath?: string;
+  /** Optional explicit Obsidian vault name (defaults to basename of vault path). */
+  obsidianVaultName?: string;
 }
 
 export interface LoadConfigOptions {
@@ -47,6 +51,23 @@ export interface LoadConfigResult {
   configPath: string;
 }
 
+function readObsidianConfigOverrides(
+  parsed?: Partial<DaemonConfig>,
+): Pick<DaemonConfig, 'obsidianVaultPath' | 'obsidianVaultName'> {
+  const obsidianVaultPath =
+    process.env.SHELLGUI_OBSIDIAN_VAULT?.trim() ||
+    (typeof parsed?.obsidianVaultPath === 'string' ? parsed.obsidianVaultPath.trim() : '') ||
+    undefined;
+  const obsidianVaultName =
+    process.env.SHELLGUI_OBSIDIAN_VAULT_NAME?.trim() ||
+    (typeof parsed?.obsidianVaultName === 'string' ? parsed.obsidianVaultName.trim() : '') ||
+    undefined;
+  return {
+    ...(obsidianVaultPath ? { obsidianVaultPath } : {}),
+    ...(obsidianVaultName ? { obsidianVaultName } : {}),
+  };
+}
+
 export async function loadOrCreateConfigWithStatus(
   options: LoadConfigOptions = {},
 ): Promise<LoadConfigResult> {
@@ -73,6 +94,7 @@ export async function loadOrCreateConfigWithStatus(
           ...(typeof parsed.generalDir === 'string' && parsed.generalDir.trim()
             ? { generalDir: parsed.generalDir }
             : {}),
+          ...readObsidianConfigOverrides(parsed),
         },
         created: false,
         configPath,
@@ -88,6 +110,7 @@ export async function loadOrCreateConfigWithStatus(
     port: process.env.SHELLGUI_PORT ? Number(process.env.SHELLGUI_PORT) : 7890,
     authToken: crypto.randomBytes(32).toString('hex'),
     projectsRoot: process.env.SHELLGUI_PROJECTS_ROOT ?? '/home/francesco/Progetti',
+    ...readObsidianConfigOverrides(),
   };
 
   await fs.mkdir(path.dirname(configPath), { recursive: true, mode: 0o700 });

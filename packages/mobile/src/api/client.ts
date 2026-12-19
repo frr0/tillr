@@ -16,6 +16,8 @@ import type {
   ModelsResponse,
   NotificationStreamEvent,
   NotificationsResponse,
+  OpenObsidianRequest,
+  OpenObsidianResponse,
   ProjectInfo,
   QuotaResponse,
   RemoveQueuedResponse,
@@ -386,6 +388,14 @@ export class ShellGuiClient {
 
   getNotifications(): Promise<NotificationsResponse> {
     return this.request<NotificationsResponse>('/api/notifications');
+  }
+
+  openInObsidian(path: string, project?: string): Promise<OpenObsidianResponse> {
+    const body: OpenObsidianRequest = project ? { path, project } : { path };
+    return this.request<OpenObsidianResponse>('/api/obsidian/open', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    });
   }
 
   markNotificationsRead(req: MarkNotificationsReadRequest): Promise<{ ok: boolean; ids: string[] }> {
