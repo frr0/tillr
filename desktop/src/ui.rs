@@ -1760,7 +1760,7 @@ fn draw_chat_messages(app: &mut HelmApp, ui: &mut Ui) {
                         let mut launch_empty_agent: Option<AgentType> = None;
 
                         let home_h_id = ui.make_persistent_id("home_content_height");
-                        let fallback_h = if app.show_home_options { 340.0 } else { 205.0 };
+                        let fallback_h = if app.show_home_options { 460.0 } else { 205.0 };
                         let cached_h = ui
                             .ctx()
                             .data(|d| d.get_temp::<f32>(home_h_id))
@@ -2643,12 +2643,19 @@ fn draw_chat_messages(app: &mut HelmApp, ui: &mut Ui) {
                                     }
                                     if opts_resp.clicked() {
                                         app.show_home_options = !app.show_home_options;
+                                        if app.show_home_options
+                                            && app.extensions_for(app.home_agent).is_none()
+                                            && !app.extensions_loading(app.home_agent)
+                                        {
+                                            app.fetch_extensions(app.home_agent);
+                                        }
                                     }
                                 },
                             );
                         });
 
                         if app.show_home_options {
+                            app.ensure_extensions_loaded(app.home_agent);
                             ui.add_space(8.0);
                             let mut bar_out = LaunchOptionsBarOutput::default();
                             ui.horizontal(|ui| {
@@ -2675,16 +2682,14 @@ fn draw_chat_messages(app: &mut HelmApp, ui: &mut Ui) {
                                             ui,
                                             app.home_agent,
                                             &mut app.launch_opts,
-                                            &mut app.extensions_expanded,
                                             ext_data,
                                             app.extensions_toggling_id.as_deref(),
                                             ext_error,
-                                            280.0,
                                         );
                                     },
                                 );
                             });
-                            if bar_out.fetch_extensions {
+                            if bar_out.retry_extensions {
                                 app.fetch_extensions(app.home_agent);
                             }
                             if let Some((ag, kind, id, en)) = bar_out.pending_toggle {
@@ -2715,8 +2720,9 @@ fn draw_chat_messages(app: &mut HelmApp, ui: &mut Ui) {
                             app.launch_opts.set_model_for(app.home_agent, None, None, None);
                         }
                         if let Some(ag) = switch_home_agent
-                            && app.extensions_expanded
+                            && app.show_home_options
                             && app.extensions_for(ag).is_none()
+                            && !app.extensions_loading(ag)
                         {
                             app.fetch_extensions(ag);
                         }
@@ -4561,485 +4567,523 @@ fn draw_modals(app: &mut HelmApp, ctx: &egui::Context) {
 
                     ui.add_space(12.0);
 
-                    // Agent Segmented Cards
-                    ui.columns(2, |cols| {
-                        for (idx, (ag, name, desc, accent, bg)) in [
-                            (
-                                AgentType::Agy,
-                                "agy",
-                                "Antigravity CLI",
-                                theme::AGY,
-                                theme::AGY_BG,
-                            ),
-                            (
-                                AgentType::Claude,
-                                "claude",
-                                "Claude Code",
-                                theme::CLAUDE,
-                                theme::CLAUDE_BG,
-                            ),
-                        ]
-                        .into_iter()
-                        .enumerate()
-                        {
-                            let sel = m.agent == ag;
-                            let resp = egui::Frame::new()
-                                .fill(if sel { bg } else { theme::BG_BASE })
-                                .stroke(Stroke::new(
-                                    if sel { 1.5_f32 } else { 1.0_f32 },
-                                    if sel { accent } else { theme::BORDER },
-                                ))
-                                .corner_radius(CornerRadius::same(theme::RADIUS_MD))
-                                .inner_margin(Margin::symmetric(12, 9))
-                                .show(&mut cols[idx], |ui| {
+                    let max_body_h = (ctx.screen_rect().height() - 160.0).clamp(240.0, 620.0);
+                    let mut filtered_empty = false;
+                    let mut footer_project: Option<(String, String)> = None;
+
+                    ScrollArea::vertical()
+                        .id_salt("new_chat_modal_scroll")
+                        .max_height(max_body_h)
+                        .auto_shrink([false, true])
+                        .show(ui, |ui| {
+                            egui::Frame::new()
+                                .inner_margin(Margin {
+                                    left: 1,
+                                    right: 10,
+                                    top: 1,
+                                    bottom: 2,
+                                })
+                                .show(ui, |ui| {
                                     ui.set_width(ui.available_width());
-                                    ui.horizontal(|ui| {
-                                        ui.spacing_mut().item_spacing.x = 7.0;
-                                        icons::draw_icon(
-                                            ui,
-                                            9.0,
-                                            if sel { accent } else { theme::TEXT_DIM },
-                                            icons::paint_dot,
-                                        );
-                                        ui.label(
-                                            RichText::new(name).size(13.5).strong().color(if sel {
-                                                accent
-                                            } else {
-                                                theme::TEXT_BODY
-                                            }),
-                                        );
-                                    });
-                                    ui.label(RichText::new(desc).size(11.0).color(theme::TEXT_DIM));
-                                    if let Some(ref q) = app.quota {
-                                        let fmt = |v: Option<f64>| {
-                                            v.map(|x| format!("{x:.0}%"))
-                                                .unwrap_or_else(|| "--".into())
-                                        };
-                                        ui.add_space(4.0);
-                                        match ag {
-                                            AgentType::Agy => {
-                                                ui.horizontal(|ui| {
-                                                    ui.spacing_mut().item_spacing.x = 4.0;
-                                                    ui.label(
-                                                        RichText::new("Gemini")
-                                                            .size(10.5)
-                                                            .color(theme::TEXT_MUTED),
-                                                    );
-                                                    ui.label(
-                                                        RichText::new(format!(
-                                                            "{} / {}",
-                                                            fmt(q.agy.five_hour_remaining),
-                                                            fmt(q.agy.weekly_remaining)
-                                                        ))
-                                                        .size(10.5)
-                                                        .strong()
-                                                        .color(theme::quota_color(
-                                                            q.agy.five_hour_remaining,
-                                                        )),
-                                                    );
-                                                });
-                                                if let Some(ref sec) = q.agy.secondary {
+
+                                    // Agent Segmented Cards
+                                    ui.columns(2, |cols| {
+                                        for (idx, (ag, name, desc, accent, bg)) in [
+                                            (
+                                                AgentType::Agy,
+                                                "agy",
+                                                "Antigravity CLI",
+                                                theme::AGY,
+                                                theme::AGY_BG,
+                                            ),
+                                            (
+                                                AgentType::Claude,
+                                                "claude",
+                                                "Claude Code",
+                                                theme::CLAUDE,
+                                                theme::CLAUDE_BG,
+                                            ),
+                                        ]
+                                        .into_iter()
+                                        .enumerate()
+                                        {
+                                            let sel = m.agent == ag;
+                                            let resp = egui::Frame::new()
+                                                .fill(if sel { bg } else { theme::BG_BASE })
+                                                .stroke(Stroke::new(
+                                                    if sel { 1.5_f32 } else { 1.0_f32 },
+                                                    if sel { accent } else { theme::BORDER },
+                                                ))
+                                                .corner_radius(CornerRadius::same(theme::RADIUS_MD))
+                                                .inner_margin(Margin::symmetric(12, 9))
+                                                .show(&mut cols[idx], |ui| {
+                                                    ui.set_width(ui.available_width());
                                                     ui.horizontal(|ui| {
-                                                        ui.spacing_mut().item_spacing.x = 4.0;
-                                                        ui.label(
-                                                            RichText::new("Claude (Pro)")
-                                                                .size(10.5)
-                                                                .color(theme::TEXT_MUTED),
+                                                        ui.spacing_mut().item_spacing.x = 7.0;
+                                                        icons::draw_icon(
+                                                            ui,
+                                                            9.0,
+                                                            if sel { accent } else { theme::TEXT_DIM },
+                                                            icons::paint_dot,
                                                         );
                                                         ui.label(
-                                                            RichText::new(format!(
-                                                                "{} / {}",
-                                                                fmt(sec.five_hour_remaining),
-                                                                fmt(sec.weekly_remaining)
-                                                            ))
-                                                            .size(10.5)
-                                                            .strong()
-                                                            .color(theme::quota_color(
-                                                                sec.five_hour_remaining,
-                                                            )),
+                                                            RichText::new(name)
+                                                                .size(13.5)
+                                                                .strong()
+                                                                .color(if sel {
+                                                                    accent
+                                                                } else {
+                                                                    theme::TEXT_BODY
+                                                                }),
                                                         );
                                                     });
-                                                }
+                                                    ui.label(
+                                                        RichText::new(desc)
+                                                            .size(11.0)
+                                                            .color(theme::TEXT_DIM),
+                                                    );
+                                                    if let Some(ref q) = app.quota {
+                                                        let fmt = |v: Option<f64>| {
+                                                            v.map(|x| format!("{x:.0}%"))
+                                                                .unwrap_or_else(|| "--".into())
+                                                        };
+                                                        ui.add_space(4.0);
+                                                        match ag {
+                                                            AgentType::Agy => {
+                                                                ui.horizontal(|ui| {
+                                                                    ui.spacing_mut().item_spacing.x = 4.0;
+                                                                    ui.label(
+                                                                        RichText::new("Gemini")
+                                                                            .size(10.5)
+                                                                            .color(theme::TEXT_MUTED),
+                                                                    );
+                                                                    ui.label(
+                                                                        RichText::new(format!(
+                                                                            "{} / {}",
+                                                                            fmt(q.agy.five_hour_remaining),
+                                                                            fmt(q.agy.weekly_remaining)
+                                                                        ))
+                                                                        .size(10.5)
+                                                                        .strong()
+                                                                        .color(theme::quota_color(
+                                                                            q.agy.five_hour_remaining,
+                                                                        )),
+                                                                    );
+                                                                });
+                                                                if let Some(ref sec) = q.agy.secondary {
+                                                                    ui.horizontal(|ui| {
+                                                                        ui.spacing_mut().item_spacing.x = 4.0;
+                                                                        ui.label(
+                                                                            RichText::new("Claude (Pro)")
+                                                                                .size(10.5)
+                                                                                .color(theme::TEXT_MUTED),
+                                                                        );
+                                                                        ui.label(
+                                                                            RichText::new(format!(
+                                                                                "{} / {}",
+                                                                                fmt(sec.five_hour_remaining),
+                                                                                fmt(sec.weekly_remaining)
+                                                                            ))
+                                                                            .size(10.5)
+                                                                            .strong()
+                                                                            .color(theme::quota_color(
+                                                                                sec.five_hour_remaining,
+                                                                            )),
+                                                                        );
+                                                                    });
+                                                                }
+                                                            }
+                                                            AgentType::Claude => {
+                                                                ui.horizontal(|ui| {
+                                                                    ui.spacing_mut().item_spacing.x = 4.0;
+                                                                    ui.label(
+                                                                        RichText::new("5h / 7d")
+                                                                            .size(10.5)
+                                                                            .color(theme::TEXT_MUTED),
+                                                                    );
+                                                                    ui.label(
+                                                                        RichText::new(format!(
+                                                                            "{} / {}",
+                                                                            fmt(q.claude.five_hour_remaining),
+                                                                            fmt(q.claude.weekly_remaining)
+                                                                        ))
+                                                                        .size(10.5)
+                                                                        .strong()
+                                                                        .color(theme::quota_color(
+                                                                            q.claude.five_hour_remaining,
+                                                                        )),
+                                                                    );
+                                                                });
+                                                            }
+                                                        }
+                                                    }
+                                                })
+                                                .response
+                                                .interact(Sense::click());
+                                            if resp.hovered() {
+                                                cols[idx]
+                                                    .ctx()
+                                                    .set_cursor_icon(egui::CursorIcon::PointingHand);
                                             }
-                                            AgentType::Claude => {
-                                                ui.horizontal(|ui| {
-                                                    ui.spacing_mut().item_spacing.x = 4.0;
-                                                    ui.label(
-                                                        RichText::new("5h / 7d")
-                                                            .size(10.5)
-                                                            .color(theme::TEXT_MUTED),
-                                                    );
-                                                    ui.label(
-                                                        RichText::new(format!(
-                                                            "{} / {}",
-                                                            fmt(q.claude.five_hour_remaining),
-                                                            fmt(q.claude.weekly_remaining)
-                                                        ))
-                                                        .size(10.5)
-                                                        .strong()
-                                                        .color(theme::quota_color(
-                                                            q.claude.five_hour_remaining,
-                                                        )),
-                                                    );
-                                                });
+                                            if resp.clicked() {
+                                                m.agent = ag;
                                             }
                                         }
-                                    }
-                                })
-                                .response
-                                .interact(Sense::click());
-                            if resp.hovered() {
-                                cols[idx]
-                                    .ctx()
-                                    .set_cursor_icon(egui::CursorIcon::PointingHand);
-                            }
-                            if resp.clicked() {
-                                m.agent = ag;
-                            }
-                        }
-                    });
-
-                    // Claude Permission Pills
-                    if m.agent == AgentType::Claude {
-                        ui.add_space(10.0);
-                        ui.horizontal(|ui| {
-                            ui.label(
-                                RichText::new("Permission")
-                                    .size(11.5)
-                                    .color(theme::TEXT_DIM),
-                            );
-                            ui.add_space(4.0);
-                            for (idx, perm) in ClaudePermissionMode::ALL.iter().enumerate() {
-                                let sel = m.permission_idx == idx;
-                                let resp = egui::Frame::new()
-                                    .fill(if sel { theme::ACCENT } else { theme::BG_BASE })
-                                    .stroke(if sel {
-                                        Stroke::NONE
-                                    } else {
-                                        Stroke::new(1.0_f32, theme::BORDER)
-                                    })
-                                    .corner_radius(CornerRadius::same(theme::RADIUS_MD))
-                                    .inner_margin(Margin::symmetric(12, 4))
-                                    .show(ui, |ui| {
-                                        ui.label(
-                                            RichText::new(perm.label()).size(11.5).strong().color(
-                                                if sel {
-                                                    Color32::WHITE
-                                                } else {
-                                                    theme::TEXT_MUTED
-                                                },
-                                            ),
-                                        );
-                                    })
-                                    .response
-                                    .interact(Sense::click());
-                                if resp.hovered() {
-                                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                                }
-                                if resp.clicked() {
-                                    m.permission_idx = idx;
-                                }
-                            }
-                        });
-                    }
-
-                    // Credit-saving preset & quick options (both agy & claude)
-                    ui.add_space(10.0);
-                    let (ext_data, ext_error) = match m.agent {
-                        AgentType::Agy => (
-                            app.agy_extensions.as_ref(),
-                            app.extensions_error_agy.as_deref(),
-                        ),
-                        AgentType::Claude => (
-                            app.claude_extensions.as_ref(),
-                            app.extensions_error_claude.as_deref(),
-                        ),
-                    };
-                    let bar_out = draw_launch_options_bar(
-                        ui,
-                        m.agent,
-                        &mut app.launch_opts,
-                        &mut app.extensions_expanded,
-                        ext_data,
-                        app.extensions_toggling_id.as_deref(),
-                        ext_error,
-                        200.0,
-                    );
-                    if bar_out.fetch_extensions {
-                        fetch_ext_agent = Some(m.agent);
-                    }
-                    if bar_out.pending_toggle.is_some() {
-                        pending_ext_toggle = bar_out.pending_toggle;
-                    }
-
-                    ui.add_space(12.0);
-
-                    let filtered = app.project_entries(&m.query);
-                    // Keep the same project highlighted when the list reorders.
-                    if let Some(sp) = m.selected_path.as_deref()
-                        && filtered.get(m.project_idx).map(|e| e.path) != Some(sp)
-                        && let Some(i) = filtered.iter().position(|e| e.path == sp)
-                    {
-                        m.project_idx = i;
-                    }
-                    m.project_idx = m.project_idx.min(filtered.len().saturating_sub(1));
-                    let mut selection_reset = false;
-                    let mut pin_toggle: Option<String> = None;
-
-                    // Project Search Box
-                    let search_id = ui.make_persistent_id("new_chat_search");
-                    let search_focused = ui.memory(|mem| mem.has_focus(search_id));
-                    egui::Frame::new()
-                        .fill(theme::BG_BASE)
-                        .stroke(Stroke::new(
-                            1.0_f32,
-                            if search_focused {
-                                theme::ACCENT
-                            } else {
-                                theme::BORDER
-                            },
-                        ))
-                        .corner_radius(CornerRadius::same(theme::RADIUS_MD))
-                        .inner_margin(Margin::symmetric(10, 7))
-                        .show(ui, |ui| {
-                            let row_h =
-                                (ui.text_style_height(&egui::TextStyle::Body) + 4.0).max(22.0);
-                            ui.allocate_ui_with_layout(
-                                vec2(ui.available_width(), row_h),
-                                Layout::left_to_right(Align::Center),
-                                |ui| {
-                                    ui.spacing_mut().item_spacing.x = 7.0;
-                                    icons::draw_icon(
-                                        ui,
-                                        13.0,
-                                        theme::TEXT_DIM,
-                                        icons::paint_search,
-                                    );
-                                    let w = (ui.available_width() - 52.0).max(80.0);
-                                    let resp = ui.add_sized(
-                                        vec2(w, row_h),
-                                        TextEdit::singleline(&mut m.query)
-                                            .id(search_id)
-                                            .frame(false)
-                                            .vertical_align(Align::Center)
-                                            .hint_text("Filter projects..."),
-                                    );
-                                    if m.focus_search {
-                                        resp.request_focus();
-                                        m.focus_search = false;
-                                    }
-                                    if resp.changed() {
-                                        m.project_idx = 0;
-                                        selection_reset = true;
-                                    }
-                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                        ui.label(
-                                            RichText::new(format!(
-                                                "{}/{}",
-                                                filtered.len(),
-                                                app.project_entries("").len()
-                                            ))
-                                            .size(11.0)
-                                            .color(theme::TEXT_DIM),
-                                        );
                                     });
-                                },
-                            );
-                        });
 
-                    // Keyboard handling inside NewChat modal (LazyHelm parity!)
-                    let mut moved_selection = false;
-                    ui.input(|i| {
-                        if i.key_pressed(Key::Escape) {
-                            if !m.query.is_empty() {
-                                m.query.clear();
-                                m.project_idx = 0;
-                                selection_reset = true;
-                            } else {
-                                close = true;
-                            }
-                        }
-                        if i.key_pressed(Key::Tab) {
-                            m.agent = match m.agent {
-                                AgentType::Agy => AgentType::Claude,
-                                AgentType::Claude => AgentType::Agy,
-                            };
-                        }
-                        if (i.key_pressed(Key::ArrowDown)
-                            || (i.modifiers.ctrl
-                                && (i.key_pressed(Key::J) || i.key_pressed(Key::N)))
-                            || (!search_focused && i.key_pressed(Key::J)))
-                            && !filtered.is_empty()
-                        {
-                            m.project_idx = (m.project_idx + 1).min(filtered.len() - 1);
-                            moved_selection = true;
-                        }
-                        if i.key_pressed(Key::ArrowUp)
-                            || (i.modifiers.ctrl
-                                && (i.key_pressed(Key::K) || i.key_pressed(Key::P)))
-                            || (!search_focused && i.key_pressed(Key::K))
-                        {
-                            m.project_idx = m.project_idx.saturating_sub(1);
-                            moved_selection = true;
-                        }
-                        if !search_focused && i.key_pressed(Key::P) {
-                            m.permission_idx =
-                                (m.permission_idx + 1) % ClaudePermissionMode::ALL.len();
-                        }
-                        if !search_focused && (i.key_pressed(Key::H) || i.key_pressed(Key::L)) {
-                            m.agent = match m.agent {
-                                AgentType::Agy => AgentType::Claude,
-                                AgentType::Claude => AgentType::Agy,
-                            };
-                        }
-                        if i.key_pressed(Key::Enter)
-                            && let Some(p) =
-                                filtered.get(m.project_idx).or_else(|| filtered.first())
-                        {
-                            start_session = Some((
-                                m.agent,
-                                p.path.to_string(),
-                                ClaudePermissionMode::ALL[m.permission_idx],
-                            ));
-                        }
-                    });
-
-                    ui.add_space(10.0);
-
-                    // Scrollable Project List
-                    ScrollArea::vertical()
-                        .id_salt("new_chat_projects")
-                        .max_height(250.0)
-                        .auto_shrink([false, false])
-                        .show(ui, |ui| {
-                            if filtered.is_empty() {
-                                ui.add_space(20.0);
-                                ui.vertical_centered(|ui| {
-                                    ui.label(
-                                        RichText::new("No matching projects")
-                                            .size(12.5)
-                                            .color(theme::TEXT_DIM),
-                                    );
-                                });
-                            }
-                            let mut prev_section = None;
-                            for (idx, p) in filtered.iter().enumerate() {
-                                if let Some(h) =
-                                    crate::state::section_header(prev_section, p.section)
-                                {
-                                    picker_section_header(ui, h);
-                                }
-                                prev_section = Some(p.section);
-                                let sel = idx == m.project_idx;
-                                let row_frame = egui::Frame::new()
-                                    .fill(if sel {
-                                        theme::BG_ELEVATED
-                                    } else {
-                                        Color32::TRANSPARENT
-                                    })
-                                    .corner_radius(CornerRadius::same(theme::RADIUS_MD))
-                                    .inner_margin(Margin::symmetric(10, 7))
-                                    .show(ui, |ui| {
-                                        ui.set_width(ui.available_width());
+                                    // Claude Permission Pills
+                                    if m.agent == AgentType::Claude {
+                                        ui.add_space(10.0);
                                         ui.horizontal(|ui| {
-                                            ui.spacing_mut().item_spacing.x = 9.0;
-                                            icons::draw_icon(
-                                                ui,
-                                                15.0,
-                                                if sel { theme::ACCENT } else { theme::TEXT_DIM },
-                                                icons::paint_folder,
+                                            ui.label(
+                                                RichText::new("Permission")
+                                                    .size(11.5)
+                                                    .color(theme::TEXT_DIM),
                                             );
-                                            ui.vertical(|ui| {
-                                                ui.set_max_width(
-                                                    (ui.available_width() - 30.0).max(40.0),
-                                                );
-                                                ui.spacing_mut().item_spacing.y = 1.0;
-                                                ui.add(
-                                                    egui::Label::new(
-                                                        RichText::new(p.name)
-                                                            .size(13.0)
-                                                            .strong()
-                                                            .color(if sel {
-                                                                theme::TEXT_PRIMARY
-                                                            } else {
-                                                                theme::TEXT_BODY
-                                                            }),
-                                                    )
-                                                    .truncate(),
-                                                );
-                                                ui.add(
-                                                    egui::Label::new(
-                                                        RichText::new(if p.is_general() {
-                                                            "No project".to_string()
-                                                        } else {
-                                                            shorten_home(p.path)
-                                                        })
-                                                        .size(11.0)
-                                                        .color(theme::TEXT_DIM),
-                                                    )
-                                                    .truncate(),
-                                                );
-                                            });
+                                            ui.add_space(4.0);
+                                            for (idx, perm) in ClaudePermissionMode::ALL.iter().enumerate() {
+                                                let sel = m.permission_idx == idx;
+                                                let resp = egui::Frame::new()
+                                                    .fill(if sel { theme::ACCENT } else { theme::BG_BASE })
+                                                    .stroke(if sel {
+                                                        Stroke::NONE
+                                                    } else {
+                                                        Stroke::new(1.0_f32, theme::BORDER)
+                                                    })
+                                                    .corner_radius(CornerRadius::same(theme::RADIUS_MD))
+                                                    .inner_margin(Margin::symmetric(12, 4))
+                                                    .show(ui, |ui| {
+                                                        ui.label(
+                                                            RichText::new(perm.label()).size(11.5).strong().color(
+                                                                if sel {
+                                                                    Color32::WHITE
+                                                                } else {
+                                                                    theme::TEXT_MUTED
+                                                                },
+                                                            ),
+                                                        );
+                                                    })
+                                                    .response
+                                                    .interact(Sense::click());
+                                                if resp.hovered() {
+                                                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                                                }
+                                                if resp.clicked() {
+                                                    m.permission_idx = idx;
+                                                }
+                                            }
                                         });
+                                    }
+
+                                    // Unified launch options & extensions card (both agy & claude)
+                                    ui.add_space(10.0);
+                                    let (ext_data, ext_error) = match m.agent {
+                                        AgentType::Agy => (
+                                            app.agy_extensions.as_ref(),
+                                            app.extensions_error_agy.as_deref(),
+                                        ),
+                                        AgentType::Claude => (
+                                            app.claude_extensions.as_ref(),
+                                            app.extensions_error_claude.as_deref(),
+                                        ),
+                                    };
+                                    let bar_out = draw_launch_options_bar(
+                                        ui,
+                                        m.agent,
+                                        &mut app.launch_opts,
+                                        ext_data,
+                                        app.extensions_toggling_id.as_deref(),
+                                        ext_error,
+                                    );
+                                    if bar_out.retry_extensions {
+                                        fetch_ext_agent = Some(m.agent);
+                                    }
+                                    if bar_out.pending_toggle.is_some() {
+                                        pending_ext_toggle = bar_out.pending_toggle;
+                                    }
+
+                                    ui.add_space(12.0);
+
+                                    let filtered = app.project_entries(&m.query);
+                                    // Keep the same project highlighted when the list reorders.
+                                    if let Some(sp) = m.selected_path.as_deref()
+                                        && filtered.get(m.project_idx).map(|e| e.path) != Some(sp)
+                                        && let Some(i) = filtered.iter().position(|e| e.path == sp)
+                                    {
+                                        m.project_idx = i;
+                                    }
+                                    m.project_idx = m.project_idx.min(filtered.len().saturating_sub(1));
+                                    let mut selection_reset = false;
+                                    let mut pin_toggle: Option<String> = None;
+
+                                    // Project Search Box
+                                    let search_id = ui.make_persistent_id("new_chat_search");
+                                    let search_focused = ui.memory(|mem| mem.has_focus(search_id));
+                                    egui::Frame::new()
+                                        .fill(theme::BG_BASE)
+                                        .stroke(Stroke::new(
+                                            1.0_f32,
+                                            if search_focused {
+                                                theme::ACCENT
+                                            } else {
+                                                theme::BORDER
+                                            },
+                                        ))
+                                        .corner_radius(CornerRadius::same(theme::RADIUS_MD))
+                                        .inner_margin(Margin::symmetric(10, 7))
+                                        .show(ui, |ui| {
+                                            let row_h =
+                                                (ui.text_style_height(&egui::TextStyle::Body) + 4.0)
+                                                    .max(22.0);
+                                            ui.allocate_ui_with_layout(
+                                                vec2(ui.available_width(), row_h),
+                                                Layout::left_to_right(Align::Center),
+                                                |ui| {
+                                                    ui.spacing_mut().item_spacing.x = 7.0;
+                                                    icons::draw_icon(
+                                                        ui,
+                                                        13.0,
+                                                        theme::TEXT_DIM,
+                                                        icons::paint_search,
+                                                    );
+                                                    let w = (ui.available_width() - 52.0).max(80.0);
+                                                    let resp = ui.add_sized(
+                                                        vec2(w, row_h),
+                                                        TextEdit::singleline(&mut m.query)
+                                                            .id(search_id)
+                                                            .frame(false)
+                                                            .vertical_align(Align::Center)
+                                                            .hint_text("Filter projects..."),
+                                                    );
+                                                    if m.focus_search {
+                                                        resp.request_focus();
+                                                        m.focus_search = false;
+                                                    }
+                                                    if resp.changed() {
+                                                        m.project_idx = 0;
+                                                        selection_reset = true;
+                                                    }
+                                                    ui.with_layout(
+                                                        Layout::right_to_left(Align::Center),
+                                                        |ui| {
+                                                            ui.label(
+                                                                RichText::new(format!(
+                                                                    "{}/{}",
+                                                                    filtered.len(),
+                                                                    app.project_entries("").len()
+                                                                ))
+                                                                .size(11.0)
+                                                                .color(theme::TEXT_DIM),
+                                                            );
+                                                        },
+                                                    );
+                                                },
+                                            );
+                                        });
+
+                                    // Keyboard handling inside NewChat modal (LazyHelm parity!)
+                                    let mut moved_selection = false;
+                                    ui.input(|i| {
+                                        if i.key_pressed(Key::Escape) {
+                                            if !m.query.is_empty() {
+                                                m.query.clear();
+                                                m.project_idx = 0;
+                                                selection_reset = true;
+                                            } else {
+                                                close = true;
+                                            }
+                                        }
+                                        if i.key_pressed(Key::Tab) {
+                                            m.agent = match m.agent {
+                                                AgentType::Agy => AgentType::Claude,
+                                                AgentType::Claude => AgentType::Agy,
+                                            };
+                                        }
+                                        if (i.key_pressed(Key::ArrowDown)
+                                            || (i.modifiers.ctrl
+                                                && (i.key_pressed(Key::J) || i.key_pressed(Key::N)))
+                                            || (!search_focused && i.key_pressed(Key::J)))
+                                            && !filtered.is_empty()
+                                        {
+                                            m.project_idx = (m.project_idx + 1).min(filtered.len() - 1);
+                                            moved_selection = true;
+                                        }
+                                        if i.key_pressed(Key::ArrowUp)
+                                            || (i.modifiers.ctrl
+                                                && (i.key_pressed(Key::K) || i.key_pressed(Key::P)))
+                                            || (!search_focused && i.key_pressed(Key::K))
+                                        {
+                                            m.project_idx = m.project_idx.saturating_sub(1);
+                                            moved_selection = true;
+                                        }
+                                        if !search_focused && i.key_pressed(Key::P) {
+                                            m.permission_idx =
+                                                (m.permission_idx + 1) % ClaudePermissionMode::ALL.len();
+                                        }
+                                        if !search_focused
+                                            && (i.key_pressed(Key::H) || i.key_pressed(Key::L))
+                                        {
+                                            m.agent = match m.agent {
+                                                AgentType::Agy => AgentType::Claude,
+                                                AgentType::Claude => AgentType::Agy,
+                                            };
+                                        }
+                                        if i.key_pressed(Key::Enter)
+                                            && let Some(p) =
+                                                filtered.get(m.project_idx).or_else(|| filtered.first())
+                                        {
+                                            start_session = Some((
+                                                m.agent,
+                                                p.path.to_string(),
+                                                ClaudePermissionMode::ALL[m.permission_idx],
+                                            ));
+                                        }
                                     });
 
-                                let pin_resp = (!p.is_general()).then(|| {
-                                    let rr = row_frame.response.rect;
-                                    let pin_rect = egui::Rect::from_center_size(
-                                        pos2(rr.right() - 19.0, rr.center().y),
-                                        egui::Vec2::splat(18.0),
-                                    );
-                                    ui.scope_builder(
-                                        egui::UiBuilder::new().max_rect(pin_rect),
-                                        |ui| pin_toggle_icon(ui, p.is_pinned()),
-                                    )
-                                    .inner
+                                    ui.add_space(10.0);
+
+                                    // Project list rendered directly in modal scroll area (no nested ScrollArea)
+                                    if filtered.is_empty() {
+                                        ui.add_space(20.0);
+                                        ui.vertical_centered(|ui| {
+                                            ui.label(
+                                                RichText::new("No matching projects")
+                                                    .size(12.5)
+                                                    .color(theme::TEXT_DIM),
+                                            );
+                                        });
+                                        ui.add_space(12.0);
+                                    }
+                                    let mut prev_section = None;
+                                    for (idx, p) in filtered.iter().enumerate() {
+                                        if let Some(h) =
+                                            crate::state::section_header(prev_section, p.section)
+                                        {
+                                            picker_section_header(ui, h);
+                                        }
+                                        prev_section = Some(p.section);
+                                        let sel = idx == m.project_idx;
+                                        let row_frame = egui::Frame::new()
+                                            .fill(if sel {
+                                                theme::BG_ELEVATED
+                                            } else {
+                                                Color32::TRANSPARENT
+                                            })
+                                            .corner_radius(CornerRadius::same(theme::RADIUS_MD))
+                                            .inner_margin(Margin::symmetric(10, 7))
+                                            .show(ui, |ui| {
+                                                ui.set_width(ui.available_width());
+                                                ui.horizontal(|ui| {
+                                                    ui.spacing_mut().item_spacing.x = 9.0;
+                                                    icons::draw_icon(
+                                                        ui,
+                                                        15.0,
+                                                        if sel {
+                                                            theme::ACCENT
+                                                        } else {
+                                                            theme::TEXT_DIM
+                                                        },
+                                                        icons::paint_folder,
+                                                    );
+                                                    ui.vertical(|ui| {
+                                                        ui.set_max_width(
+                                                            (ui.available_width() - 30.0).max(40.0),
+                                                        );
+                                                        ui.spacing_mut().item_spacing.y = 1.0;
+                                                        ui.add(
+                                                            egui::Label::new(
+                                                                RichText::new(p.name)
+                                                                    .size(13.0)
+                                                                    .strong()
+                                                                    .color(if sel {
+                                                                        theme::TEXT_PRIMARY
+                                                                    } else {
+                                                                        theme::TEXT_BODY
+                                                                    }),
+                                                            )
+                                                            .truncate(),
+                                                        );
+                                                        ui.add(
+                                                            egui::Label::new(
+                                                                RichText::new(if p.is_general() {
+                                                                    "No project".to_string()
+                                                                } else {
+                                                                    shorten_home(p.path)
+                                                                })
+                                                                .size(11.0)
+                                                                .color(theme::TEXT_DIM),
+                                                            )
+                                                            .truncate(),
+                                                        );
+                                                    });
+                                                });
+                                            });
+
+                                        let pin_resp = (!p.is_general()).then(|| {
+                                            let rr = row_frame.response.rect;
+                                            let pin_rect = egui::Rect::from_center_size(
+                                                pos2(rr.right() - 19.0, rr.center().y),
+                                                egui::Vec2::splat(18.0),
+                                            );
+                                            ui.scope_builder(
+                                                egui::UiBuilder::new().max_rect(pin_rect),
+                                                |ui| pin_toggle_icon(ui, p.is_pinned()),
+                                            )
+                                            .inner
+                                        });
+
+                                        if sel {
+                                            let r = row_frame.response.rect;
+                                            let bar = egui::Rect::from_min_max(
+                                                pos2(r.left() + 1.0, r.top() + 6.0),
+                                                pos2(r.left() + 3.5, r.bottom() - 6.0),
+                                            );
+                                            ui.painter().rect_filled(
+                                                bar,
+                                                CornerRadius::same(2),
+                                                theme::ACCENT,
+                                            );
+                                        }
+
+                                        let resp = row_frame.response.interact(Sense::click());
+                                        if resp.hovered() {
+                                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                                            m.project_idx = idx;
+                                        }
+                                        if sel && moved_selection {
+                                            resp.scroll_to_me(Some(Align::Center));
+                                        }
+                                        if pin_resp
+                                            .as_ref()
+                                            .is_some_and(|pr| pin_clicked(ui, &resp, pr))
+                                        {
+                                            pin_toggle = Some(p.path.to_string());
+                                        } else if resp.clicked() {
+                                            start_session = Some((
+                                                m.agent,
+                                                p.path.to_string(),
+                                                ClaudePermissionMode::ALL[m.permission_idx],
+                                            ));
+                                        }
+                                    }
+
+                                    filtered_empty = filtered.is_empty();
+                                    footer_project = filtered
+                                        .get(m.project_idx)
+                                        .or_else(|| filtered.first())
+                                        .map(|p| (p.name.to_string(), p.path.to_string()));
+
+                                    if selection_reset {
+                                        m.selected_path = None;
+                                    } else {
+                                        m.selected_path =
+                                            filtered.get(m.project_idx).map(|e| e.path.to_string());
+                                    }
+                                    if let Some(path) = pin_toggle.take() {
+                                        app.toggle_project_pin(&path);
+                                    }
                                 });
-
-                                if sel {
-                                    let r = row_frame.response.rect;
-                                    let bar = egui::Rect::from_min_max(
-                                        pos2(r.left() + 1.0, r.top() + 6.0),
-                                        pos2(r.left() + 3.5, r.bottom() - 6.0),
-                                    );
-                                    ui.painter().rect_filled(
-                                        bar,
-                                        CornerRadius::same(2),
-                                        theme::ACCENT,
-                                    );
-                                }
-
-                                let resp = row_frame.response.interact(Sense::click());
-                                if resp.hovered() {
-                                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                                    m.project_idx = idx;
-                                }
-                                if sel && moved_selection {
-                                    resp.scroll_to_me(Some(Align::Center));
-                                }
-                                if pin_resp
-                                    .as_ref()
-                                    .is_some_and(|pr| pin_clicked(ui, &resp, pr))
-                                {
-                                    pin_toggle = Some(p.path.to_string());
-                                } else if resp.clicked() {
-                                    start_session = Some((
-                                        m.agent,
-                                        p.path.to_string(),
-                                        ClaudePermissionMode::ALL[m.permission_idx],
-                                    ));
-                                }
-                            }
                         });
-
-                    if selection_reset {
-                        m.selected_path = None;
-                    } else {
-                        m.selected_path = filtered.get(m.project_idx).map(|e| e.path.to_string());
-                    }
-                    if let Some(path) = pin_toggle.take() {
-                        app.toggle_project_pin(&path);
-                    }
 
                     ui.add_space(12.0);
                     ui.separator();
@@ -5053,7 +5097,7 @@ fn draw_modals(app: &mut HelmApp, ctx: &egui::Context) {
                                 .color(theme::TEXT_DIM),
                         );
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            let can_start = !filtered.is_empty();
+                            let can_start = !filtered_empty;
                             let cta_id = ui.make_persistent_id("new_chat_start_cta");
                             let cta_hovered = ui.rect_contains_pointer(
                                 ui.ctx()
@@ -5096,12 +5140,11 @@ fn draw_modals(app: &mut HelmApp, ctx: &egui::Context) {
                             }
                             if can_start
                                 && cta.clicked()
-                                && let Some(p) =
-                                    filtered.get(m.project_idx).or_else(|| filtered.first())
+                                && let Some((_, path)) = footer_project
                             {
                                 start_session = Some((
                                     m.agent,
-                                    p.path.to_string(),
+                                    path,
                                     ClaudePermissionMode::ALL[m.permission_idx],
                                 ));
                             }
@@ -5110,10 +5153,14 @@ fn draw_modals(app: &mut HelmApp, ctx: &egui::Context) {
                 });
 
             if let Some(ag) = fetch_ext_agent.or_else(|| {
-                (m.agent != initial_agent
-                    && app.extensions_expanded
-                    && app.extensions_for(m.agent).is_none())
-                .then_some(m.agent)
+                if m.agent != initial_agent
+                    && app.extensions_for(m.agent).is_none()
+                    && !app.extensions_loading(m.agent)
+                {
+                    Some(m.agent)
+                } else {
+                    app.should_auto_fetch_extensions(m.agent).then_some(m.agent)
+                }
             }) {
                 app.fetch_extensions(ag);
             }
@@ -5608,6 +5655,7 @@ fn draw_modals(app: &mut HelmApp, ctx: &egui::Context) {
             let mut pending_toggle: Option<(AgentType, &'static str, String, bool)> = None;
             let mut pending_session_update: Option<UpdateSessionRequest> = None;
             let mut cycle_active_effort = false;
+            let mut retry_extensions = false;
             let mut switch_agent: Option<AgentType> = None;
 
             let editing_active = app
@@ -5741,22 +5789,22 @@ fn draw_modals(app: &mut HelmApp, ctx: &egui::Context) {
                         });
                     });
 
-                    if let Some(ref err) = ext.error {
-                        ui.add_space(8.0);
-                        ui.label(RichText::new(err).size(11.5).color(theme::RED));
-                    }
-
                     ui.add_space(12.0);
 
                     let ext_data = app.extensions_for(ext.agent).cloned();
+                    let ext_error = ext.error.as_deref().or(match ext.agent {
+                        AgentType::Agy => app.extensions_error_agy.as_deref(),
+                        AgentType::Claude => app.extensions_error_claude.as_deref(),
+                    });
                     let active_toggling = ext
                         .toggling_id
                         .as_deref()
                         .or(app.extensions_toggling_id.as_deref());
+                    let max_body_h = (ctx.screen_rect().height() - 160.0).clamp(240.0, 600.0);
 
                     ScrollArea::vertical()
                         .id_salt("extensions_modal_scroll")
-                        .max_height(520.0)
+                        .max_height(max_body_h)
                         .auto_shrink([false, true])
                         .show(ui, |ui| {
                             egui::Frame::new()
@@ -5769,7 +5817,6 @@ fn draw_modals(app: &mut HelmApp, ctx: &egui::Context) {
                                 .show(ui, |ui| {
                                     ui.set_width(ui.available_width());
 
-                                    // 1) Unified Session Options + Session MCPs card
                                     if editing_active {
                                         let s = app.active_session.as_ref().unwrap().clone();
                                         let mcp_state = match s.enabled_mcps.as_deref() {
@@ -5788,16 +5835,23 @@ fn draw_modals(app: &mut HelmApp, ctx: &egui::Context) {
                                             disable_skills: s.disable_skills,
                                             safe_mode: s.safe_mode,
                                             mcp_state,
-                                            expand_toggle: None,
-                                            show_session_mcps: true,
                                         };
-                                        if let Some(action) = draw_session_options_card(
+                                        let out = draw_unified_options_card(
                                             ui,
                                             ui.id().with("ext_modal_active_card"),
+                                            ext.agent,
                                             &view,
                                             ext_data.as_ref(),
-                                            ext.error.is_some(),
-                                        ) {
+                                            active_toggling,
+                                            ext_error,
+                                        );
+                                        if out.retry_extensions {
+                                            retry_extensions = true;
+                                        }
+                                        if out.pending_toggle.is_some() {
+                                            pending_toggle = out.pending_toggle;
+                                        }
+                                        if let Some(action) = out.action {
                                             match action {
                                                 SessionOptionsAction::ApplyPreset(
                                                     LaunchPreset::Full,
@@ -5825,8 +5879,7 @@ fn draw_modals(app: &mut HelmApp, ctx: &egui::Context) {
                                                 }
                                                 SessionOptionsAction::ApplyPreset(
                                                     LaunchPreset::Custom,
-                                                )
-                                                | SessionOptionsAction::ToggleExpand => {}
+                                                ) => {}
                                                 SessionOptionsAction::CycleEffort => {
                                                     cycle_active_effort = true;
                                                 }
@@ -5901,16 +5954,23 @@ fn draw_modals(app: &mut HelmApp, ctx: &egui::Context) {
                                             disable_skills: app.launch_opts.disable_skills,
                                             safe_mode: app.launch_opts.safe_mode,
                                             mcp_state,
-                                            expand_toggle: None,
-                                            show_session_mcps: true,
                                         };
-                                        if let Some(action) = draw_session_options_card(
+                                        let out = draw_unified_options_card(
                                             ui,
                                             ui.id().with("ext_modal_launch_card"),
+                                            ext.agent,
                                             &view,
                                             ext_data.as_ref(),
-                                            ext.error.is_some(),
-                                        ) {
+                                            active_toggling,
+                                            ext_error,
+                                        );
+                                        if out.retry_extensions {
+                                            retry_extensions = true;
+                                        }
+                                        if out.pending_toggle.is_some() {
+                                            pending_toggle = out.pending_toggle;
+                                        }
+                                        if let Some(action) = out.action {
                                             apply_launch_options_action(
                                                 &mut app.launch_opts,
                                                 ext.agent,
@@ -5919,18 +5979,6 @@ fn draw_modals(app: &mut HelmApp, ctx: &egui::Context) {
                                             );
                                         }
                                     }
-
-                                    ui.add_space(10.0);
-
-                                    // 2) Global Plugins & Global MCP Servers cards (saved on disk)
-                                    draw_global_extensions_cards(
-                                        ui,
-                                        ext.agent,
-                                        ext_data.as_ref(),
-                                        active_toggling,
-                                        ext.error.is_some(),
-                                        &mut pending_toggle,
-                                    );
                                 });
                         });
                 });
@@ -5940,6 +5988,9 @@ fn draw_modals(app: &mut HelmApp, ctx: &egui::Context) {
                 ext.error = None;
                 app.set_extensions_error(ag, None);
                 app.fetch_extensions(ag);
+            } else if retry_extensions {
+                ext.error = None;
+                app.fetch_extensions(ext.agent);
             }
             if close {
                 app.modal = None;
@@ -6509,8 +6560,6 @@ struct SessionOptionsView<'a> {
     disable_skills: bool,
     safe_mode: bool,
     mcp_state: McpState<'a>,
-    expand_toggle: Option<bool>,
-    show_session_mcps: bool,
 }
 
 enum SessionOptionsAction {
@@ -6522,13 +6571,93 @@ enum SessionOptionsAction {
     SetMcpDefault,
     SetMcpNone,
     ToggleMcpServer(String),
-    ToggleExpand,
+}
+
+#[derive(Default)]
+struct UnifiedOptionsCardOutput {
+    action: Option<SessionOptionsAction>,
+    pending_toggle: Option<(AgentType, &'static str, String, bool)>,
+    retry_extensions: bool,
 }
 
 #[derive(Default)]
 struct LaunchOptionsBarOutput {
-    fetch_extensions: bool,
+    retry_extensions: bool,
     pending_toggle: Option<(AgentType, &'static str, String, bool)>,
+}
+
+fn draw_extensions_error_banner(ui: &mut Ui, id: egui::Id, error: &str) -> bool {
+    let mut retry = false;
+    egui::Frame::new()
+        .fill(theme::RED.gamma_multiply(0.10))
+        .stroke(Stroke::new(1.0_f32, theme::RED.gamma_multiply(0.35)))
+        .corner_radius(CornerRadius::same(theme::RADIUS_MD))
+        .inner_margin(Margin::symmetric(10, 7))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                let text_w = (ui.available_width() - 62.0).max(80.0);
+                ui.allocate_ui_with_layout(
+                    vec2(text_w, 0.0),
+                    Layout::top_down(Align::LEFT),
+                    |ui| {
+                        ui.set_max_width(text_w);
+                        ui.add(
+                            egui::Label::new(RichText::new(error).size(11.0).color(theme::RED))
+                                .wrap(),
+                        );
+                    },
+                );
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let retry_id = id.with("retry_ext_btn");
+                    let hovered = ui.rect_contains_pointer(
+                        ui.ctx()
+                            .data(|d| d.get_temp::<egui::Rect>(retry_id))
+                            .unwrap_or(egui::Rect::NOTHING),
+                    );
+                    let resp = egui::Frame::new()
+                        .fill(if hovered {
+                            theme::BG_ELEVATED
+                        } else {
+                            theme::BG_BASE
+                        })
+                        .stroke(Stroke::new(
+                            1.0_f32,
+                            if hovered {
+                                theme::BORDER_STRONG
+                            } else {
+                                theme::BORDER
+                            },
+                        ))
+                        .corner_radius(CornerRadius::same(theme::RADIUS_PILL))
+                        .inner_margin(Margin::symmetric(10, 2))
+                        .show(ui, |ui| {
+                            ui.add(
+                                egui::Label::new(RichText::new("Retry").size(10.5).strong().color(
+                                    if hovered {
+                                        theme::TEXT_PRIMARY
+                                    } else {
+                                        theme::TEXT_BODY
+                                    },
+                                ))
+                                .wrap_mode(egui::TextWrapMode::Extend)
+                                .selectable(false),
+                            );
+                        })
+                        .response
+                        .interact(Sense::click());
+                    ui.ctx().data_mut(|d| d.insert_temp(retry_id, resp.rect));
+                    if resp.hovered() {
+                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                    }
+                    if resp.clicked() {
+                        retry = true;
+                    }
+                });
+            });
+        });
+    retry
 }
 
 fn draw_hairline(ui: &mut Ui) {
@@ -6630,8 +6759,7 @@ fn draw_session_mcps_section(
     ui: &mut Ui,
     base_id: egui::Id,
     mcp_state: &McpState<'_>,
-    ext_data: Option<&ExtensionsResponse>,
-    load_failed: bool,
+    mcps: &[ExtensionItem],
     action: &mut Option<SessionOptionsAction>,
 ) {
     // Header: "Session MCPs" + optional custom count | segmented (Global default | None (0))
@@ -6742,54 +6870,142 @@ fn draw_session_mcps_section(
         });
     });
 
-    ui.add_space(8.0);
+    ui.add_space(7.0);
 
-    match ext_data {
-        None => {
-            let msg = if load_failed {
-                "Unable to load MCP servers"
-            } else {
-                "Loading MCP servers…"
-            };
-            ui.label(RichText::new(msg).size(11.0).color(theme::TEXT_DIM));
-        }
-        Some(data) if data.mcps.is_empty() => {
-            ui.label(
-                RichText::new("No MCP servers configured")
-                    .size(11.0)
-                    .color(theme::TEXT_DIM),
-            );
-        }
-        Some(data) => {
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
-                for mcp in &data.mcps {
-                    let active = mcp_state.is_enabled(mcp);
-                    let tip = if active {
-                        "Click to disable for this session"
-                    } else {
-                        "Click to enable for this session"
-                    };
-                    if draw_mcp_chip(ui, base_id.with(("mcp_chip", &mcp.id)), &mcp.name, active)
-                        .on_hover_text(tip)
-                        .clicked()
-                    {
-                        *action = Some(SessionOptionsAction::ToggleMcpServer(mcp.id.clone()));
-                    }
+    if mcps.is_empty() {
+        ui.label(
+            RichText::new("No MCP servers configured")
+                .size(11.0)
+                .color(theme::TEXT_DIM),
+        );
+    } else {
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+            for mcp in mcps {
+                let active = mcp_state.is_enabled(mcp);
+                let tip = if active {
+                    "Click to disable for this session"
+                } else {
+                    "Click to enable for this session"
+                };
+                if draw_mcp_chip(ui, base_id.with(("mcp_chip", &mcp.id)), &mcp.name, active)
+                    .on_hover_text(tip)
+                    .clicked()
+                {
+                    *action = Some(SessionOptionsAction::ToggleMcpServer(mcp.id.clone()));
                 }
-            });
-        }
+            }
+        });
     }
 }
 
-fn draw_session_options_card(
+fn draw_global_extension_section(
+    ui: &mut Ui,
+    title: &str,
+    items: &[ExtensionItem],
+    empty_label: &str,
+    toggling_id: Option<&str>,
+) -> Option<(String, bool)> {
+    let mut toggled: Option<(String, bool)> = None;
+
+    // Header: Title + count pill | "Saved on disk"
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 7.0;
+        ui.add(
+            egui::Label::new(
+                RichText::new(title)
+                    .size(11.5)
+                    .strong()
+                    .color(theme::TEXT_BODY),
+            )
+            .wrap_mode(egui::TextWrapMode::Extend)
+            .selectable(false),
+        );
+        draw_count_pill(ui, items.len());
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.add(
+                egui::Label::new(
+                    RichText::new("Saved on disk")
+                        .size(10.5)
+                        .color(theme::TEXT_DIM),
+                )
+                .wrap_mode(egui::TextWrapMode::Extend)
+                .selectable(false),
+            );
+        });
+    });
+
+    ui.add_space(6.0);
+
+    if items.is_empty() {
+        ui.label(RichText::new(empty_label).size(11.0).color(theme::TEXT_DIM));
+        return None;
+    }
+
+    for (idx, item) in items.iter().enumerate() {
+        if idx > 0 {
+            ui.add_space(6.0);
+        }
+        let busy = toggling_id == Some(item.id.as_str());
+        let row_w = ui.available_width();
+        let toggle_reserve = 44.0_f32;
+        let text_w = (row_w - toggle_reserve).max(80.0);
+
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            ui.allocate_ui_with_layout(vec2(text_w, 0.0), Layout::top_down(Align::LEFT), |ui| {
+                ui.set_max_width(text_w);
+                ui.spacing_mut().item_spacing.y = 1.0;
+                ui.add(
+                    egui::Label::new(RichText::new(&item.name).size(11.5).strong().color(
+                        if item.enabled {
+                            theme::TEXT_PRIMARY
+                        } else {
+                            theme::TEXT_MUTED
+                        },
+                    ))
+                    .wrap_mode(egui::TextWrapMode::Truncate)
+                    .selectable(false),
+                );
+                if let Some(ref sum) = item.summary
+                    && !sum.trim().is_empty()
+                {
+                    ui.add(
+                        egui::Label::new(RichText::new(sum).size(10.5).color(theme::TEXT_DIM))
+                            .wrap_mode(egui::TextWrapMode::Truncate)
+                            .selectable(false),
+                    );
+                }
+            });
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.add_enabled_ui(!busy, |ui| {
+                    let tip = if busy {
+                        "Saving…"
+                    } else if item.enabled {
+                        "Enabled globally (click to disable)"
+                    } else {
+                        "Disabled globally (click to enable)"
+                    };
+                    if draw_toggle_switch(ui, item.enabled, tip).clicked() {
+                        toggled = Some((item.id.clone(), !item.enabled));
+                    }
+                });
+            });
+        });
+    }
+    toggled
+}
+
+fn draw_unified_options_card(
     ui: &mut Ui,
     base_id: egui::Id,
+    agent: AgentType,
     view: &SessionOptionsView<'_>,
     ext_data: Option<&ExtensionsResponse>,
-    load_failed: bool,
-) -> Option<SessionOptionsAction> {
-    let mut action: Option<SessionOptionsAction> = None;
+    toggling_id: Option<&str>,
+    ext_error: Option<&str>,
+) -> UnifiedOptionsCardOutput {
+    let mut out = UnifiedOptionsCardOutput::default();
 
     egui::Frame::new()
         .fill(theme::BG_SUBTLE)
@@ -6799,7 +7015,7 @@ fn draw_session_options_card(
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
 
-            // Header row: Preset segmented control + Custom badge | optional inline expand toggle
+            // a. Preset row: label + Full | Lite segmented control + optional Custom badge
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
                 ui.add(
@@ -6808,7 +7024,6 @@ fn draw_session_options_card(
                         .selectable(false),
                 );
 
-                // Recessed segmented control (Full | Lite)
                 egui::Frame::new()
                     .fill(theme::BG_BASE)
                     .stroke(Stroke::new(1.0_f32, theme::BORDER))
@@ -6860,7 +7075,7 @@ fn draw_session_options_card(
                                     ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                                 }
                                 if resp.clicked() {
-                                    action = Some(SessionOptionsAction::ApplyPreset(preset));
+                                    out.action = Some(SessionOptionsAction::ApplyPreset(preset));
                                 }
                             }
                         });
@@ -6885,95 +7100,16 @@ fn draw_session_options_card(
                             );
                         });
                 }
-
-                if let Some(expanded) = view.expand_toggle {
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let cfg_id = base_id.with("expand_ext_btn");
-                        let hovered = ui.rect_contains_pointer(
-                            ui.ctx()
-                                .data(|d| d.get_temp::<egui::Rect>(cfg_id))
-                                .unwrap_or(egui::Rect::NOTHING),
-                        );
-                        let resp = egui::Frame::new()
-                            .fill(if expanded {
-                                theme::ACCENT_SOFT
-                            } else if hovered {
-                                theme::BG_ELEVATED
-                            } else {
-                                theme::BG_BASE
-                            })
-                            .stroke(Stroke::new(
-                                1.0_f32,
-                                if expanded {
-                                    theme::ACCENT
-                                } else if hovered {
-                                    theme::BORDER_STRONG
-                                } else {
-                                    theme::BORDER
-                                },
-                            ))
-                            .corner_radius(CornerRadius::same(theme::RADIUS_PILL))
-                            .inner_margin(Margin::symmetric(10, 3))
-                            .show(ui, |ui| {
-                                ui.horizontal(|ui| {
-                                    ui.spacing_mut().item_spacing.x = 5.0;
-                                    ui.add(
-                                        egui::Label::new(
-                                            RichText::new("MCP & Plugins").size(11.0).color(
-                                                if expanded {
-                                                    theme::ACCENT
-                                                } else if hovered {
-                                                    theme::TEXT_PRIMARY
-                                                } else {
-                                                    theme::TEXT_BODY
-                                                },
-                                            ),
-                                        )
-                                        .wrap_mode(egui::TextWrapMode::Extend)
-                                        .selectable(false),
-                                    );
-                                    icons::draw_icon(
-                                        ui,
-                                        10.0,
-                                        if expanded {
-                                            theme::ACCENT
-                                        } else if hovered {
-                                            theme::TEXT_BODY
-                                        } else {
-                                            theme::TEXT_MUTED
-                                        },
-                                        if expanded {
-                                            icons::paint_chevron_up
-                                        } else {
-                                            icons::paint_chevron_down
-                                        },
-                                    );
-                                });
-                            })
-                            .response
-                            .interact(Sense::click())
-                            .on_hover_text(
-                                "Expand or collapse Session MCPs, Plugins, and Global MCP Servers",
-                            );
-                        ui.ctx().data_mut(|d| d.insert_temp(cfg_id, resp.rect));
-                        if resp.hovered() {
-                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                        }
-                        if resp.clicked() {
-                            action = Some(SessionOptionsAction::ToggleExpand);
-                        }
-                    });
-                }
             });
 
-            // Horizontal divider
-            ui.add_space(8.0);
+            ui.add_space(10.0);
             draw_hairline(ui);
-            ui.add_space(8.0);
+            ui.add_space(10.0);
 
-            // 2x2 Settings Grid
+            // b. Core options 2x2 grid (26px row height)
             let col_gap = 22.0_f32;
             let col_w = ((ui.available_width() - col_gap) * 0.5).max(110.0);
+            let row_h = 26.0_f32;
 
             // Row 1: Effort | Skills
             ui.horizontal(|ui| {
@@ -6981,7 +7117,7 @@ fn draw_session_options_card(
 
                 // Row 1, Col 1 — Effort
                 ui.allocate_ui_with_layout(
-                    vec2(col_w, 22.0),
+                    vec2(col_w, row_h),
                     Layout::left_to_right(Align::Center),
                     |ui| {
                         ui.set_min_width(col_w);
@@ -7008,7 +7144,7 @@ fn draw_session_options_card(
                                 "Click to cycle reasoning effort",
                             );
                             if resp.clicked() {
-                                action = Some(SessionOptionsAction::CycleEffort);
+                                out.action = Some(SessionOptionsAction::CycleEffort);
                             }
                         });
                     },
@@ -7016,7 +7152,7 @@ fn draw_session_options_card(
 
                 // Row 1, Col 2 — Skills
                 ui.allocate_ui_with_layout(
-                    vec2(col_w, 22.0),
+                    vec2(col_w, row_h),
                     Layout::left_to_right(Align::Center),
                     |ui| {
                         ui.set_min_width(col_w);
@@ -7033,7 +7169,7 @@ fn draw_session_options_card(
                             if draw_toggle_switch(ui, skills_on, "Enable or disable agent skills")
                                 .clicked()
                             {
-                                action = Some(SessionOptionsAction::ToggleSkills);
+                                out.action = Some(SessionOptionsAction::ToggleSkills);
                             }
                             ui.add(
                                 egui::Label::new(
@@ -7053,7 +7189,7 @@ fn draw_session_options_card(
                 );
             });
 
-            ui.add_space(10.0);
+            ui.add_space(6.0);
 
             // Row 2: MCP | Safe mode
             ui.horizontal(|ui| {
@@ -7061,7 +7197,7 @@ fn draw_session_options_card(
 
                 // Row 2, Col 1 — MCP
                 ui.allocate_ui_with_layout(
-                    vec2(col_w, 22.0),
+                    vec2(col_w, row_h),
                     Layout::left_to_right(Align::Center),
                     |ui| {
                         ui.set_min_width(col_w);
@@ -7083,7 +7219,7 @@ fn draw_session_options_card(
                                 "Click to toggle Default/Off, or pick servers below",
                             );
                             if resp.clicked() {
-                                action = Some(SessionOptionsAction::ToggleMcpQuick);
+                                out.action = Some(SessionOptionsAction::ToggleMcpQuick);
                             }
                         });
                     },
@@ -7091,7 +7227,7 @@ fn draw_session_options_card(
 
                 // Row 2, Col 2 — Safe mode
                 ui.allocate_ui_with_layout(
-                    vec2(col_w, 22.0),
+                    vec2(col_w, row_h),
                     Layout::left_to_right(Align::Center),
                     |ui| {
                         ui.set_min_width(col_w);
@@ -7114,7 +7250,7 @@ fn draw_session_options_card(
                             )
                             .clicked()
                             {
-                                action = Some(SessionOptionsAction::ToggleSafeMode);
+                                out.action = Some(SessionOptionsAction::ToggleSafeMode);
                             }
                             ui.add(
                                 egui::Label::new(
@@ -7134,190 +7270,77 @@ fn draw_session_options_card(
                 );
             });
 
-            if view.show_session_mcps {
-                ui.add_space(10.0);
-                draw_hairline(ui);
-                ui.add_space(10.0);
-                draw_session_mcps_section(
-                    ui,
-                    base_id,
-                    &view.mcp_state,
-                    ext_data,
-                    load_failed,
-                    &mut action,
-                );
-            }
-        });
-
-    action
-}
-
-fn draw_global_extension_card(
-    ui: &mut Ui,
-    title: &str,
-    items: &[ExtensionItem],
-    empty_label: &str,
-    toggling_id: Option<&str>,
-) -> Option<(String, bool)> {
-    let mut toggled: Option<(String, bool)> = None;
-    egui::Frame::new()
-        .fill(theme::BG_SUBTLE)
-        .stroke(Stroke::new(1.0_f32, theme::BORDER))
-        .corner_radius(CornerRadius::same(16))
-        .inner_margin(Margin::symmetric(14, 12))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-
-            // Header: Title + count pill | "Saved on disk"
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 7.0;
-                ui.add(
-                    egui::Label::new(
-                        RichText::new(title)
-                            .size(12.0)
-                            .strong()
-                            .color(theme::TEXT_PRIMARY),
-                    )
-                    .wrap_mode(egui::TextWrapMode::Extend)
-                    .selectable(false),
-                );
-                draw_count_pill(ui, items.len());
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.add(
-                        egui::Label::new(
-                            RichText::new("Saved on disk")
-                                .size(10.5)
-                                .color(theme::TEXT_DIM),
-                        )
-                        .wrap_mode(egui::TextWrapMode::Extend)
-                        .selectable(false),
-                    );
-                });
-            });
-
-            ui.add_space(8.0);
-            draw_hairline(ui);
-            ui.add_space(8.0);
-
-            if items.is_empty() {
-                ui.label(RichText::new(empty_label).size(11.5).color(theme::TEXT_DIM));
-                return;
-            }
-
-            for (idx, item) in items.iter().enumerate() {
-                if idx > 0 {
-                    ui.add_space(8.0);
-                }
-                let busy = toggling_id == Some(item.id.as_str());
-                let row_w = ui.available_width();
-                let toggle_reserve = 44.0_f32;
-                let text_w = (row_w - toggle_reserve).max(80.0);
-
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 0.0;
-                    ui.allocate_ui_with_layout(
-                        vec2(text_w, 0.0),
-                        Layout::top_down(Align::LEFT),
-                        |ui| {
-                            ui.set_max_width(text_w);
-                            ui.spacing_mut().item_spacing.y = 1.0;
-                            ui.add(
-                                egui::Label::new(
-                                    RichText::new(&item.name).size(12.0).strong().color(
-                                        if item.enabled {
-                                            theme::TEXT_PRIMARY
-                                        } else {
-                                            theme::TEXT_MUTED
-                                        },
-                                    ),
-                                )
-                                .wrap_mode(egui::TextWrapMode::Truncate)
-                                .selectable(false),
-                            );
-                            if let Some(ref sum) = item.summary
-                                && !sum.trim().is_empty()
-                            {
-                                ui.add(
-                                    egui::Label::new(
-                                        RichText::new(sum).size(11.0).color(theme::TEXT_DIM),
-                                    )
-                                    .wrap_mode(egui::TextWrapMode::Truncate)
-                                    .selectable(false),
-                                );
-                            }
-                        },
-                    );
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        ui.add_enabled_ui(!busy, |ui| {
-                            let tip = if busy {
-                                "Saving…"
-                            } else if item.enabled {
-                                "Enabled globally (click to disable)"
-                            } else {
-                                "Disabled globally (click to enable)"
-                            };
-                            if draw_toggle_switch(ui, item.enabled, tip).clicked() {
-                                toggled = Some((item.id.clone(), !item.enabled));
-                            }
-                        });
-                    });
-                });
-            }
-        });
-    toggled
-}
-
-fn draw_global_extensions_cards(
-    ui: &mut Ui,
-    agent: AgentType,
-    ext_data: Option<&ExtensionsResponse>,
-    toggling_id: Option<&str>,
-    load_failed: bool,
-    pending_toggle: &mut Option<(AgentType, &'static str, String, bool)>,
-) {
-    match ext_data {
-        None => {
-            egui::Frame::new()
-                .fill(theme::BG_SUBTLE)
-                .stroke(Stroke::new(1.0_f32, theme::BORDER))
-                .corner_radius(CornerRadius::same(16))
-                .inner_margin(Margin::symmetric(14, 12))
-                .show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    let msg = if load_failed {
-                        "Unable to load plugins & MCP servers"
-                    } else {
-                        "Loading plugins & MCP servers…"
-                    };
-                    ui.label(RichText::new(msg).size(11.5).color(if load_failed {
-                        theme::TEXT_DIM
-                    } else {
-                        theme::TEXT_MUTED
-                    }));
-                });
-        }
-        Some(data) => {
-            if let Some((id, en)) = draw_global_extension_card(
-                ui,
-                "Global Plugins",
-                &data.plugins,
-                "No plugins installed",
-                toggling_id,
-            ) {
-                *pending_toggle = Some((agent, "plugin", id, en));
-            }
+            // Single status/error banner when loading or errored
             ui.add_space(10.0);
-            if let Some((id, en)) = draw_global_extension_card(
-                ui,
-                "Global MCP Servers",
-                &data.mcps,
-                "No MCP servers configured",
-                toggling_id,
-            ) {
-                *pending_toggle = Some((agent, "mcp", id, en));
+            draw_hairline(ui);
+            ui.add_space(10.0);
+
+            if let Some(err) = ext_error
+                && draw_extensions_error_banner(ui, base_id, err)
+            {
+                out.retry_extensions = true;
             }
-        }
-    }
+
+            match ext_data {
+                None => {
+                    if ext_error.is_none() {
+                        ui.label(
+                            RichText::new("Loading MCP servers & plugins…")
+                                .size(11.5)
+                                .color(theme::TEXT_DIM),
+                        );
+                    }
+                }
+                Some(data) => {
+                    if ext_error.is_some() {
+                        ui.add_space(10.0);
+                        draw_hairline(ui);
+                        ui.add_space(10.0);
+                    }
+
+                    // c. Session MCPs section
+                    draw_session_mcps_section(
+                        ui,
+                        base_id,
+                        &view.mcp_state,
+                        &data.mcps,
+                        &mut out.action,
+                    );
+
+                    ui.add_space(10.0);
+                    draw_hairline(ui);
+                    ui.add_space(10.0);
+
+                    // d. Global Plugins section
+                    if let Some((id, en)) = draw_global_extension_section(
+                        ui,
+                        "Global Plugins",
+                        &data.plugins,
+                        "No plugins installed",
+                        toggling_id,
+                    ) {
+                        out.pending_toggle = Some((agent, "plugin", id, en));
+                    }
+
+                    ui.add_space(10.0);
+                    draw_hairline(ui);
+                    ui.add_space(10.0);
+
+                    // e. Global MCP Servers section
+                    if let Some((id, en)) = draw_global_extension_section(
+                        ui,
+                        "Global MCP Servers",
+                        &data.mcps,
+                        "No MCP servers configured",
+                        toggling_id,
+                    ) {
+                        out.pending_toggle = Some((agent, "mcp", id, en));
+                    }
+                }
+            }
+        });
+
+    out
 }
 
 fn apply_launch_options_action(
@@ -7359,23 +7382,18 @@ fn apply_launch_options_action(
             let mcps = ext_data.map(|d| d.mcps.as_slice()).unwrap_or(&[]);
             opts.toggle_mcp_server(mcps, &id);
         }
-        SessionOptionsAction::ToggleExpand => return,
     }
     opts.sync_preset(agent);
 }
 
-#[allow(clippy::too_many_arguments)]
 fn draw_launch_options_bar(
     ui: &mut Ui,
     agent: AgentType,
     opts: &mut LaunchOptions,
-    expanded: &mut bool,
     ext_data: Option<&ExtensionsResponse>,
     toggling_id: Option<&str>,
     ext_error: Option<&str>,
-    max_ext_height: f32,
 ) -> LaunchOptionsBarOutput {
-    let mut out = LaunchOptionsBarOutput::default();
     let base_id = ui.id().with("launch_options_card");
 
     let mcp_state = match &opts.mcp_mode {
@@ -7389,86 +7407,18 @@ fn draw_launch_options_bar(
         disable_skills: opts.disable_skills,
         safe_mode: opts.safe_mode,
         mcp_state,
-        expand_toggle: Some(*expanded),
-        show_session_mcps: false,
     };
 
-    if let Some(action) =
-        draw_session_options_card(ui, base_id, &view, ext_data, ext_error.is_some())
-    {
-        if matches!(action, SessionOptionsAction::ToggleExpand) {
-            *expanded = !*expanded;
-            if *expanded {
-                out.fetch_extensions = true;
-            }
-        } else {
-            apply_launch_options_action(opts, agent, ext_data, action);
-        }
+    let card_out =
+        draw_unified_options_card(ui, base_id, agent, &view, ext_data, toggling_id, ext_error);
+    if let Some(action) = card_out.action {
+        apply_launch_options_action(opts, agent, ext_data, action);
     }
 
-    if *expanded {
-        if let Some(err) = ext_error {
-            ui.add_space(6.0);
-            ui.label(RichText::new(err).size(11.0).color(theme::RED));
-        }
-        ui.add_space(10.0);
-        ScrollArea::vertical()
-            .id_salt(base_id.with("inline_extensions_scroll"))
-            .max_height(max_ext_height)
-            .auto_shrink([false, true])
-            .show(ui, |ui| {
-                egui::Frame::new()
-                    .inner_margin(Margin {
-                        left: 1,
-                        right: 8,
-                        top: 1,
-                        bottom: 1,
-                    })
-                    .show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-
-                        // Session MCPs card directly attached below
-                        egui::Frame::new()
-                            .fill(theme::BG_SUBTLE)
-                            .stroke(Stroke::new(1.0_f32, theme::BORDER))
-                            .corner_radius(CornerRadius::same(16))
-                            .inner_margin(Margin::symmetric(14, 12))
-                            .show(ui, |ui| {
-                                ui.set_width(ui.available_width());
-                                let mcp_state = match &opts.mcp_mode {
-                                    McpSelectionMode::Default => McpState::Default,
-                                    McpSelectionMode::None => McpState::None,
-                                    McpSelectionMode::Custom(set) => McpState::CustomSet(set),
-                                };
-                                let mut mcp_action: Option<SessionOptionsAction> = None;
-                                draw_session_mcps_section(
-                                    ui,
-                                    base_id.with("inline_mcps"),
-                                    &mcp_state,
-                                    ext_data,
-                                    ext_error.is_some(),
-                                    &mut mcp_action,
-                                );
-                                if let Some(a) = mcp_action {
-                                    apply_launch_options_action(opts, agent, ext_data, a);
-                                }
-                            });
-
-                        ui.add_space(10.0);
-
-                        draw_global_extensions_cards(
-                            ui,
-                            agent,
-                            ext_data,
-                            toggling_id,
-                            ext_error.is_some(),
-                            &mut out.pending_toggle,
-                        );
-                    });
-            });
+    LaunchOptionsBarOutput {
+        retry_extensions: card_out.retry_extensions,
+        pending_toggle: card_out.pending_toggle,
     }
-
-    out
 }
 
 fn draw_right_sidebar(app: &mut HelmApp, ui: &mut Ui) {

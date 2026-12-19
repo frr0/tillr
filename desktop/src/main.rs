@@ -69,7 +69,7 @@ fn main() -> Result<()> {
         native_options,
         Box::new(move |cc| {
             theme::apply_theme(&cc.egui_ctx);
-            let app = HelmApp::new(
+            let mut app = HelmApp::new(
                 rt_handle,
                 client,
                 launch_cwd,
