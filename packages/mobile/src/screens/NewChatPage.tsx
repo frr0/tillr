@@ -248,11 +248,8 @@ export function NewChatPage({
     onStartChat(req, text, images);
   };
 
-  const handleSelectCommand = (command: string, mode: 'send' | 'insert') => {
-    if (mode === 'send') {
-      handleSend(command);
-      return;
-    }
+  const handleSelectCommand = (command: string) => {
+    if (creating) return;
     setDraftInsert((prev) => ({ text: command, seq: (prev?.seq ?? 0) + 1 }));
   };
 
@@ -429,8 +426,9 @@ export function NewChatPage({
             <button
               type="button"
               onClick={() => setActiveSheet('commands')}
+              disabled={creating}
               aria-label="Commands"
-              className={`h-9 inline-flex items-center gap-1 rounded-full px-2 text-xs font-medium border transition-colors shrink-0 ${
+              className={`h-9 inline-flex items-center gap-1 rounded-full px-2 text-xs font-medium border transition-colors shrink-0 disabled:opacity-50 ${
                 activeSheet === 'commands'
                   ? 'bg-[#d97757]/12 border-[#d97757]/55 text-[#e8967a]'
                   : 'bg-[#21201e] border-white/[0.08] text-zinc-300 hover:text-zinc-100'
@@ -884,7 +882,8 @@ export function NewChatPage({
         open={activeSheet === 'commands'}
         onClose={() => setActiveSheet(null)}
         agent={agent}
-        onSelectCommand={handleSelectCommand}
+        insertOnly
+        onSelectCommand={(command) => handleSelectCommand(command)}
       />
     </div>
   );

@@ -58,6 +58,7 @@ export function ChatSettingsBar({
   const [available, setAvailable] = useState<ModelsResponse | null>(null);
   const [listError, setListError] = useState<string | null>(null);
   const [activeSheet, setActiveSheet] = useState<SettingsSheet | null>(null);
+  const [sheetError, setSheetError] = useState<string | null>(null);
   const [extensions, setExtensions] = useState<ExtensionsResponse | null>(null);
   const [mcpError, setMcpError] = useState<string | null>(null);
   const [loadingMcp, setLoadingMcp] = useState(false);
@@ -66,9 +67,15 @@ export function ChatSettingsBar({
   const [saving, setSaving] = useState(false);
   const locked = disabled || saving;
 
+  const closeSheet = () => {
+    setActiveSheet(null);
+    setSheetError(null);
+  };
+
   const openModels = async () => {
     setActiveSheet('models');
     setListError(null);
+    setSheetError(null);
     try {
       setAvailable(await client.listModels(agent));
     } catch (err) {
@@ -83,6 +90,7 @@ export function ChatSettingsBar({
     setDraftCustomMcps(enabledMcps ? [...enabledMcps].sort() : []);
     setActiveSheet('options');
     setMcpError(null);
+    setSheetError(null);
     if (!client.getExtensions) return;
     setLoadingMcp(true);
     try {
@@ -95,8 +103,9 @@ export function ChatSettingsBar({
     }
   };
 
-  const save = async (changes: UpdateSessionRequest) => {
+  const save = async (changes: UpdateSessionRequest): Promise<boolean> => {
     setSaving(true);
+    setSheetError(null);
     onError(null);
     try {
       const saved = await client.updateSession(sessionId, changes);
@@ -114,8 +123,12 @@ export function ChatSettingsBar({
       } else if ('enabledMcps' in changes) {
         setEnabledMcps(changes.enabledMcps === null ? undefined : changes.enabledMcps);
       }
+      return true;
     } catch (err) {
-      onError((err as Error).message || 'Failed to update chat settings');
+      const msg = (err as Error).message || 'Failed to update chat settings';
+      setSheetError(msg);
+      onError(msg);
+      return false;
     } finally {
       setSaving(false);
     }
@@ -128,12 +141,15 @@ export function ChatSettingsBar({
     if (model && !available) {
       // The list is loaded lazily, but the levels depend on the selected model.
       setSaving(true);
+      setSheetError(null);
       try {
         const list = await client.listModels(agent);
         setAvailable(list);
         levels = effortsFor(list.models, model);
       } catch (err) {
-        onError((err as Error).message || 'Failed to load models');
+        const msg = (err as Error).message || 'Failed to load models';
+        setSheetError(msg);
+        onError(msg);
         return;
       } finally {
         setSaving(false);
@@ -150,13 +166,27 @@ export function ChatSettingsBar({
     );
   };
 
-  const applyMcp = () => {
+  const savedMcpMode: McpMode =
+    enabledMcps === undefined ? 'default' : enabledMcps.length === 0 ? 'none' : 'custom';
+  const savedCustomMcps = enabledMcps ? [...enabledMcps].sort() : [];
+  const mcpDirty =
+    draftMcpMode !== savedMcpMode ||
+    (draftMcpMode === 'custom' &&
+      (draftCustomMcps.length !== savedCustomMcps.length ||
+        draftCustomMcps.some((id, idx) => id !== savedCustomMcps[idx])));
+
+  const applyMcp = async () => {
+    if (!mcpDirty) return;
+    let ok = false;
     if (draftMcpMode === 'default') {
-      void save({ enabledMcps: null });
+      ok = await save({ enabledMcps: null });
     } else if (draftMcpMode === 'none') {
-      void save({ enabledMcps: [] });
+      ok = await save({ enabledMcps: [] });
     } else {
-      void save({ enabledMcps: [...draftCustomMcps].sort() });
+      ok = await save({ enabledMcps: [...draftCustomMcps].sort() });
+    }
+    if (ok) {
+      closeSheet();
     }
   };
 
@@ -178,6 +208,11 @@ export function ChatSettingsBar({
     (disableSkills ? 1 : 0) +
     (enabledMcps !== undefined ? 1 : 0) +
     (agent === 'claude' && chrome ? 1 : 0);
+
+  const optionsAriaLabel =
+    overrideCount > 0
+      ? `Options, ${overrideCount} ${overrideCount === 1 ? 'override' : 'overrides'}`
+      : 'Options';
 
   const pillClass = (active: boolean) =>
     `px-3 py-1.5 rounded-full text-[11px] font-medium border text-center transition-colors disabled:opacity-50 ${
@@ -207,7 +242,7 @@ export function ChatSettingsBar({
         type="button"
         onClick={() => void openOptions()}
         disabled={locked}
-        aria-label="Options"
+        aria-label={optionsAriaLabel}
         className={`shrink-0 h-9 inline-flex items-center gap-1 rounded-full border px-2.5 text-xs font-medium transition-colors disabled:opacity-50 ${
           activeSheet === 'options' || overrideCount > 0
             ? 'bg-[#d97757]/12 border-[#d97757]/55 text-[#e8967a]'
@@ -226,7 +261,10 @@ export function ChatSettingsBar({
       {onSelectCommand && (
         <button
           type="button"
-          onClick={() => setActiveSheet('commands')}
+          onClick={() => {
+            setSheetError(null);
+            setActiveSheet('commands');
+          }}
           aria-label="Commands"
           className={`shrink-0 h-9 inline-flex items-center gap-1 rounded-full border px-2.5 text-xs font-medium transition-colors ${
             activeSheet === 'commands'
@@ -241,7 +279,7 @@ export function ChatSettingsBar({
 
       <BottomSheet
         open={activeSheet === 'models'}
-        onClose={() => setActiveSheet(null)}
+        onClose={closeSheet}
         title="Choose model"
         subtitle={available?.plan ?? `Available to your ${agent} account`}
         bodyClassName="space-y-3"
@@ -254,13 +292,13 @@ export function ChatSettingsBar({
           aria-pressed={!model}
           disabled={locked}
           onClick={() => {
-            setActiveSheet(null);
+            closeSheet();
             void save({ model: null });
           }}
           className="w-full flex items-center gap-2.5 rounded-xl bg-[#171715] border border-white/[0.06] px-4 py-3 text-left text-sm text-zinc-200 hover:bg-white/[0.03] disabled:opacity-50"
         >
           <span className="flex-1 min-w-0">
-            <span className="block truncate font-medium">Default model (auto)</span>
+            <span className="block truncate font-medium">Auto model</span>
             <span className="block truncate text-xs text-zinc-500">
               Use the agent&apos;s default model
             </span>
@@ -303,7 +341,7 @@ export function ChatSettingsBar({
 
       <BottomSheet
         open={activeSheet === 'options'}
-        onClose={() => setActiveSheet(null)}
+        onClose={closeSheet}
         title="Options"
         subtitle={
           agent === 'claude'
@@ -312,6 +350,15 @@ export function ChatSettingsBar({
         }
         bodyClassName="space-y-4"
       >
+        {sheetError && (
+          <div
+            role="alert"
+            className="rounded-xl bg-red-500/12 border border-red-500/25 px-3 py-2 text-xs text-red-300"
+          >
+            {sheetError}
+          </div>
+        )}
+
         <div className="grid grid-cols-2 gap-2">
           <button
             type="button"
@@ -422,8 +469,8 @@ export function ChatSettingsBar({
 
           <button
             type="button"
-            disabled={locked}
-            onClick={applyMcp}
+            disabled={locked || !mcpDirty}
+            onClick={() => void applyMcp()}
             className="w-full rounded-full bg-[#d97757] hover:bg-[#e08364] disabled:opacity-50 py-2 text-xs font-semibold text-white transition-all"
           >
             Apply
@@ -434,7 +481,7 @@ export function ChatSettingsBar({
       {onSelectCommand && (
         <CommandsSheet
           open={activeSheet === 'commands'}
-          onClose={() => setActiveSheet(null)}
+          onClose={closeSheet}
           agent={agent}
           onSelectCommand={onSelectCommand}
         />

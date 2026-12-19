@@ -234,16 +234,27 @@ interface CommandsSheetProps {
   open: boolean;
   onClose: () => void;
   agent: AgentType;
+  insertOnly?: boolean;
   onSelectCommand: (command: string, mode: 'send' | 'insert') => void;
 }
 
-export function CommandsSheet({ open, onClose, agent, onSelectCommand }: CommandsSheetProps) {
+export function CommandsSheet({
+  open,
+  onClose,
+  agent,
+  insertOnly = false,
+  onSelectCommand,
+}: CommandsSheetProps) {
   return (
     <BottomSheet
       open={open}
       onClose={onClose}
       title="Quick commands"
-      subtitle={`Send or insert ${agent} CLI commands`}
+      subtitle={
+        insertOnly
+          ? `Insert ${agent} CLI commands into draft`
+          : `Send or insert ${agent} CLI commands`
+      }
       bodyClassName="space-y-5"
     >
       {COMMAND_GROUPS.map((group) => {
@@ -255,35 +266,38 @@ export function CommandsSheet({ open, onClose, agent, onSelectCommand }: Command
               {group}
             </h3>
             <div className="rounded-xl overflow-hidden bg-[#171715] border border-white/[0.06] divide-y divide-white/[0.04]">
-              {items.map((cmd) => (
-                <button
-                  key={cmd.id}
-                  type="button"
-                  onClick={() => {
-                    onClose();
-                    onSelectCommand(cmd.command, cmd.mode);
-                  }}
-                  className="w-full min-h-[54px] flex items-center gap-3.5 px-4 py-3 text-left hover:bg-white/[0.04] active:bg-white/[0.06] transition-colors"
-                >
-                  <span className="flex-1 min-w-0 space-y-0.5">
-                    <span className="block font-mono font-semibold text-sm text-[#f4f3ee] truncate">
-                      {cmd.label}
-                    </span>
-                    <span className="block text-xs text-zinc-400 leading-snug">
-                      {cmd.description}
-                    </span>
-                  </span>
-                  <span
-                    className={`shrink-0 rounded-full px-2.5 py-1 text-[11px] font-medium border ${
-                      cmd.mode === 'send'
-                        ? 'bg-[#d97757]/15 border-[#d97757]/40 text-[#e8967a]'
-                        : 'bg-white/[0.05] border-white/[0.1] text-zinc-300'
-                    }`}
+              {items.map((cmd) => {
+                const effectiveMode = insertOnly ? 'insert' : cmd.mode;
+                return (
+                  <button
+                    key={cmd.id}
+                    type="button"
+                    onClick={() => {
+                      onClose();
+                      onSelectCommand(cmd.command, effectiveMode);
+                    }}
+                    className="w-full min-h-[54px] flex items-center gap-3.5 px-4 py-3 text-left hover:bg-white/[0.04] active:bg-white/[0.06] transition-colors"
                   >
-                    {cmd.mode === 'send' ? 'Send' : 'Insert'}
-                  </span>
-                </button>
-              ))}
+                    <span className="flex-1 min-w-0 space-y-0.5">
+                      <span className="block font-mono font-semibold text-sm text-[#f4f3ee] truncate">
+                        {cmd.label}
+                      </span>
+                      <span className="block text-xs text-zinc-400 leading-snug">
+                        {cmd.description}
+                      </span>
+                    </span>
+                    <span
+                      className={`shrink-0 rounded-full px-2.5 py-1 text-[11px] font-medium border ${
+                        effectiveMode === 'send'
+                          ? 'bg-[#d97757]/15 border-[#d97757]/40 text-[#e8967a]'
+                          : 'bg-white/[0.05] border-white/[0.1] text-zinc-300'
+                      }`}
+                    >
+                      {effectiveMode === 'send' ? 'Send' : 'Insert'}
+                    </span>
+                  </button>
+                );
+              })}
             </div>
           </section>
         );
