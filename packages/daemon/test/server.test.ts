@@ -47,7 +47,7 @@ describe('daemon HTTP/WS server', () => {
     tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'shellgui-srv-'));
     await fs.mkdir(path.join(tmpDir, 'projA'));
     const adapter = new EchoAdapter();
-    const sessionManager = new SessionManager({ claude: adapter, agy: adapter });
+    const sessionManager = new SessionManager({ claude: adapter, agy: adapter, opencode: adapter });
     app = buildServer({
       config: {
         host: '127.0.0.1',
@@ -381,7 +381,7 @@ describe('daemon HTTP/WS server', () => {
       config: { host: '127.0.0.1', port: 0, authToken: token, projectsRoot: root, generalDir },
       projectPinStore: new ProjectPinStore(path.join(tmpDir, 'general-pins.json')),
       sessionManager: new SessionManager(
-        { claude: adapter, agy: adapter },
+        { claude: adapter, agy: adapter, opencode: adapter },
         { projectsRoot: root, generalDir },
       ),
     });
@@ -407,7 +407,7 @@ describe('daemon HTTP/WS server', () => {
 
   it('rate-limits repeated failed auth attempts with 429', async () => {
     const adapter = new EchoAdapter();
-    const sm = new SessionManager({ claude: adapter, agy: adapter });
+    const sm = new SessionManager({ claude: adapter, agy: adapter, opencode: adapter });
     const limitedApp = buildServer({
       config: { host: '127.0.0.1', port: 0, authToken: token, projectsRoot: tmpDir },
       sessionManager: sm,

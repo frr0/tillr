@@ -244,7 +244,7 @@ export function OptionsContent({
       {/* Chat controls (no duplicate MCP pill) */}
       {!isOpencode && (
       <div className="rounded-xl bg-[#171715] border border-white/[0.06] divide-y divide-white/[0.04]">
-        {!isOpencode && efforts.length > 0 && (
+        {efforts.length > 0 && (
         <div className="flex items-center justify-between gap-3 px-3.5 py-2.5">
           <span className="text-xs font-medium text-zinc-200">Effort</span>
           <button
@@ -259,7 +259,6 @@ export function OptionsContent({
         </div>
         )}
 
-        {!isOpencode && (
         <div className="flex items-center justify-between gap-3 px-3.5 py-2.5">
           <span className="text-xs font-medium text-zinc-200">Skills</span>
           <ToggleSwitch
@@ -269,7 +268,6 @@ export function OptionsContent({
             onClick={onToggleSkills}
           />
         </div>
-        )}
 
         <div className="flex items-center justify-between gap-3 px-3.5 py-2.5">
           <span className="text-xs font-medium text-zinc-200">Safe mode</span>

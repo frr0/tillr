@@ -5,6 +5,11 @@ import type { ChatMessage, ConversationSummary, MessagePart, ToolCallBlock } fro
 
 const LIST_LIMIT = 200;
 
+function toIso(ms: unknown): string {
+  const date = new Date(Number(ms));
+  return Number.isNaN(date.getTime()) ? new Date(0).toISOString() : date.toISOString();
+}
+
 export function defaultOpencodeDbPath(): string {
   const dataHome = process.env.XDG_DATA_HOME || path.join(os.homedir(), '.local', 'share');
   return path.join(dataHome, 'opencode', 'opencode.db');
@@ -49,7 +54,7 @@ export async function listOpencodeConversations(
       agent: 'opencode' as const,
       title: truncateTitle(r.title || '') || 'Untitled',
       cwd: String(r.directory ?? ''),
-      updatedAt: new Date(Number(r.time_updated)).toISOString(),
+      updatedAt: toIso(r.time_updated),
       running: activeIds.has(r.id),
     }));
   });
@@ -113,7 +118,7 @@ export async function readOpencodeConversation(
         continue;
       }
       if (!data || typeof data !== 'object') continue;
-      const createdAt = new Date(Number(row.time_created)).toISOString();
+      const createdAt = toIso(row.time_created);
 
       if (row.type === 'user') {
         closeReply();

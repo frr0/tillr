@@ -407,7 +407,7 @@ export function NewChatPage({
               aria-label="Launch options"
               className={`h-9 inline-flex items-center gap-1 rounded-full px-2 text-xs font-medium border transition-colors shrink-0 ${
                 activeSheet === 'options' ||
-                preset !== 'full' ||
+                (agent !== 'opencode' && preset !== 'full') ||
                 (agent === 'claude' && permissionMode !== 'auto')
                   ? 'bg-[#d97757]/12 border-[#d97757]/55 text-[#e8967a]'
                   : 'bg-[#21201e] border-white/[0.08] text-zinc-300 hover:text-zinc-100'
@@ -415,7 +415,7 @@ export function NewChatPage({
             >
               <SlidersHorizontal className="w-3.5 h-3.5 shrink-0" />
               <span>
-                {preset === 'full' ? 'Options' : preset === 'lite' ? 'Lite' : 'Custom'}
+                {agent === 'opencode' || preset === 'full' ? 'Options' : preset === 'lite' ? 'Lite' : 'Custom'}
               </span>
             </button>
 
