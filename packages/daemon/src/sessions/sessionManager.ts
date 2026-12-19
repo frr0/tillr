@@ -272,6 +272,12 @@ export class SessionManager {
 
     proc.onEvent((ev) => {
       if (this.retired.has(proc)) return;
+      if (ev.type === 'status_change') {
+        // The agent resumed by itself after turn_complete. currentTurnStartSeq stays on the last
+        // user_message, so a client reopening now replays from there without duplicating history.
+        if (ev.status === session.status) return;
+        session.status = ev.status;
+      }
       if (ev.type === 'session_started' && ev.conversationId) {
         session.conversationId = ev.conversationId;
       }

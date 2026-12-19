@@ -225,6 +225,12 @@ async function findClaudeTranscript(
   return null;
 }
 
+/** Background-task reports are stored as user messages, but the user never wrote them. */
+function isTaskNotification(item: Record<string, unknown>): boolean {
+  const origin = item.origin as { kind?: unknown } | null | undefined;
+  return origin?.kind === 'task-notification';
+}
+
 export async function readClaudeConversation(
   id: string,
   claudeProjectsDir: string = defaultClaudeProjectsDir(),
@@ -239,7 +245,7 @@ export async function readClaudeConversation(
 
   for (let i = 0; i < lines.length; i++) {
     const item = lines[i];
-    if (item.isMeta || item.isSidechain) continue;
+    if (item.isMeta || item.isSidechain || isTaskNotification(item)) continue;
     if (item.type === 'attachment') {
       const att = item.attachment as Record<string, unknown> | undefined;
       const usage =
