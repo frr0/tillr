@@ -255,6 +255,41 @@ rl.on('line', () => {
     expect(fullText).toBe('Step one done.\n\nStep two done.');
   });
 
+  it('reports running for main-thread Claude messages but not for subagent ones', async () => {
+    const fakeScript = path.join(tmpDir, 'fake-claude-resume.mjs');
+    await fs.writeFile(
+      fakeScript,
+      `#!/usr/bin/env node
+import readline from 'node:readline';
+
+const out = (obj) => process.stdout.write(JSON.stringify(obj) + '\\n');
+const start = { type: 'message_start' };
+readline.createInterface({ input: process.stdin }).on('line', () => {
+  out({ type: 'stream_event', event: start, parent_tool_use_id: 'toolu_agent' });
+  out({ type: 'stream_event', event: start, parent_tool_use_id: null });
+  out({ type: 'result', subtype: 'success', session_id: 'conv-r' });
+});
+`,
+      { mode: 0o755 },
+    );
+
+    const proc = new ClaudeAdapter().spawn({ cwd: tmpDir, binary: fakeScript });
+    const events: StreamEventPayload[] = [];
+    const done = new Promise<void>((resolve) => {
+      proc.onEvent((ev) => {
+        events.push(ev);
+        if (ev.type === 'turn_complete') resolve();
+      });
+    });
+    proc.sendUserMessage('go');
+    await done;
+    proc.kill();
+
+    expect(events.filter((e) => e.type === 'status_change')).toEqual([
+      { type: 'status_change', status: 'running' },
+    ]);
+  });
+
   it('speaks agy 1.5.30 event-keyed stream-json protocol on stdin and stdout', async () => {
     const fakeAgy = path.join(tmpDir, 'fake-agy.mjs');
     await fs.writeFile(

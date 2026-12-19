@@ -548,4 +548,40 @@ describe('SessionManager', () => {
     ).toEqual(['precious queued item']);
     sm.shutdownAll();
   });
+
+  it('goes back to running when the agent resumes by itself after turn_complete', async () => {
+    const adapter = new FakeAdapter();
+    const sm = new SessionManager({ claude: adapter, agy: adapter });
+    const { sessionId } = await sm.createSession({ agent: 'claude', cwd: tmpDir });
+    const received: StreamEventPayload[] = [];
+    sm.subscribe(sessionId, 0, (ev) => received.push(ev.event));
+
+    sm.sendMessage(sessionId, 'start a background task');
+    const proc = adapter.lastProcess!;
+    proc.emit({ type: 'status_change', status: 'running' });
+    // Already running: the duplicate is not forwarded.
+    expect(received.filter((e) => e.type === 'status_change')).toHaveLength(1);
+    proc.emit({ type: 'turn_complete', conversationId: 'conv-bg' });
+
+    proc.emit({ type: 'status_change', status: 'running' });
+    proc.emit({ type: 'text_delta', text: 'task done' });
+    expect(received.slice(-2)).toEqual([
+      { type: 'status_change', status: 'running' },
+      { type: 'text_delta', text: 'task done' },
+    ]);
+
+    // A client opening it now replays from the last user message.
+    const reattached = await sm.createSession({
+      agent: 'claude',
+      cwd: tmpDir,
+      conversationId: 'conv-bg',
+    });
+    expect(reattached).toMatchObject({ status: 'running', resumeFromSeq: 0 });
+
+    // Messages sent meanwhile wait for the turn to end.
+    expect(sm.enqueueMessage(sessionId, 'next').queued).toBe(true);
+    proc.emit({ type: 'turn_complete' });
+    expect(proc.sentMessages).toEqual(['start a background task', 'next']);
+    sm.shutdownAll();
+  });
 });

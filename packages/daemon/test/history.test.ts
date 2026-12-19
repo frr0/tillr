@@ -176,6 +176,22 @@ describe('conversation history readers', () => {
     expect(await readClaudeConversation('../../etc/passwd', claudeDir)).toEqual([]);
   });
 
+  it('hides background task notifications from claude history', async () => {
+    const file = path.join(claudeDir, '-home-francesco-Progetti-demo', 'claude-bg.jsonl');
+    await fs.mkdir(path.dirname(file), { recursive: true });
+    const user = (content: string, origin?: object) =>
+      JSON.stringify({ type: 'user', origin, message: { role: 'user', content } });
+    await fs.writeFile(
+      file,
+      [
+        user('real question'),
+        user('<task-notification>done</task-notification>', { kind: 'task-notification' }),
+      ].join('\n'),
+    );
+    const msgs = await readClaudeConversation('claude-bg', claudeDir);
+    expect(msgs.map((m) => m.text)).toEqual(['real question']);
+  });
+
   it('lists and reads claude conversations while skipping metadata and malformed lines', async () => {
     const list = await listClaudeConversations(claudeDir);
     expect(list).toHaveLength(1);

@@ -288,6 +288,9 @@ export function spawnStreamJsonProcess(
         sawThinkingDelta = false;
         if (emittedTextInTurn) textBlockBoundary = true;
         if (emittedThinkingInTurn) thinkingBlockBoundary = true;
+        // Claude can start a turn on its own (e.g. when a background task ends). Subagent messages
+        // carry parent_tool_use_id and have no `result` of their own, so they do not count.
+        if (!obj.parent_tool_use_id) emit({ type: 'status_change', status: 'running' });
         return;
       }
       if (inner.type === 'content_block_start' && inner.content_block && typeof inner.content_block === 'object') {
