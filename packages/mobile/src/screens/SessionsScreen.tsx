@@ -19,6 +19,7 @@ interface SessionsScreenProps {
   conversations: ConversationSummary[];
   projects: ProjectInfo[];
   generalDir?: string;
+  onTogglePin?: (path: string, pinned: boolean) => Promise<void>;
   quota?: QuotaResponse | null;
   unreadConversationIds?: Set<string>;
   loading: boolean;
@@ -57,6 +58,7 @@ export function SessionsScreen({
   conversations,
   projects,
   generalDir,
+  onTogglePin,
   quota = null,
   unreadConversationIds,
   loading,
@@ -366,6 +368,8 @@ export function SessionsScreen({
         <NewChatSheet
           projects={projects}
           generalDir={generalDir}
+          conversations={conversations}
+          onTogglePin={onTogglePin}
           onClose={() => setShowNewSheet(false)}
           onCreateProject={onCreateProject}
           onListModels={onListModels}

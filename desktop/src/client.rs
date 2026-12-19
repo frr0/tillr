@@ -164,6 +164,16 @@ impl DaemonClient {
         Self::parse_response(resp).await
     }
 
+    pub async fn set_project_pinned(&self, path: &str, pinned: bool) -> Result<Vec<ProjectInfo>> {
+        let resp = self
+            .http
+            .put(self.url("/api/projects/pinned"))
+            .json(&serde_json::json!({ "path": path, "pinned": pinned }))
+            .send()
+            .await?;
+        Self::parse_response(resp).await
+    }
+
     pub async fn list_conversations(
         &self,
         agent: Option<AgentType>,

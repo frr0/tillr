@@ -27,6 +27,14 @@ export interface ToggleExtensionRequest {
 export interface ProjectInfo {
   name: string;
   path: string;
+  /** Set when the project is pinned in the pickers; omitted otherwise. */
+  pinned?: boolean;
+}
+
+/** Body of `PUT /api/projects/pinned`; the response is the updated project list. */
+export interface SetProjectPinnedRequest {
+  path: string;
+  pinned: boolean;
 }
 
 export interface ConversationSummary {

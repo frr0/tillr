@@ -1854,6 +1854,7 @@ fn draw_chat_messages(app: &mut HelmApp, ui: &mut Ui) {
 
                                     let mut close_popup = false;
                                     let mut picked_cwd: Option<String> = None;
+                                    let mut pin_toggle: Option<String> = None;
 
                                     egui::popup::popup_below_widget(
                                         ui,
@@ -1946,7 +1947,7 @@ fn draw_chat_messages(app: &mut HelmApp, ui: &mut Ui) {
                                             }
                                             if ui.input(|i| i.key_pressed(Key::Enter))
                                                 && let Some(first) = filtered.first() {
-                                                    picked_cwd = Some(first.path.clone());
+                                                    picked_cwd = Some(first.path.to_string());
                                                     close_popup = true;
                                                 }
 
@@ -1969,10 +1970,15 @@ fn draw_chat_messages(app: &mut HelmApp, ui: &mut Ui) {
                                                         });
                                                         ui.add_space(8.0);
                                                     } else {
+                                                        let mut prev_section = None;
                                                         for entry in &filtered {
-                                                            let (name, path) = (&entry.name, &entry.path);
-                                                            let is_cur = path == &cwd;
-                                                            let row_resp = egui::Frame::new()
+                                                            let (name, path) = (entry.name, entry.path);
+                                                            if let Some(h) = crate::state::section_header(prev_section, entry.section) {
+                                                                picker_section_header(ui, h);
+                                                            }
+                                                            prev_section = Some(entry.section);
+                                                            let is_cur = path == cwd;
+                                                            let row_out = egui::Frame::new()
                                                                 .fill(if is_cur {
                                                                     theme::BG_ELEVATED
                                                                 } else {
@@ -2012,7 +2018,7 @@ fn draw_chat_messages(app: &mut HelmApp, ui: &mut Ui) {
                                                                         );
                                                                         ui.label(
                                                                             RichText::new(
-                                                                                if entry.is_general {
+                                                                                if entry.is_general() {
                                                                                     "No project".to_string()
                                                                                 } else {
                                                                                     shorten_home(path)
@@ -2021,32 +2027,43 @@ fn draw_chat_messages(app: &mut HelmApp, ui: &mut Ui) {
                                                                             .size(11.0)
                                                                             .color(theme::TEXT_DIM),
                                                                         );
-                                                                        if is_cur {
-                                                                            ui.with_layout(
-                                                                                Layout::right_to_left(
-                                                                                    Align::Center,
-                                                                                ),
-                                                                                |ui| {
+                                                                        ui.with_layout(
+                                                                            Layout::right_to_left(
+                                                                                Align::Center,
+                                                                            ),
+                                                                            |ui| {
+                                                                                let pin = (!entry.is_general())
+                                                                                    .then(|| pin_toggle_icon(ui, entry.is_pinned()));
+                                                                                if is_cur {
                                                                                     icons::draw_icon(
                                                                                         ui,
                                                                                         11.0,
                                                                                         theme::TEXT_PRIMARY,
                                                                                         icons::paint_check,
                                                                                     );
-                                                                                },
-                                                                            );
-                                                                        }
-                                                                    });
-                                                                })
-                                                                .response
-                                                                .interact(Sense::click());
+                                                                                }
+                                                                                pin
+                                                                            },
+                                                                        )
+                                                                        .inner
+                                                                    })
+                                                                    .inner
+                                                                });
+                                                            let pin_resp = row_out.inner;
+                                                            let row_resp =
+                                                                row_out.response.interact(Sense::click());
                                                             if row_resp.hovered() {
                                                                 ui.ctx().set_cursor_icon(
                                                                     egui::CursorIcon::PointingHand,
                                                                 );
                                                             }
-                                                            if row_resp.clicked() {
-                                                                picked_cwd = Some(path.clone());
+                                                            if pin_resp
+                                                                .as_ref()
+                                                                .is_some_and(|p| pin_clicked(ui, &row_resp, p))
+                                                            {
+                                                                pin_toggle = Some(path.to_string());
+                                                            } else if row_resp.clicked() {
+                                                                picked_cwd = Some(path.to_string());
                                                                 close_popup = true;
                                                             }
                                                         }
@@ -2057,6 +2074,9 @@ fn draw_chat_messages(app: &mut HelmApp, ui: &mut Ui) {
 
                                     if let Some(path) = picked_cwd {
                                         app.launch_cwd = path;
+                                    }
+                                    if let Some(path) = pin_toggle {
+                                        app.toggle_project_pin(&path);
                                     }
                                     if close_popup {
                                         app.home_folder_search.clear();
@@ -4164,6 +4184,53 @@ fn modal_frame() -> egui::Frame {
         .inner_margin(Margin::same(20))
 }
 
+/// Dim section header row used by the project pickers.
+fn picker_section_header(ui: &mut egui::Ui, text: &str) {
+    ui.add_space(6.0);
+    ui.label(
+        RichText::new(text)
+            .size(10.5)
+            .strong()
+            .color(theme::TEXT_DIM),
+    );
+    ui.add_space(2.0);
+}
+
+/// Pin toggle drawn at the right of a project row. It only senses hover (for
+/// the tooltip); the click is detected by `pin_clicked` so the row's own click
+/// handling cannot be stolen or double-fired.
+fn pin_toggle_icon(ui: &mut egui::Ui, pinned: bool) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(egui::Vec2::splat(18.0), Sense::hover());
+    // The clickable row covers the icon and wins egui's hover test, so check the pointer directly.
+    let hovered = ui.rect_contains_pointer(rect);
+    if hovered {
+        resp.show_tooltip_text(if pinned {
+            "Unpin project"
+        } else {
+            "Pin project"
+        });
+    }
+    if ui.is_rect_visible(rect) {
+        let color = if pinned {
+            theme::ACCENT
+        } else if hovered {
+            theme::TEXT_PRIMARY
+        } else {
+            theme::TEXT_DIM
+        };
+        icons::paint_pin(ui.painter(), rect.shrink(3.0), color, pinned);
+    }
+    resp
+}
+
+/// True when `row` was clicked with the pointer over the pin icon.
+fn pin_clicked(ui: &egui::Ui, row: &egui::Response, pin: &egui::Response) -> bool {
+    row.clicked()
+        && ui
+            .input(|i| i.pointer.interact_pos())
+            .is_some_and(|p| pin.rect.contains(p))
+}
+
 fn shorten_home(path: &str) -> String {
     if let Some(home) = dirs::home_dir() {
         let h = home.to_string_lossy();
@@ -4423,6 +4490,16 @@ fn draw_modals(app: &mut HelmApp, ctx: &egui::Context) {
                     ui.add_space(12.0);
 
                     let filtered = app.project_entries(&m.query);
+                    // Keep the same project highlighted when the list reorders.
+                    if let Some(sp) = m.selected_path.as_deref()
+                        && filtered.get(m.project_idx).map(|e| e.path) != Some(sp)
+                        && let Some(i) = filtered.iter().position(|e| e.path == sp)
+                    {
+                        m.project_idx = i;
+                    }
+                    m.project_idx = m.project_idx.min(filtered.len().saturating_sub(1));
+                    let mut selection_reset = false;
+                    let mut pin_toggle: Option<String> = None;
 
                     // Project Search Box
                     let search_id = ui.make_persistent_id("new_chat_search");
@@ -4468,6 +4545,7 @@ fn draw_modals(app: &mut HelmApp, ctx: &egui::Context) {
                                     }
                                     if resp.changed() {
                                         m.project_idx = 0;
+                                        selection_reset = true;
                                     }
                                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                         ui.label(
@@ -4491,6 +4569,7 @@ fn draw_modals(app: &mut HelmApp, ctx: &egui::Context) {
                             if !m.query.is_empty() {
                                 m.query.clear();
                                 m.project_idx = 0;
+                                selection_reset = true;
                             } else {
                                 close = true;
                             }
@@ -4534,7 +4613,7 @@ fn draw_modals(app: &mut HelmApp, ctx: &egui::Context) {
                         {
                             start_session = Some((
                                 m.agent,
-                                p.path.clone(),
+                                p.path.to_string(),
                                 ClaudePermissionMode::ALL[m.permission_idx],
                             ));
                         }
@@ -4558,7 +4637,14 @@ fn draw_modals(app: &mut HelmApp, ctx: &egui::Context) {
                                     );
                                 });
                             }
+                            let mut prev_section = None;
                             for (idx, p) in filtered.iter().enumerate() {
+                                if let Some(h) =
+                                    crate::state::section_header(prev_section, p.section)
+                                {
+                                    picker_section_header(ui, h);
+                                }
+                                prev_section = Some(p.section);
                                 let sel = idx == m.project_idx;
                                 let row_frame = egui::Frame::new()
                                     .fill(if sel {
@@ -4579,9 +4665,12 @@ fn draw_modals(app: &mut HelmApp, ctx: &egui::Context) {
                                                 icons::paint_folder,
                                             );
                                             ui.vertical(|ui| {
+                                                ui.set_max_width(
+                                                    (ui.available_width() - 30.0).max(40.0),
+                                                );
                                                 ui.spacing_mut().item_spacing.y = 1.0;
                                                 ui.label(
-                                                    RichText::new(&p.name)
+                                                    RichText::new(p.name)
                                                         .size(13.0)
                                                         .strong()
                                                         .color(if sel {
@@ -4592,10 +4681,10 @@ fn draw_modals(app: &mut HelmApp, ctx: &egui::Context) {
                                                 );
                                                 ui.add(
                                                     egui::Label::new(
-                                                        RichText::new(if p.is_general {
+                                                        RichText::new(if p.is_general() {
                                                             "No project".to_string()
                                                         } else {
-                                                            shorten_home(&p.path)
+                                                            shorten_home(p.path)
                                                         })
                                                         .size(11.0)
                                                         .color(theme::TEXT_DIM),
@@ -4605,6 +4694,19 @@ fn draw_modals(app: &mut HelmApp, ctx: &egui::Context) {
                                             });
                                         });
                                     });
+
+                                let pin_resp = (!p.is_general()).then(|| {
+                                    let rr = row_frame.response.rect;
+                                    let pin_rect = egui::Rect::from_center_size(
+                                        pos2(rr.right() - 19.0, rr.center().y),
+                                        egui::Vec2::splat(18.0),
+                                    );
+                                    ui.scope_builder(
+                                        egui::UiBuilder::new().max_rect(pin_rect),
+                                        |ui| pin_toggle_icon(ui, p.is_pinned()),
+                                    )
+                                    .inner
+                                });
 
                                 if sel {
                                     let r = row_frame.response.rect;
@@ -4627,15 +4729,29 @@ fn draw_modals(app: &mut HelmApp, ctx: &egui::Context) {
                                 if sel && moved_selection {
                                     resp.scroll_to_me(Some(Align::Center));
                                 }
-                                if resp.clicked() {
+                                if pin_resp
+                                    .as_ref()
+                                    .is_some_and(|pr| pin_clicked(ui, &resp, pr))
+                                {
+                                    pin_toggle = Some(p.path.to_string());
+                                } else if resp.clicked() {
                                     start_session = Some((
                                         m.agent,
-                                        p.path.clone(),
+                                        p.path.to_string(),
                                         ClaudePermissionMode::ALL[m.permission_idx],
                                     ));
                                 }
                             }
                         });
+
+                    if selection_reset {
+                        m.selected_path = None;
+                    } else {
+                        m.selected_path = filtered.get(m.project_idx).map(|e| e.path.to_string());
+                    }
+                    if let Some(path) = pin_toggle.take() {
+                        app.toggle_project_pin(&path);
+                    }
 
                     ui.add_space(12.0);
                     ui.separator();
@@ -4697,7 +4813,7 @@ fn draw_modals(app: &mut HelmApp, ctx: &egui::Context) {
                             {
                                 start_session = Some((
                                     m.agent,
-                                    p.path.clone(),
+                                    p.path.to_string(),
                                     ClaudePermissionMode::ALL[m.permission_idx],
                                 ));
                             }
@@ -4806,7 +4922,7 @@ fn draw_modals(app: &mut HelmApp, ctx: &egui::Context) {
                             if p.selected < convs.len() {
                                 open_conv = Some(convs[p.selected].clone());
                             } else if let Some(pr) = projs.get(p.selected - convs.len()) {
-                                new_proj = Some(pr.path.clone());
+                                new_proj = Some(pr.path.to_string());
                             }
                         }
                     });
@@ -4894,14 +5010,14 @@ fn draw_modals(app: &mut HelmApp, ctx: &egui::Context) {
                                                 icons::paint_plus,
                                             );
                                             ui.label(
-                                                RichText::new(&pr.name).color(theme::TEXT_PRIMARY),
+                                                RichText::new(pr.name).color(theme::TEXT_PRIMARY),
                                             );
                                             ui.add(
                                                 egui::Label::new(
-                                                    RichText::new(if pr.is_general {
+                                                    RichText::new(if pr.is_general() {
                                                         "No project".to_string()
                                                     } else {
-                                                        shorten_home(&pr.path)
+                                                        shorten_home(pr.path)
                                                     })
                                                         .size(11.0)
                                                         .color(theme::TEXT_DIM),
@@ -4917,7 +5033,7 @@ fn draw_modals(app: &mut HelmApp, ctx: &egui::Context) {
                                     p.selected = idx;
                                 }
                                 if r.clicked() {
-                                    new_proj = Some(pr.path.clone());
+                                    new_proj = Some(pr.path.to_string());
                                 }
                             }
                         }

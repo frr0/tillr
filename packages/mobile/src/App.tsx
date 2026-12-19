@@ -350,6 +350,11 @@ export function App() {
     return created;
   };
 
+  const handleTogglePin = async (path: string, pinned: boolean) => {
+    if (!client) throw new Error('Not connected');
+    setProjects(await client.setProjectPinned(path, pinned));
+  };
+
   const handleCreateSession = async (
     req: CreateSessionRequest,
     initialPrompt?: string,
@@ -503,6 +508,8 @@ export function App() {
         <NewChatPage
           projects={projects}
           generalDir={generalDir}
+          conversations={conversations}
+          onTogglePin={handleTogglePin}
           quota={quota}
           unreadCount={unreadConversationIds.size}
           loading={loading}

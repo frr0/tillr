@@ -5,6 +5,7 @@ import path from 'node:path';
 import type { FastifyInstance } from 'fastify';
 import type { StreamEventPayload } from '@shellgui/shared';
 import type { AgentAdapter, AgentProcess } from '../src/adapters/types.js';
+import { ProjectPinStore } from '../src/projectPins.js';
 import { SessionManager } from '../src/sessions/sessionManager.js';
 import { SystemMonitor } from '../src/systemMonitor.js';
 import { ModelService } from '../src/models.js';
@@ -70,6 +71,7 @@ describe('daemon HTTP/WS server', () => {
           ],
         }),
       }),
+      projectPinStore: new ProjectPinStore(path.join(tmpDir, 'pins.json')),
       brainDir: path.join(tmpDir, 'brain'),
       claudeProjectsDir: path.join(tmpDir, 'claude'),
       // Plain sh keeps PTY tests hermetic (login rc files may exec tmux or print banners).
@@ -326,6 +328,44 @@ describe('daemon HTTP/WS server', () => {
     expect(dotConv.statusCode).toBe(400);
   });
 
+  it('allows every method the app uses in CORS preflight', async () => {
+    for (const method of ['GET', 'POST', 'PUT', 'PATCH', 'DELETE']) {
+      const res = await app.inject({
+        method: 'OPTIONS',
+        url: '/api/projects/pinned',
+        headers: { origin: 'https://localhost', 'access-control-request-method': method },
+      });
+      expect(res.headers['access-control-allow-methods']).toContain(method);
+    }
+  });
+
+  it('pins and unpins projects and rejects unknown paths', async () => {
+    const put = (payload: object) =>
+      app.inject({
+        method: 'PUT',
+        url: '/api/projects/pinned',
+        headers: { authorization: `Bearer ${token}` },
+        payload,
+      });
+    const projA = path.join(tmpDir, 'projA');
+    const pinnedOf = (res: { json: () => { path: string; pinned?: boolean }[] }) =>
+      res.json().filter((p) => p.pinned).map((p) => p.path);
+
+    const pinned = await put({ path: projA, pinned: true });
+    expect(pinned.statusCode).toBe(200);
+    expect(pinnedOf(pinned)).toEqual([projA]);
+    const listed = await app.inject({
+      method: 'GET',
+      url: '/api/projects',
+      headers: { authorization: `Bearer ${token}` },
+    });
+    expect(pinnedOf(listed)).toEqual([projA]);
+
+    expect((await put({ path: '/etc', pinned: true })).statusCode).toBe(400);
+    expect((await put({ path: projA })).statusCode).toBe(400);
+    expect(pinnedOf(await put({ path: projA, pinned: false }))).toEqual([]);
+  });
+
   it('reports generalDir in health and accepts it as cwd without listing it', async () => {
     const root = path.join(tmpDir, 'root');
     const generalDir = path.join(tmpDir, 'data', 'General');
@@ -334,6 +374,7 @@ describe('daemon HTTP/WS server', () => {
     const adapter = new EchoAdapter();
     const generalApp = buildServer({
       config: { host: '127.0.0.1', port: 0, authToken: token, projectsRoot: root, generalDir },
+      projectPinStore: new ProjectPinStore(path.join(tmpDir, 'general-pins.json')),
       sessionManager: new SessionManager(
         { claude: adapter, agy: adapter },
         { projectsRoot: root, generalDir },
