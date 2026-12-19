@@ -77,4 +77,60 @@ describe('NewChatPage bottom sheets', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Done' }));
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
   });
+
+  it('renders Model, Options, and Commands buttons, filters commands by agent, and inserts/sends commands', () => {
+    const onStartChat = vi.fn();
+    const onListModels = vi.fn().mockResolvedValue({
+      agent: 'agy',
+      models: [{ value: 'helium', label: 'Helium', group: 'Gemini' }],
+    });
+
+    render(
+      <NewChatPage
+        projects={projects}
+        loading={false}
+        onOpenDrawer={() => {}}
+        onRefresh={() => {}}
+        onOpenSettings={() => {}}
+        onStartChat={onStartChat}
+        onListModels={onListModels}
+      />,
+    );
+
+    expect(screen.getByRole('button', { name: /model: auto model/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /launch options/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Commands' })).toBeInTheDocument();
+
+    // Default agent is agy -> shows agy commands, not claude-only /cost
+    fireEvent.click(screen.getByRole('button', { name: 'Commands' }));
+    const agyDialog = screen.getByRole('dialog', { name: 'Quick commands' });
+    expect(within(agyDialog).getByText('/boost')).toBeInTheDocument();
+    expect(within(agyDialog).queryByText('/cost')).not.toBeInTheDocument();
+
+    // Insert command populates composer draft without starting a chat
+    fireEvent.click(within(agyDialog).getByRole('button', { name: /\/btw/i }));
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    const input = screen.getByPlaceholderText(/message agent/i) as HTMLTextAreaElement;
+    expect(input.value).toBe('/btw ');
+    expect(onStartChat).not.toHaveBeenCalled();
+
+    // Switch to claude -> shows claude commands and sends immediately on send-mode command
+    fireEvent.click(screen.getByRole('button', { name: /^claude$/i }));
+    fireEvent.click(screen.getByRole('button', { name: 'Commands' }));
+    const claudeDialog = screen.getByRole('dialog', { name: 'Quick commands' });
+    expect(within(claudeDialog).getByText('/cost')).toBeInTheDocument();
+    expect(within(claudeDialog).queryByText('/boost')).not.toBeInTheDocument();
+
+    fireEvent.click(within(claudeDialog).getByRole('button', { name: /\/usage/i }));
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(onStartChat).toHaveBeenCalledWith(
+      {
+        agent: 'claude',
+        cwd: '/home/francesco/Progetti/app1',
+        permissionMode: 'auto',
+      },
+      '/usage',
+      undefined,
+    );
+  });
 });

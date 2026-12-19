@@ -17,6 +17,7 @@ use egui::{
 };
 
 const MAX_CHAT_COL_W: f32 = 820.0;
+const COMPOSER_CARD_MAX_W: f32 = 540.0;
 
 impl eframe::App for HelmApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
@@ -1809,7 +1810,7 @@ fn draw_chat_messages(app: &mut HelmApp, ui: &mut Ui) {
 
                         ui.add_space(16.0);
 
-                        let picker_w = col_w.min(540.0);
+                        let picker_w = col_w.min(COMPOSER_CARD_MAX_W);
                         let picker_pad = ((col_w - picker_w) * 0.5).max(0.0);
 
                         // Interactive searchable project folder selector
@@ -2620,6 +2621,7 @@ fn draw_chat_messages(app: &mut HelmApp, ui: &mut Ui) {
                                         (opts_count > 0).then_some(opts_count),
                                         icons::paint_settings,
                                         "Launch options (Full/Lite, Effort, Skills, MCP, Safe)",
+                                        true,
                                     );
                                     if opts_resp.clicked() {
                                         app.show_home_options = !app.show_home_options;
@@ -2642,6 +2644,7 @@ fn draw_chat_messages(app: &mut HelmApp, ui: &mut Ui) {
                                         None,
                                         icons::paint_terminal,
                                         "Quick CLI commands",
+                                        true,
                                     );
                                     if cmds_resp.clicked() {
                                         app.show_home_commands = !app.show_home_commands;
@@ -3518,7 +3521,7 @@ fn compute_composer_popover_layout(
     const TOP_SAFE_MARGIN: f32 = 56.0;
     const SIDE_SAFE_MARGIN: f32 = 16.0;
     const MIN_WIDTH: f32 = 240.0;
-    const MAX_WIDTH: f32 = MAX_CHAT_COL_W;
+    const MAX_WIDTH: f32 = COMPOSER_CARD_MAX_W;
     const MIN_HEIGHT: f32 = 220.0;
     const MAX_HEIGHT: f32 = 540.0;
 
@@ -4035,72 +4038,79 @@ fn draw_composer(app: &mut HelmApp, ui: &mut Ui) -> ComposerPopoverAnchor {
                             .data(|d| d.get_temp::<egui::Rect>(model_id))
                             .unwrap_or(egui::Rect::NOTHING),
                     );
-                    let model_resp = ui
-                        .add_enabled_ui(!is_running, |ui| {
-                            egui::Frame::new()
-                                .fill(if !is_running && model_hovered {
-                                    theme::BG_ELEVATED
-                                } else {
-                                    theme::BG_SURFACE
-                                })
-                                .stroke(Stroke::new(
-                                    1.0_f32,
-                                    if !is_running && model_hovered {
-                                        theme::BORDER_STRONG
-                                    } else if has_custom_model {
-                                        theme::ACCENT
-                                    } else {
-                                        theme::BORDER
-                                    },
-                                ))
-                                .corner_radius(CornerRadius::same(theme::RADIUS_MD))
-                                .inner_margin(Margin::symmetric(10, 7))
-                                .show(ui, |ui| {
-                                    let inner_max_w = (model_max_w - 22.0).max(70.0);
-                                    ui.set_max_width(inner_max_w);
-                                    ui.horizontal(|ui| {
-                                        ui.spacing_mut().item_spacing.x = 6.0;
-                                        let text_max_w = (inner_max_w - 17.0).max(48.0);
-                                        ui.allocate_ui_with_layout(
-                                            vec2(text_max_w, 16.0),
-                                            Layout::left_to_right(Align::Center),
-                                            |ui| {
-                                                ui.set_max_width(text_max_w);
-                                                ui.add(
-                                                    egui::Label::new(
-                                                        RichText::new(model_label)
-                                                            .size(12.0)
-                                                            .strong()
-                                                            .color(if is_running {
-                                                                theme::TEXT_DIM
-                                                            } else if has_custom_model {
-                                                                theme::TEXT_PRIMARY
-                                                            } else {
-                                                                theme::TEXT_BODY
-                                                            }),
-                                                    )
-                                                    .truncate(),
-                                                );
-                                            },
-                                        );
-                                        icons::draw_icon(
-                                            ui,
-                                            11.0,
-                                            theme::TEXT_MUTED,
-                                            icons::paint_chevron_down,
-                                        );
-                                    });
-                                })
-                                .response
-                                .interact(Sense::click())
-                                .on_hover_text(if is_running {
-                                    "Locked while turn is running"
-                                } else {
-                                    "Switch model (m / Ctrl+M)"
-                                })
+                    let model_resp = egui::Frame::new()
+                        .fill(if !is_running && model_hovered {
+                            theme::BG_ELEVATED
+                        } else {
+                            theme::BG_SURFACE
                         })
-                        .inner
-                        .on_disabled_hover_text("Locked while turn is running");
+                        .stroke(Stroke::new(
+                            1.0_f32,
+                            if !is_running && model_hovered {
+                                theme::BORDER_STRONG
+                            } else if has_custom_model {
+                                if is_running {
+                                    theme::ACCENT.gamma_multiply(0.6)
+                                } else {
+                                    theme::ACCENT
+                                }
+                            } else {
+                                theme::BORDER
+                            },
+                        ))
+                        .corner_radius(CornerRadius::same(theme::RADIUS_MD))
+                        .inner_margin(Margin::symmetric(10, 7))
+                        .show(ui, |ui| {
+                            let inner_max_w = (model_max_w - 22.0).max(70.0);
+                            ui.set_max_width(inner_max_w);
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 6.0;
+                                let text_max_w = (inner_max_w - 17.0).max(48.0);
+                                ui.allocate_ui_with_layout(
+                                    vec2(text_max_w, 16.0),
+                                    Layout::left_to_right(Align::Center),
+                                    |ui| {
+                                        ui.set_max_width(text_max_w);
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(model_label)
+                                                    .size(12.0)
+                                                    .strong()
+                                                    .color(if is_running {
+                                                        theme::TEXT_MUTED
+                                                    } else if has_custom_model {
+                                                        theme::TEXT_PRIMARY
+                                                    } else {
+                                                        theme::TEXT_BODY
+                                                    }),
+                                            )
+                                            .truncate(),
+                                        );
+                                    },
+                                );
+                                icons::draw_icon(
+                                    ui,
+                                    11.0,
+                                    if is_running {
+                                        theme::TEXT_DIM
+                                    } else {
+                                        theme::TEXT_MUTED
+                                    },
+                                    icons::paint_chevron_down,
+                                );
+                            });
+                        })
+                        .response
+                        .interact(if is_running {
+                            Sense::hover()
+                        } else {
+                            Sense::click()
+                        })
+                        .on_hover_text(if is_running {
+                            "Locked while turn is running"
+                        } else {
+                            "Switch model (m / Ctrl+M)"
+                        });
                     ui.ctx()
                         .data_mut(|d| d.insert_temp(model_id, model_resp.rect));
                     if !is_running && model_resp.hovered() {
@@ -4112,27 +4122,23 @@ fn draw_composer(app: &mut HelmApp, ui: &mut Ui) -> ComposerPopoverAnchor {
 
                     // Options toggle pill (remains clickable when open so it can always be closed)
                     let can_toggle_opts = !is_running || app.show_chat_options;
-                    let opts_resp = ui
-                        .add_enabled_ui(can_toggle_opts, |ui| {
-                            draw_control_pill(
-                                ui,
-                                ui.make_persistent_id("chat_options_trigger"),
-                                opts_label,
-                                opts_active,
-                                app.show_chat_options,
-                                (opts_count > 0).then_some(opts_count),
-                                icons::paint_settings,
-                                if is_running && app.show_chat_options {
-                                    "Close session options"
-                                } else if is_running {
-                                    "Locked while turn is running"
-                                } else {
-                                    "Session options (Preset, Effort, Skills, MCP, Safe, Chrome)"
-                                },
-                            )
-                        })
-                        .inner
-                        .on_disabled_hover_text("Locked while turn is running");
+                    let opts_resp = draw_control_pill(
+                        ui,
+                        ui.make_persistent_id("chat_options_trigger"),
+                        opts_label,
+                        opts_active,
+                        app.show_chat_options,
+                        (opts_count > 0).then_some(opts_count),
+                        icons::paint_settings,
+                        if is_running && app.show_chat_options {
+                            "Close session options"
+                        } else if is_running {
+                            "Locked while turn is running"
+                        } else {
+                            "Session options (Preset, Effort, Skills, MCP, Safe, Chrome)"
+                        },
+                        can_toggle_opts,
+                    );
                     if opts_resp.clicked() && can_toggle_opts {
                         app.show_chat_options = !app.show_chat_options;
                         if app.show_chat_options {
@@ -4152,6 +4158,7 @@ fn draw_composer(app: &mut HelmApp, ui: &mut Ui) -> ComposerPopoverAnchor {
                         None,
                         icons::paint_terminal,
                         "Quick CLI commands",
+                        true,
                     );
                     if cmds_resp.clicked() {
                         app.show_chat_commands = !app.show_chat_commands;
@@ -6835,13 +6842,14 @@ fn draw_control_pill<F>(
     count_badge: Option<usize>,
     paint_icon: F,
     tooltip: &str,
+    enabled: bool,
 ) -> egui::Response
 where
     F: FnOnce(&egui::Painter, egui::Rect, Color32),
 {
     let highlighted = active || open;
-    let enabled = ui.is_enabled();
-    let hovered = enabled
+    let effective_enabled = enabled && ui.is_enabled();
+    let hovered = effective_enabled
         && ui.rect_contains_pointer(
             ui.ctx()
                 .data(|d| d.get_temp::<egui::Rect>(id))
@@ -6854,22 +6862,28 @@ where
     } else {
         theme::BG_SURFACE
     };
-    let border_col = if highlighted {
+    let border_col = if !effective_enabled {
+        if highlighted {
+            theme::ACCENT.gamma_multiply(0.6)
+        } else {
+            theme::BORDER
+        }
+    } else if highlighted {
         theme::ACCENT
     } else if hovered {
         theme::BORDER_STRONG
     } else {
         theme::BORDER
     };
-    let fg_col = if !enabled {
-        theme::TEXT_DIM
+    let fg_col = if !effective_enabled {
+        theme::TEXT_MUTED
     } else if highlighted {
         theme::ACCENT
     } else {
         theme::TEXT_BODY
     };
-    let icon_col = if !enabled {
-        theme::TEXT_DIM
+    let icon_col = if !effective_enabled {
+        theme::TEXT_MUTED
     } else if highlighted {
         theme::ACCENT
     } else {
@@ -6927,11 +6941,15 @@ where
             });
         })
         .response
-        .interact(Sense::click())
+        .interact(if effective_enabled {
+            Sense::click()
+        } else {
+            Sense::hover()
+        })
         .on_hover_text(tooltip);
 
     ui.ctx().data_mut(|d| d.insert_temp(id, resp.rect));
-    if enabled && resp.hovered() {
+    if effective_enabled && resp.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
     resp
@@ -9257,13 +9275,13 @@ mod tests {
         let standard = egui::Rect::from_min_size(pos2(0.0, 0.0), vec2(1280.0, 800.0));
         let layout = compute_composer_popover_layout(standard, 700.0, 740.0, 780.0);
         assert_eq!(layout.anchor_pos, pos2(740.0, 692.0));
-        assert_eq!(layout.width, 780.0);
+        assert_eq!(layout.width, COMPOSER_CARD_MAX_W);
         assert!((layout.max_height - 496.0).abs() < 0.01);
 
         let tall = egui::Rect::from_min_size(pos2(0.0, 0.0), vec2(1920.0, 1200.0));
         let layout = compute_composer_popover_layout(tall, 1090.0, 1000.0, 950.0);
         assert_eq!(layout.anchor_pos, pos2(1000.0, 1082.0));
-        assert_eq!(layout.width, MAX_CHAT_COL_W);
+        assert_eq!(layout.width, COMPOSER_CARD_MAX_W);
         assert_eq!(layout.max_height, 540.0);
     }
 
@@ -9272,6 +9290,7 @@ mod tests {
         // Compact viewport where available height caps max_height below 62%
         let compact = egui::Rect::from_min_size(pos2(0.0, 0.0), vec2(900.0, 520.0));
         let layout = compute_composer_popover_layout(compact, 420.0, 450.0, 600.0);
+        assert_eq!(layout.width, COMPOSER_CARD_MAX_W);
         assert!((layout.max_height - 322.4).abs() < 0.01);
 
         // Very short viewport clamps height cleanly below available space instead of overflowing

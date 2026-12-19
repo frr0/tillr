@@ -21,10 +21,11 @@ import {
   RefreshCw,
   Settings,
   SlidersHorizontal,
-  Sparkles,
+  Terminal,
 } from 'lucide-react';
 import { cycleEffort, effortLabel, effortsFor } from '../effort';
 import { BottomSheet } from '../components/BottomSheet';
+import { CommandsSheet } from '../components/CommandsSheet';
 import { ProjectFolderList } from '../components/ProjectFolderList';
 import { AgentIcon } from '../components/AgentIcon';
 import { Composer } from '../components/Composer';
@@ -33,7 +34,7 @@ import { HomeQuotaBar } from '../components/QuotaStrip';
 
 type LaunchPreset = 'full' | 'lite' | 'custom';
 type McpMode = 'default' | 'none' | 'custom';
-type NewChatSheet = 'folder' | 'model' | 'options' | 'configure';
+type NewChatSheet = 'folder' | 'model' | 'options' | 'configure' | 'commands';
 
 function shortenPath(p: string): string {
   return p.replace(/^\/home\/[^/]+/, '~');
@@ -107,6 +108,7 @@ export function NewChatPage({
   const [customMcps, setCustomMcps] = useState<string[]>([]);
 
   const [activeSheet, setActiveSheet] = useState<NewChatSheet | null>(null);
+  const [draftInsert, setDraftInsert] = useState<{ text: string; seq: number } | null>(null);
   const [folderQuery, setFolderQuery] = useState('');
   const [showCreateInput, setShowCreateInput] = useState(false);
   const [newFolderName, setNewFolderName] = useState('');
@@ -246,6 +248,14 @@ export function NewChatPage({
     onStartChat(req, text, images);
   };
 
+  const handleSelectCommand = (command: string, mode: 'send' | 'insert') => {
+    if (mode === 'send') {
+      handleSend(command);
+      return;
+    }
+    setDraftInsert((prev) => ({ text: command, seq: (prev?.seq ?? 0) + 1 }));
+  };
+
   const selectedModel = selectedModels[agent];
   const agentModels = modelsByAgent[agent];
   const selectedModelLabel = selectedModel
@@ -347,38 +357,38 @@ export function NewChatPage({
             <ChevronDown className="w-4 h-4 text-zinc-500 shrink-0" />
           </button>
 
-          {/* Single compact row: Subscription (agent) + Model + Options */}
-          <div className="flex items-center gap-2">
+          {/* Single compact row: Subscription (agent) + Model + Options + Commands */}
+          <div className="flex items-center gap-1.5 overflow-x-auto">
             <div
               role="group"
               aria-label="Subscription"
-              className="inline-flex items-center p-1 rounded-full bg-[#21201e] border border-white/[0.08] shrink-0"
+              className="inline-flex items-center p-0.5 rounded-full bg-[#21201e] border border-white/[0.08] shrink-0"
             >
               <button
                 type="button"
                 aria-label="agy"
                 title="Antigravity"
                 onClick={() => setAgent('agy')}
-                className={`w-8 h-8 flex items-center justify-center rounded-full transition-all active:scale-95 ${
+                className={`w-7 h-7 flex items-center justify-center rounded-full transition-all active:scale-95 ${
                   agent === 'agy'
                     ? 'bg-sky-500/20 text-sky-300 ring-1 ring-sky-400/50'
                     : 'text-zinc-500 hover:text-zinc-200'
                 }`}
               >
-                <AgentIcon agent="agy" className="w-4 h-4" />
+                <AgentIcon agent="agy" className="w-3.5 h-3.5" />
               </button>
               <button
                 type="button"
                 aria-label="claude"
                 title="Claude Code"
                 onClick={() => setAgent('claude')}
-                className={`w-8 h-8 flex items-center justify-center rounded-full transition-all active:scale-95 ${
+                className={`w-7 h-7 flex items-center justify-center rounded-full transition-all active:scale-95 ${
                   agent === 'claude'
                     ? 'bg-[#d97757]/20 text-[#e8967a] ring-1 ring-[#d97757]/60'
                     : 'text-zinc-500 hover:text-zinc-200'
                 }`}
               >
-                <AgentIcon agent="claude" className="w-4 h-4" />
+                <AgentIcon agent="claude" className="w-3.5 h-3.5" />
               </button>
             </div>
 
@@ -387,16 +397,13 @@ export function NewChatPage({
                 type="button"
                 onClick={() => setActiveSheet('model')}
                 aria-label={`Model: ${selectedModelLabel}`}
-                className={`flex-1 min-w-0 h-10 flex items-center justify-between gap-1.5 rounded-full px-3.5 text-xs font-medium border transition-colors ${
+                className={`flex-1 min-w-[92px] h-9 flex items-center justify-between gap-1 rounded-full px-2.5 text-xs font-medium border transition-colors ${
                   selectedModel
                     ? 'bg-[#d97757]/12 border-[#d97757]/55 text-[#f4f3ee]'
                     : 'bg-[#21201e] border-white/[0.08] text-zinc-300 hover:text-zinc-100'
                 }`}
               >
-                <span className="inline-flex items-center gap-1.5 min-w-0">
-                  <Sparkles className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
-                  <span className="truncate">{selectedModelLabel}</span>
-                </span>
+                <span className="truncate">{selectedModelLabel}</span>
                 <ChevronDown className="w-3.5 h-3.5 text-zinc-500 shrink-0" />
               </button>
             )}
@@ -405,7 +412,7 @@ export function NewChatPage({
               type="button"
               onClick={() => setActiveSheet('options')}
               aria-label="Launch options"
-              className={`h-10 inline-flex items-center gap-1.5 rounded-full px-3.5 text-xs font-medium border transition-colors shrink-0 ${
+              className={`h-9 inline-flex items-center gap-1 rounded-full px-2 text-xs font-medium border transition-colors shrink-0 ${
                 activeSheet === 'options' ||
                 preset !== 'full' ||
                 (agent === 'claude' && permissionMode !== 'auto')
@@ -413,10 +420,24 @@ export function NewChatPage({
                   : 'bg-[#21201e] border-white/[0.08] text-zinc-300 hover:text-zinc-100'
               }`}
             >
-              <SlidersHorizontal className="w-3.5 h-3.5" />
+              <SlidersHorizontal className="w-3.5 h-3.5 shrink-0" />
               <span>
                 {preset === 'full' ? 'Options' : preset === 'lite' ? 'Lite' : 'Custom'}
               </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setActiveSheet('commands')}
+              aria-label="Commands"
+              className={`h-9 inline-flex items-center gap-1 rounded-full px-2 text-xs font-medium border transition-colors shrink-0 ${
+                activeSheet === 'commands'
+                  ? 'bg-[#d97757]/12 border-[#d97757]/55 text-[#e8967a]'
+                  : 'bg-[#21201e] border-white/[0.08] text-zinc-300 hover:text-zinc-100'
+              }`}
+            >
+              <Terminal className="w-3.5 h-3.5 shrink-0 opacity-80" />
+              <span>Commands</span>
             </button>
           </div>
         </div>
@@ -425,6 +446,7 @@ export function NewChatPage({
       <Composer
         running={false}
         disabled={creating}
+        draftInsert={draftInsert}
         onSend={handleSend}
         onStop={() => {}}
       />
@@ -858,6 +880,12 @@ export function NewChatPage({
           </>
         ) : null}
       </BottomSheet>
+      <CommandsSheet
+        open={activeSheet === 'commands'}
+        onClose={() => setActiveSheet(null)}
+        agent={agent}
+        onSelectCommand={handleSelectCommand}
+      />
     </div>
   );
 }

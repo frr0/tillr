@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { render, screen, fireEvent } from '@testing-library/react';
+import { render, screen, fireEvent, within } from '@testing-library/react';
 import type { AgentType, EffortLevel } from '@shellgui/shared';
 import type { ShellGuiClient } from '../src/api/client';
 import { ChatSettingsBar } from '../src/components/ChatSettingsBar';
@@ -41,11 +41,25 @@ function setup(
 }
 
 describe('ChatSettingsBar', () => {
+  it('renders only Model, Options, and Commands buttons inline', () => {
+    setup('claude', false, vi.fn());
+
+    expect(screen.getByRole('button', { name: 'Model: Auto model' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Options' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Commands' })).toBeInTheDocument();
+
+    // No separate inline Effort / Skills / MCP / Chrome chips
+    expect(screen.queryByRole('button', { name: /effort:/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /skills:/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /mcp:/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole('switch', { name: 'Chrome' })).not.toBeInTheDocument();
+  });
+
   it('switches model from the list offered by the account', async () => {
     const { listModels, updateSession } = setup('claude');
     updateSession.mockResolvedValue({ model: 'haiku', chrome: false });
 
-    fireEvent.click(screen.getByRole('button', { name: /default model/i }));
+    fireEvent.click(screen.getByRole('button', { name: /auto model/i }));
     fireEvent.click(await screen.findByRole('button', { name: /haiku 5\.5/i }));
 
     expect(listModels).toHaveBeenCalledWith('claude');
@@ -66,8 +80,11 @@ describe('ChatSettingsBar', () => {
 
     expect(updateSession).toHaveBeenCalledWith('s1', { model: null });
     // The daemon omits cleared settings from the response.
-    expect(await screen.findByRole('button', { name: 'Model: Default model' })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Effort: Auto' })).toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: 'Model: Auto model' })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Options' }));
+    const optionsDialog = await screen.findByRole('dialog', { name: 'Options' });
+    expect(within(optionsDialog).getByRole('button', { name: 'Effort: Auto' })).toBeInTheDocument();
   });
 
   it('cycles only the efforts offered by the selected model', async () => {
@@ -81,9 +98,13 @@ describe('ChatSettingsBar', () => {
         { value: 'helium', label: 'Helium', group: 'Gemini', efforts: ['low', 'medium', 'high', 'xhigh'] },
       ],
     });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Options' }));
+    const optionsDialog = await screen.findByRole('dialog', { name: 'Options' });
+
     updateSession.mockResolvedValueOnce({ model: 'helium', chrome: false, effort: 'xhigh' });
-    fireEvent.click(screen.getByRole('button', { name: 'Effort: High' }));
-    const xhigh = await screen.findByRole('button', { name: 'Effort: XHigh' });
+    fireEvent.click(within(optionsDialog).getByRole('button', { name: 'Effort: High' }));
+    const xhigh = await within(optionsDialog).findByRole('button', { name: 'Effort: XHigh' });
     expect(updateSession).toHaveBeenLastCalledWith('s1', { effort: 'xhigh' });
 
     await vi.waitFor(() => expect(xhigh).toBeEnabled());
@@ -92,9 +113,11 @@ describe('ChatSettingsBar', () => {
     await vi.waitFor(() => expect(updateSession).toHaveBeenLastCalledWith('s1', { effort: null }));
   });
 
-  it('toggles Chrome for claude and keeps it off when the update fails', async () => {
+  it('toggles Chrome inside Options for claude and keeps it off when the update fails', async () => {
     const { updateSession, onError } = setup('claude');
-    const toggle = screen.getByRole('switch', { name: 'Chrome' });
+    fireEvent.click(screen.getByRole('button', { name: 'Options' }));
+    const optionsDialog = await screen.findByRole('dialog', { name: 'Options' });
+    const toggle = within(optionsDialog).getByRole('switch', { name: 'Chrome' });
 
     updateSession.mockRejectedValueOnce(new Error('busy'));
     fireEvent.click(toggle);
@@ -104,32 +127,37 @@ describe('ChatSettingsBar', () => {
     await vi.waitFor(() => expect(toggle).toBeEnabled());
     updateSession.mockResolvedValueOnce({ chrome: true });
     fireEvent.click(toggle);
-    expect(await screen.findByText(/chrome on/i)).toBeInTheDocument();
+    expect(await within(optionsDialog).findByText(/chrome on/i)).toBeInTheDocument();
+    expect(within(optionsDialog).getByText(/uses your logins/i)).toBeInTheDocument();
     expect(updateSession).toHaveBeenLastCalledWith('s1', { chrome: true });
   });
 
-  it('hides Chrome for agy and locks settings while a turn runs', () => {
+  it('hides Chrome for agy and locks Model and Options while a turn runs', () => {
     setup('agy', true);
-    expect(screen.queryByRole('switch')).not.toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /default model/i })).toBeDisabled();
-    expect(screen.getByRole('button', { name: /effort: auto/i })).toBeDisabled();
-    expect(screen.getByRole('button', { name: /skills: on/i })).toBeDisabled();
-    expect(screen.getByRole('button', { name: /mcp: default/i })).toBeDisabled();
+    expect(screen.getByRole('button', { name: /auto model/i })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Options' })).toBeDisabled();
+    expect(screen.queryByRole('switch', { name: 'Chrome' })).not.toBeInTheDocument();
   });
 
-  it('cycles effort, toggles skills, and configures MCP mid-chat', async () => {
+  it('cycles effort, toggles skills, and configures MCP (including custom) in the unified Options sheet', async () => {
     const { getExtensions, updateSession } = setup('agy');
 
+    fireEvent.click(screen.getByRole('button', { name: 'Options' }));
+    const optionsDialog = await screen.findByRole('dialog', { name: 'Options' });
+    expect(getExtensions).toHaveBeenCalledWith('agy');
+    expect(within(optionsDialog).queryByRole('switch', { name: 'Chrome' })).not.toBeInTheDocument();
+
     updateSession.mockResolvedValueOnce({ chrome: false, effort: 'low', disableSkills: false, safeMode: false });
-    fireEvent.click(screen.getByRole('button', { name: /effort: auto/i }));
+    fireEvent.click(within(optionsDialog).getByRole('button', { name: /effort: auto/i }));
     expect(updateSession).toHaveBeenLastCalledWith('s1', { effort: 'low' });
-    expect(await screen.findByRole('button', { name: /effort: low/i })).toBeInTheDocument();
+    expect(await within(optionsDialog).findByRole('button', { name: /effort: low/i })).toBeInTheDocument();
 
     updateSession.mockResolvedValueOnce({ chrome: false, effort: 'low', disableSkills: true, safeMode: false });
-    fireEvent.click(screen.getByRole('button', { name: /skills: on/i }));
+    fireEvent.click(within(optionsDialog).getByRole('button', { name: /skills: on/i }));
     expect(updateSession).toHaveBeenLastCalledWith('s1', { disableSkills: true });
-    expect(await screen.findByRole('button', { name: /skills: off/i })).toBeInTheDocument();
+    expect(await within(optionsDialog).findByRole('button', { name: /skills: off/i })).toBeInTheDocument();
 
+    // Switch MCP to Off and Apply
     updateSession.mockResolvedValueOnce({
       chrome: false,
       effort: 'low',
@@ -137,12 +165,25 @@ describe('ChatSettingsBar', () => {
       safeMode: false,
       enabledMcps: [],
     });
-    fireEvent.click(screen.getByRole('button', { name: /mcp: default/i }));
-    expect(getExtensions).toHaveBeenCalledWith('agy');
-    fireEvent.click(await screen.findByRole('button', { name: /^off$/i }));
-    fireEvent.click(screen.getByRole('button', { name: /^apply$/i }));
+    fireEvent.click(within(optionsDialog).getByRole('button', { name: /^off$/i }));
+    fireEvent.click(within(optionsDialog).getByRole('button', { name: /^apply$/i }));
     expect(updateSession).toHaveBeenLastCalledWith('s1', { enabledMcps: [] });
-    expect(await screen.findByRole('button', { name: /mcp: off/i })).toBeInTheDocument();
+    expect(await within(optionsDialog).findByText('MCP: Off')).toBeInTheDocument();
+
+    // Switch MCP to Custom, toggle a server, and Apply
+    updateSession.mockResolvedValueOnce({
+      chrome: false,
+      effort: 'low',
+      disableSkills: true,
+      safeMode: false,
+      enabledMcps: ['github', 'memory'],
+    });
+    fireEvent.click(within(optionsDialog).getByRole('button', { name: /^custom$/i }));
+    const memoryRow = await within(optionsDialog).findByRole('button', { name: 'memory' });
+    fireEvent.click(memoryRow);
+    fireEvent.click(within(optionsDialog).getByRole('button', { name: /^apply$/i }));
+    expect(updateSession).toHaveBeenLastCalledWith('s1', { enabledMcps: ['github', 'memory'] });
+    expect(await within(optionsDialog).findByText('MCP: 2')).toBeInTheDocument();
   });
 
   it('opens quick commands sheet with claude-specific entries and dispatches send/insert', () => {
@@ -183,14 +224,14 @@ describe('ChatSettingsBar', () => {
     setup('claude', false, onSelectCommand);
 
     // Dismiss Models via backdrop
-    fireEvent.click(screen.getByRole('button', { name: /default model/i }));
+    fireEvent.click(screen.getByRole('button', { name: /auto model/i }));
     expect(await screen.findByRole('dialog', { name: 'Choose model' })).toBeInTheDocument();
     fireEvent.click(screen.getByTestId('bottom-sheet-backdrop'));
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
 
-    // Dismiss MCP via Escape
-    fireEvent.click(screen.getByRole('button', { name: /mcp: default/i }));
-    expect(await screen.findByRole('dialog', { name: 'Session MCP' })).toBeInTheDocument();
+    // Dismiss Options via Escape
+    fireEvent.click(screen.getByRole('button', { name: 'Options' }));
+    expect(await screen.findByRole('dialog', { name: 'Options' })).toBeInTheDocument();
     fireEvent.keyDown(window, { key: 'Escape' });
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
 
@@ -201,11 +242,11 @@ describe('ChatSettingsBar', () => {
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
 
     // Mutual exclusivity: opening another sheet replaces the active one
-    fireEvent.click(screen.getByRole('button', { name: /default model/i }));
+    fireEvent.click(screen.getByRole('button', { name: /auto model/i }));
     expect(await screen.findByRole('dialog', { name: 'Choose model' })).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: /mcp: default/i }));
+    fireEvent.click(screen.getByRole('button', { name: 'Options' }));
     expect(screen.getAllByRole('dialog')).toHaveLength(1);
-    expect(screen.getByRole('dialog', { name: 'Session MCP' })).toBeInTheDocument();
+    expect(screen.getByRole('dialog', { name: 'Options' })).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Commands' }));
     expect(screen.getAllByRole('dialog')).toHaveLength(1);
     expect(screen.getByRole('dialog', { name: 'Quick commands' })).toBeInTheDocument();
