@@ -5159,8 +5159,7 @@ fn draw_modals(app: &mut HelmApp, ctx: &egui::Context) {
                 {
                     Some(m.agent)
                 } else {
-                    app.should_auto_fetch_extensions(m.agent)
-                        .then_some(m.agent)
+                    app.should_auto_fetch_extensions(m.agent).then_some(m.agent)
                 }
             }) {
                 app.fetch_extensions(ag);
@@ -6635,13 +6634,13 @@ fn draw_extensions_error_banner(ui: &mut Ui, id: egui::Id, error: &str) -> bool 
                         .inner_margin(Margin::symmetric(10, 2))
                         .show(ui, |ui| {
                             ui.add(
-                                egui::Label::new(
-                                    RichText::new("Retry").size(10.5).strong().color(if hovered {
+                                egui::Label::new(RichText::new("Retry").size(10.5).strong().color(
+                                    if hovered {
                                         theme::TEXT_PRIMARY
                                     } else {
                                         theme::TEXT_BODY
-                                    }),
-                                )
+                                    },
+                                ))
                                 .wrap_mode(egui::TextWrapMode::Extend)
                                 .selectable(false),
                             );
@@ -6954,36 +6953,30 @@ fn draw_global_extension_section(
 
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
-            ui.allocate_ui_with_layout(
-                vec2(text_w, 0.0),
-                Layout::top_down(Align::LEFT),
-                |ui| {
-                    ui.set_max_width(text_w);
-                    ui.spacing_mut().item_spacing.y = 1.0;
+            ui.allocate_ui_with_layout(vec2(text_w, 0.0), Layout::top_down(Align::LEFT), |ui| {
+                ui.set_max_width(text_w);
+                ui.spacing_mut().item_spacing.y = 1.0;
+                ui.add(
+                    egui::Label::new(RichText::new(&item.name).size(11.5).strong().color(
+                        if item.enabled {
+                            theme::TEXT_PRIMARY
+                        } else {
+                            theme::TEXT_MUTED
+                        },
+                    ))
+                    .wrap_mode(egui::TextWrapMode::Truncate)
+                    .selectable(false),
+                );
+                if let Some(ref sum) = item.summary
+                    && !sum.trim().is_empty()
+                {
                     ui.add(
-                        egui::Label::new(
-                            RichText::new(&item.name).size(11.5).strong().color(
-                                if item.enabled {
-                                    theme::TEXT_PRIMARY
-                                } else {
-                                    theme::TEXT_MUTED
-                                },
-                            ),
-                        )
-                        .wrap_mode(egui::TextWrapMode::Truncate)
-                        .selectable(false),
+                        egui::Label::new(RichText::new(sum).size(10.5).color(theme::TEXT_DIM))
+                            .wrap_mode(egui::TextWrapMode::Truncate)
+                            .selectable(false),
                     );
-                    if let Some(ref sum) = item.summary
-                        && !sum.trim().is_empty()
-                    {
-                        ui.add(
-                            egui::Label::new(RichText::new(sum).size(10.5).color(theme::TEXT_DIM))
-                                .wrap_mode(egui::TextWrapMode::Truncate)
-                                .selectable(false),
-                        );
-                    }
-                },
-            );
+                }
+            });
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.add_enabled_ui(!busy, |ui| {
                     let tip = if busy {
@@ -7416,15 +7409,8 @@ fn draw_launch_options_bar(
         mcp_state,
     };
 
-    let card_out = draw_unified_options_card(
-        ui,
-        base_id,
-        agent,
-        &view,
-        ext_data,
-        toggling_id,
-        ext_error,
-    );
+    let card_out =
+        draw_unified_options_card(ui, base_id, agent, &view, ext_data, toggling_id, ext_error);
     if let Some(action) = card_out.action {
         apply_launch_options_action(opts, agent, ext_data, action);
     }
