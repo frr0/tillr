@@ -1,0 +1,197 @@
+package dev.shellgui.app;
+
+import android.content.Context;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import androidx.core.content.ContextCompat;
+import com.getcapacitor.JSObject;
+import com.getcapacitor.Plugin;
+import com.getcapacitor.PluginCall;
+import com.getcapacitor.PluginMethod;
+import com.getcapacitor.annotation.CapacitorPlugin;
+import java.lang.ref.WeakReference;
+import org.json.JSONObject;
+
+@CapacitorPlugin(name = "HelmNotifications")
+public class HelmNotificationPlugin extends Plugin {
+
+    public static final String PREFS_NAME = "helm_notifications";
+    public static final String KEY_HOST = "host";
+    public static final String KEY_PORT = "port";
+    public static final String KEY_TOKEN = "token";
+
+    public static final String EXTRA_TAP = "helm_notif_tap";
+    public static final String EXTRA_NOTIFICATION_ID = "notificationId";
+    public static final String EXTRA_SESSION_ID = "sessionId";
+    public static final String EXTRA_CONVERSATION_ID = "conversationId";
+    public static final String EXTRA_AGENT = "agent";
+    public static final String EXTRA_CWD = "cwd";
+    public static final String EXTRA_PROJECT_NAME = "projectName";
+
+    private static volatile boolean inForeground = false;
+    private static volatile String activeSessionId = null;
+    private static volatile String activeConversationId = null;
+
+    private static final Object TAP_LOCK = new Object();
+    private static JSObject pendingTap = null;
+    private static volatile WeakReference<HelmNotificationPlugin> activeInstance = new WeakReference<>(null);
+
+    @Override
+    public void load() {
+        super.load();
+        activeInstance = new WeakReference<>(this);
+    }
+
+    @Override
+    protected void handleOnDestroy() {
+        HelmNotificationPlugin current = activeInstance.get();
+        if (current == this) {
+            activeInstance = new WeakReference<>(null);
+        }
+        super.handleOnDestroy();
+    }
+
+    public static void setActivityForeground(boolean foreground) {
+        inForeground = foreground;
+    }
+
+    public static boolean shouldSuppress(String sessionId, String conversationId) {
+        if (!inForeground) return false;
+        String curConv = activeConversationId;
+        String curSess = activeSessionId;
+        if (curConv != null && !curConv.isEmpty() && conversationId != null && !conversationId.isEmpty()) {
+            return curConv.equals(conversationId);
+        }
+        if (curSess != null && !curSess.isEmpty() && sessionId != null && !sessionId.isEmpty()) {
+            return curSess.equals(sessionId);
+        }
+        return false;
+    }
+
+    public static void handleTapIntent(Intent intent) {
+        if (intent == null || !intent.getBooleanExtra(EXTRA_TAP, false)) {
+            return;
+        }
+        String notificationId = intent.getStringExtra(EXTRA_NOTIFICATION_ID);
+        String sessionId = intent.getStringExtra(EXTRA_SESSION_ID);
+        String conversationId = intent.getStringExtra(EXTRA_CONVERSATION_ID);
+        String agent = intent.getStringExtra(EXTRA_AGENT);
+        String cwd = intent.getStringExtra(EXTRA_CWD);
+        String projectName = intent.getStringExtra(EXTRA_PROJECT_NAME);
+
+        // Clear flag so configuration changes do not re-trigger the tap
+        intent.removeExtra(EXTRA_TAP);
+
+        if ((!"agy".equals(agent) && !"claude".equals(agent)) || cwd == null || cwd.trim().isEmpty()) {
+            return;
+        }
+
+        JSObject payload = new JSObject();
+        payload.put(EXTRA_NOTIFICATION_ID, notificationId != null ? notificationId : JSONObject.NULL);
+        payload.put(EXTRA_SESSION_ID, sessionId != null ? sessionId : JSONObject.NULL);
+        payload.put(EXTRA_CONVERSATION_ID, (conversationId != null && !conversationId.isEmpty()) ? conversationId : JSONObject.NULL);
+        payload.put(EXTRA_AGENT, agent);
+        payload.put(EXTRA_CWD, cwd);
+        payload.put(EXTRA_PROJECT_NAME, projectName != null ? projectName : JSONObject.NULL);
+
+        synchronized (TAP_LOCK) {
+            pendingTap = payload;
+        }
+
+        HelmNotificationPlugin instance = activeInstance.get();
+        if (instance != null) {
+            instance.notifyListeners("notificationTapped", payload, true);
+        }
+    }
+
+    @PluginMethod
+    public void startService(PluginCall call) {
+        String host = call.getString("host", "").trim();
+        Integer portObj = call.getInt("port", 0);
+        int port = portObj != null ? portObj : 0;
+        String token = call.getString("token", "");
+
+        if (!MinimalWebSocketClient.isAllowedHost(host)) {
+            call.reject("Invalid host: only Tailscale (100.64.0.0/10, *.ts.net) and localhost are allowed");
+            return;
+        }
+        if (port < 1 || port > 65535) {
+            call.reject("Invalid port");
+            return;
+        }
+        if (token == null || token.trim().isEmpty()) {
+            call.reject("Missing auth token");
+            return;
+        }
+
+        Context context = getContext();
+        SharedPreferences prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+        prefs.edit()
+                .putString(KEY_HOST, host)
+                .putInt(KEY_PORT, port)
+                .putString(KEY_TOKEN, token.trim())
+                .apply();
+
+        boolean running = false;
+        Intent serviceIntent = new Intent(context, HelmNotificationService.class);
+        try {
+            ContextCompat.startForegroundService(context, serviceIntent);
+            running = true;
+        } catch (SecurityException | IllegalStateException e) {
+            running = HelmNotificationService.isRunning();
+        }
+
+        JSObject ret = new JSObject();
+        ret.put("running", running);
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void stopService(PluginCall call) {
+        Context context = getContext();
+        SharedPreferences prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+        prefs.edit().clear().apply();
+        context.stopService(new Intent(context, HelmNotificationService.class));
+        call.resolve(new JSObject());
+    }
+
+    @PluginMethod
+    public void setAppState(PluginCall call) {
+        if (call.hasOption("inForeground")) {
+            inForeground = Boolean.TRUE.equals(call.getBoolean("inForeground", inForeground));
+        }
+        if (call.getData().has("activeSessionId")) {
+            activeSessionId = normalizeNullable(call.getData().optString("activeSessionId", null));
+        }
+        if (call.getData().has("activeConversationId")) {
+            activeConversationId = normalizeNullable(call.getData().optString("activeConversationId", null));
+        }
+        call.resolve(new JSObject());
+    }
+
+    @PluginMethod
+    public void consumePendingTap(PluginCall call) {
+        JSObject tap;
+        synchronized (TAP_LOCK) {
+            tap = pendingTap;
+            pendingTap = null;
+        }
+        JSObject ret = new JSObject();
+        ret.put("target", tap != null ? tap : JSONObject.NULL);
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void isServiceRunning(PluginCall call) {
+        JSObject ret = new JSObject();
+        ret.put("running", HelmNotificationService.isRunning());
+        call.resolve(ret);
+    }
+
+    private static String normalizeNullable(String value) {
+        if (value == null || value.isEmpty() || "null".equals(value)) {
+            return null;
+        }
+        return value;
+    }
+}

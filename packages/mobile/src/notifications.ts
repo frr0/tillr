@@ -1,9 +1,193 @@
 import { App as CapacitorApp } from '@capacitor/app';
+import { Capacitor, registerPlugin } from '@capacitor/core';
 import { LocalNotifications } from '@capacitor/local-notifications';
 import type { AgentType, NotificationItem } from '@shellgui/shared';
 
 const CHANNEL_ID = 'helm-agent-updates';
+const TAP_DEDUPE_WINDOW_MS = 1500;
 let channelCreated = false;
+let nativeServiceActive = false;
+
+export interface NotificationTapTarget {
+  notificationId?: string;
+  sessionId?: string;
+  conversationId?: string;
+  agent: AgentType;
+  cwd: string;
+  projectName?: string;
+}
+
+interface HelmNotificationsPlugin {
+  startService(options: { host: string; port: number; token: string }): Promise<{ running: boolean }>;
+  stopService(): Promise<void>;
+  setAppState(options: {
+    inForeground: boolean;
+    activeSessionId?: string | null;
+    activeConversationId?: string | null;
+  }): Promise<void>;
+  consumePendingTap(): Promise<{ target: NotificationTapTarget | null }>;
+  isServiceRunning(): Promise<{ running: boolean }>;
+  addListener(
+    eventName: 'notificationTapped',
+    listenerFunc: (target: NotificationTapTarget) => void,
+  ): Promise<{ remove: () => Promise<void> }>;
+}
+
+const HelmNotifications = registerPlugin<HelmNotificationsPlugin>('HelmNotifications');
+
+function isNativeNotificationsAvailable(): boolean {
+  try {
+    return Capacitor.isNativePlatform() && Capacitor.isPluginAvailable('HelmNotifications');
+  } catch {
+    return false;
+  }
+}
+
+export function isNativeNotificationServiceActive(): boolean {
+  return nativeServiceActive;
+}
+
+export async function startBackgroundNotificationService(config: {
+  host: string;
+  port: number;
+  token: string;
+}): Promise<boolean> {
+  if (!isNativeNotificationsAvailable()) {
+    nativeServiceActive = false;
+    return false;
+  }
+  try {
+    await initNotifications();
+    const res = await HelmNotifications.startService(config);
+    nativeServiceActive = Boolean(res?.running);
+    return nativeServiceActive;
+  } catch {
+    nativeServiceActive = false;
+    return false;
+  }
+}
+
+export async function stopBackgroundNotificationService(): Promise<void> {
+  nativeServiceActive = false;
+  if (!isNativeNotificationsAvailable()) return;
+  try {
+    await HelmNotifications.stopService();
+  } catch {
+    // Ignore when running outside native Android.
+  }
+}
+
+export async function syncNotificationAppState(state: {
+  inForeground: boolean;
+  activeSessionId?: string | null;
+  activeConversationId?: string | null;
+}): Promise<void> {
+  if (!isNativeNotificationsAvailable()) return;
+  try {
+    await HelmNotifications.setAppState(state);
+  } catch {
+    // Ignore when running outside native Android.
+  }
+}
+
+export function extractTapTarget(raw: unknown): NotificationTapTarget | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const obj = raw as Record<string, unknown>;
+  const agent = obj.agent;
+  if (agent !== 'agy' && agent !== 'claude') return null;
+  const cwd = obj.cwd;
+  if (typeof cwd !== 'string' || cwd.trim().length === 0) return null;
+
+  const target: NotificationTapTarget = { agent, cwd };
+  if (typeof obj.notificationId === 'string' && obj.notificationId.length > 0) {
+    target.notificationId = obj.notificationId;
+  }
+  if (typeof obj.sessionId === 'string' && obj.sessionId.length > 0) {
+    target.sessionId = obj.sessionId;
+  }
+  if (typeof obj.conversationId === 'string' && obj.conversationId.length > 0) {
+    target.conversationId = obj.conversationId;
+  }
+  if (typeof obj.projectName === 'string' && obj.projectName.length > 0) {
+    target.projectName = obj.projectName;
+  }
+  return target;
+}
+
+export function registerNotificationTapListener(
+  onTap: (target: NotificationTapTarget) => void,
+): () => void {
+  let cancelled = false;
+  const handles: Array<{ remove: () => Promise<void> }> = [];
+  let lastKey = '';
+  let lastTime = 0;
+
+  const emit = (raw: unknown) => {
+    if (cancelled) return;
+    const target = extractTapTarget(raw);
+    if (!target) return;
+    const key = [
+      target.notificationId ?? '',
+      target.sessionId ?? '',
+      target.conversationId ?? '',
+      target.agent,
+      target.cwd,
+    ].join('|');
+    const now = Date.now();
+    if (key === lastKey && now - lastTime < TAP_DEDUPE_WINDOW_MS) {
+      return;
+    }
+    lastKey = key;
+    lastTime = now;
+    onTap(target);
+  };
+
+  const trackHandle = (promise: Promise<{ remove: () => Promise<void> }>) => {
+    promise
+      .then((handle) => {
+        if (cancelled) {
+          handle.remove().catch(() => {});
+        } else {
+          handles.push(handle);
+        }
+      })
+      .catch(() => {});
+  };
+
+  if (isNativeNotificationsAvailable()) {
+    try {
+      trackHandle(
+        HelmNotifications.addListener('notificationTapped', (target) => {
+          emit(target);
+        }),
+      );
+      HelmNotifications.consumePendingTap()
+        .then((res) => {
+          if (res?.target) emit(res.target);
+        })
+        .catch(() => {});
+    } catch {
+      // Ignore listener setup failures outside native Android.
+    }
+  }
+
+  try {
+    trackHandle(
+      LocalNotifications.addListener('localNotificationActionPerformed', (event) => {
+        emit(event?.notification?.extra);
+      }),
+    );
+  } catch {
+    // Ignore listener setup failures outside native Android.
+  }
+
+  return () => {
+    cancelled = true;
+    for (const handle of handles.splice(0)) {
+      handle.remove().catch(() => {});
+    }
+  };
+}
 
 export function notificationIntId(id: string): number {
   let hash = 2166136261;
@@ -95,6 +279,7 @@ export async function showSyncedNotification(
   item: NotificationItem,
   viewingSameChat: boolean,
 ): Promise<void> {
+  if (nativeServiceActive) return;
   try {
     const inForeground = await isAppInForeground();
     if (inForeground && viewingSameChat) return;
@@ -122,6 +307,14 @@ export async function showSyncedNotification(
           body,
           channelId: CHANNEL_ID,
           smallIcon: 'ic_stat_helm',
+          extra: {
+            notificationId: item.id,
+            sessionId: item.sessionId,
+            conversationId: item.conversationId,
+            agent: item.agent,
+            cwd: item.cwd,
+            projectName: item.projectName,
+          },
         },
       ],
     });
