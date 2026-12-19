@@ -1643,12 +1643,10 @@ fn draw_chat_messages(app: &mut HelmApp, ui: &mut Ui) {
         .unwrap_or(false);
     let time_secs = ui.input(|i| i.time);
 
-    let mut scrolled_up_this_frame = false;
     if app.scroll_to_bottom {
         app.chat_stick_to_bottom = true;
     } else if app.scroll_to_top || app.chat_scroll_delta < -0.1 {
         app.chat_stick_to_bottom = false;
-        scrolled_up_this_frame = true;
     }
 
     let mut scroll = ScrollArea::vertical()
@@ -2989,10 +2987,28 @@ fn draw_chat_messages(app: &mut HelmApp, ui: &mut Ui) {
         });
     });
 
-    app.chat_scroll_offset = scroll_out.state.offset.y;
-    app.chat_max_scroll = (scroll_out.content_size.y - scroll_out.inner_rect.height()).max(0.0);
-    if !scrolled_up_this_frame {
-        app.chat_stick_to_bottom = app.chat_scroll_offset >= app.chat_max_scroll - 8.0;
+    let max_scroll = (scroll_out.content_size.y - scroll_out.inner_rect.height()).max(0.0);
+    app.update_chat_scroll(scroll_out.state.offset.y, max_scroll);
+
+    if !app.chat_stick_to_bottom && max_scroll > 8.0 {
+        let view = scroll_out.inner_rect;
+        let size = vec2(128.0, 28.0);
+        let rect = egui::Rect::from_center_size(
+            pos2(view.center().x, view.bottom() - size.y * 0.5 - 10.0),
+            size,
+        );
+        let button = egui::Button::new(
+            RichText::new("Jump to latest")
+                .size(12.0)
+                .color(theme::TEXT_PRIMARY),
+        )
+        .fill(theme::BG_ELEVATED)
+        .stroke(Stroke::new(1.0_f32, theme::BORDER_STRONG))
+        .corner_radius(CornerRadius::same(theme::RADIUS_PILL));
+        if ui.put(rect, button).clicked() {
+            app.scroll_to_bottom = true;
+            ui.ctx().request_repaint();
+        }
     }
 
     // Clicking in chat canvas focuses Chat pane (and exits INSERT mode so Vim shortcuts work)

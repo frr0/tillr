@@ -56,7 +56,6 @@ interface ManagedSession {
   lastAssistantText: string;
   listeners: Set<(ev: SequencedEvent) => void>;
   warnedIdleEventTypes: Set<string>;
-  cancelTimer?: ReturnType<typeof setTimeout>;
   lastActivityAt: number;
 }
 
@@ -97,6 +96,8 @@ export class SessionManager {
   private sessions = new Map<string, ManagedSession>();
   /** Processes replaced after a settings change, whose remaining output is ignored. */
   private readonly retired = new WeakSet<AgentProcess>();
+  /** Pending force-kills, one per cancelled process, so a later cancel or exit never drops another's. */
+  private readonly killTimers = new Map<AgentProcess, ReturnType<typeof setTimeout>>();
   private readonly maxBufferSize: number;
   private readonly maxTurnBufferSize: number;
   private readonly cancelGraceMs: number;
@@ -139,7 +140,6 @@ export class SessionManager {
         s.queue.length === 0 &&
         now - s.lastActivityAt >= this.idleTtlMs
       ) {
-        if (s.cancelTimer) clearTimeout(s.cancelTimer);
         this.sessions.delete(id);
         removed++;
       }
@@ -155,7 +155,6 @@ export class SessionManager {
       .sort((a, b) => a.lastActivityAt - b.lastActivityAt);
     while (this.sessions.size >= this.maxSessions && evictable.length > 0) {
       const oldest = evictable.shift()!;
-      if (oldest.cancelTimer) clearTimeout(oldest.cancelTimer);
       this.sessions.delete(oldest.sessionId);
     }
   }
@@ -301,9 +300,10 @@ export class SessionManager {
     });
 
     proc.onExit(() => {
-      if (session.cancelTimer) {
-        clearTimeout(session.cancelTimer);
-        session.cancelTimer = undefined;
+      const killTimer = this.killTimers.get(proc);
+      if (killTimer) {
+        clearTimeout(killTimer);
+        this.killTimers.delete(proc);
       }
       if (session.process === proc) {
         session.process = null;
@@ -581,10 +581,13 @@ export class SessionManager {
     session.status = 'idle';
     this.pushEvent(session, { type: 'status_change', status: 'idle' });
 
-    if (session.cancelTimer) clearTimeout(session.cancelTimer);
-    session.cancelTimer = setTimeout(() => {
-      targetProc.kill();
-    }, this.cancelGraceMs);
+    this.killTimers.set(
+      targetProc,
+      setTimeout(() => {
+        this.killTimers.delete(targetProc);
+        targetProc.kill();
+      }, this.cancelGraceMs),
+    );
     return true;
   }
 
@@ -643,9 +646,13 @@ export class SessionManager {
   shutdownAll(): void {
     clearInterval(this.pruneTimer);
     for (const s of this.sessions.values()) {
-      if (s.cancelTimer) clearTimeout(s.cancelTimer);
       s.process?.kill();
       s.process = null;
     }
+    for (const [proc, timer] of this.killTimers) {
+      clearTimeout(timer);
+      proc.kill();
+    }
+    this.killTimers.clear();
   }
 }
