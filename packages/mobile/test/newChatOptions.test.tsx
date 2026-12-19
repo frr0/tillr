@@ -77,4 +77,72 @@ describe('NewChatPage bottom sheets', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Done' }));
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
   });
+
+  it('renders Model, Options, and Commands buttons, filters by agent, always inserts into draft, and disables Commands while creating', () => {
+    const onStartChat = vi.fn();
+    const onListModels = vi.fn().mockResolvedValue({
+      agent: 'agy',
+      models: [{ value: 'helium', label: 'Helium', group: 'Gemini' }],
+    });
+
+    const { rerender } = render(
+      <NewChatPage
+        projects={projects}
+        loading={false}
+        onOpenDrawer={() => {}}
+        onRefresh={() => {}}
+        onOpenSettings={() => {}}
+        onStartChat={onStartChat}
+        onListModels={onListModels}
+      />,
+    );
+
+    expect(screen.getByRole('button', { name: /model: auto model/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /launch options/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Commands' })).toBeInTheDocument();
+
+    // Default agent is agy -> shows agy commands, not claude-only /cost, and every badge says Insert
+    fireEvent.click(screen.getByRole('button', { name: 'Commands' }));
+    const agyDialog = screen.getByRole('dialog', { name: 'Quick commands' });
+    expect(within(agyDialog).getByText('/boost')).toBeInTheDocument();
+    expect(within(agyDialog).queryByText('/cost')).not.toBeInTheDocument();
+    expect(within(agyDialog).queryByText('Send')).not.toBeInTheDocument();
+    expect(within(agyDialog).getAllByText('Insert').length).toBeGreaterThan(0);
+
+    // Insert command populates composer draft without starting a chat
+    fireEvent.click(within(agyDialog).getByRole('button', { name: /\/btw/i }));
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    const input = screen.getByPlaceholderText(/message agent/i) as HTMLTextAreaElement;
+    expect(input.value).toBe('/btw ');
+    expect(onStartChat).not.toHaveBeenCalled();
+
+    // Switch to claude -> send-mode command (/compact) still shows Insert badge and inserts into draft without spawning a session
+    fireEvent.change(input, { target: { value: '' } });
+    fireEvent.click(screen.getByRole('button', { name: /^claude$/i }));
+    fireEvent.click(screen.getByRole('button', { name: 'Commands' }));
+    const claudeDialog = screen.getByRole('dialog', { name: 'Quick commands' });
+    expect(within(claudeDialog).getByText('/cost')).toBeInTheDocument();
+    expect(within(claudeDialog).queryByText('/boost')).not.toBeInTheDocument();
+    expect(within(claudeDialog).queryByText('Send')).not.toBeInTheDocument();
+
+    fireEvent.click(within(claudeDialog).getByRole('button', { name: /\/compact/i }));
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(input.value).toBe('/compact');
+    expect(onStartChat).not.toHaveBeenCalled();
+
+    // Commands button is disabled while creating a session
+    rerender(
+      <NewChatPage
+        projects={projects}
+        loading={false}
+        creating={true}
+        onOpenDrawer={() => {}}
+        onRefresh={() => {}}
+        onOpenSettings={() => {}}
+        onStartChat={onStartChat}
+        onListModels={onListModels}
+      />,
+    );
+    expect(screen.getByRole('button', { name: 'Commands' })).toBeDisabled();
+  });
 });
