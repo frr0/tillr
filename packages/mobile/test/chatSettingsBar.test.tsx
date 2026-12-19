@@ -177,4 +177,37 @@ describe('ChatSettingsBar', () => {
     expect(screen.getByText('/teamwork')).toBeInTheDocument();
     expect(screen.queryByText('/cost')).not.toBeInTheDocument();
   });
+
+  it('dismisses sheets on backdrop click and Escape, and keeps them mutually exclusive', async () => {
+    const onSelectCommand = vi.fn();
+    setup('claude', false, onSelectCommand);
+
+    // Dismiss Models via backdrop
+    fireEvent.click(screen.getByRole('button', { name: /default model/i }));
+    expect(await screen.findByRole('dialog', { name: 'Choose model' })).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('bottom-sheet-backdrop'));
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+
+    // Dismiss MCP via Escape
+    fireEvent.click(screen.getByRole('button', { name: /mcp: default/i }));
+    expect(await screen.findByRole('dialog', { name: 'Session MCP' })).toBeInTheDocument();
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+
+    // Dismiss Commands via Escape
+    fireEvent.click(screen.getByRole('button', { name: 'Commands' }));
+    expect(screen.getByRole('dialog', { name: 'Quick commands' })).toBeInTheDocument();
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+
+    // Mutual exclusivity: opening another sheet replaces the active one
+    fireEvent.click(screen.getByRole('button', { name: /default model/i }));
+    expect(await screen.findByRole('dialog', { name: 'Choose model' })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /mcp: default/i }));
+    expect(screen.getAllByRole('dialog')).toHaveLength(1);
+    expect(screen.getByRole('dialog', { name: 'Session MCP' })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Commands' }));
+    expect(screen.getAllByRole('dialog')).toHaveLength(1);
+    expect(screen.getByRole('dialog', { name: 'Quick commands' })).toBeInTheDocument();
+  });
 });
