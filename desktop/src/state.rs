@@ -188,7 +188,7 @@ impl LaunchOptions {
         match &self.mcp_mode {
             McpSelectionMode::Default => "Default".to_string(),
             McpSelectionMode::None => "Off".to_string(),
-            McpSelectionMode::Custom(set) => format!("{} sel", set.len()),
+            McpSelectionMode::Custom(set) => format!("{} selected", set.len()),
         }
     }
 }
