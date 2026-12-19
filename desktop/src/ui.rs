@@ -434,13 +434,13 @@ fn handle_keyboard(app: &mut HelmApp, ctx: &egui::Context) {
             app.sidebar_search.clear();
             app.selected_conv_idx = 0;
             return;
-        } else if app.show_chat_options
-            || app.show_chat_commands
-            || app.show_home_options
-            || app.show_home_commands
+        } else if app.active_session.is_some() && (app.show_chat_options || app.show_chat_commands)
         {
             app.show_chat_options = false;
             app.show_chat_commands = false;
+            return;
+        } else if app.active_session.is_none() && (app.show_home_options || app.show_home_commands)
+        {
             app.show_home_options = false;
             app.show_home_commands = false;
             return;
@@ -3818,6 +3818,13 @@ fn draw_composer(app: &mut HelmApp, ui: &mut Ui) {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
 
+                    let pills_w_id = ui.make_persistent_id("chat_right_pills_w");
+                    let cached_pills_w = ui
+                        .ctx()
+                        .data(|d| d.get_temp::<f32>(pills_w_id))
+                        .unwrap_or(218.0);
+                    let model_max_w = (ui.available_width() - cached_pills_w - 8.0).max(100.0);
+
                     // Model trigger pill (matching Home control row)
                     let model_label = s.model.as_deref().unwrap_or("Auto model");
                     let has_custom_model = s.model.is_some();
@@ -3848,22 +3855,32 @@ fn draw_composer(app: &mut HelmApp, ui: &mut Ui) {
                                 .corner_radius(CornerRadius::same(theme::RADIUS_MD))
                                 .inner_margin(Margin::symmetric(10, 7))
                                 .show(ui, |ui| {
+                                    let inner_max_w = (model_max_w - 22.0).max(70.0);
+                                    ui.set_max_width(inner_max_w);
                                     ui.horizontal(|ui| {
                                         ui.spacing_mut().item_spacing.x = 6.0;
-                                        ui.add(
-                                            egui::Label::new(
-                                                RichText::new(model_label)
-                                                    .size(12.0)
-                                                    .strong()
-                                                    .color(if is_running {
-                                                        theme::TEXT_DIM
-                                                    } else if has_custom_model {
-                                                        theme::TEXT_PRIMARY
-                                                    } else {
-                                                        theme::TEXT_BODY
-                                                    }),
-                                            )
-                                            .truncate(),
+                                        let text_max_w = (inner_max_w - 17.0).max(48.0);
+                                        ui.allocate_ui_with_layout(
+                                            vec2(text_max_w, 16.0),
+                                            Layout::left_to_right(Align::Center),
+                                            |ui| {
+                                                ui.set_max_width(text_max_w);
+                                                ui.add(
+                                                    egui::Label::new(
+                                                        RichText::new(model_label)
+                                                            .size(12.0)
+                                                            .strong()
+                                                            .color(if is_running {
+                                                                theme::TEXT_DIM
+                                                            } else if has_custom_model {
+                                                                theme::TEXT_PRIMARY
+                                                            } else {
+                                                                theme::TEXT_BODY
+                                                            }),
+                                                    )
+                                                    .truncate(),
+                                                );
+                                            },
                                         );
                                         icons::draw_icon(
                                             ui,
@@ -3891,9 +3908,10 @@ fn draw_composer(app: &mut HelmApp, ui: &mut Ui) {
                         open_model = true;
                     }
 
-                    // Options toggle pill
+                    // Options toggle pill (remains clickable when open so it can always be closed)
+                    let can_toggle_opts = !is_running || app.show_chat_options;
                     let opts_resp = ui
-                        .add_enabled_ui(!is_running, |ui| {
+                        .add_enabled_ui(can_toggle_opts, |ui| {
                             draw_control_pill(
                                 ui,
                                 ui.make_persistent_id("chat_options_trigger"),
@@ -3902,7 +3920,9 @@ fn draw_composer(app: &mut HelmApp, ui: &mut Ui) {
                                 app.show_chat_options,
                                 (opts_count > 0).then_some(opts_count),
                                 icons::paint_settings,
-                                if is_running {
+                                if is_running && app.show_chat_options {
+                                    "Close session options"
+                                } else if is_running {
                                     "Locked while turn is running"
                                 } else {
                                     "Session options (Preset, Effort, Skills, MCP, Safe, Chrome)"
@@ -3910,7 +3930,7 @@ fn draw_composer(app: &mut HelmApp, ui: &mut Ui) {
                             )
                         })
                         .inner;
-                    if opts_resp.clicked() && !is_running {
+                    if opts_resp.clicked() && can_toggle_opts {
                         app.show_chat_options = !app.show_chat_options;
                         if app.show_chat_options {
                             app.show_chat_commands = false;
@@ -3934,6 +3954,15 @@ fn draw_composer(app: &mut HelmApp, ui: &mut Ui) {
                         if app.show_chat_commands {
                             app.show_chat_options = false;
                         }
+                    }
+
+                    let measured_pills_w =
+                        (cmds_resp.rect.right() - opts_resp.rect.left()).max(160.0);
+                    if (measured_pills_w - cached_pills_w).abs() > 1.0 {
+                        ui.ctx().data_mut(|d| {
+                            d.insert_temp(pills_w_id, measured_pills_w);
+                        });
+                        ui.ctx().request_repaint();
                     }
                 });
 
@@ -6484,40 +6513,18 @@ fn active_session_options_view(s: &ActiveSession) -> SessionOptionsView<'_> {
 }
 
 fn active_session_override_count(s: &ActiveSession) -> usize {
-    let mut count = 0;
-    if s.effort.is_some() {
-        count += 1;
-    }
-    if s.disable_skills {
-        count += 1;
-    }
-    if s.safe_mode {
-        count += 1;
-    }
-    if s.enabled_mcps.is_some() {
-        count += 1;
-    }
-    if s.agent == AgentType::Claude && s.chrome {
-        count += 1;
-    }
-    count
+    usize::from(s.effort.is_some())
+        + usize::from(s.disable_skills)
+        + usize::from(s.safe_mode)
+        + usize::from(s.enabled_mcps.is_some())
+        + usize::from(s.agent == AgentType::Claude && s.chrome)
 }
 
 fn launch_opts_override_count(opts: &LaunchOptions, agent: AgentType) -> usize {
-    let mut count = 0;
-    if opts.effort_for(agent).is_some() {
-        count += 1;
-    }
-    if opts.disable_skills {
-        count += 1;
-    }
-    if opts.safe_mode {
-        count += 1;
-    }
-    if !matches!(opts.mcp_mode, McpSelectionMode::Default) {
-        count += 1;
-    }
-    count
+    usize::from(opts.effort_for(agent).is_some())
+        + usize::from(opts.disable_skills)
+        + usize::from(opts.safe_mode)
+        + usize::from(!matches!(opts.mcp_mode, McpSelectionMode::Default))
 }
 
 fn apply_session_options_action(
@@ -6741,7 +6748,7 @@ fn draw_quick_commands_card(
                     ui.add(
                         egui::Label::new(
                             RichText::new(if send_will_insert {
-                                "Busy · commands insert into draft"
+                                "Commands insert into draft"
                             } else {
                                 "Send = instant · Insert = draft"
                             })
@@ -8946,5 +8953,69 @@ fn draw_right_sidebar(app: &mut HelmApp, ui: &mut Ui) {
         app.modal = Some(next_modal);
     } else if close {
         app.close_right_sidebar();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_session(agent: AgentType) -> ActiveSession {
+        ActiveSession {
+            session_id: "s1".into(),
+            agent,
+            cwd: "/tmp".into(),
+            conversation_id: None,
+            title: "Test".into(),
+            status: SessionStatus::Idle,
+            model: None,
+            chrome: false,
+            effort: None,
+            disable_skills: false,
+            safe_mode: false,
+            enabled_mcps: None,
+            last_seq: 0,
+            resume_user_seq: None,
+        }
+    }
+
+    #[test]
+    fn active_session_override_count_counts_overrides_and_claude_chrome() {
+        let mut s = sample_session(AgentType::Agy);
+        assert_eq!(active_session_override_count(&s), 0);
+
+        s.chrome = true;
+        assert_eq!(active_session_override_count(&s), 0);
+
+        s.agent = AgentType::Claude;
+        assert_eq!(active_session_override_count(&s), 1);
+
+        s.effort = Some(EffortLevel::High);
+        s.disable_skills = true;
+        s.safe_mode = true;
+        s.enabled_mcps = Some(Vec::new());
+        assert_eq!(active_session_override_count(&s), 5);
+    }
+
+    #[test]
+    fn launch_opts_override_count_respects_agent_efforts_and_mcp_mode() {
+        let mut opts = LaunchOptions::default();
+        assert_eq!(launch_opts_override_count(&opts, AgentType::Agy), 0);
+
+        opts.effort = Some(EffortLevel::Low);
+        opts.disable_skills = true;
+        opts.safe_mode = true;
+        opts.mcp_mode = McpSelectionMode::None;
+        assert_eq!(launch_opts_override_count(&opts, AgentType::Agy), 4);
+
+        opts.set_model_for(
+            AgentType::Agy,
+            Some("model-x".into()),
+            None,
+            Some(vec![EffortLevel::High]),
+        );
+        // Low is not accepted by model-x, so effort_for returns None.
+        assert_eq!(launch_opts_override_count(&opts, AgentType::Agy), 3);
+        assert_eq!(launch_opts_override_count(&opts, AgentType::Claude), 4);
     }
 }

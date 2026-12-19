@@ -1132,6 +1132,8 @@ impl HelmApp {
         self.scroll_to_bottom = true;
         self.show_chat_options = false;
         self.show_chat_commands = false;
+        self.show_home_options = false;
+        self.show_home_commands = false;
         self.status_text = format!("Opening {} ({})...", conv.title, conv.agent.label());
 
         let client = self.client.clone();
@@ -1214,6 +1216,8 @@ impl HelmApp {
         self.scroll_to_bottom = true;
         self.show_chat_options = false;
         self.show_chat_commands = false;
+        self.show_home_options = false;
+        self.show_home_commands = false;
         self.status_text = format!("Starting new {} session...", agent.label());
 
         let project_name = std::path::Path::new(&cwd)
@@ -1309,6 +1313,8 @@ impl HelmApp {
         self.open_home_folder_popup = false;
         self.show_chat_options = false;
         self.show_chat_commands = false;
+        self.show_home_options = false;
+        self.show_home_commands = false;
         self.status_text = "Ready".to_string();
     }
 
@@ -1652,8 +1658,8 @@ impl HelmApp {
                         && self.pending_initial_message.is_none()
                         && !self.opening_session;
                     if ready_to_start {
-                        self.composer = cmd.command.to_string();
-                        self.send_composer();
+                        self.pending_initial_message = Some((cmd.command.to_string(), Vec::new()));
+                        self.start_launch_session(self.home_agent);
                     } else {
                         self.composer =
                             crate::commands::insert_command_text(&self.composer, cmd.command);
@@ -1859,6 +1865,7 @@ impl HelmApp {
             self.status_text = "Select agy or claude to start a new chat first".to_string();
             return;
         };
+        self.show_chat_options = false;
         if let Some(last) = self.messages.last_mut() {
             last.question_options = None;
         }
@@ -4379,26 +4386,37 @@ mod tests {
         assert_eq!(app.composer, "/plan refactor ui");
         assert!(app.focus_composer);
 
-        // Send command on Home when ready starts the new chat with the command.
+        // Send command on Home when ready starts the new chat with the command
+        // without clearing or consuming existing composer draft or pending images.
         let compact_cmd = crate::commands::quick_commands_for_agent(AgentType::Claude)
             .iter()
             .find(|c| c.id == "compact")
             .unwrap();
-        app.composer.clear();
+        let draft_img = ImageAttachment {
+            name: "draft.png".into(),
+            mime_type: "image/png".into(),
+            data_base64: "AAAA".into(),
+        };
+        app.composer = "keep my draft".into();
+        app.pending_images = vec![(draft_img.clone(), 4)];
         app.focus_composer = false;
         app.show_home_commands = true;
         app.run_quick_command(compact_cmd);
         assert!(!app.show_home_commands);
-        assert!(app.composer.is_empty());
+        assert_eq!(app.composer, "keep my draft");
+        assert_eq!(app.pending_images.len(), 1);
+        assert_eq!(app.pending_images[0].0.name, draft_img.name);
         assert_eq!(
             app.pending_initial_message
                 .as_ref()
-                .map(|(t, _)| t.as_str()),
-            Some("/compact")
+                .map(|(t, imgs)| (t.as_str(), imgs.len())),
+            Some(("/compact", 0))
         );
         assert!(app.opening_session);
 
         // Send command on Home while a session is already starting falls back to insert.
+        app.composer.clear();
+        app.pending_images.clear();
         app.show_home_commands = true;
         app.run_quick_command(compact_cmd);
         assert!(!app.show_home_commands);
@@ -4433,11 +4451,15 @@ mod tests {
         assert_eq!(app.composer, "/compact");
         assert!(app.focus_composer);
 
-        // Returning home resets chat panel toggles.
+        // Returning home resets both chat and home panel toggles.
         app.show_chat_commands = true;
         app.show_chat_options = true;
+        app.show_home_commands = true;
+        app.show_home_options = true;
         app.go_home();
         assert!(!app.show_chat_commands);
         assert!(!app.show_chat_options);
+        assert!(!app.show_home_commands);
+        assert!(!app.show_home_options);
     }
 }

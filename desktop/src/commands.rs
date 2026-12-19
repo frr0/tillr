@@ -1,3 +1,6 @@
+//! Quick CLI commands mirroring `QUICK_COMMANDS` in
+//! `packages/mobile/src/components/ChatSettingsBar.tsx`.
+
 use crate::protocol::AgentType;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -339,7 +342,7 @@ mod tests {
     }
 
     #[test]
-    fn group_labels_match_mobile_definitions() {
+    fn group_labels_are_expected() {
         assert_eq!(CommandGroup::ALL.len(), 2);
         assert_eq!(CommandGroup::SessionStatus.label(), "Session & Status");
         assert_eq!(CommandGroup::WorkflowsAgents.label(), "Workflows & Agents");
