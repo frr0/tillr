@@ -3550,7 +3550,11 @@ fn compute_composer_popover_layout(
     }
 }
 
-fn draw_chat_composer_popover(app: &mut HelmApp, ctx: &egui::Context, anchor: ComposerPopoverAnchor) {
+fn draw_chat_composer_popover(
+    app: &mut HelmApp,
+    ctx: &egui::Context,
+    anchor: ComposerPopoverAnchor,
+) {
     let current_kind = if app.active_session.is_some() && app.modal.is_none() {
         if app.show_chat_options {
             Some(ComposerPopoverKind::Options)
@@ -7903,9 +7907,11 @@ fn draw_unified_options_body(
                 |ui| {
                     ui.set_min_width(col_w);
                     ui.add(
-                        egui::Label::new(RichText::new("Chrome").size(12.0).color(theme::TEXT_BODY))
-                            .wrap_mode(egui::TextWrapMode::Extend)
-                            .selectable(false),
+                        egui::Label::new(
+                            RichText::new("Chrome").size(12.0).color(theme::TEXT_BODY),
+                        )
+                        .wrap_mode(egui::TextWrapMode::Extend)
+                        .selectable(false),
                     );
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         ui.spacing_mut().item_spacing.x = 7.0;
