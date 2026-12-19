@@ -522,7 +522,8 @@ pub struct HelmApp {
     pub home_folder_popup_was_open: bool,
     pub open_home_folder_popup: bool,
     pub show_home_options: bool,
-    pub extensions_expanded: bool,
+    pub extensions_loading_agy: bool,
+    pub extensions_loading_claude: bool,
     pub extensions_toggling_id: Option<String>,
     pub extensions_error_agy: Option<String>,
     pub extensions_error_claude: Option<String>,
@@ -612,7 +613,8 @@ impl HelmApp {
             home_folder_popup_was_open: false,
             open_home_folder_popup: false,
             show_home_options: false,
-            extensions_expanded: false,
+            extensions_loading_agy: false,
+            extensions_loading_claude: false,
             extensions_toggling_id: None,
             extensions_error_agy: None,
             extensions_error_claude: None,
@@ -641,7 +643,7 @@ impl HelmApp {
         }
     }
 
-    pub fn start_background_pollers(&self) {
+    pub fn start_background_pollers(&mut self) {
         self.fetch_health();
         self.fetch_projects();
         self.fetch_conversations();
@@ -1324,6 +1326,9 @@ impl HelmApp {
             query: String::new(),
             focus_search: true,
         }));
+        if self.extensions_for(default_agent).is_none() && !self.extensions_loading(default_agent) {
+            self.fetch_extensions(default_agent);
+        }
     }
 
     pub fn open_command_palette(&mut self) {
@@ -1373,7 +1378,20 @@ impl HelmApp {
         }
     }
 
-    #[cfg(test)]
+    pub fn extensions_loading(&self, agent: AgentType) -> bool {
+        match agent {
+            AgentType::Agy => self.extensions_loading_agy,
+            AgentType::Claude => self.extensions_loading_claude,
+        }
+    }
+
+    fn set_extensions_loading(&mut self, agent: AgentType, loading: bool) {
+        match agent {
+            AgentType::Agy => self.extensions_loading_agy = loading,
+            AgentType::Claude => self.extensions_loading_claude = loading,
+        }
+    }
+
     pub fn extensions_error(&self, agent: AgentType) -> Option<&str> {
         match agent {
             AgentType::Agy => self.extensions_error_agy.as_deref(),
@@ -1388,7 +1406,24 @@ impl HelmApp {
         }
     }
 
-    pub fn fetch_extensions(&self, agent: AgentType) {
+    pub fn should_auto_fetch_extensions(&self, agent: AgentType) -> bool {
+        self.extensions_for(agent).is_none()
+            && !self.extensions_loading(agent)
+            && self.extensions_error(agent).is_none()
+    }
+
+    pub fn ensure_extensions_loaded(&mut self, agent: AgentType) {
+        if self.should_auto_fetch_extensions(agent) {
+            self.fetch_extensions(agent);
+        }
+    }
+
+    pub fn fetch_extensions(&mut self, agent: AgentType) {
+        if self.extensions_loading(agent) {
+            return;
+        }
+        self.set_extensions_loading(agent, true);
+        self.set_extensions_error(agent, None);
         let client = self.client.clone();
         let tx = self.action_tx.clone();
         let repaint = self.repaint_ctx.clone();
@@ -2101,28 +2136,31 @@ impl HelmApp {
                     self.right_sidebar.error = Some(err);
                 }
             }
-            AppAction::ExtensionsLoaded { agent, result } => match result {
-                Ok(ext) => {
-                    self.set_extensions_error(agent, None);
-                    match agent {
-                        AgentType::Agy => self.agy_extensions = Some(ext),
-                        AgentType::Claude => self.claude_extensions = Some(ext),
+            AppAction::ExtensionsLoaded { agent, result } => {
+                self.set_extensions_loading(agent, false);
+                match result {
+                    Ok(ext) => {
+                        self.set_extensions_error(agent, None);
+                        match agent {
+                            AgentType::Agy => self.agy_extensions = Some(ext),
+                            AgentType::Claude => self.claude_extensions = Some(ext),
+                        }
+                        if let Some(Modal::Extensions(ref mut m)) = self.modal
+                            && m.agent == agent
+                        {
+                            m.error = None;
+                        }
                     }
-                    if let Some(Modal::Extensions(ref mut m)) = self.modal
-                        && m.agent == agent
-                    {
-                        m.error = None;
+                    Err(err) => {
+                        self.set_extensions_error(agent, Some(err.clone()));
+                        if let Some(Modal::Extensions(ref mut m)) = self.modal
+                            && m.agent == agent
+                        {
+                            m.error = Some(err);
+                        }
                     }
                 }
-                Err(err) => {
-                    self.set_extensions_error(agent, Some(err.clone()));
-                    if let Some(Modal::Extensions(ref mut m)) = self.modal
-                        && m.agent == agent
-                    {
-                        m.error = Some(err);
-                    }
-                }
-            },
+            }
             AppAction::ExtensionToggled { agent, result } => {
                 self.extensions_toggling_id = None;
                 if let Some(Modal::Extensions(ref mut m)) = self.modal {
@@ -4222,5 +4260,49 @@ mod tests {
             }),
         });
         assert_eq!(app.extensions_error(AgentType::Claude), None);
+    }
+
+    #[tokio::test]
+    async fn extensions_auto_fetch_guards_loaded_loading_and_error() {
+        let cfg = crate::config::AppConfig {
+            base_url: "http://127.0.0.1:7890".into(),
+            auth_token: "test".into(),
+            projects_root: None,
+        };
+        let client = DaemonClient::new(&cfg).unwrap();
+        let rt = tokio::runtime::Handle::current();
+        let mut app = HelmApp::new(rt, client, "/tmp".into(), None, None);
+
+        // Fresh state should allow auto-fetch for both agents.
+        assert!(app.should_auto_fetch_extensions(AgentType::Agy));
+        assert!(app.should_auto_fetch_extensions(AgentType::Claude));
+
+        // First fetch sets in-flight flag and blocks duplicate auto-fetches.
+        app.fetch_extensions(AgentType::Agy);
+        assert!(app.extensions_loading(AgentType::Agy));
+        assert!(!app.should_auto_fetch_extensions(AgentType::Agy));
+        assert!(app.should_auto_fetch_extensions(AgentType::Claude));
+
+        // Error clears loading flag but keeps auto-fetch paused until explicit retry.
+        app.handle_action(AppAction::ExtensionsLoaded {
+            agent: AgentType::Agy,
+            result: Err("offline".into()),
+        });
+        assert!(!app.extensions_loading(AgentType::Agy));
+        assert_eq!(app.extensions_error(AgentType::Agy), Some("offline"));
+        assert!(!app.should_auto_fetch_extensions(AgentType::Agy));
+
+        // Loaded response clears loading and error and keeps auto-fetch off.
+        app.handle_action(AppAction::ExtensionsLoaded {
+            agent: AgentType::Agy,
+            result: Ok(ExtensionsResponse {
+                agent: AgentType::Agy,
+                mcps: vec![],
+                plugins: vec![],
+            }),
+        });
+        assert!(!app.extensions_loading(AgentType::Agy));
+        assert_eq!(app.extensions_error(AgentType::Agy), None);
+        assert!(!app.should_auto_fetch_extensions(AgentType::Agy));
     }
 }
