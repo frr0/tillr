@@ -6505,10 +6505,7 @@ fn draw_launch_options_bar(
                 if opts.preset == LaunchPreset::Custom {
                     egui::Frame::new()
                         .fill(theme::ACCENT_SOFT)
-                        .stroke(Stroke::new(
-                            1.0_f32,
-                            theme::ACCENT.gamma_multiply(0.55),
-                        ))
+                        .stroke(Stroke::new(1.0_f32, theme::ACCENT.gamma_multiply(0.55)))
                         .corner_radius(CornerRadius::same(theme::RADIUS_PILL))
                         .inner_margin(Margin::symmetric(8, 2))
                         .show(ui, |ui| {
@@ -6562,13 +6559,13 @@ fn draw_launch_options_bar(
                                     icons::paint_settings,
                                 );
                                 ui.add(
-                                    egui::Label::new(
-                                        RichText::new("Configure…").size(11.0).color(if hovered {
+                                    egui::Label::new(RichText::new("Configure…").size(11.0).color(
+                                        if hovered {
                                             theme::TEXT_PRIMARY
                                         } else {
                                             theme::TEXT_BODY
-                                        }),
-                                    )
+                                        },
+                                    ))
                                     .wrap_mode(egui::TextWrapMode::Extend)
                                     .selectable(false),
                                 );
@@ -6660,12 +6657,8 @@ fn draw_launch_options_bar(
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             ui.spacing_mut().item_spacing.x = 7.0;
                             let skills_on = !opts.disable_skills;
-                            if draw_toggle_switch(
-                                ui,
-                                skills_on,
-                                "Enable or disable agent skills",
-                            )
-                            .clicked()
+                            if draw_toggle_switch(ui, skills_on, "Enable or disable agent skills")
+                                .clicked()
                             {
                                 opts.disable_skills = !opts.disable_skills;
                                 opts.preset = LaunchPreset::Custom;
@@ -6743,7 +6736,9 @@ fn draw_launch_options_bar(
                         ui.set_min_width(col_w);
                         ui.add(
                             egui::Label::new(
-                                RichText::new("Safe mode").size(12.0).color(theme::TEXT_BODY),
+                                RichText::new("Safe mode")
+                                    .size(12.0)
+                                    .color(theme::TEXT_BODY),
                             )
                             .wrap_mode(egui::TextWrapMode::Extend)
                             .selectable(false),
