@@ -2475,7 +2475,10 @@ mod tests {
                 },
             ),
         );
-        assert_eq!(msgs[0].tool_calls.as_ref().unwrap()[0].status, ToolStatus::Running);
+        assert_eq!(
+            msgs[0].tool_calls.as_ref().unwrap()[0].status,
+            ToolStatus::Running
+        );
         apply_stream_event(
             &mut msgs,
             None,
@@ -2488,7 +2491,10 @@ mod tests {
                 },
             ),
         );
-        assert_eq!(msgs[0].tool_calls.as_ref().unwrap()[0].status, ToolStatus::Done);
+        assert_eq!(
+            msgs[0].tool_calls.as_ref().unwrap()[0].status,
+            ToolStatus::Done
+        );
 
         // 2. StatusChange(Idle) settles orphan tools (cancelled turn)
         let mut msgs = Vec::new();
@@ -2517,7 +2523,10 @@ mod tests {
                 },
             ),
         );
-        assert_eq!(msgs[0].tool_calls.as_ref().unwrap()[0].status, ToolStatus::Done);
+        assert_eq!(
+            msgs[0].tool_calls.as_ref().unwrap()[0].status,
+            ToolStatus::Done
+        );
 
         // 3. Error settles orphan tools as Error
         let mut msgs = Vec::new();
@@ -2546,7 +2555,10 @@ mod tests {
                 },
             ),
         );
-        assert_eq!(msgs[0].tool_calls.as_ref().unwrap()[0].status, ToolStatus::Error);
+        assert_eq!(
+            msgs[0].tool_calls.as_ref().unwrap()[0].status,
+            ToolStatus::Error
+        );
     }
 
     fn mk_app() -> App {
