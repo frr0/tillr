@@ -514,6 +514,13 @@ fn draw_messages(frame: &mut Frame, app: &mut App, area: Rect) {
                         lines.extend(render_markdown(&msg.text, "  ", inner_width as usize));
                     }
 
+                    if let Some(ref usage) = msg.usage {
+                        lines.push(Line::from(Span::styled(
+                            format!("  {usage}"),
+                            Style::default().fg(theme::TEXT_DIM),
+                        )));
+                    }
+
                     if let Some(ref opts) = msg.question_options
                         && !opts.is_empty()
                     {

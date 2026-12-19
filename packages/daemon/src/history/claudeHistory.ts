@@ -2,6 +2,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import type { ChatMessage, ConversationSummary, MessagePart, ToolCallBlock } from '@shellgui/shared';
+import { parseStopHookUsage } from '../usageLine.js';
 
 export function defaultClaudeProjectsDir(): string {
   return path.join(os.homedir(), '.claude', 'projects');
@@ -239,6 +240,14 @@ export async function readClaudeConversation(
   for (let i = 0; i < lines.length; i++) {
     const item = lines[i];
     if (item.isMeta || item.isSidechain) continue;
+    if (item.type === 'attachment') {
+      const att = item.attachment as Record<string, unknown> | undefined;
+      const usage =
+        att?.type === 'hook_system_message' ? parseStopHookUsage(att.content) : undefined;
+      const last = messages[messages.length - 1];
+      if (usage && last?.role === 'assistant') last.usage = usage;
+      continue;
+    }
     const msg = item.message as Record<string, unknown> | undefined;
     if (!msg || typeof msg !== 'object') continue;
     const createdAt =

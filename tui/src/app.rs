@@ -690,6 +690,7 @@ impl App {
             thinking: None,
             tool_calls: None,
             question_options: None,
+            usage: None,
             created_at: Utc::now().to_rfc3339(),
         });
         self.start_new_assistant = true;
@@ -2201,6 +2202,7 @@ pub fn apply_stream_event(
                 thinking: None,
                 tool_calls: None,
                 question_options: None,
+                usage: None,
                 created_at: ts.to_string(),
             });
         }
@@ -2249,6 +2251,7 @@ pub fn apply_stream_event(
                 thinking: None,
                 tool_calls: None,
                 question_options: None,
+                usage: None,
                 created_at: ev.timestamp.clone(),
             });
             false
@@ -2306,8 +2309,16 @@ pub fn apply_stream_event(
             false
         }
         StreamEventPayload::TurnComplete {
-            conversation_id, ..
+            conversation_id,
+            usage,
+            ..
         } => {
+            if let Some(usage) = usage
+                && let Some(last) = messages.last_mut()
+                && last.role == MessageRole::Assistant
+            {
+                last.usage = Some(usage.clone());
+            }
             *start_new_assistant = true;
             if let Some(s) = session {
                 s.status = SessionStatus::Idle;
@@ -2427,6 +2438,7 @@ mod tests {
                 event: StreamEventPayload::TurnComplete {
                     conversation_id: Some("conv-42".into()),
                     cost_usd: None,
+                    usage: None,
                 },
             },
         ];
@@ -2488,6 +2500,7 @@ mod tests {
                 StreamEventPayload::TurnComplete {
                     conversation_id: None,
                     cost_usd: None,
+                    usage: None,
                 },
             ),
         );
@@ -2758,6 +2771,7 @@ mod tests {
                 thinking: None,
                 tool_calls: None,
                 question_options: None,
+                usage: None,
                 created_at: String::new(),
             }]),
         });
@@ -2774,6 +2788,7 @@ mod tests {
                 thinking: None,
                 tool_calls: None,
                 question_options: None,
+                usage: None,
                 created_at: String::new(),
             }]),
         });
@@ -2792,6 +2807,7 @@ mod tests {
                 thinking: None,
                 tool_calls: None,
                 question_options: None,
+                usage: None,
                 created_at: String::new(),
             },
             ChatMessage {
@@ -2802,6 +2818,7 @@ mod tests {
                 thinking: None,
                 tool_calls: None,
                 question_options: None,
+                usage: None,
                 created_at: String::new(),
             },
         ];

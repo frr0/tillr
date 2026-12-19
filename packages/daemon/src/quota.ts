@@ -1,6 +1,7 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import type { AgentQuota, QuotaResponse } from '@shellgui/shared';
+import { recordAgyQuota } from './usageLine.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -96,34 +97,85 @@ export function parseClaudeUsage(output: string): ParsedQuota {
   return { fiveHourRemaining, weeklyRemaining, fiveHourResets, weeklyResets };
 }
 
-async function fetchSingleQuota(
-  binary: string,
-  args: string[],
-  parser: (out: string) => ParsedQuota,
-): Promise<AgentQuota> {
-  const updatedAt = new Date().toISOString();
+/** Reads `agy --output-format json --print /usage`; plain text (older agy) is parsed as is. */
+export function parseAgyUsageJson(output: string): {
+  quota: ParsedQuota;
+  buckets: Record<string, unknown>;
+} {
+  let json: any;
   try {
-    const { stdout } = await execFileAsync(binary, args, {
-      timeout: 15000,
-      env: { ...process.env, FORCE_COLOR: '0' },
-    });
-    const parsed = parser(stdout);
-    return { ...parsed, updatedAt };
-  } catch (err) {
-    return {
-      fiveHourRemaining: null,
-      weeklyRemaining: null,
-      updatedAt,
-      error: (err as Error).message,
-    };
+    json = JSON.parse(output);
+  } catch {
+    return { quota: parseAgyUsage(output), buckets: {} };
   }
+  const buckets: Record<string, unknown> = {};
+  const groups = json?.command?.data?.groups;
+  for (const group of Array.isArray(groups) ? groups : []) {
+    for (const bucket of Array.isArray(group?.buckets) ? group.buckets : []) {
+      if (typeof bucket?.id === 'string') buckets[bucket.id] = bucket;
+    }
+  }
+  return { quota: parseAgyUsage(String(json?.response ?? '')), buckets };
+}
+
+async function runCli(binary: string, args: string[]): Promise<string> {
+  const { stdout } = await execFileAsync(binary, args, {
+    timeout: 30_000,
+    env: { ...process.env, FORCE_COLOR: '0' },
+  });
+  return stdout;
+}
+
+async function fetchAgyQuota(): Promise<ParsedQuota> {
+  const out = await runCli('agy', ['--output-format', 'json', '--print', '/usage']);
+  const { quota, buckets } = parseAgyUsageJson(out);
+  void recordAgyQuota(buckets);
+  return quota;
+}
+
+async function fetchClaudeQuota(): Promise<ParsedQuota> {
+  return parseClaudeUsage(await runCli('claude', ['--no-session-persistence', '--print', '/usage']));
+}
+
+/** How long the last good values stay visible while the CLI keeps failing. */
+const MAX_STALE_MS = 30 * 60_000;
+
+export interface QuotaFetchers {
+  agy: () => Promise<ParsedQuota>;
+  claude: () => Promise<ParsedQuota>;
 }
 
 export class QuotaService {
   private cache: { value: QuotaResponse; expiresAt: number } | null = null;
   private inflight: Promise<QuotaResponse> | null = null;
+  private readonly lastGood: Partial<Record<keyof QuotaFetchers, AgentQuota>> = {};
 
-  constructor(private readonly ttlMs: number = 60_000) {}
+  constructor(
+    private readonly ttlMs: number = 60_000,
+    private readonly fetchers: QuotaFetchers = { agy: fetchAgyQuota, claude: fetchClaudeQuota },
+  ) {}
+
+  /** A failed read keeps the last good values (with their old updatedAt) instead of blanking them. */
+  private async fetchOne(agent: keyof QuotaFetchers): Promise<AgentQuota> {
+    const updatedAt = new Date().toISOString();
+    try {
+      const parsed = await this.fetchers[agent]();
+      if (parsed.fiveHourRemaining === null && parsed.weeklyRemaining === null) {
+        throw new Error('no quota values in the CLI output');
+      }
+      const quota = { ...parsed, updatedAt };
+      this.lastGood[agent] = quota;
+      return quota;
+    } catch (err) {
+      const error = (err as Error).message;
+      console.warn(`[quota] ${agent}: ${error}`);
+      const last = this.lastGood[agent];
+      if (last && Date.now() - Date.parse(last.updatedAt) < MAX_STALE_MS) {
+        return { ...last, error };
+      }
+      return { fiveHourRemaining: null, weeklyRemaining: null, updatedAt, error };
+    }
+  }
 
   async getQuota(forceRefresh = false): Promise<QuotaResponse> {
     if (!forceRefresh && this.cache && Date.now() < this.cache.expiresAt) {
@@ -131,10 +183,7 @@ export class QuotaService {
     }
     if (this.inflight) return this.inflight;
 
-    this.inflight = Promise.all([
-      fetchSingleQuota('agy', ['--print', '/usage'], parseAgyUsage),
-      fetchSingleQuota('claude', ['--no-session-persistence', '--print', '/usage'], parseClaudeUsage),
-    ])
+    this.inflight = Promise.all([this.fetchOne('agy'), this.fetchOne('claude')])
       .then(([agy, claude]) => {
         const value: QuotaResponse = { agy, claude };
         this.cache = { value, expiresAt: Date.now() + this.ttlMs };

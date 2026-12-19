@@ -222,6 +222,9 @@ pub struct ChatMessage {
     pub parts: Option<Vec<MessagePart>>,
     #[serde(default)]
     pub question_options: Option<Vec<QuestionOption>>,
+    /// One-line usage summary of the turn that ended with this reply.
+    #[serde(default)]
+    pub usage: Option<String>,
     #[serde(default)]
     pub created_at: String,
 }
@@ -274,6 +277,8 @@ pub enum StreamEventPayload {
         conversation_id: Option<String>,
         #[serde(default)]
         cost_usd: Option<f64>,
+        #[serde(default)]
+        usage: Option<String>,
     },
     #[serde(rename = "error")]
     Error { message: String },

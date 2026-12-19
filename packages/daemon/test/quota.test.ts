@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { parseAgyUsage, parseClaudeUsage } from '../src/quota.js';
+import { parseAgyUsage, parseAgyUsageJson, parseClaudeUsage, QuotaService } from '../src/quota.js';
 
 describe('quota parsers', () => {
   it('parses agy 5h and weekly remaining percentages', () => {
@@ -35,5 +35,47 @@ Current week (all models): 82% used · day 7 of 7 · resets Dec 15, 4am (Europe/
       fiveHourResets: 'Dec 14, 2:20pm (Europe/Rome)',
       weeklyResets: 'Dec 15, 4am (Europe/Rome)',
     });
+  });
+});
+
+describe('parseAgyUsageJson', () => {
+  it('reads the text response and the raw buckets', () => {
+    const bucket = { id: 'gemini-5h', remaining_fraction: 0.76 };
+    const { quota, buckets } = parseAgyUsageJson(
+      JSON.stringify({
+        response: 'Gemini Models\tFive Hour Limit Remaining\t76%\t2026-12-19T15:58:13Z\n',
+        command: { data: { groups: [{ buckets: [bucket] }] } },
+      }),
+    );
+    expect(quota.fiveHourRemaining).toBe(76);
+    expect(buckets).toEqual({ 'gemini-5h': bucket });
+  });
+});
+
+describe('QuotaService', () => {
+  const good = { fiveHourRemaining: 76, weeklyRemaining: 63 };
+  const empty = { fiveHourRemaining: null, weeklyRemaining: null };
+
+  it('keeps the last good values when a later read fails or comes back empty', async () => {
+    let agy = async () => good as typeof good | typeof empty;
+    const service = new QuotaService(0, { agy: () => agy(), claude: async () => good });
+    const first = await service.getQuota(true);
+    expect(first.agy).toMatchObject(good);
+
+    agy = async () => {
+      throw new Error('timed out');
+    };
+    expect((await service.getQuota(true)).agy).toEqual({ ...first.agy, error: 'timed out' });
+
+    agy = async () => empty;
+    expect((await service.getQuota(true)).agy).toMatchObject(good);
+  });
+
+  it('reports the error when there is no previous value', async () => {
+    const service = new QuotaService(0, {
+      agy: async () => Promise.reject(new Error('boom')),
+      claude: async () => good,
+    });
+    expect((await service.getQuota()).agy).toMatchObject({ ...empty, error: 'boom' });
   });
 });

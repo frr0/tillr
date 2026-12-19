@@ -235,6 +235,8 @@ export function MessageBubble({ message, onSelectOption }: MessageBubbleProps) {
         </div>
       )}
 
+      {message.usage && <div className="text-[10.5px] text-zinc-500">{message.usage}</div>}
+
       {message.questionOptions && message.questionOptions.length > 0 && onSelectOption && (
         <div className="flex flex-wrap gap-2 pt-1">
           {message.questionOptions.map((opt) => (
