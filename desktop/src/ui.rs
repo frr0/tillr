@@ -4817,12 +4817,21 @@ fn draw_modals(app: &mut HelmApp, ctx: &egui::Context) {
                                             sync_perm = true;
                                         }
                                         if !search_focused
-                                            && (i.key_pressed(Key::H) || i.key_pressed(Key::L))
+                                            && i.key_pressed(Key::L)
                                         {
                                             m.agent = match m.agent {
                                                 AgentType::Agy => AgentType::Claude,
                                                 AgentType::Claude => AgentType::Opencode,
                                                 AgentType::Opencode => AgentType::Agy,
+                                            };
+                                        }
+                                        if !search_focused
+                                            && i.key_pressed(Key::H)
+                                        {
+                                            m.agent = match m.agent {
+                                                AgentType::Agy => AgentType::Opencode,
+                                                AgentType::Claude => AgentType::Agy,
+                                                AgentType::Opencode => AgentType::Claude,
                                             };
                                         }
                                         if i.key_pressed(Key::Enter)

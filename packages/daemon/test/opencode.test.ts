@@ -315,3 +315,10 @@ describe('opencode agent plumbing', () => {
     ).rejects.toThrow(/not supported for opencode/);
   });
 });
+
+describe('opencode default model without the preferred one', () => {
+  it('prefers a -free model over other opencode models', () => {
+    const models = parseOpencodeModels('opencode/aaa-paid\nopencode/zzz-free\ngithub-copilot/auto\n');
+    expect(pickOpencodeDefaultModel(models)).toBe('opencode/zzz-free');
+  });
+});

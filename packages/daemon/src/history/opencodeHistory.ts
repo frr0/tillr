@@ -10,6 +10,12 @@ function toIso(ms: unknown): string {
   return Number.isNaN(date.getTime()) ? new Date(0).toISOString() : date.toISOString();
 }
 
+function errorText(error: unknown): string {
+  if (typeof error === 'string') return error;
+  const message = (error as { message?: unknown } | null | undefined)?.message;
+  return typeof message === 'string' ? message : '';
+}
+
 export function defaultOpencodeDbPath(): string {
   const dataHome = process.env.XDG_DATA_HOME || path.join(os.homedir(), '.local', 'share');
   return path.join(dataHome, 'opencode', 'opencode.db');
@@ -154,7 +160,7 @@ export async function readOpencodeConversation(
               id: String(block.id ?? `${row.id}-${msg.toolCalls?.length ?? 0}`),
               name: String(block.name ?? 'tool'),
               input: block.state?.input ?? {},
-              output: contentText(block.state?.content),
+              output: contentText(block.state?.content) || errorText(block.state?.error),
               status: status === 'error' ? 'error' : status === 'completed' ? 'done' : 'running',
             };
             (msg.toolCalls ??= []).push(tc);

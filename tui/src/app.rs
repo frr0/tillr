@@ -1910,9 +1910,14 @@ impl App {
                     (KeyCode::Char('/'), _) => {
                         m.searching = true;
                     }
-                    (KeyCode::Left, _)
-                    | (KeyCode::Right, _)
-                    | (KeyCode::Char('h'), KeyModifiers::NONE)
+                    (KeyCode::Left, _) | (KeyCode::Char('h'), KeyModifiers::NONE) => {
+                        m.agent = match m.agent {
+                            AgentType::Agy => AgentType::Opencode,
+                            AgentType::Claude => AgentType::Agy,
+                            AgentType::Opencode => AgentType::Claude,
+                        };
+                    }
+                    (KeyCode::Right, _)
                     | (KeyCode::Char('l'), KeyModifiers::NONE)
                     | (KeyCode::Tab, _) => {
                         m.agent = match m.agent {

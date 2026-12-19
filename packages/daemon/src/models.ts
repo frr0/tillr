@@ -84,7 +84,8 @@ export function parseOpencodeModels(output: string): ModelOption[] {
 /** Model of a new opencode session that has none selected; always a free one. */
 export function pickOpencodeDefaultModel(models: ModelOption[]): string {
   if (models.some((m) => m.value === OPENCODE_FALLBACK_MODEL)) return OPENCODE_FALLBACK_MODEL;
-  return models.find((m) => m.value.startsWith('opencode/'))?.value ?? OPENCODE_FALLBACK_MODEL;
+  const own = models.filter((m) => m.value.startsWith('opencode/'));
+  return (own.find((m) => m.value.endsWith('-free')) ?? own[0])?.value ?? OPENCODE_FALLBACK_MODEL;
 }
 
 async function fetchOpencodeModels(): Promise<ModelsResponse> {
