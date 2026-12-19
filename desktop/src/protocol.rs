@@ -414,6 +414,9 @@ pub struct HealthResponse {
     pub ok: bool,
     pub version: String,
     pub projects_root: String,
+    /// Neutral "General" folder (absent on older daemons).
+    #[serde(default)]
+    pub general_dir: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
