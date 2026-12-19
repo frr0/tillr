@@ -42,6 +42,7 @@ interface ActiveChat {
   chrome?: boolean;
   effort?: EffortLevel;
   disableSkills?: boolean;
+  safeMode?: boolean;
   enabledMcps?: string[];
   /** First message to send automatically (handoff or first prompt from NewChatPage). */
   initialPrompt?: string;
@@ -246,6 +247,7 @@ export function App() {
             chrome: session.chrome,
             effort: session.effort,
             disableSkills: session.disableSkills,
+            safeMode: session.safeMode,
             enabledMcps: session.enabledMcps,
           });
           c.markNotificationsRead({
@@ -377,6 +379,7 @@ export function App() {
         chrome: created.chrome,
         effort: created.effort,
         disableSkills: created.disableSkills,
+        safeMode: created.safeMode,
         enabledMcps: created.enabledMcps,
         initialPrompt: trimmedPrompt || undefined,
         initialImages,
@@ -405,6 +408,7 @@ export function App() {
       chrome: created.chrome,
       effort: created.effort,
       disableSkills: created.disableSkills,
+      safeMode: created.safeMode,
       enabledMcps: created.enabledMcps,
     };
     // Ignore the result if the user moved to another chat meanwhile.
@@ -428,6 +432,7 @@ export function App() {
         chrome: created.chrome,
         effort: created.effort,
         disableSkills: created.disableSkills,
+        safeMode: created.safeMode,
         enabledMcps: created.enabledMcps,
       initialPrompt: prompt,
     });
@@ -458,6 +463,7 @@ export function App() {
         chrome: session.chrome,
         effort: session.effort,
         disableSkills: session.disableSkills,
+        safeMode: session.safeMode,
         enabledMcps: session.enabledMcps,
       });
       client
@@ -513,6 +519,7 @@ export function App() {
           initialChrome={activeChat.chrome}
           initialEffort={activeChat.effort}
           initialDisableSkills={activeChat.disableSkills}
+          initialSafeMode={activeChat.safeMode}
           initialEnabledMcps={activeChat.enabledMcps}
           quota={quota ? quota[activeChat.agent] : null}
           unreadCount={unreadConversationIds.size}

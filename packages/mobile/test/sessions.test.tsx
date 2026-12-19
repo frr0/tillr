@@ -104,8 +104,10 @@ describe('SessionsScreen', () => {
 
     fireEvent.click(screen.getByRole('button', { name: /new chat/i }));
     const dialog = screen.getByRole('dialog', { name: /new agent session/i });
+    expect(within(dialog).queryByRole('button', { name: /configure/i })).not.toBeInTheDocument();
+    expect(within(dialog).queryByRole('button', { name: /^mcp:/i })).not.toBeInTheDocument();
     fireEvent.click(within(dialog).getByRole('button', { name: /^lite$/i }));
-    fireEvent.click(within(dialog).getByRole('button', { name: /^safe$/i }));
+    fireEvent.click(within(dialog).getByRole('switch', { name: /safe mode/i }));
     fireEvent.click(within(dialog).getByRole('button', { name: /start chat/i }));
 
     expect(onCreateSession).toHaveBeenCalledWith({

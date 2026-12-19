@@ -15,7 +15,6 @@ import type {
 import {
   Check,
   ChevronDown,
-  ChevronLeft,
   Folder,
   FolderPlus,
   RefreshCw,
@@ -23,18 +22,21 @@ import {
   SlidersHorizontal,
   Terminal,
 } from 'lucide-react';
-import { cycleEffort, effortLabel, effortsFor } from '../effort';
+import { cycleEffort, effortsFor } from '../effort';
 import { BottomSheet } from '../components/BottomSheet';
 import { CommandsSheet } from '../components/CommandsSheet';
+import {
+  derivePreset,
+  OptionsSheet,
+  type McpMode,
+} from '../components/OptionsSheet';
 import { ProjectFolderList } from '../components/ProjectFolderList';
 import { AgentIcon } from '../components/AgentIcon';
 import { Composer } from '../components/Composer';
 import { HelmLogo } from '../components/HelmLogo';
 import { HomeQuotaBar } from '../components/QuotaStrip';
 
-type LaunchPreset = 'full' | 'lite' | 'custom';
-type McpMode = 'default' | 'none' | 'custom';
-type NewChatSheet = 'folder' | 'model' | 'options' | 'configure' | 'commands';
+type NewChatSheet = 'folder' | 'model' | 'options' | 'commands';
 
 function shortenPath(p: string): string {
   return p.replace(/^\/home\/[^/]+/, '~');
@@ -100,7 +102,6 @@ export function NewChatPage({
   const [loadingModels, setLoadingModels] = useState(false);
   const [modelsError, setModelsError] = useState<string | null>(null);
 
-  const [preset, setPreset] = useState<LaunchPreset>('full');
   const [effort, setEffort] = useState<EffortLevel | undefined>(undefined);
   const [disableSkills, setDisableSkills] = useState(false);
   const [safeMode, setSafeMode] = useState(false);
@@ -147,7 +148,7 @@ export function NewChatPage({
   }, [activeSheet, agent, onListModels, modelsByAgent]);
 
   useEffect(() => {
-    if (activeSheet !== 'configure' || !onGetExtensions) return;
+    if (activeSheet !== 'options' || !onGetExtensions) return;
     let cancelled = false;
     setLoadingExt(true);
     setExtError(null);
@@ -167,7 +168,6 @@ export function NewChatPage({
   }, [activeSheet, agent, onGetExtensions]);
 
   const applyPreset = (next: 'full' | 'lite') => {
-    setPreset(next);
     if (next === 'full') {
       setEffort(undefined);
       setDisableSkills(false);
@@ -195,12 +195,20 @@ export function NewChatPage({
     }
   };
 
+  const activeExtensions = extensions?.agent === agent ? extensions : null;
+
   const toggleCustomMcp = (id: string) => {
-    setPreset('custom');
+    const base =
+      mcpMode === 'custom'
+        ? customMcps
+        : mcpMode === 'default'
+          ? (activeExtensions?.mcps.filter((m) => m.enabled).map((m) => m.id) ?? [])
+          : [];
+    const next = base.includes(id)
+      ? base.filter((item) => item !== id)
+      : [...base, id].sort();
     setMcpMode('custom');
-    setCustomMcps((prev) =>
-      prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id].sort(),
-    );
+    setCustomMcps(next);
   };
 
   const handleCreateFolder = async (nameToCreate: string) => {
@@ -260,17 +268,13 @@ export function NewChatPage({
     : 'Auto model';
   const efforts = effortsFor(agentModels?.models, selectedModel);
   const activeEffort = effort && efforts.includes(effort) ? effort : undefined;
+  const preset = derivePreset({
+    effort: activeEffort,
+    disableSkills,
+    safeMode,
+    mcpMode,
+  });
   const modelGroups = [...new Set(agentModels?.models.map((m) => m.group))];
-
-  const mcpSummary =
-    mcpMode === 'default' ? 'Default' : mcpMode === 'none' ? 'Off' : `${customMcps.length} sel`;
-
-  const pillClass = (active: boolean) =>
-    `px-3 py-1.5 rounded-full text-[11px] font-medium border text-center transition-colors disabled:opacity-50 ${
-      active
-        ? 'bg-[#d97757]/15 border-[#d97757] text-[#e8967a]'
-        : 'bg-[#21201e] border-white/[0.08] text-zinc-300 hover:text-zinc-100'
-    }`;
 
   return (
     <div className="h-full flex flex-col bg-[#171715] safe-top">
@@ -449,110 +453,38 @@ export function NewChatPage({
         onStop={() => {}}
       />
 
-      {/* Launch Options Sheet */}
-      <BottomSheet
+      {/* Launch Options Sheet (Unified single-page layout) */}
+      <OptionsSheet
         open={activeSheet === 'options'}
         onClose={() => setActiveSheet(null)}
-        title="Launch options"
-        subtitle={
-          agent === 'claude'
-            ? 'Configure preset, tools, and Claude permissions'
-            : 'Configure preset, effort, and tools'
+        mode="new"
+        agent={agent}
+        preset={preset}
+        onApplyPreset={applyPreset}
+        effort={activeEffort}
+        efforts={efforts}
+        onCycleEffort={() => setEffort(cycleEffort(activeEffort, efforts))}
+        disableSkills={disableSkills}
+        onToggleSkills={() => setDisableSkills((v) => !v)}
+        safeMode={safeMode}
+        onToggleSafeMode={() => setSafeMode((v) => !v)}
+        permissionMode={permissionMode}
+        onSelectPermissionMode={setPermissionMode}
+        mcpMode={mcpMode}
+        selectedMcps={customMcps}
+        onSelectMcpMode={(next) => setMcpMode(next)}
+        onToggleMcp={toggleCustomMcp}
+        hasExtensions={Boolean(onGetExtensions)}
+        extensions={activeExtensions}
+        loadingExtensions={loadingExt}
+        extensionsError={extError}
+        togglingExtId={togglingExtId}
+        onToggleGlobalExtension={
+          onToggleExtension
+            ? (kind, id, enabled) => void handleToggleGlobalExt(kind, id, enabled)
+            : undefined
         }
-        bodyClassName="space-y-4"
-      >
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-1.5">
-            <span className="text-[11px] font-medium text-zinc-400 mr-0.5">Mode</span>
-            <button
-              type="button"
-              onClick={() => applyPreset('full')}
-              className={pillClass(preset === 'full')}
-            >
-              Full
-            </button>
-            <button
-              type="button"
-              onClick={() => applyPreset('lite')}
-              className={pillClass(preset === 'lite')}
-            >
-              Lite
-            </button>
-            {preset === 'custom' && <span className={pillClass(true)}>Custom</span>}
-          </div>
-          {onGetExtensions && (
-            <button
-              type="button"
-              onClick={() => setActiveSheet('configure')}
-              className={pillClass(false)}
-            >
-              Configure...
-            </button>
-          )}
-        </div>
-
-        <div className="grid grid-cols-2 gap-2">
-          <button
-            type="button"
-            onClick={() => {
-              setEffort(cycleEffort(activeEffort, efforts));
-              setPreset('custom');
-            }}
-            disabled={efforts.length === 0}
-            className={pillClass(Boolean(activeEffort))}
-          >
-            Effort: {effortLabel(activeEffort)}
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setDisableSkills((v) => !v);
-              setPreset('custom');
-            }}
-            className={pillClass(disableSkills)}
-          >
-            Skills: {disableSkills ? 'Off' : 'On'}
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setMcpMode((cur) => (cur === 'default' ? 'none' : 'default'));
-              setPreset('custom');
-            }}
-            className={pillClass(mcpMode !== 'default')}
-          >
-            MCP: {mcpSummary}
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setSafeMode((v) => !v);
-              setPreset('custom');
-            }}
-            className={pillClass(safeMode)}
-          >
-            Safe
-          </button>
-        </div>
-
-        {agent === 'claude' && (
-          <div className="space-y-1.5">
-            <span className="block text-[11px] font-medium text-zinc-400">Claude Mode</span>
-            <div className="grid grid-cols-3 gap-2">
-              {(['auto', 'bypassPermissions', 'plan'] as const).map((mode) => (
-                <button
-                  key={mode}
-                  type="button"
-                  onClick={() => setPermissionMode(mode)}
-                  className={pillClass(permissionMode === mode)}
-                >
-                  {mode === 'bypassPermissions' ? 'bypass' : mode}
-                </button>
-              ))}
-            </div>
-          </div>
-        )}
-      </BottomSheet>
+      />
 
       {/* Project Folder Picker Sheet */}
       <BottomSheet
@@ -696,188 +628,6 @@ export function NewChatPage({
         ) : null}
       </BottomSheet>
 
-      {/* Configure Extensions Sheet */}
-      <BottomSheet
-        open={activeSheet === 'configure'}
-        onClose={() => setActiveSheet(null)}
-        title={`Configure (${agent})`}
-        subtitle="Session MCPs and global extensions"
-        bodyClassName="space-y-4"
-        footer={
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={() => setActiveSheet('options')}
-              className="inline-flex items-center justify-center gap-1 rounded-full bg-[#171715] border border-white/[0.08] px-4 py-3 text-sm font-medium text-zinc-200 hover:bg-white/[0.05] transition-colors shrink-0"
-            >
-              <ChevronLeft className="w-4 h-4" />
-              <span>Back</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveSheet(null)}
-              className="flex-1 rounded-full bg-[#d97757] hover:bg-[#e08364] py-3 text-sm font-semibold text-white transition-all"
-            >
-              Done
-            </button>
-          </div>
-        }
-      >
-        {extError && <p className="text-xs text-red-400">{extError}</p>}
-
-        <div className="rounded-xl bg-[#171715] border border-white/[0.06] p-3 space-y-2.5">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-medium text-zinc-300">Session MCPs</span>
-            <div className="flex items-center gap-1.5">
-              <button
-                type="button"
-                onClick={() => {
-                  setMcpMode('default');
-                  setPreset('custom');
-                }}
-                className={pillClass(mcpMode === 'default')}
-              >
-                Default
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setMcpMode('none');
-                  setPreset('custom');
-                }}
-                className={pillClass(mcpMode === 'none')}
-              >
-                Off
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  if (mcpMode !== 'custom' && extensions) {
-                    setCustomMcps(
-                      extensions.mcps.filter((m) => m.enabled).map((m) => m.id).sort(),
-                    );
-                  }
-                  setMcpMode('custom');
-                  setPreset('custom');
-                }}
-                className={pillClass(mcpMode === 'custom')}
-              >
-                Custom
-              </button>
-            </div>
-          </div>
-          {mcpMode === 'custom' && extensions && (
-            <div className="divide-y divide-white/[0.04] rounded-xl border border-white/[0.06]">
-              {extensions.mcps.length === 0 ? (
-                <p className="px-3 py-2 text-xs text-zinc-500">No MCP servers configured</p>
-              ) : (
-                extensions.mcps.map((m) => {
-                  const checked = customMcps.includes(m.id);
-                  return (
-                    <button
-                      key={m.id}
-                      type="button"
-                      onClick={() => toggleCustomMcp(m.id)}
-                      className="w-full flex items-center justify-between gap-2 px-3 py-2.5 text-left text-xs text-zinc-200 hover:bg-white/[0.03]"
-                    >
-                      <span className="truncate">{m.name}</span>
-                      <span
-                        className={`w-4 h-4 rounded-md flex items-center justify-center border ${
-                          checked
-                            ? 'bg-[#d97757] border-[#d97757] text-white'
-                            : 'border-zinc-600'
-                        }`}
-                      >
-                        {checked && <Check className="w-3 h-3" />}
-                      </span>
-                    </button>
-                  );
-                })
-              )}
-            </div>
-          )}
-        </div>
-
-        {loadingExt ? (
-          <p className="text-xs text-zinc-500 text-center py-4">Loading MCPs & plugins...</p>
-        ) : extensions ? (
-          <>
-            <div className="space-y-1.5">
-              <p className="text-xs font-medium text-zinc-400">
-                Global MCP Servers ({extensions.mcps.length})
-              </p>
-              <div className="rounded-xl bg-[#171715] border border-white/[0.06] divide-y divide-white/[0.04]">
-                {extensions.mcps.length === 0 ? (
-                  <p className="px-3.5 py-3 text-xs text-zinc-500">No MCP servers found</p>
-                ) : (
-                  extensions.mcps.map((item) => (
-                    <div
-                      key={item.id}
-                      className="flex items-center justify-between gap-2 px-3.5 py-2.5"
-                    >
-                      <div className="min-w-0">
-                        <p className="text-xs font-medium text-zinc-200 truncate">
-                          {item.name}
-                        </p>
-                        {item.summary && (
-                          <p className="text-[11px] text-zinc-500 truncate">{item.summary}</p>
-                        )}
-                      </div>
-                      {onToggleExtension && (
-                        <button
-                          type="button"
-                          disabled={togglingExtId === `mcp:${item.id}`}
-                          onClick={() => handleToggleGlobalExt('mcp', item.id, !item.enabled)}
-                          className={pillClass(item.enabled)}
-                        >
-                          {item.enabled ? 'On' : 'Off'}
-                        </button>
-                      )}
-                    </div>
-                  ))
-                )}
-              </div>
-            </div>
-
-            {extensions.plugins.length > 0 && (
-              <div className="space-y-1.5">
-                <p className="text-xs font-medium text-zinc-400">
-                  Plugins ({extensions.plugins.length})
-                </p>
-                <div className="rounded-xl bg-[#171715] border border-white/[0.06] divide-y divide-white/[0.04]">
-                  {extensions.plugins.map((item) => (
-                    <div
-                      key={item.id}
-                      className="flex items-center justify-between gap-2 px-3.5 py-2.5"
-                    >
-                      <div className="min-w-0">
-                        <p className="text-xs font-medium text-zinc-200 truncate">
-                          {item.name}
-                        </p>
-                        {item.summary && (
-                          <p className="text-[11px] text-zinc-500 truncate">{item.summary}</p>
-                        )}
-                      </div>
-                      {onToggleExtension && (
-                        <button
-                          type="button"
-                          disabled={togglingExtId === `plugin:${item.id}`}
-                          onClick={() =>
-                            handleToggleGlobalExt('plugin', item.id, !item.enabled)
-                          }
-                          className={pillClass(item.enabled)}
-                        >
-                          {item.enabled ? 'On' : 'Off'}
-                        </button>
-                      )}
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
-          </>
-        ) : null}
-      </BottomSheet>
       <CommandsSheet
         open={activeSheet === 'commands'}
         onClose={() => setActiveSheet(null)}

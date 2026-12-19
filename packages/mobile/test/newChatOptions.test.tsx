@@ -38,12 +38,24 @@ describe('NewChatPage bottom sheets', () => {
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
   });
 
-  it('transitions cleanly from Launch options to Configure and back', async () => {
+  it('renders unified single-page Options with collapsed Global defaults, no Configure sub-sheet, and no duplicate MCP pill', async () => {
     const onGetExtensions = vi.fn().mockResolvedValue({
       agent: 'agy',
-      mcps: [{ id: 'github', name: 'GitHub', enabled: true }],
-      plugins: [],
+      mcps: [
+        { id: 'github', name: 'GitHub', enabled: true },
+        { id: 'memory', name: 'Memory', enabled: false },
+      ],
+      plugins: [{ id: 'p1', name: 'Playwright Plugin', enabled: true }],
     });
+    const onToggleExtension = vi.fn().mockResolvedValue({
+      agent: 'agy',
+      mcps: [
+        { id: 'github', name: 'GitHub', enabled: true },
+        { id: 'memory', name: 'Memory', enabled: true },
+      ],
+      plugins: [{ id: 'p1', name: 'Playwright Plugin', enabled: true }],
+    });
+    const onStartChat = vi.fn();
 
     render(
       <NewChatPage
@@ -52,30 +64,154 @@ describe('NewChatPage bottom sheets', () => {
         onOpenDrawer={() => {}}
         onRefresh={() => {}}
         onOpenSettings={() => {}}
-        onStartChat={() => {}}
+        onStartChat={onStartChat}
         onGetExtensions={onGetExtensions}
+        onToggleExtension={onToggleExtension}
       />,
     );
 
     fireEvent.click(screen.getByRole('button', { name: /launch options/i }));
-    const optionsDialog = screen.getByRole('dialog', { name: 'Launch options' });
+    const dialog = screen.getByRole('dialog', { name: 'Launch options' });
 
-    fireEvent.click(within(optionsDialog).getByRole('button', { name: 'Configure...' }));
+    // No separate Configure... sub-sheet, no duplicate MCP quick pill, no Chrome on new chat
+    expect(within(dialog).queryByRole('button', { name: /configure/i })).not.toBeInTheDocument();
+    expect(within(dialog).queryByRole('button', { name: /^mcp:/i })).not.toBeInTheDocument();
+    expect(within(dialog).queryByRole('switch', { name: 'Chrome' })).not.toBeInTheDocument();
+    // Permission mode is hidden for agy
+    expect(within(dialog).queryByRole('group', { name: 'Permission mode' })).not.toBeInTheDocument();
 
-    expect(screen.getAllByRole('dialog')).toHaveLength(1);
-    const configureDialog = screen.getByRole('dialog', { name: 'Configure (agy)' });
     expect(onGetExtensions).toHaveBeenCalledWith('agy');
-    expect(await within(configureDialog).findByText('GitHub')).toBeInTheDocument();
+    expect(await within(dialog).findByRole('button', { name: 'GitHub' })).toBeInTheDocument();
+    expect(within(dialog).getByRole('button', { name: 'Memory' })).toBeInTheDocument();
 
-    // Back returns to Launch options
-    fireEvent.click(within(configureDialog).getByRole('button', { name: 'Back' }));
-    expect(screen.getAllByRole('dialog')).toHaveLength(1);
-    expect(screen.getByRole('dialog', { name: 'Launch options' })).toBeInTheDocument();
+    // Global defaults starts collapsed
+    const globalDisclosure = within(dialog).getByRole('button', { name: /global defaults/i });
+    expect(globalDisclosure).toHaveAttribute('aria-expanded', 'false');
+    expect(within(dialog).queryByText('Global Plugins')).not.toBeInTheDocument();
+    expect(within(dialog).queryByText('Global MCP Servers')).not.toBeInTheDocument();
 
-    // Done closes Configure
-    fireEvent.click(screen.getByRole('button', { name: 'Configure...' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Done' }));
+    // Clicking a session MCP chip switches preset to Custom
+    expect(within(dialog).queryByText('Custom')).not.toBeInTheDocument();
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Memory' }));
+    expect(within(dialog).getByText('Custom')).toBeInTheDocument();
+    expect(within(dialog).getByText('2 selected')).toBeInTheDocument();
+
+    // Expand Global defaults inline
+    fireEvent.click(globalDisclosure);
+    expect(globalDisclosure).toHaveAttribute('aria-expanded', 'true');
+    expect(within(dialog).getByText('Global Plugins')).toBeInTheDocument();
+    expect(within(dialog).getByText('Playwright Plugin')).toBeInTheDocument();
+    expect(within(dialog).getByText('Global MCP Servers')).toBeInTheDocument();
+
+    // Toggling global MCP does not corrupt per-session selected MCP count
+    fireEvent.click(within(dialog).getByRole('switch', { name: 'Global MCP Memory' }));
+    await vi.waitFor(() =>
+      expect(onToggleExtension).toHaveBeenCalledWith({
+        agent: 'agy',
+        kind: 'mcp',
+        id: 'memory',
+        enabled: true,
+      }),
+    );
+    expect(within(dialog).getByText('2 selected')).toBeInTheDocument();
+
+    // Close and reopen -> Global defaults is collapsed by default again
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Close' }));
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /launch options/i }));
+    const reopened = screen.getByRole('dialog', { name: 'Launch options' });
+    expect(within(reopened).getByRole('button', { name: /global defaults/i })).toHaveAttribute(
+      'aria-expanded',
+      'false',
+    );
+    fireEvent.click(within(reopened).getByRole('button', { name: 'Close' }));
+
+    // Send prompt verifies session enabledMcps override
+    fireEvent.change(screen.getByPlaceholderText(/message agent/i), {
+      target: { value: 'Hello' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /^send$/i }));
+    expect(onStartChat).toHaveBeenCalledWith(
+      expect.objectContaining({
+        agent: 'agy',
+        enabledMcps: ['github', 'memory'],
+      }),
+      'Hello',
+      undefined,
+    );
+  });
+
+  it('shows Permission mode for Claude new chat and sends selected mode', () => {
+    const onStartChat = vi.fn();
+    render(
+      <NewChatPage
+        projects={projects}
+        loading={false}
+        onOpenDrawer={() => {}}
+        onRefresh={() => {}}
+        onOpenSettings={() => {}}
+        onStartChat={onStartChat}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /^claude$/i }));
+    fireEvent.click(screen.getByRole('button', { name: /launch options/i }));
+    const dialog = screen.getByRole('dialog', { name: 'Launch options' });
+
+    const permGroup = within(dialog).getByRole('group', { name: 'Permission mode' });
+    fireEvent.click(within(permGroup).getByRole('button', { name: 'plan' }));
+    expect(within(dialog).queryByRole('switch', { name: 'Chrome' })).not.toBeInTheDocument();
+
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Close' }));
+    fireEvent.change(screen.getByPlaceholderText(/message agent/i), {
+      target: { value: 'Plan it' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /^send$/i }));
+
+    expect(onStartChat).toHaveBeenCalledWith(
+      expect.objectContaining({
+        agent: 'claude',
+        permissionMode: 'plan',
+      }),
+      'Plan it',
+      undefined,
+    );
+  });
+
+  it('derives Preset between Full, Lite, and Custom when individual toggles change', () => {
+    render(
+      <NewChatPage
+        projects={projects}
+        loading={false}
+        onOpenDrawer={() => {}}
+        onRefresh={() => {}}
+        onOpenSettings={() => {}}
+        onStartChat={() => {}}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /launch options/i }));
+    const dialog = screen.getByRole('dialog', { name: 'Launch options' });
+
+    expect(within(dialog).getByRole('button', { name: 'Full' })).toHaveAttribute('aria-pressed', 'true');
+    expect(within(dialog).queryByText('Custom')).not.toBeInTheDocument();
+
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Lite' }));
+    expect(within(dialog).getByRole('button', { name: 'Lite' })).toHaveAttribute('aria-pressed', 'true');
+    expect(within(dialog).getByRole('switch', { name: 'Skills' })).toHaveAttribute('aria-checked', 'false');
+    expect(within(dialog).getByRole('button', { name: 'Off' })).toHaveAttribute('aria-pressed', 'true');
+
+    // Toggling Safe mode moves to Custom
+    fireEvent.click(within(dialog).getByRole('switch', { name: 'Safe mode' }));
+    expect(within(dialog).getByText('Custom')).toBeInTheDocument();
+    expect(within(dialog).getByRole('button', { name: 'Full' })).toHaveAttribute('aria-pressed', 'false');
+    expect(within(dialog).getByRole('button', { name: 'Lite' })).toHaveAttribute('aria-pressed', 'false');
+
+    // Toggling Safe mode back off returns cleanly to Lite
+    fireEvent.click(within(dialog).getByRole('switch', { name: 'Safe mode' }));
+    expect(within(dialog).queryByText('Custom')).not.toBeInTheDocument();
+    expect(within(dialog).getByRole('button', { name: 'Lite' })).toHaveAttribute('aria-pressed', 'true');
   });
 
   it('renders Model, Options, and Commands buttons, filters by agent, always inserts into draft, and disables Commands while creating', () => {
