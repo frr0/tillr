@@ -188,6 +188,8 @@ pub struct ActiveSession {
     pub safe_mode: bool,
     pub enabled_mcps: Option<Vec<String>>,
     pub last_seq: u64,
+    /// Seq of the user message replayed when a chat is reopened mid-turn, `None` if it was idle.
+    pub resume_user_seq: Option<u64>,
 }
 
 #[derive(Debug, Clone)]
@@ -1864,6 +1866,8 @@ impl HelmApp {
                             safe_mode: resp.safe_mode.unwrap_or(false),
                             enabled_mcps: resp.enabled_mcps,
                             last_seq: since_seq,
+                            resume_user_seq: (resp.status == SessionStatus::Running)
+                                .then_some(since_seq + 1),
                         });
                         if let Some(s) = &self.active_session {
                             // Keep the terminal opened on the home screen for this folder.
@@ -2332,15 +2336,14 @@ pub fn apply_stream_event(
             if already_in_trailing_users {
                 return false;
             }
-            let mid_turn_partial = messages.len() >= 2
-                && messages
-                    .last()
-                    .map(|m| m.role == MessageRole::Assistant)
-                    .unwrap_or(false)
-                && messages[messages.len() - 2].role == MessageRole::User
-                && normalize_user_text_for_dedup(&messages[messages.len() - 2].text) == ev_norm;
-            if mid_turn_partial {
-                messages.pop();
+            // Mid-turn reopen: history already holds this prompt plus the partial reply, with one
+            // assistant entry per content block. Drop the whole tail, the replay rebuilds it.
+            let is_resume_replay = session.is_none_or(|s| s.resume_user_seq == Some(ev.seq));
+            let last_user = messages.iter().rposition(|m| m.role == MessageRole::User);
+            if let Some(idx) = last_user.filter(|&i| {
+                is_resume_replay && normalize_user_text_for_dedup(&messages[i].text) == ev_norm
+            }) {
+                messages.truncate(idx + 1);
                 return false;
             }
             messages.push(ChatMessage {
@@ -2726,6 +2729,87 @@ mod tests {
         assert_eq!(msgs[1].text, "done");
     }
 
+    /// Replays "question" + "full reply" from seq 1 over a history with a three-block reply.
+    fn replay_over_history(resume_user_seq: Option<u64>) -> Vec<String> {
+        let message = |role: MessageRole, text: &str| ChatMessage {
+            id: text.into(),
+            role,
+            text: text.into(),
+            images: None,
+            thinking: None,
+            tool_calls: None,
+            parts: None,
+            question_options: None,
+            created_at: String::new(),
+        };
+        let mut msgs = vec![
+            message(MessageRole::User, "question"),
+            message(MessageRole::Assistant, "block 1"),
+            message(MessageRole::Assistant, "block 2"),
+            message(MessageRole::Assistant, "block 3"),
+        ];
+        let mut session = ActiveSession {
+            session_id: "s1".into(),
+            agent: AgentType::Claude,
+            cwd: "/tmp".into(),
+            conversation_id: None,
+            title: String::new(),
+            status: SessionStatus::Running,
+            model: None,
+            chrome: false,
+            effort: None,
+            disable_skills: false,
+            safe_mode: false,
+            enabled_mcps: None,
+            last_seq: 0,
+            resume_user_seq,
+        };
+        let mut start_new = true;
+        for (seq, event) in [
+            StreamEventPayload::UserMessage {
+                text: "question".into(),
+                images: None,
+            },
+            StreamEventPayload::TextDelta {
+                text: "full reply".into(),
+            },
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            apply_stream_event(
+                &mut msgs,
+                Some(&mut session),
+                &mut start_new,
+                &SequencedEvent {
+                    seq: seq as u64 + 1,
+                    timestamp: String::new(),
+                    event,
+                },
+            );
+        }
+        msgs.into_iter().map(|m| m.text).collect()
+    }
+
+    #[test]
+    fn mid_turn_replay_replaces_every_partial_assistant_block() {
+        assert_eq!(replay_over_history(Some(1)), ["question", "full reply"]);
+    }
+
+    #[test]
+    fn repeated_prompt_outside_a_resume_keeps_the_previous_reply() {
+        let expected = [
+            "question",
+            "block 1",
+            "block 2",
+            "block 3",
+            "question",
+            "full reply",
+        ];
+        assert_eq!(replay_over_history(None), expected);
+        assert_eq!(replay_over_history(Some(9)), expected);
+    }
+
     #[tokio::test]
     async fn limits_sidebar_conversations_to_15_until_expanded_or_filtered() {
         let cfg = crate::config::AppConfig {
@@ -2864,6 +2948,7 @@ mod tests {
             safe_mode: false,
             enabled_mcps: None,
             last_seq: 1,
+            resume_user_seq: None,
         });
 
         app.composer = "follow up".into();
@@ -2947,6 +3032,7 @@ mod tests {
             safe_mode: false,
             enabled_mcps: None,
             last_seq: 1,
+            resume_user_seq: None,
         });
 
         app.composer = "urgent change".into();

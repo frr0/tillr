@@ -1,10 +1,11 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AgyAdapter } from '../src/adapters/agyAdapter.js';
 import { ClaudeAdapter } from '../src/adapters/claudeAdapter.js';
 import {
+  buildClaudeSessionSettings,
   listAgyMcpsSync,
   listClaudeMcpsSync,
   toggleExtension,
@@ -19,7 +20,12 @@ function makeTempHome(): string {
   return dir;
 }
 
+beforeEach(() => {
+  vi.stubEnv('ENABLE_CLAUDEAI_MCP_SERVERS', undefined);
+});
+
 afterEach(() => {
+  vi.unstubAllEnvs();
   while (tmpDirs.length > 0) {
     const dir = tmpDirs.pop()!;
     fs.rmSync(dir, { recursive: true, force: true });
@@ -82,18 +88,56 @@ describe('extensions service', () => {
     expect(listClaudeMcpsSync(home)).toEqual([
       { id: 'context7', name: 'context7', enabled: true },
       { id: 'playwright', name: 'playwright', enabled: false },
+      { id: 'claude.ai', name: 'claude.ai connectors', enabled: false },
     ]);
 
     await toggleExtension({ agent: 'claude', kind: 'mcp', id: 'context7', enabled: false }, home);
     expect(listClaudeMcpsSync(home)).toEqual([
       { id: 'context7', name: 'context7', enabled: false },
       { id: 'playwright', name: 'playwright', enabled: false },
+      { id: 'claude.ai', name: 'claude.ai connectors', enabled: false },
     ]);
 
     const overrideFile = writeSessionMcpOverride('claude', ['context7'], home);
     expect(overrideFile).toBeTruthy();
     const parsed = JSON.parse(fs.readFileSync(overrideFile!, 'utf8'));
     expect(Object.keys(parsed.mcpServers)).toEqual(['context7']);
+  });
+
+  it('keeps claude.ai connectors and synced skills off unless the user enables them', async () => {
+    const home = makeTempHome();
+    fs.mkdirSync(path.join(home, '.claude'), { recursive: true });
+    fs.writeFileSync(
+      path.join(home, '.claude.json'),
+      JSON.stringify({ mcpServers: { context7: { command: 'npx' }, playwright: { command: 'npx' } } }),
+    );
+    const settingsPath = path.join(home, '.claude', 'settings.json');
+    fs.writeFileSync(settingsPath, JSON.stringify({ env: { FOO: 'bar' }, syncClaudeAiSkills: true }));
+
+    expect(JSON.parse(buildClaudeSessionSettings(undefined, home))).toEqual({
+      env: { ENABLE_CLAUDEAI_MCP_SERVERS: 'false' },
+      syncClaudeAiPlugins: false,
+    });
+
+    // Picked for a single chat: the other unselected servers stay off.
+    expect(JSON.parse(buildClaudeSessionSettings(['claude.ai', 'context7'], home))).toEqual({
+      env: { ENABLE_CLAUDEAI_MCP_SERVERS: 'true' },
+      syncClaudeAiPlugins: false,
+      deniedMcpServers: [{ serverName: 'playwright' }],
+    });
+
+    await toggleExtension({ agent: 'claude', kind: 'mcp', id: 'claude.ai', enabled: true }, home);
+    expect(JSON.parse(fs.readFileSync(settingsPath, 'utf8')).env).toEqual({
+      FOO: 'bar',
+      ENABLE_CLAUDEAI_MCP_SERVERS: 'true',
+    });
+    expect(JSON.parse(buildClaudeSessionSettings(undefined, home)).env).toEqual({
+      ENABLE_CLAUDEAI_MCP_SERVERS: 'true',
+    });
+
+    const args = new ClaudeAdapter().buildArgs({ cwd: '/tmp', enabledMcps: ['claude.ai'] });
+    expect(args).toContain('--settings');
+    expect(args).not.toContain('--strict-mcp-config');
   });
 
   it('builds credit-saving CLI args for both agy and claude adapters', () => {

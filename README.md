@@ -54,3 +54,10 @@ adb install -r packages/mobile/android/app/build/outputs/apk/debug/app-debug.apk
 1. Ensure Tailscale is connected on both PC and phone.
 2. Open **ShellGUI** on your phone and paste the `shellgui://...` pairing URI printed by the daemon.
 3. Tap **Test & Connect**, then tap **New Chat** to launch `agy` (`--sandbox --dangerously-skip-permissions`) or `claude` (`auto` / `bypassPermissions` / `plan`) in any project under `/home/francesco/Progetti`.
+
+### Claude token usage
+
+Claude chats start without the claude.ai account connectors (Notion, Calendar, ...) and without the skills and plugins synced from claude.ai: they add about 24k tokens to a two-request turn. Local MCP servers and `~/.claude/skills` still load.
+
+- Connectors: turn on **claude.ai connectors** in the MCP list, for every chat (global toggle) or for one chat (custom MCP selection).
+- Synced skills/plugins: set `"syncClaudeAiSkills": true` / `"syncClaudeAiPlugins": true` in `~/.claude/settings.json`.
