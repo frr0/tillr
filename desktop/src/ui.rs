@@ -4179,23 +4179,22 @@ fn draw_home_agent_toggle(
                             });
                             *launch_empty_agent = Some(ag);
                         } else if resp.clicked() {
-                            if app.home_agent != ag {
-                                if let Some(pos) = resp
+                            if app.home_agent != ag
+                                && let Some(pos) = resp
                                     .interact_pointer_pos()
                                     .or_else(|| ui.input(|i| i.pointer.latest_pos()))
-                                {
-                                    let now = ui.input(|i| i.time);
-                                    ui.ctx().data_mut(|d| {
-                                        d.insert_temp(
-                                            anchor_id,
-                                            PendingAgentDblClick {
-                                                agent: ag,
-                                                pos,
-                                                time: now,
-                                            },
-                                        );
-                                    });
-                                }
+                            {
+                                let now = ui.input(|i| i.time);
+                                ui.ctx().data_mut(|d| {
+                                    d.insert_temp(
+                                        anchor_id,
+                                        PendingAgentDblClick {
+                                            agent: ag,
+                                            pos,
+                                            time: now,
+                                        },
+                                    );
+                                });
                             }
                             app.home_agent = ag;
                             app.focus_composer = true;
