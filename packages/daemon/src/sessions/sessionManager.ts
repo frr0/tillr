@@ -247,7 +247,7 @@ export class SessionManager {
     };
 
     this.sessions.set(sessionId, session);
-    if (req.chrome !== undefined) this.syncChrome(session);
+    if (req.chrome !== undefined) this.syncChrome(session, true);
     else if (session.chrome) session.chromePersistedId = session.conversationId;
 
     return {
