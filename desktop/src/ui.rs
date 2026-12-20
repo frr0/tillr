@@ -1070,11 +1070,7 @@ fn draw_sidebar(app: &mut HelmApp, ui: &mut Ui) {
                         }));
                     }
                     AgentFilter::Agy => {
-                        let col = if selected {
-                            theme::BG_BASE
-                        } else {
-                            theme::AGY
-                        };
+                        let col = if selected { theme::BG_BASE } else { theme::AGY };
                         icons::draw_icon(ui, 14.0, col, icons::paint_agy_logo);
                     }
                     AgentFilter::Claude => {
