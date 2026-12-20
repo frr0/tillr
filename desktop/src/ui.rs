@@ -2,14 +2,15 @@ use crate::commands::{CommandGroup, CommandMode, QuickCommand, quick_commands_fo
 use crate::icons;
 use crate::markdown::{MarkdownAction, render_markdown};
 use crate::protocol::{
-    AgentType, ClaudePermissionMode, EffortLevel, ExtensionItem, ExtensionsResponse,
+    AGENT_ORDER, AgentType, ClaudePermissionMode, EffortLevel, ExtensionItem, ExtensionsResponse,
     MarkNotificationsReadRequest, MessagePart, MessageRole, ModelOption, SessionStatus,
     SubagentInfo, SubagentStatus, ToolCallBlock, ToolStatus, UpdateEnergySettingsRequest,
     UpdateSessionRequest,
 };
 use crate::state::{
     ActiveSession, AgentFilter, Focus, HandoffStep, HelmApp, LaunchOptions, LaunchPreset,
-    McpSelectionMode, Modal, detect_launch_preset_for, parse_handoff_context, toggle_mcp_id,
+    McpSelectionMode, Modal, SettingsSection, detect_launch_preset_for, parse_handoff_context,
+    toggle_mcp_id,
 };
 use crate::theme;
 use egui::{
@@ -8697,15 +8698,324 @@ fn draw_launch_options_bar(
     }
 }
 
+fn settings_section_icon(
+    section: SettingsSection,
+) -> (fn(&egui::Painter, egui::Rect, Color32), Color32) {
+    match section {
+        SettingsSection::Models => (icons::paint_layers, theme::CLAUDE),
+        SettingsSection::System => (icons::paint_terminal, theme::AGY),
+        SettingsSection::Connection => (icons::paint_swap, theme::EMERALD_SOFT),
+        SettingsSection::Notifications => (icons::paint_bell, theme::AMBER_SOFT),
+        SettingsSection::App => (icons::paint_settings, theme::TEXT_BODY),
+    }
+}
+
+fn provider_display_name(agent: AgentType) -> &'static str {
+    match agent {
+        AgentType::Agy => "Antigravity",
+        AgentType::Claude => "Claude",
+        AgentType::Opencode => "OpenCode",
+    }
+}
+
+fn provider_accent_colors(agent: AgentType) -> (Color32, Color32, Color32) {
+    match agent {
+        AgentType::Agy => (theme::AGY, theme::AGY_BG, theme::AGY_RING),
+        AgentType::Claude => (theme::CLAUDE, theme::CLAUDE_BG, theme::CLAUDE_RING),
+        AgentType::Opencode => (theme::OPENCODE, theme::OPENCODE_BG, theme::OPENCODE_RING),
+    }
+}
+
+fn draw_settings_menu_card(ui: &mut Ui, section: SettingsSection) -> bool {
+    let (paint_icon, accent) = settings_section_icon(section);
+    let label = section.label();
+    let card_id = ui.id().with(("settings_menu_card", label));
+    let hovered = ui
+        .ctx()
+        .data(|d| d.get_temp::<bool>(card_id).unwrap_or(false));
+
+    let resp = egui::Frame::new()
+        .fill(if hovered {
+            theme::BG_ELEVATED
+        } else {
+            theme::BG_SURFACE
+        })
+        .stroke(Stroke::new(
+            1.0_f32,
+            if hovered {
+                theme::BORDER_STRONG
+            } else {
+                theme::BORDER
+            },
+        ))
+        .corner_radius(CornerRadius::same(12))
+        .inner_margin(Margin::symmetric(12, 11))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 10.0;
+                icons::draw_icon(ui, 17.0, accent, paint_icon);
+                ui.label(
+                    RichText::new(label)
+                        .size(13.5)
+                        .strong()
+                        .color(theme::TEXT_PRIMARY),
+                );
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    icons::draw_icon(
+                        ui,
+                        14.0,
+                        if hovered {
+                            theme::TEXT_PRIMARY
+                        } else {
+                            theme::TEXT_DIM
+                        },
+                        icons::paint_chevron_right,
+                    );
+                });
+            });
+        })
+        .response
+        .interact(Sense::click());
+
+    ui.ctx()
+        .data_mut(|d| d.insert_temp(card_id, resp.hovered()));
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    resp.clicked()
+}
+
+fn draw_settings_models_section(
+    app: &HelmApp,
+    ui: &mut Ui,
+    do_refresh_models: &mut bool,
+) {
+    ui.horizontal(|ui| {
+        ui.label(
+            RichText::new("Modelli & Abbonamenti")
+                .size(13.0)
+                .strong()
+                .color(theme::TEXT_PRIMARY),
+        );
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if icons::icon_button(
+                ui,
+                24.0,
+                theme::BG_ELEVATED,
+                "Refresh models & quota",
+                icons::paint_refresh,
+                theme::TEXT_MUTED,
+                theme::TEXT_PRIMARY,
+            )
+            .clicked()
+            {
+                *do_refresh_models = true;
+            }
+        });
+    });
+    ui.add_space(8.0);
+
+    for (idx, agent) in AGENT_ORDER.iter().copied().enumerate() {
+        if idx > 0 {
+            ui.add_space(8.0);
+        }
+        let (accent, bg, ring) = provider_accent_colors(agent);
+        egui::Frame::new()
+            .fill(theme::BG_SURFACE)
+            .stroke(Stroke::new(1.0_f32, theme::BORDER))
+            .corner_radius(CornerRadius::same(12))
+            .inner_margin(Margin::same(12))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+
+                // Provider header: icon, name, optional plan pill
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    egui::Frame::new()
+                        .fill(bg)
+                        .stroke(Stroke::new(1.0_f32, ring))
+                        .corner_radius(CornerRadius::same(8))
+                        .inner_margin(Margin::same(5))
+                        .show(ui, |ui| {
+                            icons::draw_icon(ui, 16.0, accent, |p, r, c| {
+                                icons::paint_agent_logo(agent, p, r, c);
+                            });
+                        });
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = 1.0;
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new(provider_display_name(agent))
+                                    .size(13.0)
+                                    .strong()
+                                    .color(theme::TEXT_PRIMARY),
+                            );
+                            if let Some(plan) = app
+                                .settings_models_for(agent)
+                                .and_then(|m| m.plan.as_deref())
+                                .filter(|p| !p.trim().is_empty())
+                            {
+                                egui::Frame::new()
+                                    .fill(bg)
+                                    .corner_radius(CornerRadius::same(6))
+                                    .inner_margin(Margin::symmetric(6, 1))
+                                    .show(ui, |ui| {
+                                        ui.label(
+                                            RichText::new(plan)
+                                                .size(9.5)
+                                                .strong()
+                                                .color(accent),
+                                        );
+                                    });
+                            }
+                        });
+                        ui.label(
+                            RichText::new(agent.subscription_subtitle())
+                                .size(10.5)
+                                .color(theme::TEXT_MUTED),
+                        );
+                    });
+                });
+
+                // Quota / usage summary
+                ui.add_space(8.0);
+                let agent_quota = match (&app.quota, agent) {
+                    (Some(q), AgentType::Agy) => Some(&q.agy),
+                    (Some(q), AgentType::Claude) => Some(&q.claude),
+                    _ => None,
+                };
+                if let Some(q) = agent_quota {
+                    if let Some(ref err) = q.error {
+                        ui.label(RichText::new(err).size(10.5).color(theme::RED));
+                    } else {
+                        egui::Frame::new()
+                            .fill(theme::BG_BASE)
+                            .stroke(Stroke::new(1.0_f32, theme::BORDER))
+                            .corner_radius(CornerRadius::same(8))
+                            .inner_margin(Margin::same(8))
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                draw_quota_bar_row(
+                                    ui,
+                                    "5h",
+                                    q.five_hour_remaining,
+                                    q.five_hour_resets.as_deref(),
+                                );
+                                ui.add_space(4.0);
+                                draw_quota_bar_row(
+                                    ui,
+                                    "7d",
+                                    q.weekly_remaining,
+                                    q.weekly_resets.as_deref(),
+                                );
+                                if let Some(ref sec) = q.secondary {
+                                    ui.add_space(5.0);
+                                    ui.label(
+                                        RichText::new(&sec.label)
+                                            .size(10.0)
+                                            .strong()
+                                            .color(theme::TEXT_MUTED),
+                                    );
+                                    ui.add_space(2.0);
+                                    draw_quota_bar_row(
+                                        ui,
+                                        "5h",
+                                        sec.five_hour_remaining,
+                                        sec.five_hour_resets.as_deref(),
+                                    );
+                                    ui.add_space(3.0);
+                                    draw_quota_bar_row(
+                                        ui,
+                                        "7d",
+                                        sec.weekly_remaining,
+                                        sec.weekly_resets.as_deref(),
+                                    );
+                                }
+                            });
+                    }
+                } else if agent == AgentType::Opencode {
+                    ui.label(
+                        RichText::new("No subscription quota limit.")
+                            .size(10.5)
+                            .color(theme::TEXT_DIM),
+                    );
+                } else {
+                    ui.label(
+                        RichText::new("Quota not loaded yet.")
+                            .size(10.5)
+                            .color(theme::TEXT_DIM),
+                    );
+                }
+
+                // Available models
+                ui.add_space(8.0);
+                ui.label(
+                    RichText::new("Models")
+                        .size(10.5)
+                        .strong()
+                        .color(theme::TEXT_MUTED),
+                );
+                ui.add_space(4.0);
+                if app.settings_models_loading(agent) {
+                    ui.label(
+                        RichText::new("Loading models...")
+                            .size(10.5)
+                            .monospace()
+                            .color(theme::TEXT_DIM),
+                    );
+                } else if let Some(err) = app.settings_models_error(agent) {
+                    ui.label(RichText::new(err).size(10.5).color(theme::RED));
+                } else if let Some(resp) = app.settings_models_for(agent) {
+                    if resp.models.is_empty() {
+                        ui.label(
+                            RichText::new("No models reported.")
+                                .size(10.5)
+                                .color(theme::TEXT_DIM),
+                        );
+                    } else {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing = vec2(5.0, 5.0);
+                            for m in &resp.models {
+                                egui::Frame::new()
+                                    .fill(theme::BG_BASE)
+                                    .stroke(Stroke::new(1.0_f32, theme::BORDER))
+                                    .corner_radius(CornerRadius::same(8))
+                                    .inner_margin(Margin::symmetric(7, 3))
+                                    .show(ui, |ui| {
+                                        ui.label(
+                                            RichText::new(&m.label)
+                                                .size(10.5)
+                                                .color(theme::TEXT_BODY),
+                                        )
+                                        .on_hover_text(&m.value);
+                                    });
+                            }
+                        });
+                    }
+                } else {
+                    ui.label(
+                        RichText::new("Not loaded yet.")
+                            .size(10.5)
+                            .color(theme::TEXT_DIM),
+                    );
+                }
+            });
+    }
+}
+
 fn draw_right_sidebar(app: &mut HelmApp, ui: &mut Ui) {
     let mut close = false;
     let mut do_refresh = false;
+    let mut do_refresh_models = false;
     let mut do_test_conn = false;
     let mut do_test_notif = false;
     let mut do_mark_all_read = false;
     let mut energy_update: Option<UpdateEnergySettingsRequest> = None;
     let mut open_next: Option<Modal> = None;
     let mut open_ext_agent: Option<AgentType> = None;
+    let mut open_section: Option<SettingsSection> = None;
+    let mut go_back = false;
 
     let format_dur = |secs: u64| -> String {
         let days = secs / 86400;
@@ -8780,17 +9090,48 @@ fn draw_right_sidebar(app: &mut HelmApp, ui: &mut Ui) {
     });
 
     ui.add_space(6.0);
-    ui.label(
-        RichText::new("Settings")
-            .size(17.5)
-            .strong()
-            .color(theme::TEXT_PRIMARY),
-    );
-    ui.label(
-        RichText::new("PC status, energy usage, daemon connection and notifications.")
-            .size(11.5)
-            .color(theme::TEXT_MUTED),
-    );
+    if let Some(section) = app.settings_section {
+        let back_id = ui.id().with("settings_back_header");
+        let back_hovered = ui
+            .ctx()
+            .data(|d| d.get_temp::<bool>(back_id).unwrap_or(false));
+        let back_resp = egui::Frame::new()
+            .fill(if back_hovered {
+                theme::BG_ELEVATED
+            } else {
+                Color32::TRANSPARENT
+            })
+            .corner_radius(CornerRadius::same(8))
+            .inner_margin(Margin::symmetric(6, 4))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    ui.label(
+                        RichText::new(format!("← {}", section.label()))
+                            .size(16.0)
+                            .strong()
+                            .color(theme::TEXT_PRIMARY),
+                    );
+                });
+            })
+            .response
+            .interact(Sense::click());
+        ui.ctx()
+            .data_mut(|d| d.insert_temp(back_id, back_resp.hovered()));
+        if back_resp.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        if back_resp.clicked() {
+            go_back = true;
+        }
+    } else {
+        ui.label(
+            RichText::new("Settings")
+                .size(17.5)
+                .strong()
+                .color(theme::TEXT_PRIMARY),
+        );
+    }
     ui.add_space(10.0);
 
     ScrollArea::vertical()
@@ -8799,6 +9140,21 @@ fn draw_right_sidebar(app: &mut HelmApp, ui: &mut Ui) {
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
 
+            match app.settings_section {
+                None => {
+                    for (idx, section) in SettingsSection::ALL.iter().copied().enumerate() {
+                        if idx > 0 {
+                            ui.add_space(8.0);
+                        }
+                        if draw_settings_menu_card(ui, section) {
+                            open_section = Some(section);
+                        }
+                    }
+                }
+                Some(SettingsSection::Models) => {
+                    draw_settings_models_section(app, ui, &mut do_refresh_models);
+                }
+                Some(SettingsSection::System) => {
             // 1. PC Status & Power card (matching Helm APK SystemStatusCard)
             egui::Frame::new()
                 .fill(theme::BG_SURFACE)
@@ -9429,9 +9785,8 @@ fn draw_right_sidebar(app: &mut HelmApp, ui: &mut Ui) {
                         );
                     }
                 });
-
-            ui.add_space(10.0);
-
+                }
+                Some(SettingsSection::Connection) => {
             // 2. Daemon Connection card (matching APK SetupScreen connection section)
             egui::Frame::new()
                 .fill(theme::BG_SURFACE)
@@ -9572,9 +9927,8 @@ fn draw_right_sidebar(app: &mut HelmApp, ui: &mut Ui) {
                         do_test_conn = true;
                     }
                 });
-
-            ui.add_space(10.0);
-
+                }
+                Some(SettingsSection::Notifications) => {
             // 3. Notifications card (matching APK SetupScreen Notifications card)
             egui::Frame::new()
                 .fill(theme::BG_SURFACE)
@@ -9668,9 +10022,8 @@ fn draw_right_sidebar(app: &mut HelmApp, ui: &mut Ui) {
                         .color(theme::TEXT_DIM),
                     );
                 });
-
-            ui.add_space(10.0);
-
+                }
+                Some(SettingsSection::App) => {
             // 4. Strumenti rapidi card
             egui::Frame::new()
                 .fill(theme::BG_SURFACE)
@@ -9774,10 +10127,21 @@ fn draw_right_sidebar(app: &mut HelmApp, ui: &mut Ui) {
                 }
             });
             ui.add_space(8.0);
+                }
+            }
         });
 
+    if go_back {
+        app.close_settings_section();
+    } else if let Some(section) = open_section {
+        app.open_settings_section(section);
+    }
     if do_refresh {
         app.fetch_system();
+    }
+    if do_refresh_models {
+        app.fetch_settings_models();
+        app.fetch_quota(true);
     }
     if do_test_conn {
         app.test_daemon_connection();
