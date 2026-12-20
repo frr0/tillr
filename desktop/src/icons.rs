@@ -58,26 +58,6 @@ pub fn paint_close(p: &egui::Painter, r: Rect, color: Color32) {
     p.line_segment([pos2(c.x + d, c.y - d), pos2(c.x - d, c.y + d)], stroke);
 }
 
-/// Sidebar panel toggle icon (rectangle with left vertical divider)
-pub fn paint_sidebar(p: &egui::Painter, r: Rect, color: Color32) {
-    let stroke = Stroke::new(1.4_f32, color);
-    let box_rect = Rect::from_center_size(r.center(), vec2(r.width() * 0.88, r.height() * 0.76));
-    p.rect_stroke(
-        box_rect,
-        CornerRadius::same(2),
-        stroke,
-        egui::StrokeKind::Inside,
-    );
-    let split_x = box_rect.left() + box_rect.width() * 0.34;
-    p.line_segment(
-        [
-            pos2(split_x, box_rect.top()),
-            pos2(split_x, box_rect.bottom()),
-        ],
-        stroke,
-    );
-}
-
 /// Refresh circular arrow icon
 pub fn paint_refresh(p: &egui::Painter, r: Rect, color: Color32) {
     let c = r.center();

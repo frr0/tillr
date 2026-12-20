@@ -920,8 +920,8 @@ fn draw_sidebar(app: &mut HelmApp, ui: &mut Ui) {
                 ui,
                 26.0,
                 theme::BG_ELEVATED,
-                "Hide Sidebar (b / Ctrl+B)",
-                icons::paint_sidebar,
+                "Close sidebar (b / Ctrl+B)",
+                icons::paint_close,
                 theme::TEXT_MUTED,
                 theme::TEXT_PRIMARY,
             )
@@ -1705,20 +1705,20 @@ fn draw_terminal_toggle_button(app: &mut HelmApp, ui: &mut Ui) {
     }
 }
 
+/// "Helm" wordmark shown top-left while the left sidebar is hidden; clicking it opens the sidebar.
+fn draw_open_sidebar_wordmark(ui: &mut Ui) -> egui::Response {
+    let resp = icons::draw_wordmark(ui, 20.0).on_hover_text("Show sidebar (b / Ctrl+B)");
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Open sidebar"));
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    resp
+}
+
 fn draw_session_header(app: &mut HelmApp, ui: &mut Ui) {
     ui.horizontal_centered(|ui| {
         if !app.show_sidebar {
-            if icons::icon_button(
-                ui,
-                28.0,
-                theme::BG_ELEVATED,
-                "Show Sidebar (b / Ctrl+B)",
-                icons::paint_sidebar,
-                theme::TEXT_MUTED,
-                theme::TEXT_PRIMARY,
-            )
-            .clicked()
-            {
+            if draw_open_sidebar_wordmark(ui).clicked() {
                 app.toggle_sidebar();
             }
             ui.add_space(4.0);
@@ -1839,10 +1839,8 @@ fn draw_session_header(app: &mut HelmApp, ui: &mut Ui) {
                 }
             });
         } else {
-            if !app.show_sidebar {
-                icons::draw_icon(ui, 24.0, theme::BRAND_TERRACOTTA, |p, r, _| {
-                    icons::paint_helm_monogram(p, r, theme::TEXT_DIM, theme::BRAND_TERRACOTTA);
-                });
+            if !app.show_sidebar && draw_open_sidebar_wordmark(ui).clicked() {
+                app.toggle_sidebar();
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
@@ -3641,7 +3639,8 @@ fn draw_composer_controls(app: &mut HelmApp, ui: &mut Ui, chat: bool) {
                             None,
                             s.model.as_deref().unwrap_or("Auto model"),
                             max_label_w,
-                            s.model.is_some(),
+                            // No active highlight: the model label is plain text, not a pill.
+                            false,
                             false,
                             None,
                             false,
@@ -3715,14 +3714,19 @@ fn draw_composer_controls(app: &mut HelmApp, ui: &mut Ui, chat: bool) {
                         resp.rect
                     }
                     (CHIP_ATTACH, _) => {
-                        let resp = icons::icon_button(
+                        let (resp, _) = home_chip(
                             ui,
-                            26.0,
-                            theme::BG_ELEVATED,
+                            ui.make_persistent_id("composer_attach_chip"),
+                            Some(&icons::paint_paperclip),
+                            Some(theme::SKY),
+                            "Image",
+                            max_label_w,
+                            false,
+                            false,
+                            None,
+                            false,
+                            ChipKind::Action,
                             "Attach image from clipboard (Ctrl+V) or drag & drop",
-                            icons::paint_paperclip,
-                            theme::SKY.gamma_multiply(0.85),
-                            theme::SKY,
                         );
                         if resp.clicked() && !app.paste_image_from_clipboard() {
                             app.status_text = "No image in clipboard".to_string();
@@ -3778,6 +3782,14 @@ enum ChipKind {
     Menu,
     Locked,
     Info,
+    /// Clickable like `Menu` but triggers an action directly, so no dropdown chevron.
+    Action,
+}
+
+impl ChipKind {
+    fn is_clickable(self) -> bool {
+        matches!(self, ChipKind::Menu | ChipKind::Action)
+    }
 }
 
 /// Discreet chip used by the composer controls: no fill/border at rest, subtle hover
@@ -3799,7 +3811,7 @@ fn home_chip(
     tooltip: &str,
 ) -> (egui::Response, bool) {
     let highlighted = active || open;
-    let hovered = kind == ChipKind::Menu
+    let hovered = kind.is_clickable()
         && ui.rect_contains_pointer(
             ui.ctx()
                 .data(|d| d.get_temp::<egui::Rect>(id))
@@ -3901,7 +3913,7 @@ fn home_chip(
                 {
                     cleared = true;
                 }
-                if kind != ChipKind::Info {
+                if matches!(kind, ChipKind::Menu | ChipKind::Locked) {
                     icons::draw_icon(
                         ui,
                         10.0,
@@ -3916,7 +3928,7 @@ fn home_chip(
             });
         })
         .response
-        .interact(if kind == ChipKind::Menu {
+        .interact(if kind.is_clickable() {
             Sense::click()
         } else {
             Sense::hover()
@@ -3927,7 +3939,7 @@ fn home_chip(
         resp.on_hover_text(tooltip)
     };
     ui.ctx().data_mut(|d| d.insert_temp(id, resp.rect));
-    if kind == ChipKind::Menu && resp.hovered() {
+    if kind.is_clickable() && resp.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
     (resp, cleared)
@@ -3985,7 +3997,8 @@ fn draw_home_model_chip(
         None,
         cur.as_deref().unwrap_or("Auto model"),
         max_label_w,
-        cur.is_some(),
+        // Not "active": the active highlight draws a filled pill, which the model label avoids.
+        false,
         false,
         None,
         cur.is_some(),
