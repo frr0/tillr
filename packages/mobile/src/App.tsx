@@ -451,7 +451,7 @@ export function App() {
   /** The daemon forgot this chat's session (restart): open the conversation again and swap it in. */
   const handleSessionLost = async (
     conversationId?: string,
-    draft?: ComposerDraft,
+    getDraft?: () => ComposerDraft,
   ): Promise<boolean> => {
     const chat = stateRef.current.activeChat;
     const c = stateRef.current.client;
@@ -467,6 +467,8 @@ export function App() {
     if (stateRef.current.activeChat?.sessionId !== lostSessionId) return true;
     if (!reopened) return false;
     const { history, session } = reopened;
+    // Read now, not at disconnect time: the user may have typed during the retries.
+    const draft = getDraft?.();
     setActiveChat({
       sessionId: session.sessionId,
       conversationId: convId,

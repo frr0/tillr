@@ -6,7 +6,7 @@ import { ChatScreen } from '../src/screens/ChatScreen';
 import { reopenConversation } from '../src/reopenChat';
 import type { ComposerDraft } from '../src/components/Composer';
 
-function setup(opts: { initial?: TurnInterruption; onSessionLost?: (id?: string, draft?: ComposerDraft) => Promise<boolean>; sendOk?: boolean; initialDraft?: ComposerDraft } = {}) {
+function setup(opts: { initial?: TurnInterruption; onSessionLost?: (id?: string, getDraft?: () => ComposerDraft) => Promise<boolean>; sendOk?: boolean; initialDraft?: ComposerDraft } = {}) {
   let handlers: StreamHandlers | null = null;
   const sendMessage = vi.fn(async () => {
     if (opts.sendOk === false) throw new Error('offline');
@@ -100,7 +100,7 @@ describe('interrupted notice', () => {
     const m = setup({ onSessionLost: reopen });
     m.emit(1, { type: 'session_started', sessionId: 'x', conversationId: 'conv-7' });
     await m.lose();
-    expect(reopen).toHaveBeenCalledWith('conv-7', { text: '', images: [] });
+    expect(reopen).toHaveBeenCalledWith('conv-7', expect.any(Function));
     expect(screen.queryByText(/Daemon restarted/)).toBeNull();
   });
 
@@ -117,7 +117,11 @@ describe('draft across a session reopen', () => {
     const m = setup({ onSessionLost: reopen });
     fireEvent.change(screen.getByRole('textbox'), { target: { value: 'half typed' } });
     await m.lose();
-    expect(reopen).toHaveBeenCalledWith(undefined, { text: 'half typed', images: [] });
+    const getDraft = reopen.mock.calls[0][1] as () => ComposerDraft;
+    expect(getDraft()).toEqual({ text: 'half typed', images: [] });
+    // Typing while the reopen retries must still be picked up when the screen is replaced.
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'half typed more' } });
+    expect(getDraft().text).toBe('half typed more');
   });
 
   it('restores an initial draft, and starts empty without one', () => {

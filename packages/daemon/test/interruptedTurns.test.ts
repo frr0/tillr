@@ -41,12 +41,17 @@ class Adapter implements AgentAdapter {
   }
 }
 
-const flush = () => new Promise((r) => setTimeout(r, 20));
+const stores: TurnStore[] = [];
+/** Resolves once every write queued so far by any store of this test has landed. */
+const flush = async () => {
+  await Promise.all(stores.map((s) => s.list()));
+};
 
 describe('interrupted turns', () => {
   let dir: string;
   let file: string;
   beforeEach(async () => {
+    stores.length = 0;
     dir = await fs.mkdtemp(path.join(os.tmpdir(), 'shellgui-turns-'));
     file = path.join(dir, 'turn-state.json');
   });
@@ -55,13 +60,17 @@ describe('interrupted turns', () => {
     await fs.rm(dir, { recursive: true, force: true, maxRetries: 5 });
   });
 
-  const make = (adapter = new Adapter()) => ({
-    adapter,
-    sm: new SessionManager(
-      { claude: adapter, agy: adapter, opencode: adapter },
-      { cancelGraceMs: 10, turnStore: new TurnStore(file) },
-    ),
-  });
+  const make = (adapter = new Adapter()) => {
+    const store = new TurnStore(file);
+    stores.push(store);
+    return {
+      adapter,
+      sm: new SessionManager(
+        { claude: adapter, agy: adapter, opencode: adapter },
+        { cancelGraceMs: 10, turnStore: store },
+      ),
+    };
+  };
   const open = (sm: SessionManager, conversationId = 'conv-1') =>
     sm.createSession({ agent: 'claude', cwd: dir, conversationId });
   const stored = async () => JSON.parse(await fs.readFile(file, 'utf8').catch(() => '{"turns":[]}')).turns;

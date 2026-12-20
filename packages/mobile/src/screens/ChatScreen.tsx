@@ -43,7 +43,7 @@ interface ChatScreenProps {
    * Called when the daemon no longer knows this session. Should reopen the conversation and
    * resolve true when the screen is being replaced; false shows the "go back" fallback.
    */
-  onSessionLost?: (conversationId?: string, draft?: ComposerDraft) => Promise<boolean>;
+  onSessionLost?: (conversationId?: string, getDraft?: () => ComposerDraft) => Promise<boolean>;
   /** Unsent composer draft to restore, set only when this chat replaces its own lost session. */
   initialDraft?: ComposerDraft;
   initialModel?: string;
@@ -215,7 +215,7 @@ export function ChatScreen({
           showFallback();
           return;
         }
-        reopen(conversationIdRef.current, draftRef.current).then(
+        reopen(conversationIdRef.current, () => draftRef.current).then(
           (reopened) => {
             if (!reopened) showFallback();
           },
