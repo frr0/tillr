@@ -2,6 +2,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import type { ChatMessage, ConversationSummary, MessagePart, ToolCallBlock } from '@shellgui/shared';
+import { classifyAutomated, isReviewerPrompt, type AutomationContext, type AutomationSignals } from './automation.js';
 
 export function defaultAgyBrainDir(): string {
   return path.join(os.homedir(), '.gemini', 'antigravity-cli', 'brain');
@@ -79,6 +80,7 @@ interface AgySummaryCacheEntry {
   projectsRoot: string;
   generalDir?: string;
   summary: Omit<ConversationSummary, 'running'> | null;
+  signals: AutomationSignals;
 }
 
 const agySummaryCache = new Map<string, AgySummaryCacheEntry>();
@@ -89,9 +91,10 @@ function summarizeAgyTranscript(
   mtimeIso: string,
   projectsRoot?: string,
   generalDir?: string,
-): Omit<ConversationSummary, 'running'> | null {
+): { summary: Omit<ConversationSummary, 'running'>; signals: AutomationSignals } | null {
   const rawLines = raw.split(/\r?\n/);
 
+  let firstUserText = '';
   let firstUser: Record<string, unknown> | null = null;
   let firstUserTitle = '';
   for (let i = 0; i < rawLines.length; i++) {
@@ -108,6 +111,7 @@ function summarizeAgyTranscript(
         const cleaned = cleanAgyUserContent(parsed.content);
         if (cleaned.length > 0) {
           firstUser = parsed as Record<string, unknown>;
+          firstUserText = cleaned;
           firstUserTitle = truncateTitle(cleaned);
           break;
         }
@@ -139,11 +143,8 @@ function summarizeAgyTranscript(
     inferCwdFromRawTranscript(raw, projectsRoot, generalDir);
 
   return {
-    id,
-    agent: 'agy',
-    title: firstUserTitle,
-    cwd,
-    updatedAt: lastTimestamp,
+    summary: { id, agent: 'agy', title: firstUserTitle, cwd, updatedAt: lastTimestamp },
+    signals: { reviewerPrompt: isReviewerPrompt(firstUserText) },
   };
 }
 
@@ -152,6 +153,7 @@ export async function listAgyConversations(
   activeIds: Set<string> = new Set(),
   projectsRoot?: string,
   generalDir?: string,
+  automation?: AutomationContext,
 ): Promise<ConversationSummary[]> {
   let entries;
   try {
@@ -179,6 +181,7 @@ export async function listAgyConversations(
 
       const cached = agySummaryCache.get(transcriptPath);
       let summary: Omit<ConversationSummary, 'running'> | null;
+      let signals: AutomationSignals;
       if (
         cached &&
         cached.mtimeMs === stat.mtimeMs &&
@@ -187,28 +190,36 @@ export async function listAgyConversations(
         cached.generalDir === generalDir
       ) {
         summary = cached.summary;
+        signals = cached.signals;
       } else {
         const raw = await fs.readFile(transcriptPath, 'utf8');
-        summary = summarizeAgyTranscript(
+        const parsed = summarizeAgyTranscript(
           entry.name,
           raw,
           stat.mtime.toISOString(),
           projectsRoot,
           generalDir,
         );
+        summary = parsed?.summary ?? null;
+        signals = parsed?.signals ?? { reviewerPrompt: false };
         agySummaryCache.set(transcriptPath, {
           mtimeMs: stat.mtimeMs,
           size: stat.size,
           projectsRoot: normalizedRoot,
           generalDir,
           summary,
+          signals,
         });
       }
 
       if (summary) {
+        const automated =
+          automation !== undefined &&
+          classifyAutomated({ agent: 'agy', id: entry.name, cwd: summary.cwd, signals }, automation);
         summaries.push({
           ...summary,
           running: activeIds.has(entry.name),
+          ...(automated ? { automated: true } : {}),
         });
       }
     } catch {

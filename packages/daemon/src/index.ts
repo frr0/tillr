@@ -7,6 +7,7 @@ import { OpencodeAdapter } from './adapters/opencodeAdapter.js';
 import { ModelService } from './models.js';
 import { ChromeChatStore } from './chromeChats.js';
 import { TurnStore } from './turnStore.js';
+import { HelmChatRegistry } from './helmChats.js';
 import { SessionManager } from './sessions/sessionManager.js';
 import { SystemMonitor } from './systemMonitor.js';
 import { buildServer } from './server.js';
@@ -31,6 +32,7 @@ async function main() {
       generalDir: config.generalDir,
       chromeStore: new ChromeChatStore(),
       turnStore: new TurnStore(),
+      helmChats: new HelmChatRegistry(),
     },
   );
 

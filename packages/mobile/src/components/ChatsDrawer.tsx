@@ -3,6 +3,7 @@ import type { AgentType, ConversationSummary } from '@shellgui/shared';
 import {
   Check,
   ChevronDown,
+  ChevronRight,
   Folder,
   Plus,
   RefreshCw,
@@ -13,6 +14,7 @@ import {
 import { AgentIcon } from './AgentIcon';
 import { AGENT_ORDER, agentMeta } from '../agents';
 import { HelmLogo } from './HelmLogo';
+import { splitAutomated } from '../chatGroups';
 
 export interface ChatsDrawerProps {
   open: boolean;
@@ -65,9 +67,16 @@ export function ChatsDrawer({
   const [projectSearch, setProjectSearch] = useState('');
   const [query, setQuery] = useState('');
   const [showAllHistory, setShowAllHistory] = useState(false);
+  const [showAutomated, setShowAutomated] = useState(false);
+  const [showAllAutomated, setShowAllAutomated] = useState(false);
 
+  // Projects that only have automated chats are not offered as filters.
   const availableProjects = Array.from(
-    new Set(conversations.map((c) => projectNameFromCwd(c.cwd)).filter(Boolean)),
+    new Set(
+      splitAutomated(conversations, activeConversationId).normal
+        .map((c) => projectNameFromCwd(c.cwd))
+        .filter(Boolean),
+    ),
   ).sort((a, b) => a.localeCompare(b));
 
   const q = query.trim().toLowerCase();
@@ -79,9 +88,90 @@ export function ChatsDrawer({
     return c.title.toLowerCase().includes(q) || c.cwd.toLowerCase().includes(q);
   });
 
+  const { normal, automated } = splitAutomated(matched, activeConversationId);
   const RECENT_LIMIT = 15;
-  const visible = isFiltering || showAllHistory ? matched : matched.slice(0, RECENT_LIMIT);
-  const hiddenCount = matched.length - visible.length;
+  const visible = isFiltering || showAllHistory ? normal : normal.slice(0, RECENT_LIMIT);
+  const hiddenCount = normal.length - visible.length;
+  // A search still reaches automated chats: the group opens by itself while a query is typed.
+  const automatedOpen = showAutomated || Boolean(q);
+  const automatedVisible = showAllAutomated ? automated : automated.slice(0, RECENT_LIMIT);
+  const automatedHidden = automated.length - automatedVisible.length;
+
+  const renderRow = (conv: ConversationSummary) => {
+    const isActive = Boolean(activeConversationId && activeConversationId === conv.id);
+    const projectName = conv.cwd ? projectNameFromCwd(conv.cwd) : '';
+    const letter = (projectName.match(/[\p{L}\p{N}]/u)?.[0] ?? '?').toUpperCase();
+    const relTime = formatRelativeTime(conv.updatedAt);
+    const details = [agentMeta(conv.agent).label, projectName, relTime]
+      .filter(Boolean)
+      .join(' \u00b7 ');
+    const descId = `chat-row-desc-${conv.agent}-${conv.id}`;
+    return (
+      <button
+        key={`${conv.agent}-${conv.id}`}
+        type="button"
+        title={details}
+        aria-describedby={descId}
+        onClick={() => {
+          onClose();
+          onOpenConversation(conv);
+        }}
+        className={`w-full min-h-10 flex items-center gap-2.5 text-left rounded-lg px-2 py-1.5 transition-colors active:bg-white/[0.08] ${
+          isActive ? 'bg-white/[0.09]' : 'hover:bg-white/[0.05]'
+        }`}
+      >
+        <span
+          aria-hidden="true"
+          className="w-5 h-5 shrink-0 rounded-md bg-white/[0.08] text-[10px] font-semibold text-zinc-400 flex items-center justify-center"
+        >
+          {letter}
+        </span>
+        <span
+          className={`flex-1 min-w-0 overflow-hidden whitespace-nowrap text-sm leading-snug ${
+            isActive ? 'text-[#f4f3ee]' : 'text-zinc-300'
+          }`}
+          style={{
+            WebkitMaskImage: 'linear-gradient(to right, #000 calc(100% - 28px), transparent)',
+            maskImage: 'linear-gradient(to right, #000 calc(100% - 28px), transparent)',
+          }}
+        >
+          {conv.title}
+        </span>
+        <span id={descId} className="sr-only">
+          {details}
+        </span>
+        {(unreadConversationIds?.has(conv.id) || conv.running || Boolean(conv.runningSubagents)) && (
+          <span className="flex items-center gap-1.5 shrink-0">
+            {unreadConversationIds?.has(conv.id) && (
+              <span
+                role="img"
+                aria-label="Unread response"
+                className="w-2 h-2 rounded-full bg-[#d97757]"
+              />
+            )}
+            {(conv.running || Boolean(conv.runningSubagents)) && (
+              <span
+                role="img"
+                aria-label={
+                  conv.runningSubagents
+                    ? `Running, ${conv.runningSubagents} ${conv.runningSubagents === 1 ? 'subagent' : 'subagents'}`
+                    : 'Running'
+                }
+                className="flex items-center gap-1"
+              >
+                <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+                {conv.runningSubagents ? (
+                  <span className="text-[10px] leading-none text-emerald-400 tabular-nums">
+                    {conv.runningSubagents}
+                  </span>
+                ) : null}
+              </span>
+            )}
+          </span>
+        )}
+      </button>
+    );
+  };
 
   return (
     <>
@@ -230,7 +320,7 @@ export function ChatsDrawer({
         )}
 
         <div className="flex-1 overflow-y-auto px-2.5 pt-1 pb-4 space-y-0.5">
-          {visible.length === 0 ? (
+          {visible.length === 0 && automated.length === 0 ? (
             <div className="text-center py-14 px-3 space-y-1.5">
               <p className="text-zinc-400 text-xs font-medium">
                 {loading ? 'Loading chats...' : 'No chats found'}
@@ -240,81 +330,7 @@ export function ChatsDrawer({
               )}
             </div>
           ) : (
-            visible.map((conv) => {
-              const isActive = Boolean(activeConversationId && activeConversationId === conv.id);
-              const projectName = conv.cwd ? projectNameFromCwd(conv.cwd) : '';
-              const letter = (projectName.match(/[\p{L}\p{N}]/u)?.[0] ?? '?').toUpperCase();
-              const relTime = formatRelativeTime(conv.updatedAt);
-              const details = [agentMeta(conv.agent).label, projectName, relTime]
-                .filter(Boolean)
-                .join(' \u00b7 ');
-              const descId = `chat-row-desc-${conv.agent}-${conv.id}`;
-              return (
-                <button
-                  key={`${conv.agent}-${conv.id}`}
-                  type="button"
-                  title={details}
-                  aria-describedby={descId}
-                  onClick={() => {
-                    onClose();
-                    onOpenConversation(conv);
-                  }}
-                  className={`w-full min-h-10 flex items-center gap-2.5 text-left rounded-lg px-2 py-1.5 transition-colors active:bg-white/[0.08] ${
-                    isActive ? 'bg-white/[0.09]' : 'hover:bg-white/[0.05]'
-                  }`}
-                >
-                  <span
-                    aria-hidden="true"
-                    className="w-5 h-5 shrink-0 rounded-md bg-white/[0.08] text-[10px] font-semibold text-zinc-400 flex items-center justify-center"
-                  >
-                    {letter}
-                  </span>
-                  <span
-                    className={`flex-1 min-w-0 overflow-hidden whitespace-nowrap text-sm leading-snug ${
-                      isActive ? 'text-[#f4f3ee]' : 'text-zinc-300'
-                    }`}
-                    style={{
-                      WebkitMaskImage: 'linear-gradient(to right, #000 calc(100% - 28px), transparent)',
-                      maskImage: 'linear-gradient(to right, #000 calc(100% - 28px), transparent)',
-                    }}
-                  >
-                    {conv.title}
-                  </span>
-                  <span id={descId} className="sr-only">
-                    {details}
-                  </span>
-                  {(unreadConversationIds?.has(conv.id) || conv.running || Boolean(conv.runningSubagents)) && (
-                    <span className="flex items-center gap-1.5 shrink-0">
-                      {unreadConversationIds?.has(conv.id) && (
-                        <span
-                          role="img"
-                          aria-label="Unread response"
-                          className="w-2 h-2 rounded-full bg-[#d97757]"
-                        />
-                      )}
-                      {(conv.running || Boolean(conv.runningSubagents)) && (
-                        <span
-                          role="img"
-                          aria-label={
-                            conv.runningSubagents
-                              ? `Running, ${conv.runningSubagents} ${conv.runningSubagents === 1 ? 'subagent' : 'subagents'}`
-                              : 'Running'
-                          }
-                          className="flex items-center gap-1"
-                        >
-                          <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
-                          {conv.runningSubagents ? (
-                            <span className="text-[10px] leading-none text-emerald-400 tabular-nums">
-                              {conv.runningSubagents}
-                            </span>
-                          ) : null}
-                        </span>
-                      )}
-                    </span>
-                  )}
-                </button>
-              );
-            })
+            visible.map(renderRow)
           )}
 
           {hiddenCount > 0 && (
@@ -325,6 +341,37 @@ export function ChatsDrawer({
             >
               Show older ({hiddenCount} more)
             </button>
+          )}
+
+          {automated.length > 0 && (
+            <div className="pt-2 mt-2 border-t border-white/[0.06] space-y-0.5">
+              <button
+                type="button"
+                aria-expanded={automatedOpen}
+                // While a search forces the group open, toggling would only change the state kept after it.
+                onClick={() => {
+                  if (!q) setShowAutomated((v) => !v);
+                }}
+                className="w-full flex items-center gap-1.5 rounded-lg px-2 py-1.5 text-[11px] font-medium text-zinc-500 hover:text-zinc-300 hover:bg-white/[0.05] transition-colors"
+              >
+                {automatedOpen ? (
+                  <ChevronDown className="w-3.5 h-3.5" />
+                ) : (
+                  <ChevronRight className="w-3.5 h-3.5" />
+                )}
+                Automated ({automated.length})
+              </button>
+              {automatedOpen && automatedVisible.map(renderRow)}
+              {automatedOpen && automatedHidden > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setShowAllAutomated(true)}
+                  className="w-full py-2 rounded-xl bg-[#22211f] hover:bg-[#292825] border border-white/[0.06] text-[11px] font-medium text-zinc-400 transition-colors"
+                >
+                  Show older ({automatedHidden} more)
+                </button>
+              )}
+            </div>
           )}
         </div>
       </aside>

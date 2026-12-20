@@ -264,10 +264,24 @@ impl App {
 
     pub const RECENT_CONVERSATIONS_LIMIT: usize = 15;
 
+    /// Chats started by automation are left out of the list (the TUI has no collapsible
+    /// group), except while searching, or when running or open.
+    fn is_hidden_automated(&self, c: &ConversationSummary) -> bool {
+        c.automated
+            && !c.running
+            && self.search_query.trim().is_empty()
+            && self
+                .active_session
+                .as_ref()
+                .and_then(|s| s.conversation_id.as_deref())
+                != Some(c.id.as_str())
+    }
+
     fn matched_conversations(&self) -> Vec<&ConversationSummary> {
         let q = self.search_query.trim().to_lowercase();
         self.conversations
             .iter()
+            .filter(|c| !self.is_hidden_automated(c))
             .filter(|c| self.agent_filter.matches(c.agent))
             .filter(|c| {
                 q.is_empty()
@@ -355,13 +369,13 @@ impl App {
         if let Some(conv) = self
             .conversations
             .iter()
-            .find(|c| normalize_path(&c.cwd) == target)
+            .find(|c| !c.automated && normalize_path(&c.cwd) == target)
         {
             return Some(conv.clone());
         }
         // 2. Deepest ancestor match (e.g. launched from a subfolder of a project)
         let mut best: Option<(&ConversationSummary, usize)> = None;
-        for conv in &self.conversations {
+        for conv in self.conversations.iter().filter(|c| !c.automated) {
             let conv_norm = normalize_path(&conv.cwd);
             if !conv_norm.is_empty() && is_same_or_subpath(&target, &conv_norm) {
                 let len = conv_norm.len();
@@ -2641,6 +2655,7 @@ mod tests {
                 cwd: "/tmp".into(),
                 updated_at: String::new(),
                 running: false,
+                automated: false,
             });
         }
 
@@ -2895,6 +2910,7 @@ mod tests {
                 cwd: "/home/francesco/Progetti/other".into(),
                 updated_at: "2026-12-15T08:00:00Z".into(),
                 running: false,
+                automated: false,
             },
             ConversationSummary {
                 id: "shellgui-latest".into(),
@@ -2903,6 +2919,7 @@ mod tests {
                 cwd: "/home/francesco/Progetti/shellgui".into(),
                 updated_at: "2026-12-15T07:00:00Z".into(),
                 running: false,
+                automated: false,
             },
         ])));
 
@@ -3008,6 +3025,34 @@ mod tests {
     }
 
     #[test]
+    fn leaves_automated_conversations_out_of_the_list_unless_searching_or_running() {
+        let mut app = mk_app_with_cwd("", None);
+        let mk = |id: &str, automated: bool, running: bool| ConversationSummary {
+            id: id.into(),
+            agent: AgentType::Claude,
+            title: format!("Probe {id}"),
+            cwd: "/tmp/cap".into(),
+            updated_at: "2026-12-15T09:00:00Z".into(),
+            running,
+            automated,
+        };
+        app.conversations = vec![
+            mk("a", false, false),
+            mk("b", true, false),
+            mk("c", true, true),
+        ];
+        let ids = |app: &App| -> Vec<String> {
+            app.filtered_conversations()
+                .iter()
+                .map(|c| c.id.clone())
+                .collect()
+        };
+        assert_eq!(ids(&app), ["a", "c"]);
+        app.search_query = "probe".into();
+        assert_eq!(ids(&app), ["a", "b", "c"]);
+    }
+
+    #[test]
     fn limits_sidebar_conversations_to_15_and_expands_on_show_older() {
         let mut app = mk_app_with_cwd("", None);
         app.conversations = (0..22)
@@ -3022,6 +3067,7 @@ mod tests {
                 cwd: "/home/francesco/Progetti/shellgui".into(),
                 updated_at: "2026-12-15T09:00:00Z".into(),
                 running: false,
+                automated: false,
             })
             .collect();
 

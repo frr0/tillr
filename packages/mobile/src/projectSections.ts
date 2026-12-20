@@ -12,10 +12,12 @@ export interface ProjectSections {
 /** Splits projects into disjoint picker sections; each keeps the daemon's order except `recent`. */
 export function groupProjects(
   projects: ProjectInfo[],
-  conversations: Pick<ConversationSummary, 'cwd' | 'updatedAt'>[],
+  conversations: Pick<ConversationSummary, 'cwd' | 'updatedAt' | 'automated'>[],
 ): ProjectSections {
   const lastUsed = new Map<string, string>();
-  for (const { cwd, updatedAt } of conversations) {
+  for (const { cwd, updatedAt, automated } of conversations) {
+    // Automated chats say nothing about which projects the user works in.
+    if (automated) continue;
     const project = projects.find((p) => cwd === p.path || cwd.startsWith(`${p.path}/`));
     if (project && updatedAt > (lastUsed.get(project.path) ?? '')) {
       lastUsed.set(project.path, updatedAt);

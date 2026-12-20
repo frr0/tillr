@@ -79,6 +79,7 @@ describe('daemon HTTP/WS server', () => {
       brainDir: path.join(tmpDir, 'brain'),
       claudeProjectsDir: path.join(tmpDir, 'claude'),
       opencodeDbPath: path.join(tmpDir, 'opencode.db'),
+      agySummariesDbPath: path.join(tmpDir, 'agy-summaries.db'),
       // Plain sh keeps PTY tests hermetic (login rc files may exec tmux or print banners).
       terminalManager: new TerminalManager({ shell: '/bin/sh', login: false }),
     });
@@ -88,6 +89,29 @@ describe('daemon HTTP/WS server', () => {
   afterEach(async () => {
     await app.close();
     await fs.rm(tmpDir, { recursive: true, force: true });
+  });
+
+  it('flags automated chats in the conversation list', async () => {
+    const dir = path.join(tmpDir, 'claude', 'proj');
+    await fs.mkdir(dir, { recursive: true });
+    const line = (prompt: string) =>
+      JSON.stringify({
+        type: 'user',
+        cwd: path.join(tmpDir, 'projA'),
+        entrypoint: 'cli',
+        timestamp: '2026-12-10T00:00:00Z',
+        message: { role: 'user', content: prompt },
+      }) + '\n';
+    await fs.writeFile(path.join(dir, 'mine.jsonl'), line('Fix the bug'));
+    await fs.writeFile(path.join(dir, 'rev.jsonl'), line('You are an independent reviewer. Check this.'));
+    const res = await app.inject({
+      method: 'GET',
+      url: '/api/conversations',
+      headers: { authorization: `Bearer ${token}` },
+    });
+    const byId = new Map((res.json() as Array<{ id: string; automated?: boolean }>).map((c) => [c.id, c.automated]));
+    expect(byId.get('mine')).toBeUndefined();
+    expect(byId.get('rev')).toBe(true);
   });
 
   it('rejects unauthenticated requests with 401 and accepts valid Bearer token', async () => {

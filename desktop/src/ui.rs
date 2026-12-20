@@ -1122,15 +1122,30 @@ fn draw_sidebar(app: &mut HelmApp, ui: &mut Ui) {
         .and_then(|s| s.conversation_id.clone());
     let filtered: Vec<_> = app.filtered_conversations().into_iter().cloned().collect();
     let hidden_count = app.hidden_conversations_count();
+    let normal_len = app.visible_normal_count();
+    let automated_total = app.automated_count();
+    let automated_hidden = app.automated_hidden_count();
+    let automated_label = format!(
+        "{} Automated ({automated_total})",
+        if app.automated_open() {
+            "\u{25be}"
+        } else {
+            "\u{25b8}"
+        }
+    );
     let sidebar_focused = app.focus == Focus::Sidebar;
     let mut clicked_conv = None;
     let mut expand_history = false;
+    let mut toggle_automated = false;
+    let mut expand_automated = false;
+    // Set once the "Show older" button and the Automated header are drawn between the two lists.
+    let mut group_done = false;
 
     ScrollArea::vertical()
         .id_salt("sidebar_convs")
         .auto_shrink([false, false])
         .show(ui, |ui| {
-            if filtered.is_empty() {
+            if filtered.is_empty() && automated_total == 0 {
                 ui.add_space(24.0);
                 ui.vertical_centered(|ui| {
                     ui.label(
@@ -1142,6 +1157,27 @@ fn draw_sidebar(app: &mut HelmApp, ui: &mut Ui) {
             }
             ui.spacing_mut().item_spacing.y = 0.0;
             for (idx, conv) in filtered.iter().enumerate() {
+                if idx == normal_len && !group_done {
+                    group_done = true;
+                    if hidden_count > 0
+                        && sidebar_more_button(
+                            ui,
+                            "sidebar_show_older_btn",
+                            format!("Show older ({hidden_count} more)"),
+                            false,
+                        )
+                    {
+                        expand_history = true;
+                    }
+                    if automated_total > 0 {
+                        toggle_automated = sidebar_more_button(
+                            ui,
+                            "sidebar_automated_btn",
+                            automated_label.clone(),
+                            true,
+                        );
+                    }
+                }
                 let is_active = active_cid.as_deref() == Some(conv.id.as_str());
                 let is_selected = sidebar_focused && idx == app.selected_conv_idx;
 
@@ -1291,56 +1327,98 @@ fn draw_sidebar(app: &mut HelmApp, ui: &mut Ui) {
                 ui.add_space(2.0);
             }
 
-            if hidden_count > 0 {
-                ui.add_space(4.0);
-                let more_id = ui.make_persistent_id("sidebar_show_older_btn");
-                let more_hovered = ui.rect_contains_pointer(
-                    ui.ctx()
-                        .data(|d| d.get_temp::<egui::Rect>(more_id))
-                        .unwrap_or(egui::Rect::NOTHING),
-                );
-                let show_more = egui::Frame::new()
-                    .fill(if more_hovered {
-                        theme::BG_ELEVATED
-                    } else {
-                        theme::BG_SURFACE
-                    })
-                    .stroke(Stroke::new(1.0_f32, theme::BORDER))
-                    .corner_radius(CornerRadius::same(theme::RADIUS_MD))
-                    .inner_margin(Margin::symmetric(14, 8))
-                    .show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        ui.vertical_centered(|ui| {
-                            ui.label(
-                                RichText::new(format!("Show older ({hidden_count} more)"))
-                                    .size(11.5)
-                                    .color(if more_hovered {
-                                        theme::TEXT_PRIMARY
-                                    } else {
-                                        theme::TEXT_MUTED
-                                    }),
-                            );
-                        });
-                    })
-                    .response
-                    .interact(Sense::click());
-                ui.ctx()
-                    .data_mut(|d| d.insert_temp(more_id, show_more.rect));
-                if show_more.hovered() {
-                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                }
-                if show_more.clicked() {
+            if !group_done {
+                if hidden_count > 0
+                    && sidebar_more_button(
+                        ui,
+                        "sidebar_show_older_btn",
+                        format!("Show older ({hidden_count} more)"),
+                        false,
+                    )
+                {
                     expand_history = true;
                 }
+                if automated_total > 0 {
+                    toggle_automated = sidebar_more_button(
+                        ui,
+                        "sidebar_automated_btn",
+                        automated_label.clone(),
+                        true,
+                    );
+                }
+            }
+            if automated_hidden > 0
+                && sidebar_more_button(
+                    ui,
+                    "sidebar_automated_older_btn",
+                    format!("Show older ({automated_hidden} more)"),
+                    false,
+                )
+            {
+                expand_automated = true;
             }
         });
 
     if expand_history {
         app.show_all_history = true;
     }
+    if toggle_automated {
+        app.toggle_automated_group();
+    }
+    if expand_automated {
+        app.show_all_automated = true;
+    }
     if let Some(conv) = clicked_conv {
         app.open_conversation(&conv);
     }
+}
+
+/// Full-width pill button used under the sidebar chat lists ("Show older", "Automated").
+/// Returns true when clicked. `left_aligned` is used by the group header.
+fn sidebar_more_button(
+    ui: &mut egui::Ui,
+    id_salt: &str,
+    label: String,
+    left_aligned: bool,
+) -> bool {
+    ui.add_space(4.0);
+    let more_id = ui.make_persistent_id(id_salt);
+    let more_hovered = ui.rect_contains_pointer(
+        ui.ctx()
+            .data(|d| d.get_temp::<egui::Rect>(more_id))
+            .unwrap_or(egui::Rect::NOTHING),
+    );
+    let text = RichText::new(label).size(11.5).color(if more_hovered {
+        theme::TEXT_PRIMARY
+    } else {
+        theme::TEXT_MUTED
+    });
+    let response = egui::Frame::new()
+        .fill(if more_hovered {
+            theme::BG_ELEVATED
+        } else {
+            theme::BG_SURFACE
+        })
+        .stroke(Stroke::new(1.0_f32, theme::BORDER))
+        .corner_radius(CornerRadius::same(theme::RADIUS_MD))
+        .inner_margin(Margin::symmetric(14, 8))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            if left_aligned {
+                ui.label(text);
+            } else {
+                ui.vertical_centered(|ui| {
+                    ui.label(text);
+                });
+            }
+        })
+        .response
+        .interact(Sense::click());
+    ui.ctx().data_mut(|d| d.insert_temp(more_id, response.rect));
+    if response.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    response.clicked()
 }
 
 /// "1 subagent working" / "N subagents working".
@@ -2775,6 +2853,12 @@ fn draw_tool_call_card(
     }
 }
 
+/// Width of the composer card: the full column, never narrower than 180px.
+/// The New Chat button lives inside the card, so it no longer reserves width.
+fn composer_card_width(col_w: f32) -> f32 {
+    col_w.max(180.0)
+}
+
 fn draw_composer(app: &mut HelmApp, ui: &mut Ui) {
     let is_running = app
         .active_session
@@ -2787,10 +2871,8 @@ fn draw_composer(app: &mut HelmApp, ui: &mut Ui) {
 
     let avail_w = (ui.available_width() - 10.0).max(240.0);
     let col_w = avail_w.min(MAX_CHAT_COL_W);
-    let new_btn_w = 34.0;
-    let row_gap = 8.0;
-    let card_w = (col_w - new_btn_w - row_gap).max(180.0);
-    let row_w = card_w + row_gap + new_btn_w;
+    let card_w = composer_card_width(col_w);
+    let row_w = card_w;
     let side_pad = ((avail_w - row_w) * 0.5).max(0.0);
 
     ui.horizontal(|ui| {
@@ -3280,9 +3362,7 @@ fn draw_composer(app: &mut HelmApp, ui: &mut Ui) {
                 .clamp(34.0, MAX_COMPOSER_H);
 
             ui.with_layout(Layout::left_to_right(Align::TOP), |ui| {
-                ui.spacing_mut().item_spacing.x = row_gap;
-                let row_top = ui.cursor().top();
-                let mut send_btn_top: Option<f32> = None;
+                ui.spacing_mut().item_spacing.x = 0.0;
 
                 // Sleek floating composer card (Helm APK rounded-3xl pill)
                 ui.allocate_ui_with_layout(
@@ -3324,6 +3404,21 @@ fn draw_composer(app: &mut HelmApp, ui: &mut Ui) {
                                     Layout::left_to_right(row_align),
                                     |ui| {
                                         ui.spacing_mut().item_spacing.x = 8.0;
+
+                                        // New Chat lives inside the card, left of attach.
+                                        if icons::icon_button(
+                                            ui,
+                                            28.0,
+                                            theme::BG_ELEVATED,
+                                            "New Chat (n / Ctrl+N)",
+                                            icons::paint_plus,
+                                            theme::TEXT_MUTED,
+                                            theme::TEXT_PRIMARY,
+                                        )
+                                        .clicked()
+                                        {
+                                            app.go_home();
+                                        }
 
                                         if icons::icon_button(
                                             ui,
@@ -3524,7 +3619,6 @@ fn draw_composer(app: &mut HelmApp, ui: &mut Ui) {
                                             Vec2::splat(34.0),
                                             Sense::click(),
                                         );
-                                        send_btn_top = Some(btn_rect.top());
                                         if is_running {
                                             if btn_resp.hovered() {
                                                 ui.ctx().set_cursor_icon(
@@ -3599,34 +3693,6 @@ fn draw_composer(app: &mut HelmApp, ui: &mut Ui) {
                             });
                     },
                 );
-
-                // "+" New Chat circular CTA button (matches 34x34 Send/Stop button, aligned with it)
-                let top_offset = send_btn_top.map(|y| (y - row_top).max(0.0)).unwrap_or(8.0);
-                ui.vertical(|ui| {
-                    ui.spacing_mut().item_spacing.y = 0.0;
-                    if top_offset > 0.0 {
-                        ui.add_space(top_offset);
-                    }
-                    let (new_rect, new_resp) =
-                        ui.allocate_exact_size(Vec2::splat(new_btn_w), Sense::click());
-                    let p = ui.painter();
-                    p.rect_filled(
-                        new_rect,
-                        CornerRadius::same(theme::RADIUS_PILL),
-                        if new_resp.hovered() {
-                            theme::ACCENT_HOVER
-                        } else {
-                            theme::ACCENT
-                        },
-                    );
-                    icons::paint_plus(p, new_rect.shrink(9.0), Color32::WHITE);
-                    if new_resp.hovered() {
-                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                    }
-                    if new_resp.on_hover_text("New Chat (n / Ctrl+N)").clicked() {
-                        app.go_home();
-                    }
-                });
             });
         },
         );
@@ -9897,6 +9963,12 @@ fn draw_right_sidebar(app: &mut HelmApp, ui: &mut Ui) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn composer_card_takes_full_column_width() {
+        assert_eq!(super::composer_card_width(700.0), 700.0);
+        assert_eq!(super::composer_card_width(100.0), 180.0);
+    }
+
     #[test]
     fn subagents_label_singular_and_plural() {
         assert_eq!(super::subagents_label(1), "1 subagent working");
