@@ -2,6 +2,7 @@ import { agentMeta } from '../agents';
 import { useState } from 'react';
 import type { AgentQuota, AgentType, QuotaResponse } from '@shellgui/shared';
 import { AgentIcon } from './AgentIcon';
+import { BottomSheet } from './BottomSheet';
 
 function strokeColor(pct: number | null): string {
   if (pct === null) return '#3f3f46';
@@ -298,5 +299,77 @@ export function ChatQuotaPill({
         <QuotaDetailsPopover agent={agent} data={quota} onClose={() => setOpen(false)} />
       )}
     </div>
+  );
+}
+
+/** True when the chat's agent has quota numbers worth showing (same rule as ChatQuotaPill). */
+export function hasChatQuota(agent: AgentType, quota: AgentQuota | null): quota is AgentQuota {
+  return Boolean(
+    agent !== 'opencode' &&
+      quota &&
+      (quota.fiveHourRemaining !== null || quota.weeklyRemaining !== null),
+  );
+}
+
+function pctLabel(value: number | null): string {
+  return value === null ? '--' : `${value}%`;
+}
+
+/** Compact "5h 80% - 7d 60%" summary plus the rings, for the chat overflow menu. */
+export function ChatQuotaSummary({ agent, data }: { agent: AgentType; data: AgentQuota }) {
+  return (
+    <span className="flex items-center gap-3 min-w-0">
+      <DualQuotaRing
+        fiveHour={data.fiveHourRemaining}
+        weekly={data.weeklyRemaining}
+        agent={agent}
+      />
+      <span className="min-w-0">
+        <span className="block text-sm font-medium text-zinc-100">Usage</span>
+        <span className="block text-xs text-zinc-400 font-mono truncate">
+          5h {pctLabel(data.fiveHourRemaining)} · 7d {pctLabel(data.weeklyRemaining)}
+        </span>
+      </span>
+    </span>
+  );
+}
+
+/** Full quota details (same numbers as the quota popover) in a bottom sheet. */
+export function QuotaDetailsSheet({
+  open,
+  onClose,
+  agent,
+  data,
+}: {
+  open: boolean;
+  onClose: () => void;
+  agent: AgentType;
+  data: AgentQuota;
+}) {
+  const reset = formatShortReset(data.weeklyResets);
+  return (
+    <BottomSheet open={open} onClose={onClose} title="Usage" subtitle={`${agent.toUpperCase()} quota left`} bodyClassName="space-y-2.5">
+      <MeterRow label="5h" value={data.fiveHourRemaining} />
+      <MeterRow label="7d" value={data.weeklyRemaining} />
+      {reset && (
+        <div className="text-xs text-zinc-500 truncate pt-0.5">
+          Resets: <span className="text-zinc-400">{reset}</span>
+        </div>
+      )}
+      {hasSecondaryQuota(data) && data.secondary && (
+        <div className="flex items-center justify-between gap-1 pt-2 mt-1 border-t border-white/[0.06] text-xs">
+          <span className="text-[#e8967a]/85 font-medium truncate">+ {data.secondary.label}</span>
+          <span className="font-mono shrink-0">
+            <span className={textColor(data.secondary.fiveHourRemaining)}>
+              {pctLabel(data.secondary.fiveHourRemaining)}
+            </span>
+            <span className="text-zinc-600 mx-1">·</span>
+            <span className={textColor(data.secondary.weeklyRemaining)}>
+              {pctLabel(data.secondary.weeklyRemaining)}
+            </span>
+          </span>
+        </div>
+      )}
+    </BottomSheet>
   );
 }

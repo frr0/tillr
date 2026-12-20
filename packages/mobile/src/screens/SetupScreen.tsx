@@ -5,6 +5,7 @@ import { ShellGuiClient, type ConnectionConfig } from '../api/client';
 import { SystemStatusCard } from '../components/SystemStatusCard';
 import { getNotificationPermission, sendTestNotification } from '../notifications';
 import { formatAppVersion } from '../version';
+import { HelmWordmark } from '../components/HelmLogo';
 
 interface SetupScreenProps {
   initialConfig: ConnectionConfig | null;
@@ -130,7 +131,9 @@ export function SetupScreen({ initialConfig, onConnected, onClose }: SetupScreen
               </button>
             )}
           </div>
-          <h1 className="text-2xl font-semibold tracking-tight text-[#f4f3ee]">Helm</h1>
+          <h1 className="text-2xl leading-none">
+            <HelmWordmark />
+          </h1>
           <p className="text-sm text-zinc-400">
             Connect to your PC daemon over Tailscale to run <span className="text-zinc-200">agy</span>,{' '}
             <span className="text-zinc-200">claude</span> and{' '}

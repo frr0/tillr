@@ -360,38 +360,10 @@ pub fn paint_terminal(p: &egui::Painter, r: Rect, color: Color32) {
     );
 }
 
-/// Helm app logo (same "H" monogram as the APK launcher icon, see `assets/helm-icon.svg`).
-/// Drawn as vectors so it stays crisp at any size. `_color` is ignored (fixed brand colours).
-pub fn paint_helm_logo(p: &egui::Painter, r: Rect, _color: Color32) {
-    let side = r.width().min(r.height());
-    let r = Rect::from_center_size(r.center(), Vec2::splat(side));
-    // Source artwork lives in a 72x72 box (adaptive-icon safe zone 18..90).
-    let s = side / 72.0;
-    let map = |x: f32, y: f32, w: f32, h: f32| {
-        Rect::from_min_size(
-            pos2(r.min.x + (x - 18.0) * s, r.min.y + (y - 18.0) * s),
-            vec2(w * s, h * s),
-        )
-    };
-    let cr = |v: f32| CornerRadius::same((v * s).round().clamp(0.0, 255.0) as u8);
-
-    p.rect_filled(r, cr(16.0), Color32::from_rgb(33, 32, 29));
-    p.rect_stroke(
-        r,
-        cr(16.0),
-        Stroke::new(1.0_f32, Color32::from_rgb(56, 54, 50)),
-        egui::StrokeKind::Inside,
-    );
-    let ivory = Color32::from_rgb(244, 243, 238);
-    let terracotta = Color32::from_rgb(217, 119, 87);
-    p.rect_filled(map(34.0, 33.0, 11.0, 42.0), cr(3.0), ivory);
-    p.rect_filled(map(63.0, 33.0, 11.0, 42.0), cr(3.0), ivory);
-    p.rect_filled(map(40.5, 49.5, 27.0, 9.0), cr(2.5), terracotta);
-}
-
-/// The Helm "H" monogram without the square background: two vertical bars in
+/// The Helm "H" monogram (same artwork as the APK launcher icon, see
+/// `assets/helm-icon.svg`, without the square background): two vertical bars in
 /// `bars` and the horizontal crossbar in `crossbar`. `r` is the bounding box of
-/// the H (bars span 40x42 in the 72-unit source artwork, see `paint_helm_logo`).
+/// the H (bars span 40x42 in the 72-unit source artwork).
 pub fn paint_helm_monogram(p: &egui::Painter, r: Rect, bars: Color32, crossbar: Color32) {
     let s = (r.width() / 40.0).min(r.height() / 42.0);
     let origin = r.center() - vec2(40.0, 42.0) * s * 0.5;
@@ -405,6 +377,73 @@ pub fn paint_helm_monogram(p: &egui::Painter, r: Rect, bars: Color32, crossbar: 
     p.rect_filled(map(34.0, 33.0, 11.0, 42.0), cr(3.0), bars);
     p.rect_filled(map(63.0, 33.0, 11.0, 42.0), cr(3.0), bars);
     p.rect_filled(map(40.5, 49.5, 27.0, 9.0), cr(2.5), crossbar);
+}
+
+/// Cap height of the UI font relative to the font size.
+const WORDMARK_CAP_RATIO: f32 = 0.74;
+/// Width / height ratio of the monogram bounding box (bars span 40x42).
+const MONOGRAM_ASPECT: f32 = 40.0 / 42.0;
+/// Gap between the monogram and "elm", relative to the font size.
+const WORDMARK_GAP_RATIO: f32 = 0.05;
+
+/// Geometry of the "Helm" wordmark, where the monogram *is* the letter H.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WordmarkLayout {
+    /// Size of the monogram box (cap height tall).
+    pub mark: Vec2,
+    /// Horizontal offset of the "elm" text from the left edge.
+    pub text_dx: f32,
+    /// Total width of the wordmark.
+    pub total_w: f32,
+}
+
+/// Lays out the wordmark for `font_size`, given the width of the "elm" text.
+pub fn wordmark_layout(font_size: f32, text_w: f32) -> WordmarkLayout {
+    let mark_h = font_size * WORDMARK_CAP_RATIO;
+    let mark = vec2(mark_h * MONOGRAM_ASPECT, mark_h);
+    let text_dx = mark.x + font_size * WORDMARK_GAP_RATIO;
+    WordmarkLayout {
+        mark,
+        text_dx,
+        total_w: text_dx + text_w,
+    }
+}
+
+/// Paints the "Helm" wordmark at the cursor: the grey/orange monogram standing
+/// in for the H, followed by "elm" in grey. The monogram rests on the text
+/// baseline taken from the real font layout. Returns the click-sensing response.
+pub fn draw_wordmark(ui: &mut Ui, font_size: f32) -> egui::Response {
+    let galley = ui.painter().layout_no_wrap(
+        "elm".to_string(),
+        egui::FontId::proportional(font_size),
+        crate::theme::TEXT_DIM,
+    );
+    let layout = wordmark_layout(font_size, galley.size().x);
+    let (rect, resp) =
+        ui.allocate_exact_size(vec2(layout.total_w, galley.size().y), Sense::click());
+    if ui.is_rect_visible(rect) {
+        // Baseline of the first glyph (relative to the galley); fall back to ~80% of the row.
+        let baseline_dy = galley
+            .rows
+            .first()
+            .and_then(|r| r.glyphs.first())
+            .map(|g| g.pos.y)
+            .unwrap_or(galley.size().y * 0.8);
+        let baseline = rect.top() + baseline_dy;
+        let mark = Rect::from_min_size(pos2(rect.left(), baseline - layout.mark.y), layout.mark);
+        paint_helm_monogram(
+            ui.painter(),
+            mark,
+            crate::theme::TEXT_DIM,
+            crate::theme::ACCENT,
+        );
+        ui.painter().galley(
+            pos2(rect.left() + layout.text_dx, rect.top()),
+            galley,
+            crate::theme::TEXT_DIM,
+        );
+    }
+    resp
 }
 
 /// Window / taskbar icon decoded from the bundled PNG.
@@ -540,5 +579,33 @@ pub fn paint_agent_logo(
         crate::protocol::AgentType::Agy => paint_agy_logo(p, r, color),
         crate::protocol::AgentType::Claude => paint_claude_logo(p, r, color),
         crate::protocol::AgentType::Opencode => paint_opencode_logo(p, r, color),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wordmark_layout_scales_with_font_size() {
+        let a = wordmark_layout(20.0, 30.0);
+        let b = wordmark_layout(40.0, 60.0);
+        assert!((b.mark.y - a.mark.y * 2.0).abs() < 1e-4);
+        assert!((b.total_w - a.total_w * 2.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn wordmark_monogram_keeps_aspect_and_cap_height() {
+        let l = wordmark_layout(44.0, 70.0);
+        assert!((l.mark.y - 44.0 * WORDMARK_CAP_RATIO).abs() < 1e-4);
+        assert!((l.mark.x / l.mark.y - 40.0 / 42.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn wordmark_text_follows_monogram_with_small_gap() {
+        let l = wordmark_layout(44.0, 70.0);
+        let gap = l.text_dx - l.mark.x;
+        assert!(gap > 0.0 && gap < 44.0 * 0.15, "gap {gap}");
+        assert!((l.total_w - (l.text_dx + 70.0)).abs() < 1e-4);
     }
 }

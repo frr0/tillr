@@ -900,22 +900,11 @@ fn handle_dropped_files(app: &mut HelmApp, ctx: &egui::Context) {
 }
 
 fn draw_sidebar(app: &mut HelmApp, ui: &mut Ui) {
-    // Top header: H Helm brand + Refresh icon + Hide Sidebar button
+    // Top header: Helm wordmark (the monogram is the H) + Refresh icon + Hide Sidebar button
     ui.horizontal(|ui| {
-        let brand_resp = ui
-            .horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 7.0;
-                icons::draw_icon(ui, 24.0, theme::ACCENT, icons::paint_helm_logo);
-                ui.label(
-                    RichText::new("Helm")
-                        .size(15.0)
-                        .strong()
-                        .color(theme::TEXT_PRIMARY),
-                );
-            })
-            .response
-            .interact(Sense::click())
-            .on_hover_text("Home");
+        let brand_resp = icons::draw_wordmark(ui, 20.0).on_hover_text("Home");
+        brand_resp
+            .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Helm"));
         if brand_resp.hovered() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         }
@@ -1868,7 +1857,9 @@ fn draw_session_header(app: &mut HelmApp, ui: &mut Ui) {
             });
         } else {
             if !app.show_sidebar {
-                icons::draw_icon(ui, 24.0, theme::ACCENT, icons::paint_helm_logo);
+                icons::draw_icon(ui, 24.0, theme::ACCENT, |p, r, _| {
+                    icons::paint_helm_monogram(p, r, theme::TEXT_DIM, theme::ACCENT);
+                });
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
@@ -2866,8 +2857,10 @@ fn draw_composer(app: &mut HelmApp, ui: &mut Ui) {
         .map(|s| s.status == SessionStatus::Running)
         .unwrap_or(false);
 
-    // Home screen (no session, none opening): the launch controls live inside the card.
+    // The controls row lives inside the card: launch controls on the home screen
+    // (no session, none opening), session controls in an open chat.
     let show_home_controls = app.active_session.is_none() && !app.opening_session;
+    let show_chat_controls = app.active_session.is_some();
 
     let avail_w = (ui.available_width() - 10.0).max(240.0);
     let col_w = avail_w.min(MAX_CHAT_COL_W);
@@ -3173,181 +3166,6 @@ fn draw_composer(app: &mut HelmApp, ui: &mut Ui) {
                 ui.add_space(6.0);
             }
 
-            // Compact control row (Options & Quick Commands open as centered modals)
-            if let Some(s) = app.active_session.clone() {
-                let mut open_model = false;
-
-                let preset = detect_launch_preset_for(
-                    s.agent,
-                    s.effort,
-                    s.disable_skills,
-                    s.safe_mode,
-                    s.enabled_mcps.as_deref(),
-                );
-                let opts_count = active_session_override_count(&s);
-                let opts_label = match preset {
-                    LaunchPreset::Full => "Options",
-                    LaunchPreset::Lite => "Lite",
-                    LaunchPreset::Custom => "Custom",
-                };
-                let opts_active = preset != LaunchPreset::Full || opts_count > 0;
-
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 8.0;
-
-                    let pills_w_id = ui.make_persistent_id("chat_right_pills_w");
-                    let cached_pills_w = ui
-                        .ctx()
-                        .data(|d| d.get_temp::<f32>(pills_w_id))
-                        .unwrap_or(218.0);
-                    let model_max_w = (ui.available_width() - cached_pills_w - 8.0).max(100.0);
-
-                    // Model trigger pill (matching Home control row)
-                    let model_label = s.model.as_deref().unwrap_or("Auto model");
-                    let has_custom_model = s.model.is_some();
-                    let model_id = ui.make_persistent_id("composer_model_chip");
-                    let model_hovered = ui.rect_contains_pointer(
-                        ui.ctx()
-                            .data(|d| d.get_temp::<egui::Rect>(model_id))
-                            .unwrap_or(egui::Rect::NOTHING),
-                    );
-                    let model_resp = egui::Frame::new()
-                        .fill(if !is_running && model_hovered {
-                            theme::BG_ELEVATED
-                        } else {
-                            theme::BG_SURFACE
-                        })
-                        .stroke(Stroke::new(
-                            1.0_f32,
-                            if !is_running && model_hovered {
-                                theme::BORDER_STRONG
-                            } else if has_custom_model {
-                                if is_running {
-                                    theme::ACCENT.gamma_multiply(0.6)
-                                } else {
-                                    theme::ACCENT
-                                }
-                            } else {
-                                theme::BORDER
-                            },
-                        ))
-                        .corner_radius(CornerRadius::same(theme::RADIUS_MD))
-                        .inner_margin(Margin::symmetric(10, 7))
-                        .show(ui, |ui| {
-                            let inner_max_w = (model_max_w - 22.0).max(70.0);
-                            ui.set_max_width(inner_max_w);
-                            ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing.x = 6.0;
-                                let text_max_w = (inner_max_w - 17.0).max(48.0);
-                                ui.allocate_ui_with_layout(
-                                    vec2(text_max_w, 16.0),
-                                    Layout::left_to_right(Align::Center),
-                                    |ui| {
-                                        ui.set_max_width(text_max_w);
-                                        ui.add(
-                                            egui::Label::new(
-                                                RichText::new(model_label)
-                                                    .size(12.0)
-                                                    .strong()
-                                                    .color(if is_running {
-                                                        theme::TEXT_MUTED
-                                                    } else if has_custom_model {
-                                                        theme::TEXT_PRIMARY
-                                                    } else {
-                                                        theme::TEXT_BODY
-                                                    }),
-                                            )
-                                            .truncate(),
-                                        );
-                                    },
-                                );
-                                icons::draw_icon(
-                                    ui,
-                                    11.0,
-                                    if is_running {
-                                        theme::TEXT_DIM
-                                    } else {
-                                        theme::TEXT_MUTED
-                                    },
-                                    icons::paint_chevron_down,
-                                );
-                            });
-                        })
-                        .response
-                        .interact(if is_running {
-                            Sense::hover()
-                        } else {
-                            Sense::click()
-                        })
-                        .on_hover_text(if is_running {
-                            "Locked while turn is running"
-                        } else {
-                            "Switch model (m / Ctrl+M)"
-                        });
-                    ui.ctx()
-                        .data_mut(|d| d.insert_temp(model_id, model_resp.rect));
-                    if !is_running && model_resp.hovered() {
-                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                    }
-                    if model_resp.clicked() && !is_running {
-                        open_model = true;
-                    }
-
-                    // Options modal trigger pill
-                    let opts_open = app.is_options_modal_open(false);
-                    let can_toggle_opts = !is_running;
-                    let opts_resp = draw_control_pill(
-                        ui,
-                        ui.make_persistent_id("chat_options_trigger"),
-                        opts_label,
-                        opts_active,
-                        opts_open,
-                        (opts_count > 0).then_some(opts_count),
-                        icons::paint_settings,
-                        if is_running {
-                            "Locked while turn is running"
-                        } else {
-                            "Session options (Preset, Effort, Skills, Safe, Chrome, MCP)"
-                        },
-                        can_toggle_opts,
-                    );
-                    if opts_resp.clicked() && can_toggle_opts {
-                        app.open_options_modal(false);
-                    }
-
-                    // Commands modal trigger pill (always available; inserts into composer if busy)
-                    let cmds_open = app.is_commands_modal_open(false);
-                    let cmds_resp = draw_control_pill(
-                        ui,
-                        ui.make_persistent_id("chat_commands_trigger"),
-                        "Commands",
-                        false,
-                        cmds_open,
-                        None,
-                        icons::paint_terminal,
-                        "Quick CLI commands",
-                        true,
-                    );
-                    if cmds_resp.clicked() {
-                        app.open_commands_modal(false);
-                    }
-
-                    let measured_pills_w =
-                        (cmds_resp.rect.right() - opts_resp.rect.left()).max(160.0);
-                    if (measured_pills_w - cached_pills_w).abs() > 1.0 {
-                        ui.ctx().data_mut(|d| {
-                            d.insert_temp(pills_w_id, measured_pills_w);
-                        });
-                        ui.ctx().request_repaint();
-                    }
-                });
-
-                if open_model {
-                    app.open_model_picker();
-                }
-                ui.add_space(6.0);
-            }
-
             const MAX_COMPOSER_H: f32 = 160.0;
             let composer_id = ui.make_persistent_id("helm_composer_input");
             let composer_row_h_id = ui.make_persistent_id("helm_composer_row_h");
@@ -3381,16 +3199,7 @@ fn draw_composer(app: &mut HelmApp, ui: &mut Ui) {
                                     theme::BORDER_STRONG
                                 },
                             ))
-                            .corner_radius(CornerRadius::same(
-                                if !show_home_controls
-                                    && prev_row_h <= 36.0
-                                    && app.composer.lines().count() <= 1
-                                {
-                                    theme::RADIUS_PILL
-                                } else {
-                                    theme::RADIUS_CARD
-                                },
-                            ))
+                            .corner_radius(CornerRadius::same(theme::RADIUS_CARD))
                             .inner_margin(Margin::symmetric(12, 8))
                             .show(ui, |ui| {
                                 let mut actual_input_h = 34.0_f32;
@@ -3679,9 +3488,9 @@ fn draw_composer(app: &mut HelmApp, ui: &mut Ui) {
                                         }
                                     },
                                 );
-                                if show_home_controls {
+                                if show_home_controls || show_chat_controls {
                                     ui.add_space(4.0);
-                                    draw_home_controls(app, ui);
+                                    draw_composer_controls(app, ui, show_chat_controls);
                                 }
                                 let next_row_h = actual_input_h.clamp(34.0, MAX_COMPOSER_H);
                                 if (next_row_h - prev_row_h).abs() > 0.5 {
@@ -3699,51 +3508,87 @@ fn draw_composer(app: &mut HelmApp, ui: &mut Ui) {
     });
 }
 
-/// Brand mark shown alone in the centre of the empty home screen: the "H"
-/// monogram (no square background) followed by the "Helm" wordmark.
+/// Brand mark shown alone in the centre of the empty home screen: the "Helm"
+/// wordmark, whose H is the grey/orange monogram.
 fn draw_home_brand(ui: &mut Ui, avail_h: f32) {
     const FONT_SIZE: f32 = 44.0;
-    let font = egui::FontId::proportional(FONT_SIZE);
-    let galley = ui
-        .painter()
-        .layout_no_wrap("Helm".to_string(), font, theme::TEXT_DIM);
-    let cap_h = FONT_SIZE * 0.76;
-    let mark_h = cap_h;
-    let mark_w = mark_h * (40.0 / 42.0);
-    let gap = 10.0;
-    let total_w = mark_w + gap + galley.size().x;
-    let row_h = galley.size().y;
+    let row_h = ui.fonts(|f| f.row_height(&egui::FontId::proportional(FONT_SIZE)));
     ui.add_space(((avail_h - row_h) * 0.5).max(24.0));
-    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), row_h), Sense::hover());
-    let left = rect.center().x - total_w * 0.5;
-    // The text baseline sits at about 80% of the line box; rest the H on it.
-    let baseline = rect.top() + row_h * 0.80;
-    let mark = egui::Rect::from_min_size(pos2(left, baseline - mark_h), vec2(mark_w, mark_h));
-    icons::paint_helm_monogram(ui.painter(), mark, theme::TEXT_DIM, theme::ACCENT);
-    ui.painter().galley(
-        pos2(left + mark_w + gap, rect.top()),
-        galley,
-        theme::TEXT_DIM,
-    );
+    ui.vertical_centered(|ui| {
+        icons::draw_wordmark(ui, FONT_SIZE);
+    });
 }
 
-/// Width cache key for a home control chip (used to pack the chips into rows).
-fn home_chip_w_id(ui: &Ui, idx: usize) -> egui::Id {
-    ui.make_persistent_id(("home_chip_w", idx))
+/// Width cache key for a composer control chip (used to pack the chips into rows).
+fn home_chip_w_id(ui: &Ui, chat: bool, idx: usize) -> egui::Id {
+    ui.make_persistent_id(("home_chip_w", chat, idx))
+}
+
+/// Chip indices of the composer controls row (commands is the last, index 4).
+const CHIP_FOLDER: usize = 0;
+const CHIP_AGENT: usize = 1;
+const CHIP_MODEL: usize = 2;
+const CHIP_OPTIONS: usize = 3;
+const CHIP_COUNT: usize = 5;
+
+/// Behaviour of chip `idx` in the composer controls. On the home screen every
+/// chip is a menu; in an open chat the project folder and the agent are plain
+/// information, model and options are locked while a turn runs and the
+/// commands chip is always available.
+fn composer_chip_kind(chat: bool, running: bool, idx: usize) -> ChipKind {
+    if !chat {
+        return ChipKind::Menu;
+    }
+    match idx {
+        CHIP_FOLDER | CHIP_AGENT => ChipKind::Info,
+        CHIP_MODEL | CHIP_OPTIONS if running => ChipKind::Locked,
+        _ => ChipKind::Menu,
+    }
+}
+
+/// Label of the options chip for a launch preset.
+fn options_chip_label(preset: LaunchPreset) -> &'static str {
+    match preset {
+        LaunchPreset::Full => "Options",
+        LaunchPreset::Lite => "Lite",
+        LaunchPreset::Custom => "Custom",
+    }
+}
+
+/// Everything the options chip needs, resolved from the launch options (home)
+/// or from the active session (chat).
+struct OptionsChipState {
+    label: &'static str,
+    active: bool,
+    count: usize,
 }
 
 /// Folder / agent / model / options / commands controls shown inside the
-/// composer card while no session is active. Chips are packed into as many rows
-/// as the card width requires.
-fn draw_home_controls(app: &mut HelmApp, ui: &mut Ui) {
-    const N: usize = 5;
+/// composer card, on the home screen (`chat == false`, launch controls) and in
+/// an open chat (`chat == true`, controls of the active session). Chips are
+/// packed into as many rows as the card width requires.
+fn draw_composer_controls(app: &mut HelmApp, ui: &mut Ui, chat: bool) {
     const GAP: f32 = 4.0;
-    let cwd = app.active_cwd();
+    let session = if chat {
+        match app.active_session.clone() {
+            Some(s) => Some(s),
+            None => return,
+        }
+    } else {
+        None
+    };
+    let running = session
+        .as_ref()
+        .is_some_and(|s| s.status == SessionStatus::Running);
+    let cwd = match &session {
+        Some(s) => s.cwd.clone(),
+        None => app.active_cwd(),
+    };
     let folder = folder_display_name(&cwd);
     let avail_w = ui.available_width();
-    let mut widths = [0.0_f32; N];
+    let mut widths = [0.0_f32; CHIP_COUNT];
     for (i, w) in widths.iter_mut().enumerate() {
-        let id = home_chip_w_id(ui, i);
+        let id = home_chip_w_id(ui, chat, i);
         *w = ui
             .ctx()
             .data(|d| d.get_temp::<f32>(id))
@@ -3762,6 +3607,32 @@ fn draw_home_controls(app: &mut HelmApp, ui: &mut Ui) {
         }
     }
 
+    let opts_state = match &session {
+        Some(s) => {
+            let preset = detect_launch_preset_for(
+                s.agent,
+                s.effort,
+                s.disable_skills,
+                s.safe_mode,
+                s.enabled_mcps.as_deref(),
+            );
+            let count = active_session_override_count(s);
+            OptionsChipState {
+                label: options_chip_label(preset),
+                active: preset != LaunchPreset::Full || count > 0,
+                count,
+            }
+        }
+        None => {
+            let count = launch_opts_override_count(&app.launch_opts, app.home_agent);
+            OptionsChipState {
+                label: options_chip_label(app.launch_opts.preset),
+                active: app.launch_opts.preset != LaunchPreset::Full || count > 0,
+                count,
+            }
+        }
+    };
+
     let mut launch_empty_agent: Option<AgentType> = None;
     let mut open_model_picker = false;
     let mut clear_launch_model = false;
@@ -3771,64 +3642,127 @@ fn draw_home_controls(app: &mut HelmApp, ui: &mut Ui) {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = GAP;
             for i in row {
-                let rect = match i {
-                    0 => draw_home_folder_chip(app, ui, &cwd, &folder, max_label_w),
-                    1 => draw_home_agent_toggle(app, ui, &mut launch_empty_agent),
-                    2 => draw_home_model_chip(
+                let kind = composer_chip_kind(chat, running, i);
+                let rect = match (i, &session) {
+                    (CHIP_FOLDER, Some(_)) => {
+                        home_chip(
+                            ui,
+                            ui.make_persistent_id("chat_folder_chip"),
+                            Some(&icons::paint_folder),
+                            &folder,
+                            max_label_w,
+                            false,
+                            false,
+                            None,
+                            false,
+                            kind,
+                            &shorten_home(&cwd),
+                        )
+                        .0
+                        .rect
+                    }
+                    (CHIP_FOLDER, None) => {
+                        draw_home_folder_chip(app, ui, &cwd, &folder, max_label_w)
+                    }
+                    (CHIP_AGENT, Some(s)) => {
+                        let ag = s.agent;
+                        home_chip(
+                            ui,
+                            ui.make_persistent_id("chat_agent_chip"),
+                            Some(&move |p, r, c| icons::paint_agent_logo(ag, p, r, c)),
+                            ag.label(),
+                            max_label_w,
+                            false,
+                            false,
+                            None,
+                            false,
+                            kind,
+                            "Agent of this chat",
+                        )
+                        .0
+                        .rect
+                    }
+                    (CHIP_AGENT, None) => draw_home_agent_toggle(app, ui, &mut launch_empty_agent),
+                    (CHIP_MODEL, Some(s)) => {
+                        let (resp, _) = home_chip(
+                            ui,
+                            ui.make_persistent_id("chat_model_trigger"),
+                            None,
+                            s.model.as_deref().unwrap_or("Auto model"),
+                            max_label_w,
+                            s.model.is_some(),
+                            false,
+                            None,
+                            false,
+                            kind,
+                            if running {
+                                "Locked while turn is running"
+                            } else {
+                                "Switch model (m / Ctrl+M)"
+                            },
+                        );
+                        if kind == ChipKind::Menu && resp.clicked() {
+                            open_model_picker = true;
+                        }
+                        resp.rect
+                    }
+                    (CHIP_MODEL, None) => draw_home_model_chip(
                         app,
                         ui,
                         max_label_w,
                         &mut open_model_picker,
                         &mut clear_launch_model,
                     ),
-                    3 => {
-                        let opts_count =
-                            launch_opts_override_count(&app.launch_opts, app.home_agent);
-                        let label = match app.launch_opts.preset {
-                            LaunchPreset::Full => "Options",
-                            LaunchPreset::Lite => "Lite",
-                            LaunchPreset::Custom => "Custom",
-                        };
-                        let active = app.launch_opts.preset != LaunchPreset::Full || opts_count > 0;
-                        let open = app.is_options_modal_open(true);
+                    (CHIP_OPTIONS, _) => {
+                        let open = app.is_options_modal_open(!chat);
                         let (resp, _) = home_chip(
                             ui,
                             ui.make_persistent_id("home_options_trigger"),
-                            Some(icons::paint_settings),
-                            label,
+                            Some(&icons::paint_settings),
+                            opts_state.label,
                             max_label_w,
-                            active,
+                            opts_state.active,
                             open,
-                            (opts_count > 0).then_some(opts_count),
+                            (opts_state.count > 0).then_some(opts_state.count),
                             false,
-                            "Launch options (Preset, Effort, Skills, Safe, Permission, MCP)",
+                            kind,
+                            match (chat, running) {
+                                (false, _) => {
+                                    "Launch options (Preset, Effort, Skills, Safe, Permission, MCP)"
+                                }
+                                (true, true) => "Locked while turn is running",
+                                (true, false) => {
+                                    "Session options (Preset, Effort, Skills, Safe, Chrome, MCP)"
+                                }
+                            },
                         );
-                        if resp.clicked() {
-                            app.open_options_modal(true);
+                        if kind == ChipKind::Menu && resp.clicked() {
+                            app.open_options_modal(!chat);
                         }
                         resp.rect
                     }
                     _ => {
-                        let open = app.is_commands_modal_open(true);
+                        let open = app.is_commands_modal_open(!chat);
                         let (resp, _) = home_chip(
                             ui,
                             ui.make_persistent_id("home_commands_trigger"),
-                            Some(icons::paint_terminal),
+                            Some(&icons::paint_terminal),
                             "Commands",
                             max_label_w,
                             false,
                             open,
                             None,
                             false,
+                            kind,
                             "Quick CLI commands",
                         );
                         if resp.clicked() {
-                            app.open_commands_modal(true);
+                            app.open_commands_modal(!chat);
                         }
                         resp.rect
                     }
                 };
-                let id = home_chip_w_id(ui, i);
+                let id = home_chip_w_id(ui, chat, i);
                 let prev = ui.ctx().data(|d| d.get_temp::<f32>(id)).unwrap_or(0.0);
                 if (prev - rect.width()).abs() > 1.0 {
                     ui.ctx().data_mut(|d| d.insert_temp(id, rect.width()));
@@ -3846,7 +3780,11 @@ fn draw_home_controls(app: &mut HelmApp, ui: &mut Ui) {
             .set_model_for(app.home_agent, None, None, None);
     }
     if open_model_picker {
-        app.open_launch_model_picker(app.home_agent);
+        if chat {
+            app.open_model_picker();
+        } else {
+            app.open_launch_model_picker(app.home_agent);
+        }
     }
     if let Some(ag) = launch_empty_agent {
         app.start_launch_session(ag);
@@ -3863,28 +3801,43 @@ fn folder_display_name(cwd: &str) -> String {
         .to_string()
 }
 
-/// Discreet chip used by the home controls: no fill/border at rest, subtle hover
+/// Painter of a chip icon.
+type ChipIconFn = dyn Fn(&egui::Painter, egui::Rect, Color32);
+
+/// How a composer chip behaves: `Menu` opens something on click, `Locked` is a
+/// dimmed menu that is disabled for now (a turn is running), `Info` is plain
+/// read-only information without chevron or click.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum ChipKind {
+    Menu,
+    Locked,
+    Info,
+}
+
+/// Discreet chip used by the composer controls: no fill/border at rest, subtle hover
 /// fill, accent colours when active or open. Returns the response and whether the
 /// inline "clear" button (only when `clearable`) was clicked.
 #[allow(clippy::too_many_arguments)]
 fn home_chip(
     ui: &mut Ui,
     id: egui::Id,
-    paint_icon: Option<fn(&egui::Painter, egui::Rect, Color32)>,
+    paint_icon: Option<&ChipIconFn>,
     label: &str,
     max_label_w: f32,
     active: bool,
     open: bool,
     badge: Option<usize>,
     clearable: bool,
+    kind: ChipKind,
     tooltip: &str,
 ) -> (egui::Response, bool) {
     let highlighted = active || open;
-    let hovered = ui.rect_contains_pointer(
-        ui.ctx()
-            .data(|d| d.get_temp::<egui::Rect>(id))
-            .unwrap_or(egui::Rect::NOTHING),
-    );
+    let hovered = kind == ChipKind::Menu
+        && ui.rect_contains_pointer(
+            ui.ctx()
+                .data(|d| d.get_temp::<egui::Rect>(id))
+                .unwrap_or(egui::Rect::NOTHING),
+        );
     let fill = if highlighted {
         theme::ACCENT_SOFT
     } else if hovered {
@@ -3892,14 +3845,18 @@ fn home_chip(
     } else {
         Color32::TRANSPARENT
     };
-    let fg = if highlighted {
+    let fg = if kind == ChipKind::Locked {
+        theme::TEXT_DIM
+    } else if highlighted {
         theme::ACCENT
     } else if hovered {
         theme::TEXT_BODY
     } else {
         theme::TEXT_MUTED
     };
-    let icon_col = if highlighted {
+    let icon_col = if kind == ChipKind::Locked {
+        theme::TEXT_DIM
+    } else if highlighted {
         theme::ACCENT
     } else if hovered {
         theme::TEXT_MUTED
@@ -3915,7 +3872,7 @@ fn home_chip(
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 5.0;
                 if let Some(paint) = paint_icon {
-                    icons::draw_icon(ui, 13.0, icon_col, paint);
+                    icons::draw_icon(ui, 13.0, icon_col, |p, r, c| paint(p, r, c));
                 }
                 ui.allocate_ui_with_layout(
                     vec2(max_label_w, 16.0),
@@ -3960,27 +3917,33 @@ fn home_chip(
                 {
                     cleared = true;
                 }
-                icons::draw_icon(
-                    ui,
-                    10.0,
-                    icon_col,
-                    if open {
-                        icons::paint_chevron_up
-                    } else {
-                        icons::paint_chevron_down
-                    },
-                );
+                if kind != ChipKind::Info {
+                    icons::draw_icon(
+                        ui,
+                        10.0,
+                        icon_col,
+                        if open {
+                            icons::paint_chevron_up
+                        } else {
+                            icons::paint_chevron_down
+                        },
+                    );
+                }
             });
         })
         .response
-        .interact(Sense::click());
+        .interact(if kind == ChipKind::Menu {
+            Sense::click()
+        } else {
+            Sense::hover()
+        });
     let resp = if open {
         resp
     } else {
         resp.on_hover_text(tooltip)
     };
     ui.ctx().data_mut(|d| d.insert_temp(id, resp.rect));
-    if resp.hovered() {
+    if kind == ChipKind::Menu && resp.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
     (resp, cleared)
@@ -4123,6 +4086,7 @@ fn draw_home_model_chip(
         false,
         None,
         cur.is_some(),
+        ChipKind::Menu,
         "Select model (m)",
     );
     if cleared {
@@ -4148,13 +4112,14 @@ fn draw_home_folder_chip(
     let (trigger_resp, _) = home_chip(
         ui,
         trigger_id,
-        Some(icons::paint_folder),
+        Some(&icons::paint_folder),
         folder,
         max_label_w,
         false,
         is_open,
         None,
         false,
+        ChipKind::Menu,
         &shorten_home(cwd),
     );
     if trigger_resp.clicked() {
@@ -7403,129 +7368,6 @@ fn apply_session_options_action(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn draw_control_pill<F>(
-    ui: &mut Ui,
-    id: egui::Id,
-    label: &str,
-    active: bool,
-    open: bool,
-    count_badge: Option<usize>,
-    paint_icon: F,
-    tooltip: &str,
-    enabled: bool,
-) -> egui::Response
-where
-    F: FnOnce(&egui::Painter, egui::Rect, Color32),
-{
-    let highlighted = active || open;
-    let effective_enabled = enabled && ui.is_enabled();
-    let hovered = effective_enabled
-        && ui.rect_contains_pointer(
-            ui.ctx()
-                .data(|d| d.get_temp::<egui::Rect>(id))
-                .unwrap_or(egui::Rect::NOTHING),
-        );
-    let fill = if highlighted {
-        theme::ACCENT_SOFT
-    } else if hovered {
-        theme::BG_ELEVATED
-    } else {
-        theme::BG_SURFACE
-    };
-    let border_col = if !effective_enabled {
-        if highlighted {
-            theme::ACCENT.gamma_multiply(0.6)
-        } else {
-            theme::BORDER
-        }
-    } else if highlighted {
-        theme::ACCENT
-    } else if hovered {
-        theme::BORDER_STRONG
-    } else {
-        theme::BORDER
-    };
-    let fg_col = if !effective_enabled {
-        theme::TEXT_MUTED
-    } else if highlighted {
-        theme::ACCENT
-    } else {
-        theme::TEXT_BODY
-    };
-    let icon_col = if !effective_enabled {
-        theme::TEXT_MUTED
-    } else if highlighted {
-        theme::ACCENT
-    } else {
-        theme::TEXT_MUTED
-    };
-
-    let resp = egui::Frame::new()
-        .fill(fill)
-        .stroke(Stroke::new(1.0_f32, border_col))
-        .corner_radius(CornerRadius::same(theme::RADIUS_MD))
-        .inner_margin(Margin::symmetric(10, 7))
-        .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 5.0;
-                icons::draw_icon(ui, 13.0, icon_col, paint_icon);
-                ui.add(
-                    egui::Label::new(RichText::new(label).size(12.0).color(fg_col))
-                        .wrap_mode(egui::TextWrapMode::Extend)
-                        .selectable(false),
-                );
-                if let Some(count) = count_badge
-                    && count > 0
-                {
-                    egui::Frame::new()
-                        .fill(if highlighted {
-                            theme::ACCENT.gamma_multiply(0.22)
-                        } else {
-                            theme::BG_ELEVATED
-                        })
-                        .corner_radius(CornerRadius::same(theme::RADIUS_PILL))
-                        .inner_margin(Margin::symmetric(5, 0))
-                        .show(ui, |ui| {
-                            ui.add(
-                                egui::Label::new(
-                                    RichText::new(count.to_string())
-                                        .size(10.0)
-                                        .strong()
-                                        .color(fg_col),
-                                )
-                                .wrap_mode(egui::TextWrapMode::Extend)
-                                .selectable(false),
-                            );
-                        });
-                }
-                icons::draw_icon(
-                    ui,
-                    10.0,
-                    icon_col,
-                    if open {
-                        icons::paint_chevron_up
-                    } else {
-                        icons::paint_chevron_down
-                    },
-                );
-            });
-        })
-        .response
-        .interact(if effective_enabled {
-            Sense::click()
-        } else {
-            Sense::hover()
-        })
-        .on_hover_text(tooltip);
-
-    ui.ctx().data_mut(|d| d.insert_temp(id, resp.rect));
-    if effective_enabled && resp.hovered() {
-        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-    }
-    resp
-}
-
 fn draw_quick_commands_body(
     ui: &mut Ui,
     base_id: egui::Id,
@@ -10140,6 +9982,54 @@ mod tests {
         assert_eq!(conv_badge_letter("/home/u/épsilon"), "É");
         assert_eq!(conv_badge_letter(""), "?");
         assert_eq!(conv_badge_letter("/"), "?");
+    }
+
+    #[test]
+    fn composer_chip_kind_home_is_all_menus() {
+        for idx in 0..CHIP_COUNT {
+            assert_eq!(composer_chip_kind(false, false, idx), ChipKind::Menu);
+            assert_eq!(composer_chip_kind(false, true, idx), ChipKind::Menu);
+        }
+    }
+
+    #[test]
+    fn composer_chip_kind_chat_folder_and_agent_are_info() {
+        for running in [false, true] {
+            assert_eq!(
+                composer_chip_kind(true, running, CHIP_FOLDER),
+                ChipKind::Info
+            );
+            assert_eq!(
+                composer_chip_kind(true, running, CHIP_AGENT),
+                ChipKind::Info
+            );
+        }
+    }
+
+    #[test]
+    fn composer_chip_kind_chat_locks_model_and_options_while_running() {
+        assert_eq!(composer_chip_kind(true, false, CHIP_MODEL), ChipKind::Menu);
+        assert_eq!(
+            composer_chip_kind(true, false, CHIP_OPTIONS),
+            ChipKind::Menu
+        );
+        assert_eq!(composer_chip_kind(true, true, CHIP_MODEL), ChipKind::Locked);
+        assert_eq!(
+            composer_chip_kind(true, true, CHIP_OPTIONS),
+            ChipKind::Locked
+        );
+        // Commands stay available while a turn runs.
+        assert_eq!(
+            composer_chip_kind(true, true, CHIP_COUNT - 1),
+            ChipKind::Menu
+        );
+    }
+
+    #[test]
+    fn options_chip_label_matches_preset() {
+        assert_eq!(options_chip_label(LaunchPreset::Full), "Options");
+        assert_eq!(options_chip_label(LaunchPreset::Lite), "Lite");
+        assert_eq!(options_chip_label(LaunchPreset::Custom), "Custom");
     }
 
     #[test]
