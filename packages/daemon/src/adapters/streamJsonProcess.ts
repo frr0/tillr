@@ -5,6 +5,7 @@ import path from 'node:path';
 import type { AgentType, ImageAttachment, QuestionOption, StreamEventPayload } from '@shellgui/shared';
 import { NdjsonLineSplitter } from './ndjsonLineSplitter.js';
 import type { AgentProcess } from './types.js';
+import { SubagentTracker } from './subagentTracker.js';
 import { parseStopHookUsage, readAgyUsage, recordClaudeLimits } from '../usageLine.js';
 
 function stringifyContent(content: unknown): string {
@@ -89,6 +90,10 @@ export function spawnStreamJsonProcess(
   let agentReportPending = false;
   let heldTurnComplete: StreamEventPayload | null = null;
   let wakeTimer: NodeJS.Timeout | null = null;
+
+  const subagents = new SubagentTracker((list) =>
+    emit({ type: 'subagents_updated', subagents: list }),
+  );
 
   const emittedAgyTools = new Set<string>();
 
@@ -318,7 +323,10 @@ export function spawnStreamJsonProcess(
       return;
     }
 
+    if (type === 'system' && subagents.handle(obj)) return;
+
     if (type === 'system' && obj.subtype === 'background_tasks_changed') {
+      subagents.sync(obj.tasks);
       // Background shells are ignored: a dev server may never end.
       const agents = Array.isArray(obj.tasks)
         ? obj.tasks.filter((t) => t?.task_type === 'local_agent').length
@@ -497,6 +505,7 @@ export function spawnStreamJsonProcess(
   child.on('close', (code, signal) => {
     closed = true;
     processLines(splitter.flush());
+    subagents.clear();
     releaseHeldTurn();
     if (code && code !== 0 && !sawError) {
       const msg = stderrBuf.trim() || `${binary} exited with code ${code}`;
@@ -554,6 +563,7 @@ export function spawnStreamJsonProcess(
       turnStartMs = Date.now();
       turnUsage = undefined;
       onClaudeTurnStart();
+      subagents.startTurn();
       resetTurnTextState();
       if (protocol === 'agy' && (!images || images.length === 0) && AGY_CLI_SLASH_CMD.test(text.trim())) {
         runAgyOneShotSlash(text.trim());
@@ -599,6 +609,7 @@ export function spawnStreamJsonProcess(
       }
     },
     kill() {
+      subagents.clear();
       if (!closed) {
         try {
           child.kill('SIGTERM');

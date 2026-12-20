@@ -584,4 +584,86 @@ describe('SessionManager', () => {
     expect(proc.sentMessages).toEqual(['start a background task', 'next']);
     sm.shutdownAll();
   });
+
+  describe('subagents', () => {
+    const agent = (id: string, status: 'running' | 'done' = 'running', activity?: string) => ({
+      id,
+      name: `Agent ${id}`,
+      status,
+      startedAt: '2026-01-01T00:00:00.000Z',
+      ...(activity ? { activity } : {}),
+    });
+
+    async function setup(opts: ConstructorParameters<typeof SessionManager>[1] = {}) {
+      const adapter = new FakeAdapter();
+      const sm = new SessionManager({ claude: adapter, agy: adapter, opencode: adapter }, opts);
+      const session = await sm.createSession({ agent: 'claude', cwd: tmpDir });
+      sm.sendMessage(session.sessionId, 'go');
+      const proc = adapter.lastProcess!;
+      proc.emit({ type: 'session_started', sessionId: 'conv-1', conversationId: 'conv-1' });
+      return { adapter, sm, session, proc };
+    }
+
+    it('replays only the latest list and returns it when re-attaching', async () => {
+      const { sm, session, proc } = await setup();
+      proc.emit({ type: 'subagents_updated', subagents: [agent('a')] });
+      proc.emit({ type: 'text_delta', text: 'hi' });
+      proc.emit({ type: 'subagents_updated', subagents: [agent('a', 'running', 'busy')] });
+
+      const replayed: SequencedEvent[] = [];
+      sm.subscribe(session.sessionId, 0, (ev) => replayed.push(ev));
+      const lists = replayed.filter((e) => e.event.type === 'subagents_updated');
+      expect(lists).toHaveLength(1);
+      expect(lists[0].event).toMatchObject({ subagents: [{ id: 'a', activity: 'busy' }] });
+      const seqs = replayed.map((e) => e.seq);
+      expect(seqs).toEqual([...seqs].sort((a, b) => a - b));
+
+      const again = await sm.createSession({ agent: 'claude', cwd: tmpDir, conversationId: 'conv-1' });
+      expect(again.subagents).toMatchObject([{ id: 'a', activity: 'busy' }]);
+      sm.shutdownAll();
+    });
+
+    it('does not let progress updates evict chat history', async () => {
+      const { sm, session, proc } = await setup({ maxBufferSize: 8, maxTurnBufferSize: 8 });
+      proc.emit({ type: 'tool_use', id: 't1', name: 'Bash', input: {} });
+      for (let i = 0; i < 50; i++) {
+        proc.emit({ type: 'subagents_updated', subagents: [agent('a', 'running', `step ${i}`)] });
+      }
+      const replayed: SequencedEvent[] = [];
+      sm.subscribe(session.sessionId, 0, (ev) => replayed.push(ev));
+      expect(replayed.map((e) => e.event.type)).toEqual(['user_message', 'status_change', 'session_started', 'tool_use', 'subagents_updated']);
+      expect(replayed.at(-1)!.seq).toBe(54);
+      sm.shutdownAll();
+    });
+
+    it('clears the list when the process exits and counts running agents per conversation', async () => {
+      const { sm, session, proc } = await setup();
+      proc.emit({ type: 'subagents_updated', subagents: [agent('a'), agent('b'), agent('c', 'done')] });
+      expect(sm.getRunningSubagentCounts().get('conv-1')).toBe(2);
+
+      const seen: StreamEventPayload[] = [];
+      sm.subscribe(session.sessionId, 999, (ev) => seen.push(ev.event));
+      proc.triggerExit(0);
+      expect(seen).toContainEqual({ type: 'subagents_updated', subagents: [] });
+      expect(sm.getRunningSubagentCounts().size).toBe(0);
+      const again = await sm.createSession({ agent: 'claude', cwd: tmpDir, conversationId: 'conv-1' });
+      expect(again.subagents).toEqual([]);
+
+      // Already empty: no further event.
+      seen.length = 0;
+      proc.triggerExit(0);
+      expect(seen).toEqual([]);
+      sm.shutdownAll();
+    });
+
+    it('clears the list when the turn is cancelled', async () => {
+      const { sm, session, proc } = await setup();
+      proc.emit({ type: 'subagents_updated', subagents: [agent('a')] });
+      const seen: StreamEventPayload[] = [];
+      sm.subscribe(session.sessionId, 999, (ev) => seen.push(ev.event));
+      sm.cancelTurn(session.sessionId);
+      expect(seen[0]).toEqual({ type: 'subagents_updated', subagents: [] });
+      sm.shutdownAll();
+    });
+  });
 });

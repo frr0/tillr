@@ -283,7 +283,7 @@ export function ChatsDrawer({
                   <span id={descId} className="sr-only">
                     {details}
                   </span>
-                  {(unreadConversationIds?.has(conv.id) || conv.running) && (
+                  {(unreadConversationIds?.has(conv.id) || conv.running || Boolean(conv.runningSubagents)) && (
                     <span className="flex items-center gap-1.5 shrink-0">
                       {unreadConversationIds?.has(conv.id) && (
                         <span
@@ -292,12 +292,23 @@ export function ChatsDrawer({
                           className="w-2 h-2 rounded-full bg-[#d97757]"
                         />
                       )}
-                      {conv.running && (
+                      {(conv.running || Boolean(conv.runningSubagents)) && (
                         <span
                           role="img"
-                          aria-label="Running"
-                          className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse"
-                        />
+                          aria-label={
+                            conv.runningSubagents
+                              ? `Running, ${conv.runningSubagents} ${conv.runningSubagents === 1 ? 'subagent' : 'subagents'}`
+                              : 'Running'
+                          }
+                          className="flex items-center gap-1"
+                        >
+                          <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+                          {conv.runningSubagents ? (
+                            <span className="text-[10px] leading-none text-emerald-400 tabular-nums">
+                              {conv.runningSubagents}
+                            </span>
+                          ) : null}
+                        </span>
                       )}
                     </span>
                   )}

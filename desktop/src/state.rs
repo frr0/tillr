@@ -641,6 +641,8 @@ pub struct HelmApp {
     pub pending_images: Vec<(ImageAttachment, usize)>,
     pub pending_initial_message: Option<(String, Vec<(ImageAttachment, usize)>)>,
     pub queued_messages: Vec<QueuedMessage>,
+    /// Background subagents of the active chat (replaced wholesale by `subagents_updated`).
+    pub subagents: Vec<SubagentInfo>,
     pub queued_by_conv: HashMap<String, Vec<QueuedMessage>>,
     pub last_dispatched_queued: Option<QueuedMessage>,
     pub pending_interrupt_send: bool,
@@ -735,6 +737,7 @@ impl HelmApp {
             pending_images: Vec::new(),
             pending_initial_message: None,
             queued_messages: Vec::new(),
+            subagents: Vec::new(),
             queued_by_conv: HashMap::new(),
             last_dispatched_queued: None,
             pending_interrupt_send: false,
@@ -1251,6 +1254,7 @@ impl HelmApp {
         self.opening_session = true;
         self.pending_initial_message = None;
         self.queued_messages = self.queued_by_conv.remove(&conv.id).unwrap_or_default();
+        self.subagents.clear();
         self.last_dispatched_queued = None;
         self.pending_interrupt_send = false;
         self.messages.clear();
@@ -1367,6 +1371,7 @@ impl HelmApp {
         self.active_session = None;
         self.opening_session = true;
         self.queued_messages.clear();
+        self.subagents.clear();
         self.last_dispatched_queued = None;
         self.pending_interrupt_send = false;
         self.messages.clear();
@@ -1443,6 +1448,7 @@ impl HelmApp {
         self.active_session = None;
         self.pending_initial_message = None;
         self.queued_messages.clear();
+        self.subagents.clear();
         self.last_dispatched_queued = None;
         self.pending_interrupt_send = false;
         self.messages.clear();
@@ -2581,6 +2587,7 @@ impl HelmApp {
                             .into_iter()
                             .map(QueuedMessage::from_item)
                             .collect();
+                        self.subagents = resp.subagents.unwrap_or_default();
                         self.connect_stream(session_id, since_seq);
                         self.status_text = "Ready".to_string();
                         if let Some((text, raw_images)) = self.pending_initial_message.take() {
@@ -2643,6 +2650,7 @@ impl HelmApp {
                             cwd: s.cwd,
                             updated_at: String::new(),
                             running: false,
+                            running_subagents: 0,
                         };
                         self.open_conversation(&summary);
                         if let Some(m) = retry_msg {
@@ -2768,6 +2776,7 @@ impl HelmApp {
                                 cwd: s.cwd,
                                 updated_at: String::new(),
                                 running: false,
+                                running_subagents: 0,
                             };
                             self.open_conversation(&summary);
                             if let Some(draft) = restore_draft {
@@ -2856,6 +2865,9 @@ impl HelmApp {
                         .map(QueuedMessage::from_item)
                         .collect();
                 }
+                if let StreamEventPayload::SubagentsUpdated { ref subagents } = event.event {
+                    self.subagents = subagents.clone();
+                }
                 let refresh_convs = apply_stream_event(
                     &mut self.messages,
                     self.active_session.as_mut(),
@@ -2892,6 +2904,7 @@ impl HelmApp {
                         s.status = SessionStatus::Idle;
                     }
                     settle_running_tool_calls(&mut self.messages, ToolStatus::Done);
+                    self.subagents.clear();
                 }
             }
         }
@@ -3265,7 +3278,9 @@ pub fn apply_stream_event(
             }
             false
         }
-        StreamEventPayload::QueueUpdated { .. } => false,
+        StreamEventPayload::QueueUpdated { .. } | StreamEventPayload::SubagentsUpdated { .. } => {
+            false
+        }
     }
 }
 
@@ -3913,6 +3928,7 @@ mod tests {
                 cwd: "/home/francesco/Progetti/shellgui".into(),
                 updated_at: "2026-12-15T09:00:00Z".into(),
                 running: false,
+                running_subagents: 0,
             },
         ])));
         // Must NOT auto-open an existing chat or auto-pick an agent
@@ -4128,6 +4144,7 @@ mod tests {
                 cwd: "/home/francesco/Progetti/shellgui".into(),
                 updated_at: "2026-12-15T09:00:00Z".into(),
                 running: false,
+                running_subagents: 0,
             })
             .collect();
 
@@ -4303,6 +4320,7 @@ mod tests {
             cwd: cwd.into(),
             updated_at: updated_at.into(),
             running: false,
+            running_subagents: 0,
         }
     }
 
@@ -4467,6 +4485,83 @@ mod tests {
             app.chat_stick_to_bottom,
             "shrinking content keeps following"
         );
+    }
+
+    #[tokio::test]
+    async fn subagents_replace_and_clear_on_chat_switch() {
+        let cfg = crate::config::AppConfig {
+            base_url: "http://127.0.0.1:7890".into(),
+            auth_token: "test".into(),
+            projects_root: Some("/home/francesco/Progetti".into()),
+        };
+        let client = DaemonClient::new(&cfg).unwrap();
+        let mut app = HelmApp::new(
+            tokio::runtime::Handle::current(),
+            client,
+            "/home/francesco/Progetti/shellgui".into(),
+            Some("/home/francesco/Progetti".into()),
+            None,
+        );
+        app.active_session = Some(ActiveSession {
+            session_id: "s1".into(),
+            agent: AgentType::Claude,
+            cwd: "/home/francesco/Progetti/shellgui".into(),
+            conversation_id: None,
+            title: "Test".into(),
+            status: SessionStatus::Running,
+            model: None,
+            chrome: false,
+            effort: None,
+            disable_skills: false,
+            safe_mode: false,
+            enabled_mcps: None,
+            last_seq: 1,
+            resume_user_seq: None,
+        });
+        let sub = |id: &str, status| SubagentInfo {
+            id: id.into(),
+            name: id.into(),
+            status,
+            activity: None,
+            started_at: "2026-01-01T00:00:00Z".into(),
+            ended_at: None,
+        };
+        let send = |app: &mut HelmApp, seq, list| {
+            app.handle_stream_signal(StreamSignal::Event {
+                session_id: "s1".into(),
+                event: SequencedEvent {
+                    seq,
+                    timestamp: String::new(),
+                    event: StreamEventPayload::SubagentsUpdated { subagents: list },
+                },
+            });
+        };
+        send(
+            &mut app,
+            2,
+            vec![
+                sub("a", SubagentStatus::Running),
+                sub("b", SubagentStatus::Done),
+            ],
+        );
+        assert_eq!(app.subagents.len(), 2);
+        assert!(app.messages.is_empty());
+        send(&mut app, 3, vec![sub("c", SubagentStatus::Running)]);
+        assert_eq!(app.subagents.len(), 1);
+        assert_eq!(app.subagents[0].id, "c");
+        send(&mut app, 4, vec![]);
+        assert!(app.subagents.is_empty());
+
+        send(&mut app, 5, vec![sub("d", SubagentStatus::Running)]);
+        app.handle_stream_signal(StreamSignal::Disconnected {
+            session_id: "s1".into(),
+            reason: "daemon restarted".into(),
+        });
+        assert!(app.subagents.is_empty());
+
+        send(&mut app, 6, vec![sub("e", SubagentStatus::Running)]);
+        app.new_chat_here();
+        assert!(app.subagents.is_empty());
     }
 
     #[tokio::test]

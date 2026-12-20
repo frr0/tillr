@@ -600,7 +600,7 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
 
   app.get('/api/conversations', async (request) => {
     const query = request.query as { agent?: AgentType; project?: string };
-    return listAllConversations({
+    const list = await listAllConversations({
       agent: query.agent,
       project: query.project,
       projectsRoot: config.projectsRoot,
@@ -609,6 +609,12 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
       claudeProjectsDir,
       opencodeDbPath,
       activeIds: sessionManager.getActiveConversationIds(),
+    });
+    const counts = sessionManager.getRunningSubagentCounts();
+    if (counts.size === 0) return list;
+    return list.map((c) => {
+      const n = counts.get(c.id);
+      return n ? { ...c, runningSubagents: n } : c;
     });
   });
 

@@ -7,6 +7,7 @@ import type {
   ImageAttachment,
   QueuedMessage,
   SequencedEvent,
+  SubagentInfo,
 } from '@shellgui/shared';
 import { ArrowLeft, ArrowRightLeft, Check, Copy, Plus, Terminal, WifiOff } from 'lucide-react';
 import type { ShellGuiClient, StreamConnectionStatus } from '../api/client';
@@ -20,6 +21,7 @@ import { HandoffSheet } from '../components/HandoffSheet';
 import { AgentIcon } from '../components/AgentIcon';
 import { agentMeta } from '../agents';
 import { HelmLogo } from '../components/HelmLogo';
+import { SubagentsPanel } from '../components/SubagentsPanel';
 
 interface ChatScreenProps {
   client: ShellGuiClient;
@@ -31,6 +33,7 @@ interface ChatScreenProps {
   initialMessages: ChatMessage[];
   initialSinceSeq?: number;
   initialQueuedMessages?: QueuedMessage[];
+  initialSubagents?: SubagentInfo[];
   initialModel?: string;
   initialChrome?: boolean;
   initialEffort?: EffortLevel;
@@ -125,6 +128,7 @@ export function ChatScreen({
   initialMessages,
   initialSinceSeq = 0,
   initialQueuedMessages = [],
+  initialSubagents,
   initialModel,
   initialChrome = false,
   initialEffort,
@@ -146,6 +150,7 @@ export function ChatScreen({
   const [copiedChat, setCopiedChat] = useState(false);
   const [running, setRunning] = useState(false);
   const runningRef = useRef(false);
+  const [subagents, setSubagents] = useState<SubagentInfo[]>(initialSubagents ?? []);
   const [queuedMessages, setQueuedMessages] = useState<QueuedComposerMessage[]>(initialQueuedMessages);
   const [draftInsert, setDraftInsert] = useState<{ text: string; seq: number } | null>(null);
   const [showTerminal, setShowTerminal] = useState(false);
@@ -169,6 +174,7 @@ export function ChatScreen({
     const conn = client.connectStream(sessionId, lastSeqRef.current, {
       onStatus: setStreamStatus,
       onSessionLost: () => {
+        setSubagents([]);
         runningRef.current = false;
         setRunning(false);
         setErrorBanner('Daemon restarted — go back and reopen the chat to resume.');
@@ -230,6 +236,10 @@ export function ChatScreen({
         if (ev.type === 'queue_updated') {
           queuedRef.current = ev.queue;
           setQueuedMessages(ev.queue);
+          return;
+        }
+        if (ev.type === 'subagents_updated') {
+          setSubagents(ev.subagents);
           return;
         }
         if (ev.type === 'status_change') {
@@ -507,6 +517,7 @@ export function ChatScreen({
       setStartingHere(false);
     }
   };
+  const hasRunningSubagents = subagents.some((a) => a.status === 'running');
   const showLimitBanner = Boolean(onHandoff) && !running && lastReplyHitUsageLimit(messages);
 
   const handleSend = async (text: string, images?: ImageAttachment[]) => {
@@ -749,7 +760,9 @@ export function ChatScreen({
                 onOpenLink={handleOpenLink}
               />
             ))}
-            {running && (
+            {hasRunningSubagents ? (
+              <SubagentsPanel subagents={subagents} />
+            ) : running && (
               <div className="inline-flex items-center gap-2.5 px-3.5 py-2 rounded-full bg-[#21201e] border border-white/[0.06] text-xs text-zinc-300">
                 <span className="inline-flex items-center gap-1">
                   <span className="w-1.5 h-1.5 rounded-full bg-[#d97757] animate-bounce [animation-delay:-0.3s]" />

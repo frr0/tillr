@@ -4,7 +4,8 @@ use crate::markdown::{MarkdownAction, render_markdown};
 use crate::protocol::{
     AgentType, ClaudePermissionMode, EffortLevel, ExtensionItem, ExtensionsResponse,
     MarkNotificationsReadRequest, MessagePart, MessageRole, ModelOption, SessionStatus,
-    ToolCallBlock, ToolStatus, UpdateEnergySettingsRequest, UpdateSessionRequest,
+    SubagentInfo, SubagentStatus, ToolCallBlock, ToolStatus, UpdateEnergySettingsRequest,
+    UpdateSessionRequest,
 };
 use crate::state::{
     ActiveSession, AgentFilter, Focus, HandoffStep, HelmApp, LaunchOptions, LaunchPreset,
@@ -1180,9 +1181,19 @@ fn draw_sidebar(app: &mut HelmApp, ui: &mut Ui) {
                         egui::FontId::proportional(10.5),
                         theme::TEXT_MUTED,
                     );
-                    let has_dot = conv.running || unread;
+                    let running = conv.running || conv.running_subagents > 0;
+                    let has_dot = running || unread;
                     let text_left = rect.left() + 34.0;
-                    let text_right = rect.right() - if has_dot { 22.0 } else { 8.0 };
+                    let sub_count = conv.running_subagents;
+                    let sub_galley = (sub_count > 0).then(|| {
+                        p.layout_no_wrap(
+                            sub_count.to_string(),
+                            egui::FontId::proportional(10.5),
+                            theme::TEXT_MUTED,
+                        )
+                    });
+                    let sub_w = sub_galley.as_ref().map_or(0.0, |g| g.size().x + 6.0);
+                    let text_right = rect.right() - if has_dot { 22.0 } else { 8.0 } - sub_w;
                     let text_rect = egui::Rect::from_min_max(
                         pos2(text_left, rect.top()),
                         pos2(text_right.max(text_left), rect.bottom()),
@@ -1225,11 +1236,18 @@ fn draw_sidebar(app: &mut HelmApp, ui: &mut Ui) {
                         mesh.indices.extend([i, i + 1, i + 2, i, i + 2, i + 3]);
                         p.add(egui::Shape::mesh(mesh));
                     }
+                    if let Some(g) = sub_galley {
+                        let pos = pos2(
+                            rect.right() - 20.0 - g.size().x,
+                            rect.center().y - g.size().y * 0.5,
+                        );
+                        p.galley(pos, g, theme::TEXT_MUTED);
+                    }
                     if has_dot {
                         p.circle_filled(
                             pos2(rect.right() - 12.0, rect.center().y),
                             4.0,
-                            if conv.running {
+                            if running {
                                 theme::EMERALD
                             } else {
                                 theme::ACCENT
@@ -1245,6 +1263,12 @@ fn draw_sidebar(app: &mut HelmApp, ui: &mut Ui) {
                 );
                 if let Some(t) = relative_time(&conv.updated_at) {
                     tip.push_str(&format!(" · {t}"));
+                }
+                if conv.running_subagents > 0 {
+                    tip.push_str(&format!(
+                        "\n{}",
+                        subagents_label(conv.running_subagents as usize)
+                    ));
                 }
                 let resp = resp.on_hover_text(tip);
                 if resp.hovered() {
@@ -1317,6 +1341,199 @@ fn draw_sidebar(app: &mut HelmApp, ui: &mut Ui) {
     if let Some(conv) = clicked_conv {
         app.open_conversation(&conv);
     }
+}
+
+/// "1 subagent working" / "N subagents working".
+fn subagents_label(running: usize) -> String {
+    if running == 1 {
+        "1 subagent working".to_string()
+    } else {
+        format!("{running} subagents working")
+    }
+}
+
+/// Elapsed time as `45s`, `3m 12s` or `1h 02m`.
+fn format_elapsed(secs: i64) -> String {
+    let secs = secs.max(0);
+    if secs < 60 {
+        format!("{secs}s")
+    } else if secs < 3600 {
+        format!("{}m {:02}s", secs / 60, secs % 60)
+    } else {
+        format!("{}h {:02}m", secs / 3600, (secs % 3600) / 60)
+    }
+}
+
+/// Seconds a subagent has been (or was) running; `now` is used while it is still running.
+fn subagent_elapsed_secs(a: &SubagentInfo, now: chrono::DateTime<chrono::Utc>) -> Option<i64> {
+    let start = chrono::DateTime::parse_from_rfc3339(&a.started_at).ok()?;
+    let end = match (a.status, a.ended_at.as_deref()) {
+        (SubagentStatus::Running, _) | (_, None) => now,
+        (_, Some(e)) => chrono::DateTime::parse_from_rfc3339(e)
+            .ok()?
+            .with_timezone(&chrono::Utc),
+    };
+    Some((end - start.with_timezone(&chrono::Utc)).num_seconds())
+}
+
+/// Collapsible panel listing background subagents, drawn in place of "Thinking...".
+fn draw_subagents_panel(ui: &mut Ui, agents: &[SubagentInfo], time_secs: f64) {
+    let running = agents
+        .iter()
+        .filter(|a| a.status == SubagentStatus::Running)
+        .count();
+    let open_id = ui.make_persistent_id("subagents_panel_open");
+    let open = ui.data_mut(|d| *d.get_temp_mut_or(open_id, true));
+    let now = chrono::Utc::now();
+    // Elapsed times are shown in whole seconds: refresh once a second while any agent runs.
+    ui.ctx()
+        .request_repaint_after(std::time::Duration::from_secs(1));
+    let font = egui::FontId::proportional(12.0);
+
+    egui::Frame::new()
+        .fill(theme::BG_SUBTLE)
+        .corner_radius(CornerRadius::same(theme::RADIUS_LG))
+        .inner_margin(Margin::symmetric(12, 7))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            let header = ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                icons::draw_icon(ui, 13.0, theme::ACCENT, |p, r, c| {
+                    icons::paint_spinner_arc(p, r, c, time_secs)
+                });
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(subagents_label(running))
+                            .size(12.5)
+                            .color(theme::TEXT_MUTED),
+                    )
+                    .truncate(),
+                );
+                ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                    icons::draw_icon(ui, 12.0, theme::TEXT_DIM, |p, r, c| {
+                        if open {
+                            icons::paint_chevron_up(p, r, c)
+                        } else {
+                            icons::paint_chevron_down(p, r, c)
+                        }
+                    });
+                });
+            });
+            let header_resp =
+                ui.interact(header.response.rect, open_id.with("header"), Sense::click());
+            if header_resp.hovered() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            }
+            if header_resp.clicked() {
+                ui.data_mut(|d| d.insert_temp(open_id, !open));
+            }
+            if !open {
+                return;
+            }
+            ui.add_space(4.0);
+            for a in agents {
+                let row_h = 18.0;
+                let (rect, resp) =
+                    ui.allocate_exact_size(vec2(ui.available_width(), row_h), Sense::hover());
+                let p = ui.painter_at(rect);
+                let icon_rect = egui::Rect::from_center_size(
+                    pos2(rect.left() + 13.0, rect.center().y),
+                    Vec2::splat(12.0),
+                );
+                match a.status {
+                    SubagentStatus::Running => {
+                        icons::paint_spinner_arc(&p, icon_rect, theme::ACCENT, time_secs)
+                    }
+                    SubagentStatus::Done => icons::paint_check(&p, icon_rect, theme::EMERALD_SOFT),
+                    SubagentStatus::Error => icons::paint_close(&p, icon_rect, theme::RED),
+                }
+                let time_text = subagent_elapsed_secs(a, now)
+                    .map(format_elapsed)
+                    .unwrap_or_default();
+                let time_galley = p.layout_no_wrap(time_text, font.clone(), theme::TEXT_DIM);
+                let time_w = time_galley.size().x;
+                p.galley(
+                    pos2(
+                        rect.right() - time_w,
+                        rect.center().y - time_galley.size().y * 0.5,
+                    ),
+                    time_galley,
+                    theme::TEXT_DIM,
+                );
+                let activity = match a.status {
+                    SubagentStatus::Error => Some("failed".to_string()),
+                    SubagentStatus::Done => Some("finished".to_string()),
+                    SubagentStatus::Running => a.activity.clone().filter(|s| !s.is_empty()),
+                };
+                let left = rect.left() + 26.0;
+                let avail = (rect.right() - time_w - 10.0 - left).max(0.0);
+                // Name gets up to 55% of the room, activity the rest.
+                let name_galley = p.layout_no_wrap(a.name.clone(), font.clone(), theme::TEXT_BODY);
+                let name_w = name_galley.size().x.min(avail * 0.55);
+                let name_rect =
+                    egui::Rect::from_min_size(pos2(left, rect.top()), vec2(name_w, row_h));
+                let ty = rect.center().y - name_galley.size().y * 0.5;
+                let truncated_name = elide_to_width(&p, &a.name, &font, name_w, theme::TEXT_BODY);
+                p.with_clip_rect(name_rect).galley(
+                    pos2(left, ty),
+                    truncated_name,
+                    theme::TEXT_BODY,
+                );
+                let mut activity_shown = String::new();
+                if let Some(act) = activity {
+                    let act_left = left + name_w + 12.0;
+                    let act_w = (rect.right() - time_w - 10.0 - act_left).max(0.0);
+                    if act_w > 12.0 {
+                        let color = if a.status == SubagentStatus::Error {
+                            theme::RED
+                        } else {
+                            theme::TEXT_MUTED
+                        };
+                        let g = elide_to_width(&p, &act, &font, act_w, color);
+                        p.with_clip_rect(egui::Rect::from_min_size(
+                            pos2(act_left, rect.top()),
+                            vec2(act_w, row_h),
+                        ))
+                        .galley(pos2(act_left, ty), g, color);
+                    }
+                    activity_shown = act;
+                }
+                let tip = if activity_shown.is_empty() {
+                    a.name.clone()
+                } else {
+                    format!("{}\n{}", a.name, activity_shown)
+                };
+                resp.on_hover_text(tip);
+            }
+        });
+}
+
+/// Lay out `text` on one line, ending with an ellipsis if it is wider than `max_w`.
+fn elide_to_width(
+    p: &egui::Painter,
+    text: &str,
+    font: &egui::FontId,
+    max_w: f32,
+    color: Color32,
+) -> std::sync::Arc<egui::Galley> {
+    let flat = text.replace('\n', " ");
+    let full = p.layout_no_wrap(flat.clone(), font.clone(), color);
+    if full.size().x <= max_w {
+        return full;
+    }
+    let chars: Vec<char> = flat.chars().collect();
+    let (mut lo, mut hi) = (0usize, chars.len());
+    while lo < hi {
+        let mid = (lo + hi).div_ceil(2);
+        let cand: String = chars[..mid].iter().collect::<String>() + "…";
+        if p.layout_no_wrap(cand, font.clone(), color).size().x <= max_w {
+            lo = mid;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    let cand: String = chars[..lo].iter().collect::<String>() + "…";
+    p.layout_no_wrap(cand, font.clone(), color)
 }
 
 /// Uppercase first letter of the project folder name for the sidebar badge ("?" if none).
@@ -2356,7 +2573,13 @@ fn draw_chat_messages(app: &mut HelmApp, ui: &mut Ui) {
                     ui.add_space(14.0);
                 }
 
-                if is_running {
+                let running_subagents = app
+                    .subagents
+                    .iter()
+                    .any(|a| a.status == SubagentStatus::Running);
+                if running_subagents {
+                    draw_subagents_panel(ui, &app.subagents, time_secs);
+                } else if is_running {
                     egui::Frame::new()
                         .fill(theme::BG_SUBTLE)
                         .corner_radius(CornerRadius::same(theme::RADIUS_LG))
@@ -9620,6 +9843,42 @@ fn draw_right_sidebar(app: &mut HelmApp, ui: &mut Ui) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn subagents_label_singular_and_plural() {
+        assert_eq!(super::subagents_label(1), "1 subagent working");
+        assert_eq!(super::subagents_label(2), "2 subagents working");
+    }
+
+    #[test]
+    fn format_elapsed_values() {
+        assert_eq!(super::format_elapsed(-5), "0s");
+        assert_eq!(super::format_elapsed(45), "45s");
+        assert_eq!(super::format_elapsed(192), "3m 12s");
+        assert_eq!(super::format_elapsed(3720), "1h 02m");
+    }
+
+    #[test]
+    fn subagent_elapsed_uses_end_when_finished() {
+        use crate::protocol::{SubagentInfo, SubagentStatus};
+        let now = chrono::DateTime::parse_from_rfc3339("2026-01-01T00:10:00Z")
+            .unwrap()
+            .with_timezone(&chrono::Utc);
+        let mut a = SubagentInfo {
+            id: "a".into(),
+            name: "n".into(),
+            status: SubagentStatus::Running,
+            activity: None,
+            started_at: "2026-01-01T00:00:00Z".into(),
+            ended_at: None,
+        };
+        assert_eq!(super::subagent_elapsed_secs(&a, now), Some(600));
+        a.status = SubagentStatus::Done;
+        a.ended_at = Some("2026-01-01T00:01:05Z".into());
+        assert_eq!(super::subagent_elapsed_secs(&a, now), Some(65));
+        a.started_at = "garbage".into();
+        assert_eq!(super::subagent_elapsed_secs(&a, now), None);
+    }
+
     use super::*;
 
     fn sample_session(agent: AgentType) -> ActiveSession {
