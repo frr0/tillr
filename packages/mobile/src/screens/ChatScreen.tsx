@@ -10,18 +10,28 @@ import type {
   SubagentInfo,
   TurnInterruption,
 } from '@shellgui/shared';
-import { ArrowLeft, ArrowRightLeft, Check, Copy, Plus, Terminal, WifiOff } from 'lucide-react';
+import {
+  ArrowLeft,
+  ArrowRightLeft,
+  Check,
+  Copy,
+  MoreVertical,
+  Plus,
+  Terminal,
+  WifiOff,
+} from 'lucide-react';
 import type { ShellGuiClient, StreamConnectionStatus } from '../api/client';
 import { MessageBubble, copyText, isLocalMarkdownLink } from '../components/MessageBubble';
 import { Composer, type ComposerDraft, type QueuedComposerMessage } from '../components/Composer';
 import { ChatSettingsBar } from '../components/ChatSettingsBar';
-import { ChatQuotaPill } from '../components/QuotaStrip';
+import { ChatQuotaSummary, QuotaDetailsSheet, hasChatQuota } from '../components/QuotaStrip';
+import { BottomSheet } from '../components/BottomSheet';
 import { QuickTerminalSheet } from '../components/QuickTerminalSheet';
 import { buildHandoffContext, buildHandoffPrompt, lastReplyHitUsageLimit } from '../handoff';
 import { HandoffSheet } from '../components/HandoffSheet';
 import { AgentIcon } from '../components/AgentIcon';
 import { agentMeta } from '../agents';
-import { HelmLogo } from '../components/HelmLogo';
+import { HelmMark } from '../components/HelmLogo';
 import { SubagentsPanel } from '../components/SubagentsPanel';
 import { InterruptedNotice, RESUME_PROMPT } from '../components/InterruptedNotice';
 
@@ -164,6 +174,8 @@ export function ChatScreen({
 }: ChatScreenProps) {
   const [messages, setMessages] = useState<ChatMessage[]>(initialMessages);
   const [copiedChat, setCopiedChat] = useState(false);
+  const [showMenu, setShowMenu] = useState(false);
+  const [showUsage, setShowUsage] = useState(false);
   const [running, setRunning] = useState(false);
   const runningRef = useRef(false);
   const [subagents, setSubagents] = useState<SubagentInfo[]>(initialSubagents ?? []);
@@ -579,6 +591,24 @@ export function ChatScreen({
       setStartingHere(false);
     }
   };
+  const copyChat = async () => {
+    const transcript = messages
+      .filter((m) => m.text.trim())
+      .map((m) => `## ${m.role === 'user' ? 'User' : 'Assistant'}\n\n${m.text.trim()}`)
+      .join('\n\n---\n\n');
+    if (!transcript) return;
+    await copyText(transcript);
+    setCopiedChat(true);
+    setTimeout(() => setCopiedChat(false), 1800);
+  };
+  const menuRowClass =
+    'w-full min-h-[52px] flex items-center gap-3 px-4 py-3 text-left text-sm font-medium text-zinc-100 hover:bg-white/[0.03] active:bg-white/[0.06] disabled:opacity-50 transition-colors';
+  /** Close the menu first so the next sheet takes over focus and Escape handling. */
+  const fromMenu = (action: () => void) => () => {
+    setShowMenu(false);
+    action();
+  };
+  const hasHandoffRow = Boolean(onHandoff) && messages.length > 0;
   const hasRunningSubagents = subagents.some((a) => a.status === 'running');
   const showLimitBanner = Boolean(onHandoff) && !running && lastReplyHitUsageLimit(messages);
 
@@ -701,7 +731,7 @@ export function ChatScreen({
             aria-label="Open chats"
             className="relative shrink-0 rounded-xl active:scale-95 transition-transform"
           >
-            <HelmLogo className="w-8 h-8" />
+            <HelmMark className="w-7 h-7 text-[#706F6B]" />
             {unreadCount > 0 && (
               <span
                 aria-label={`${unreadCount} unread chats`}
@@ -732,62 +762,18 @@ export function ChatScreen({
           </div>
           <h2 className="text-sm font-medium text-[#f4f3ee] truncate mt-0.5">{title}</h2>
         </div>
-        <ChatQuotaPill agent={agent} quota={quota} />
-        {messages.length > 0 && (
-          <button
-            type="button"
-            onClick={async () => {
-              const transcript = messages
-                .filter((m) => m.text.trim())
-                .map((m) => `## ${m.role === 'user' ? 'User' : 'Assistant'}\n\n${m.text.trim()}`)
-                .join('\n\n---\n\n');
-              if (!transcript) return;
-              await copyText(transcript);
-              setCopiedChat(true);
-              setTimeout(() => setCopiedChat(false), 1800);
-            }}
-            aria-label="Copy full conversation"
-            title="Copy full conversation"
-            className={`w-9 h-9 flex items-center justify-center rounded-full active:scale-95 transition-all shrink-0 ${
-              copiedChat
-                ? 'text-emerald-400 bg-emerald-500/15'
-                : 'text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.06]'
-            }`}
-          >
-            {copiedChat ? <Check className="w-4 h-4" /> : <Copy className="w-4 h-4" />}
-          </button>
-        )}
-        {onHandoff && messages.length > 0 && (
-          <button
-            type="button"
-            onClick={openHandoff}
-            disabled={handoffBusy}
-            aria-label="Continue with another subscription"
-            title="Out of credits? Continue with another subscription"
-            className="w-9 h-9 flex items-center justify-center rounded-full text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.06] active:scale-95 disabled:opacity-50 transition-all shrink-0"
-          >
-            <ArrowRightLeft className="w-4 h-4" />
-          </button>
-        )}
-        {onNewChatHere && (
-          <button
-            type="button"
-            onClick={() => void startNewChatHere()}
-            disabled={startingHere}
-            aria-label="New chat here"
-            title={`New chat in ${projectName}`}
-            className="w-9 h-9 flex items-center justify-center rounded-full text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.06] active:scale-95 disabled:opacity-50 transition-all shrink-0"
-          >
-            <Plus className="w-4 h-4" />
-          </button>
-        )}
         <button
           type="button"
-          onClick={() => setShowTerminal(true)}
-          aria-label="Open terminal"
-          className="w-9 h-9 flex items-center justify-center rounded-full text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.06] active:scale-95 transition-all shrink-0"
+          onClick={() => setShowMenu(true)}
+          aria-label="More options"
+          aria-haspopup="dialog"
+          aria-expanded={showMenu}
+          className="relative w-10 h-10 flex items-center justify-center rounded-full text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.06] active:scale-95 transition-all shrink-0"
         >
-          <Terminal className="w-4 h-4" />
+          <MoreVertical className="w-5 h-5" />
+          {copiedChat && (
+            <span className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-emerald-400" />
+          )}
         </button>
         <span
           title={streamStatus}
@@ -867,21 +853,6 @@ export function ChatScreen({
         </div>
       )}
 
-      <ChatSettingsBar
-        client={client}
-        sessionId={sessionId}
-        agent={agent}
-        initialModel={initialModel}
-        initialChrome={initialChrome}
-        initialEffort={initialEffort}
-        initialDisableSkills={initialDisableSkills}
-        initialSafeMode={initialSafeMode}
-        initialEnabledMcps={initialEnabledMcps}
-        disabled={running}
-        onError={setErrorBanner}
-        onSelectCommand={handleSelectCommand}
-      />
-
       {interrupted && !running && (
         <InterruptedNotice interruption={interrupted} busy={resuming} onResume={handleResume} />
       )}
@@ -898,7 +869,83 @@ export function ChatScreen({
         onInterruptSend={handleInterruptSend}
         onRemoveQueued={handleRemoveQueued}
         onStop={handleStop}
+        footer={
+          <ChatSettingsBar
+            client={client}
+            sessionId={sessionId}
+            agent={agent}
+            projectName={projectName}
+            initialModel={initialModel}
+            initialChrome={initialChrome}
+            initialEffort={initialEffort}
+            initialDisableSkills={initialDisableSkills}
+            initialSafeMode={initialSafeMode}
+            initialEnabledMcps={initialEnabledMcps}
+            disabled={running}
+            onError={setErrorBanner}
+            onSelectCommand={handleSelectCommand}
+          />
+        }
       />
+
+      <BottomSheet open={showMenu} onClose={() => setShowMenu(false)} title="Chat options">
+        <div className="-mx-5 -my-4 divide-y divide-white/[0.04]">
+          {hasChatQuota(agent, quota) && (
+            <button type="button" onClick={fromMenu(() => setShowUsage(true))} className={menuRowClass}>
+              <ChatQuotaSummary agent={agent} data={quota} />
+            </button>
+          )}
+          {messages.length > 0 && (
+            <button type="button" onClick={() => void copyChat()} className={menuRowClass}>
+              {copiedChat ? (
+                <Check className="w-5 h-5 text-emerald-400 shrink-0" />
+              ) : (
+                <Copy className="w-5 h-5 text-zinc-400 shrink-0" />
+              )}
+              <span className={copiedChat ? 'text-emerald-400' : ''}>
+                {copiedChat ? 'Copied' : 'Copy chat'}
+              </span>
+            </button>
+          )}
+          {hasHandoffRow && (
+            <button
+              type="button"
+              onClick={fromMenu(openHandoff)}
+              disabled={handoffBusy}
+              title="Out of credits? Continue with another subscription"
+              className={menuRowClass}
+            >
+              <ArrowRightLeft className="w-5 h-5 text-zinc-400 shrink-0" />
+              <span>Continue with…</span>
+            </button>
+          )}
+          {onNewChatHere && (
+            <button
+              type="button"
+              onClick={fromMenu(() => void startNewChatHere())}
+              disabled={startingHere}
+              title={`New chat in ${projectName}`}
+              className={menuRowClass}
+            >
+              <Plus className="w-5 h-5 text-zinc-400 shrink-0" />
+              <span>New chat here</span>
+            </button>
+          )}
+          <button type="button" onClick={fromMenu(() => setShowTerminal(true))} className={menuRowClass}>
+            <Terminal className="w-5 h-5 text-zinc-400 shrink-0" />
+            <span>Terminal</span>
+          </button>
+        </div>
+      </BottomSheet>
+
+      {hasChatQuota(agent, quota) && (
+        <QuotaDetailsSheet
+          open={showUsage}
+          onClose={() => setShowUsage(false)}
+          agent={agent}
+          data={quota}
+        />
+      )}
 
       <HandoffSheet
         open={handoffOpen}

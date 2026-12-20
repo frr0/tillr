@@ -24,13 +24,15 @@ describe('New chat here', () => {
         onNewChatHere={onNewChatHere}
       />,
     );
-    const button = screen.getByRole('button', { name: 'New chat here' });
-    fireEvent.click(button);
-    fireEvent.click(button);
+    fireEvent.click(screen.getByRole('button', { name: 'More options' }));
+    fireEvent.click(screen.getByRole('button', { name: 'New chat here' }));
+    // The menu closes on selection, so a second tap cannot start another chat.
+    expect(screen.queryByRole('button', { name: 'New chat here' })).not.toBeInTheDocument();
     expect(onNewChatHere).toHaveBeenCalledTimes(1);
 
     fail(new Error('too many sessions'));
     expect(await screen.findByText('too many sessions')).toBeInTheDocument();
-    await waitFor(() => expect(button).toBeEnabled());
+    fireEvent.click(screen.getByRole('button', { name: 'More options' }));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'New chat here' })).toBeEnabled());
   });
 });

@@ -34,7 +34,7 @@ import { ProjectFolderList } from '../components/ProjectFolderList';
 import { AgentIcon } from '../components/AgentIcon';
 import { AGENT_ORDER, agentMeta } from '../agents';
 import { Composer } from '../components/Composer';
-import { HelmLogo, HelmMark } from '../components/HelmLogo';
+import { HelmMark, HelmWordmark } from '../components/HelmLogo';
 import { HomeQuotaBar } from '../components/QuotaStrip';
 
 const CHIP =
@@ -295,7 +295,7 @@ export function NewChatPage({
           aria-label="Open chats"
           className="relative shrink-0 rounded-xl active:scale-95 transition-transform"
         >
-          <HelmLogo className="w-8 h-8" />
+          <HelmMark className="w-7 h-7 text-[#706F6B]" />
           {unreadCount > 0 && (
             <span
               aria-label={`${unreadCount} unread chats`}
@@ -328,9 +328,8 @@ export function NewChatPage({
       </header>
 
       <main className="flex-1 overflow-y-auto px-4 py-6 flex flex-col items-center justify-center gap-4">
-        <h1 className="flex items-center gap-2.5 text-[44px] leading-none font-semibold tracking-tight text-zinc-500">
-          <HelmMark className="h-[0.72em] w-auto shrink-0" />
-          <span>Helm</span>
+        <h1 className="text-[44px] leading-none">
+          <HelmWordmark />
         </h1>
         {error && (
           <div className="max-w-md rounded-xl bg-red-500/10 border border-red-500/20 px-3 py-1.5 text-xs text-red-300">

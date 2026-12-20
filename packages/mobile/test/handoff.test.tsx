@@ -125,7 +125,8 @@ describe('ChatScreen handoff', () => {
       />,
     );
 
-    fireEvent.click(screen.getByRole('button', { name: 'Continue with another subscription' }));
+    fireEvent.click(screen.getByRole('button', { name: 'More options' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Continue with…' }));
     // Opening only shows step 1; nothing is sent yet.
     expect(screen.getByRole('dialog')).toBeInTheDocument();
     expect(screen.getByText('Choose the harness that will continue this chat')).toBeInTheDocument();
@@ -191,9 +192,9 @@ describe('ChatScreen handoff', () => {
     expect(
       screen.getByText('claude seems to be out of credits. Continue this chat with another subscription?'),
     ).toBeInTheDocument();
-    const buttons = screen.getAllByRole('button', { name: 'Continue with another subscription' });
-    expect(buttons).toHaveLength(2); // header button + limit banner
-    fireEvent.click(buttons[1]);
+    // The header entry now lives in the overflow menu; only the banner button is visible.
+    expect(screen.queryByRole('button', { name: 'Continue with…' })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Continue with another subscription' }));
     expect(screen.getByRole('dialog')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /^Antigravity,/ })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /^OpenCode,/ })).toBeInTheDocument();
@@ -217,7 +218,8 @@ describe('ChatScreen handoff', () => {
       />,
     );
 
-    fireEvent.click(screen.getByRole('button', { name: 'Continue with another subscription' }));
+    fireEvent.click(screen.getByRole('button', { name: 'More options' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Continue with…' }));
     // From opencode the choices are agy and claude.
     expect(screen.getByRole('button', { name: /^Claude Code,/ })).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: /^Claude Code,/ }));
@@ -246,7 +248,8 @@ describe('ChatScreen handoff', () => {
       />,
     );
     expect(screen.queryByText(/out of credits\. Continue/i)).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: 'Continue with another subscription' }));
+    fireEvent.click(screen.getByRole('button', { name: 'More options' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Continue with…' }));
     fireEvent.click(screen.getByRole('button', { name: /^Claude Code,/ }));
     fireEvent.click(screen.getByRole('button', { name: 'Continue with Claude Code' }));
     expect(await screen.findByText('claude not installed')).toBeInTheDocument();

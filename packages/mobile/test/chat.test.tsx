@@ -102,7 +102,9 @@ describe('ChatScreen', () => {
     expect(copyBtn).toBeInTheDocument();
     expect(copyBtn.closest('pre')).toBeNull();
     expect(screen.getByRole('button', { name: /copy response/i })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /copy full conversation/i })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'More options' }));
+    expect(screen.getByRole('button', { name: 'Copy chat' })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }));
 
     // Tool card collapsed by default, expands on click
     expect(screen.queryByText('export const app = true;')).not.toBeInTheDocument();

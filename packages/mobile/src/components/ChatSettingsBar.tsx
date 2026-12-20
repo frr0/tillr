@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { createPortal } from 'react-dom';
 import type {
   AgentType,
   EffortLevel,
@@ -6,8 +7,10 @@ import type {
   ModelsResponse,
   UpdateSessionRequest,
 } from '@shellgui/shared';
-import { Check, ChevronDown, SlidersHorizontal, Terminal } from 'lucide-react';
+import { Check, ChevronDown, Folder, SlidersHorizontal, Terminal } from 'lucide-react';
 import type { ShellGuiClient } from '../api/client';
+import { agentMeta } from '../agents';
+import { AgentIcon } from './AgentIcon';
 import { cycleEffort, effortsFor } from '../effort';
 import { BottomSheet } from './BottomSheet';
 import {
@@ -20,12 +23,17 @@ import { derivePreset, OptionsSheet, type McpMode } from './OptionsSheet';
 
 export { COMMAND_GROUPS, CommandsSheet, QUICK_COMMANDS, type QuickCommand };
 
+const CHIP =
+  'rounded-full h-9 inline-flex items-center gap-1 px-2.5 text-xs font-medium transition-colors shrink-0';
+
 type SettingsSheet = 'models' | 'options' | 'commands';
 
 interface ChatSettingsBarProps {
   client: ShellGuiClient;
   sessionId: string;
   agent: AgentType;
+  /** Project name shown as an informational chip. */
+  projectName?: string;
   initialModel?: string;
   initialChrome: boolean;
   initialEffort?: EffortLevel;
@@ -42,6 +50,7 @@ export function ChatSettingsBar({
   client,
   sessionId,
   agent,
+  projectName,
   initialModel,
   initialChrome,
   initialEffort,
@@ -238,16 +247,34 @@ export function ChatSettingsBar({
       : 'Options';
 
   return (
-    <div className="flex items-center gap-1.5 px-3 py-2 bg-[#171715]">
+    <div className="flex flex-wrap items-center gap-x-1 gap-y-0.5">
+      {projectName && (
+        <span
+          title={projectName}
+          className={`${CHIP} max-w-[8rem] min-w-0 text-zinc-300`}
+        >
+          <Folder className="w-3.5 h-3.5 text-[#d97757] shrink-0" />
+          <span className="truncate">{projectName}</span>
+        </span>
+      )}
+      <span
+        role="img"
+        aria-label={`Agent: ${agent}`}
+        title={agentMeta(agent).label}
+        className={`w-9 h-9 inline-flex items-center justify-center shrink-0 rounded-full ${agentMeta(agent).chipActive}`}
+      >
+        <AgentIcon agent={agent} className="w-3.5 h-3.5" />
+      </span>
+
       <button
         type="button"
         onClick={openModels}
         disabled={locked}
         aria-label={`Model: ${modelLabel}`}
-        className={`flex-1 min-w-0 h-9 inline-flex items-center justify-between gap-1.5 rounded-full px-3 text-xs font-medium border transition-colors disabled:opacity-50 ${
+        className={`${CHIP} max-w-[9rem] disabled:opacity-50 ${
           model
-            ? 'bg-[#d97757]/12 border-[#d97757]/55 text-[#f4f3ee]'
-            : 'bg-[#21201e] border-white/[0.08] text-zinc-300 hover:text-zinc-100'
+            ? 'bg-[#d97757]/12 text-[#f4f3ee]'
+            : 'text-zinc-400 hover:bg-white/[0.06] hover:text-zinc-100'
         }`}
       >
         <span className="truncate">{modelLabel}</span>
@@ -259,10 +286,10 @@ export function ChatSettingsBar({
         onClick={() => void openOptions()}
         disabled={locked}
         aria-label={optionsAriaLabel}
-        className={`shrink-0 h-9 inline-flex items-center gap-1 rounded-full border px-2.5 text-xs font-medium transition-colors disabled:opacity-50 ${
+        className={`${CHIP} disabled:opacity-50 ${
           activeSheet === 'options' || overrideCount > 0
-            ? 'bg-[#d97757]/12 border-[#d97757]/55 text-[#e8967a]'
-            : 'bg-[#21201e] border-white/[0.08] text-zinc-300 hover:text-zinc-100'
+            ? 'bg-[#d97757]/12 text-[#e8967a]'
+            : 'text-zinc-400 hover:bg-white/[0.06] hover:text-zinc-100'
         }`}
       >
         <SlidersHorizontal className="w-3.5 h-3.5 shrink-0" />
@@ -282,10 +309,10 @@ export function ChatSettingsBar({
             setActiveSheet('commands');
           }}
           aria-label="Commands"
-          className={`shrink-0 h-9 inline-flex items-center gap-1 rounded-full border px-2.5 text-xs font-medium transition-colors ${
+          className={`${CHIP} ${
             activeSheet === 'commands'
-              ? 'bg-[#d97757]/12 border-[#d97757]/55 text-[#e8967a]'
-              : 'bg-[#21201e] border-white/[0.08] text-zinc-300 hover:text-zinc-100'
+              ? 'bg-[#d97757]/12 text-[#e8967a]'
+              : 'text-zinc-400 hover:bg-white/[0.06] hover:text-zinc-100'
           }`}
         >
           <Terminal className="w-3.5 h-3.5 shrink-0 opacity-80" />
@@ -293,6 +320,9 @@ export function ChatSettingsBar({
         </button>
       )}
 
+      {/* Sheets are portaled: the Composer has a backdrop-filter that would trap position: fixed. */}
+      {createPortal(
+        <>
       <BottomSheet
         open={activeSheet === 'models'}
         onClose={closeSheet}
@@ -396,6 +426,9 @@ export function ChatSettingsBar({
           agent={agent}
           onSelectCommand={onSelectCommand}
         />
+      )}
+        </>,
+        document.body,
       )}
     </div>
   );
