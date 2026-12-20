@@ -3570,7 +3570,7 @@ fn draw_composer_controls(app: &mut HelmApp, ui: &mut Ui, chat: bool) {
         *w = ui
             .ctx()
             .data(|d| d.get_temp::<f32>(id))
-            .unwrap_or([110.0, 112.0, 110.0, 90.0, 100.0, 28.0][i]);
+            .unwrap_or([110.0, 190.0, 110.0, 90.0, 100.0, 28.0][i]);
     }
     let mut rows: Vec<Vec<usize>> = vec![Vec::new()];
     let mut used = 0.0_f32;
@@ -3612,6 +3612,36 @@ fn draw_composer_controls(app: &mut HelmApp, ui: &mut Ui, chat: bool) {
     };
 
     let mut launch_empty_agent: Option<AgentType> = None;
+    let mut suppress_chip_clicks = false;
+    if !chat {
+        let anchor_id = ui.make_persistent_id("home_agent_dblclick_anchor");
+        let anchor = ui
+            .ctx()
+            .data(|d| d.get_temp::<PendingAgentDblClick>(anchor_id));
+        let (now, pointer_pos, is_primary_dblclick) = ui.input(|i| {
+            (
+                i.time,
+                i.pointer.latest_pos(),
+                i.pointer
+                    .button_double_clicked(egui::PointerButton::Primary),
+            )
+        });
+        match check_home_agent_dblclick_anchor(anchor, now, pointer_pos, is_primary_dblclick) {
+            AnchorCheck::Matched(ag) => {
+                ui.ctx().data_mut(|d| {
+                    d.remove::<PendingAgentDblClick>(anchor_id);
+                });
+                launch_empty_agent = Some(ag);
+                suppress_chip_clicks = true;
+            }
+            AnchorCheck::Clear => {
+                ui.ctx().data_mut(|d| {
+                    d.remove::<PendingAgentDblClick>(anchor_id);
+                });
+            }
+            AnchorCheck::Keep => {}
+        }
+    }
     let mut open_model_picker = false;
     let mut clear_launch_model = false;
     let max_label_w = (avail_w - 60.0).clamp(40.0, 130.0);
@@ -3662,7 +3692,12 @@ fn draw_composer_controls(app: &mut HelmApp, ui: &mut Ui, chat: bool) {
                         .0
                         .rect
                     }
-                    (CHIP_AGENT, None) => draw_home_agent_toggle(app, ui, &mut launch_empty_agent),
+                    (CHIP_AGENT, None) => draw_home_agent_toggle(
+                        app,
+                        ui,
+                        &mut launch_empty_agent,
+                        suppress_chip_clicks,
+                    ),
                     (CHIP_MODEL, Some(s)) => {
                         let (resp, _) = home_chip(
                             ui,
@@ -3682,7 +3717,7 @@ fn draw_composer_controls(app: &mut HelmApp, ui: &mut Ui, chat: bool) {
                                 "Switch model (m / Ctrl+M)"
                             },
                         );
-                        if kind == ChipKind::Menu && resp.clicked() {
+                        if !suppress_chip_clicks && kind == ChipKind::Menu && resp.clicked() {
                             open_model_picker = true;
                         }
                         resp.rect
@@ -3718,7 +3753,7 @@ fn draw_composer_controls(app: &mut HelmApp, ui: &mut Ui, chat: bool) {
                                 }
                             },
                         );
-                        if kind == ChipKind::Menu && resp.clicked() {
+                        if !suppress_chip_clicks && kind == ChipKind::Menu && resp.clicked() {
                             app.open_options_modal(!chat);
                         }
                         resp.rect
@@ -3739,7 +3774,7 @@ fn draw_composer_controls(app: &mut HelmApp, ui: &mut Ui, chat: bool) {
                             kind,
                             "Quick CLI commands",
                         );
-                        if resp.clicked() {
+                        if !suppress_chip_clicks && resp.clicked() {
                             app.open_commands_modal(!chat);
                         }
                         resp.rect
@@ -3754,7 +3789,10 @@ fn draw_composer_controls(app: &mut HelmApp, ui: &mut Ui, chat: bool) {
                             theme::SKY.gamma_multiply(0.85),
                             theme::SKY,
                         );
-                        if resp.clicked() && !app.paste_image_from_clipboard() {
+                        if !suppress_chip_clicks
+                            && resp.clicked()
+                            && !app.paste_image_from_clipboard()
+                        {
                             app.status_text = "No image in clipboard".to_string();
                         }
                         resp.rect
@@ -3774,11 +3812,11 @@ fn draw_composer_controls(app: &mut HelmApp, ui: &mut Ui, chat: bool) {
         }
     }
 
-    if clear_launch_model {
+    if !suppress_chip_clicks && clear_launch_model {
         app.launch_opts
             .set_model_for(app.home_agent, None, None, None);
     }
-    if open_model_picker {
+    if !suppress_chip_clicks && open_model_picker {
         if chat {
             app.open_model_picker();
         } else {
@@ -4013,29 +4051,63 @@ fn home_agent_pill_style(
     }
 }
 
+const HOME_AGENT_DBLCLICK_DELAY: f64 = 0.3;
+const HOME_AGENT_DBLCLICK_MAX_DIST: f32 = 6.0;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct PendingAgentDblClick {
+    agent: AgentType,
+    pos: egui::Pos2,
+    time: f64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AnchorCheck {
+    Matched(AgentType),
+    Clear,
+    Keep,
+}
+
+fn check_home_agent_dblclick_anchor(
+    anchor: Option<PendingAgentDblClick>,
+    now: f64,
+    pointer_pos: Option<egui::Pos2>,
+    is_primary_dblclick: bool,
+) -> AnchorCheck {
+    let Some(a) = anchor else {
+        return AnchorCheck::Keep;
+    };
+    if now - a.time > HOME_AGENT_DBLCLICK_DELAY {
+        return AnchorCheck::Clear;
+    }
+    if let Some(p) = pointer_pos {
+        if p.distance(a.pos) > HOME_AGENT_DBLCLICK_MAX_DIST {
+            return AnchorCheck::Clear;
+        }
+        if is_primary_dblclick {
+            return AnchorCheck::Matched(a.agent);
+        }
+    }
+    AnchorCheck::Keep
+}
+
 /// Agent segmented control of the home controls. Double-click launches an empty chat.
 fn draw_home_agent_toggle(
     app: &mut HelmApp,
     ui: &mut Ui,
     launch_empty_agent: &mut Option<AgentType>,
+    suppress_clicks: bool,
 ) -> egui::Rect {
     let fmt_pct = |v: Option<f64>| v.map(|x| format!("{x:.0}%")).unwrap_or_else(|| "--".into());
+    let anchor_id = ui.make_persistent_id("home_agent_dblclick_anchor");
     egui::Frame::new()
         .corner_radius(CornerRadius::same(theme::RADIUS_MD))
         .show(ui, |ui| {
             // Start the row as tall as a segment, otherwise it overflows downwards.
-            ui.spacing_mut().interact_size.y = 24.0;
+            ui.spacing_mut().interact_size.y = 26.0;
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 3.0;
-                for (idx, ag) in [
-                    AgentType::Agy,
-                    AgentType::Claude,
-                    AgentType::Opencode,
-                    AgentType::Codex,
-                ]
-                .into_iter()
-                .enumerate()
-                {
+                for (idx, ag) in AGENT_ORDER.into_iter().enumerate() {
                     let (_, sub, accent, bg) = agent_meta(ag);
                     let selected = app.home_agent == ag;
                     let seg_id = ui.make_persistent_id(format!("launch_agent_seg_{idx}"));
@@ -4064,7 +4136,7 @@ fn draw_home_agent_toggle(
 
                     let style = home_agent_pill_style(accent, bg, selected, hovered);
                     let margin = if style.show_label {
-                        Margin::symmetric(8, 4)
+                        Margin::symmetric(8, 3)
                     } else {
                         Margin::symmetric(7, 4)
                     };
@@ -4074,23 +4146,22 @@ fn draw_home_agent_toggle(
                         .corner_radius(CornerRadius::same(theme::RADIUS_PILL))
                         .inner_margin(margin)
                         .show(ui, |ui| {
-                            ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing.x = 5.0;
-                                icons::draw_icon(ui, 14.0, style.icon_color, |p, r, c| {
-                                    icons::paint_agent_logo(ag, p, r, c);
-                                });
-                                if style.show_label {
-                                    ui.add(
-                                        egui::Label::new(
-                                            RichText::new(home_agent_short_label(ag))
-                                                .size(11.5)
-                                                .strong()
-                                                .color(accent),
-                                        )
-                                        .selectable(false),
-                                    );
-                                }
+                            ui.spacing_mut().item_spacing.x = 5.0;
+                            icons::draw_icon(ui, 14.0, style.icon_color, |p, r, c| {
+                                icons::paint_agent_logo(ag, p, r, c);
                             });
+                            if style.show_label {
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(home_agent_short_label(ag))
+                                            .size(11.5)
+                                            .strong()
+                                            .color(accent),
+                                    )
+                                    .extend()
+                                    .selectable(false),
+                                );
+                            }
                         })
                         .response
                         .interact(Sense::click())
@@ -4101,11 +4172,34 @@ fn draw_home_agent_toggle(
                     if resp.hovered() {
                         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                     }
-                    if resp.double_clicked() {
-                        *launch_empty_agent = Some(ag);
-                    } else if resp.clicked() {
-                        app.home_agent = ag;
-                        app.focus_composer = true;
+                    if !suppress_clicks {
+                        if resp.double_clicked() {
+                            ui.ctx().data_mut(|d| {
+                                d.remove::<PendingAgentDblClick>(anchor_id);
+                            });
+                            *launch_empty_agent = Some(ag);
+                        } else if resp.clicked() {
+                            if app.home_agent != ag {
+                                if let Some(pos) = resp
+                                    .interact_pointer_pos()
+                                    .or_else(|| ui.input(|i| i.pointer.latest_pos()))
+                                {
+                                    let now = ui.input(|i| i.time);
+                                    ui.ctx().data_mut(|d| {
+                                        d.insert_temp(
+                                            anchor_id,
+                                            PendingAgentDblClick {
+                                                agent: ag,
+                                                pos,
+                                                time: now,
+                                            },
+                                        );
+                                    });
+                                }
+                            }
+                            app.home_agent = ag;
+                            app.focus_composer = true;
+                        }
                     }
                 }
             });
@@ -4680,14 +4774,14 @@ fn draw_status_bar(app: &mut HelmApp, ui: &mut Ui) {
             );
             let pal_resp = ui
                 .add(
-                    egui::Label::new(RichText::new("Ctrl+K Palette").size(10.8).color(
+                    egui::Button::new(RichText::new("Ctrl+K Palette").size(10.8).color(
                         if pal_hovered {
                             theme::TEXT_PRIMARY
                         } else {
                             theme::TEXT_MUTED
                         },
                     ))
-                    .sense(Sense::click()),
+                    .frame(false),
                 )
                 .on_hover_text("Open Command Palette (Ctrl+K / Ctrl+P)");
             ui.ctx().data_mut(|d| d.insert_temp(pal_id, pal_resp.rect));
@@ -11039,5 +11133,40 @@ mod tests {
         assert_eq!(home_agent_short_label(AgentType::Claude), "Claude");
         assert_eq!(home_agent_short_label(AgentType::Opencode), "OpenCode");
         assert_eq!(home_agent_short_label(AgentType::Codex), "Codex");
+    }
+
+    #[test]
+    fn home_agent_dblclick_anchor_handles_match_expiry_and_movement() {
+        let anchor = Some(PendingAgentDblClick {
+            agent: AgentType::Claude,
+            pos: egui::pos2(100.0, 200.0),
+            time: 10.0,
+        });
+
+        // No anchor -> Keep.
+        assert_eq!(
+            check_home_agent_dblclick_anchor(None, 10.1, Some(egui::pos2(100.0, 200.0)), true),
+            AnchorCheck::Keep
+        );
+        // Single click within delay and distance -> Keep.
+        assert_eq!(
+            check_home_agent_dblclick_anchor(anchor, 10.1, Some(egui::pos2(103.0, 204.0)), false),
+            AnchorCheck::Keep
+        );
+        // Double-click within delay and distance -> Matched(Claude).
+        assert_eq!(
+            check_home_agent_dblclick_anchor(anchor, 10.2, Some(egui::pos2(103.0, 204.0)), true),
+            AnchorCheck::Matched(AgentType::Claude)
+        );
+        // Expired delay -> Clear.
+        assert_eq!(
+            check_home_agent_dblclick_anchor(anchor, 10.4, Some(egui::pos2(100.0, 200.0)), true),
+            AnchorCheck::Clear
+        );
+        // Pointer moved > 6px -> Clear.
+        assert_eq!(
+            check_home_agent_dblclick_anchor(anchor, 10.1, Some(egui::pos2(107.0, 200.0)), true),
+            AnchorCheck::Clear
+        );
     }
 }
