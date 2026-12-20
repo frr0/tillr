@@ -34,15 +34,16 @@ function StatusIcon({ status }: { status: SubagentInfo['status'] }) {
 /** Replaces the "Thinking..." pill while background subagents are running. */
 export function SubagentsPanel({ subagents }: { subagents: SubagentInfo[] }) {
   const runningCount = subagents.filter((a) => a.status === 'running').length;
+  const hasRunning = runningCount > 0;
   const [expanded, setExpanded] = useState(() => typeof window === 'undefined' || window.innerWidth >= 640);
   const [now, setNow] = useState(() => Date.now());
 
   useEffect(() => {
-    if (runningCount === 0) return;
+    if (!hasRunning) return;
     setNow(Date.now());
     const timer = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(timer);
-  }, [runningCount > 0]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [hasRunning]);
 
   const listId = 'subagents-list';
   return (

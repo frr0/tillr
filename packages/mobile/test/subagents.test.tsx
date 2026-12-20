@@ -97,7 +97,8 @@ function setupChat(initialSubagents?: SubagentInfo[]) {
   let seq = 0;
   const emit = (event: SequencedEvent['event']) =>
     act(() => handlers?.onEvent({ seq: ++seq, timestamp: T0, event }));
-  return { view, ui, emit };
+  const loseSession = () => act(() => handlers?.onSessionLost?.());
+  return { view, ui, emit, loseSession };
 }
 
 describe('ChatScreen subagents', () => {
@@ -113,6 +114,13 @@ describe('ChatScreen subagents', () => {
     emit({ type: 'subagents_updated', subagents: [] });
     expect(screen.queryByRole('button', { name: /subagents? working/ })).not.toBeInTheDocument();
     expect(screen.getByText(/thinking\.\.\./i)).toBeInTheDocument();
+  });
+
+  it('removes the panel when the session is lost, e.g. after a daemon restart', () => {
+    const { loseSession } = setupChat([agent({})]);
+    expect(screen.getByRole('button', { name: /1 subagent working/ })).toBeInTheDocument();
+    loseSession();
+    expect(screen.queryByRole('button', { name: /subagents? working/ })).not.toBeInTheDocument();
   });
 
   it('initialises from the session response, does not add messages, and resets on another chat', () => {

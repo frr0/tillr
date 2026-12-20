@@ -462,7 +462,7 @@ export function App() {
         initialMessages: history,
         initialSinceSeq: session.resumeFromSeq ?? 0,
         initialQueuedMessages: session.queuedMessages,
-            initialSubagents: session.subagents,
+        initialSubagents: session.subagents,
         model: session.model,
         chrome: session.chrome,
         effort: session.effort,

@@ -1181,13 +1181,10 @@ fn draw_sidebar(app: &mut HelmApp, ui: &mut Ui) {
                         egui::FontId::proportional(10.5),
                         theme::TEXT_MUTED,
                     );
-                    let has_dot = conv.running || unread;
+                    let running = conv.running || conv.running_subagents > 0;
+                    let has_dot = running || unread;
                     let text_left = rect.left() + 34.0;
-                    let sub_count = if conv.running {
-                        conv.running_subagents
-                    } else {
-                        0
-                    };
+                    let sub_count = conv.running_subagents;
                     let sub_galley = (sub_count > 0).then(|| {
                         p.layout_no_wrap(
                             sub_count.to_string(),
@@ -1250,7 +1247,7 @@ fn draw_sidebar(app: &mut HelmApp, ui: &mut Ui) {
                         p.circle_filled(
                             pos2(rect.right() - 12.0, rect.center().y),
                             4.0,
-                            if conv.running {
+                            if running {
                                 theme::EMERALD
                             } else {
                                 theme::ACCENT
@@ -1267,7 +1264,7 @@ fn draw_sidebar(app: &mut HelmApp, ui: &mut Ui) {
                 if let Some(t) = relative_time(&conv.updated_at) {
                     tip.push_str(&format!(" · {t}"));
                 }
-                if conv.running && conv.running_subagents > 0 {
+                if conv.running_subagents > 0 {
                     tip.push_str(&format!(
                         "\n{}",
                         subagents_label(conv.running_subagents as usize)

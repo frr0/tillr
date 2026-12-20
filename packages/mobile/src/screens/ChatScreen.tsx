@@ -174,6 +174,7 @@ export function ChatScreen({
     const conn = client.connectStream(sessionId, lastSeqRef.current, {
       onStatus: setStreamStatus,
       onSessionLost: () => {
+        setSubagents([]);
         runningRef.current = false;
         setRunning(false);
         setErrorBanner('Daemon restarted — go back and reopen the chat to resume.');

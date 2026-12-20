@@ -85,6 +85,7 @@ export class SubagentTracker {
   /** The process is gone: no agent can be running. Clears timers. */
   clear(): void {
     this.cancelTimer();
+    this.backgroundIds.clear();
     if (this.list.length === 0) return;
     this.list = [];
     this.flush();

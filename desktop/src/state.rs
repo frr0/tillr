@@ -2897,6 +2897,7 @@ impl HelmApp {
                         s.status = SessionStatus::Idle;
                     }
                     settle_running_tool_calls(&mut self.messages, ToolStatus::Done);
+                    self.subagents.clear();
                 }
             }
         }
@@ -4514,6 +4515,13 @@ mod tests {
         assert!(app.subagents.is_empty());
 
         send(&mut app, 5, vec![sub("d", SubagentStatus::Running)]);
+        app.handle_stream_signal(StreamSignal::Disconnected {
+            session_id: "s1".into(),
+            reason: "daemon restarted".into(),
+        });
+        assert!(app.subagents.is_empty());
+
+        send(&mut app, 6, vec![sub("e", SubagentStatus::Running)]);
         app.new_chat_here();
         assert!(app.subagents.is_empty());
     }
