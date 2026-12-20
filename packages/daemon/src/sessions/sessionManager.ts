@@ -10,6 +10,7 @@ import type {
   InterruptSendResponse,
   QueuedMessage,
   SubagentInfo,
+  TurnInterruption,
   RemoveQueuedResponse,
   SequencedEvent,
   SessionSettingsResponse,
@@ -19,6 +20,7 @@ import type {
 import type { AgentAdapter, AgentProcess } from '../adapters/types.js';
 import type { ChromeChatStore } from '../chromeChats.js';
 import { validateProjectCwd } from '../projects.js';
+import type { TurnStore } from '../turnStore.js';
 
 export interface SessionEventContext {
   sessionId: string;
@@ -62,6 +64,12 @@ interface ManagedSession {
   listeners: Set<(ev: SequencedEvent) => void>;
   warnedIdleEventTypes: Set<string>;
   lastActivityAt: number;
+  /** A turn is running and has not completed, been cancelled or been reported as failed. */
+  turnOpen: boolean;
+  /** Error events seen since the turn started. */
+  turnErrors: number;
+  /** Conversation id the open turn is recorded under in the turn store. */
+  turnRecordedId?: string;
 }
 
 export interface SessionManagerOptions {
@@ -77,6 +85,8 @@ export interface SessionManagerOptions {
   maxRunningProcesses?: number;
   /** Optional: remembers which Claude conversations have Chrome on. Nothing is persisted without it. */
   chromeStore?: Pick<ChromeChatStore, 'has' | 'set'>;
+  /** Optional: remembers turns in flight, so a daemon restart can report them as interrupted. */
+  turnStore?: Pick<TurnStore, 'list' | 'update'>;
 }
 
 export class SessionNotFoundError extends Error {
@@ -117,6 +127,11 @@ export class SessionManager {
   private readonly pruneTimer: ReturnType<typeof setInterval>;
   private readonly eventHooks = new Set<SessionEventHook>();
   private readonly chromeStore?: Pick<ChromeChatStore, 'has' | 'set'>;
+  private readonly turnStore?: Pick<TurnStore, 'list' | 'update'>;
+  /** Interrupted turns by agent + conversation id, until a new turn starts. */
+  private readonly interruptions = new Map<string, TurnInterruption>();
+  private readonly storeReady: Promise<void>;
+  private shuttingDown = false;
 
   constructor(
     private readonly adapters: Record<AgentType, AgentAdapter>,
@@ -131,8 +146,72 @@ export class SessionManager {
     this.idleTtlMs = options.idleTtlMs ?? 6 * 60 * 60 * 1000;
     this.maxRunningProcesses = options.maxRunningProcesses ?? 10;
     this.chromeStore = options.chromeStore;
+    this.turnStore = options.turnStore;
+    this.storeReady = this.loadTurnStore();
     this.pruneTimer = setInterval(() => this.pruneIdleSessions(), 10 * 60 * 1000);
     this.pruneTimer.unref?.();
+  }
+
+  private static turnKey(agent: AgentType, conversationId: string): string {
+    return `${agent}:${conversationId}`;
+  }
+
+  /** Turns left in flight by a previous daemon run were cut off by its death. */
+  private async loadTurnStore(): Promise<void> {
+    if (!this.turnStore) return;
+    try {
+      for (const rec of await this.turnStore.list()) {
+        const interruption: TurnInterruption =
+          rec.state === 'interrupted' && rec.reason
+            ? { reason: rec.reason, at: rec.at }
+            : { reason: 'daemon_restart', at: rec.at };
+        this.interruptions.set(SessionManager.turnKey(rec.agent, rec.conversationId), interruption);
+      }
+    } catch (err) {
+      console.warn('[turns] could not read stored turns:', (err as Error).message);
+    }
+  }
+
+  private saveTurn(
+    agent: AgentType,
+    conversationId: string,
+    record: Parameters<NonNullable<typeof this.turnStore>['update']>[2],
+  ): void {
+    this.turnStore?.update(agent, conversationId, record).catch((err) => {
+      console.warn('[turns] could not save turn state:', (err as Error).message);
+    });
+  }
+
+  /** Records the open turn once its conversation id is known (it may arrive mid-turn). */
+  private recordTurn(session: ManagedSession): void {
+    const id = session.conversationId;
+    if (!this.turnStore || !session.turnOpen || !id || session.turnRecordedId === id) return;
+    session.turnRecordedId = id;
+    this.saveTurn(session.agent, id, {
+      agent: session.agent,
+      conversationId: id,
+      state: 'in_flight',
+      at: new Date().toISOString(),
+    });
+  }
+
+  private beginTurn(session: ManagedSession): void {
+    session.turnOpen = true;
+    session.turnErrors = 0;
+    session.turnRecordedId = undefined;
+    if (session.conversationId) {
+      this.interruptions.delete(SessionManager.turnKey(session.agent, session.conversationId));
+    }
+    this.recordTurn(session);
+  }
+
+  /** The turn finished, failed with an agent error or was cancelled on purpose: nothing to report. */
+  private endTurn(session: ManagedSession): void {
+    const wasOpen = session.turnOpen;
+    session.turnOpen = false;
+    const id = session.turnRecordedId;
+    session.turnRecordedId = undefined;
+    if (wasOpen && id) this.saveTurn(session.agent, id, null);
   }
 
   addEventHook(hook: SessionEventHook): () => void {
@@ -177,6 +256,7 @@ export class SessionManager {
 
   async createSession(req: CreateSessionRequest): Promise<CreateSessionResponse> {
     const validCwd = await validateProjectCwd(req.cwd, this.projectsRoot, this.generalDir);
+    await this.storeReady;
     // Loaded before the re-attach lookup: no await may sit between that lookup and sessions.set.
     let storedChrome = false;
     if (
@@ -217,6 +297,7 @@ export class SessionManager {
             enabledMcps: existing.enabledMcps,
             queuedMessages: this.cloneQueue(existing),
             subagents: existing.subagents.map((a) => ({ ...a })),
+            ...this.interruptedFor(existing.agent, existing.conversationId, existing.status),
           };
         }
       }
@@ -248,6 +329,8 @@ export class SessionManager {
       listeners: new Set(),
       warnedIdleEventTypes: new Set(),
       lastActivityAt: Date.now(),
+      turnOpen: false,
+      turnErrors: 0,
     };
 
     this.sessions.set(sessionId, session);
@@ -270,7 +353,18 @@ export class SessionManager {
       enabledMcps: session.enabledMcps,
       queuedMessages: [],
       subagents: [],
+      ...this.interruptedFor(session.agent, session.conversationId, session.status),
     };
+  }
+
+  private interruptedFor(
+    agent: AgentType,
+    conversationId: string | undefined,
+    status: 'running' | 'idle',
+  ): { interrupted?: TurnInterruption } {
+    if (!conversationId || status === 'running') return {};
+    const found = this.interruptions.get(SessionManager.turnKey(agent, conversationId));
+    return found ? { interrupted: { ...found } } : {};
   }
 
   private ensureProcess(session: ManagedSession): AgentProcess {
@@ -305,13 +399,16 @@ export class SessionManager {
         // user_message, so a client reopening now replays from there without duplicating history.
         if (ev.status === session.status) return;
         session.status = ev.status;
+        if (ev.status === 'running') this.beginTurn(session);
       }
+      if (ev.type === 'error') session.turnErrors++;
       if (ev.type === 'subagents_updated') {
         session.subagents = ev.subagents.map((a) => ({ ...a }));
       }
       if (ev.type === 'session_started' && ev.conversationId) {
         session.conversationId = ev.conversationId;
         this.syncChrome(session);
+        this.recordTurn(session);
       }
       if (ev.type === 'turn_complete') {
         if (session.status !== 'running') {
@@ -324,6 +421,7 @@ export class SessionManager {
           this.syncChrome(session);
         }
         session.status = 'idle';
+        this.endTurn(session);
       } else if (ev.type === 'user_message') {
         console.warn(`[stream] ${session.sessionId}: unexpected user_message from adapter`);
       } else if (
@@ -343,7 +441,7 @@ export class SessionManager {
       }
     });
 
-    proc.onExit(() => {
+    proc.onExit((_code, signal, syntheticError) => {
       const killTimer = this.killTimers.get(proc);
       if (killTimer) {
         clearTimeout(killTimer);
@@ -356,12 +454,40 @@ export class SessionManager {
         if (session.status === 'running') {
           session.status = 'idle';
           this.pushEvent(session, { type: 'status_change', status: 'idle' });
+          const agentErrors = session.turnErrors - (syntheticError ? 1 : 0);
+          // Queued messages start a new turn right away, so there is nothing to resume.
+          const interrupted =
+            !this.shuttingDown &&
+            session.turnOpen &&
+            session.queue.length === 0 &&
+            (agentErrors <= 0 || signal !== null);
+          if (interrupted && session.conversationId) {
+            this.recordInterruption(session);
+          } else if (!this.shuttingDown) {
+            this.endTurn(session);
+          }
           this.dispatchNextQueued(session);
         }
       }
     });
 
     return proc;
+  }
+
+  private recordInterruption(session: ManagedSession): void {
+    const id = session.conversationId!;
+    const interruption: TurnInterruption = { reason: 'process_exit', at: new Date().toISOString() };
+    session.turnOpen = false;
+    session.turnRecordedId = undefined;
+    this.interruptions.set(SessionManager.turnKey(session.agent, id), interruption);
+    this.saveTurn(session.agent, id, {
+      agent: session.agent,
+      conversationId: id,
+      state: 'interrupted',
+      reason: interruption.reason,
+      at: interruption.at,
+    });
+    this.pushEvent(session, { type: 'turn_interrupted', ...interruption });
   }
 
   /**
@@ -564,6 +690,7 @@ export class SessionManager {
     }
     session.currentTurnStartSeq = session.nextSeq;
     session.status = 'running';
+    this.beginTurn(session);
     session.warnedIdleEventTypes.clear();
     this.pushEvent(session, {
       type: 'user_message',
@@ -658,6 +785,7 @@ export class SessionManager {
     targetProc.cancel();
     this.clearSubagents(session);
     session.status = 'idle';
+    this.endTurn(session);
     this.pushEvent(session, { type: 'status_change', status: 'idle' });
 
     this.killTimers.set(
@@ -734,6 +862,8 @@ export class SessionManager {
   }
 
   shutdownAll(): void {
+    // Exits caused by the shutdown are not interruptions: turns stay recorded as in flight.
+    this.shuttingDown = true;
     clearInterval(this.pruneTimer);
     for (const s of this.sessions.values()) {
       s.process?.kill();

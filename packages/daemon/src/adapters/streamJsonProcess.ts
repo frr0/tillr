@@ -66,7 +66,9 @@ export function spawnStreamJsonProcess(
   });
 
   const eventListeners = new Set<(ev: StreamEventPayload) => void>();
-  const exitListeners = new Set<(code: number | null, signal: NodeJS.Signals | null) => void>();
+  const exitListeners = new Set<
+    (code: number | null, signal: NodeJS.Signals | null, syntheticError?: boolean) => void
+  >();
   const splitter = new NdjsonLineSplitter();
   let sawTextDelta = false;
   let sawThinkingDelta = false;
@@ -507,12 +509,14 @@ export function spawnStreamJsonProcess(
     processLines(splitter.flush());
     subagents.clear();
     releaseHeldTurn();
+    let syntheticError = false;
     if (code && code !== 0 && !sawError) {
       const msg = stderrBuf.trim() || `${binary} exited with code ${code}`;
+      syntheticError = true;
       emit({ type: 'error', message: msg });
     }
     const notifyExit = () => {
-      for (const cb of exitListeners) cb(code, signal);
+      for (const cb of exitListeners) cb(code, signal, syntheticError);
     };
     // Keep turn_complete before the exit notification.
     if (pendingTurnEnd) void pendingTurnEnd.then(notifyExit);

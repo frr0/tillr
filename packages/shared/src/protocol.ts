@@ -103,6 +103,13 @@ export interface ChatMessage {
   createdAt: string;
 }
 
+/** A turn that stopped without finishing because the agent process died or the daemon restarted. */
+export interface TurnInterruption {
+  reason: 'process_exit' | 'daemon_restart';
+  /** ISO timestamp. */
+  at: string;
+}
+
 export type StreamEventPayload =
   | { type: 'session_started'; sessionId: string; conversationId?: string }
   | { type: 'user_message'; text: string; images?: ImageAttachment[] }
@@ -114,6 +121,8 @@ export type StreamEventPayload =
   | { type: 'turn_complete'; conversationId?: string; costUsd?: number; usage?: string }
   | { type: 'error'; message: string }
   | { type: 'status_change'; status: 'running' | 'idle' }
+  /** The running turn ended without completing. Cleared by the next user_message. */
+  | { type: 'turn_interrupted'; reason: TurnInterruption['reason']; at: string }
   | { type: 'queue_updated'; queue: QueuedMessage[] }
   /** Full list, replacing the previous one. An empty list clears it. */
   | { type: 'subagents_updated'; subagents: SubagentInfo[] };
@@ -147,6 +156,8 @@ export interface CreateSessionResponse {
   status: 'running' | 'idle';
   latestSeq?: number;
   resumeFromSeq?: number;
+  /** Set when the last turn of this conversation was cut off and no newer turn started. */
+  interrupted?: TurnInterruption;
   model?: string;
   chrome?: boolean;
   effort?: EffortLevel;
