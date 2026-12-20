@@ -620,7 +620,7 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
       automation: {
         registered: helm.ids,
         since: helm.since,
-        live: sessionManager.getLiveConversationIds(),
+        live: sessionManager.getActiveConversationIds(),
         agyParents: readAgyParentIds(agySummariesDbPath),
         tmpDir: tmpDir ?? os.tmpdir(),
       },

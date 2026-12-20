@@ -20,7 +20,7 @@ export interface AutomationContext {
   registered: ReadonlySet<string>;
   /** Epoch ms when the registry was first created; null disables the time-based rule. */
   since: number | null;
-  /** Conversation ids with a live session in the daemon, whatever their status. */
+  /** Conversation ids with a RUNNING session in the daemon (merely viewed chats do not count). */
   live: ReadonlySet<string>;
   /** Antigravity conversations that have a parent conversation. */
   agyParents: ReadonlySet<string>;

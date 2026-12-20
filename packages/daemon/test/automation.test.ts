@@ -179,7 +179,7 @@ describe('SessionManager registers Helm chats', () => {
     }
   }
 
-  it('registers resumed, learned and forked ids', async () => {
+  it('does not register a resumed chat on open, only once a message is sent', async () => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'shellgui-helm-sm-'));
     try {
       const reg = new HelmChatRegistry(path.join(dir, 'helm.json'));
@@ -188,15 +188,36 @@ describe('SessionManager registers Helm chats', () => {
         { claude: adapter, agy: adapter, opencode: adapter } as never,
         { helmChats: reg },
       );
-      await sm.createSession({ agent: 'claude', cwd: dir, conversationId: 'resumed' });
+      const s = await sm.createSession({ agent: 'claude', cwd: dir, conversationId: 'resumed' });
+      await new Promise((r) => setTimeout(r, 30));
+      expect((await reg.snapshot()).ids.size).toBe(0);
+      // Idle (viewed) sessions are not "active" for classification.
+      expect(sm.getActiveConversationIds().has('resumed')).toBe(false);
+      sm.sendMessage(s.sessionId, 'hi');
+      await new Promise((r) => setTimeout(r, 30));
+      expect([...(await reg.snapshot()).ids]).toEqual(['resumed']);
+      expect(sm.getActiveConversationIds().has('resumed')).toBe(true);
+      sm.shutdownAll();
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('registers learned and forked ids', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'shellgui-helm-sm-'));
+    try {
+      const reg = new HelmChatRegistry(path.join(dir, 'helm.json'));
+      const adapter = new Adapter();
+      const sm = new SessionManager(
+        { claude: adapter, agy: adapter, opencode: adapter } as never,
+        { helmChats: reg },
+      );
       const s2 = await sm.createSession({ agent: 'claude', cwd: dir });
       sm.sendMessage(s2.sessionId, 'hi');
       adapter.last!.emit({ type: 'session_started', conversationId: 'learned' } as StreamEventPayload);
       adapter.last!.emit({ type: 'turn_complete', conversationId: 'forked' } as StreamEventPayload);
       await new Promise((r) => setTimeout(r, 50));
-      const { ids } = await reg.snapshot();
-      expect([...ids].sort()).toEqual(['forked', 'learned', 'resumed']);
-      expect(sm.getLiveConversationIds()).toEqual(new Set(['resumed', 'forked']));
+      expect([...(await reg.snapshot()).ids].sort()).toEqual(['forked', 'learned']);
       sm.shutdownAll();
     } finally {
       await fs.rm(dir, { recursive: true, force: true });

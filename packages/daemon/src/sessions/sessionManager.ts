@@ -182,7 +182,6 @@ export class SessionManager {
 
   async createSession(req: CreateSessionRequest): Promise<CreateSessionResponse> {
     const validCwd = await validateProjectCwd(req.cwd, this.projectsRoot, this.generalDir);
-    this.registerHelmChat(req.conversationId);
     // Loaded before the re-attach lookup: no await may sit between that lookup and sessions.set.
     let storedChrome = false;
     if (
@@ -566,6 +565,8 @@ export class SessionManager {
   sendMessage(sessionId: string, text: string, images?: ImageAttachment[]): void {
     const session = this.sessions.get(sessionId);
     if (!session) throw new SessionNotFoundError(sessionId);
+    // Opening a chat does not make it Helm's; sending a message in it does.
+    this.registerHelmChat(session.conversationId);
     const proc = this.ensureProcess(session);
     if (session.status === 'running') {
       console.warn(`[stream] ${session.sessionId}: user_message sent while turn is still running`);
@@ -653,13 +654,6 @@ export class SessionManager {
       console.warn('[helm-chats] could not read registry:', (err as Error).message);
       return { since: null, ids: new Set() };
     }
-  }
-
-  /** Conversation ids of every session held by the daemon, whatever its status. */
-  getLiveConversationIds(): Set<string> {
-    const ids = new Set<string>();
-    for (const s of this.sessions.values()) if (s.conversationId) ids.add(s.conversationId);
-    return ids;
   }
 
   /** Persists the Chrome flag by conversation id; writes only when something changed. */
