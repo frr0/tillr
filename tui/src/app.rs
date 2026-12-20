@@ -704,6 +704,7 @@ impl App {
         }
         self.composer.clear();
         self.composer_cursor = 0;
+        self.slash_dismissed_for = None;
         if let Parsed::Helm(cmd) = commands::parse_submission(&text) {
             self.execute_helm_command(cmd);
             return;
@@ -992,6 +993,7 @@ impl App {
     fn run_slash_entry(&mut self, entry: CommandEntry) {
         match entry.action {
             EntryAction::Helm(cmd) => {
+                self.slash_dismissed_for = None;
                 self.composer.clear();
                 self.composer_cursor = 0;
                 self.slash_selected = 0;
@@ -1094,7 +1096,11 @@ impl App {
     }
 
     pub fn copy_whole_chat(&mut self) {
-        if self.messages.is_empty() {
+        if self
+            .messages
+            .iter()
+            .all(|m| m.text.trim().is_empty() && m.tool_calls.as_ref().is_none_or(|t| t.is_empty()))
+        {
             self.status_banner = "Nothing to copy".to_string();
             return;
         }
@@ -1105,7 +1111,9 @@ impl App {
             .unwrap_or("Assistant");
         let md = format_chat_markdown(&self.messages, agent);
         match copy_to_clipboard(&md) {
-            Ok(()) => self.status_banner = format!("Copied whole chat ({} chars)", md.len()),
+            Ok(()) => {
+                self.status_banner = format!("Copied whole chat ({} chars)", md.chars().count())
+            }
             Err(err) => self.status_banner = format!("Copy failed: {err}"),
         }
     }
@@ -1553,7 +1561,9 @@ impl App {
         if self.pending_key == Some('w') {
             self.pending_key = None;
             match key.code {
-                KeyCode::Char('h') | KeyCode::Left => self.focus = Focus::Sidebar,
+                KeyCode::Char('h') | KeyCode::Left if self.show_sidebar => {
+                    self.focus = Focus::Sidebar
+                }
                 KeyCode::Char('l') | KeyCode::Right => self.focus = Focus::Chat,
                 KeyCode::Char('j') | KeyCode::Down => {
                     self.focus = Focus::Composer;
@@ -1564,7 +1574,8 @@ impl App {
                     self.focus = match self.focus {
                         Focus::Sidebar => Focus::Chat,
                         Focus::Chat => Focus::Composer,
-                        Focus::Composer => Focus::Sidebar,
+                        Focus::Composer if self.show_sidebar => Focus::Sidebar,
+                        Focus::Composer => Focus::Chat,
                     };
                 }
                 _ => {}
@@ -1861,6 +1872,7 @@ impl App {
         self.handle_composer_insert_key_inner(key);
         if self.composer != before {
             self.slash_selected = 0;
+            self.slash_dismissed_for = None;
         }
     }
 
@@ -2945,6 +2957,52 @@ mod tests {
         // typing again re-opens it
         type_text(&mut app, "o");
         assert!(app.slash_active());
+    }
+
+    #[test]
+    fn slash_dismissal_does_not_stick_after_clearing_composer() {
+        let mut app = mk_app();
+        app.focus = Focus::Composer;
+        type_text(&mut app, "/c");
+        app.handle_key(key(KeyCode::Esc));
+        assert!(!app.slash_active());
+        app.handle_key(ctrl('u'));
+        assert!(app.composer.is_empty());
+        type_text(&mut app, "/c");
+        assert!(app.slash_active());
+    }
+
+    fn mk_conv(id: &str, cwd: &str) -> ConversationSummary {
+        ConversationSummary {
+            id: id.into(),
+            agent: AgentType::Claude,
+            title: format!("chat {id}"),
+            cwd: cwd.into(),
+            updated_at: String::new(),
+            running: false,
+            automated: false,
+        }
+    }
+
+    #[test]
+    fn chats_popup_lists_current_folder_first_and_handles_empty() {
+        let mut app = mk_app_with_cwd("/work/a", None);
+        app.open_chats_popup();
+        assert!(app.modal.is_none());
+        assert_eq!(app.status_banner, "No chats yet");
+
+        app.conversations = vec![
+            mk_conv("1", "/work/b"),
+            mk_conv("2", "/work/a/sub"),
+            mk_conv("3", "/work/c"),
+            mk_conv("4", "/work/a"),
+        ];
+        app.open_chats_popup();
+        let Some(Modal::Popup(st)) = &app.modal else {
+            panic!("expected popup");
+        };
+        let titles: Vec<_> = st.popup.items().iter().map(|i| i.label.as_str()).collect();
+        assert_eq!(titles, vec!["chat 2", "chat 4", "chat 1", "chat 3"]);
     }
 
     #[test]

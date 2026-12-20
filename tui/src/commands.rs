@@ -253,7 +253,7 @@ pub fn filter_commands(agent: Option<AgentType>, query: &str) -> Vec<CommandGrou
                                 label: if c.text.starts_with('/') {
                                     format!("/{}", c.id)
                                 } else {
-                                    c.text.trim_end().to_string()
+                                    "Subagent".to_string()
                                 },
                                 description: c.description,
                                 action: EntryAction::Agent(*c),

@@ -133,6 +133,17 @@ impl Popup {
         }
     }
 
+    fn open_submenu(&mut self) -> PopupOutcome {
+        if matches!(
+            self.items().get(self.selected).map(|i| &i.kind),
+            Some(ItemKind::Submenu(_))
+        ) {
+            self.open_or_run(false)
+        } else {
+            PopupOutcome::None
+        }
+    }
+
     fn back(&mut self) -> PopupOutcome {
         match self.path.pop() {
             Some(i) => {
@@ -156,9 +167,11 @@ impl Popup {
                 self.selected = self.selected.saturating_sub(1);
                 PopupOutcome::None
             }
-            KeyCode::Enter | KeyCode::Right | KeyCode::Char('l') => self.open_or_run(false),
+            KeyCode::Enter => self.open_or_run(false),
+            KeyCode::Right | KeyCode::Char('l') => self.open_submenu(),
             KeyCode::Char(' ') => self.open_or_run(true),
-            KeyCode::Left | KeyCode::Char('h') | KeyCode::Esc => self.back(),
+            KeyCode::Esc => self.back(),
+            KeyCode::Left | KeyCode::Char('h') if !self.path.is_empty() => self.back(),
             _ => PopupOutcome::None,
         }
     }
@@ -218,6 +231,9 @@ mod tests {
         let mut p = sample();
         assert_eq!(p.handle_key(k(KeyCode::Right)), PopupOutcome::None);
         assert_eq!(p.depth(), 1);
+        // Right on a leaf neither runs nor opens anything
+        assert_eq!(p.handle_key(k(KeyCode::Right)), PopupOutcome::None);
+        assert_eq!(p.depth(), 1);
         assert_eq!(p.current_title(), "Effort");
         assert_eq!(p.items().len(), 2);
         p.handle_key(k(KeyCode::Down));
@@ -228,6 +244,8 @@ mod tests {
         assert_eq!(p.handle_key(k(KeyCode::Left)), PopupOutcome::None);
         assert_eq!(p.depth(), 0);
         assert_eq!(p.selected, 0);
+        // Left at the root does not close; Esc does
+        assert_eq!(p.handle_key(k(KeyCode::Left)), PopupOutcome::None);
         assert_eq!(p.handle_key(k(KeyCode::Esc)), PopupOutcome::Close);
     }
 

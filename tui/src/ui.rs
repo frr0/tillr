@@ -1149,7 +1149,7 @@ fn draw_slash_autocomplete(frame: &mut Frame, app: &App, chat: Rect, composer: R
             };
             rows.push(Line::from(vec![
                 Span::styled(if is_sel { " ▶ " } else { "   " }, style),
-                Span::styled(format!("{:<14}", e.label), style),
+                Span::styled(format!("{:<14} ", e.label), style),
                 Span::styled(e.description, Style::default().fg(theme::TEXT_DIM)),
             ]));
             idx += 1;
@@ -1184,10 +1184,14 @@ fn draw_popup_modal(frame: &mut Frame, popup: &crate::popup::Popup) -> Rect {
     use crate::popup::ItemKind;
     let items = popup.items();
     let screen = frame.area();
-    let width = 64.min(screen.width.saturating_sub(2)).max(20);
+    let width = 64
+        .min(screen.width.saturating_sub(2))
+        .max(20)
+        .min(screen.width);
     let height = ((items.len() + 4) as u16)
         .min(screen.height.saturating_sub(2))
-        .max(5);
+        .max(5)
+        .min(screen.height);
     let area = Rect {
         x: screen.x + screen.width.saturating_sub(width) / 2,
         y: screen.y + screen.height.saturating_sub(height) / 2,
