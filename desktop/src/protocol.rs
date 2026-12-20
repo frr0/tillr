@@ -162,6 +162,9 @@ pub struct ConversationSummary {
     /// Number of background subagents currently running in this chat.
     #[serde(default)]
     pub running_subagents: u32,
+    /// Started by automation (subagent, automated review, headless probe), not by the user.
+    #[serde(default)]
+    pub automated: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

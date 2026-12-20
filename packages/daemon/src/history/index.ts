@@ -1,4 +1,5 @@
 import type { AgentType, ConversationSummary } from '@shellgui/shared';
+import type { AutomationContext } from './automation.js';
 import {
   defaultAgyBrainDir,
   isValidConversationId,
@@ -15,6 +16,15 @@ import {
   listOpencodeConversations,
   readOpencodeConversation,
 } from './opencodeHistory.js';
+
+export {
+  classifyAutomated,
+  defaultAgySummariesDbPath,
+  isReviewerPrompt,
+  readAgyParentIds,
+  type AutomationContext,
+  type AutomationSignals,
+} from './automation.js';
 
 export {
   defaultAgyBrainDir,
@@ -38,6 +48,8 @@ export interface ListAllConversationsOptions {
   claudeProjectsDir?: string;
   opencodeDbPath?: string;
   activeIds?: Set<string>;
+  /** When set, chats started by automation are flagged `automated`. */
+  automation?: AutomationContext;
 }
 
 export async function listAllConversations(
@@ -52,11 +64,12 @@ export async function listAllConversations(
         options.activeIds,
         options.projectsRoot,
         options.generalDir,
+        options.automation,
       ),
     );
   }
   if (!options.agent || options.agent === 'claude') {
-    tasks.push(listClaudeConversations(options.claudeProjectsDir, options.activeIds));
+    tasks.push(listClaudeConversations(options.claudeProjectsDir, options.activeIds, options.automation));
   }
   if (!options.agent || options.agent === 'opencode') {
     tasks.push(listOpencodeConversations(options.opencodeDbPath, options.activeIds));

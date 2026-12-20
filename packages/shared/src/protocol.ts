@@ -46,6 +46,8 @@ export interface ConversationSummary {
   running: boolean;
   /** Background subagents still working in this conversation. Omitted when there are none. */
   runningSubagents?: number;
+  /** Started by automation (a subagent, an automated review, a headless probe), not by the user. Omitted otherwise. */
+  automated?: boolean;
 }
 
 /** A background agent started by the main agent of a session. Background shells are not included. */

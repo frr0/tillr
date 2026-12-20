@@ -18,6 +18,7 @@ import type {
 } from '@shellgui/shared';
 import type { AgentAdapter, AgentProcess } from '../adapters/types.js';
 import type { ChromeChatStore } from '../chromeChats.js';
+import type { HelmChatRegistry } from '../helmChats.js';
 import { validateProjectCwd } from '../projects.js';
 
 export interface SessionEventContext {
@@ -77,6 +78,8 @@ export interface SessionManagerOptions {
   maxRunningProcesses?: number;
   /** Optional: remembers which Claude conversations have Chrome on. Nothing is persisted without it. */
   chromeStore?: Pick<ChromeChatStore, 'has' | 'set'>;
+  /** Optional: remembers the conversations Helm started or resumed, to tell them from automated ones. */
+  helmChats?: Pick<HelmChatRegistry, 'add' | 'snapshot'>;
 }
 
 export class SessionNotFoundError extends Error {
@@ -117,6 +120,7 @@ export class SessionManager {
   private readonly pruneTimer: ReturnType<typeof setInterval>;
   private readonly eventHooks = new Set<SessionEventHook>();
   private readonly chromeStore?: Pick<ChromeChatStore, 'has' | 'set'>;
+  private readonly helmChats?: Pick<HelmChatRegistry, 'add' | 'snapshot'>;
 
   constructor(
     private readonly adapters: Record<AgentType, AgentAdapter>,
@@ -131,6 +135,7 @@ export class SessionManager {
     this.idleTtlMs = options.idleTtlMs ?? 6 * 60 * 60 * 1000;
     this.maxRunningProcesses = options.maxRunningProcesses ?? 10;
     this.chromeStore = options.chromeStore;
+    this.helmChats = options.helmChats;
     this.pruneTimer = setInterval(() => this.pruneIdleSessions(), 10 * 60 * 1000);
     this.pruneTimer.unref?.();
   }
@@ -311,6 +316,7 @@ export class SessionManager {
       }
       if (ev.type === 'session_started' && ev.conversationId) {
         session.conversationId = ev.conversationId;
+        this.registerHelmChat(ev.conversationId);
         this.syncChrome(session);
       }
       if (ev.type === 'turn_complete') {
@@ -321,6 +327,7 @@ export class SessionManager {
         }
         if (ev.conversationId) {
           session.conversationId = ev.conversationId;
+          this.registerHelmChat(ev.conversationId);
           this.syncChrome(session);
         }
         session.status = 'idle';
@@ -558,6 +565,8 @@ export class SessionManager {
   sendMessage(sessionId: string, text: string, images?: ImageAttachment[]): void {
     const session = this.sessions.get(sessionId);
     if (!session) throw new SessionNotFoundError(sessionId);
+    // Opening a chat does not make it Helm's; sending a message in it does.
+    this.registerHelmChat(session.conversationId);
     const proc = this.ensureProcess(session);
     if (session.status === 'running') {
       console.warn(`[stream] ${session.sessionId}: user_message sent while turn is still running`);
@@ -626,6 +635,25 @@ export class SessionManager {
       }
     }
     return { model, chrome, effort, disableSkills, safeMode, enabledMcps };
+  }
+
+  /** Remembers that Helm owns this conversation, so it is never mistaken for an automated one. */
+  private registerHelmChat(conversationId: string | undefined): void {
+    if (!this.helmChats || !conversationId) return;
+    this.helmChats.add(conversationId).catch((err) => {
+      console.warn('[helm-chats] could not save conversation id:', (err as Error).message);
+    });
+  }
+
+  /** Registry of Helm-owned conversation ids; an empty one when none is configured. */
+  async getHelmChats(): Promise<{ since: number | null; ids: Set<string> }> {
+    if (!this.helmChats) return { since: null, ids: new Set() };
+    try {
+      return await this.helmChats.snapshot();
+    } catch (err) {
+      console.warn('[helm-chats] could not read registry:', (err as Error).message);
+      return { since: null, ids: new Set() };
+    }
   }
 
   /** Persists the Chrome flag by conversation id; writes only when something changed. */

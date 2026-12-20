@@ -39,6 +39,7 @@ import {
   isValidConversationId,
   readOpencodeConversation,
   listAllConversations,
+  readAgyParentIds,
   readAgyConversation,
   readClaudeConversation,
 } from './history/index.js';
@@ -71,6 +72,10 @@ export interface ServerDeps {
   brainDir?: string;
   claudeProjectsDir?: string;
   opencodeDbPath?: string;
+  /** Antigravity `conversation_summaries.db`, which records subagent parentage. */
+  agySummariesDbPath?: string;
+  /** Chats whose cwd is inside it count as automated probes. Defaults to os.tmpdir(). */
+  tmpDir?: string;
   maxAuthFailuresPerMin?: number;
   maxConcurrentExec?: number;
   terminalManager?: TerminalManager;
@@ -95,6 +100,7 @@ export function buildInteractiveShellScript(shellPath: string): string {
 
 export function buildServer(deps: ServerDeps): FastifyInstance {
   const { config, sessionManager, brainDir, claudeProjectsDir, opencodeDbPath } = deps;
+  const { agySummariesDbPath, tmpDir } = deps;
   const validateCwd = (cwd: string) =>
     validateProjectCwd(cwd, config.projectsRoot, config.generalDir);
   const maxAuthFailures = deps.maxAuthFailuresPerMin ?? 20;
@@ -600,6 +606,8 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
 
   app.get('/api/conversations', async (request) => {
     const query = request.query as { agent?: AgentType; project?: string };
+    const helm = await sessionManager.getHelmChats();
+    const activeIds = sessionManager.getActiveConversationIds();
     const list = await listAllConversations({
       agent: query.agent,
       project: query.project,
@@ -608,7 +616,15 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
       brainDir,
       claudeProjectsDir,
       opencodeDbPath,
-      activeIds: sessionManager.getActiveConversationIds(),
+      activeIds,
+      // Computed per request, outside the transcript summary caches, so it cannot go stale.
+      automation: {
+        registered: helm.ids,
+        since: helm.since,
+        live: activeIds,
+        agyParents: readAgyParentIds(agySummariesDbPath),
+        tmpDir: tmpDir ?? os.tmpdir(),
+      },
     });
     const counts = sessionManager.getRunningSubagentCounts();
     if (counts.size === 0) return list;

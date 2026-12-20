@@ -72,6 +72,9 @@ pub struct ConversationSummary {
     pub updated_at: String,
     #[serde(default)]
     pub running: bool,
+    /// Started by automation (subagent, automated review, headless probe), not by the user.
+    #[serde(default)]
+    pub automated: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -476,10 +479,12 @@ mod tests {
     fn deserializes_conversation_list_with_opencode() {
         let json = r#"[
             {"id":"a","agent":"agy","title":"A","cwd":"/x","updatedAt":"t"},
-            {"id":"b","agent":"opencode","title":"B","cwd":"/x","updatedAt":"t","running":true}
+            {"id":"b","agent":"opencode","title":"B","cwd":"/x","updatedAt":"t","running":true,"automated":true}
         ]"#;
         let list: Vec<ConversationSummary> = serde_json::from_str(json).unwrap();
         assert_eq!(list[1].agent, AgentType::Opencode);
+        assert!(!list[0].automated);
+        assert!(list[1].automated);
         assert_eq!(AgentType::Opencode.as_str(), "opencode");
         assert_eq!(
             serde_json::to_string(&AgentType::Opencode).unwrap(),

@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import type { ChatMessage, ConversationSummary, MessagePart, ToolCallBlock } from '@shellgui/shared';
 import { parseStopHookUsage } from '../usageLine.js';
+import { classifyAutomated, isReviewerPrompt, type AutomationContext, type AutomationSignals } from './automation.js';
 
 export function defaultClaudeProjectsDir(): string {
   return path.join(os.homedir(), '.claude', 'projects');
@@ -58,6 +59,7 @@ interface ClaudeSummaryCacheEntry {
   mtimeMs: number;
   size: number;
   summary: Omit<ConversationSummary, 'running'> | null;
+  signals: AutomationSignals;
 }
 
 const claudeSummaryCache = new Map<string, ClaudeSummaryCacheEntry>();
@@ -66,10 +68,13 @@ function summarizeClaudeTranscript(
   id: string,
   raw: string,
   mtimeIso: string,
-): Omit<ConversationSummary, 'running'> | null {
+): { summary: Omit<ConversationSummary, 'running'>; signals: AutomationSignals } | null {
   const rawLines = raw.split(/\r?\n/);
 
   let firstTitle = '';
+  let firstText = '';
+  let entrypoint: string | undefined;
+  let firstTimestamp: string | undefined;
   let cwd = '';
   for (let i = 0; i < rawLines.length; i++) {
     const line = rawLines[i].trim();
@@ -83,7 +88,12 @@ function summarizeClaudeTranscript(
       if (typeof l.cwd === 'string' && !cwd) cwd = l.cwd;
       if (!firstTitle && l.type === 'user' && l.message && typeof l.message === 'object') {
         const text = extractUserText((l.message as Record<string, unknown>).content);
-        if (text.trim()) firstTitle = truncateTitle(text);
+        if (text.trim()) {
+          firstTitle = truncateTitle(text);
+          firstText = text;
+          if (typeof l.entrypoint === 'string') entrypoint = l.entrypoint;
+          if (typeof l.timestamp === 'string') firstTimestamp = l.timestamp;
+        }
       }
       if (firstTitle && cwd) break;
     } catch {
@@ -120,17 +130,15 @@ function summarizeClaudeTranscript(
   }
 
   return {
-    id,
-    agent: 'claude',
-    title: firstTitle,
-    cwd,
-    updatedAt: lastTimestamp,
+    summary: { id, agent: 'claude', title: firstTitle, cwd, updatedAt: lastTimestamp },
+    signals: { reviewerPrompt: isReviewerPrompt(firstText), entrypoint, firstTimestamp },
   };
 }
 
 export async function listClaudeConversations(
   claudeProjectsDir: string = defaultClaudeProjectsDir(),
   activeIds: Set<string> = new Set(),
+  automation?: AutomationContext,
 ): Promise<ConversationSummary[]> {
   let projectDirs;
   try {
@@ -162,22 +170,31 @@ export async function listClaudeConversations(
 
         const cached = claudeSummaryCache.get(filePath);
         let summary: Omit<ConversationSummary, 'running'> | null;
+        let signals: AutomationSignals;
         if (cached && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) {
           summary = cached.summary;
+          signals = cached.signals;
         } else {
           const raw = await fs.readFile(filePath, 'utf8');
-          summary = summarizeClaudeTranscript(id, raw, stat.mtime.toISOString());
+          const parsed = summarizeClaudeTranscript(id, raw, stat.mtime.toISOString());
+          summary = parsed?.summary ?? null;
+          signals = parsed?.signals ?? { reviewerPrompt: false };
           claudeSummaryCache.set(filePath, {
             mtimeMs: stat.mtimeMs,
             size: stat.size,
             summary,
+            signals,
           });
         }
 
         if (summary) {
+          const automated =
+            automation !== undefined &&
+            classifyAutomated({ agent: 'claude', id, cwd: summary.cwd, signals }, automation);
           summaries.push({
             ...summary,
             running: activeIds.has(id),
+            ...(automated ? { automated: true } : {}),
           });
         }
       } catch {
