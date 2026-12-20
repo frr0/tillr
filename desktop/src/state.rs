@@ -3124,6 +3124,7 @@ impl HelmApp {
             updated_at: String::new(),
             running: false,
             running_subagents: 0,
+            automated: false,
         };
         self.open_conversation_impl(&summary, true);
         self.lost_reopen = Some((summary, 1));
