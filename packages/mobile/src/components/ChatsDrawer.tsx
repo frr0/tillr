@@ -243,7 +243,7 @@ export function ChatsDrawer({
             visible.map((conv) => {
               const isActive = Boolean(activeConversationId && activeConversationId === conv.id);
               const projectName = conv.cwd ? projectNameFromCwd(conv.cwd) : '';
-              const letter = (projectName.charAt(0) || '?').toUpperCase();
+              const letter = (projectName.match(/[\p{L}\p{N}]/u)?.[0] ?? '?').toUpperCase();
               const relTime = formatRelativeTime(conv.updatedAt);
               const details = [agentMeta(conv.agent).label, projectName, relTime]
                 .filter(Boolean)

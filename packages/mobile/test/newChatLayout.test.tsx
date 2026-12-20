@@ -66,7 +66,7 @@ describe('ChatsDrawer compact rows', () => {
     render(
       <ChatsDrawer
         open
-        conversations={[conv('a', true, '/home/u/zeta'), conv('b', false, '')]}
+        conversations={[conv('a', true, '/home/u/zeta'), conv('b', false, ''), conv('c', false, '/home/u/.config')]}
         unreadConversationIds={new Set(['b'])}
         loading={false}
         onClose={() => {}}
@@ -80,6 +80,7 @@ describe('ChatsDrawer compact rows', () => {
     expect(rowA).toHaveTextContent('Z');
     expect(rowA.title).toContain('zeta');
     expect(screen.getByRole('img', { name: 'Running' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Title c/ })).toHaveTextContent('C');
     const rowB = screen.getByRole('button', { name: /Title b/ });
     expect(rowB).toHaveTextContent('?');
     expect(screen.getByRole('img', { name: 'Unread response' })).toBeInTheDocument();

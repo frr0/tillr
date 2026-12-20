@@ -1204,8 +1204,8 @@ fn draw_sidebar(app: &mut HelmApp, ui: &mut Ui) {
                     if overflow {
                         // Fade the title out into the row background.
                         let fade = egui::Rect::from_min_max(
-                            pos2((text_right - 28.0).max(text_left), rect.top() + 2.0),
-                            pos2(text_right, rect.bottom() - 2.0),
+                            pos2((text_rect.right() - 28.0).max(text_left), rect.top() + 2.0),
+                            pos2(text_rect.right(), rect.bottom() - 2.0),
                         );
                         let mut mesh = egui::Mesh::default();
                         let clear = Color32::TRANSPARENT;
@@ -1247,6 +1247,9 @@ fn draw_sidebar(app: &mut HelmApp, ui: &mut Ui) {
                     tip.push_str(&format!(" · {t}"));
                 }
                 let resp = resp.on_hover_text(tip);
+                if resp.hovered() {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                }
                 if is_selected && app.scroll_selected_conv {
                     resp.scroll_to_me(Some(Align::Center));
                     app.scroll_selected_conv = false;
@@ -3370,7 +3373,7 @@ fn draw_home_brand(ui: &mut Ui, avail_h: f32) {
     ui.add_space(((avail_h - row_h) * 0.5).max(24.0));
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), row_h), Sense::hover());
     let left = rect.center().x - total_w * 0.5;
-    // Capitals sit roughly between 22% and 94% of the line box; align the H to them.
+    // The text baseline sits at about 80% of the line box; rest the H on it.
     let baseline = rect.top() + row_h * 0.80;
     let mark = egui::Rect::from_min_size(pos2(left, baseline - mark_h), vec2(mark_w, mark_h));
     icons::paint_helm_monogram(ui.painter(), mark, theme::TEXT_DIM, theme::ACCENT);
