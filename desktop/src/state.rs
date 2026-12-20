@@ -589,6 +589,7 @@ impl Default for SettingsSidebarState {
 #[derive(Debug, Clone)]
 pub enum Modal {
     NewChat(NewChatModal),
+    AgentPicker,
     ModelPicker(ModelPickerModal),
     Options(OptionsModal),
     Commands(CommandsModal),
@@ -1744,12 +1745,6 @@ impl HelmApp {
         self.close_transient_modals();
         self.status_text = format!("Starting new {} session...", agent.label());
 
-        let project_name = std::path::Path::new(&cwd)
-            .file_name()
-            .and_then(|s| s.to_str())
-            .unwrap_or("new chat")
-            .to_string();
-
         let client = self.client.clone();
         let tx = self.action_tx.clone();
         let repaint = self.repaint_ctx.clone();
@@ -1762,7 +1757,7 @@ impl HelmApp {
                 &repaint,
                 AppAction::SessionCreated {
                     req_id,
-                    title: format!("New ({project_name})"),
+                    title: "New".to_string(),
                     result: res,
                 },
             );
@@ -1981,9 +1976,26 @@ impl HelmApp {
     }
 
     pub fn close_transient_modals(&mut self) {
-        if matches!(self.modal, Some(Modal::Options(_) | Modal::Commands(_))) {
+        if matches!(
+            self.modal,
+            Some(Modal::AgentPicker | Modal::Options(_) | Modal::Commands(_))
+        ) {
             self.modal = None;
         }
+    }
+
+    pub fn open_agent_picker(&mut self) {
+        self.modal = Some(Modal::AgentPicker);
+    }
+
+    pub fn is_agent_picker_open(&self) -> bool {
+        matches!(self.modal, Some(Modal::AgentPicker))
+    }
+
+    pub fn select_home_agent(&mut self, agent: AgentType) {
+        self.home_agent = agent;
+        self.focus_composer = true;
+        self.modal = None;
     }
 
     pub fn open_options_modal(&mut self, for_launch: bool) {
@@ -4814,7 +4826,7 @@ mod tests {
         // If session creation fails, composer text is restored instead of lost
         app.handle_action(AppAction::SessionCreated {
             req_id: 1,
-            title: "New (other-project)".into(),
+            title: "New".into(),
             result: Err("connection refused".into()),
         });
         assert!(!app.opening_session);
@@ -6264,6 +6276,46 @@ mod tests {
         // Returning home resets any open modal.
         app.open_options_modal(true);
         assert!(app.is_options_modal_open(true));
+        app.go_home();
+        assert!(app.modal.is_none());
+    }
+
+    #[tokio::test]
+    async fn agent_picker_opens_closes_and_selects_home_agent() {
+        let cfg = crate::config::AppConfig {
+            base_url: "http://127.0.0.1:7890".into(),
+            auth_token: "test".into(),
+            projects_root: None,
+        };
+        let client = DaemonClient::new(&cfg).unwrap();
+        let rt = tokio::runtime::Handle::current();
+        let mut app = HelmApp::new(rt, client, String::new(), None, None);
+        app.home_agent = AgentType::Agy;
+        app.focus_composer = false;
+
+        assert!(!app.is_agent_picker_open());
+        app.open_agent_picker();
+        assert!(app.is_agent_picker_open());
+        assert!(matches!(app.modal, Some(Modal::AgentPicker)));
+
+        // Transient modal close dismisses the agent picker.
+        app.close_transient_modals();
+        assert!(!app.is_agent_picker_open());
+        assert!(app.modal.is_none());
+
+        // Selecting an agent updates home_agent, focuses composer, and closes the modal.
+        app.open_agent_picker();
+        app.select_home_agent(AgentType::Claude);
+        assert_eq!(app.home_agent, AgentType::Claude);
+        assert!(app.focus_composer);
+        assert!(!app.is_agent_picker_open());
+        assert!(app.modal.is_none());
+
+        // Mutual exclusion with Options modal and go_home cleanup.
+        app.open_options_modal(true);
+        app.open_agent_picker();
+        assert!(!app.is_options_modal_open(true));
+        assert!(app.is_agent_picker_open());
         app.go_home();
         assert!(app.modal.is_none());
     }
