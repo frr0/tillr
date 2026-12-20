@@ -1,6 +1,7 @@
+use crate::protocol::AgentType;
 use anyhow::{Context, Result, bail};
 use clap::Parser;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -23,8 +24,53 @@ pub struct CliArgs {
     #[arg(long, env = "SHELLGUI_CONFIG")]
     pub config: Option<PathBuf>,
 
+    /// Subscription for the initial draft chat (agy, claude, opencode, codex);
+    /// overrides the last used one
+    #[arg(short = 'a', long, value_parser = parse_agent_arg)]
+    pub agent: Option<AgentType>,
+
     /// Directory to open (defaults to current working directory)
     pub path: Option<PathBuf>,
+}
+
+/// Validates the `-a/--agent` value.
+pub fn parse_agent_arg(s: &str) -> Result<AgentType, String> {
+    AgentType::parse(s).ok_or_else(|| {
+        format!(
+            "unknown agent '{s}' (expected one of: {})",
+            AgentType::ALL.map(|a| a.as_str()).join(", ")
+        )
+    })
+}
+
+/// Local lazyhelm state file (`~/.config/lazyhelm/state.json`).
+pub fn default_state_path() -> Option<PathBuf> {
+    dirs::config_dir().map(|d| d.join("lazyhelm").join("state.json"))
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct StateFile {
+    #[serde(default)]
+    last_agent: Option<AgentType>,
+}
+
+/// Last used subscription; `None` when the file is missing or unreadable.
+pub fn load_last_agent(path: &Path) -> Option<AgentType> {
+    let raw = fs::read_to_string(path).ok()?;
+    serde_json::from_str::<StateFile>(&raw).ok()?.last_agent
+}
+
+/// Persists the last used subscription (best effort).
+pub fn save_last_agent(path: &Path, agent: AgentType) -> Result<()> {
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir)?;
+    }
+    let raw = serde_json::to_string_pretty(&StateFile {
+        last_agent: Some(agent),
+    })?;
+    fs::write(path, raw)?;
+    Ok(())
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -133,6 +179,37 @@ pub fn load_config_from_path(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn agent_flag_is_validated() {
+        let a = CliArgs::try_parse_from(["lazyhelm", "-a", "Claude"]).unwrap();
+        assert_eq!(a.agent, Some(AgentType::Claude));
+        let a = CliArgs::try_parse_from(["lazyhelm", "--agent", "codex", "/tmp"]).unwrap();
+        assert_eq!(a.agent, Some(AgentType::Codex));
+        assert_eq!(CliArgs::try_parse_from(["lazyhelm"]).unwrap().agent, None);
+        let err = CliArgs::try_parse_from(["lazyhelm", "-a", "gpt"]).unwrap_err();
+        assert!(err.to_string().contains("unknown agent 'gpt'"));
+    }
+
+    #[test]
+    fn last_agent_roundtrip_and_missing_file() {
+        let dir = std::env::temp_dir().join(format!(
+            "lazyhelm-state-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let path = dir.join("nested").join("state.json");
+        assert_eq!(load_last_agent(&path), None);
+        save_last_agent(&path, AgentType::Opencode).unwrap();
+        assert_eq!(load_last_agent(&path), Some(AgentType::Opencode));
+        save_last_agent(&path, AgentType::Claude).unwrap();
+        assert_eq!(load_last_agent(&path), Some(AgentType::Claude));
+        fs::write(&path, "garbage").unwrap();
+        assert_eq!(load_last_agent(&path), None);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
     use super::*;
     use std::time::{SystemTime, UNIX_EPOCH};
 

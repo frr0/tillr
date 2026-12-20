@@ -7,19 +7,26 @@ use crate::protocol::AgentType;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HelmCommand {
     Model,
+    Sub,
     Copy,
     Chats,
     Options,
     Extensions,
     New,
+    NewIn,
     Help,
     Cancel,
     Quit,
     System,
 }
 
-pub const HELM_COMMANDS: [(&str, &str, HelmCommand); 10] = [
+pub const HELM_COMMANDS: [(&str, &str, HelmCommand); 12] = [
     ("model", "Change model", HelmCommand::Model),
+    (
+        "sub",
+        "Change subscription (new chats only)",
+        HelmCommand::Sub,
+    ),
     ("copy", "Copy chat, reply or code block", HelmCommand::Copy),
     ("chats", "Switch chat", HelmCommand::Chats),
     (
@@ -33,6 +40,11 @@ pub const HELM_COMMANDS: [(&str, &str, HelmCommand); 10] = [
         HelmCommand::Extensions,
     ),
     ("new", "Start a new chat", HelmCommand::New),
+    (
+        "new-in",
+        "Start a new chat in another folder",
+        HelmCommand::NewIn,
+    ),
     ("help", "Show keybindings and commands", HelmCommand::Help),
     ("cancel", "Stop the running turn", HelmCommand::Cancel),
     ("quit", "Quit lazyhelm", HelmCommand::Quit),
