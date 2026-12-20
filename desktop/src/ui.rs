@@ -7206,6 +7206,7 @@ fn launch_opts_override_count(opts: &LaunchOptions, agent: AgentType) -> usize {
     usize::from(opts.effort_for(agent).is_some())
         + usize::from(opts.disable_skills)
         + usize::from(opts.safe_mode && agent != AgentType::Opencode)
+        + usize::from(opts.chrome && agent == AgentType::Claude)
         + usize::from(!matches!(opts.mcp_mode, McpSelectionMode::Default))
         + usize::from(
             agent == AgentType::Claude
@@ -8070,7 +8071,7 @@ fn launch_options_view(opts: &LaunchOptions, agent: AgentType) -> SessionOptions
         effort: opts.effort_for(agent),
         disable_skills: opts.disable_skills,
         safe_mode: opts.safe_mode,
-        chrome: None,
+        chrome: (agent == AgentType::Claude).then_some(opts.chrome),
         permission_mode: (agent == AgentType::Claude).then_some(opts.effective_permission_mode()),
         mcp_state,
     }
@@ -8681,7 +8682,11 @@ fn apply_launch_options_action(
         SessionOptionsAction::ToggleSafeMode => {
             opts.safe_mode = !opts.safe_mode;
         }
-        SessionOptionsAction::ToggleChrome => {}
+        SessionOptionsAction::ToggleChrome => {
+            if agent == AgentType::Claude {
+                opts.chrome = !opts.chrome;
+            }
+        }
         SessionOptionsAction::SetMcpDefault => {
             opts.mcp_mode = McpSelectionMode::Default;
         }
@@ -9960,6 +9965,23 @@ mod tests {
 
         opts.set_permission_mode(ClaudePermissionMode::Auto);
         assert_eq!(launch_opts_override_count(&opts, AgentType::Claude), 0);
+    }
+
+    #[test]
+    fn launch_chrome_is_claude_only_counted_and_leaves_preset_alone() {
+        let mut opts = LaunchOptions {
+            chrome: true,
+            ..Default::default()
+        };
+        assert_eq!(launch_options_view(&opts, AgentType::Agy).chrome, None);
+        assert_eq!(
+            launch_options_view(&opts, AgentType::Claude).chrome,
+            Some(true)
+        );
+        assert_eq!(launch_opts_override_count(&opts, AgentType::Agy), 0);
+        assert_eq!(launch_opts_override_count(&opts, AgentType::Claude), 1);
+        opts.apply_preset(LaunchPreset::Full);
+        assert!(opts.chrome);
     }
 
     #[test]

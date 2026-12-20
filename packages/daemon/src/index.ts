@@ -5,6 +5,7 @@ import { AgyAdapter } from './adapters/agyAdapter.js';
 import { ClaudeAdapter } from './adapters/claudeAdapter.js';
 import { OpencodeAdapter } from './adapters/opencodeAdapter.js';
 import { ModelService } from './models.js';
+import { ChromeChatStore } from './chromeChats.js';
 import { SessionManager } from './sessions/sessionManager.js';
 import { SystemMonitor } from './systemMonitor.js';
 import { buildServer } from './server.js';
@@ -24,7 +25,11 @@ async function main() {
       claude: new ClaudeAdapter(),
       opencode: new OpencodeAdapter(() => modelService.opencodeDefaultModel()),
     },
-    { projectsRoot: config.projectsRoot, generalDir: config.generalDir },
+    {
+      projectsRoot: config.projectsRoot,
+      generalDir: config.generalDir,
+      chromeStore: new ChromeChatStore(),
+    },
   );
 
   const systemMonitor = new SystemMonitor();

@@ -673,6 +673,12 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
     if (body.safeMode !== undefined && typeof body.safeMode !== 'boolean') {
       return reply.code(400).send({ error: 'Invalid safeMode' });
     }
+    if (body.chrome !== undefined && typeof body.chrome !== 'boolean') {
+      return reply.code(400).send({ error: 'Invalid chrome setting' });
+    }
+    if (body.chrome && body.agent !== 'claude') {
+      return reply.code(400).send({ error: 'Chrome is only available for claude' });
+    }
     if (
       body.enabledMcps !== undefined &&
       (!Array.isArray(body.enabledMcps) ||

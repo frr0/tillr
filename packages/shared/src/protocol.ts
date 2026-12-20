@@ -133,6 +133,8 @@ export interface CreateSessionRequest {
   effort?: EffortLevel;
   disableSkills?: boolean;
   safeMode?: boolean;
+  /** Claude only: start with Claude in Chrome. Undefined = the stored value for the conversation. */
+  chrome?: boolean;
   /** Optional allowlist of MCP server names for this session. Undefined = global defaults; [] = none. */
   enabledMcps?: string[];
 }

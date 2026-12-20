@@ -57,6 +57,8 @@ export function NewChatSheet({
   const [effort, setEffort] = useState<EffortLevel | undefined>(undefined);
   const [disableSkills, setDisableSkills] = useState(false);
   const [safeMode, setSafeMode] = useState(false);
+  // Never remembered: Chrome uses the user's browser logins, so each new chat starts with it off.
+  const [chrome, setChrome] = useState(false);
   const [mcpMode, setMcpMode] = useState<McpMode>('default');
   const [customMcps, setCustomMcps] = useState<string[]>([]);
   const [extensions, setExtensions] = useState<ExtensionsResponse | null>(null);
@@ -205,12 +207,14 @@ export function NewChatSheet({
     if (activeEffort) req.effort = activeEffort;
     if (disableSkills) req.disableSkills = true;
     if (agent !== 'opencode' && safeMode) req.safeMode = true;
+    if (agent === 'claude' && chrome) req.chrome = true;
     if (mcpMode === 'none') {
       req.enabledMcps = [];
     } else if (mcpMode === 'custom') {
       req.enabledMcps = [...customMcps].sort();
     }
     onCreate(req);
+    setChrome(false);
   };
 
   return (
@@ -433,6 +437,8 @@ export function NewChatSheet({
             onToggleSkills={() => setDisableSkills((v) => !v)}
             safeMode={safeMode}
             onToggleSafeMode={() => setSafeMode((v) => !v)}
+            chrome={chrome}
+            onToggleChrome={() => setChrome((v) => !v)}
             permissionMode={permissionMode}
             onSelectPermissionMode={setPermissionMode}
             mcpMode={mcpMode}

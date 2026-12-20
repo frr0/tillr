@@ -364,6 +364,8 @@ pub struct CreateSessionRequest {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub safe_mode: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub chrome: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub enabled_mcps: Option<Vec<String>>,
 }
 

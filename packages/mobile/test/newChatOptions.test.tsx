@@ -73,7 +73,7 @@ describe('NewChatPage bottom sheets', () => {
     fireEvent.click(screen.getByRole('button', { name: /launch options/i }));
     const dialog = screen.getByRole('dialog', { name: 'Launch options' });
 
-    // No separate Configure... sub-sheet, no duplicate MCP quick pill, no Chrome on new chat
+    // No separate Configure... sub-sheet, no duplicate MCP quick pill, no Chrome for non-Claude agents
     expect(within(dialog).queryByRole('button', { name: /configure/i })).not.toBeInTheDocument();
     expect(within(dialog).queryByRole('button', { name: /^mcp:/i })).not.toBeInTheDocument();
     expect(within(dialog).queryByRole('switch', { name: 'Chrome' })).not.toBeInTheDocument();
@@ -161,7 +161,7 @@ describe('NewChatPage bottom sheets', () => {
 
     const permGroup = within(dialog).getByRole('group', { name: 'Permission mode' });
     fireEvent.click(within(permGroup).getByRole('button', { name: 'plan' }));
-    expect(within(dialog).queryByRole('switch', { name: 'Chrome' })).not.toBeInTheDocument();
+    expect(within(dialog).getByRole('switch', { name: 'Chrome' })).toBeInTheDocument();
 
     fireEvent.click(within(dialog).getByRole('button', { name: 'Close' }));
     fireEvent.change(screen.getByPlaceholderText(/message agent/i), {
@@ -177,6 +177,44 @@ describe('NewChatPage bottom sheets', () => {
       'Plan it',
       undefined,
     );
+  });
+
+  it('sends chrome only when switched on for Claude, then resets it and never changes the preset', () => {
+    const onStartChat = vi.fn();
+    render(
+      <NewChatPage
+        projects={projects}
+        loading={false}
+        onOpenDrawer={() => {}}
+        onRefresh={() => {}}
+        onOpenSettings={() => {}}
+        onStartChat={onStartChat}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /^claude$/i }));
+    fireEvent.click(screen.getByRole('button', { name: /launch options/i }));
+    let dialog = screen.getByRole('dialog', { name: 'Launch options' });
+    const chromeSwitch = within(dialog).getByRole('switch', { name: 'Chrome' });
+    expect(chromeSwitch).toHaveAttribute('aria-checked', 'false');
+    fireEvent.click(chromeSwitch);
+    expect(within(dialog).getByText('Uses your logins')).toBeInTheDocument();
+    expect(within(dialog).getByRole('button', { name: 'Full' })).toHaveAttribute('aria-pressed', 'true');
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Close' }));
+
+    const send = (text: string) => {
+      fireEvent.change(screen.getByPlaceholderText(/message agent/i), { target: { value: text } });
+      fireEvent.click(screen.getByRole('button', { name: /^send$/i }));
+    };
+    send('one');
+    expect(onStartChat.mock.calls[0][0]).toMatchObject({ agent: 'claude', chrome: true });
+
+    send('two');
+    expect(onStartChat.mock.calls[1][0]).not.toHaveProperty('chrome');
+
+    fireEvent.click(screen.getByRole('button', { name: /launch options/i }));
+    dialog = screen.getByRole('dialog', { name: 'Launch options' });
+    expect(within(dialog).getByRole('switch', { name: 'Chrome' })).toHaveAttribute('aria-checked', 'false');
   });
 
   it('derives Preset between Full, Lite, and Custom when individual toggles change', () => {

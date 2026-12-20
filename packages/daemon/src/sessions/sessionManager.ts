@@ -17,6 +17,7 @@ import type {
   UpdateSessionRequest,
 } from '@shellgui/shared';
 import type { AgentAdapter, AgentProcess } from '../adapters/types.js';
+import type { ChromeChatStore } from '../chromeChats.js';
 import { validateProjectCwd } from '../projects.js';
 
 export interface SessionEventContext {
@@ -44,6 +45,8 @@ interface ManagedSession {
   permissionMode?: ClaudePermissionMode;
   model?: string;
   chrome: boolean;
+  /** Conversation id last written to the chrome store as on. */
+  chromePersistedId?: string;
   effort?: EffortLevel;
   disableSkills: boolean;
   safeMode: boolean;
@@ -72,6 +75,8 @@ export interface SessionManagerOptions {
   maxSessions?: number;
   idleTtlMs?: number;
   maxRunningProcesses?: number;
+  /** Optional: remembers which Claude conversations have Chrome on. Nothing is persisted without it. */
+  chromeStore?: Pick<ChromeChatStore, 'has' | 'set'>;
 }
 
 export class SessionNotFoundError extends Error {
@@ -111,6 +116,7 @@ export class SessionManager {
   private readonly maxRunningProcesses: number;
   private readonly pruneTimer: ReturnType<typeof setInterval>;
   private readonly eventHooks = new Set<SessionEventHook>();
+  private readonly chromeStore?: Pick<ChromeChatStore, 'has' | 'set'>;
 
   constructor(
     private readonly adapters: Record<AgentType, AgentAdapter>,
@@ -124,6 +130,7 @@ export class SessionManager {
     this.maxSessions = options.maxSessions ?? 50;
     this.idleTtlMs = options.idleTtlMs ?? 6 * 60 * 60 * 1000;
     this.maxRunningProcesses = options.maxRunningProcesses ?? 10;
+    this.chromeStore = options.chromeStore;
     this.pruneTimer = setInterval(() => this.pruneIdleSessions(), 10 * 60 * 1000);
     this.pruneTimer.unref?.();
   }
@@ -170,6 +177,20 @@ export class SessionManager {
 
   async createSession(req: CreateSessionRequest): Promise<CreateSessionResponse> {
     const validCwd = await validateProjectCwd(req.cwd, this.projectsRoot, this.generalDir);
+    // Loaded before the re-attach lookup: no await may sit between that lookup and sessions.set.
+    let storedChrome = false;
+    if (
+      req.chrome === undefined &&
+      this.chromeStore &&
+      req.agent === 'claude' &&
+      req.conversationId
+    ) {
+      try {
+        storedChrome = await this.chromeStore.has(req.conversationId);
+      } catch (err) {
+        console.warn('[chrome] could not read stored setting:', (err as Error).message);
+      }
+    }
 
     // Re-attach to an existing active session matching agent + conversationId
     if (req.conversationId) {
@@ -211,7 +232,7 @@ export class SessionManager {
       conversationId: req.conversationId,
       permissionMode: req.permissionMode,
       model: req.model,
-      chrome: false,
+      chrome: req.agent === 'claude' && (req.chrome ?? storedChrome),
       effort: req.effort,
       disableSkills: Boolean(req.disableSkills),
       safeMode: Boolean(req.safeMode),
@@ -230,6 +251,8 @@ export class SessionManager {
     };
 
     this.sessions.set(sessionId, session);
+    if (req.chrome !== undefined) this.syncChrome(session, true);
+    else if (session.chrome) session.chromePersistedId = session.conversationId;
 
     return {
       sessionId,
@@ -288,6 +311,7 @@ export class SessionManager {
       }
       if (ev.type === 'session_started' && ev.conversationId) {
         session.conversationId = ev.conversationId;
+        this.syncChrome(session);
       }
       if (ev.type === 'turn_complete') {
         if (session.status !== 'running') {
@@ -295,7 +319,10 @@ export class SessionManager {
             `[stream] ${session.sessionId}: unexpected turn_complete while status=${session.status}`,
           );
         }
-        if (ev.conversationId) session.conversationId = ev.conversationId;
+        if (ev.conversationId) {
+          session.conversationId = ev.conversationId;
+          this.syncChrome(session);
+        }
         session.status = 'idle';
       } else if (ev.type === 'user_message') {
         console.warn(`[stream] ${session.sessionId}: unexpected user_message from adapter`);
@@ -582,11 +609,13 @@ export class SessionManager {
       mcpsChanged
     ) {
       session.model = model;
+      const chromeChanged = chrome !== session.chrome;
       session.chrome = chrome;
       session.effort = effort;
       session.disableSkills = disableSkills;
       session.safeMode = safeMode;
       session.enabledMcps = enabledMcps;
+      if (chromeChanged) this.syncChrome(session, true);
       session.lastActivityAt = Date.now();
       // These are launch flags: the next message respawns the agent and resumes the conversation.
       if (session.process) {
@@ -597,6 +626,23 @@ export class SessionManager {
       }
     }
     return { model, chrome, effort, disableSkills, safeMode, enabledMcps };
+  }
+
+  /** Persists the Chrome flag by conversation id; writes only when something changed. */
+  private syncChrome(session: ManagedSession, forceWrite = false): void {
+    const store = this.chromeStore;
+    const id = session.conversationId;
+    if (!store || session.agent !== 'claude' || !id) return;
+    if (session.chrome) {
+      if (!forceWrite && session.chromePersistedId === id) return;
+      session.chromePersistedId = id;
+    } else {
+      if (!forceWrite && session.chromePersistedId !== id) return;
+      session.chromePersistedId = undefined;
+    }
+    store.set(id, session.chrome).catch((err) => {
+      console.warn('[chrome] could not save setting:', (err as Error).message);
+    });
   }
 
   cancelTurn(sessionId: string): boolean {
