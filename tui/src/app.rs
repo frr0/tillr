@@ -81,7 +81,10 @@ impl AgentFilter {
 
 #[derive(Debug, Clone)]
 pub struct ActiveSession {
+    /// Empty while `draft` (no daemon session exists yet).
     pub session_id: String,
+    /// Client-side only chat: the daemon session is created on the first message.
+    pub draft: bool,
     pub agent: AgentType,
     pub cwd: String,
     pub conversation_id: Option<String>,
@@ -97,6 +100,82 @@ pub struct ActiveSession {
     /// Known only for chats created in this run; not patchable.
     pub permission_mode: Option<ClaudePermissionMode>,
     pub last_seq: u64,
+}
+
+impl ActiveSession {
+    /// A client-side chat with default settings; nothing exists on the daemon yet.
+    pub fn new_draft(
+        agent: AgentType,
+        cwd: String,
+        permission_mode: Option<ClaudePermissionMode>,
+    ) -> Self {
+        let folder = std::path::Path::new(&cwd)
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("new chat")
+            .to_string();
+        Self {
+            session_id: String::new(),
+            draft: true,
+            agent,
+            cwd,
+            conversation_id: None,
+            title: format!("New ({folder})"),
+            status: SessionStatus::Idle,
+            model: None,
+            chrome: false,
+            effort: None,
+            disable_skills: false,
+            safe_mode: false,
+            enabled_mcps: None,
+            permission_mode: if agent == AgentType::Claude {
+                permission_mode
+            } else {
+                None
+            },
+            last_seq: 0,
+        }
+    }
+
+    /// Request that creates a daemon session carrying the draft's settings.
+    fn create_request(&self) -> CreateSessionRequest {
+        CreateSessionRequest {
+            agent: self.agent,
+            cwd: self.cwd.clone(),
+            conversation_id: None,
+            permission_mode: self.permission_mode,
+            model: self.model.clone(),
+            effort: self.effort,
+            disable_skills: self.disable_skills.then_some(true),
+            safe_mode: self.safe_mode.then_some(true),
+            chrome: self.chrome.then_some(true),
+            enabled_mcps: self.enabled_mcps.clone(),
+        }
+    }
+
+    /// Applies a settings change locally (drafts have no daemon session to PATCH).
+    fn apply_update(&mut self, req: &UpdateSessionRequest) {
+        if let Some(ref m) = req.model {
+            self.model = m.clone();
+            // The effort list depends on the model.
+            self.effort = None;
+        }
+        if let Some(c) = req.chrome {
+            self.chrome = c;
+        }
+        if let Some(e) = req.effort {
+            self.effort = e;
+        }
+        if let Some(d) = req.disable_skills {
+            self.disable_skills = d;
+        }
+        if let Some(sm) = req.safe_mode {
+            self.safe_mode = sm;
+        }
+        if let Some(ref m) = req.enabled_mcps {
+            self.enabled_mcps = m.clone();
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -135,6 +214,7 @@ pub struct ModelPickerModal {
 pub enum PopupKind {
     Copy,
     Chats,
+    Sub,
     Options,
     Extensions,
 }
@@ -171,6 +251,15 @@ pub enum AppAction {
         /// Permission mode requested at creation (the daemon does not echo it).
         permission_mode: Option<ClaudePermissionMode>,
         result: Result<CreateSessionResponse, String>,
+    },
+    /// A draft's first message: the session was created (or failed) and the message is pending.
+    DraftCreated {
+        req_id: u64,
+        title: String,
+        permission_mode: Option<ClaudePermissionMode>,
+        result: Result<CreateSessionResponse, String>,
+        text: String,
+        images: Option<Vec<ImageAttachment>>,
     },
     MessageSent(Result<(), String>),
     SessionUpdated {
@@ -209,8 +298,10 @@ pub struct App {
     pub daemon_version: Option<String>,
     pub projects_root: Option<String>,
     pub launch_cwd: String,
-    conversations_loaded: bool,
-    auto_opened_launch_cwd: bool,
+    /// Subscription used for new drafts (the last used one).
+    pub last_agent: AgentType,
+    /// Where the last used subscription is persisted (`None` in tests).
+    state_path: Option<std::path::PathBuf>,
     pub status_banner: String,
 
     pub projects: Vec<ProjectInfo>,
@@ -277,8 +368,8 @@ impl App {
             daemon_version: None,
             projects_root,
             launch_cwd,
-            conversations_loaded: false,
-            auto_opened_launch_cwd: false,
+            last_agent: AgentType::Agy,
+            state_path: None,
             status_banner: "Connecting to shellgui-daemon...".to_string(),
             projects: Vec::new(),
             conversations: Vec::new(),
@@ -413,67 +504,108 @@ impl App {
             .unwrap_or_else(|| ".".to_string())
     }
 
-    fn find_launch_conversation(&self) -> Option<ConversationSummary> {
-        let target = normalize_path(&self.launch_cwd);
-        if target.is_empty() {
-            return None;
+    /// Starts a client-side draft chat; the daemon session is created on the first message.
+    pub fn start_draft(
+        &mut self,
+        agent: AgentType,
+        cwd: String,
+        permission_mode: Option<ClaudePermissionMode>,
+    ) {
+        // Invalidate any in-flight open/create.
+        self.open_req_id = self.open_req_id.wrapping_add(1);
+        if let Some(handle) = self.stream_handle.take() {
+            handle.abort();
         }
-        // 1. Exact cwd match (first = most recently updated)
-        if let Some(conv) = self
-            .conversations
-            .iter()
-            .find(|c| !c.automated && normalize_path(&c.cwd) == target)
-        {
-            return Some(conv.clone());
-        }
-        // 2. Deepest ancestor match (e.g. launched from a subfolder of a project)
-        let mut best: Option<(&ConversationSummary, usize)> = None;
-        for conv in self.conversations.iter().filter(|c| !c.automated) {
-            let conv_norm = normalize_path(&conv.cwd);
-            if !conv_norm.is_empty() && is_same_or_subpath(&target, &conv_norm) {
-                let len = conv_norm.len();
-                if best.map(|(_, best_len)| len > best_len).unwrap_or(true) {
-                    best = Some((conv, len));
-                }
-            }
-        }
-        best.map(|(conv, _)| conv.clone())
+        self.active_session = Some(ActiveSession::new_draft(agent, cwd, permission_mode));
+        self.options_in_flight = false;
+        self.messages.clear();
+        self.pending_images.clear();
+        self.start_new_assistant = true;
+        self.auto_scroll = true;
+        self.chat_scroll = 0;
+        self.focus = Focus::Composer;
+        self.composer_mode = ComposerMode::Insert;
+        self.status_banner = format!("New {} chat", agent.label());
     }
 
-    fn try_auto_open_launch_cwd(&mut self) {
-        if self.auto_opened_launch_cwd || self.active_session.is_some() || self.open_req_id > 0 {
-            return;
-        }
-        if self.launch_cwd.is_empty() {
-            self.auto_opened_launch_cwd = true;
-            return;
-        }
+    /// Draft in the current folder with the last used subscription.
+    pub fn start_default_draft(&mut self) {
+        let cwd = self.active_cwd();
+        self.start_draft(self.last_agent, cwd, None);
+    }
 
-        if let Some(conv) = self.find_launch_conversation() {
-            self.auto_opened_launch_cwd = true;
-            if let Some(idx) = self
-                .filtered_conversations()
-                .iter()
-                .position(|c| c.id == conv.id && c.agent == conv.agent)
-            {
-                self.selected_conv_idx = idx;
-            }
-            self.open_conversation(&conv);
+    /// Loads the persisted last used subscription and remembers where to save it.
+    pub fn set_state_path(&mut self, path: Option<std::path::PathBuf>) {
+        if let Some(agent) = path.as_deref().and_then(crate::config::load_last_agent) {
+            self.last_agent = agent;
+        }
+        self.state_path = path;
+    }
+
+    /// Remembers the subscription in memory; with `persist` also writes it to disk.
+    fn remember_agent(&mut self, agent: AgentType, persist: bool) {
+        self.last_agent = agent;
+        if persist
+            && let Some(ref path) = self.state_path
+            && let Err(err) = crate::config::save_last_agent(path, agent)
+        {
+            self.status_banner = format!("Could not save last used subscription: {err}");
+        }
+    }
+
+    pub fn is_draft(&self) -> bool {
+        self.active_session.as_ref().is_some_and(|s| s.draft)
+    }
+
+    /// `/sub`: only drafts can change subscription.
+    pub fn open_sub_popup(&mut self) {
+        if self.is_draft() && self.is_running() {
+            self.status_banner = LOCKED_MSG.to_string();
             return;
         }
+        if !self.is_draft() {
+            self.status_banner = if self.active_session.is_some() {
+                "Subscription is locked once a chat has started: use /handoff or 'n'".to_string()
+            } else {
+                "Start a new chat first (press 'n')".to_string()
+            };
+            return;
+        }
+        let current = self.active_session.as_ref().map(|s| s.agent);
+        let items = AgentType::ALL
+            .iter()
+            .map(|a| {
+                let item = PopupItem::action(a.label(), a.as_str());
+                if Some(*a) == current {
+                    item.with_value("current")
+                } else {
+                    item
+                }
+            })
+            .collect();
+        self.modal = Some(Modal::Popup(PopupState {
+            kind: PopupKind::Sub,
+            popup: Popup::new("Subscription", items),
+        }));
+    }
 
-        // No existing conversation matches launch_cwd: if we know projects_root and
-        // launch_cwd is strictly inside it, start a fresh session in launch_cwd.
-        let Some(ref root) = self.projects_root else {
+    /// Switches the draft's subscription; its model goes back to the agent default.
+    pub fn set_draft_agent(&mut self, agent: AgentType) {
+        if self.is_draft() && self.is_running() {
+            self.status_banner = LOCKED_MSG.to_string();
+            return;
+        }
+        let Some(s) = self.active_session.as_mut().filter(|s| s.draft) else {
+            self.status_banner = "Subscription is locked once a chat has started".to_string();
             return;
         };
-        self.auto_opened_launch_cwd = true;
-        let canonical_root = std::fs::canonicalize(root)
-            .map(|p| p.to_string_lossy().to_string())
-            .unwrap_or_else(|_| root.clone());
-        if is_strict_subpath(&self.launch_cwd, &canonical_root) {
-            self.create_new_session(AgentType::Agy, self.launch_cwd.clone(), None);
+        if s.agent != agent {
+            let cwd = s.cwd.clone();
+            let perm = s.permission_mode;
+            *s = ActiveSession::new_draft(agent, cwd, perm);
         }
+        self.remember_agent(agent, false);
+        self.status_banner = format!("Subscription: {}", agent.label());
     }
 
     pub fn latest_question_options(&self) -> Option<&[QuestionOption]> {
@@ -519,6 +651,9 @@ impl App {
         let Some(ref s) = self.active_session else {
             return false;
         };
+        if s.draft {
+            return false;
+        }
         if s.session_id == item.session_id {
             return true;
         }
@@ -532,6 +667,9 @@ impl App {
         let Some(ref s) = self.active_session else {
             return;
         };
+        if s.draft {
+            return;
+        }
         let has_matching = self.unread_notifications.iter().any(|n| {
             n.session_id == s.session_id
                 || (s.conversation_id.is_some() && n.conversation_id == s.conversation_id)
@@ -692,60 +830,6 @@ impl App {
         });
     }
 
-    pub fn create_new_session(
-        &mut self,
-        agent: AgentType,
-        cwd: String,
-        permission_mode: Option<ClaudePermissionMode>,
-    ) {
-        self.open_req_id = self.open_req_id.wrapping_add(1);
-        let req_id = self.open_req_id;
-        if let Some(handle) = self.stream_handle.take() {
-            handle.abort();
-        }
-        self.active_session = None;
-        self.messages.clear();
-        self.start_new_assistant = true;
-        self.auto_scroll = true;
-        self.chat_scroll = 0;
-        self.status_banner = format!("Starting new {} session...", agent.label());
-
-        let project_name = std::path::Path::new(&cwd)
-            .file_name()
-            .and_then(|s| s.to_str())
-            .unwrap_or("new chat")
-            .to_string();
-
-        let client = self.client.clone();
-        let tx = self.action_tx.clone();
-        let req = CreateSessionRequest {
-            agent,
-            cwd,
-            conversation_id: None,
-            permission_mode: if agent == AgentType::Claude {
-                permission_mode
-            } else {
-                None
-            },
-            model: None,
-            effort: None,
-            disable_skills: None,
-            safe_mode: None,
-            chrome: None,
-            enabled_mcps: None,
-        };
-        let permission_mode = req.permission_mode;
-        tokio::spawn(async move {
-            let res = client.create_session(&req).await.map_err(|e| e.to_string());
-            let _ = tx.send(AppAction::SessionCreated {
-                req_id,
-                title: format!("New ({project_name})"),
-                permission_mode,
-                result: res,
-            });
-        });
-    }
-
     pub fn send_composer_message(&mut self) {
         let text = self.composer.trim().to_string();
         if text.is_empty() && self.pending_images.is_empty() {
@@ -777,6 +861,10 @@ impl App {
             self.status_banner = "Select or create a session first (press 'n')".to_string();
             return;
         };
+        if session.status == SessionStatus::Running && session.draft {
+            self.status_banner = "Creating the session...".to_string();
+            return;
+        }
 
         // Clear question options on previous assistant message
         if let Some(last) = self.messages.last_mut() {
@@ -799,9 +887,30 @@ impl App {
         self.auto_scroll = true;
         self.status_banner = "Sending message...".to_string();
 
-        let session_id = session.session_id.clone();
         let client = self.client.clone();
         let tx = self.action_tx.clone();
+        if session.draft {
+            // First message: create the daemon session, then send it (see `DraftCreated`).
+            let req = session.create_request();
+            let title = session.title.clone();
+            let permission_mode = session.permission_mode;
+            self.open_req_id = self.open_req_id.wrapping_add(1);
+            let req_id = self.open_req_id;
+            self.status_banner = "Creating session...".to_string();
+            tokio::spawn(async move {
+                let result = client.create_session(&req).await.map_err(|e| e.to_string());
+                let _ = tx.send(AppAction::DraftCreated {
+                    req_id,
+                    title,
+                    permission_mode,
+                    result,
+                    text,
+                    images,
+                });
+            });
+            return;
+        }
+        let session_id = session.session_id.clone();
         tokio::spawn(async move {
             let res = client
                 .send_message(&session_id, text, images)
@@ -878,6 +987,11 @@ impl App {
         let Some(ref session) = self.active_session else {
             return;
         };
+        if session.draft {
+            // Nothing runs on the daemon before the first message.
+            self.status_banner = "Nothing to cancel".to_string();
+            return;
+        }
         let session_id = session.session_id.clone();
         self.status_banner = "Cancelling active turn...".to_string();
         let client = self.client.clone();
@@ -901,6 +1015,20 @@ impl App {
             return;
         }
         let next = !session.chrome;
+        if session.draft && session.status == SessionStatus::Running {
+            self.status_banner = LOCKED_MSG.to_string();
+            return;
+        }
+        if session.draft {
+            if let Some(s) = self.active_session.as_mut() {
+                s.apply_update(&UpdateSessionRequest {
+                    chrome: Some(next),
+                    ..Default::default()
+                });
+            }
+            self.status_banner = format!("Chrome -> {next}");
+            return;
+        }
         let session_id = session.session_id.clone();
         self.status_banner = format!("Updating Chrome setting -> {}...", next);
         let client = self.client.clone();
@@ -1070,11 +1198,13 @@ impl App {
     pub fn execute_helm_command(&mut self, cmd: HelmCommand) {
         match cmd {
             HelmCommand::Model => self.open_model_picker(),
+            HelmCommand::Sub => self.open_sub_popup(),
             HelmCommand::Copy => self.open_copy_popup(),
             HelmCommand::Chats => self.open_chats_popup(),
             HelmCommand::Options => self.open_options_popup(),
             HelmCommand::Extensions => self.open_extensions_popup(),
-            HelmCommand::New => self.open_new_chat_modal(),
+            HelmCommand::New => self.start_default_draft(),
+            HelmCommand::NewIn => self.open_new_chat_modal(),
             HelmCommand::Help => self.modal = Some(Modal::Help),
             HelmCommand::Cancel => self.cancel_active_turn(),
             HelmCommand::Quit => self.should_quit = true,
@@ -1253,6 +1383,14 @@ impl App {
         let Some(req) = options_request(session, &self.session_mcps(), &efforts, id, on) else {
             return;
         };
+        if session.draft {
+            if let Some(s) = self.active_session.as_mut() {
+                s.apply_update(&req);
+            }
+            self.status_banner = "Applied when the chat starts".to_string();
+            self.refresh_options_popup();
+            return;
+        }
         let session_id = session.session_id.clone();
         self.options_in_flight = true;
         self.status_banner = "Updating session...".to_string();
@@ -1327,6 +1465,11 @@ impl App {
                 "code" => self.yank_last_code_block(),
                 _ => {}
             },
+            PopupKind::Sub => {
+                if let Some(agent) = AgentType::parse(id) {
+                    self.set_draft_agent(agent);
+                }
+            }
             PopupKind::Options => self.run_options_action(id, true),
             PopupKind::Extensions => {}
             PopupKind::Chats => {
@@ -1373,11 +1516,7 @@ impl App {
                     .position(|p| is_same_or_subpath(&target_cwd, &p.path))
             })
             .unwrap_or(0);
-        let default_agent = self
-            .active_session
-            .as_ref()
-            .map(|s| s.agent)
-            .unwrap_or(AgentType::Agy);
+        let default_agent = self.last_agent;
         self.modal = Some(Modal::NewChat(NewChatModal {
             agent: default_agent,
             project_idx: default_idx,
@@ -1411,6 +1550,38 @@ impl App {
         });
     }
 
+    /// Makes the daemon session the active one and attaches to its event stream.
+    fn install_session(
+        &mut self,
+        resp: CreateSessionResponse,
+        title: String,
+        permission_mode: Option<ClaudePermissionMode>,
+    ) {
+        let since_seq = resp.resume_from_seq.unwrap_or(0);
+        let session_id = resp.session_id.clone();
+        self.active_session = Some(ActiveSession {
+            session_id: resp.session_id,
+            draft: false,
+            agent: resp.agent,
+            cwd: resp.cwd,
+            conversation_id: resp.conversation_id,
+            title,
+            status: resp.status,
+            model: resp.model,
+            chrome: resp.chrome.unwrap_or(false),
+            effort: resp.effort,
+            disable_skills: resp.disable_skills.unwrap_or(false),
+            safe_mode: resp.safe_mode.unwrap_or(false),
+            enabled_mcps: resp.enabled_mcps,
+            permission_mode,
+            last_seq: since_seq,
+        });
+        self.options_in_flight = false;
+        self.connect_stream(session_id, since_seq);
+        self.focus = Focus::Composer;
+        self.composer_mode = ComposerMode::Insert;
+    }
+
     fn connect_stream(&mut self, session_id: String, since_seq: u64) {
         if let Some(handle) = self.stream_handle.take() {
             handle.abort();
@@ -1429,9 +1600,6 @@ impl App {
                 self.daemon_version = Some(h.version);
                 self.projects_root = Some(h.projects_root);
                 self.status_banner = format!("Connected to {}", self.client.base_url());
-                if self.conversations_loaded {
-                    self.try_auto_open_launch_cwd();
-                }
             }
             AppAction::HealthLoaded(Err(err)) => {
                 self.daemon_online = false;
@@ -1445,12 +1613,10 @@ impl App {
             }
             AppAction::ConversationsLoaded(Ok(convs)) => {
                 self.conversations = convs;
-                self.conversations_loaded = true;
                 let max_idx = self.sidebar_item_count().saturating_sub(1);
                 if self.selected_conv_idx > max_idx {
                     self.selected_conv_idx = max_idx;
                 }
-                self.try_auto_open_launch_cwd();
             }
             AppAction::ConversationsLoaded(Err(err)) => {
                 self.status_banner = format!("Conversations error: {err}");
@@ -1505,32 +1671,75 @@ impl App {
                 }
                 match result {
                     Ok(resp) => {
-                        let since_seq = resp.resume_from_seq.unwrap_or(0);
-                        let session_id = resp.session_id.clone();
-                        self.active_session = Some(ActiveSession {
-                            session_id: resp.session_id,
-                            agent: resp.agent,
-                            cwd: resp.cwd,
-                            conversation_id: resp.conversation_id,
-                            title,
-                            status: resp.status,
-                            model: resp.model,
-                            chrome: resp.chrome.unwrap_or(false),
-                            effort: resp.effort,
-                            disable_skills: resp.disable_skills.unwrap_or(false),
-                            safe_mode: resp.safe_mode.unwrap_or(false),
-                            enabled_mcps: resp.enabled_mcps,
-                            permission_mode,
-                            last_seq: since_seq,
-                        });
-                        self.options_in_flight = false;
-                        self.connect_stream(session_id, since_seq);
-                        self.focus = Focus::Composer;
-                        self.composer_mode = ComposerMode::Insert;
+                        self.install_session(resp, title, permission_mode);
                         self.status_banner = "Session ready".to_string();
                     }
                     Err(err) => {
                         self.status_banner = format!("Failed to open session: {err}");
+                    }
+                }
+            }
+            AppAction::DraftCreated {
+                req_id,
+                title,
+                permission_mode,
+                result,
+                text,
+                images,
+            } => {
+                if req_id != self.open_req_id {
+                    return;
+                }
+                match result {
+                    Ok(resp) => {
+                        let session_id = resp.session_id.clone();
+                        let agent = resp.agent;
+                        self.install_session(resp, title, permission_mode);
+                        self.remember_agent(agent, true);
+                        if let Some(s) = self.active_session.as_mut() {
+                            s.status = SessionStatus::Running;
+                        }
+                        if !self.status_banner.starts_with("Could not save") {
+                            self.status_banner = "Sending message...".to_string();
+                        }
+                        let client = self.client.clone();
+                        let tx = self.action_tx.clone();
+                        tokio::spawn(async move {
+                            let res = client
+                                .send_message(&session_id, text, images)
+                                .await
+                                .map_err(|e| e.to_string());
+                            let _ = tx.send(AppAction::MessageSent(res));
+                        });
+                    }
+                    Err(err) => {
+                        // Back to an editable draft: drop the optimistic message, keep the text.
+                        if let Some(s) = self.active_session.as_mut() {
+                            s.status = SessionStatus::Idle;
+                        }
+                        if self
+                            .messages
+                            .last()
+                            .is_some_and(|m| m.role == MessageRole::User)
+                        {
+                            self.messages.pop();
+                        }
+                        if self.pending_images.is_empty()
+                            && let Some(imgs) = images
+                        {
+                            self.pending_images = imgs
+                                .into_iter()
+                                .map(|img| {
+                                    let len = img.data_base64.len() / 4 * 3;
+                                    (img, len)
+                                })
+                                .collect();
+                        }
+                        if self.composer.is_empty() {
+                            self.composer = text;
+                            self.composer_cursor = self.composer.chars().count();
+                        }
+                        self.status_banner = format!("Failed to create session: {err}");
                     }
                 }
             }
@@ -2030,7 +2239,8 @@ impl App {
             (KeyCode::Char('t'), KeyModifiers::NONE) => {
                 self.show_details = !self.show_details;
             }
-            (KeyCode::Char('n'), KeyModifiers::NONE) => self.open_new_chat_modal(),
+            (KeyCode::Char('n'), KeyModifiers::NONE) => self.start_default_draft(),
+            (KeyCode::Char('N'), _) => self.open_new_chat_modal(),
             (KeyCode::Char('m'), KeyModifiers::NONE) => self.open_model_picker(),
             (KeyCode::Char('M'), _) => {
                 self.mouse_captured = !self.mouse_captured;
@@ -2558,7 +2768,8 @@ impl App {
                             None => self.active_cwd(),
                         };
                         let perm = ClaudePermissionMode::ALL[m.permission_idx];
-                        self.create_new_session(m.agent, cwd, Some(perm));
+                        self.remember_agent(m.agent, false);
+                        self.start_draft(m.agent, cwd, Some(perm));
                         return;
                     }
                     _ => {}
@@ -2597,6 +2808,18 @@ impl App {
                         } else if let Some(opt) = picker.models.get(picker.selected)
                             && let Some(ref session) = self.active_session
                         {
+                            if session.draft {
+                                let model =
+                                    (opt.value != DEFAULT_MODEL_VALUE).then(|| opt.value.clone());
+                                self.status_banner = format!("Model: {}", opt.label);
+                                if let Some(s) = self.active_session.as_mut() {
+                                    s.apply_update(&UpdateSessionRequest {
+                                        model: Some(model),
+                                        ..Default::default()
+                                    });
+                                }
+                                return;
+                            }
                             let session_id = session.session_id.clone();
                             let model =
                                 (opt.value != DEFAULT_MODEL_VALUE).then(|| opt.value.clone());
@@ -2949,18 +3172,6 @@ pub fn is_same_or_subpath(child: &str, parent: &str) -> bool {
     c.starts_with(&format!("{p}/"))
 }
 
-pub fn is_strict_subpath(child: &str, parent: &str) -> bool {
-    let c = normalize_path(child);
-    let p = normalize_path(parent);
-    if p.is_empty() || c.is_empty() || c == p {
-        return false;
-    }
-    if p == "/" {
-        return c.starts_with('/');
-    }
-    c.starts_with(&format!("{p}/"))
-}
-
 fn next_word_start(s: &str, cursor: usize) -> usize {
     let chars: Vec<char> = s.chars().collect();
     let len = chars.len();
@@ -3226,6 +3437,7 @@ mod tests {
     fn mk_session() -> ActiveSession {
         ActiveSession {
             session_id: "s1".to_string(),
+            draft: false,
             agent: AgentType::Agy,
             cwd: "/home/francesco/Progetti/shellgui".to_string(),
             conversation_id: None,
@@ -3939,59 +4151,260 @@ mod tests {
         assert_eq!(messages[1].text, "full reply");
     }
 
-    #[tokio::test]
-    async fn launch_cwd_auto_opens_matching_conversation_or_subdir() {
-        let mut app = mk_app_with_cwd(
-            "/home/francesco/Progetti/shellgui/tui",
-            Some("/home/francesco/Progetti"),
-        );
-        app.handle_action(AppAction::ConversationsLoaded(Ok(vec![
-            ConversationSummary {
-                id: "other".into(),
-                agent: AgentType::Agy,
-                title: "Other".into(),
-                cwd: "/home/francesco/Progetti/other".into(),
-                updated_at: "2026-12-15T08:00:00Z".into(),
-                running: false,
-                automated: false,
-            },
-            ConversationSummary {
-                id: "shellgui-latest".into(),
-                agent: AgentType::Claude,
-                title: "ShellGUI latest".into(),
-                cwd: "/home/francesco/Progetti/shellgui".into(),
-                updated_at: "2026-12-15T07:00:00Z".into(),
-                running: false,
-                automated: false,
-            },
-        ])));
+    fn draft_response(agent: &str) -> CreateSessionResponse {
+        serde_json::from_str(&format!(
+            r#"{{"sessionId":"sess-1","agent":"{agent}","cwd":"/tmp/proj","status":"idle"}}"#
+        ))
+        .unwrap()
+    }
 
-        assert_eq!(app.selected_conv_idx, 1);
-        assert_eq!(app.open_req_id, 1);
-        assert!(app.status_banner.contains("ShellGUI latest"));
+    fn temp_state_path() -> std::path::PathBuf {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        std::env::temp_dir().join(format!("lazyhelm-app-test-{nanos}/state.json"))
+    }
+
+    #[test]
+    fn start_draft_is_client_side_and_uses_given_agent_and_folder() {
+        let mut app = mk_app();
+        app.start_draft(AgentType::Codex, "/tmp/proj".into(), None);
+        let s = app.active_session.as_ref().unwrap();
+        assert!(s.draft && app.is_draft());
+        assert!(s.session_id.is_empty());
+        assert_eq!(s.agent, AgentType::Codex);
+        assert_eq!(s.cwd, "/tmp/proj");
+        assert_eq!(s.title, "New (proj)");
+        assert_eq!(app.focus, Focus::Composer);
+    }
+
+    #[test]
+    fn n_creates_draft_with_last_agent_not_a_modal() {
+        let mut app = mk_app_with_cwd("/tmp/proj", None);
+        app.last_agent = AgentType::Opencode;
+        app.handle_key(key(KeyCode::Char('n')));
+        assert!(app.modal.is_none());
+        let s = app.active_session.as_ref().unwrap();
+        assert!(s.draft);
+        assert_eq!(s.agent, AgentType::Opencode);
+        assert_eq!(s.cwd, "/tmp/proj");
+    }
+
+    #[test]
+    fn new_in_modal_defaults_to_last_agent_and_creates_draft() {
+        let mut app = mk_app_with_cwd("/tmp/proj", None);
+        app.last_agent = AgentType::Claude;
+        app.projects = vec![ProjectInfo {
+            name: "other".into(),
+            path: "/tmp/other".into(),
+        }];
+        app.handle_key(key(KeyCode::Char('N')));
+        match &app.modal {
+            Some(Modal::NewChat(m)) => assert_eq!(m.agent, AgentType::Claude),
+            other => panic!("expected NewChat, got {other:?}"),
+        }
+        app.handle_key(key(KeyCode::Enter));
+        assert!(app.modal.is_none());
+        let s = app.active_session.as_ref().unwrap();
+        assert!(s.draft);
+        assert_eq!(s.cwd, "/tmp/other");
+        assert_eq!(s.agent, AgentType::Claude);
+    }
+
+    #[test]
+    fn draft_settings_are_local_and_go_into_create_request() {
+        let mut app = mk_app();
+        app.start_draft(
+            AgentType::Claude,
+            "/tmp/proj".into(),
+            Some(ClaudePermissionMode::Auto),
+        );
+        app.active_session
+            .as_mut()
+            .unwrap()
+            .apply_update(&UpdateSessionRequest {
+                model: Some(Some("opus".into())),
+                disable_skills: Some(true),
+                enabled_mcps: Some(Some(vec![])),
+                ..Default::default()
+            });
+        let req = app.active_session.as_ref().unwrap().create_request();
+        assert_eq!(req.agent, AgentType::Claude);
+        assert_eq!(req.cwd, "/tmp/proj");
+        assert_eq!(req.model.as_deref(), Some("opus"));
+        assert_eq!(req.disable_skills, Some(true));
+        assert_eq!(req.safe_mode, None);
+        assert_eq!(req.enabled_mcps, Some(vec![]));
+        assert_eq!(req.permission_mode, Some(ClaudePermissionMode::Auto));
+        // Cancel is a no-op without a daemon session.
+        app.cancel_active_turn();
+        assert_eq!(app.status_banner, "Nothing to cancel");
     }
 
     #[tokio::test]
-    async fn launch_cwd_auto_creates_session_only_when_strictly_inside_projects_root() {
-        // Inside projects_root with no existing conversation -> auto-creates session
-        let mut inside = mk_app_with_cwd(
-            "/home/francesco/Progetti/brand-new",
-            Some("/home/francesco/Progetti"),
+    async fn first_message_creates_session_then_locks_subscription() {
+        let path = temp_state_path();
+        let mut app = mk_app();
+        app.set_state_path(Some(path.clone()));
+        app.start_draft(AgentType::Claude, "/tmp/proj".into(), None);
+        app.composer = "hello".into();
+        app.send_composer_message();
+
+        // Still a draft while the daemon session is being created.
+        assert!(app.is_draft());
+        assert!(app.is_running());
+        assert_eq!(app.messages.len(), 1);
+        assert_eq!(app.messages[0].text, "hello");
+        assert_eq!(crate::config::load_last_agent(&path), None);
+        let req_id = app.open_req_id;
+
+        app.handle_action(AppAction::DraftCreated {
+            req_id,
+            title: "New (proj)".into(),
+            permission_mode: None,
+            result: Ok(draft_response("claude")),
+            text: "hello".into(),
+            images: None,
+        });
+        let s = app.active_session.as_ref().unwrap();
+        assert!(!s.draft);
+        assert_eq!(s.session_id, "sess-1");
+        assert_eq!(s.status, SessionStatus::Running);
+        assert_eq!(app.last_agent, AgentType::Claude);
+        assert_eq!(
+            crate::config::load_last_agent(&path),
+            Some(AgentType::Claude)
         );
-        inside.handle_action(AppAction::ConversationsLoaded(Ok(vec![])));
-        assert_eq!(inside.open_req_id, 1);
-        assert!(inside.status_banner.contains("Starting new agy session"));
 
-        // Outside projects_root -> stays on sidebar without erroring
-        let mut outside = mk_app_with_cwd("/tmp", Some("/home/francesco/Progetti"));
-        outside.handle_action(AppAction::ConversationsLoaded(Ok(vec![])));
-        assert_eq!(outside.open_req_id, 0);
+        // Subscription is now locked.
+        app.open_sub_popup();
+        assert!(app.modal.is_none());
+        assert!(app.status_banner.contains("/handoff"));
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
 
-        // Equal to projects_root itself -> stays on sidebar
-        let mut root =
-            mk_app_with_cwd("/home/francesco/Progetti", Some("/home/francesco/Progetti"));
-        root.handle_action(AppAction::ConversationsLoaded(Ok(vec![])));
-        assert_eq!(root.open_req_id, 0);
+    #[tokio::test]
+    async fn failed_creation_restores_draft_and_text() {
+        let mut app = mk_app();
+        app.start_draft(AgentType::Agy, "/tmp/proj".into(), None);
+        app.composer = "hello".into();
+        app.send_composer_message();
+        let req_id = app.open_req_id;
+        app.handle_action(AppAction::DraftCreated {
+            req_id,
+            title: "t".into(),
+            permission_mode: None,
+            result: Err("boom".into()),
+            text: "hello".into(),
+            images: None,
+        });
+        assert!(app.is_draft());
+        assert!(!app.is_running());
+        assert!(app.messages.is_empty());
+        assert_eq!(app.composer, "hello");
+        assert!(app.status_banner.contains("boom"));
+    }
+
+    #[test]
+    fn sub_command_changes_draft_agent_and_resets_model() {
+        let mut app = mk_app();
+        app.start_draft(AgentType::Agy, "/tmp/proj".into(), None);
+        app.active_session.as_mut().unwrap().model = Some("gemini".into());
+        app.execute_helm_command(HelmCommand::Sub);
+        assert!(matches!(
+            app.modal,
+            Some(Modal::Popup(PopupState {
+                kind: PopupKind::Sub,
+                ..
+            }))
+        ));
+        app.run_popup_action(PopupKind::Sub, "codex");
+        let s = app.active_session.as_ref().unwrap();
+        assert_eq!(s.agent, AgentType::Codex);
+        assert_eq!(s.model, None);
+        assert!(s.draft);
+        assert_eq!(s.cwd, "/tmp/proj");
+        // In-memory last used follows /sub, but nothing is persisted until creation.
+        assert_eq!(app.last_agent, AgentType::Codex);
+    }
+
+    #[tokio::test]
+    async fn sub_chrome_locked_while_draft_creation_in_flight_and_new_draft_drops_result() {
+        let mut app = mk_app();
+        app.start_draft(AgentType::Claude, "/tmp/proj".into(), None);
+        app.composer = "hi".into();
+        app.send_composer_message();
+        let in_flight = app.open_req_id;
+
+        app.open_sub_popup();
+        assert!(app.modal.is_none());
+        app.set_draft_agent(AgentType::Codex);
+        assert_eq!(
+            app.active_session.as_ref().unwrap().agent,
+            AgentType::Claude
+        );
+        app.toggle_claude_chrome();
+        assert!(!app.active_session.as_ref().unwrap().chrome);
+
+        // A new draft started meanwhile invalidates the late response.
+        app.start_default_draft();
+        assert_ne!(app.open_req_id, in_flight);
+        app.handle_action(AppAction::DraftCreated {
+            req_id: in_flight,
+            title: "t".into(),
+            permission_mode: None,
+            result: Ok(draft_response("claude")),
+            text: "hi".into(),
+            images: None,
+        });
+        assert!(app.is_draft());
+    }
+
+    #[tokio::test]
+    async fn failed_creation_restores_images() {
+        let mut app = mk_app();
+        app.start_draft(AgentType::Agy, "/tmp/proj".into(), None);
+        let img = ImageAttachment {
+            name: "a.png".into(),
+            mime_type: "image/png".into(),
+            data_base64: "AAAA".into(),
+        };
+        app.pending_images.push((img.clone(), 3));
+        app.composer = "x".into();
+        app.send_composer_message();
+        assert!(app.pending_images.is_empty());
+        let req_id = app.open_req_id;
+        app.handle_action(AppAction::DraftCreated {
+            req_id,
+            title: "t".into(),
+            permission_mode: None,
+            result: Err("boom".into()),
+            text: "x".into(),
+            images: Some(vec![img]),
+        });
+        assert_eq!(app.pending_images.len(), 1);
+    }
+
+    #[test]
+    fn sub_is_locked_for_existing_sessions() {
+        let mut app = mk_app();
+        app.active_session = Some(mk_session());
+        app.open_sub_popup();
+        assert!(app.modal.is_none());
+        assert!(app.status_banner.contains("locked"));
+        app.set_draft_agent(AgentType::Codex);
+        assert_eq!(app.active_session.as_ref().unwrap().agent, AgentType::Agy);
+    }
+
+    #[test]
+    fn last_used_agent_is_loaded_from_state_file() {
+        let path = temp_state_path();
+        crate::config::save_last_agent(&path, AgentType::Opencode).unwrap();
+        let mut app = mk_app();
+        app.set_state_path(Some(path.clone()));
+        assert_eq!(app.last_agent, AgentType::Opencode);
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 
     #[test]
@@ -4015,8 +4428,8 @@ mod tests {
             },
         ];
 
-        // Pressing 'n' pre-selects shellgui (index 1)
-        app.handle_key(key(KeyCode::Char('n')));
+        // Pressing 'N' pre-selects shellgui (index 1)
+        app.handle_key(key(KeyCode::Char('N')));
         match &app.modal {
             Some(Modal::NewChat(m)) => {
                 assert_eq!(m.project_idx, 1);
@@ -4172,7 +4585,7 @@ mod tests {
     #[test]
     fn new_chat_modal_tab_cycles_agents_including_opencode_and_codex() {
         let mut app = mk_app();
-        app.handle_key(key(KeyCode::Char('n')));
+        app.handle_key(key(KeyCode::Char('N')));
         let agent = |app: &App| match app.modal {
             Some(Modal::NewChat(ref m)) => m.agent,
             _ => panic!("expected new chat modal"),

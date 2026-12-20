@@ -10,7 +10,8 @@ mod ui;
 
 use crate::app::{App, AppAction};
 use crate::client::{DaemonClient, StreamSignal};
-use crate::config::{CliArgs, load_config, resolve_launch_cwd};
+use crate::config::{CliArgs, default_state_path, load_config, resolve_launch_cwd};
+use crate::protocol::AgentType;
 use anyhow::Result;
 use clap::Parser;
 use crossterm::cursor::SetCursorStyle;
@@ -49,7 +50,7 @@ async fn main() -> Result<()> {
     let backend = CrosstermBackend::new(stdout);
     let mut terminal = Terminal::new(backend)?;
 
-    let res = run_loop(&mut terminal, client, launch_cwd, projects_root).await;
+    let res = run_loop(&mut terminal, client, launch_cwd, projects_root, args.agent).await;
 
     disable_raw_mode()?;
     execute!(
@@ -70,11 +71,17 @@ async fn run_loop(
     client: DaemonClient,
     launch_cwd: String,
     projects_root: Option<String>,
+    agent_override: Option<AgentType>,
 ) -> Result<()> {
     let (action_tx, mut action_rx) = mpsc::unbounded_channel::<AppAction>();
     let (stream_tx, mut stream_rx) = mpsc::unbounded_channel::<StreamSignal>();
 
+    let launch_cwd_for_draft = launch_cwd.clone();
     let mut app = App::new(client, action_tx, stream_tx, launch_cwd, projects_root);
+    app.set_state_path(default_state_path());
+    // Launch always opens a fresh draft in the launch folder; existing chats live in /chats.
+    let agent = agent_override.unwrap_or(app.last_agent);
+    app.start_draft(agent, launch_cwd_for_draft, None);
     app.fetch_initial_data();
 
     let mut events = EventStream::new();

@@ -13,6 +13,19 @@ pub enum AgentType {
 }
 
 impl AgentType {
+    pub const ALL: [AgentType; 4] = [
+        AgentType::Agy,
+        AgentType::Claude,
+        AgentType::Opencode,
+        AgentType::Codex,
+    ];
+
+    /// Parses an agent name (case-insensitive).
+    pub fn parse(s: &str) -> Option<AgentType> {
+        let s = s.trim().to_lowercase();
+        Self::ALL.into_iter().find(|a| a.as_str() == s)
+    }
+
     pub fn as_str(&self) -> &'static str {
         match self {
             AgentType::Agy => "agy",

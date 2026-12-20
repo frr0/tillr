@@ -1408,7 +1408,7 @@ fn draw_help_modal(frame: &mut Frame) -> Rect {
                 .add_modifier(Modifier::BOLD),
         )),
         Line::from(
-            "   / (in composer)         Commands: /model /copy /chats /new /system /help /cancel /quit",
+            "   / (in composer)         Commands: /model /sub /copy /chats /new /new-in /system /help /cancel /quit",
         ),
         Line::from(
             "                           Agent commands (/compact, /plan...) are sent to the agent",
@@ -1418,7 +1418,7 @@ fn draw_help_modal(frame: &mut Frame) -> Rect {
         Line::from("   M · Shift+Drag          Toggle mouse capture / select text directly"),
         Line::from("   Click / Scroll          Select chats, focus panes, scroll, close modals"),
         Line::from(
-            "   b / Alt+e  Sidebar · n  New chat · f  Filter agent · m  Model · c  Chrome · t  Details",
+            "   b / Alt+e  Sidebar · n  New chat · N  New chat in folder · f  Filter agent · m  Model · c  Chrome · t  Details",
         ),
         Line::from("   1..9  Quick replies · s  System/Energy"),
         Line::from("   x / Ctrl+C  Cancel turn · r  Refresh · q / ZZ  Quit"),
