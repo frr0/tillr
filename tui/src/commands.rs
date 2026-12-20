@@ -19,9 +19,11 @@ pub enum HelmCommand {
     Cancel,
     Quit,
     System,
+    Quota,
+    Settings,
 }
 
-pub const HELM_COMMANDS: [(&str, &str, HelmCommand); 13] = [
+pub const HELM_COMMANDS: [(&str, &str, HelmCommand); 15] = [
     ("model", "Change model", HelmCommand::Model),
     (
         "sub",
@@ -55,6 +57,16 @@ pub const HELM_COMMANDS: [(&str, &str, HelmCommand); 13] = [
     ("cancel", "Stop the running turn", HelmCommand::Cancel),
     ("quit", "Quit lazyhelm", HelmCommand::Quit),
     ("system", "System and energy details", HelmCommand::System),
+    (
+        "quota",
+        "Subscription quota (5h / weekly)",
+        HelmCommand::Quota,
+    ),
+    (
+        "settings",
+        "System, connection, notifications, provider keys",
+        HelmCommand::Settings,
+    ),
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -432,6 +444,11 @@ mod tests {
             Parsed::Helm(HelmCommand::Copy)
         );
         assert_eq!(parse_submission("/new foo"), Parsed::Helm(HelmCommand::New));
+        assert_eq!(parse_submission("/quota"), Parsed::Helm(HelmCommand::Quota));
+        assert_eq!(
+            parse_submission("/Settings x"),
+            Parsed::Helm(HelmCommand::Settings)
+        );
         assert_eq!(parse_submission("/compact"), Parsed::Passthrough);
         assert_eq!(parse_submission("/xyz arg"), Parsed::Passthrough);
         assert_eq!(parse_submission("/"), Parsed::Passthrough);

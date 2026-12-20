@@ -1,0 +1,500 @@
+//! `/quota` and `/settings`: pure popup builders and the small text-input modal.
+
+use crate::popup::{ItemKind, Popup, PopupItem};
+use crate::protocol::{
+    AgentQuota, ProviderKeyInfo, QuotaResponse, SystemMetricsResponse, UpdateEnergySettingsRequest,
+};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+/// Id of rows that only display information.
+pub const NOOP: &str = "noop";
+
+fn info(label: impl Into<String>, value: impl Into<String>) -> PopupItem {
+    PopupItem::action(label, NOOP).with_value(value)
+}
+
+fn submenu(label: &str, value: Option<String>, children: Vec<PopupItem>) -> PopupItem {
+    PopupItem {
+        label: label.to_string(),
+        value,
+        kind: ItemKind::Submenu(children),
+    }
+}
+
+/// `42% (14:30)`, `42%`, or `--` when the daemon has no value. Values are *remaining* percent,
+/// the same convention as the header quota pills.
+fn window(pct: Option<f64>, resets: Option<&str>) -> String {
+    let Some(p) = pct else {
+        return "--".to_string();
+    };
+    match resets.map(str::trim).filter(|r| !r.is_empty()) {
+        Some(r) => format!("{p:.0}% ({r})"),
+        None => format!("{p:.0}%"),
+    }
+}
+
+fn quota_value(q: &AgentQuota) -> String {
+    format!(
+        "5h {} · wk {}",
+        window(q.five_hour_remaining, q.five_hour_resets.as_deref()),
+        window(q.weekly_remaining, q.weekly_resets.as_deref())
+    )
+}
+
+fn push_agent_quota(items: &mut Vec<PopupItem>, name: &str, q: &AgentQuota) {
+    items.push(info(name, quota_value(q)));
+    if let Some(s) = &q.secondary {
+        items.push(info(
+            format!("  + {}", s.label),
+            format!(
+                "5h {} · wk {}",
+                window(s.five_hour_remaining, s.five_hour_resets.as_deref()),
+                window(s.weekly_remaining, s.weekly_resets.as_deref())
+            ),
+        ));
+    }
+    if let Some(e) = q.error.as_deref().map(str::trim).filter(|e| !e.is_empty()) {
+        items.push(info(format!("  ⚠ {name}: {e}"), ""));
+    }
+}
+
+/// Read-only `/quota` popup.
+pub fn quota_popup(q: Option<&QuotaResponse>) -> Popup {
+    let mut items = Vec::new();
+    match q {
+        None => items.push(info("Loading quota...", "")),
+        Some(q) => {
+            push_agent_quota(&mut items, "agy", &q.agy);
+            push_agent_quota(&mut items, "claude", &q.claude);
+            items.push(info("codex / opencode", "n/a"));
+        }
+    }
+    Popup::new("Quota (% remaining)", items).with_hint(" R refresh · Esc close")
+}
+
+fn hms(secs: u64) -> String {
+    format!("{}h {}m", secs / 3600, (secs % 3600) / 60)
+}
+
+fn key_status(k: &ProviderKeyInfo) -> String {
+    let masked = k.masked_key.as_deref().unwrap_or("");
+    match k.source.as_str() {
+        "config" => format!("configured {masked}").trim().to_string(),
+        "env" => format!("env {masked}").trim().to_string(),
+        _ => "none".to_string(),
+    }
+}
+
+/// Everything the `/settings` popup displays.
+pub struct SettingsData<'a> {
+    pub system: Option<&'a SystemMetricsResponse>,
+    pub online: bool,
+    pub url: &'a str,
+    pub projects_root: Option<&'a str>,
+    pub unread: usize,
+    pub keys: Option<&'a [ProviderKeyInfo]>,
+}
+
+pub fn settings_popup(d: &SettingsData) -> Popup {
+    let system = match d.system {
+        None => submenu(
+            "System",
+            Some("loading...".into()),
+            vec![info("Loading...", "")],
+        ),
+        Some(s) => {
+            let cpu = s
+                .cpu
+                .usage_percent
+                .map(|v| format!("{v:.0}%"))
+                .unwrap_or_else(|| "n/a".into());
+            let reset =
+                |label: &str, id: &str| PopupItem::action(label, format!("energy:reset:{id}"));
+            submenu(
+                "System",
+                Some(s.hostname.clone()),
+                vec![
+                    info(
+                        "Host",
+                        format!("{} · up {}", s.hostname, hms(s.uptime_seconds)),
+                    ),
+                    info(
+                        "CPU / RAM",
+                        format!("{cpu} · {:.0}%", s.memory.used_percent),
+                    ),
+                    PopupItem::action("Price per kWh", "energy:price")
+                        .with_value(format!("€{:.3}", s.energy.price_per_kwh)),
+                    PopupItem::action("Extra watts", "energy:watts")
+                        .with_value(format!("{:.0} W", s.power.overhead_watts)),
+                    submenu(
+                        "Reset energy",
+                        None,
+                        vec![
+                            reset("Today", "today"),
+                            reset("This month", "month"),
+                            reset("All time", "all"),
+                        ],
+                    ),
+                ],
+            )
+        }
+    };
+    let connection = submenu(
+        "Connection",
+        Some(if d.online { "Online" } else { "Offline" }.into()),
+        vec![
+            info("Status", if d.online { "Online" } else { "Offline" }),
+            info("Daemon URL", d.url),
+            info("Projects folder", d.projects_root.unwrap_or("unknown")),
+            PopupItem::action("Test connection", "conn:test"),
+        ],
+    );
+    let notifications = submenu(
+        "Notifications",
+        Some(format!("{} unread", d.unread)),
+        vec![
+            info("Unread", d.unread.to_string()),
+            PopupItem::action("Mark all read", "notif:all"),
+        ],
+    );
+    let keys = match d.keys {
+        None => submenu(
+            "Provider keys",
+            Some("loading...".into()),
+            vec![info("Loading...", "")],
+        ),
+        Some([]) => submenu("Provider keys", None, vec![info("No providers", "")]),
+        Some(keys) => submenu(
+            "Provider keys",
+            None,
+            keys.iter()
+                .map(|k| {
+                    submenu(
+                        &k.agent,
+                        Some(key_status(k)),
+                        vec![
+                            PopupItem::action("Set key", format!("key:set:{}", k.agent)),
+                            PopupItem::action("Clear key", format!("key:clear:{}", k.agent)),
+                        ],
+                    )
+                })
+                .collect(),
+        ),
+    };
+    Popup::new("Settings", vec![system, connection, notifications, keys])
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InputKind {
+    Price,
+    Watts,
+    ProviderKey(String),
+}
+
+/// What a confirmed input asks the app to send.
+#[derive(Debug, Clone, PartialEq)]
+pub enum InputSubmit {
+    Energy(UpdateEnergySettingsRequest),
+    Key { agent: String, key: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InputOutcome {
+    None,
+    Cancel,
+    Submit,
+}
+
+/// Single-line text input shown over the settings popup.
+#[derive(Debug, Clone)]
+pub struct InputModal {
+    pub kind: InputKind,
+    pub title: String,
+    pub prompt: String,
+    pub buf: String,
+    pub masked: bool,
+    pub error: Option<String>,
+    /// Settings popup position to return to.
+    pub back: (Vec<usize>, usize),
+}
+
+impl InputModal {
+    pub fn new(kind: InputKind, initial: &str, back: (Vec<usize>, usize)) -> Self {
+        let (title, prompt, masked) = match &kind {
+            InputKind::Price => (
+                "Energy price",
+                "Price per kWh in EUR (0 - 100)".to_string(),
+                false,
+            ),
+            InputKind::Watts => (
+                "Extra watts",
+                "Extra power draw in W (0 - 500)".to_string(),
+                false,
+            ),
+            InputKind::ProviderKey(a) => ("Provider key", format!("API key for {a}"), true),
+        };
+        Self {
+            kind,
+            title: title.to_string(),
+            prompt,
+            buf: initial.to_string(),
+            masked,
+            error: None,
+            back,
+        }
+    }
+
+    pub fn push_str(&mut self, text: &str) {
+        self.buf.extend(text.chars().filter(|c| !c.is_control()));
+        self.error = None;
+    }
+
+    pub fn handle_key(&mut self, key: KeyEvent) -> InputOutcome {
+        match (key.code, key.modifiers) {
+            (KeyCode::Esc, _) => return InputOutcome::Cancel,
+            (KeyCode::Enter, _) => return InputOutcome::Submit,
+            (KeyCode::Backspace, _) => {
+                self.buf.pop();
+                self.error = None;
+            }
+            (KeyCode::Char('u'), KeyModifiers::CONTROL) => {
+                self.buf.clear();
+                self.error = None;
+            }
+            (KeyCode::Char(c), m) if !m.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) => {
+                self.push_str(&c.to_string());
+            }
+            _ => {}
+        }
+        InputOutcome::None
+    }
+
+    /// Validates the buffer into the request to send.
+    pub fn validate(&self) -> Result<InputSubmit, String> {
+        let num = |max: f64| -> Result<f64, String> {
+            let v: f64 = self
+                .buf
+                .trim()
+                .replace(',', ".")
+                .parse()
+                .map_err(|_| "Enter a number".to_string())?;
+            if !v.is_finite() || !(0.0..=max).contains(&v) {
+                return Err(format!("Must be between 0 and {max}"));
+            }
+            Ok(v)
+        };
+        match &self.kind {
+            InputKind::Price => Ok(InputSubmit::Energy(UpdateEnergySettingsRequest {
+                price_per_kwh: Some(num(100.0)?),
+                ..Default::default()
+            })),
+            InputKind::Watts => Ok(InputSubmit::Energy(UpdateEnergySettingsRequest {
+                overhead_watts: Some(num(500.0)?),
+                ..Default::default()
+            })),
+            InputKind::ProviderKey(agent) => {
+                let key = self.buf.trim();
+                if key.is_empty() {
+                    return Err("Key cannot be empty".to_string());
+                }
+                Ok(InputSubmit::Key {
+                    agent: agent.clone(),
+                    key: key.to_string(),
+                })
+            }
+        }
+    }
+
+    /// Text shown in the input line (masked keys are drawn as bullets).
+    pub fn display(&self) -> String {
+        if self.masked {
+            "•".repeat(self.buf.chars().count())
+        } else {
+            self.buf.clone()
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::protocol::QuotaBreakdown;
+
+    fn agent_quota() -> AgentQuota {
+        AgentQuota {
+            five_hour_remaining: Some(42.0),
+            weekly_remaining: Some(18.0),
+            five_hour_resets: Some("14:30".into()),
+            weekly_resets: Some("Mon".into()),
+            secondary: None,
+            updated_at: String::new(),
+            error: None,
+        }
+    }
+
+    fn labels(p: &Popup) -> Vec<(String, Option<String>)> {
+        p.items()
+            .iter()
+            .map(|i| (i.label.clone(), i.value.clone()))
+            .collect()
+    }
+
+    #[test]
+    fn quota_rows_cover_secondary_error_and_na() {
+        let mut agy = agent_quota();
+        agy.secondary = Some(QuotaBreakdown {
+            label: "Claude via agy".into(),
+            five_hour_remaining: Some(60.0),
+            weekly_remaining: Some(30.0),
+            five_hour_resets: None,
+            weekly_resets: None,
+        });
+        let mut claude = agent_quota();
+        claude.five_hour_remaining = None;
+        claude.error = Some("boom".into());
+        let q = QuotaResponse { agy, claude };
+        let rows = labels(&quota_popup(Some(&q)));
+        assert_eq!(rows[0].0, "agy");
+        assert_eq!(rows[0].1.as_deref(), Some("5h 42% (14:30) · wk 18% (Mon)"));
+        assert_eq!(rows[1].0, "  + Claude via agy");
+        assert_eq!(rows[1].1.as_deref(), Some("5h 60% · wk 30%"));
+        assert_eq!(rows[2].1.as_deref(), Some("5h -- · wk 18% (Mon)"));
+        assert!(rows[3].0.contains("⚠ claude: boom"));
+        assert_eq!(rows[4], ("codex / opencode".into(), Some("n/a".into())));
+        assert_eq!(quota_popup(None).items().len(), 1);
+    }
+
+    #[test]
+    fn settings_popup_has_four_sections_and_key_actions() {
+        let keys = vec![
+            ProviderKeyInfo {
+                agent: "claude".into(),
+                env_var: "X".into(),
+                configured: true,
+                source: "config".into(),
+                masked_key: Some("sk-…abcd".into()),
+            },
+            ProviderKeyInfo {
+                agent: "codex".into(),
+                env_var: "Y".into(),
+                configured: false,
+                source: "none".into(),
+                masked_key: None,
+            },
+        ];
+        let p = settings_popup(&SettingsData {
+            system: None,
+            online: true,
+            url: "http://x:1",
+            projects_root: Some("/p"),
+            unread: 3,
+            keys: Some(&keys),
+        });
+        let names: Vec<_> = p.items().iter().map(|i| i.label.as_str()).collect();
+        assert_eq!(
+            names,
+            ["System", "Connection", "Notifications", "Provider keys"]
+        );
+        assert_eq!(p.items()[1].value.as_deref(), Some("Online"));
+        assert_eq!(p.items()[2].value.as_deref(), Some("3 unread"));
+        let ItemKind::Submenu(agents) = &p.items()[3].kind else {
+            panic!("keys submenu");
+        };
+        assert_eq!(agents[0].value.as_deref(), Some("configured sk-…abcd"));
+        assert_eq!(agents[1].value.as_deref(), Some("none"));
+        let ItemKind::Submenu(acts) = &agents[0].kind else {
+            panic!("agent submenu");
+        };
+        assert!(matches!(&acts[0].kind, ItemKind::Action(id) if id == "key:set:claude"));
+        assert!(matches!(&acts[1].kind, ItemKind::Action(id) if id == "key:clear:claude"));
+    }
+
+    #[test]
+    fn energy_request_serializes_only_set_fields() {
+        let price = UpdateEnergySettingsRequest {
+            price_per_kwh: Some(0.25),
+            ..Default::default()
+        };
+        assert_eq!(
+            serde_json::to_string(&price).unwrap(),
+            r#"{"pricePerKwh":0.25}"#
+        );
+        let reset = UpdateEnergySettingsRequest {
+            reset: Some("month".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            serde_json::to_string(&reset).unwrap(),
+            r#"{"reset":"month"}"#
+        );
+        let w = UpdateEnergySettingsRequest {
+            overhead_watts: Some(12.0),
+            ..Default::default()
+        };
+        assert_eq!(
+            serde_json::to_string(&w).unwrap(),
+            r#"{"overheadWatts":12.0}"#
+        );
+    }
+
+    #[test]
+    fn provider_key_body_is_null_when_clearing() {
+        use crate::protocol::SetProviderKeyRequest;
+        let clear = SetProviderKeyRequest { api_key: None };
+        assert_eq!(serde_json::to_string(&clear).unwrap(), r#"{"apiKey":null}"#);
+        let set = SetProviderKeyRequest {
+            api_key: Some("k".into()),
+        };
+        assert_eq!(serde_json::to_string(&set).unwrap(), r#"{"apiKey":"k"}"#);
+    }
+
+    fn input(kind: InputKind, text: &str) -> InputModal {
+        let mut m = InputModal::new(kind, "", (vec![], 0));
+        m.push_str(text);
+        m
+    }
+
+    #[test]
+    fn input_validates_ranges_and_empty_keys() {
+        assert_eq!(
+            input(InputKind::Price, "0,25").validate(),
+            Ok(InputSubmit::Energy(UpdateEnergySettingsRequest {
+                price_per_kwh: Some(0.25),
+                ..Default::default()
+            }))
+        );
+        assert!(input(InputKind::Price, "101").validate().is_err());
+        assert!(input(InputKind::Price, "-1").validate().is_err());
+        assert!(input(InputKind::Price, "abc").validate().is_err());
+        assert!(input(InputKind::Watts, "500").validate().is_ok());
+        assert!(input(InputKind::Watts, "501").validate().is_err());
+        assert!(
+            input(InputKind::ProviderKey("claude".into()), "  ")
+                .validate()
+                .is_err()
+        );
+        assert_eq!(
+            input(InputKind::ProviderKey("claude".into()), " sk-1 ").validate(),
+            Ok(InputSubmit::Key {
+                agent: "claude".into(),
+                key: "sk-1".into()
+            })
+        );
+    }
+
+    #[test]
+    fn input_keys_edit_submit_cancel_and_mask() {
+        let k = |c| KeyEvent::new(c, KeyModifiers::NONE);
+        let mut m = InputModal::new(InputKind::ProviderKey("agy".into()), "", (vec![], 0));
+        assert!(m.masked);
+        m.handle_key(k(KeyCode::Char('a')));
+        m.handle_key(k(KeyCode::Char('b')));
+        m.handle_key(k(KeyCode::Backspace));
+        assert_eq!(m.buf, "a");
+        assert_eq!(m.display(), "•");
+        m.push_str("x\ny");
+        assert_eq!(m.buf, "axy");
+        assert_eq!(m.handle_key(k(KeyCode::Enter)), InputOutcome::Submit);
+        assert_eq!(m.handle_key(k(KeyCode::Esc)), InputOutcome::Cancel);
+    }
+}

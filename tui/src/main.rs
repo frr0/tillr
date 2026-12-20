@@ -7,6 +7,7 @@ mod handoff;
 mod markdown;
 mod popup;
 mod protocol;
+mod settings;
 mod ui;
 
 use crate::app::{App, AppAction};

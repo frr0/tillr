@@ -208,6 +208,42 @@ impl DaemonClient {
         Self::parse_response(resp).await
     }
 
+    pub async fn update_energy_settings(
+        &self,
+        req: &UpdateEnergySettingsRequest,
+    ) -> Result<SystemMetricsResponse> {
+        let resp = self
+            .http
+            .patch(self.url("/api/system/energy"))
+            .json(req)
+            .send()
+            .await?;
+        Self::parse_response(resp).await
+    }
+
+    pub async fn get_provider_keys(&self) -> Result<ProviderKeysResponse> {
+        let resp = self
+            .http
+            .get(self.url("/api/providers/keys"))
+            .send()
+            .await?;
+        Self::parse_response(resp).await
+    }
+
+    pub async fn set_provider_key(
+        &self,
+        agent: &str,
+        api_key: Option<String>,
+    ) -> Result<ProviderKeysResponse> {
+        let resp = self
+            .http
+            .put(self.url(&format!("/api/providers/keys/{agent}")))
+            .json(&SetProviderKeyRequest { api_key })
+            .send()
+            .await?;
+        Self::parse_response(resp).await
+    }
+
     pub async fn mark_notifications_read(&self, req: &MarkNotificationsReadRequest) -> Result<()> {
         let resp = self
             .http

@@ -51,6 +51,8 @@ pub struct Popup {
     /// Indices of the submenus opened so far (the parent selections).
     path: Vec<usize>,
     pub selected: usize,
+    /// Optional footer hint replacing the default key help.
+    pub hint: Option<String>,
 }
 
 impl Popup {
@@ -60,7 +62,13 @@ impl Popup {
             root: items,
             path: Vec::new(),
             selected: 0,
+            hint: None,
         }
+    }
+
+    pub fn with_hint(mut self, hint: impl Into<String>) -> Self {
+        self.hint = Some(hint.into());
+        self
     }
 
     /// Current submenu path and selection, to restore after a rebuild.

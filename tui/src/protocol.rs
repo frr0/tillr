@@ -550,6 +550,47 @@ pub struct MarkNotificationsReadRequest {
     pub all: Option<bool>,
 }
 
+/// One provider API key slot as reported by `GET /api/providers/keys`.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderKeyInfo {
+    pub agent: String,
+    #[serde(default)]
+    pub env_var: String,
+    #[serde(default)]
+    pub configured: bool,
+    /// `config`, `env` or `none`.
+    #[serde(default)]
+    pub source: String,
+    #[serde(default)]
+    pub masked_key: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct ProviderKeysResponse {
+    pub keys: Vec<ProviderKeyInfo>,
+}
+
+/// Body of `PUT /api/providers/keys/:agent`; `None` serializes as `null` (clears the key).
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SetProviderKeyRequest {
+    pub api_key: Option<String>,
+}
+
+/// Body of `PATCH /api/system/energy`; absent fields are omitted.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateEnergySettingsRequest {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub price_per_kwh: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub overhead_watts: Option<f64>,
+    /// `today`, `month` or `all`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reset: Option<String>,
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum NotificationStreamEvent {
