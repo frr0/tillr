@@ -185,17 +185,6 @@ impl DaemonClient {
         Self::parse_response(resp).await
     }
 
-    pub async fn exec_command(&self, cwd: String, command: String) -> Result<ExecResponse> {
-        let payload = ExecRequest { cwd, command };
-        let resp = self
-            .http
-            .post(self.url("/api/exec"))
-            .json(&payload)
-            .send()
-            .await?;
-        Self::parse_response(resp).await
-    }
-
     pub async fn mark_notifications_read(&self, req: &MarkNotificationsReadRequest) -> Result<()> {
         let resp = self
             .http

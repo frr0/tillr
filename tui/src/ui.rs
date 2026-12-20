@@ -72,7 +72,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         let modal_rect = match modal {
             Modal::NewChat(ref m) => draw_new_chat_modal(frame, app, m),
             Modal::ModelPicker(ref m) => draw_model_picker_modal(frame, m),
-            Modal::QuickTerminal(ref m) => draw_quick_terminal_modal(frame, app, m),
+            Modal::Popup(ref st) => draw_popup_modal(frame, &st.popup),
             Modal::SystemDetail => draw_system_modal(frame, app),
             Modal::Help => draw_help_modal(frame),
         };
@@ -342,6 +342,8 @@ fn draw_chat_area(frame: &mut Frame, app: &mut App, area: Rect) {
     draw_messages(frame, app, chunks[0]);
     let scroll_y = composer_scroll.min(u16::MAX as usize) as u16;
     frame.render_widget(composer_para.scroll((scroll_y, 0)), chunks[1]);
+
+    draw_slash_autocomplete(frame, app, chunks[0], chunks[1]);
 
     // Position the real hardware terminal cursor inside the composer (no fake inserted char!)
     if app.focus == Focus::Composer && app.modal.is_none() {
@@ -1109,82 +1111,141 @@ fn draw_model_picker_modal(frame: &mut Frame, m: &crate::app::ModelPickerModal) 
     area
 }
 
-fn draw_quick_terminal_modal(
-    frame: &mut Frame,
-    app: &App,
-    m: &crate::app::QuickTerminalModal,
-) -> Rect {
-    let area = centered_rect(75, 70, frame.area());
-    frame.render_widget(Clear, area);
-
-    let block = Block::default()
-        .title(format!(
-            " Quick Terminal ({}) — Enter Run · Esc Close ",
-            app.active_cwd()
-        ))
-        .borders(Borders::ALL)
-        .border_style(Style::default().fg(theme::ACCENT))
-        .style(
-            Style::default()
-                .bg(theme::BG_SURFACE)
-                .fg(theme::TEXT_PRIMARY),
-        );
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
-
-    let chunks = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([Constraint::Length(3), Constraint::Min(4)])
-        .split(inner);
-
-    let prompt = Paragraph::new(format!("$ {}█", m.command)).block(
-        Block::default()
-            .borders(Borders::ALL)
-            .border_style(Style::default().fg(theme::BORDER))
-            .style(Style::default().bg(theme::BG_BASE).fg(theme::TEXT_PRIMARY)),
+/// Inline slash-command autocomplete, drawn just above the composer.
+fn draw_slash_autocomplete(frame: &mut Frame, app: &App, chat: Rect, composer: Rect) {
+    let groups = app.slash_entries();
+    if groups.is_empty() {
+        return;
+    }
+    let mut rows: Vec<Line> = Vec::new();
+    let mut sel_row = 0usize;
+    let mut idx = 0usize;
+    let selected = app.slash_selected.min(
+        groups
+            .iter()
+            .map(|g| g.entries.len())
+            .sum::<usize>()
+            .saturating_sub(1),
     );
-    frame.render_widget(prompt, chunks[0]);
-
-    let mut out_lines = Vec::new();
-    if m.running {
-        out_lines.push(Line::from(Span::styled(
-            "Running...",
-            Style::default().fg(theme::AMBER),
+    for g in &groups {
+        rows.push(Line::from(Span::styled(
+            format!(" {}", g.title),
+            Style::default()
+                .fg(theme::ACCENT)
+                .add_modifier(Modifier::BOLD),
         )));
-    } else if let Some(ref err) = m.error {
-        out_lines.push(Line::from(Span::styled(
-            format!("Error: {err}"),
-            Style::default().fg(theme::RED),
-        )));
-    } else if let Some(ref res) = m.result {
-        let code_color = if res.exit_code == 0 {
-            theme::EMERALD
-        } else {
-            theme::RED
-        };
-        out_lines.push(Line::from(Span::styled(
-            format!("exit={}  ({}ms)", res.exit_code, res.duration_ms),
-            Style::default().fg(code_color).add_modifier(Modifier::BOLD),
-        )));
-        for l in res.stdout.lines() {
-            out_lines.push(Line::from(Span::styled(
-                l.to_string(),
-                Style::default().fg(theme::TEXT_BODY),
-            )));
-        }
-        for l in res.stderr.lines() {
-            out_lines.push(Line::from(Span::styled(
-                l.to_string(),
-                Style::default().fg(theme::RED),
-            )));
+        for e in &g.entries {
+            let is_sel = idx == selected;
+            if is_sel {
+                sel_row = rows.len();
+            }
+            let style = if is_sel {
+                Style::default()
+                    .fg(theme::TEXT_BODY)
+                    .bg(theme::BG_BASE)
+                    .add_modifier(Modifier::BOLD)
+            } else {
+                Style::default().fg(theme::TEXT_BODY)
+            };
+            rows.push(Line::from(vec![
+                Span::styled(if is_sel { " ▶ " } else { "   " }, style),
+                Span::styled(format!("{:<14}", e.label), style),
+                Span::styled(e.description, Style::default().fg(theme::TEXT_DIM)),
+            ]));
+            idx += 1;
         }
     }
-
+    let max_h = chat.height.saturating_sub(1).max(3);
+    let height = ((rows.len() + 2) as u16).min(max_h).min(14);
+    let inner_h = height.saturating_sub(2) as usize;
+    let offset = (sel_row + 1).saturating_sub(inner_h);
+    let width = composer.width.min(64);
+    let area = Rect {
+        x: composer.x,
+        y: composer.y.saturating_sub(height).max(chat.y),
+        width,
+        height: height.min(composer.y.saturating_sub(chat.y).max(3)),
+    };
+    frame.render_widget(Clear, area);
+    let visible: Vec<Line> = rows.into_iter().skip(offset).collect();
     frame.render_widget(
-        Paragraph::new(out_lines)
-            .style(Style::default().bg(theme::BG_SURFACE))
-            .wrap(Wrap { trim: false }),
-        chunks[1],
+        Paragraph::new(visible).block(
+            Block::default()
+                .borders(Borders::ALL)
+                .border_style(Style::default().fg(theme::ACCENT))
+                .style(Style::default().bg(theme::BG_SURFACE).fg(theme::TEXT_BODY)),
+        ),
+        area,
+    );
+}
+
+/// Generic nested popup menu, centered.
+fn draw_popup_modal(frame: &mut Frame, popup: &crate::popup::Popup) -> Rect {
+    use crate::popup::ItemKind;
+    let items = popup.items();
+    let screen = frame.area();
+    let width = 64.min(screen.width.saturating_sub(2)).max(20);
+    let height = ((items.len() + 4) as u16)
+        .min(screen.height.saturating_sub(2))
+        .max(5);
+    let area = Rect {
+        x: screen.x + screen.width.saturating_sub(width) / 2,
+        y: screen.y + screen.height.saturating_sub(height) / 2,
+        width,
+        height,
+    };
+    frame.render_widget(Clear, area);
+    let inner_w = width.saturating_sub(2) as usize;
+    let visible = height.saturating_sub(4) as usize;
+    let sel = popup.selected.min(items.len().saturating_sub(1));
+    let offset = (sel + 1).saturating_sub(visible);
+    let mut lines: Vec<Line> = Vec::new();
+    for (i, it) in items.iter().enumerate().skip(offset).take(visible) {
+        let is_sel = i == sel;
+        let style = if is_sel {
+            Style::default()
+                .fg(theme::TEXT_BODY)
+                .bg(theme::BG_BASE)
+                .add_modifier(Modifier::BOLD)
+        } else {
+            Style::default().fg(theme::TEXT_BODY)
+        };
+        let value = match (&it.kind, &it.value) {
+            (ItemKind::Toggle { on, .. }, _) => (if *on { "on" } else { "off" }).to_string(),
+            (_, Some(v)) => v.clone(),
+            _ => String::new(),
+        };
+        let arrow = if matches!(it.kind, ItemKind::Submenu(_)) {
+            " ›"
+        } else {
+            ""
+        };
+        let right = format!("{value}{arrow}");
+        let right_w = right.chars().count();
+        let label_w = inner_w.saturating_sub(right_w + 5).max(4);
+        let mut label: String = it.label.chars().take(label_w).collect();
+        let pad = label_w.saturating_sub(label.chars().count());
+        label.push_str(&" ".repeat(pad));
+        lines.push(Line::from(vec![
+            Span::styled(if is_sel { " ▶ " } else { "   " }, style),
+            Span::styled(label, style),
+            Span::styled(format!("  {right}"), Style::default().fg(theme::TEXT_DIM)),
+        ]));
+    }
+    lines.push(Line::from(""));
+    lines.push(Line::from(Span::styled(
+        " ↑↓ move · Enter/→ open · Space toggle · Esc back",
+        Style::default().fg(theme::TEXT_DIM),
+    )));
+    frame.render_widget(
+        Paragraph::new(lines).block(
+            Block::default()
+                .title(format!(" {} ", popup.current_title()))
+                .borders(Borders::ALL)
+                .border_style(Style::default().fg(theme::ACCENT))
+                .style(Style::default().bg(theme::BG_SURFACE).fg(theme::TEXT_BODY)),
+        ),
+        area,
     );
     area
 }
@@ -1342,13 +1403,20 @@ fn draw_help_modal(frame: &mut Frame) -> Rect {
                 .fg(theme::ACCENT)
                 .add_modifier(Modifier::BOLD),
         )),
+        Line::from(
+            "   / (in composer)         Commands: /model /copy /chats /new /system /help /cancel /quit",
+        ),
+        Line::from(
+            "                           Agent commands (/compact, /plan...) are sent to the agent",
+        ),
+        Line::from("   Up/Down · Tab · Enter   Autocomplete: move / complete / run (Esc closes)"),
         Line::from("   y / Y                   Copy last reply / last code block to clipboard"),
         Line::from("   M · Shift+Drag          Toggle mouse capture / select text directly"),
         Line::from("   Click / Scroll          Select chats, focus panes, scroll, close modals"),
         Line::from(
             "   b / Alt+e  Sidebar · n  New chat · f  Filter agent · m  Model · c  Chrome · t  Details",
         ),
-        Line::from("   1..9  Quick replies · !  Quick Terminal · s  System/Energy"),
+        Line::from("   1..9  Quick replies · s  System/Energy"),
         Line::from("   x / Ctrl+C  Cancel turn · r  Refresh · q / ZZ  Quit"),
     ];
 

@@ -1,0 +1,249 @@
+//! Generic nested popup menu (used by `/copy`, `/chats`, and later `/options`).
+
+#![allow(dead_code)] // Submenu/Toggle are used by the upcoming /options PRs.
+
+use crossterm::event::{KeyCode, KeyEvent};
+
+#[derive(Debug, Clone)]
+pub enum ItemKind {
+    /// Leaf item; running it reports its `id`.
+    Action(String),
+    Submenu(Vec<PopupItem>),
+    Toggle {
+        id: String,
+        on: bool,
+    },
+}
+
+#[derive(Debug, Clone)]
+pub struct PopupItem {
+    pub label: String,
+    /// Optional right-hand value.
+    pub value: Option<String>,
+    pub kind: ItemKind,
+}
+
+impl PopupItem {
+    pub fn action(label: impl Into<String>, id: impl Into<String>) -> Self {
+        Self {
+            label: label.into(),
+            value: None,
+            kind: ItemKind::Action(id.into()),
+        }
+    }
+
+    pub fn with_value(mut self, value: impl Into<String>) -> Self {
+        self.value = Some(value.into());
+        self
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PopupOutcome {
+    None,
+    Close,
+    Run(String),
+    Toggled(String, bool),
+}
+
+#[derive(Debug, Clone)]
+pub struct Popup {
+    pub title: String,
+    root: Vec<PopupItem>,
+    /// Indices of the submenus opened so far (the parent selections).
+    path: Vec<usize>,
+    pub selected: usize,
+}
+
+impl Popup {
+    pub fn new(title: impl Into<String>, items: Vec<PopupItem>) -> Self {
+        Self {
+            title: title.into(),
+            root: items,
+            path: Vec::new(),
+            selected: 0,
+        }
+    }
+
+    pub fn depth(&self) -> usize {
+        self.path.len()
+    }
+
+    pub fn items(&self) -> &[PopupItem] {
+        let mut items = &self.root;
+        for &i in &self.path {
+            match items.get(i).map(|it| &it.kind) {
+                Some(ItemKind::Submenu(children)) => items = children,
+                _ => break,
+            }
+        }
+        items
+    }
+
+    fn items_mut(&mut self) -> &mut Vec<PopupItem> {
+        let mut items = &mut self.root;
+        for &i in &self.path {
+            match items.get_mut(i).map(|it| &mut it.kind) {
+                Some(ItemKind::Submenu(children)) => items = children,
+                _ => unreachable!("popup path points at a non-submenu"),
+            }
+        }
+        items
+    }
+
+    /// Title of the current level (the opened submenu's label, or the popup title).
+    pub fn current_title(&self) -> String {
+        let mut items = &self.root;
+        let mut title = self.title.clone();
+        for &i in &self.path {
+            if let Some(it) = items.get(i) {
+                title = it.label.clone();
+                if let ItemKind::Submenu(c) = &it.kind {
+                    items = c;
+                }
+            }
+        }
+        title
+    }
+
+    fn open_or_run(&mut self, toggle_only: bool) -> PopupOutcome {
+        let idx = self.selected;
+        let Some(item) = self.items().get(idx) else {
+            return PopupOutcome::None;
+        };
+        match &item.kind {
+            ItemKind::Submenu(children) if !toggle_only => {
+                if children.is_empty() {
+                    return PopupOutcome::None;
+                }
+                self.path.push(idx);
+                self.selected = 0;
+                PopupOutcome::None
+            }
+            ItemKind::Action(id) if !toggle_only => PopupOutcome::Run(id.clone()),
+            ItemKind::Toggle { .. } => {
+                let it = &mut self.items_mut()[idx];
+                if let ItemKind::Toggle { id, on } = &mut it.kind {
+                    *on = !*on;
+                    return PopupOutcome::Toggled(id.clone(), *on);
+                }
+                PopupOutcome::None
+            }
+            _ => PopupOutcome::None,
+        }
+    }
+
+    fn back(&mut self) -> PopupOutcome {
+        match self.path.pop() {
+            Some(i) => {
+                self.selected = i;
+                PopupOutcome::None
+            }
+            None => PopupOutcome::Close,
+        }
+    }
+
+    pub fn handle_key(&mut self, key: KeyEvent) -> PopupOutcome {
+        let len = self.items().len();
+        match key.code {
+            KeyCode::Down | KeyCode::Char('j') => {
+                if len > 0 {
+                    self.selected = (self.selected + 1).min(len - 1);
+                }
+                PopupOutcome::None
+            }
+            KeyCode::Up | KeyCode::Char('k') => {
+                self.selected = self.selected.saturating_sub(1);
+                PopupOutcome::None
+            }
+            KeyCode::Enter | KeyCode::Right | KeyCode::Char('l') => self.open_or_run(false),
+            KeyCode::Char(' ') => self.open_or_run(true),
+            KeyCode::Left | KeyCode::Char('h') | KeyCode::Esc => self.back(),
+            _ => PopupOutcome::None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crossterm::event::KeyModifiers;
+
+    fn k(code: KeyCode) -> KeyEvent {
+        KeyEvent::new(code, KeyModifiers::NONE)
+    }
+
+    fn sample() -> Popup {
+        Popup::new(
+            "Options",
+            vec![
+                PopupItem {
+                    label: "Effort".into(),
+                    value: Some("high".into()),
+                    kind: ItemKind::Submenu(vec![
+                        PopupItem::action("low", "effort:low"),
+                        PopupItem::action("high", "effort:high"),
+                    ]),
+                },
+                PopupItem {
+                    label: "Skills".into(),
+                    value: None,
+                    kind: ItemKind::Toggle {
+                        id: "skills".into(),
+                        on: true,
+                    },
+                },
+                PopupItem::action("Run", "run"),
+            ],
+        )
+    }
+
+    #[test]
+    fn moves_clamped_and_runs_action() {
+        let mut p = sample();
+        assert_eq!(p.handle_key(k(KeyCode::Up)), PopupOutcome::None);
+        assert_eq!(p.selected, 0);
+        p.handle_key(k(KeyCode::Char('j')));
+        p.handle_key(k(KeyCode::Down));
+        p.handle_key(k(KeyCode::Down));
+        assert_eq!(p.selected, 2);
+        assert_eq!(
+            p.handle_key(k(KeyCode::Enter)),
+            PopupOutcome::Run("run".into())
+        );
+    }
+
+    #[test]
+    fn nests_and_goes_back_restoring_selection() {
+        let mut p = sample();
+        assert_eq!(p.handle_key(k(KeyCode::Right)), PopupOutcome::None);
+        assert_eq!(p.depth(), 1);
+        assert_eq!(p.current_title(), "Effort");
+        assert_eq!(p.items().len(), 2);
+        p.handle_key(k(KeyCode::Down));
+        assert_eq!(
+            p.handle_key(k(KeyCode::Enter)),
+            PopupOutcome::Run("effort:high".into())
+        );
+        assert_eq!(p.handle_key(k(KeyCode::Left)), PopupOutcome::None);
+        assert_eq!(p.depth(), 0);
+        assert_eq!(p.selected, 0);
+        assert_eq!(p.handle_key(k(KeyCode::Esc)), PopupOutcome::Close);
+    }
+
+    #[test]
+    fn space_toggles_only_toggle_items() {
+        let mut p = sample();
+        assert_eq!(p.handle_key(k(KeyCode::Char(' '))), PopupOutcome::None);
+        assert_eq!(p.depth(), 0);
+        p.handle_key(k(KeyCode::Down));
+        assert_eq!(
+            p.handle_key(k(KeyCode::Char(' '))),
+            PopupOutcome::Toggled("skills".into(), false)
+        );
+        assert_eq!(
+            p.handle_key(k(KeyCode::Enter)),
+            PopupOutcome::Toggled("skills".into(), true)
+        );
+    }
+}

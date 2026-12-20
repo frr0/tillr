@@ -1,8 +1,10 @@
 mod app;
 mod client;
 mod clipboard;
+mod commands;
 mod config;
 mod markdown;
+mod popup;
 mod protocol;
 mod ui;
 
