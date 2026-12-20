@@ -317,8 +317,11 @@ readline.createInterface({ input: process.stdin }).on('line', async () => {
       });
     });
     proc.sendUserMessage('go');
-    await done;
-    proc.kill();
+    try {
+      await done;
+    } finally {
+      proc.kill();
+    }
     const text = events.map((e) => (e.type === 'text_delta' ? e.text : '')).join('');
     return { events, text, completions: events.filter((e) => e.type === 'turn_complete').length };
   }
@@ -354,6 +357,31 @@ readline.createInterface({ input: process.stdin }).on('line', async () => {
     ]);
     expect(completions).toBe(1);
     expect(text).toBe('Started.\n\nFirst done.\n\nAll done.');
+  });
+
+  it('shows subagent tool calls without splitting the main text being streamed', async () => {
+    const delta = (text: string, parent: string | null = null) => ({
+      type: 'stream_event',
+      parent_tool_use_id: parent,
+      event: { type: 'content_block_delta', delta: { type: 'text_delta', text } },
+    });
+    const { events, text } = await playClaude('fake-claude-interleaved.mjs', [
+      [0, delta('Hel')],
+      [0, delta('hidden', 'toolu_agent')],
+      [
+        0,
+        {
+          type: 'assistant',
+          parent_tool_use_id: 'toolu_agent',
+          message: { content: [{ type: 'tool_use', id: 'sub', name: 'Bash', input: {} }] },
+        },
+      ],
+      [0, delta('lo')],
+      [0, say('Hello')],
+      [0, result],
+    ]);
+    expect(text).toBe('Hello');
+    expect(events.some((e) => e.type === 'tool_use' && e.id === 'sub')).toBe(true);
   });
 
   it('does not wait for background shells', async () => {

@@ -395,8 +395,8 @@ export function spawnStreamJsonProcess(
             emitClaudeThinking(block.thinking);
             thinkingBlockBoundary = true;
           } else if (block.type === 'tool_use') {
-            if (emittedTextInTurn) textBlockBoundary = true;
-            if (emittedThinkingInTurn) thinkingBlockBoundary = true;
+            if (!fromSubagent && emittedTextInTurn) textBlockBoundary = true;
+            if (!fromSubagent && emittedThinkingInTurn) thinkingBlockBoundary = true;
             const name = String(block.name ?? 'tool');
             const id = String(block.id ?? `tool-${Date.now()}`);
             emit({ type: 'tool_use', id, name, input: block.input ?? {} });
@@ -553,7 +553,7 @@ export function spawnStreamJsonProcess(
       lastUserText = text;
       turnStartMs = Date.now();
       turnUsage = undefined;
-      discardHeldTurn();
+      onClaudeTurnStart();
       resetTurnTextState();
       if (protocol === 'agy' && (!images || images.length === 0) && AGY_CLI_SLASH_CMD.test(text.trim())) {
         runAgyOneShotSlash(text.trim());
