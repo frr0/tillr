@@ -56,7 +56,7 @@ function QuotaSummaryRow({ data }: { data: AgentQuota }) {
   return (
     <div className="space-y-1">
       {hasPrimary && (
-        <div className="flex items-center justify-between gap-2 text-xs rounded-lg bg-[#171715] border border-white/[0.05] px-2.5 py-1.5">
+        <div className="flex items-center justify-between gap-2 text-xs rounded-lg bg-[#0a0a0b] border border-white/[0.05] px-2.5 py-1.5">
           <span className="text-zinc-400">Quota left</span>
           <span className="font-mono">
             <span className="text-zinc-500 mr-1">5h</span>
@@ -73,7 +73,7 @@ function QuotaSummaryRow({ data }: { data: AgentQuota }) {
       )}
       {hasSecondary && data.secondary && (
         <div className="flex items-center justify-between gap-2 text-[11px] px-2.5">
-          <span className="text-[#e8967a]/85 truncate">+ {data.secondary.label}</span>
+          <span className="text-zinc-200/85 truncate">+ {data.secondary.label}</span>
           <span className="font-mono shrink-0">
             <span className={quotaTextColor(data.secondary.fiveHourRemaining)}>
               {pctLabel(data.secondary.fiveHourRemaining)}
@@ -330,7 +330,7 @@ export function ModelsSettingsCard({ config }: ModelsSettingsCardProps) {
           <button
             type="button"
             onClick={() => setRefreshTick((t) => t + 1)}
-            className="text-[11px] font-medium text-zinc-400 hover:text-[#f4f3ee] transition-colors"
+            className="text-[11px] font-medium text-zinc-400 hover:text-[#f4f4f5] transition-colors"
           >
             Aggiorna
           </button>
@@ -363,7 +363,7 @@ export function ModelsSettingsCard({ config }: ModelsSettingsCardProps) {
           <div
             key={agent}
             data-testid={`provider-card-${agent}`}
-            className="rounded-xl bg-[#21201e] border border-white/[0.06] p-4 space-y-3"
+            className="rounded-xl bg-[#17171a] border border-white/[0.06] p-4 space-y-3"
           >
             <div className="flex items-start gap-3">
               <div
@@ -373,7 +373,7 @@ export function ModelsSettingsCard({ config }: ModelsSettingsCardProps) {
               </div>
               <div className="min-w-0 flex-1">
                 <div className="flex items-center justify-between gap-2">
-                  <h2 className="text-sm font-semibold text-[#f4f3ee] truncate">{meta.label}</h2>
+                  <h2 className="text-sm font-semibold text-[#f4f4f5] truncate">{meta.label}</h2>
                   {state?.plan && (
                     <span className="text-[10px] font-mono uppercase tracking-wide px-2 py-0.5 rounded-full bg-white/[0.06] text-zinc-300 shrink-0">
                       {state.plan}
@@ -389,7 +389,7 @@ export function ModelsSettingsCard({ config }: ModelsSettingsCardProps) {
             {isConnected && (
               <div
                 data-testid={`provider-key-section-${agent}`}
-                className="space-y-2 rounded-lg bg-[#171715] border border-white/[0.05] px-2.5 py-2"
+                className="space-y-2 rounded-lg bg-[#0a0a0b] border border-white/[0.05] px-2.5 py-2"
               >
                 <div className="flex items-center justify-between gap-2">
                   <div className="min-w-0">
@@ -450,7 +450,7 @@ export function ModelsSettingsCard({ config }: ModelsSettingsCardProps) {
                       placeholder={keyInfo?.envVar ? `Paste ${keyInfo.envVar}` : 'Paste API key'}
                       aria-label={`${meta.label} API key`}
                       autoComplete="off"
-                      className="flex-1 min-w-0 px-2.5 py-1.5 rounded-md bg-[#21201e] border border-white/[0.1] text-xs font-mono text-[#f4f3ee] placeholder:text-zinc-500 focus:outline-none focus:border-white/[0.25]"
+                      className="flex-1 min-w-0 px-2.5 py-1.5 rounded-md bg-[#17171a] border border-white/[0.1] text-xs font-mono text-[#f4f4f5] placeholder:text-zinc-500 focus:outline-none focus:border-white/[0.25]"
                     />
                     <div className="flex items-center gap-1.5 shrink-0">
                       <button
@@ -494,7 +494,7 @@ export function ModelsSettingsCard({ config }: ModelsSettingsCardProps) {
                     <span
                       key={model.value}
                       title={model.description || model.value}
-                      className="text-[11px] px-2.5 py-1 rounded-lg bg-[#171715] border border-white/[0.06] text-zinc-300"
+                      className="text-[11px] px-2.5 py-1 rounded-lg bg-[#0a0a0b] border border-white/[0.06] text-zinc-300 whitespace-nowrap"
                     >
                       {model.label}
                     </span>

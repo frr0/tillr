@@ -26,7 +26,7 @@ function statusText(agent: SubagentInfo): string {
 }
 
 function StatusIcon({ status }: { status: SubagentInfo['status'] }) {
-  if (status === 'running') return <Loader2 aria-label="running" className="w-3.5 h-3.5 text-[#d97757] animate-spin shrink-0" />;
+  if (status === 'running') return <Loader2 aria-label="running" className="w-3.5 h-3.5 text-zinc-300 animate-spin shrink-0" />;
   if (status === 'error') return <AlertTriangle aria-label="failed" className="w-3.5 h-3.5 text-red-400 shrink-0" />;
   return <Check aria-label="done" className="w-3.5 h-3.5 text-emerald-400 shrink-0" />;
 }
@@ -47,7 +47,7 @@ export function SubagentsPanel({ subagents }: { subagents: SubagentInfo[] }) {
 
   const listId = 'subagents-list';
   return (
-    <div className="w-full max-w-full rounded-2xl bg-[#21201e] border border-white/[0.06] text-xs text-zinc-300 overflow-hidden">
+    <div className="w-full max-w-full rounded-2xl bg-[#17171a] border border-white/[0.06] text-xs text-zinc-300 overflow-hidden">
       <button
         type="button"
         aria-expanded={expanded}

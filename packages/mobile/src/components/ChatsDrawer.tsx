@@ -5,7 +5,6 @@ import {
   ChevronDown,
   ChevronRight,
   Folder,
-  Plus,
   RefreshCw,
   Search,
   Settings,
@@ -128,7 +127,7 @@ export function ChatsDrawer({
         </span>
         <span
           className={`flex-1 min-w-0 overflow-hidden whitespace-nowrap text-sm leading-snug ${
-            isActive ? 'text-[#f4f3ee]' : 'text-zinc-300'
+            isActive ? 'text-[#f4f4f5]' : 'text-zinc-300'
           }`}
           style={{
             WebkitMaskImage: 'linear-gradient(to right, #000 calc(100% - 28px), transparent)',
@@ -146,7 +145,7 @@ export function ChatsDrawer({
               <span
                 role="img"
                 aria-label="Unread response"
-                className="w-2 h-2 rounded-full bg-[#d97757]"
+                className="w-2 h-2 rounded-full bg-zinc-200"
               />
             )}
             {(conv.running || Boolean(conv.runningSubagents)) && (
@@ -187,7 +186,7 @@ export function ChatsDrawer({
         role="dialog"
         aria-label="Chats"
         aria-hidden={!open}
-        className={`fixed inset-y-0 left-0 z-50 w-[86vw] max-w-[340px] flex flex-col bg-[#1b1a18] border-r border-white/[0.08] shadow-2xl shadow-black/70 safe-top safe-bottom transition-transform duration-200 ease-out ${
+        className={`fixed inset-y-0 left-0 z-50 w-[86vw] max-w-[340px] flex flex-col bg-[#111113] border-r border-white/[0.08] shadow-2xl shadow-black/70 safe-top safe-bottom transition-transform duration-200 ease-out ${
           open ? 'translate-x-0' : '-translate-x-full pointer-events-none'
         }`}
       >
@@ -211,7 +210,7 @@ export function ChatsDrawer({
               aria-label="Refresh chats"
               className="w-8 h-8 flex items-center justify-center rounded-full text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.06] active:scale-95 transition-all"
             >
-              <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin text-[#d97757]' : ''}`} />
+              <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin text-zinc-300' : ''}`} />
             </button>
             <button
               type="button"
@@ -236,29 +235,15 @@ export function ChatsDrawer({
         </div>
 
         <div className="px-3 pt-3 pb-2 space-y-2.5">
-          <div className="flex items-center gap-2">
-            <div className="relative flex-1 min-w-0">
-              <Search className="w-3.5 h-3.5 text-zinc-500 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-              <input
-                type="text"
-                value={query}
-                onChange={(e) => setQuery(e.target.value)}
-                placeholder="Search chats or projects..."
-                className="w-full rounded-full bg-[#141412] border border-white/[0.06] pl-9 pr-3 py-2 text-xs text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-[#d97757]/60 transition-colors"
-              />
-            </div>
-            <button
-              type="button"
-              aria-label="New Chat"
-              title="New Chat"
-              onClick={() => {
-                onNewChat();
-                onClose();
-              }}
-              className="w-9 h-9 shrink-0 inline-flex items-center justify-center rounded-full bg-[#d97757] hover:bg-[#e08364] active:scale-95 text-white shadow-sm shadow-black/30 transition-all"
-            >
-              <Plus className="w-4 h-4 stroke-[2.5]" />
-            </button>
+          <div className="relative w-full">
+            <Search className="w-3.5 h-3.5 text-zinc-500 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              type="text"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="Search chats or projects..."
+              className="w-full rounded-full bg-[#070708] border border-white/[0.06] pl-9 pr-3 py-2 text-xs text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-white/[0.2] transition-colors"
+            />
           </div>
 
           <div className="flex items-center gap-1.5">
@@ -272,8 +257,8 @@ export function ChatsDrawer({
                   onClick={() => setFilter(chip)}
                   className={`inline-flex items-center justify-center px-2.5 py-1 rounded-full text-[11px] font-medium transition-all ${
                     filter === chip
-                      ? 'bg-[#d97757] text-white'
-                      : 'bg-[#242320] text-zinc-400 border border-white/[0.06] hover:text-zinc-200'
+                      ? 'bg-zinc-100 text-[#0a0a0b]'
+                      : 'bg-[#17171a] text-zinc-400 border border-white/[0.06] hover:text-zinc-200'
                   }`}
                 >
                   {chip === 'all' ? (
@@ -283,7 +268,7 @@ export function ChatsDrawer({
                       agent={chip}
                       className={`w-3 h-3 ${
                         filter === chip
-                          ? 'text-white'
+                          ? 'text-[#0a0a0b]'
                           : agentMeta(chip).text
                       }`}
                     />
@@ -301,8 +286,8 @@ export function ChatsDrawer({
               }}
               className={`ml-auto inline-flex items-center gap-1 min-w-0 max-w-[135px] rounded-full px-2.5 py-1 text-[11px] font-medium border transition-colors ${
                 projectFilter
-                  ? 'bg-[#d97757]/15 border-[#d97757]/50 text-[#e8967a]'
-                  : 'bg-[#242320] border-white/[0.06] text-zinc-300 hover:text-zinc-100'
+                  ? 'bg-white/[0.1] border-white/[0.2] text-zinc-100'
+                  : 'bg-[#17171a] border-white/[0.06] text-zinc-300 hover:text-zinc-100'
               }`}
             >
               <Folder className="w-3 h-3 shrink-0 opacity-80" />
@@ -336,7 +321,7 @@ export function ChatsDrawer({
             <button
               type="button"
               onClick={() => setShowAllHistory(true)}
-              className="w-full py-2 rounded-xl bg-[#22211f] hover:bg-[#292825] border border-white/[0.06] text-[11px] font-medium text-zinc-400 transition-colors"
+              className="w-full py-2 rounded-xl bg-[#1c1c20] hover:bg-[#222226] border border-white/[0.06] text-[11px] font-medium text-zinc-400 transition-colors"
             >
               Show older ({hiddenCount} more)
             </button>
@@ -365,7 +350,7 @@ export function ChatsDrawer({
                 <button
                   type="button"
                   onClick={() => setShowAllAutomated(true)}
-                  className="w-full py-2 rounded-xl bg-[#22211f] hover:bg-[#292825] border border-white/[0.06] text-[11px] font-medium text-zinc-400 transition-colors"
+                  className="w-full py-2 rounded-xl bg-[#1c1c20] hover:bg-[#222226] border border-white/[0.06] text-[11px] font-medium text-zinc-400 transition-colors"
                 >
                   Show older ({automatedHidden} more)
                 </button>
@@ -381,10 +366,10 @@ export function ChatsDrawer({
           aria-label="Filter by project"
           className="fixed inset-0 z-[60] flex items-end bg-black/60 backdrop-blur-xs"
         >
-          <div className="w-full max-w-lg mx-auto rounded-t-[28px] bg-[#21201e] border-t border-white/[0.08] px-5 pt-3 pb-6 safe-bottom space-y-3.5 shadow-2xl">
+          <div className="w-full max-w-lg mx-auto rounded-t-[28px] bg-[#17171a] border-t border-white/[0.08] px-5 pt-3 pb-6 safe-bottom space-y-3.5 shadow-2xl">
             <div className="w-10 h-1 rounded-full bg-zinc-700 mx-auto" />
             <div className="flex items-center justify-between">
-              <h2 className="text-base font-semibold text-[#f4f3ee]">Filter by Project</h2>
+              <h2 className="text-base font-semibold text-[#f4f4f5]">Filter by Project</h2>
               <button
                 type="button"
                 aria-label="Close project filter"
@@ -402,11 +387,11 @@ export function ChatsDrawer({
                 value={projectSearch}
                 onChange={(e) => setProjectSearch(e.target.value)}
                 placeholder="Search project..."
-                className="w-full rounded-full bg-[#171715] border border-white/[0.08] pl-10 pr-3.5 py-2.5 text-sm text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-[#d97757]/60"
+                className="w-full rounded-full bg-[#0a0a0b] border border-white/[0.08] pl-10 pr-3.5 py-2.5 text-sm text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-white/[0.2]"
               />
             </div>
 
-            <div className="max-h-64 overflow-y-auto rounded-[24px] bg-[#171715] border border-white/[0.06] divide-y divide-white/[0.04]">
+            <div className="max-h-64 overflow-y-auto rounded-[24px] bg-[#0a0a0b] border border-white/[0.06] divide-y divide-white/[0.04]">
               <button
                 type="button"
                 onClick={() => {
@@ -415,17 +400,17 @@ export function ChatsDrawer({
                 }}
                 className={`w-full flex items-center gap-2.5 px-3.5 py-3 text-left text-sm transition-colors ${
                   projectFilter === ''
-                    ? 'bg-[#d97757]/15 text-[#f4f3ee] font-medium'
+                    ? 'bg-white/[0.1] text-[#f4f4f5] font-medium'
                     : 'text-zinc-300 hover:bg-white/[0.03]'
                 }`}
               >
                 <Folder
                   className={`w-4 h-4 shrink-0 ${
-                    projectFilter === '' ? 'text-[#d97757]' : 'text-zinc-500'
+                    projectFilter === '' ? 'text-zinc-300' : 'text-zinc-500'
                   }`}
                 />
                 <span className="flex-1">All projects</span>
-                {projectFilter === '' && <Check className="w-4 h-4 text-[#d97757] shrink-0" />}
+                {projectFilter === '' && <Check className="w-4 h-4 text-zinc-300 shrink-0" />}
               </button>
 
               {availableProjects
@@ -442,15 +427,15 @@ export function ChatsDrawer({
                       }}
                       className={`w-full flex items-center gap-2.5 px-3.5 py-3 text-left text-sm transition-colors ${
                         selected
-                          ? 'bg-[#d97757]/15 text-[#f4f3ee] font-medium'
+                          ? 'bg-white/[0.1] text-[#f4f4f5] font-medium'
                           : 'text-zinc-300 hover:bg-white/[0.03]'
                       }`}
                     >
                       <Folder
-                        className={`w-4 h-4 shrink-0 ${selected ? 'text-[#d97757]' : 'text-zinc-500'}`}
+                        className={`w-4 h-4 shrink-0 ${selected ? 'text-zinc-300' : 'text-zinc-500'}`}
                       />
                       <span className="truncate flex-1">{name}</span>
-                      {selected && <Check className="w-4 h-4 text-[#d97757] shrink-0" />}
+                      {selected && <Check className="w-4 h-4 text-zinc-300 shrink-0" />}
                     </button>
                   );
                 })}

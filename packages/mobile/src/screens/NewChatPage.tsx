@@ -17,6 +17,7 @@ import {
   ChevronDown,
   Folder,
   FolderPlus,
+  Plus,
   RefreshCw,
   Settings,
   SlidersHorizontal,
@@ -32,15 +33,15 @@ import {
 } from '../components/OptionsSheet';
 import { ProjectFolderList } from '../components/ProjectFolderList';
 import { AgentIcon } from '../components/AgentIcon';
-import { AGENT_ORDER, agentMeta } from '../agents';
+import { AGENT_ORDER, agentMeta, agentSubscription } from '../agents';
 import { Composer } from '../components/Composer';
 import { HelmMark, HelmWordmark } from '../components/HelmLogo';
 import { HomeQuotaBar } from '../components/QuotaStrip';
 
 const CHIP =
-  'rounded-full h-9 inline-flex items-center gap-1 px-2.5 text-xs font-medium transition-colors shrink-0';
+  'rounded-full h-9 inline-flex items-center gap-1 px-2 text-xs font-medium transition-colors';
 
-type NewChatSheet = 'folder' | 'model' | 'options' | 'commands';
+type NewChatSheet = 'folder' | 'provider' | 'model' | 'options' | 'commands';
 
 function shortenPath(p: string): string {
   return p.replace(/^\/home\/[^/]+/, '~');
@@ -65,6 +66,7 @@ export interface NewChatPageProps {
   creating?: boolean;
   error?: string | null;
   onOpenDrawer: () => void;
+  onNewChat?: () => void;
   onRefresh: () => void;
   onOpenSettings: () => void;
   onStartChat: (
@@ -89,6 +91,7 @@ export function NewChatPage({
   creating = false,
   error,
   onOpenDrawer,
+  onNewChat,
   onRefresh,
   onOpenSettings,
   onStartChat,
@@ -115,6 +118,7 @@ export function NewChatPage({
   const [customMcps, setCustomMcps] = useState<string[]>([]);
 
   const [activeSheet, setActiveSheet] = useState<NewChatSheet | null>(null);
+  const [composerResetSeq, setComposerResetSeq] = useState(0);
   const [draftInsert, setDraftInsert] = useState<{ text: string; seq: number } | null>(null);
   const [folderQuery, setFolderQuery] = useState('');
   const [showCreateInput, setShowCreateInput] = useState(false);
@@ -287,22 +291,38 @@ export function NewChatPage({
   const modelGroups = [...new Set(agentModels?.models.map((m) => m.group))];
 
   return (
-    <div className="h-full flex flex-col bg-[#171715] safe-top">
-      <header className="relative z-20 flex items-center justify-between gap-2 px-3.5 pt-3 pb-2.5 border-b border-white/[0.06] bg-[#171715]/90 backdrop-blur-md">
-        <button
-          type="button"
-          onClick={onOpenDrawer}
-          aria-label="Open chats"
-          className="relative shrink-0 rounded-xl active:scale-95 transition-transform"
-        >
-          <HelmMark className="w-7 h-7 text-[#706F6B]" />
-          {unreadCount > 0 && (
-            <span
-              aria-label={`${unreadCount} unread chats`}
-              className="absolute -top-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-[#d97757] ring-2 ring-[#171715]"
-            />
-          )}
-        </button>
+    <div className="h-full flex flex-col bg-[#0a0a0b] safe-top">
+      <header className="relative z-20 flex items-center justify-between gap-2 px-3.5 pt-3 pb-2.5 border-b border-white/[0.06] bg-[#111113]/90 backdrop-blur-md">
+        <div className="flex items-center gap-1.5 shrink-0">
+          <button
+            type="button"
+            onClick={onOpenDrawer}
+            aria-label="Open chats"
+            className="relative shrink-0 rounded-xl active:scale-95 transition-transform"
+          >
+            <HelmMark className="w-7 h-7 text-zinc-400" />
+            {unreadCount > 0 && (
+              <span
+                aria-label={`${unreadCount} unread chats`}
+                className="absolute -top-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-zinc-200 ring-2 ring-[#111113]"
+              />
+            )}
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setComposerResetSeq((s) => s + 1);
+              setDraftInsert(null);
+              setActiveSheet(null);
+              onNewChat?.();
+            }}
+            aria-label="New chat"
+            title="New chat"
+            className="w-8 h-8 flex items-center justify-center rounded-full text-zinc-300 hover:text-white hover:bg-white/[0.06] active:scale-95 transition-all shrink-0"
+          >
+            <Plus className="w-4 h-4 stroke-[2.25]" />
+          </button>
+        </div>
 
         <div className="flex items-center gap-1.5 min-w-0">
           <HomeQuotaBar quota={quota} />
@@ -313,7 +333,7 @@ export function NewChatPage({
               aria-label="Refresh"
               className="w-8 h-8 flex items-center justify-center rounded-full text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.06] active:scale-95 transition-all"
             >
-              <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin text-[#d97757]' : ''}`} />
+              <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin text-zinc-300' : ''}`} />
             </button>
             <button
               type="button"
@@ -342,10 +362,11 @@ export function NewChatPage({
         running={false}
         disabled={creating}
         draftInsert={draftInsert}
+        resetSeq={composerResetSeq}
         onSend={handleSend}
         onStop={() => {}}
         footer={
-          <div className="flex flex-wrap items-center gap-x-1 gap-y-0.5">
+          <div className="flex flex-nowrap items-center gap-1 min-w-0">
             <button
               type="button"
               onClick={() => {
@@ -356,45 +377,37 @@ export function NewChatPage({
               }}
               aria-label="Select project folder"
               title={cwd ? shortenPath(cwd) : 'Select folder'}
-              className="max-w-[10rem] h-9 inline-flex items-center gap-1.5 rounded-full px-2.5 text-xs font-medium text-zinc-300 hover:bg-white/[0.06] hover:text-zinc-100 transition-colors"
+              className="min-w-0 shrink max-w-[7.5rem] h-9 inline-flex items-center gap-1 rounded-full px-2 text-xs font-medium text-zinc-300 hover:bg-white/[0.06] hover:text-zinc-100 transition-colors"
             >
-              <Folder className="w-3.5 h-3.5 text-[#d97757] shrink-0" />
+              <Folder className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
               <span className="truncate">{folderNameFromPath(cwd)}</span>
-              <ChevronDown className="w-3.5 h-3.5 text-zinc-500 shrink-0" />
+              <ChevronDown className="w-3 h-3 text-zinc-500 shrink-0" />
             </button>
 
-            <div role="group" aria-label="Subscription" className="inline-flex items-center shrink-0">
-              {AGENT_ORDER.map((a) => (
-                <button
-                  key={a}
-                  type="button"
-                  aria-label={a}
-                  title={agentMeta(a).label}
-                  onClick={() => setAgent(a)}
-                  className={`w-9 h-9 flex items-center justify-center rounded-full transition-all active:scale-95 ${
-                    agent === a
-                      ? agentMeta(a).chipActive
-                      : 'text-zinc-500 hover:text-zinc-200 hover:bg-white/[0.06]'
-                  }`}
-                >
-                  <AgentIcon agent={a} className="w-3.5 h-3.5" />
-                </button>
-              ))}
-            </div>
+            <button
+              type="button"
+              aria-label={`Subscription: ${agentMeta(agent).label}`}
+              title={agentMeta(agent).label}
+              onClick={() => setActiveSheet('provider')}
+              className="h-9 inline-flex items-center gap-0.5 px-2 rounded-full text-zinc-100 hover:bg-white/[0.06] transition-all active:scale-95 shrink-0"
+            >
+              <AgentIcon agent={agent} className="w-3.5 h-3.5 text-zinc-100" />
+              <ChevronDown className="w-3 h-3 text-zinc-500 shrink-0" />
+            </button>
 
             {onListModels && (
               <button
                 type="button"
                 onClick={() => setActiveSheet('model')}
                 aria-label={`Model: ${selectedModelLabel}`}
-                className={`${CHIP} max-w-[9rem] ${
+                className={`${CHIP} min-w-0 shrink max-w-[8rem] ${
                   selectedModel
-                    ? 'bg-[#d97757]/12 text-[#f4f3ee]'
+                    ? 'bg-white/[0.1] text-[#f4f4f5]'
                     : 'text-zinc-400 hover:bg-white/[0.06] hover:text-zinc-100'
                 }`}
               >
                 <span className="truncate">{selectedModelLabel}</span>
-                <ChevronDown className="w-3.5 h-3.5 text-zinc-500 shrink-0" />
+                <ChevronDown className="w-3 h-3 text-zinc-500 shrink-0" />
               </button>
             )}
 
@@ -402,11 +415,11 @@ export function NewChatPage({
               type="button"
               onClick={() => setActiveSheet('options')}
               aria-label="Launch options"
-              className={`${CHIP} ${
+              className={`${CHIP} shrink-0 ${
                 activeSheet === 'options' ||
                 preset !== 'full' ||
                 (agent === 'claude' && (permissionMode !== 'auto' || chrome))
-                  ? 'bg-[#d97757]/12 text-[#e8967a]'
+                  ? 'bg-white/[0.1] text-zinc-100'
                   : 'text-zinc-400 hover:bg-white/[0.06] hover:text-zinc-100'
               }`}
             >
@@ -419,9 +432,9 @@ export function NewChatPage({
               onClick={() => setActiveSheet('commands')}
               disabled={creating}
               aria-label="Commands"
-              className={`${CHIP} disabled:opacity-50 ${
+              className={`${CHIP} shrink-0 disabled:opacity-50 ${
                 activeSheet === 'commands'
-                  ? 'bg-[#d97757]/12 text-[#e8967a]'
+                  ? 'bg-white/[0.1] text-zinc-100'
                   : 'text-zinc-400 hover:bg-white/[0.06] hover:text-zinc-100'
               }`}
             >
@@ -431,6 +444,46 @@ export function NewChatPage({
           </div>
         }
       />
+
+      {/* Provider / Subscription Picker Sheet */}
+      <BottomSheet
+        open={activeSheet === 'provider'}
+        onClose={() => setActiveSheet(null)}
+        title="Select Subscription"
+        subtitle="Choose which agent runs this chat"
+        bodyClassName="space-y-1.5"
+      >
+        <div className="rounded-[24px] bg-[#0a0a0b] border border-white/[0.06] divide-y divide-white/[0.04] overflow-hidden">
+          {AGENT_ORDER.map((a) => {
+            const isSelected = agent === a;
+            return (
+              <button
+                key={a}
+                type="button"
+                aria-pressed={isSelected}
+                onClick={() => {
+                  setAgent(a);
+                  setActiveSheet(null);
+                }}
+                className={`w-full flex items-center gap-3 px-4 py-3 text-left transition-colors ${
+                  isSelected
+                    ? 'bg-white/[0.09] text-[#f4f4f5]'
+                    : 'text-zinc-300 hover:bg-white/[0.04]'
+                }`}
+              >
+                <span className="w-8 h-8 rounded-lg bg-white/[0.06] flex items-center justify-center shrink-0 text-zinc-100">
+                  <AgentIcon agent={a} className="w-4 h-4" />
+                </span>
+                <div className="min-w-0 flex-1">
+                  <p className="text-sm font-medium truncate">{agentMeta(a).label}</p>
+                  <p className="text-xs text-zinc-500 truncate">{agentSubscription(a)}</p>
+                </div>
+                {isSelected && <Check className="w-4 h-4 text-zinc-100 shrink-0" />}
+              </button>
+            );
+          })}
+        </div>
+      </BottomSheet>
 
       {/* Launch Options Sheet (Unified single-page layout) */}
       <OptionsSheet
@@ -480,7 +533,7 @@ export function NewChatPage({
                 setShowCreateInput((v) => !v);
                 setFolderError(null);
               }}
-              className="inline-flex items-center gap-1 rounded-full px-2.5 py-1.5 text-xs font-medium text-[#e8967a] hover:text-[#f0a88f] hover:bg-white/[0.06] transition-colors"
+              className="inline-flex items-center gap-1 rounded-full px-2.5 py-1.5 text-xs font-medium text-zinc-200 hover:text-white hover:bg-white/[0.06] transition-colors"
             >
               <FolderPlus className="w-3.5 h-3.5" />
               <span>{showCreateInput ? 'Cancel' : 'New folder'}</span>
@@ -498,13 +551,13 @@ export function NewChatPage({
               placeholder="my-new-project"
               autoCapitalize="none"
               autoCorrect="off"
-              className="flex-1 rounded-xl bg-[#171715] border border-[#d97757]/50 px-3 py-2 text-sm text-zinc-100 placeholder:text-zinc-500 focus:outline-none"
+              className="flex-1 rounded-xl bg-[#0a0a0b] border border-white/[0.2] px-3 py-2 text-sm text-zinc-100 placeholder:text-zinc-500 focus:outline-none"
             />
             <button
               type="button"
               disabled={creatingFolder || !newFolderName.trim()}
               onClick={() => handleCreateFolder(newFolderName)}
-              className="rounded-xl bg-[#d97757] hover:bg-[#e08364] disabled:opacity-50 px-3.5 py-2 text-xs font-semibold text-white shrink-0"
+              className="rounded-xl bg-zinc-100 hover:bg-white disabled:opacity-50 px-3.5 py-2 text-xs font-semibold text-[#0a0a0b] shrink-0"
             >
               {creatingFolder ? '...' : 'Create'}
             </button>
@@ -549,15 +602,15 @@ export function NewChatPage({
           }}
           className={`w-full flex items-center justify-between gap-2 rounded-full px-4 py-2.5 text-left border transition-colors ${
             !selectedModel
-              ? 'bg-[#d97757]/15 border-[#d97757] text-[#f4f3ee]'
-              : 'bg-[#171715] border-white/[0.06] text-zinc-300 hover:bg-white/[0.03]'
+              ? 'bg-white/[0.1] border-white/[0.2] text-[#f4f4f5]'
+              : 'bg-[#0a0a0b] border-white/[0.06] text-zinc-300 hover:bg-white/[0.03]'
           }`}
         >
           <div className="min-w-0">
             <p className="text-sm font-medium">Default model (auto)</p>
             <p className="text-xs text-zinc-500">Use the agent&apos;s default model</p>
           </div>
-          {!selectedModel && <Check className="w-4 h-4 text-[#d97757] shrink-0" />}
+          {!selectedModel && <Check className="w-4 h-4 text-zinc-300 shrink-0" />}
         </button>
 
         {loadingModels && !agentModels ? (
@@ -571,7 +624,7 @@ export function NewChatPage({
                     {group}
                   </p>
                 )}
-                <div className="rounded-[24px] bg-[#171715] border border-white/[0.06] divide-y divide-white/[0.04] overflow-hidden">
+                <div className="rounded-[24px] bg-[#0a0a0b] border border-white/[0.06] divide-y divide-white/[0.04] overflow-hidden">
                   {agentModels.models
                     .filter((m) => m.group === group)
                     .map((opt) => {
@@ -586,7 +639,7 @@ export function NewChatPage({
                           }}
                           className={`w-full flex items-center justify-between gap-2 px-4 py-3 text-left transition-colors ${
                             isSelected
-                              ? 'bg-[#d97757]/15 text-[#f4f3ee]'
+                              ? 'bg-white/[0.1] text-[#f4f4f5]'
                               : 'text-zinc-300 hover:bg-white/[0.03]'
                           }`}
                         >
@@ -598,7 +651,7 @@ export function NewChatPage({
                               </p>
                             )}
                           </div>
-                          {isSelected && <Check className="w-4 h-4 text-[#d97757] shrink-0" />}
+                          {isSelected && <Check className="w-4 h-4 text-zinc-300 shrink-0" />}
                         </button>
                       );
                     })}

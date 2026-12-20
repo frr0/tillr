@@ -147,7 +147,7 @@ export function SetupScreen({ initialConfig, onConnected, onClose }: SetupScreen
     : null;
 
   return (
-    <div className="h-full overflow-y-auto px-5 py-6 safe-top safe-bottom bg-[#171715]">
+    <div className="h-full overflow-y-auto px-5 py-6 safe-top safe-bottom bg-[#0a0a0b]">
       <div className="max-w-md w-full mx-auto space-y-5">
         <div className="flex items-center justify-between gap-2 min-h-[36px]">
           {currentSectionMeta ? (
@@ -155,7 +155,7 @@ export function SetupScreen({ initialConfig, onConnected, onClose }: SetupScreen
               type="button"
               onClick={() => setActiveSection(null)}
               aria-label="Back to settings"
-              className="inline-flex items-center gap-2 -ml-1.5 px-1.5 py-1 rounded-lg text-[#f4f3ee] hover:bg-white/[0.06] active:scale-[0.98] transition-all"
+              className="inline-flex items-center gap-2 -ml-1.5 px-1.5 py-1 rounded-lg text-[#f4f4f5] hover:bg-white/[0.06] active:scale-[0.98] transition-all"
             >
               <ArrowLeft className="w-5 h-5 text-zinc-300" />
               <span className="text-lg font-semibold">{currentSectionMeta.label}</span>
@@ -190,13 +190,13 @@ export function SetupScreen({ initialConfig, onConnected, onClose }: SetupScreen
                 key={id}
                 type="button"
                 onClick={() => setActiveSection(id)}
-                className="w-full flex items-center justify-between gap-3 rounded-xl bg-[#21201e] hover:bg-[#2a2926] border border-white/[0.06] px-4 py-3.5 text-left active:scale-[0.99] transition-all"
+                className="w-full flex items-center justify-between gap-3 rounded-xl bg-[#17171a] hover:bg-[#222226] border border-white/[0.06] px-4 py-3.5 text-left active:scale-[0.99] transition-all"
               >
                 <span className="flex items-center gap-3 min-w-0">
-                  <span className="w-8 h-8 rounded-lg bg-[#d97757]/12 text-[#d97757] flex items-center justify-center shrink-0">
+                  <span className="w-8 h-8 rounded-lg bg-white/[0.08] text-zinc-200 flex items-center justify-center shrink-0">
                     <Icon className="w-4 h-4" />
                   </span>
-                  <span className="text-sm font-medium text-[#f4f3ee] truncate">{label}</span>
+                  <span className="text-sm font-medium text-[#f4f4f5] truncate">{label}</span>
                 </span>
                 <ChevronRight className="w-4 h-4 text-zinc-500 shrink-0" />
               </button>
@@ -210,7 +210,7 @@ export function SetupScreen({ initialConfig, onConnected, onClose }: SetupScreen
           (initialConfig?.host && initialConfig?.token ? (
             <SystemStatusCard config={initialConfig} />
           ) : (
-            <div className="rounded-xl bg-[#21201e] border border-white/[0.06] p-4 text-sm text-zinc-400">
+            <div className="rounded-xl bg-[#17171a] border border-white/[0.06] p-4 text-sm text-zinc-400">
               Connect to your daemon to view system status and energy metrics.
             </div>
           ))}
@@ -218,7 +218,7 @@ export function SetupScreen({ initialConfig, onConnected, onClose }: SetupScreen
         {activeSection === 'connection' && (
           <div className="space-y-5">
             <div className="space-y-2">
-              <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-[#d97757]/15 text-[#e8967a] text-xs font-medium ring-1 ring-inset ring-[#d97757]/25">
+              <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-white/[0.1] text-zinc-100 text-xs font-medium ring-1 ring-inset ring-white/[0.16]">
                 <Wifi className="w-3.5 h-3.5" />
                 Tailscale Agent Client
               </div>
@@ -245,7 +245,7 @@ export function SetupScreen({ initialConfig, onConnected, onClose }: SetupScreen
                   value={pairingUri}
                   onChange={(e) => handlePairingPaste(e.target.value)}
                   placeholder="shellgui://100.x.y.z:7890?token=..."
-                  className="w-full rounded-xl bg-[#1e1e1c] border border-zinc-800 px-3.5 py-3 text-sm text-zinc-100 placeholder:text-zinc-600 focus:outline-none focus:border-amber-500/60"
+                  className="w-full rounded-xl bg-[#141417] border border-zinc-800 px-3.5 py-3 text-sm text-zinc-100 placeholder:text-zinc-600 focus:outline-none focus:border-amber-500/60"
                 />
               </div>
 
@@ -260,7 +260,7 @@ export function SetupScreen({ initialConfig, onConnected, onClose }: SetupScreen
                     value={host}
                     onChange={(e) => setHost(e.target.value)}
                     placeholder="100.x.y.z or pc.tail.ts.net"
-                    className="w-full rounded-xl bg-[#1e1e1c] border border-zinc-800 px-3.5 py-3 text-sm text-zinc-100 placeholder:text-zinc-600 focus:outline-none focus:border-amber-500/60"
+                    className="w-full rounded-xl bg-[#141417] border border-zinc-800 px-3.5 py-3 text-sm text-zinc-100 placeholder:text-zinc-600 focus:outline-none focus:border-amber-500/60"
                   />
                 </div>
                 <div>
@@ -270,7 +270,7 @@ export function SetupScreen({ initialConfig, onConnected, onClose }: SetupScreen
                     required
                     value={port}
                     onChange={(e) => setPort(e.target.value)}
-                    className="w-full rounded-full bg-[#1e1e1c] border border-zinc-800 px-3.5 py-3 text-sm text-zinc-100 focus:outline-none focus:border-amber-500/60"
+                    className="w-full rounded-full bg-[#141417] border border-zinc-800 px-3.5 py-3 text-sm text-zinc-100 focus:outline-none focus:border-amber-500/60"
                   />
                 </div>
               </div>
@@ -283,7 +283,7 @@ export function SetupScreen({ initialConfig, onConnected, onClose }: SetupScreen
                   value={token}
                   onChange={(e) => setToken(e.target.value)}
                   placeholder="64-char token from ~/.config/shellgui/config.json"
-                  className="w-full rounded-xl bg-[#1e1e1c] border border-zinc-800 px-3.5 py-3 text-sm text-zinc-100 placeholder:text-zinc-600 focus:outline-none focus:border-amber-500/60"
+                  className="w-full rounded-xl bg-[#141417] border border-zinc-800 px-3.5 py-3 text-sm text-zinc-100 placeholder:text-zinc-600 focus:outline-none focus:border-amber-500/60"
                 />
               </div>
 
@@ -307,7 +307,7 @@ export function SetupScreen({ initialConfig, onConnected, onClose }: SetupScreen
               <button
                 type="submit"
                 disabled={testing}
-                className="w-full rounded-xl bg-[#d97757] hover:bg-[#e08364] active:scale-[0.99] disabled:opacity-50 py-3.5 text-sm font-semibold text-white transition-all"
+                className="w-full rounded-xl bg-zinc-100 hover:bg-white active:scale-[0.99] disabled:opacity-50 py-3.5 text-sm font-semibold text-[#0a0a0b] transition-all"
               >
                 {testing ? 'Connecting...' : 'Test & Connect'}
               </button>
@@ -316,17 +316,17 @@ export function SetupScreen({ initialConfig, onConnected, onClose }: SetupScreen
         )}
 
         {activeSection === 'notifications' && (
-          <div className="rounded-xl bg-[#21201e] border border-white/[0.06] p-4 space-y-2.5">
+          <div className="rounded-xl bg-[#17171a] border border-white/[0.06] p-4 space-y-2.5">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2">
-                <Bell className="w-4 h-4 text-[#d97757]" />
-                <span className="text-sm font-medium text-[#f4f3ee]">Notifications</span>
+                <Bell className="w-4 h-4 text-zinc-300" />
+                <span className="text-sm font-medium text-[#f4f4f5]">Notifications</span>
                 <span className="text-[11px] font-mono text-zinc-400">({notifPerm})</span>
               </div>
               <button
                 type="button"
                 onClick={handleTestNotification}
-                className="rounded-lg bg-[#2a2926] hover:bg-[#33322e] border border-white/[0.08] px-3 py-1.5 text-xs font-medium text-zinc-200"
+                className="rounded-lg bg-[#222226] hover:bg-[#27272a] border border-white/[0.08] px-3 py-1.5 text-xs font-medium text-zinc-200"
               >
                 Test (3s)
               </button>
@@ -350,9 +350,9 @@ export function SetupScreen({ initialConfig, onConnected, onClose }: SetupScreen
                 type="button"
                 disabled={downloadingApk}
                 onClick={handleDownloadApk}
-                className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-[#21201e] hover:bg-[#2a2926] disabled:opacity-50 border border-white/[0.08] py-3 text-sm font-medium text-zinc-200 transition-colors"
+                className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-[#17171a] hover:bg-[#222226] disabled:opacity-50 border border-white/[0.08] py-3 text-sm font-medium text-zinc-200 transition-colors"
               >
-                <Download className="w-4 h-4 text-[#d97757]" />
+                <Download className="w-4 h-4 text-zinc-300" />
                 {downloadingApk ? 'Preparing APK download...' : 'Download Latest APK'}
               </button>
             )}
@@ -366,7 +366,7 @@ export function SetupScreen({ initialConfig, onConnected, onClose }: SetupScreen
 
             <div
               data-testid="version-info"
-              className="rounded-xl bg-[#21201e] border border-white/[0.06] p-4 flex flex-col items-center gap-1 text-xs font-mono text-zinc-400"
+              className="rounded-xl bg-[#17171a] border border-white/[0.06] p-4 flex flex-col items-center gap-1 text-xs font-mono text-zinc-400"
             >
               <span>App {formatAppVersion()}</span>
               {daemonVersion && <span className="text-zinc-500">Daemon v{daemonVersion}</span>}

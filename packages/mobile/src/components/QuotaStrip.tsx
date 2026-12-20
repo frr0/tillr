@@ -156,7 +156,7 @@ function QuotaDetailsPopover({
       <div
         role="dialog"
         aria-label={`${agent.toUpperCase()} quota details`}
-        className="absolute right-3 top-full mt-1.5 z-40 w-60 rounded-[24px] bg-[#21201e] border border-white/[0.08] px-4 py-3.5 shadow-2xl shadow-black/60 space-y-2"
+        className="absolute right-3 top-full mt-1.5 z-40 w-60 rounded-[24px] bg-[#17171a] border border-white/[0.08] px-4 py-3.5 shadow-2xl shadow-black/60 space-y-2"
       >
         <div className="flex items-center justify-between">
           <span className={`text-[11px] font-semibold uppercase tracking-wide ${badgeClass}`}>
@@ -176,7 +176,7 @@ function QuotaDetailsPopover({
             className="flex items-center justify-between gap-1 pt-1.5 mt-1 border-t border-white/[0.06] text-[10px]"
             title={`${data.secondary.label} (5h / 7d)`}
           >
-            <span className="text-[#e8967a]/85 font-medium truncate">
+            <span className="text-zinc-200/85 font-medium truncate">
               + {data.secondary.label}
             </span>
             <span className="font-mono shrink-0">
@@ -218,8 +218,8 @@ function SubscriptionRingsButton({
       onClick={onClick}
       aria-label={`${agent.toUpperCase()} quota`}
       aria-expanded={isOpen}
-      className={`flex items-center gap-1 rounded-full bg-[#21201e] border p-1 active:scale-95 transition-all ${
-        isOpen ? 'border-white/25 bg-[#2a2926]' : 'border-white/[0.07]'
+      className={`flex items-center gap-1 rounded-full bg-[#17171a] border p-1 active:scale-95 transition-all ${
+        isOpen ? 'border-white/25 bg-[#222226]' : 'border-white/[0.07]'
       }`}
     >
       <DualQuotaRing
@@ -362,7 +362,7 @@ export function QuotaDetailsSheet({
       )}
       {hasSecondaryQuota(data) && data.secondary && (
         <div className="flex items-center justify-between gap-1 pt-2 mt-1 border-t border-white/[0.06] text-xs">
-          <span className="text-[#e8967a]/85 font-medium truncate">+ {data.secondary.label}</span>
+          <span className="text-zinc-200/85 font-medium truncate">+ {data.secondary.label}</span>
           <span className="font-mono shrink-0">
             <span className={textColor(data.secondary.fiveHourRemaining)}>
               {pctLabel(data.secondary.fiveHourRemaining)}

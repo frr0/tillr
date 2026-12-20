@@ -89,8 +89,8 @@ function CodeBlock({ className, children }: { className?: string; children?: Rea
   };
 
   return (
-    <div className="my-2.5 rounded-[24px] overflow-hidden border border-zinc-800 bg-[#0f0f0e]">
-      <div className="flex items-center justify-between px-4 py-1.5 bg-[#1b1b19] border-b border-zinc-800 text-[11px] text-zinc-400">
+    <div className="my-2.5 rounded-[24px] overflow-hidden border border-zinc-800 bg-[#070708]">
+      <div className="flex items-center justify-between px-4 py-1.5 bg-[#111113] border-b border-zinc-800 text-[11px] text-zinc-400">
         <span className="font-mono">{lang ?? 'code'}</span>
         <button
           type="button"
@@ -243,7 +243,7 @@ export function MessageBubble({ message, onSelectOption, onOpenLink }: MessageBu
   if (message.role === 'user') {
     return (
       <div className="flex justify-end">
-        <div className="max-w-[85%] space-y-2 rounded-[26px] bg-[#2a2926] border border-white/[0.06] text-[#f4f3ee] px-4 py-2.5 text-[15px] leading-relaxed whitespace-pre-wrap break-words shadow-xs">
+        <div className="max-w-[85%] space-y-2 rounded-[26px] bg-[#222226] border border-white/[0.06] text-[#f4f4f5] px-4 py-2.5 text-[15px] leading-relaxed whitespace-pre-wrap break-words shadow-xs">
           {message.images && message.images.length > 0 && (
             <div className="flex flex-wrap gap-1.5">
               {message.images.map((img, i) => (
@@ -265,10 +265,10 @@ export function MessageBubble({ message, onSelectOption, onOpenLink }: MessageBu
   const renderGroups = buildRenderGroups(message);
 
   return (
-    <div className="space-y-2.5 text-[15px] leading-relaxed text-[#ecebe6]">
+    <div className="space-y-2.5 text-[15px] leading-relaxed text-[#e4e4e7]">
       {message.thinking && (
         <div
-          className={`${showThinking ? 'rounded-[24px]' : 'rounded-full'} overflow-hidden bg-[#1a1a18] border border-zinc-800/70 text-xs`}
+          className={`${showThinking ? 'rounded-[24px]' : 'rounded-full'} overflow-hidden bg-[#111113] border border-zinc-800/70 text-xs`}
         >
           <button
             type="button"
@@ -322,7 +322,7 @@ export function MessageBubble({ message, onSelectOption, onOpenLink }: MessageBu
             className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-medium transition-colors active:scale-95 ${
               copiedReply
                 ? 'bg-emerald-500/15 border-emerald-500/50 text-emerald-300'
-                : 'bg-[#1d1c1a] border-white/[0.08] text-zinc-400 hover:text-zinc-100'
+                : 'bg-[#141417] border-white/[0.08] text-zinc-400 hover:text-zinc-100'
             }`}
           >
             {copiedReply ? (

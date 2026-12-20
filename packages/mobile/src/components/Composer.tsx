@@ -28,6 +28,8 @@ interface ComposerProps {
   onStop: () => void;
   /** Optional controls rendered inside the card, below the input row. */
   footer?: ReactNode;
+  /** Increment to clear the composer input and focus it (e.g. tapping + on NewChatPage). */
+  resetSeq?: number;
 }
 
 async function fileToAttachment(file: File): Promise<ImageAttachment> {
@@ -84,6 +86,7 @@ export function Composer({
   onRemoveQueued,
   onStop,
   footer,
+  resetSeq = 0,
 }: ComposerProps) {
   const [text, setText] = useState(initialDraft?.text ?? '');
   const [images, setImages] = useState<ImageAttachment[]>(initialDraft?.images ?? []);
@@ -105,6 +108,17 @@ export function Composer({
       return `${draftInsert.text}${prev}`;
     });
   }, [draftInsert]);
+
+  useEffect(() => {
+    if (resetSeq === 0) return;
+    setText('');
+    setImages([]);
+    const el = textareaRef.current;
+    if (el) {
+      el.style.height = 'auto';
+      el.focus();
+    }
+  }, [resetSeq]);
 
   useEffect(() => {
     if (!pendingFocusRef.current) return;
@@ -160,9 +174,9 @@ export function Composer({
   };
 
   return (
-    <div className="bg-[#171715]/95 backdrop-blur-md px-3 pt-1 pb-3 safe-bottom space-y-2">
+    <div className="bg-[#0a0a0b]/95 backdrop-blur-md px-3 pt-1 pb-3 safe-bottom space-y-2">
       {queuedMessages.length > 0 && (
-        <div className="rounded-[24px] bg-[#1d1c1a] border border-white/[0.08] px-3.5 py-2 space-y-1.5">
+        <div className="rounded-[24px] bg-[#141417] border border-white/[0.08] px-3.5 py-2 space-y-1.5">
           <div className="flex items-center justify-between gap-2">
             <span className="text-[11px] font-semibold text-amber-300">
               Queued ({queuedMessages.length})
@@ -171,7 +185,7 @@ export function Composer({
               <button
                 type="button"
                 onClick={() => onInterruptSend()}
-                className="rounded-full bg-[#d97757]/15 border border-[#d97757]/50 px-2.5 py-0.5 text-[11px] font-semibold text-[#e8967a] active:scale-95 transition-all"
+                className="rounded-full bg-zinc-200/15 border border-white/[0.2] px-2.5 py-0.5 text-[11px] font-semibold text-zinc-200 active:scale-95 transition-all"
               >
                 Send now
               </button>
@@ -204,7 +218,7 @@ export function Composer({
           {images.map((img, idx) => (
             <div
               key={`${img.name}-${idx}`}
-              className="relative w-16 h-16 rounded-[20px] overflow-hidden border border-white/10 shrink-0 bg-[#21201e]"
+              className="relative w-16 h-16 rounded-[20px] overflow-hidden border border-white/10 shrink-0 bg-[#17171a]"
             >
               <img
                 src={`data:${img.mimeType};base64,${img.dataBase64}`}
@@ -224,7 +238,7 @@ export function Composer({
         </div>
       )}
 
-      <div className="rounded-[29px] bg-[#242320] border border-white/[0.08] focus-within:border-[#d97757]/60 p-2 shadow-lg shadow-black/20 transition-colors">
+      <div className="rounded-[29px] bg-[#17171a] border border-white/[0.08] focus-within:border-white/[0.2] p-2 shadow-lg shadow-black/30 transition-colors">
         <div className="flex items-center gap-2">
           <input
             ref={fileInputRef}
@@ -260,7 +274,7 @@ export function Composer({
               }
             }}
             placeholder={running ? 'Queue message...' : 'Message agent...'}
-            className="flex-1 bg-transparent resize-none text-[15px] leading-snug text-[#f4f3ee] placeholder:text-zinc-500 focus:outline-none max-h-40 py-2"
+            className="flex-1 bg-transparent resize-none text-[15px] leading-snug text-[#f4f4f5] placeholder:text-zinc-500 focus:outline-none max-h-40 py-2"
           />
 
           {running ? (
@@ -270,7 +284,7 @@ export function Composer({
                   type="button"
                   onClick={submit}
                   aria-label="Queue message"
-                  className="shrink-0 w-10 h-10 rounded-full bg-[#d97757] hover:bg-[#e08364] active:scale-95 flex items-center justify-center text-white transition-all"
+                  className="shrink-0 w-10 h-10 rounded-full bg-zinc-100 hover:bg-white active:scale-95 flex items-center justify-center text-[#0a0a0b] transition-all"
                 >
                   <ArrowUp className="w-5 h-5 stroke-[2.25]" />
                 </button>
@@ -290,7 +304,7 @@ export function Composer({
               onClick={submit}
               disabled={!canSend}
               aria-label="Send"
-              className="shrink-0 w-10 h-10 rounded-full bg-[#d97757] hover:bg-[#e08364] active:scale-95 disabled:bg-zinc-800 disabled:text-zinc-600 flex items-center justify-center text-white transition-all"
+              className="shrink-0 w-10 h-10 rounded-full bg-zinc-100 hover:bg-white active:scale-95 disabled:bg-zinc-800 disabled:text-zinc-600 flex items-center justify-center text-[#0a0a0b] transition-all"
             >
               <ArrowUp className="w-5 h-5 stroke-[2.25]" />
             </button>

@@ -34,7 +34,7 @@ export function InterruptedNotice({
         type="button"
         onClick={onResume}
         disabled={busy}
-        className="shrink-0 rounded-full bg-[#d97757] text-[#171715] text-xs font-medium px-3 py-1.5 active:scale-95 disabled:opacity-60 transition-all"
+        className="shrink-0 rounded-full bg-zinc-100 text-[#0a0a0b] text-xs font-medium px-3 py-1.5 active:scale-95 disabled:opacity-60 transition-all"
       >
         Resume
       </button>

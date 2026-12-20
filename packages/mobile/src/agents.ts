@@ -15,27 +15,27 @@ export const AGENT_ORDER: readonly AgentType[] = ['agy', 'claude', 'opencode', '
 export const AGENT_META: Record<AgentType, AgentMeta> = {
   agy: {
     label: 'Antigravity',
-    text: 'text-sky-300',
-    chipActive: 'bg-sky-500/20 text-sky-300 ring-1 ring-sky-400/50',
-    buttonActive: 'bg-sky-500/15 border-sky-400/60 text-sky-300',
+    text: 'text-zinc-100',
+    chipActive: 'text-zinc-100 hover:bg-white/[0.06]',
+    buttonActive: 'bg-white/[0.1] border-white/[0.2] text-zinc-100',
   },
   claude: {
     label: 'Claude Code',
-    text: 'text-[#e8967a]',
-    chipActive: 'bg-[#d97757]/20 text-[#e8967a] ring-1 ring-[#d97757]/60',
-    buttonActive: 'bg-[#d97757]/15 border-[#d97757] text-[#e8967a]',
+    text: 'text-zinc-300',
+    chipActive: 'text-zinc-100 hover:bg-white/[0.06]',
+    buttonActive: 'bg-white/[0.1] border-white/[0.2] text-zinc-100',
   },
   opencode: {
     label: 'OpenCode',
-    text: 'text-emerald-300',
-    chipActive: 'bg-emerald-500/20 text-emerald-300 ring-1 ring-emerald-400/50',
-    buttonActive: 'bg-emerald-500/15 border-emerald-400/60 text-emerald-300',
+    text: 'text-zinc-200',
+    chipActive: 'text-zinc-100 hover:bg-white/[0.06]',
+    buttonActive: 'bg-white/[0.1] border-white/[0.2] text-zinc-100',
   },
   codex: {
     label: 'Codex',
-    text: 'text-[#10A37F]',
-    chipActive: 'bg-[#10A37F]/20 text-[#10A37F] ring-1 ring-[#10A37F]/50',
-    buttonActive: 'bg-[#10A37F]/15 border-[#10A37F]/60 text-[#10A37F]',
+    text: 'text-zinc-400',
+    chipActive: 'text-zinc-100 hover:bg-white/[0.06]',
+    buttonActive: 'bg-white/[0.1] border-white/[0.2] text-zinc-100',
   },
 };
 

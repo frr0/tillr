@@ -55,6 +55,7 @@ describe('ChatSettingsBar', () => {
     expect(screen.getByRole('button', { name: 'Model: Auto model' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Options' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Commands' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Model: Auto model' }).parentElement!.className).toContain('flex-nowrap');
 
     // No separate inline Effort / Skills / MCP / Chrome chips
     expect(screen.queryByRole('button', { name: /effort:/i })).not.toBeInTheDocument();

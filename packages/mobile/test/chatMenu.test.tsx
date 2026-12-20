@@ -108,6 +108,15 @@ describe('ChatScreen overflow menu', () => {
     expect(screen.queryByRole('dialog', { name: 'Chat options' })).not.toBeInTheDocument();
   });
 
+  it('renders a New chat button next to the drawer logo in the header and invokes onNewChat', () => {
+    const onNewChat = vi.fn();
+    renderChat({ onOpenDrawer: vi.fn(), onNewChat });
+    const header = screen.getByRole('button', { name: /open chats/i }).closest('header')!;
+    const newChatBtn = within(header).getByRole('button', { name: /^new chat$/i });
+    fireEvent.click(newChatBtn);
+    expect(onNewChat).toHaveBeenCalledTimes(1);
+  });
+
   it('copies the chat and shows Copied feedback in the menu', async () => {
     const writeText = vi.fn().mockResolvedValue(undefined);
     Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });

@@ -557,7 +557,7 @@ export function App() {
   };
 
   return (
-    <div className="relative h-full w-full overflow-hidden bg-[#171715]">
+    <div className="relative h-full w-full overflow-hidden bg-[#0a0a0b]">
       {activeChat ? (
         <ChatScreen
           key={activeChat.sessionId}
@@ -590,6 +590,7 @@ export function App() {
           onNewChatHere={handleNewChatHere}
           onHandoff={handleHandoff}
           onOpenDrawer={openDrawer}
+          onNewChat={() => setActiveChat(null)}
           onBack={() => {
             setActiveChat(null);
             refreshData(client);

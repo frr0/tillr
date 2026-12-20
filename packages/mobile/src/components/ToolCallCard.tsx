@@ -22,7 +22,7 @@ export function ToolCallCard({ tool }: ToolCallCardProps) {
 
   return (
     <div
-      className={`${expanded ? 'rounded-[24px]' : 'rounded-full'} bg-[#21201e] border border-white/[0.06] overflow-hidden text-xs`}
+      className={`${expanded ? 'rounded-[24px]' : 'rounded-full'} bg-[#17171a] border border-white/[0.06] overflow-hidden text-xs`}
     >
       <button
         type="button"
@@ -34,18 +34,18 @@ export function ToolCallCard({ tool }: ToolCallCardProps) {
         ) : (
           <ChevronRight className="w-3.5 h-3.5 text-zinc-500 shrink-0" />
         )}
-        <Wrench className="w-3.5 h-3.5 text-[#d97757] shrink-0" />
+        <Wrench className="w-3.5 h-3.5 text-zinc-300 shrink-0" />
         <span className="font-medium text-zinc-200 shrink-0">{tool.name}</span>
         {summary && <span className="text-zinc-500 truncate flex-1 font-mono">{summary}</span>}
         <span className="ml-auto shrink-0">
-          {tool.status === 'running' && <Loader2 className="w-3.5 h-3.5 text-[#d97757] animate-spin" />}
+          {tool.status === 'running' && <Loader2 className="w-3.5 h-3.5 text-zinc-300 animate-spin" />}
           {tool.status === 'done' && <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />}
           {tool.status === 'error' && <AlertCircle className="w-3.5 h-3.5 text-red-400" />}
         </span>
       </button>
 
       {expanded && (
-        <div className="border-t border-zinc-800/80 px-3 py-2.5 space-y-2 bg-[#141413]">
+        <div className="border-t border-zinc-800/80 px-3 py-2.5 space-y-2 bg-[#070708]">
           <div>
             <div className="text-[10px] uppercase tracking-wider text-zinc-500 mb-1">Input</div>
             <pre className="text-[11px] text-zinc-300 font-mono overflow-x-auto whitespace-pre-wrap break-words max-h-48 overflow-y-auto">

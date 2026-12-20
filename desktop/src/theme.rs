@@ -4,21 +4,21 @@ use egui::{
 };
 use std::sync::Arc;
 
-/// Refined warm-obsidian palette (Claude Desktop / Helm mobile inspired).
-pub const BG_BASE: Color32 = Color32::from_rgb(20, 20, 19); // #141413 main chat canvas
-pub const BG_SIDEBAR: Color32 = Color32::from_rgb(25, 25, 23); // #191917 sidebar
-pub const BG_SURFACE: Color32 = Color32::from_rgb(31, 30, 28); // #1f1e1c cards / composer / modals
-pub const BG_ELEVATED: Color32 = Color32::from_rgb(41, 40, 37); // #292825 hover / user bubble
-pub const BG_SUBTLE: Color32 = Color32::from_rgb(27, 26, 24); // #1b1a18 thinking/tool disclosure
-pub const BG_CODE: Color32 = Color32::from_rgb(14, 14, 13); // #0e0e0d code blocks
-pub const BG_CODE_HEADER: Color32 = Color32::from_rgb(24, 24, 22); // #181816 code block header
+/// Deep neutral obsidian palette (black & neutral gray, monochrome accents).
+pub const BG_BASE: Color32 = Color32::from_rgb(10, 10, 11); // #0a0a0b main chat canvas
+pub const BG_SIDEBAR: Color32 = Color32::from_rgb(17, 17, 19); // #111113 sidebar
+pub const BG_SURFACE: Color32 = Color32::from_rgb(23, 23, 26); // #17171a cards / composer / modals
+pub const BG_ELEVATED: Color32 = Color32::from_rgb(34, 34, 38); // #222226 hover / user bubble
+pub const BG_SUBTLE: Color32 = Color32::from_rgb(20, 20, 23); // #141417 thinking/tool disclosure
+pub const BG_CODE: Color32 = Color32::from_rgb(7, 7, 8); // #070708 code blocks
+pub const BG_CODE_HEADER: Color32 = Color32::from_rgb(17, 17, 19); // #111113 code block header
 
-pub const BORDER: Color32 = Color32::from_rgb(44, 43, 40);
-pub const BORDER_STRONG: Color32 = Color32::from_rgb(64, 62, 57);
+pub const BORDER: Color32 = Color32::from_rgb(39, 39, 42); // #27272a
+pub const BORDER_STRONG: Color32 = Color32::from_rgb(63, 63, 70); // #3f3f46
 
-pub const ACCENT: Color32 = Color32::from_rgb(217, 119, 87); // #d97757 Helm terracotta
-pub const ACCENT_HOVER: Color32 = Color32::from_rgb(224, 131, 100); // #e08364 hover terracotta
-pub const ACCENT_SOFT: Color32 = Color32::from_rgb(52, 31, 24);
+pub const ACCENT: Color32 = Color32::from_rgb(228, 228, 231); // #e4e4e7 monochrome accent
+pub const ACCENT_HOVER: Color32 = Color32::from_rgb(255, 255, 255); // #ffffff hover accent
+pub const ACCENT_SOFT: Color32 = Color32::from_rgb(39, 39, 42); // #27272a subtle neutral highlight
 pub const AGY: Color32 = Color32::from_rgb(125, 211, 252); // sky-300 #7dd3fc
 pub const AGY_BG: Color32 = Color32::from_rgb(19, 36, 46);
 pub const AGY_RING: Color32 = Color32::from_rgb(44, 88, 112);
@@ -33,13 +33,13 @@ pub const CODEX_BG: Color32 = Color32::from_rgb(14, 42, 34);
 pub const CODEX_RING: Color32 = Color32::from_rgb(28, 92, 74);
 pub const RING_SUBTLE: Color32 = Color32::from_rgba_premultiplied(26, 26, 26, 26);
 
-pub const TEXT_PRIMARY: Color32 = Color32::from_rgb(245, 244, 239); // #f5f4ef
-pub const TEXT_BODY: Color32 = Color32::from_rgb(228, 227, 221); // #e4e3dd
-pub const TEXT_MUTED: Color32 = Color32::from_rgb(156, 155, 150); // warm zinc-400
-pub const TEXT_DIM: Color32 = Color32::from_rgb(112, 111, 107); // warm zinc-500
+pub const TEXT_PRIMARY: Color32 = Color32::from_rgb(244, 244, 245); // #f4f4f5
+pub const TEXT_BODY: Color32 = Color32::from_rgb(228, 228, 231); // #e4e4e7
+pub const TEXT_MUTED: Color32 = Color32::from_rgb(161, 161, 170); // #a1a1aa zinc-400
+pub const TEXT_DIM: Color32 = Color32::from_rgb(113, 113, 122); // #71717a zinc-500
 // Inline `code`: low-contrast chip, readable but not shouting
-pub const BG_INLINE_CODE: Color32 = Color32::from_rgb(35, 34, 32); // #232220
-pub const TEXT_INLINE_CODE: Color32 = Color32::from_rgb(221, 205, 192); // warm off-white #ddcdc0
+pub const BG_INLINE_CODE: Color32 = Color32::from_rgb(28, 28, 31); // #1c1c1f
+pub const TEXT_INLINE_CODE: Color32 = Color32::from_rgb(228, 228, 231); // #e4e4e7
 
 pub const EMERALD: Color32 = Color32::from_rgb(52, 211, 153);
 pub const EMERALD_SOFT: Color32 = Color32::from_rgb(110, 231, 183);
@@ -235,7 +235,7 @@ pub fn apply_theme(ctx: &egui::Context) {
     visuals.widgets.active.fg_stroke = Stroke::new(1.0_f32, TEXT_PRIMARY);
     visuals.widgets.active.corner_radius = CornerRadius::same(RADIUS_PILL);
 
-    visuals.selection.bg_fill = Color32::from_rgba_unmultiplied(217, 119, 87, 75);
+    visuals.selection.bg_fill = Color32::from_rgba_unmultiplied(228, 228, 231, 60);
     visuals.selection.stroke = Stroke::new(1.0_f32, ACCENT);
 
     style.visuals = visuals;

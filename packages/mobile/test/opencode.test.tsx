@@ -29,8 +29,9 @@ describe('opencode agent', () => {
       />,
     );
 
-    fireEvent.click(screen.getByRole('button', { name: /^opencode$/i }));
-    expect(screen.getByRole('button', { name: /^opencode$/i })).toHaveAttribute('title', 'OpenCode');
+    fireEvent.click(screen.getByRole('button', { name: /^subscription:/i }));
+    fireEvent.click(within(screen.getByRole('dialog', { name: /select subscription/i })).getByRole('button', { name: /opencode/i }));
+    expect(screen.getByRole('button', { name: /^subscription: opencode$/i })).toHaveAttribute('title', 'OpenCode');
 
     fireEvent.click(screen.getByRole('button', { name: /^Model:/ }));
     expect(onListModels).toHaveBeenCalledWith('opencode');
@@ -57,7 +58,8 @@ describe('opencode agent', () => {
         onStartChat={() => {}}
       />,
     );
-    fireEvent.click(screen.getByRole('button', { name: /^opencode$/i }));
+    fireEvent.click(screen.getByRole('button', { name: /^subscription:/i }));
+    fireEvent.click(within(screen.getByRole('dialog', { name: /select subscription/i })).getByRole('button', { name: /opencode/i }));
     fireEvent.click(screen.getByRole('button', { name: /launch options/i }));
     const dialog = screen.getByRole('dialog', { name: 'Launch options' });
     expect(within(dialog).getByText('Skills')).toBeInTheDocument();
