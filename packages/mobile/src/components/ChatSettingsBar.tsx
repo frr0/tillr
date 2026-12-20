@@ -253,11 +253,12 @@ export function ChatSettingsBar({
     <div className="flex flex-nowrap items-center gap-1 min-w-0">
       {projectName && (
         <span
+          role="img"
+          aria-label={`Project: ${projectName}`}
           title={projectName}
-          className={`${CHIP} max-w-[9.5rem] min-w-0 shrink text-zinc-300 overflow-hidden`}
+          className={`${CHIP} shrink-0 text-zinc-300`}
         >
           <Folder className="w-3.5 h-3.5 text-amber-300/80 shrink-0" />
-          <span className="truncate">{projectName}</span>
         </span>
       )}
       <span
@@ -276,8 +277,8 @@ export function ChatSettingsBar({
         aria-label={`Model: ${modelLabel}`}
         className={`${CHIP} min-w-0 shrink max-w-[10.5rem] overflow-hidden disabled:opacity-50 ${
           model
-            ? 'bg-white/[0.1] text-[#f4f4f5]'
-            : 'text-zinc-400 hover:bg-white/[0.06] hover:text-zinc-100'
+            ? 'text-[#f4f4f5] hover:text-white'
+            : 'text-zinc-400 hover:text-zinc-100'
         }`}
       >
         <span className="truncate">{modelLabel}</span>
