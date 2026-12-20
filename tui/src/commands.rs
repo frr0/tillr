@@ -424,6 +424,10 @@ mod tests {
     fn parser_distinguishes_helm_from_passthrough() {
         assert_eq!(parse_submission("/model"), Parsed::Helm(HelmCommand::Model));
         assert_eq!(
+            parse_submission("/handoff"),
+            Parsed::Helm(HelmCommand::Handoff)
+        );
+        assert_eq!(
             parse_submission("  /Copy  "),
             Parsed::Helm(HelmCommand::Copy)
         );

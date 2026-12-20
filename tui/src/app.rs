@@ -644,14 +644,18 @@ impl App {
         }));
     }
 
+    /// Rectangle the handoff modal is drawn in (last frame, or the 80x24 default).
+    fn handoff_area(&self) -> Rect {
+        self.layout
+            .modal
+            .unwrap_or_else(|| crate::handoff::modal_rect(Rect::new(0, 0, 80, 24)))
+    }
+
     fn handle_handoff_key(&mut self, mut m: crate::handoff::HandoffModal, key: KeyEvent) {
-        let max_scroll = m.preview_lines().len().saturating_sub(1);
+        let area = self.handoff_area();
         match (key.code, key.modifiers) {
             (KeyCode::Esc, _) => {
-                // Back to step 1, keeping the typed request in the composer.
-                self.composer = m.next_request.clone();
-                self.composer_cursor = self.composer.chars().count();
-                self.open_handoff_popup();
+                self.close_handoff_to_popup(&m);
                 return;
             }
             (KeyCode::Enter, mods) if mods.intersects(KeyModifiers::ALT | KeyModifiers::SHIFT) => {
@@ -661,8 +665,8 @@ impl App {
                 self.confirm_handoff(&m);
                 return;
             }
-            (KeyCode::PageUp, _) => m.scroll = m.scroll.saturating_sub(5),
-            (KeyCode::PageDown, _) => m.scroll = (m.scroll + 5).min(max_scroll),
+            (KeyCode::PageUp, _) => m.scroll_by(-5, area),
+            (KeyCode::PageDown, _) => m.scroll_by(5, area),
             (KeyCode::Backspace, _) => {
                 m.next_request.pop();
             }
@@ -673,7 +677,20 @@ impl App {
             }
             _ => {}
         }
+        // The input may have grown or shrunk, changing the preview height.
+        m.scroll_by(0, area);
         self.modal = Some(Modal::Handoff(m));
+    }
+
+    /// Back to step 1, keeping the typed request in the composer.
+    fn close_handoff_to_popup(&mut self, m: &crate::handoff::HandoffModal) {
+        self.save_handoff_request(m);
+        self.open_handoff_popup();
+    }
+
+    fn save_handoff_request(&mut self, m: &crate::handoff::HandoffModal) {
+        self.composer = m.next_request.clone();
+        self.composer_cursor = self.composer.chars().count();
     }
 
     /// Starts a draft for the target subscription in the same folder and sends the handoff
@@ -1067,6 +1084,11 @@ impl App {
     }
 
     pub fn handle_paste(&mut self, text: String) {
+        if let Some(Modal::Handoff(m)) = self.modal.as_mut() {
+            m.next_request
+                .push_str(&text.replace("\r\n", "\n").replace('\r', "\n"));
+            return;
+        }
         if self.modal.is_some() {
             return;
         }
@@ -2053,11 +2075,15 @@ impl App {
 
         // If a modal is open, handle click-outside to close and scroll inside modal
         if self.modal.is_some() {
+            let area = self.handoff_area();
             match mouse.kind {
                 MouseEventKind::Down(MouseButton::Left) => {
                     if let Some(modal_rect) = self.layout.modal
                         && !modal_rect.contains(pos)
                     {
+                        if let Some(Modal::Handoff(m)) = self.modal.take() {
+                            self.save_handoff_request(&m);
+                        }
                         self.modal = None;
                     }
                 }
@@ -2080,6 +2106,7 @@ impl App {
                     Some(Modal::ModelPicker(ref mut p)) if !p.models.is_empty() => {
                         p.selected = (p.selected + 1).min(p.models.len() - 1);
                     }
+                    Some(Modal::Handoff(ref mut m)) => m.scroll_by(3, area),
                     _ => {}
                 },
                 MouseEventKind::ScrollUp => match self.modal {
@@ -2089,6 +2116,7 @@ impl App {
                     Some(Modal::ModelPicker(ref mut p)) => {
                         p.selected = p.selected.saturating_sub(1);
                     }
+                    Some(Modal::Handoff(ref mut m)) => m.scroll_by(-3, area),
                     _ => {}
                 },
                 _ => {}
@@ -4540,6 +4568,40 @@ mod tests {
         let text = &app.messages[0].text;
         assert!(text.starts_with("[Handoff]") && text.contains("(claude)"));
         assert!(text.ends_with("My next request:\n\ncontinue now\nok"));
+    }
+
+    #[tokio::test]
+    async fn handoff_paste_scroll_and_click_outside() {
+        let mut app = app_with_started_chat().await;
+        app.execute_helm_command(HelmCommand::Handoff);
+        app.run_popup_action(PopupKind::Handoff, "agy");
+        app.handle_paste("line1\r\nline2".into());
+        let Some(Modal::Handoff(m)) = &app.modal else {
+            panic!("expected handoff modal");
+        };
+        assert_eq!(m.next_request, "line1\nline2");
+        // Wheel and PageUp on a short preview never move past the bounds.
+        app.handle_mouse(MouseEvent {
+            kind: MouseEventKind::ScrollDown,
+            column: 40,
+            row: 12,
+            modifiers: KeyModifiers::NONE,
+        });
+        app.handle_key(key(KeyCode::PageUp));
+        let Some(Modal::Handoff(m)) = &app.modal else {
+            panic!("expected handoff modal");
+        };
+        assert_eq!(m.scroll, 0);
+        // Click outside closes the modal but keeps the text in the composer.
+        app.layout.modal = Some(Rect::new(20, 5, 40, 10));
+        app.handle_mouse(MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: 0,
+            row: 0,
+            modifiers: KeyModifiers::NONE,
+        });
+        assert!(app.modal.is_none());
+        assert_eq!(app.composer, "line1\nline2");
     }
 
     #[tokio::test]

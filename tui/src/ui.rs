@@ -1258,20 +1258,7 @@ fn draw_popup_modal(frame: &mut Frame, popup: &crate::popup::Popup) -> Rect {
 /// Handoff step 2: preview of the carried-over context plus the "Next request" input.
 fn draw_handoff_modal(frame: &mut Frame, m: &crate::handoff::HandoffModal) -> Rect {
     let screen = frame.area();
-    let width = 72
-        .min(screen.width.saturating_sub(2))
-        .max(20)
-        .min(screen.width);
-    let height = 20
-        .min(screen.height.saturating_sub(2))
-        .max(8)
-        .min(screen.height);
-    let area = Rect {
-        x: screen.x + screen.width.saturating_sub(width) / 2,
-        y: screen.y + screen.height.saturating_sub(height) / 2,
-        width,
-        height,
-    };
+    let area = crate::handoff::modal_rect(screen);
     frame.render_widget(Clear, area);
     let block = Block::default()
         .title(format!(
@@ -1285,19 +1272,18 @@ fn draw_handoff_modal(frame: &mut Frame, m: &crate::handoff::HandoffModal) -> Re
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
-    // Input grows with its lines (max 4), the preview takes the rest.
-    let input_lines = m.next_request.split('\n').count().clamp(1, 4) as u16;
+    let g = crate::handoff::geometry(area, &m.next_request);
     let chunks = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
-            Constraint::Min(2),
+            Constraint::Min(1),
             Constraint::Length(1),
-            Constraint::Length(input_lines),
+            Constraint::Length(g.input_h as u16),
             Constraint::Length(1),
         ])
         .split(inner);
 
-    let preview = m.preview_lines();
+    let preview = m.preview_lines(g.inner_w);
     let visible = chunks[0].height as usize;
     let scroll = m.scroll.min(preview.len().saturating_sub(visible.max(1)));
     let lines: Vec<Line> = preview
@@ -1320,7 +1306,7 @@ fn draw_handoff_modal(frame: &mut Frame, m: &crate::handoff::HandoffModal) -> Re
             }
         })
         .collect();
-    frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), chunks[0]);
+    frame.render_widget(Paragraph::new(lines), chunks[0]);
 
     frame.render_widget(
         Paragraph::new(Span::styled(
@@ -1329,16 +1315,17 @@ fn draw_handoff_modal(frame: &mut Frame, m: &crate::handoff::HandoffModal) -> Re
         )),
         chunks[1],
     );
-    let mut input: Vec<Line> = m
+    // Wrapped input; the last rows stay visible and the cursor sits at the end.
+    let mut rows: Vec<String> = m
         .next_request
         .split('\n')
-        .map(|l| Line::from(l.to_string()))
+        .flat_map(|l| crate::handoff::wrap_hard(l, g.inner_w.saturating_sub(1).max(1)))
         .collect();
-    let last_idx = input.len().saturating_sub(1);
-    let skip = input.len().saturating_sub(4);
-    let last_text = m.next_request.rsplit('\n').next().unwrap_or("").to_string();
-    input[last_idx] = Line::from(vec![Span::raw(last_text.clone()), Span::raw("▏")]);
-    let shown: Vec<Line> = input.into_iter().skip(skip).collect();
+    if let Some(last) = rows.last_mut() {
+        last.push('▏');
+    }
+    let skip = rows.len().saturating_sub(g.input_h);
+    let shown: Vec<Line> = rows.into_iter().skip(skip).map(Line::from).collect();
     frame.render_widget(
         Paragraph::new(shown).style(Style::default().fg(theme::TEXT_PRIMARY)),
         chunks[2],

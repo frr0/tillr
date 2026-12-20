@@ -3,6 +3,7 @@
 //! (same output text); no daemon endpoint is involved.
 
 use crate::protocol::{AgentType, ChatMessage, MessageRole};
+use ratatui::layout::Rect;
 
 const HANDOFF_MAX_REQUEST_CHARS: usize = 2_000;
 const HANDOFF_MAX_REPLY_CHARS: usize = 4_000;
@@ -35,17 +36,84 @@ impl HandoffModal {
         )
     }
 
-    /// Number of preview lines (headings, bodies and blank separators).
-    pub fn preview_lines(&self) -> Vec<(bool, String)> {
+    /// Preview lines (is_heading, text), hard-wrapped to `width` columns so that the
+    /// scroll bounds match exactly what is drawn.
+    pub fn preview_lines(&self, width: usize) -> Vec<(bool, String)> {
         let mut out = Vec::new();
         for (heading, body) in parse_handoff_context(&self.context) {
             if !heading.is_empty() {
-                out.push((true, heading));
+                out.extend(wrap_hard(&heading, width).into_iter().map(|l| (true, l)));
             }
-            out.extend(body.lines().map(|l| (false, l.to_string())));
+            for line in body.lines() {
+                out.extend(wrap_hard(line, width).into_iter().map(|l| (false, l)));
+            }
             out.push((false, String::new()));
         }
         out
+    }
+
+    /// Largest useful scroll offset when the modal is drawn in `area`.
+    pub fn max_scroll(&self, area: Rect) -> usize {
+        let g = geometry(area, &self.next_request);
+        self.preview_lines(g.inner_w)
+            .len()
+            .saturating_sub(g.preview_h)
+    }
+
+    /// Scrolls the preview by `delta` lines, clamped to the drawn content.
+    pub fn scroll_by(&mut self, delta: isize, area: Rect) {
+        let max = self.max_scroll(area);
+        self.scroll = self.scroll.saturating_add_signed(delta).min(max);
+    }
+}
+
+/// Hard-wraps `text` into chunks of at most `width` chars (always at least one line).
+pub fn wrap_hard(text: &str, width: usize) -> Vec<String> {
+    let width = width.max(1);
+    let chars: Vec<char> = text.chars().collect();
+    if chars.is_empty() {
+        return vec![String::new()];
+    }
+    chars.chunks(width).map(|c| c.iter().collect()).collect()
+}
+
+/// Screen rectangle of the handoff modal.
+pub fn modal_rect(screen: Rect) -> Rect {
+    let width = 72
+        .min(screen.width.saturating_sub(2))
+        .max(20)
+        .min(screen.width);
+    let height = 20
+        .min(screen.height.saturating_sub(2))
+        .max(8)
+        .min(screen.height);
+    Rect {
+        x: screen.x + screen.width.saturating_sub(width) / 2,
+        y: screen.y + screen.height.saturating_sub(height) / 2,
+        width,
+        height,
+    }
+}
+
+/// Inner sizes of the modal: text width, preview rows and "Next request" rows.
+pub struct Geometry {
+    pub inner_w: usize,
+    pub preview_h: usize,
+    pub input_h: usize,
+}
+
+pub fn geometry(area: Rect, next_request: &str) -> Geometry {
+    let inner_w = area.width.saturating_sub(2).max(1) as usize;
+    let inner_h = area.height.saturating_sub(2) as usize;
+    let input_lines: usize = next_request
+        .split('\n')
+        .map(|l| wrap_hard(l, inner_w.saturating_sub(1).max(1)).len())
+        .sum();
+    let input_h = input_lines.clamp(1, 4);
+    Geometry {
+        inner_w,
+        preview_h: inner_h.saturating_sub(input_h + 2).max(1),
+        input_h,
     }
 }
 
@@ -279,6 +347,44 @@ mod tests {
         assert!(c.contains("more") && c.contains("real answer"));
         assert!(!c.contains("hit your limit"));
         assert_eq!(handoff_context_from_messages(&[]), "");
+    }
+
+    fn modal_with(context: &str) -> HandoffModal {
+        HandoffModal {
+            source: AgentType::Claude,
+            cwd: "/p".into(),
+            context: context.into(),
+            target: AgentType::Codex,
+            next_request: String::new(),
+            scroll: 0,
+        }
+    }
+
+    #[test]
+    fn scroll_clamps_to_wrapped_height() {
+        let area = modal_rect(Rect::new(0, 0, 80, 24));
+        let g = geometry(area, "");
+        // One reply line that wraps into many rows.
+        let reply = "x".repeat(g.inner_w * 40);
+        let mut m = modal_with(&build_handoff_context("req", &reply));
+        let max = m.max_scroll(area);
+        assert!(max >= 30);
+        m.scroll_by(10_000, area);
+        assert_eq!(m.scroll, max);
+        m.scroll_by(-5, area);
+        assert_eq!(m.scroll, max - 5);
+        m.scroll_by(-10_000, area);
+        assert_eq!(m.scroll, 0);
+        // Short context never scrolls.
+        let mut short = modal_with(&build_handoff_context("a", "b"));
+        short.scroll_by(5, area);
+        assert_eq!(short.scroll, 0);
+    }
+
+    #[test]
+    fn wrap_hard_splits_long_lines() {
+        assert_eq!(wrap_hard("", 5), vec![String::new()]);
+        assert_eq!(wrap_hard("abcdef", 4), vec!["abcd", "ef"]);
     }
 
     #[test]
