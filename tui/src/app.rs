@@ -215,6 +215,7 @@ pub enum PopupKind {
     Copy,
     Chats,
     Sub,
+    Handoff,
     Options,
     Extensions,
 }
@@ -232,6 +233,7 @@ pub enum Modal {
     ModelPicker(ModelPickerModal),
     SystemDetail,
     Help,
+    Handoff(crate::handoff::HandoffModal),
 }
 
 #[derive(Debug)]
@@ -587,6 +589,129 @@ impl App {
             kind: PopupKind::Sub,
             popup: Popup::new("Subscription", items),
         }));
+    }
+
+    /// `/handoff` step 1: pick the subscription that continues this chat.
+    pub fn open_handoff_popup(&mut self) {
+        let Some(session) = self.active_session.as_ref() else {
+            self.status_banner = "Start a chat first (press 'n')".to_string();
+            return;
+        };
+        if session.draft && session.status == SessionStatus::Running {
+            self.status_banner = "Creating the session...".to_string();
+            return;
+        }
+        if session.draft {
+            self.status_banner =
+                "Nothing to hand off yet: use /sub to change the subscription of a new chat"
+                    .to_string();
+            return;
+        }
+        if crate::handoff::handoff_context_from_messages(&self.messages).is_empty() {
+            self.status_banner = "Nothing to hand off yet".to_string();
+            return;
+        }
+        let items = crate::handoff::handoff_targets(session.agent)
+            .into_iter()
+            .map(|a| {
+                PopupItem::action(a.label(), a.as_str())
+                    .with_value(crate::handoff::subscription_subtitle(a))
+            })
+            .collect();
+        self.modal = Some(Modal::Popup(PopupState {
+            kind: PopupKind::Handoff,
+            popup: Popup::new("Handoff to", items),
+        }));
+    }
+
+    /// `/handoff` step 2: preview + next request, prefilled from the composer.
+    fn open_handoff_compose(&mut self, target: AgentType) {
+        let Some(session) = self.active_session.as_ref() else {
+            return;
+        };
+        let context = crate::handoff::handoff_context_from_messages(&self.messages);
+        if context.is_empty() {
+            self.status_banner = "Nothing to hand off yet".to_string();
+            return;
+        }
+        self.modal = Some(Modal::Handoff(crate::handoff::HandoffModal {
+            source: session.agent,
+            cwd: session.cwd.clone(),
+            context,
+            target,
+            next_request: self.composer.trim().to_string(),
+            scroll: 0,
+        }));
+    }
+
+    /// Rectangle the handoff modal is drawn in (last frame, or the 80x24 default).
+    fn handoff_area(&self) -> Rect {
+        self.layout
+            .modal
+            .unwrap_or_else(|| crate::handoff::modal_rect(Rect::new(0, 0, 80, 24)))
+    }
+
+    fn handle_handoff_key(&mut self, mut m: crate::handoff::HandoffModal, key: KeyEvent) {
+        let area = self.handoff_area();
+        match (key.code, key.modifiers) {
+            (KeyCode::Esc, _) => {
+                self.close_handoff_to_popup(&m);
+                return;
+            }
+            (KeyCode::Enter, mods) if mods.intersects(KeyModifiers::ALT | KeyModifiers::SHIFT) => {
+                m.next_request.push('\n');
+            }
+            (KeyCode::Enter, _) => {
+                self.confirm_handoff(&m);
+                return;
+            }
+            (KeyCode::PageUp, _) => m.scroll_by(-5, area),
+            (KeyCode::PageDown, _) => m.scroll_by(5, area),
+            (KeyCode::Backspace, _) => {
+                m.next_request.pop();
+            }
+            (KeyCode::Char(c), mods)
+                if !mods.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+            {
+                m.next_request.push(c);
+            }
+            _ => {}
+        }
+        // The input may have grown or shrunk, changing the preview height.
+        m.scroll_by(0, area);
+        self.modal = Some(Modal::Handoff(m));
+    }
+
+    /// Back to step 1, keeping the typed request in the composer.
+    fn close_handoff_to_popup(&mut self, m: &crate::handoff::HandoffModal) {
+        self.save_handoff_request(m);
+        self.open_handoff_popup();
+    }
+
+    fn save_handoff_request(&mut self, m: &crate::handoff::HandoffModal) {
+        self.composer = m.next_request.clone();
+        self.composer_cursor = self.composer.chars().count();
+    }
+
+    /// Starts a draft for the target subscription in the same folder and sends the handoff
+    /// prompt as its first message (the daemon session is created lazily). The old chat
+    /// is left untouched.
+    fn confirm_handoff(&mut self, m: &crate::handoff::HandoffModal) {
+        let images: Vec<ImageAttachment> = std::mem::take(&mut self.pending_images)
+            .into_iter()
+            .map(|(img, _)| img)
+            .collect();
+        self.remember_agent(m.target, false);
+        self.start_draft(m.target, m.cwd.clone(), None);
+        self.composer.clear();
+        self.composer_cursor = 0;
+        self.slash_dismissed_for = None;
+        let images = if images.is_empty() {
+            None
+        } else {
+            Some(images)
+        };
+        self.send_text_and_images(m.prompt(), images);
     }
 
     /// Switches the draft's subscription; its model goes back to the agent default.
@@ -959,6 +1084,11 @@ impl App {
     }
 
     pub fn handle_paste(&mut self, text: String) {
+        if let Some(Modal::Handoff(m)) = self.modal.as_mut() {
+            m.next_request
+                .push_str(&text.replace("\r\n", "\n").replace('\r', "\n"));
+            return;
+        }
         if self.modal.is_some() {
             return;
         }
@@ -1199,6 +1329,7 @@ impl App {
         match cmd {
             HelmCommand::Model => self.open_model_picker(),
             HelmCommand::Sub => self.open_sub_popup(),
+            HelmCommand::Handoff => self.open_handoff_popup(),
             HelmCommand::Copy => self.open_copy_popup(),
             HelmCommand::Chats => self.open_chats_popup(),
             HelmCommand::Options => self.open_options_popup(),
@@ -1468,6 +1599,11 @@ impl App {
             PopupKind::Sub => {
                 if let Some(agent) = AgentType::parse(id) {
                     self.set_draft_agent(agent);
+                }
+            }
+            PopupKind::Handoff => {
+                if let Some(target) = AgentType::parse(id) {
+                    self.open_handoff_compose(target);
                 }
             }
             PopupKind::Options => self.run_options_action(id, true),
@@ -1939,11 +2075,15 @@ impl App {
 
         // If a modal is open, handle click-outside to close and scroll inside modal
         if self.modal.is_some() {
+            let area = self.handoff_area();
             match mouse.kind {
                 MouseEventKind::Down(MouseButton::Left) => {
                     if let Some(modal_rect) = self.layout.modal
                         && !modal_rect.contains(pos)
                     {
+                        if let Some(Modal::Handoff(m)) = self.modal.take() {
+                            self.save_handoff_request(&m);
+                        }
                         self.modal = None;
                     }
                 }
@@ -1966,6 +2106,7 @@ impl App {
                     Some(Modal::ModelPicker(ref mut p)) if !p.models.is_empty() => {
                         p.selected = (p.selected + 1).min(p.models.len() - 1);
                     }
+                    Some(Modal::Handoff(ref mut m)) => m.scroll_by(3, area),
                     _ => {}
                 },
                 MouseEventKind::ScrollUp => match self.modal {
@@ -1975,6 +2116,7 @@ impl App {
                     Some(Modal::ModelPicker(ref mut p)) => {
                         p.selected = p.selected.saturating_sub(1);
                     }
+                    Some(Modal::Handoff(ref mut m)) => m.scroll_by(-3, area),
                     _ => {}
                 },
                 _ => {}
@@ -2598,7 +2740,12 @@ impl App {
             return;
         };
 
-        if key.code == KeyCode::Esc && !matches!(modal, Modal::NewChat(_) | Modal::Popup(_)) {
+        if key.code == KeyCode::Esc
+            && !matches!(
+                modal,
+                Modal::NewChat(_) | Modal::Popup(_) | Modal::Handoff(_)
+            )
+        {
             return;
         }
 
@@ -2625,6 +2772,7 @@ impl App {
                     self.modal = Some(Modal::Popup(st));
                 }
             },
+            Modal::Handoff(m) => self.handle_handoff_key(m, key),
             Modal::Help | Modal::SystemDetail => {
                 if key.code == KeyCode::Char('q') || key.code == KeyCode::Enter {
                     return;
@@ -4304,6 +4452,176 @@ mod tests {
         assert!(app.messages.is_empty());
         assert_eq!(app.composer, "hello");
         assert!(app.status_banner.contains("boom"));
+    }
+
+    fn push_msg(app: &mut App, role: MessageRole, text: &str) {
+        app.messages.push(ChatMessage {
+            id: format!("t-{}", app.messages.len()),
+            role,
+            text: text.into(),
+            images: None,
+            thinking: None,
+            tool_calls: None,
+            question_options: None,
+            usage: None,
+            created_at: String::new(),
+        });
+    }
+
+    /// Claude chat with a created (non-draft) session and one exchange.
+    async fn app_with_started_chat() -> App {
+        let mut app = mk_app();
+        app.start_draft(AgentType::Claude, "/tmp/proj".into(), None);
+        app.composer = "fix the bug".into();
+        app.send_composer_message();
+        let req_id = app.open_req_id;
+        app.handle_action(AppAction::DraftCreated {
+            req_id,
+            title: "New (proj)".into(),
+            permission_mode: None,
+            result: Ok(draft_response("claude")),
+            text: "fix the bug".into(),
+            images: None,
+        });
+        push_msg(&mut app, MessageRole::Assistant, "Fixed it.");
+        app
+    }
+
+    #[test]
+    fn handoff_refused_without_session_draft_or_context() {
+        let mut app = mk_app();
+        app.execute_helm_command(HelmCommand::Handoff);
+        assert!(app.modal.is_none());
+        app.start_draft(AgentType::Claude, "/tmp/proj".into(), None);
+        app.execute_helm_command(HelmCommand::Handoff);
+        assert!(app.modal.is_none());
+        assert!(app.status_banner.contains("/sub"));
+        // Created session but no messages yet.
+        app.active_session.as_mut().unwrap().draft = false;
+        app.execute_helm_command(HelmCommand::Handoff);
+        assert!(app.modal.is_none());
+        assert_eq!(app.status_banner, "Nothing to hand off yet");
+    }
+
+    #[tokio::test]
+    async fn handoff_refused_while_draft_is_being_created() {
+        let mut app = mk_app();
+        app.start_draft(AgentType::Claude, "/tmp/proj".into(), None);
+        app.composer = "hello".into();
+        app.send_composer_message();
+        app.execute_helm_command(HelmCommand::Handoff);
+        assert!(app.modal.is_none());
+        assert_eq!(app.status_banner, "Creating the session...");
+    }
+
+    #[tokio::test]
+    async fn handoff_flow_starts_draft_for_target_and_sends_prompt() {
+        let mut app = app_with_started_chat().await;
+        let old_id = app.active_session.as_ref().unwrap().session_id.clone();
+        app.composer = "continue".into();
+        app.pending_images.push((
+            ImageAttachment {
+                name: "a.png".into(),
+                mime_type: "image/png".into(),
+                data_base64: "AAAA".into(),
+            },
+            3,
+        ));
+        app.execute_helm_command(HelmCommand::Handoff);
+        let Some(Modal::Popup(st)) = &app.modal else {
+            panic!("expected target popup");
+        };
+        assert_eq!(st.kind, PopupKind::Handoff);
+        assert_eq!(st.popup.items().len(), 3);
+        assert!(st.popup.items().iter().all(|i| i.label != "claude"));
+
+        app.run_popup_action(PopupKind::Handoff, "codex");
+        let Some(Modal::Handoff(m)) = &app.modal else {
+            panic!("expected handoff modal");
+        };
+        assert_eq!(m.target, AgentType::Codex);
+        assert_eq!(m.next_request, "continue");
+        assert!(m.context.contains("fix the bug") && m.context.contains("Fixed it."));
+
+        type_text(&mut app, " now");
+        app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::ALT));
+        type_text(&mut app, "ok");
+        app.handle_key(key(KeyCode::Enter));
+
+        assert!(app.modal.is_none());
+        let s = app.active_session.as_ref().unwrap();
+        assert!(s.draft);
+        assert_eq!(s.agent, AgentType::Codex);
+        assert_eq!(s.cwd, "/tmp/proj");
+        assert_ne!(s.session_id, old_id);
+        assert!(app.is_running());
+        assert_eq!(app.last_agent, AgentType::Codex);
+        assert!(app.composer.is_empty());
+        assert_eq!(app.messages.len(), 1);
+        let imgs = app.messages[0]
+            .images
+            .as_ref()
+            .expect("images carried over");
+        assert_eq!(imgs.len(), 1);
+        assert_eq!(imgs[0].name, "a.png");
+        assert!(app.pending_images.is_empty());
+        let text = &app.messages[0].text;
+        assert!(text.starts_with("[Handoff]") && text.contains("(claude)"));
+        assert!(text.ends_with("My next request:\n\ncontinue now\nok"));
+    }
+
+    #[tokio::test]
+    async fn handoff_paste_scroll_and_click_outside() {
+        let mut app = app_with_started_chat().await;
+        app.execute_helm_command(HelmCommand::Handoff);
+        app.run_popup_action(PopupKind::Handoff, "agy");
+        app.handle_paste("line1\r\nline2".into());
+        let Some(Modal::Handoff(m)) = &app.modal else {
+            panic!("expected handoff modal");
+        };
+        assert_eq!(m.next_request, "line1\nline2");
+        // Wheel and PageUp on a short preview never move past the bounds.
+        app.handle_mouse(MouseEvent {
+            kind: MouseEventKind::ScrollDown,
+            column: 40,
+            row: 12,
+            modifiers: KeyModifiers::NONE,
+        });
+        app.handle_key(key(KeyCode::PageUp));
+        let Some(Modal::Handoff(m)) = &app.modal else {
+            panic!("expected handoff modal");
+        };
+        assert_eq!(m.scroll, 0);
+        // Click outside closes the modal but keeps the text in the composer.
+        app.layout.modal = Some(Rect::new(20, 5, 40, 10));
+        app.handle_mouse(MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: 0,
+            row: 0,
+            modifiers: KeyModifiers::NONE,
+        });
+        assert!(app.modal.is_none());
+        assert_eq!(app.composer, "line1\nline2");
+    }
+
+    #[tokio::test]
+    async fn handoff_esc_goes_back_to_popup_then_closes() {
+        let mut app = app_with_started_chat().await;
+        app.execute_helm_command(HelmCommand::Handoff);
+        app.run_popup_action(PopupKind::Handoff, "agy");
+        type_text(&mut app, "abc");
+        app.handle_key(key(KeyCode::Esc));
+        assert!(matches!(
+            &app.modal,
+            Some(Modal::Popup(PopupState {
+                kind: PopupKind::Handoff,
+                ..
+            }))
+        ));
+        assert_eq!(app.composer, "abc");
+        app.handle_key(key(KeyCode::Esc));
+        assert!(app.modal.is_none());
+        assert!(!app.is_draft());
     }
 
     #[test]

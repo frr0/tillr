@@ -8,6 +8,7 @@ use crate::protocol::AgentType;
 pub enum HelmCommand {
     Model,
     Sub,
+    Handoff,
     Copy,
     Chats,
     Options,
@@ -20,12 +21,17 @@ pub enum HelmCommand {
     System,
 }
 
-pub const HELM_COMMANDS: [(&str, &str, HelmCommand); 12] = [
+pub const HELM_COMMANDS: [(&str, &str, HelmCommand); 13] = [
     ("model", "Change model", HelmCommand::Model),
     (
         "sub",
         "Change subscription (new chats only)",
         HelmCommand::Sub,
+    ),
+    (
+        "handoff",
+        "Switch subscription, carrying context over",
+        HelmCommand::Handoff,
     ),
     ("copy", "Copy chat, reply or code block", HelmCommand::Copy),
     ("chats", "Switch chat", HelmCommand::Chats),
@@ -417,6 +423,10 @@ mod tests {
     #[test]
     fn parser_distinguishes_helm_from_passthrough() {
         assert_eq!(parse_submission("/model"), Parsed::Helm(HelmCommand::Model));
+        assert_eq!(
+            parse_submission("/handoff"),
+            Parsed::Helm(HelmCommand::Handoff)
+        );
         assert_eq!(
             parse_submission("  /Copy  "),
             Parsed::Helm(HelmCommand::Copy)

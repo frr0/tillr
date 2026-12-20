@@ -75,6 +75,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
             Modal::Popup(ref st) => draw_popup_modal(frame, &st.popup),
             Modal::SystemDetail => draw_system_modal(frame, app),
             Modal::Help => draw_help_modal(frame),
+            Modal::Handoff(ref m) => draw_handoff_modal(frame, m),
         };
         app.layout.modal = Some(modal_rect);
     }
@@ -1254,6 +1255,91 @@ fn draw_popup_modal(frame: &mut Frame, popup: &crate::popup::Popup) -> Rect {
     area
 }
 
+/// Handoff step 2: preview of the carried-over context plus the "Next request" input.
+fn draw_handoff_modal(frame: &mut Frame, m: &crate::handoff::HandoffModal) -> Rect {
+    let screen = frame.area();
+    let area = crate::handoff::modal_rect(screen);
+    frame.render_widget(Clear, area);
+    let block = Block::default()
+        .title(format!(
+            " Handoff → {} ({}) ",
+            m.target.label(),
+            crate::handoff::subscription_subtitle(m.target)
+        ))
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(theme::ACCENT))
+        .style(Style::default().bg(theme::BG_SURFACE).fg(theme::TEXT_BODY));
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+
+    let g = crate::handoff::geometry(area, &m.next_request);
+    let chunks = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([
+            Constraint::Min(1),
+            Constraint::Length(1),
+            Constraint::Length(g.input_h as u16),
+            Constraint::Length(1),
+        ])
+        .split(inner);
+
+    let preview = m.preview_lines(g.inner_w);
+    let visible = chunks[0].height as usize;
+    let scroll = m.scroll.min(preview.len().saturating_sub(visible.max(1)));
+    let lines: Vec<Line> = preview
+        .iter()
+        .skip(scroll)
+        .take(visible)
+        .map(|(is_heading, text)| {
+            if *is_heading {
+                Line::from(Span::styled(
+                    text.clone(),
+                    Style::default()
+                        .fg(theme::ACCENT)
+                        .add_modifier(Modifier::BOLD),
+                ))
+            } else {
+                Line::from(Span::styled(
+                    text.clone(),
+                    Style::default().fg(theme::TEXT_MUTED),
+                ))
+            }
+        })
+        .collect();
+    frame.render_widget(Paragraph::new(lines), chunks[0]);
+
+    frame.render_widget(
+        Paragraph::new(Span::styled(
+            "Next request (empty: continue the unfinished task)",
+            Style::default().fg(theme::TEXT_DIM),
+        )),
+        chunks[1],
+    );
+    // Wrapped input; the last rows stay visible and the cursor sits at the end.
+    let mut rows: Vec<String> = m
+        .next_request
+        .split('\n')
+        .flat_map(|l| crate::handoff::wrap_hard(l, g.inner_w.saturating_sub(1).max(1)))
+        .collect();
+    if let Some(last) = rows.last_mut() {
+        last.push('▏');
+    }
+    let skip = rows.len().saturating_sub(g.input_h);
+    let shown: Vec<Line> = rows.into_iter().skip(skip).map(Line::from).collect();
+    frame.render_widget(
+        Paragraph::new(shown).style(Style::default().fg(theme::TEXT_PRIMARY)),
+        chunks[2],
+    );
+    frame.render_widget(
+        Paragraph::new(Span::styled(
+            "Enter send · Alt+Enter newline · PgUp/PgDn scroll · Esc back",
+            Style::default().fg(theme::TEXT_DIM),
+        )),
+        chunks[3],
+    );
+    area
+}
+
 fn draw_system_modal(frame: &mut Frame, app: &App) -> Rect {
     let area = centered_rect(65, 65, frame.area());
     frame.render_widget(Clear, area);
@@ -1408,7 +1494,7 @@ fn draw_help_modal(frame: &mut Frame) -> Rect {
                 .add_modifier(Modifier::BOLD),
         )),
         Line::from(
-            "   / (in composer)         Commands: /model /sub /copy /chats /new /new-in /system /help /cancel /quit",
+            "   / (in composer)         Commands: /model /sub /handoff /copy /chats /new /new-in /system /help /cancel /quit",
         ),
         Line::from(
             "                           Agent commands (/compact, /plan...) are sent to the agent",

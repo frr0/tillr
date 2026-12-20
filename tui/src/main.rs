@@ -3,6 +3,7 @@ mod client;
 mod clipboard;
 mod commands;
 mod config;
+mod handoff;
 mod markdown;
 mod popup;
 mod protocol;
