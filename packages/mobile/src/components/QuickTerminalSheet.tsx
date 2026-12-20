@@ -23,7 +23,7 @@ const THEME = {
   foreground: '#e4e4e7',
   cursor: '#e4e4e7',
   cursorAccent: '#070708',
-  selectionBackground: 'rgba(217, 119, 87, 0.35)',
+  selectionBackground: 'rgba(228, 228, 231, 0.25)',
   black: '#3f3f46',
   red: '#eb6f6f',
   green: '#68d391',

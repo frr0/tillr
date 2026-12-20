@@ -118,8 +118,8 @@ function ToggleSwitch({
         }`}
       >
         <span
-          className={`inline-block h-3 w-3 rounded-full bg-white transition-transform ${
-            checked ? 'translate-x-3.5' : 'translate-x-0.5'
+          className={`inline-block h-3 w-3 rounded-full transition-transform ${
+            checked ? 'translate-x-3.5 bg-[#0a0a0b]' : 'translate-x-0.5 bg-white'
           }`}
         />
       </span>

@@ -245,7 +245,7 @@ export function SetupScreen({ initialConfig, onConnected, onClose }: SetupScreen
                   value={pairingUri}
                   onChange={(e) => handlePairingPaste(e.target.value)}
                   placeholder="shellgui://100.x.y.z:7890?token=..."
-                  className="w-full rounded-xl bg-[#141417] border border-zinc-800 px-3.5 py-3 text-sm text-zinc-100 placeholder:text-zinc-600 focus:outline-none focus:border-amber-500/60"
+                  className="w-full rounded-xl bg-[#141417] border border-zinc-800 px-3.5 py-3 text-sm text-zinc-100 placeholder:text-zinc-600 focus:outline-none focus:border-white/[0.2]"
                 />
               </div>
 
@@ -260,7 +260,7 @@ export function SetupScreen({ initialConfig, onConnected, onClose }: SetupScreen
                     value={host}
                     onChange={(e) => setHost(e.target.value)}
                     placeholder="100.x.y.z or pc.tail.ts.net"
-                    className="w-full rounded-xl bg-[#141417] border border-zinc-800 px-3.5 py-3 text-sm text-zinc-100 placeholder:text-zinc-600 focus:outline-none focus:border-amber-500/60"
+                    className="w-full rounded-xl bg-[#141417] border border-zinc-800 px-3.5 py-3 text-sm text-zinc-100 placeholder:text-zinc-600 focus:outline-none focus:border-white/[0.2]"
                   />
                 </div>
                 <div>
@@ -270,7 +270,7 @@ export function SetupScreen({ initialConfig, onConnected, onClose }: SetupScreen
                     required
                     value={port}
                     onChange={(e) => setPort(e.target.value)}
-                    className="w-full rounded-full bg-[#141417] border border-zinc-800 px-3.5 py-3 text-sm text-zinc-100 focus:outline-none focus:border-amber-500/60"
+                    className="w-full rounded-full bg-[#141417] border border-zinc-800 px-3.5 py-3 text-sm text-zinc-100 focus:outline-none focus:border-white/[0.2]"
                   />
                 </div>
               </div>
@@ -283,7 +283,7 @@ export function SetupScreen({ initialConfig, onConnected, onClose }: SetupScreen
                   value={token}
                   onChange={(e) => setToken(e.target.value)}
                   placeholder="64-char token from ~/.config/shellgui/config.json"
-                  className="w-full rounded-xl bg-[#141417] border border-zinc-800 px-3.5 py-3 text-sm text-zinc-100 placeholder:text-zinc-600 focus:outline-none focus:border-amber-500/60"
+                  className="w-full rounded-xl bg-[#141417] border border-zinc-800 px-3.5 py-3 text-sm text-zinc-100 placeholder:text-zinc-600 focus:outline-none focus:border-white/[0.2]"
                 />
               </div>
 
