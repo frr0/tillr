@@ -285,4 +285,48 @@ mod tests {
             PopupOutcome::Toggled("skills".into(), true)
         );
     }
+
+    #[test]
+    fn position_restores_into_rebuilt_popup_with_fallbacks() {
+        let build = |sub_len: usize| {
+            Popup::new(
+                "T",
+                vec![
+                    PopupItem::action("a", "a"),
+                    PopupItem {
+                        label: "S".into(),
+                        value: None,
+                        kind: ItemKind::Submenu(
+                            (0..sub_len)
+                                .map(|i| PopupItem::action(format!("c{i}"), format!("c{i}")))
+                                .collect(),
+                        ),
+                    },
+                ],
+            )
+        };
+        let mut p = build(3);
+        p.handle_key(k(KeyCode::Down));
+        p.handle_key(k(KeyCode::Enter));
+        p.handle_key(k(KeyCode::Down));
+        p.handle_key(k(KeyCode::Down));
+        let (path, sel) = p.position();
+        assert_eq!((path.clone(), sel), (vec![1], 2));
+        // Same shape: depth and selection come back.
+        let mut q = build(3);
+        q.restore(path.clone(), sel);
+        assert_eq!((q.depth(), q.selected), (1, 2));
+        // Shorter submenu: selection is clamped.
+        let mut q = build(2);
+        q.restore(path.clone(), sel);
+        assert_eq!((q.depth(), q.selected), (1, 1));
+        // Submenu became empty: falls back to the top level.
+        let mut q = build(0);
+        q.restore(path, sel);
+        assert_eq!((q.depth(), q.selected), (0, 0));
+        // Invalid path index also falls back.
+        let mut q = build(3);
+        q.restore(vec![0], 5);
+        assert_eq!((q.depth(), q.selected), (0, 0));
+    }
 }
