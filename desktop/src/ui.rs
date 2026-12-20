@@ -3614,7 +3614,7 @@ fn draw_composer_controls(app: &mut HelmApp, ui: &mut Ui, chat: bool) {
     let mut launch_empty_agent: Option<AgentType> = None;
     let mut suppress_chip_clicks = false;
     if !chat {
-        let anchor_id = ui.make_persistent_id("home_agent_dblclick_anchor");
+        let anchor_id = egui::Id::new("home_agent_dblclick_anchor");
         let anchor = ui
             .ctx()
             .data(|d| d.get_temp::<PendingAgentDblClick>(anchor_id));
@@ -4099,7 +4099,7 @@ fn draw_home_agent_toggle(
     suppress_clicks: bool,
 ) -> egui::Rect {
     let fmt_pct = |v: Option<f64>| v.map(|x| format!("{x:.0}%")).unwrap_or_else(|| "--".into());
-    let anchor_id = ui.make_persistent_id("home_agent_dblclick_anchor");
+    let anchor_id = egui::Id::new("home_agent_dblclick_anchor");
     egui::Frame::new()
         .corner_radius(CornerRadius::same(theme::RADIUS_MD))
         .show(ui, |ui| {
