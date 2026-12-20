@@ -1544,12 +1544,12 @@ impl App {
                 self.status_banner = format!("Send failed: {err}");
             }
             AppAction::SessionUpdated { session_id, result } => {
-                self.options_in_flight = false;
                 if self.active_session.as_ref().map(|s| s.session_id.as_str())
                     != Some(session_id.as_str())
                 {
                     return;
                 }
+                self.options_in_flight = false;
                 match result {
                     Ok(settings) => {
                         self.apply_settings(settings);
@@ -4471,7 +4471,8 @@ mod tests {
         });
         let s = app.active_session.as_ref().unwrap();
         assert!(!s.disable_skills && s.model.is_none());
-        assert!(!app.options_in_flight);
+        // A stale response must not release the guard for the active session's PATCH.
+        assert!(app.options_in_flight);
         app.handle_action(AppAction::SessionUpdated {
             session_id: "s1".into(),
             result: Ok(settings()),
