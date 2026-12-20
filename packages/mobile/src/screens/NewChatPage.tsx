@@ -406,7 +406,7 @@ export function NewChatPage({
               className={`${CHIP} ${
                 activeSheet === 'options' ||
                 preset !== 'full' ||
-                (agent === 'claude' && permissionMode !== 'auto')
+                (agent === 'claude' && (permissionMode !== 'auto' || chrome))
                   ? 'bg-[#d97757]/12 text-[#e8967a]'
                   : 'text-zinc-400 hover:bg-white/[0.06] hover:text-zinc-100'
               }`}

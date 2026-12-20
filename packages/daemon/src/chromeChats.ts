@@ -31,6 +31,7 @@ export class ChromeChatStore {
   }
 
   async has(conversationId: string): Promise<boolean> {
+    await this.queue;
     return (await this.read()).includes(conversationId);
   }
 
