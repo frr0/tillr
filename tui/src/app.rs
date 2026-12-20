@@ -553,6 +553,7 @@ impl App {
         self.active_session = Some(ActiveSession::new_draft(agent, cwd, permission_mode));
         self.options_in_flight = false;
         self.messages.clear();
+        self.reset_item_state();
         self.pending_images.clear();
         self.start_new_assistant = true;
         self.auto_scroll = true;
@@ -938,6 +939,7 @@ impl App {
         }
         self.active_session = None;
         self.messages.clear();
+        self.reset_item_state();
         self.start_new_assistant = true;
         self.auto_scroll = true;
         self.chat_scroll = 0;
@@ -2653,6 +2655,9 @@ impl App {
                 self.searching = true;
                 self.focus = Focus::Sidebar;
             }
+            (KeyCode::Esc, _) if self.focus == Focus::Chat && self.item_cursor.is_some() => {
+                self.item_cursor = None;
+            }
             (KeyCode::Esc, _) => {
                 if !self.search_query.is_empty() {
                     self.search_query.clear();
@@ -2826,6 +2831,12 @@ impl App {
             }
             _ => {}
         }
+    }
+
+    fn reset_item_state(&mut self) {
+        self.toggled_items.clear();
+        self.item_cursor = None;
+        self.reveal_item_cursor = false;
     }
 
     fn move_item_cursor(&mut self, forward: bool) {
@@ -4195,6 +4206,28 @@ mod tests {
         app.handle_key(key(KeyCode::Enter));
         app.handle_key(key(KeyCode::Char('t')));
         assert!(app.show_details && app.toggled_items.is_empty());
+    }
+
+    #[test]
+    fn esc_clears_item_cursor_so_enter_focuses_composer() {
+        let mut app = app_with_collapsible_items();
+        app.handle_key(key(KeyCode::Char(']')));
+        app.handle_key(key(KeyCode::Esc));
+        assert_eq!(app.item_cursor, None);
+        app.handle_key(key(KeyCode::Enter));
+        assert_eq!(app.focus, Focus::Composer);
+    }
+
+    #[test]
+    fn starting_a_draft_resets_item_state() {
+        let mut app = app_with_collapsible_items();
+        app.handle_key(key(KeyCode::Char(']')));
+        app.handle_key(key(KeyCode::Enter));
+        assert!(!app.toggled_items.is_empty());
+        app.start_draft(AgentType::Claude, String::new(), None);
+        assert!(app.toggled_items.is_empty());
+        assert_eq!(app.item_cursor, None);
+        assert!(!app.reveal_item_cursor);
     }
 
     #[test]

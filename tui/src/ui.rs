@@ -260,12 +260,7 @@ fn draw_sidebar(frame: &mut Frame, app: &mut App, area: Rect) {
     let mut items: Vec<ListItem> = filtered
         .iter()
         .map(|conv| {
-            let badge_color = match conv.agent {
-                AgentType::Agy => theme::AGY,
-                AgentType::Claude => theme::CLAUDE,
-                AgentType::Opencode => theme::OPENCODE,
-                AgentType::Codex => theme::CODEX,
-            };
+            let badge_color = theme::agent_color(conv.agent);
             let run_dot = if conv.running {
                 Span::styled("● ", Style::default().fg(theme::EMERALD))
             } else if app.has_unread_conversation(&conv.id) {
@@ -286,13 +281,13 @@ fn draw_sidebar(frame: &mut Frame, app: &mut App, area: Rect) {
                         .add_modifier(Modifier::BOLD),
                 ),
                 Span::styled(
-                    truncate(&conv.title, 19),
+                    cut_end(&conv.title, 19),
                     Style::default().fg(theme::TEXT_PRIMARY),
                 ),
             ]);
             let line2 = Line::from(vec![
                 Span::raw("  "),
-                Span::styled(truncate(proj, 23), Style::default().fg(theme::TEXT_DIM)),
+                Span::styled(cut_end(proj, 23), Style::default().fg(theme::TEXT_DIM)),
             ]);
             ListItem::new(vec![line1, line2])
         })
@@ -391,9 +386,12 @@ fn split_error(text: &str) -> (&str, Option<&str>) {
     let trimmed = text.trim_end();
     if let Some(idx) = trimmed.rfind("[Error: ")
         && trimmed.ends_with(']')
+        && (idx == 0 || trimmed[..idx].ends_with('\n'))
     {
         let msg = &trimmed["[Error: ".len() + idx..trimmed.len() - 1];
-        return (text[..idx].trim_end(), Some(msg));
+        if !msg.contains(']') {
+            return (text[..idx].trim_end(), Some(msg));
+        }
     }
     (text, None)
 }
@@ -774,6 +772,7 @@ fn draw_messages(frame: &mut Frame, app: &mut App, area: Rect) {
     // Keep the selected item on screen after `[` / `]` / toggle.
     if let Some(prefix) = prefix {
         let visual_line = Paragraph::new(prefix)
+            .block(Block::default().padding(Padding::horizontal(1)))
             .wrap(Wrap { trim: false })
             .line_count(inner_width);
         if visual_line < app.chat_scroll {
@@ -1873,16 +1872,6 @@ fn centered_rect(percent_x: u16, percent_y: u16, r: Rect) -> Rect {
         .split(popup_layout[1])[1]
 }
 
-fn truncate(s: &str, max_chars: usize) -> String {
-    let count = s.chars().count();
-    if count <= max_chars {
-        s.to_string()
-    } else {
-        let truncated: String = s.chars().take(max_chars.saturating_sub(1)).collect();
-        format!("{truncated}…")
-    }
-}
-
 fn parse_attached_image_marker(trimmed: &str) -> Option<String> {
     let rest = trimmed
         .strip_prefix("[Attached image:")?
@@ -2125,6 +2114,11 @@ mod tests {
             ("partial", Some("boom"))
         );
         assert_eq!(split_error("[Error: boom]"), ("", Some("boom")));
+        assert_eq!(split_error("use [Error: x]"), ("use [Error: x]", None));
+        assert_eq!(
+            split_error("[Error: a] and [b]"),
+            ("[Error: a] and [b]", None)
+        );
         assert_eq!(split_error("plain text"), ("plain text", None));
         assert_eq!(
             split_error("see [Error: x] above"),
