@@ -11,6 +11,7 @@ import type {
   ProjectInfo,
   QueuedMessage,
   SubagentInfo,
+  TurnInterruption,
   QuotaResponse,
 } from '@shellgui/shared';
 import { ShellGuiClient, type ConnectionConfig } from './api/client';
@@ -18,6 +19,7 @@ import { loadConnectionConfig, saveConnectionConfig } from './store/connectionSt
 import { SetupScreen } from './screens/SetupScreen';
 import { NewChatPage } from './screens/NewChatPage';
 import { ChatScreen } from './screens/ChatScreen';
+import { reopenConversation } from './reopenChat';
 import { ChatsDrawer } from './components/ChatsDrawer';
 import {
   dismissSyncedNotifications,
@@ -40,6 +42,7 @@ interface ActiveChat {
   initialSinceSeq: number;
   initialQueuedMessages?: QueuedMessage[];
   initialSubagents?: SubagentInfo[];
+  initialInterrupted?: TurnInterruption;
   model?: string;
   chrome?: boolean;
   effort?: EffortLevel;
@@ -246,6 +249,7 @@ export function App() {
             initialSinceSeq: session.resumeFromSeq ?? 0,
             initialQueuedMessages: session.queuedMessages,
             initialSubagents: session.subagents,
+            initialInterrupted: session.interrupted,
             model: session.model,
             chrome: session.chrome,
             effort: session.effort,
@@ -441,6 +445,43 @@ export function App() {
     });
   };
 
+  /** The daemon forgot this chat's session (restart): open the conversation again and swap it in. */
+  const handleSessionLost = async (conversationId?: string): Promise<boolean> => {
+    const chat = stateRef.current.activeChat;
+    const c = stateRef.current.client;
+    const convId = conversationId ?? chat?.conversationId;
+    if (!chat || !c || !convId) return false;
+    const lostSessionId = chat.sessionId;
+    const reopened = await reopenConversation(
+      c,
+      { agent: chat.agent, cwd: chat.cwd, conversationId: convId },
+      { isCancelled: () => stateRef.current.activeChat?.sessionId !== lostSessionId },
+    );
+    // The user left the chat meanwhile: nothing to show, and no banner either.
+    if (stateRef.current.activeChat?.sessionId !== lostSessionId) return true;
+    if (!reopened) return false;
+    const { history, session } = reopened;
+    setActiveChat({
+      sessionId: session.sessionId,
+      conversationId: convId,
+      agent: chat.agent,
+      cwd: session.cwd,
+      title: chat.title,
+      initialMessages: history,
+      initialSinceSeq: session.resumeFromSeq ?? 0,
+      initialQueuedMessages: session.queuedMessages,
+      initialSubagents: session.subagents,
+      initialInterrupted: session.interrupted,
+      model: session.model,
+      chrome: session.chrome,
+      effort: session.effort,
+      disableSkills: session.disableSkills,
+      safeMode: session.safeMode,
+      enabledMcps: session.enabledMcps,
+    });
+    return true;
+  };
+
   const handleOpenConversation = async (conv: ConversationSummary) => {
     if (!client) return;
     setError(null);
@@ -463,6 +504,7 @@ export function App() {
         initialSinceSeq: session.resumeFromSeq ?? 0,
         initialQueuedMessages: session.queuedMessages,
         initialSubagents: session.subagents,
+        initialInterrupted: session.interrupted,
         model: session.model,
         chrome: session.chrome,
         effort: session.effort,
@@ -520,6 +562,9 @@ export function App() {
           initialSinceSeq={activeChat.initialSinceSeq}
           initialQueuedMessages={activeChat.initialQueuedMessages}
           initialSubagents={activeChat.initialSubagents}
+          initialInterrupted={activeChat.initialInterrupted}
+          conversationId={activeChat.conversationId}
+          onSessionLost={handleSessionLost}
           initialModel={activeChat.model}
           initialChrome={activeChat.chrome}
           initialEffort={activeChat.effort}
