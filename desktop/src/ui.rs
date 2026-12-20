@@ -11013,13 +11013,7 @@ mod tests {
             header_session_title("general", "Fix (general) typo"),
             "Fix (general) typo"
         );
-        assert_eq!(
-            header_session_title("", "New (general)"),
-            "New (general)"
-        );
-        assert_eq!(
-            header_session_title("general", " (general)"),
-            " (general)"
-        );
+        assert_eq!(header_session_title("", "New (general)"), "New (general)");
+        assert_eq!(header_session_title("general", " (general)"), " (general)");
     }
 }
