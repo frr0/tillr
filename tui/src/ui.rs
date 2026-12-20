@@ -208,11 +208,7 @@ fn draw_top_bar(frame: &mut Frame, app: &App, area: Rect) {
         Block::default()
             .borders(Borders::BOTTOM)
             .border_style(Style::default().fg(theme::BORDER))
-            .style(
-                Style::default()
-                    .bg(theme::BG_BASE)
-                    .fg(theme::TEXT_PRIMARY),
-            ),
+            .style(Style::default().bg(theme::BG_BASE).fg(theme::TEXT_PRIMARY)),
     );
     frame.render_widget(p, area);
 }
@@ -809,16 +805,28 @@ fn empty_wordmark_lines(width: usize, height: usize) -> Vec<Line<'static>> {
     let pad = || Span::raw(" ".repeat(left_pad));
 
     let mut lines = vec![Line::from(""); top_pad];
-    lines.push(Line::from(vec![pad(), Span::styled("█   █      █       ", dim)]));
-    lines.push(Line::from(vec![pad(), Span::styled("█   █      █       ", dim)]));
+    lines.push(Line::from(vec![
+        pad(),
+        Span::styled("█   █      █       ", dim),
+    ]));
+    lines.push(Line::from(vec![
+        pad(),
+        Span::styled("█   █      █       ", dim),
+    ]));
     lines.push(Line::from(vec![
         pad(),
         Span::styled("█", dim),
         Span::styled("▀▀▀", terra),
         Span::styled("█  ██  █  █▀█▀█", dim),
     ]));
-    lines.push(Line::from(vec![pad(), Span::styled("█   █ █▄▄█ █  █ █ █", dim)]));
-    lines.push(Line::from(vec![pad(), Span::styled("▀   ▀  ▀▀▀ ▀  ▀   ▀", dim)]));
+    lines.push(Line::from(vec![
+        pad(),
+        Span::styled("█   █ █▄▄█ █  █ █ █", dim),
+    ]));
+    lines.push(Line::from(vec![
+        pad(),
+        Span::styled("▀   ▀  ▀▀▀ ▀  ▀   ▀", dim),
+    ]));
     lines
 }
 
@@ -829,7 +837,12 @@ fn draw_empty_wordmark(frame: &mut Frame, area: Rect) {
 }
 
 fn draw_messages(frame: &mut Frame, app: &mut App, area: Rect) {
-    if app.messages.is_empty() && app.active_session.as_ref().is_none_or(|s| s.status != SessionStatus::Running) {
+    if app.messages.is_empty()
+        && app
+            .active_session
+            .as_ref()
+            .is_none_or(|s| s.status != SessionStatus::Running)
+    {
         app.chat_max_scroll = 0;
         app.chat_scroll = 0;
         draw_empty_wordmark(frame, area);
@@ -2266,10 +2279,10 @@ mod tests {
     fn empty_chat_renders_centered_helm_wordmark_with_terracotta_crossbar() {
         let lines = empty_wordmark_lines(60, 15);
         assert!(
-            lines
+            lines.iter().any(|l| l
+                .spans
                 .iter()
-                .any(|l| l.spans.iter().any(|s| s.content == "▀▀▀"
-                    && s.style.fg == Some(theme::BRAND_TERRACOTTA))),
+                .any(|s| s.content == "▀▀▀" && s.style.fg == Some(theme::BRAND_TERRACOTTA))),
             "missing terracotta H crossbar"
         );
         let mut term = Terminal::new(TestBackend::new(60, 15)).unwrap();
