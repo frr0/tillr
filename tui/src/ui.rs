@@ -1408,7 +1408,7 @@ fn draw_help_modal(frame: &mut Frame) -> Rect {
                 .add_modifier(Modifier::BOLD),
         )),
         Line::from(
-            "   / (in composer)         Commands: /model /copy /chats /new /system /help /cancel /quit",
+            "   / (in composer)         Commands: /model /sub /copy /chats /new /new-in /system /help /cancel /quit",
         ),
         Line::from(
             "                           Agent commands (/compact, /plan...) are sent to the agent",

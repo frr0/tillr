@@ -559,6 +559,10 @@ impl App {
 
     /// `/sub`: only drafts can change subscription.
     pub fn open_sub_popup(&mut self) {
+        if self.is_draft() && self.is_running() {
+            self.status_banner = LOCKED_MSG.to_string();
+            return;
+        }
         if !self.is_draft() {
             self.status_banner = if self.active_session.is_some() {
                 "Subscription is locked once a chat has started: use /handoff or 'n'".to_string()
@@ -587,6 +591,10 @@ impl App {
 
     /// Switches the draft's subscription; its model goes back to the agent default.
     pub fn set_draft_agent(&mut self, agent: AgentType) {
+        if self.is_draft() && self.is_running() {
+            self.status_banner = LOCKED_MSG.to_string();
+            return;
+        }
         let Some(s) = self.active_session.as_mut().filter(|s| s.draft) else {
             self.status_banner = "Subscription is locked once a chat has started".to_string();
             return;
@@ -1007,6 +1015,10 @@ impl App {
             return;
         }
         let next = !session.chrome;
+        if session.draft && session.status == SessionStatus::Running {
+            self.status_banner = LOCKED_MSG.to_string();
+            return;
+        }
         if session.draft {
             if let Some(s) = self.active_session.as_mut() {
                 s.apply_update(&UpdateSessionRequest {
@@ -1687,7 +1699,9 @@ impl App {
                         if let Some(s) = self.active_session.as_mut() {
                             s.status = SessionStatus::Running;
                         }
-                        self.status_banner = "Sending message...".to_string();
+                        if !self.status_banner.starts_with("Could not save") {
+                            self.status_banner = "Sending message...".to_string();
+                        }
                         let client = self.client.clone();
                         let tx = self.action_tx.clone();
                         tokio::spawn(async move {
@@ -1709,6 +1723,17 @@ impl App {
                             .is_some_and(|m| m.role == MessageRole::User)
                         {
                             self.messages.pop();
+                        }
+                        if self.pending_images.is_empty()
+                            && let Some(imgs) = images
+                        {
+                            self.pending_images = imgs
+                                .into_iter()
+                                .map(|img| {
+                                    let len = img.data_base64.len() / 4 * 3;
+                                    (img, len)
+                                })
+                                .collect();
                         }
                         if self.composer.is_empty() {
                             self.composer = text;
@@ -4302,6 +4327,63 @@ mod tests {
         assert_eq!(s.cwd, "/tmp/proj");
         // In-memory last used follows /sub, but nothing is persisted until creation.
         assert_eq!(app.last_agent, AgentType::Codex);
+    }
+
+    #[tokio::test]
+    async fn sub_chrome_locked_while_draft_creation_in_flight_and_new_draft_drops_result() {
+        let mut app = mk_app();
+        app.start_draft(AgentType::Claude, "/tmp/proj".into(), None);
+        app.composer = "hi".into();
+        app.send_composer_message();
+        let in_flight = app.open_req_id;
+
+        app.open_sub_popup();
+        assert!(app.modal.is_none());
+        app.set_draft_agent(AgentType::Codex);
+        assert_eq!(
+            app.active_session.as_ref().unwrap().agent,
+            AgentType::Claude
+        );
+        app.toggle_claude_chrome();
+        assert!(!app.active_session.as_ref().unwrap().chrome);
+
+        // A new draft started meanwhile invalidates the late response.
+        app.start_default_draft();
+        assert_ne!(app.open_req_id, in_flight);
+        app.handle_action(AppAction::DraftCreated {
+            req_id: in_flight,
+            title: "t".into(),
+            permission_mode: None,
+            result: Ok(draft_response("claude")),
+            text: "hi".into(),
+            images: None,
+        });
+        assert!(app.is_draft());
+    }
+
+    #[tokio::test]
+    async fn failed_creation_restores_images() {
+        let mut app = mk_app();
+        app.start_draft(AgentType::Agy, "/tmp/proj".into(), None);
+        let img = ImageAttachment {
+            name: "a.png".into(),
+            mime_type: "image/png".into(),
+            data_base64: "AAAA".into(),
+        };
+        app.pending_images.push((img.clone(), 3));
+        app.composer = "x".into();
+        app.send_composer_message();
+        assert!(app.pending_images.is_empty());
+        let req_id = app.open_req_id;
+        app.handle_action(AppAction::DraftCreated {
+            req_id,
+            title: "t".into(),
+            permission_mode: None,
+            result: Err("boom".into()),
+            text: "x".into(),
+            images: Some(vec![img]),
+        });
+        assert_eq!(app.pending_images.len(), 1);
     }
 
     #[test]

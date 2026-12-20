@@ -45,7 +45,7 @@ pub fn parse_agent_arg(s: &str) -> Result<AgentType, String> {
 
 /// Local lazyhelm state file (`~/.config/lazyhelm/state.json`).
 pub fn default_state_path() -> Option<PathBuf> {
-    dirs::config_dir().map(|d| d.join("lazyhelm").join("state.json"))
+    dirs::home_dir().map(|h| h.join(".config").join("lazyhelm").join("state.json"))
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -69,7 +69,10 @@ pub fn save_last_agent(path: &Path, agent: AgentType) -> Result<()> {
     let raw = serde_json::to_string_pretty(&StateFile {
         last_agent: Some(agent),
     })?;
-    fs::write(path, raw)?;
+    // Atomic: write a sibling temp file, then rename over the target.
+    let tmp = path.with_extension("json.tmp");
+    fs::write(&tmp, raw)?;
+    fs::rename(&tmp, path)?;
     Ok(())
 }
 
