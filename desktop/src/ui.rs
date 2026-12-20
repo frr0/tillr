@@ -1839,9 +1839,6 @@ fn draw_session_header(app: &mut HelmApp, ui: &mut Ui) {
                 }
             });
         } else {
-            if !app.show_sidebar && draw_open_sidebar_wordmark(ui).clicked() {
-                app.toggle_sidebar();
-            }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
 
