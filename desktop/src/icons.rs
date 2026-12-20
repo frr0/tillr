@@ -351,19 +351,31 @@ pub fn paint_layers(p: &egui::Painter, r: Rect, color: Color32) {
     ];
     p.add(egui::Shape::closed_line(top, stroke));
     p.line_segment(
-        [pos2(c.x - w, c.y + dy * 0.15), pos2(c.x, c.y + dy * 0.15 + h)],
+        [
+            pos2(c.x - w, c.y + dy * 0.15),
+            pos2(c.x, c.y + dy * 0.15 + h),
+        ],
         stroke,
     );
     p.line_segment(
-        [pos2(c.x + w, c.y + dy * 0.15), pos2(c.x, c.y + dy * 0.15 + h)],
+        [
+            pos2(c.x + w, c.y + dy * 0.15),
+            pos2(c.x, c.y + dy * 0.15 + h),
+        ],
         stroke,
     );
     p.line_segment(
-        [pos2(c.x - w, c.y + dy * 1.25), pos2(c.x, c.y + dy * 1.25 + h)],
+        [
+            pos2(c.x - w, c.y + dy * 1.25),
+            pos2(c.x, c.y + dy * 1.25 + h),
+        ],
         stroke,
     );
     p.line_segment(
-        [pos2(c.x + w, c.y + dy * 1.25), pos2(c.x, c.y + dy * 1.25 + h)],
+        [
+            pos2(c.x + w, c.y + dy * 1.25),
+            pos2(c.x, c.y + dy * 1.25 + h),
+        ],
         stroke,
     );
 }
@@ -410,11 +422,17 @@ pub fn paint_bell(p: &egui::Painter, r: Rect, color: Color32) {
     );
     p.line_segment([pos2(c.x - hw, bot_y), pos2(c.x + hw, bot_y)], stroke);
     p.line_segment(
-        [pos2(c.x - hw * 0.72, bot_y - s * 0.04), pos2(c.x - hw, bot_y)],
+        [
+            pos2(c.x - hw * 0.72, bot_y - s * 0.04),
+            pos2(c.x - hw, bot_y),
+        ],
         stroke,
     );
     p.line_segment(
-        [pos2(c.x + hw * 0.72, bot_y - s * 0.04), pos2(c.x + hw, bot_y)],
+        [
+            pos2(c.x + hw * 0.72, bot_y - s * 0.04),
+            pos2(c.x + hw, bot_y),
+        ],
         stroke,
     );
     p.circle_filled(

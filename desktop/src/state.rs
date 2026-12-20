@@ -477,7 +477,7 @@ impl HandoffModal {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SettingsSection {
     Models,
     System,
@@ -527,6 +527,7 @@ pub struct SettingsSidebarState {
     pub models_cache: [Option<ModelsResponse>; 3],
     pub models_loading: [bool; 3],
     pub models_error: [Option<String>; 3],
+    pub models_req_id: [u64; 3],
 }
 
 impl Default for SettingsSidebarState {
@@ -543,6 +544,7 @@ impl Default for SettingsSidebarState {
             models_cache: [None, None, None],
             models_loading: [false, false, false],
             models_error: [None, None, None],
+            models_req_id: [0, 0, 0],
         }
     }
 }
@@ -594,6 +596,7 @@ pub enum AppAction {
     ModelsLoaded(Result<ModelsResponse, String>),
     SettingsModelsLoaded {
         agent: AgentType,
+        req_id: u64,
         result: Result<ModelsResponse, String>,
     },
     NotificationEvent(NotificationStreamEvent),
@@ -1295,9 +1298,7 @@ impl HelmApp {
         self.settings_section = Some(section);
         match section {
             SettingsSection::Models => {
-                if self.right_sidebar.models_cache.iter().any(Option::is_none) {
-                    self.fetch_settings_models();
-                }
+                self.fetch_settings_models(false);
                 if self.quota.is_none() {
                     self.fetch_quota(false);
                 }
@@ -1305,9 +1306,8 @@ impl HelmApp {
             SettingsSection::System => {
                 self.fetch_system();
             }
-            SettingsSection::Connection
-            | SettingsSection::Notifications
-            | SettingsSection::App => {}
+            SettingsSection::Connection | SettingsSection::Notifications | SettingsSection::App => {
+            }
         }
     }
 
@@ -1315,9 +1315,17 @@ impl HelmApp {
         self.settings_section = None;
     }
 
-    pub fn fetch_settings_models(&mut self) {
+    pub fn fetch_settings_models(&mut self, force: bool) {
         for agent in crate::protocol::AGENT_ORDER {
             let slot = settings_agent_slot(agent);
+            if !force
+                && (self.right_sidebar.models_cache[slot].is_some()
+                    || self.right_sidebar.models_loading[slot])
+            {
+                continue;
+            }
+            let req_id = self.right_sidebar.models_req_id[slot].wrapping_add(1);
+            self.right_sidebar.models_req_id[slot] = req_id;
             self.right_sidebar.models_loading[slot] = true;
             self.right_sidebar.models_error[slot] = None;
             let client = self.client.clone();
@@ -1328,7 +1336,11 @@ impl HelmApp {
                 Self::send_action(
                     &tx,
                     &repaint,
-                    AppAction::SettingsModelsLoaded { agent, result },
+                    AppAction::SettingsModelsLoaded {
+                        agent,
+                        req_id,
+                        result,
+                    },
                 );
             });
         }
@@ -3015,8 +3027,15 @@ impl HelmApp {
                     }
                 }
             }
-            AppAction::SettingsModelsLoaded { agent, result } => {
+            AppAction::SettingsModelsLoaded {
+                agent,
+                req_id,
+                result,
+            } => {
                 let slot = settings_agent_slot(agent);
+                if req_id != self.right_sidebar.models_req_id[slot] {
+                    return;
+                }
                 self.right_sidebar.models_loading[slot] = false;
                 match result {
                     Ok(data) => {
@@ -6234,5 +6253,76 @@ mod tests {
         app.toggle_right_sidebar();
         assert!(!app.show_right_sidebar);
         assert_eq!(app.settings_section, None);
+    }
+
+    #[tokio::test]
+    async fn settings_models_loaded_handles_ok_err_and_stale_req_id() {
+        let cfg = crate::config::AppConfig {
+            base_url: "http://127.0.0.1:1".into(),
+            auth_token: "test".into(),
+            projects_root: None,
+        };
+        let client = DaemonClient::new(&cfg).unwrap();
+        let mut app = HelmApp::new(
+            tokio::runtime::Handle::current(),
+            client,
+            "/tmp".into(),
+            None,
+            None,
+        );
+
+        let claude_slot = settings_agent_slot(AgentType::Claude);
+        app.right_sidebar.models_req_id[claude_slot] = 2;
+        app.right_sidebar.models_loading[claude_slot] = true;
+
+        // Stale response (req_id = 1) must be ignored
+        app.handle_action(AppAction::SettingsModelsLoaded {
+            agent: AgentType::Claude,
+            req_id: 1,
+            result: Ok(ModelsResponse {
+                agent: AgentType::Claude,
+                plan: Some("stale".into()),
+                models: vec![],
+            }),
+        });
+        assert!(app.settings_models_loading(AgentType::Claude));
+        assert!(app.settings_models_for(AgentType::Claude).is_none());
+
+        // Matching success response updates cache and clears loading/error
+        app.right_sidebar.models_error[claude_slot] = Some("old error".into());
+        app.handle_action(AppAction::SettingsModelsLoaded {
+            agent: AgentType::Claude,
+            req_id: 2,
+            result: Ok(ModelsResponse {
+                agent: AgentType::Claude,
+                plan: Some("pro".into()),
+                models: vec![ModelOption {
+                    value: "claude-sonnet-4".into(),
+                    label: "Sonnet 4".into(),
+                    description: None,
+                    group: String::new(),
+                    efforts: None,
+                }],
+            }),
+        });
+        assert!(!app.settings_models_loading(AgentType::Claude));
+        assert!(app.settings_models_error(AgentType::Claude).is_none());
+        let cached = app.settings_models_for(AgentType::Claude).unwrap();
+        assert_eq!(cached.plan.as_deref(), Some("pro"));
+        assert_eq!(cached.models.len(), 1);
+
+        // Matching error response stores error and clears loading
+        app.right_sidebar.models_req_id[claude_slot] = 3;
+        app.right_sidebar.models_loading[claude_slot] = true;
+        app.handle_action(AppAction::SettingsModelsLoaded {
+            agent: AgentType::Claude,
+            req_id: 3,
+            result: Err("daemon unreachable".into()),
+        });
+        assert!(!app.settings_models_loading(AgentType::Claude));
+        assert_eq!(
+            app.settings_models_error(AgentType::Claude),
+            Some("daemon unreachable")
+        );
     }
 }

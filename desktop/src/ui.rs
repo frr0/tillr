@@ -8730,9 +8730,11 @@ fn draw_settings_menu_card(ui: &mut Ui, section: SettingsSection) -> bool {
     let (paint_icon, accent) = settings_section_icon(section);
     let label = section.label();
     let card_id = ui.id().with(("settings_menu_card", label));
-    let hovered = ui
-        .ctx()
-        .data(|d| d.get_temp::<bool>(card_id).unwrap_or(false));
+    let hovered = ui.rect_contains_pointer(
+        ui.ctx()
+            .data(|d| d.get_temp::<egui::Rect>(card_id))
+            .unwrap_or(egui::Rect::NOTHING),
+    );
 
     let resp = egui::Frame::new()
         .fill(if hovered {
@@ -8778,19 +8780,14 @@ fn draw_settings_menu_card(ui: &mut Ui, section: SettingsSection) -> bool {
         .response
         .interact(Sense::click());
 
-    ui.ctx()
-        .data_mut(|d| d.insert_temp(card_id, resp.hovered()));
+    ui.ctx().data_mut(|d| d.insert_temp(card_id, resp.rect));
     if resp.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
     resp.clicked()
 }
 
-fn draw_settings_models_section(
-    app: &HelmApp,
-    ui: &mut Ui,
-    do_refresh_models: &mut bool,
-) {
+fn draw_settings_models_section(app: &HelmApp, ui: &mut Ui, do_refresh_models: &mut bool) {
     ui.horizontal(|ui| {
         ui.label(
             RichText::new("Modelli & Abbonamenti")
@@ -8862,10 +8859,7 @@ fn draw_settings_models_section(
                                     .inner_margin(Margin::symmetric(6, 1))
                                     .show(ui, |ui| {
                                         ui.label(
-                                            RichText::new(plan)
-                                                .size(9.5)
-                                                .strong()
-                                                .color(accent),
+                                            RichText::new(plan).size(9.5).strong().color(accent),
                                         );
                                     });
                             }
@@ -9092,9 +9086,11 @@ fn draw_right_sidebar(app: &mut HelmApp, ui: &mut Ui) {
     ui.add_space(6.0);
     if let Some(section) = app.settings_section {
         let back_id = ui.id().with("settings_back_header");
-        let back_hovered = ui
-            .ctx()
-            .data(|d| d.get_temp::<bool>(back_id).unwrap_or(false));
+        let back_hovered = ui.rect_contains_pointer(
+            ui.ctx()
+                .data(|d| d.get_temp::<egui::Rect>(back_id))
+                .unwrap_or(egui::Rect::NOTHING),
+        );
         let back_resp = egui::Frame::new()
             .fill(if back_hovered {
                 theme::BG_ELEVATED
@@ -9117,7 +9113,7 @@ fn draw_right_sidebar(app: &mut HelmApp, ui: &mut Ui) {
             .response
             .interact(Sense::click());
         ui.ctx()
-            .data_mut(|d| d.insert_temp(back_id, back_resp.hovered()));
+            .data_mut(|d| d.insert_temp(back_id, back_resp.rect));
         if back_resp.hovered() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         }
@@ -9135,7 +9131,7 @@ fn draw_right_sidebar(app: &mut HelmApp, ui: &mut Ui) {
     ui.add_space(10.0);
 
     ScrollArea::vertical()
-        .id_salt("right_settings_sidebar_scroll")
+        .id_salt(("right_settings_sidebar_scroll", app.settings_section))
         .auto_shrink([false, false])
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -9155,978 +9151,1013 @@ fn draw_right_sidebar(app: &mut HelmApp, ui: &mut Ui) {
                     draw_settings_models_section(app, ui, &mut do_refresh_models);
                 }
                 Some(SettingsSection::System) => {
-            // 1. PC Status & Power card (matching Helm APK SystemStatusCard)
-            egui::Frame::new()
-                .fill(theme::BG_SURFACE)
-                .stroke(Stroke::new(1.0_f32, theme::BORDER))
-                .corner_radius(CornerRadius::same(12))
-                .inner_margin(Margin::same(12))
-                .show(ui, |ui| {
-                    ui.set_width(ui.available_width());
+                    // 1. PC Status & Power card (matching Helm APK SystemStatusCard)
+                    egui::Frame::new()
+                        .fill(theme::BG_SURFACE)
+                        .stroke(Stroke::new(1.0_f32, theme::BORDER))
+                        .corner_radius(CornerRadius::same(12))
+                        .inner_margin(Margin::same(12))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
 
-                    ui.horizontal(|ui| {
-                        ui.vertical(|ui| {
-                            ui.label(
-                                RichText::new("PC Status & Power")
-                                    .size(13.0)
-                                    .strong()
-                                    .color(theme::TEXT_PRIMARY),
-                            );
-                            if let Some(ref s) = app.system {
-                                ui.label(
-                                    RichText::new(format!(
-                                        "{} · up {}",
-                                        s.hostname,
-                                        format_dur(s.uptime_seconds)
-                                    ))
-                                    .size(10.5)
-                                    .monospace()
-                                    .color(theme::TEXT_DIM),
-                                );
-                            }
-                        });
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if icons::icon_button(
-                                ui,
-                                24.0,
-                                theme::BG_ELEVATED,
-                                "Refresh PC status",
-                                icons::paint_refresh,
-                                theme::TEXT_MUTED,
-                                theme::TEXT_PRIMARY,
-                            )
-                            .clicked()
-                            {
-                                do_refresh = true;
-                            }
-
-                            let show_tariff = app.right_sidebar.show_tariff;
-                            let tariff_resp = egui::Frame::new()
-                                .fill(if show_tariff {
-                                    theme::ACCENT_SOFT
-                                } else {
-                                    theme::BG_ELEVATED
-                                })
-                                .stroke(Stroke::new(
-                                    1.0_f32,
-                                    if show_tariff {
-                                        theme::ACCENT
-                                    } else {
-                                        theme::BORDER_STRONG
-                                    },
-                                ))
-                                .corner_radius(CornerRadius::same(8))
-                                .inner_margin(Margin::symmetric(8, 3))
-                                .show(ui, |ui| {
-                                    ui.label(RichText::new("Rate").size(11.0).color(
-                                        if show_tariff {
-                                            theme::CLAUDE
-                                        } else {
-                                            theme::TEXT_BODY
-                                        },
-                                    ));
-                                })
-                                .response
-                                .interact(Sense::click());
-                            if tariff_resp.hovered() {
-                                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                            }
-                            if tariff_resp.clicked() {
-                                app.right_sidebar.show_tariff = !app.right_sidebar.show_tariff;
-                                app.right_sidebar.error = None;
-                                if app.right_sidebar.show_tariff
-                                    && let Some(ref s) = app.system
-                                {
-                                    app.right_sidebar.price_input =
-                                        format!("{}", s.energy.price_per_kwh);
-                                    app.right_sidebar.overhead_input =
-                                        format!("{}", s.power.overhead_watts);
-                                }
-                            }
-                        });
-                    });
-
-                    if let Some(ref err) = app.right_sidebar.error {
-                        ui.add_space(6.0);
-                        egui::Frame::new()
-                            .fill(Color32::from_rgba_unmultiplied(248, 113, 113, 24))
-                            .stroke(Stroke::new(
-                                1.0_f32,
-                                Color32::from_rgba_unmultiplied(248, 113, 113, 70),
-                            ))
-                            .corner_radius(CornerRadius::same(8))
-                            .inner_margin(Margin::symmetric(8, 5))
-                            .show(ui, |ui| {
-                                ui.set_width(ui.available_width());
-                                ui.label(RichText::new(err).size(11.0).color(theme::RED));
-                            });
-                    }
-
-                    // Collapsible inline rate & overhead editor
-                    if app.right_sidebar.show_tariff {
-                        ui.add_space(8.0);
-                        egui::Frame::new()
-                            .fill(theme::BG_BASE)
-                            .stroke(Stroke::new(1.0_f32, theme::BORDER))
-                            .corner_radius(CornerRadius::same(10))
-                            .inner_margin(Margin::same(10))
-                            .show(ui, |ui| {
-                                ui.set_width(ui.available_width());
-                                ui.columns(2, |cols| {
-                                    cols[0].label(
-                                        RichText::new("Rate (€/kWh)")
+                            ui.horizontal(|ui| {
+                                ui.vertical(|ui| {
+                                    ui.label(
+                                        RichText::new("PC Status & Power")
+                                            .size(13.0)
+                                            .strong()
+                                            .color(theme::TEXT_PRIMARY),
+                                    );
+                                    if let Some(ref s) = app.system {
+                                        ui.label(
+                                            RichText::new(format!(
+                                                "{} · up {}",
+                                                s.hostname,
+                                                format_dur(s.uptime_seconds)
+                                            ))
                                             .size(10.5)
-                                            .color(theme::TEXT_MUTED),
-                                    );
-                                    let w0 = cols[0].available_width();
-                                    cols[0].add(
-                                        TextEdit::singleline(&mut app.right_sidebar.price_input)
-                                            .desired_width(w0),
-                                    );
-
-                                    cols[1].label(
-                                        RichText::new("Overhead (W)")
-                                            .size(10.5)
-                                            .color(theme::TEXT_MUTED),
-                                    );
-                                    let w1 = cols[1].available_width();
-                                    cols[1].add(
-                                        TextEdit::singleline(&mut app.right_sidebar.overhead_input)
-                                            .desired_width(w1),
-                                    );
+                                            .monospace()
+                                            .color(theme::TEXT_DIM),
+                                        );
+                                    }
                                 });
-                                ui.add_space(8.0);
-                                ui.horizontal_wrapped(|ui| {
-                                    ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
-                                    let saving = app.right_sidebar.saving;
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    if icons::icon_button(
+                                        ui,
+                                        24.0,
+                                        theme::BG_ELEVATED,
+                                        "Refresh PC status",
+                                        icons::paint_refresh,
+                                        theme::TEXT_MUTED,
+                                        theme::TEXT_PRIMARY,
+                                    )
+                                    .clicked()
+                                    {
+                                        do_refresh = true;
+                                    }
 
-                                    let reset_today = egui::Frame::new()
-                                        .fill(theme::BG_ELEVATED)
-                                        .stroke(Stroke::new(1.0_f32, theme::BORDER_STRONG))
-                                        .corner_radius(CornerRadius::same(8))
-                                        .inner_margin(Margin::symmetric(8, 4))
-                                        .show(ui, |ui| {
-                                            ui.label(
-                                                RichText::new("Reset today")
-                                                    .size(10.5)
-                                                    .color(theme::TEXT_BODY),
-                                            );
+                                    let show_tariff = app.right_sidebar.show_tariff;
+                                    let tariff_resp = egui::Frame::new()
+                                        .fill(if show_tariff {
+                                            theme::ACCENT_SOFT
+                                        } else {
+                                            theme::BG_ELEVATED
                                         })
-                                        .response
-                                        .interact(Sense::click());
-                                    if reset_today.hovered() {
-                                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                                    }
-                                    if reset_today.clicked() && !saving {
-                                        energy_update = Some(UpdateEnergySettingsRequest {
-                                            reset: Some("today".to_string()),
-                                            ..Default::default()
-                                        });
-                                    }
-
-                                    let reset_month = egui::Frame::new()
-                                        .fill(theme::BG_ELEVATED)
-                                        .stroke(Stroke::new(1.0_f32, theme::BORDER_STRONG))
+                                        .stroke(Stroke::new(
+                                            1.0_f32,
+                                            if show_tariff {
+                                                theme::ACCENT
+                                            } else {
+                                                theme::BORDER_STRONG
+                                            },
+                                        ))
                                         .corner_radius(CornerRadius::same(8))
-                                        .inner_margin(Margin::symmetric(8, 4))
+                                        .inner_margin(Margin::symmetric(8, 3))
                                         .show(ui, |ui| {
-                                            ui.label(
-                                                RichText::new("Reset month")
-                                                    .size(10.5)
-                                                    .color(theme::TEXT_BODY),
-                                            );
-                                        })
-                                        .response
-                                        .interact(Sense::click());
-                                    if reset_month.hovered() {
-                                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                                    }
-                                    if reset_month.clicked() && !saving {
-                                        energy_update = Some(UpdateEnergySettingsRequest {
-                                            reset: Some("month".to_string()),
-                                            ..Default::default()
-                                        });
-                                    }
-
-                                    let save_btn = egui::Frame::new()
-                                        .fill(theme::ACCENT)
-                                        .corner_radius(CornerRadius::same(8))
-                                        .inner_margin(Margin::symmetric(12, 4))
-                                        .show(ui, |ui| {
-                                            ui.label(
-                                                RichText::new(if saving {
-                                                    "Saving..."
+                                            ui.label(RichText::new("Rate").size(11.0).color(
+                                                if show_tariff {
+                                                    theme::CLAUDE
                                                 } else {
-                                                    "Save"
-                                                })
-                                                .size(11.0)
-                                                .strong()
-                                                .color(Color32::WHITE),
-                                            );
+                                                    theme::TEXT_BODY
+                                                },
+                                            ));
                                         })
                                         .response
                                         .interact(Sense::click());
-                                    if save_btn.hovered() {
+                                    if tariff_resp.hovered() {
                                         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                                     }
-                                    if save_btn.clicked() && !saving {
-                                        let p = app
-                                            .right_sidebar
-                                            .price_input
-                                            .replace(',', ".")
-                                            .trim()
-                                            .parse::<f64>();
-                                        let o = app
-                                            .right_sidebar
-                                            .overhead_input
-                                            .replace(',', ".")
-                                            .trim()
-                                            .parse::<f64>();
-                                        match (p, o) {
-                                            (Ok(pv), Ok(ov)) if pv >= 0.0 && ov >= 0.0 => {
-                                                energy_update = Some(UpdateEnergySettingsRequest {
-                                                    price_per_kwh: Some(pv),
-                                                    overhead_watts: Some(ov),
-                                                    reset: None,
-                                                });
-                                            }
-                                            _ => {
-                                                app.right_sidebar.error = Some(
-                                                    "Enter valid numeric values (>= 0)."
-                                                        .to_string(),
-                                                );
-                                            }
+                                    if tariff_resp.clicked() {
+                                        app.right_sidebar.show_tariff =
+                                            !app.right_sidebar.show_tariff;
+                                        app.right_sidebar.error = None;
+                                        if app.right_sidebar.show_tariff
+                                            && let Some(ref s) = app.system
+                                        {
+                                            app.right_sidebar.price_input =
+                                                format!("{}", s.energy.price_per_kwh);
+                                            app.right_sidebar.overhead_input =
+                                                format!("{}", s.power.overhead_watts);
                                         }
                                     }
                                 });
                             });
-                    }
 
-                    ui.add_space(10.0);
-
-                    if let Some(ref s) = app.system {
-                        let src_label = match s.power.source.as_str() {
-                            "battery-discharge" => "Battery".to_string(),
-                            "apu-ppt" => format!(
-                                "APU {:.1}W + {}W",
-                                s.power.apu_watts.unwrap_or(0.0),
-                                s.power.overhead_watts
-                            ),
-                            _ => "Base estimate".to_string(),
-                        };
-
-                        // Energy & Cost box
-                        egui::Frame::new()
-                            .fill(theme::BG_BASE)
-                            .stroke(Stroke::new(1.0_f32, theme::BORDER))
-                            .corner_radius(CornerRadius::same(10))
-                            .inner_margin(Margin::same(10))
-                            .show(ui, |ui| {
-                                ui.set_width(ui.available_width());
-                                ui.horizontal(|ui| {
-                                    ui.label(
-                                        RichText::new("Estimated power")
-                                            .size(11.5)
-                                            .color(theme::TEXT_BODY),
-                                    );
-                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                        ui.label(
-                                            RichText::new(format!("({src_label})"))
-                                                .size(10.0)
-                                                .monospace()
-                                                .color(theme::TEXT_DIM),
-                                        );
-                                        ui.label(
-                                            RichText::new(format!(
-                                                "{:.1} W",
-                                                s.power.current_watts
-                                            ))
-                                            .size(12.5)
-                                            .monospace()
-                                            .strong()
-                                            .color(theme::TEXT_PRIMARY),
-                                        );
+                            if let Some(ref err) = app.right_sidebar.error {
+                                ui.add_space(6.0);
+                                egui::Frame::new()
+                                    .fill(Color32::from_rgba_unmultiplied(248, 113, 113, 24))
+                                    .stroke(Stroke::new(
+                                        1.0_f32,
+                                        Color32::from_rgba_unmultiplied(248, 113, 113, 70),
+                                    ))
+                                    .corner_radius(CornerRadius::same(8))
+                                    .inner_margin(Margin::symmetric(8, 5))
+                                    .show(ui, |ui| {
+                                        ui.set_width(ui.available_width());
+                                        ui.label(RichText::new(err).size(11.0).color(theme::RED));
                                     });
-                                });
+                            }
 
+                            // Collapsible inline rate & overhead editor
+                            if app.right_sidebar.show_tariff {
                                 ui.add_space(8.0);
-                                let energy_cards = [
-                                    (
-                                        "Today",
-                                        s.energy.today_cost_eur,
-                                        s.energy.today_kwh,
-                                        s.energy.today_seconds,
-                                    ),
-                                    (
-                                        "This month",
-                                        s.energy.month_cost_eur,
-                                        s.energy.month_kwh,
-                                        s.energy.month_seconds,
-                                    ),
-                                ];
-                                ui.columns(2, |cols| {
-                                    for (idx, (title, cost, kwh, secs)) in
-                                        energy_cards.iter().enumerate()
-                                    {
-                                        egui::Frame::new()
-                                            .fill(theme::BG_SURFACE)
-                                            .stroke(Stroke::new(1.0_f32, theme::BORDER))
-                                            .corner_radius(CornerRadius::same(8))
-                                            .inner_margin(Margin::same(8))
-                                            .show(&mut cols[idx], |ui| {
-                                                ui.set_width(ui.available_width());
-                                                ui.vertical_centered(|ui| {
+                                egui::Frame::new()
+                                    .fill(theme::BG_BASE)
+                                    .stroke(Stroke::new(1.0_f32, theme::BORDER))
+                                    .corner_radius(CornerRadius::same(10))
+                                    .inner_margin(Margin::same(10))
+                                    .show(ui, |ui| {
+                                        ui.set_width(ui.available_width());
+                                        ui.columns(2, |cols| {
+                                            cols[0].label(
+                                                RichText::new("Rate (€/kWh)")
+                                                    .size(10.5)
+                                                    .color(theme::TEXT_MUTED),
+                                            );
+                                            let w0 = cols[0].available_width();
+                                            cols[0].add(
+                                                TextEdit::singleline(
+                                                    &mut app.right_sidebar.price_input,
+                                                )
+                                                .desired_width(w0),
+                                            );
+
+                                            cols[1].label(
+                                                RichText::new("Overhead (W)")
+                                                    .size(10.5)
+                                                    .color(theme::TEXT_MUTED),
+                                            );
+                                            let w1 = cols[1].available_width();
+                                            cols[1].add(
+                                                TextEdit::singleline(
+                                                    &mut app.right_sidebar.overhead_input,
+                                                )
+                                                .desired_width(w1),
+                                            );
+                                        });
+                                        ui.add_space(8.0);
+                                        ui.horizontal_wrapped(|ui| {
+                                            ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+                                            let saving = app.right_sidebar.saving;
+
+                                            let reset_today = egui::Frame::new()
+                                                .fill(theme::BG_ELEVATED)
+                                                .stroke(Stroke::new(1.0_f32, theme::BORDER_STRONG))
+                                                .corner_radius(CornerRadius::same(8))
+                                                .inner_margin(Margin::symmetric(8, 4))
+                                                .show(ui, |ui| {
                                                     ui.label(
-                                                        RichText::new(*title)
+                                                        RichText::new("Reset today")
                                                             .size(10.5)
-                                                            .color(theme::TEXT_MUTED),
+                                                            .color(theme::TEXT_BODY),
                                                     );
+                                                })
+                                                .response
+                                                .interact(Sense::click());
+                                            if reset_today.hovered() {
+                                                ui.ctx().set_cursor_icon(
+                                                    egui::CursorIcon::PointingHand,
+                                                );
+                                            }
+                                            if reset_today.clicked() && !saving {
+                                                energy_update = Some(UpdateEnergySettingsRequest {
+                                                    reset: Some("today".to_string()),
+                                                    ..Default::default()
+                                                });
+                                            }
+
+                                            let reset_month = egui::Frame::new()
+                                                .fill(theme::BG_ELEVATED)
+                                                .stroke(Stroke::new(1.0_f32, theme::BORDER_STRONG))
+                                                .corner_radius(CornerRadius::same(8))
+                                                .inner_margin(Margin::symmetric(8, 4))
+                                                .show(ui, |ui| {
                                                     ui.label(
-                                                        RichText::new(format_eur(*cost))
-                                                            .size(14.5)
+                                                        RichText::new("Reset month")
+                                                            .size(10.5)
+                                                            .color(theme::TEXT_BODY),
+                                                    );
+                                                })
+                                                .response
+                                                .interact(Sense::click());
+                                            if reset_month.hovered() {
+                                                ui.ctx().set_cursor_icon(
+                                                    egui::CursorIcon::PointingHand,
+                                                );
+                                            }
+                                            if reset_month.clicked() && !saving {
+                                                energy_update = Some(UpdateEnergySettingsRequest {
+                                                    reset: Some("month".to_string()),
+                                                    ..Default::default()
+                                                });
+                                            }
+
+                                            let save_btn = egui::Frame::new()
+                                                .fill(theme::ACCENT)
+                                                .corner_radius(CornerRadius::same(8))
+                                                .inner_margin(Margin::symmetric(12, 4))
+                                                .show(ui, |ui| {
+                                                    ui.label(
+                                                        RichText::new(if saving {
+                                                            "Saving..."
+                                                        } else {
+                                                            "Save"
+                                                        })
+                                                        .size(11.0)
+                                                        .strong()
+                                                        .color(Color32::WHITE),
+                                                    );
+                                                })
+                                                .response
+                                                .interact(Sense::click());
+                                            if save_btn.hovered() {
+                                                ui.ctx().set_cursor_icon(
+                                                    egui::CursorIcon::PointingHand,
+                                                );
+                                            }
+                                            if save_btn.clicked() && !saving {
+                                                let p = app
+                                                    .right_sidebar
+                                                    .price_input
+                                                    .replace(',', ".")
+                                                    .trim()
+                                                    .parse::<f64>();
+                                                let o = app
+                                                    .right_sidebar
+                                                    .overhead_input
+                                                    .replace(',', ".")
+                                                    .trim()
+                                                    .parse::<f64>();
+                                                match (p, o) {
+                                                    (Ok(pv), Ok(ov)) if pv >= 0.0 && ov >= 0.0 => {
+                                                        energy_update =
+                                                            Some(UpdateEnergySettingsRequest {
+                                                                price_per_kwh: Some(pv),
+                                                                overhead_watts: Some(ov),
+                                                                reset: None,
+                                                            });
+                                                    }
+                                                    _ => {
+                                                        app.right_sidebar.error = Some(
+                                                            "Enter valid numeric values (>= 0)."
+                                                                .to_string(),
+                                                        );
+                                                    }
+                                                }
+                                            }
+                                        });
+                                    });
+                            }
+
+                            ui.add_space(10.0);
+
+                            if let Some(ref s) = app.system {
+                                let src_label = match s.power.source.as_str() {
+                                    "battery-discharge" => "Battery".to_string(),
+                                    "apu-ppt" => format!(
+                                        "APU {:.1}W + {}W",
+                                        s.power.apu_watts.unwrap_or(0.0),
+                                        s.power.overhead_watts
+                                    ),
+                                    _ => "Base estimate".to_string(),
+                                };
+
+                                // Energy & Cost box
+                                egui::Frame::new()
+                                    .fill(theme::BG_BASE)
+                                    .stroke(Stroke::new(1.0_f32, theme::BORDER))
+                                    .corner_radius(CornerRadius::same(10))
+                                    .inner_margin(Margin::same(10))
+                                    .show(ui, |ui| {
+                                        ui.set_width(ui.available_width());
+                                        ui.horizontal(|ui| {
+                                            ui.label(
+                                                RichText::new("Estimated power")
+                                                    .size(11.5)
+                                                    .color(theme::TEXT_BODY),
+                                            );
+                                            ui.with_layout(
+                                                Layout::right_to_left(Align::Center),
+                                                |ui| {
+                                                    ui.label(
+                                                        RichText::new(format!("({src_label})"))
+                                                            .size(10.0)
                                                             .monospace()
-                                                            .strong()
-                                                            .color(theme::TEXT_PRIMARY),
+                                                            .color(theme::TEXT_DIM),
                                                     );
                                                     ui.label(
                                                         RichText::new(format!(
-                                                            "{} · {}",
-                                                            format_kwh(*kwh),
-                                                            format_dur(*secs)
+                                                            "{:.1} W",
+                                                            s.power.current_watts
                                                         ))
-                                                        .size(10.0)
+                                                        .size(12.5)
                                                         .monospace()
-                                                        .color(theme::TEXT_DIM),
+                                                        .strong()
+                                                        .color(theme::TEXT_PRIMARY),
+                                                    );
+                                                },
+                                            );
+                                        });
+
+                                        ui.add_space(8.0);
+                                        let energy_cards = [
+                                            (
+                                                "Today",
+                                                s.energy.today_cost_eur,
+                                                s.energy.today_kwh,
+                                                s.energy.today_seconds,
+                                            ),
+                                            (
+                                                "This month",
+                                                s.energy.month_cost_eur,
+                                                s.energy.month_kwh,
+                                                s.energy.month_seconds,
+                                            ),
+                                        ];
+                                        ui.columns(2, |cols| {
+                                            for (idx, (title, cost, kwh, secs)) in
+                                                energy_cards.iter().enumerate()
+                                            {
+                                                egui::Frame::new()
+                                                    .fill(theme::BG_SURFACE)
+                                                    .stroke(Stroke::new(1.0_f32, theme::BORDER))
+                                                    .corner_radius(CornerRadius::same(8))
+                                                    .inner_margin(Margin::same(8))
+                                                    .show(&mut cols[idx], |ui| {
+                                                        ui.set_width(ui.available_width());
+                                                        ui.vertical_centered(|ui| {
+                                                            ui.label(
+                                                                RichText::new(*title)
+                                                                    .size(10.5)
+                                                                    .color(theme::TEXT_MUTED),
+                                                            );
+                                                            ui.label(
+                                                                RichText::new(format_eur(*cost))
+                                                                    .size(14.5)
+                                                                    .monospace()
+                                                                    .strong()
+                                                                    .color(theme::TEXT_PRIMARY),
+                                                            );
+                                                            ui.label(
+                                                                RichText::new(format!(
+                                                                    "{} · {}",
+                                                                    format_kwh(*kwh),
+                                                                    format_dur(*secs)
+                                                                ))
+                                                                .size(10.0)
+                                                                .monospace()
+                                                                .color(theme::TEXT_DIM),
+                                                            );
+                                                        });
+                                                    });
+                                            }
+                                        });
+
+                                        ui.add_space(6.0);
+                                        ui.vertical_centered(|ui| {
+                                            ui.label(
+                                                RichText::new(format!(
+                                                    "Projection 24/7: {}/day · {}/month ({} €/kWh)",
+                                                    format_eur(s.energy.projected_day_cost_eur),
+                                                    format_eur(s.energy.projected_month_cost_eur),
+                                                    s.energy.price_per_kwh
+                                                ))
+                                                .size(10.0)
+                                                .monospace()
+                                                .color(theme::TEXT_DIM),
+                                            );
+                                        });
+                                    });
+
+                                ui.add_space(8.0);
+
+                                // 2x2 Hardware Grid
+                                let ram_used =
+                                    s.memory.used_bytes as f64 / (1024.0 * 1024.0 * 1024.0);
+                                let ram_tot =
+                                    s.memory.total_bytes as f64 / (1024.0 * 1024.0 * 1024.0);
+
+                                // Row 1: CPU & RAM
+                                ui.columns(2, |cols| {
+                                    // CPU card
+                                    egui::Frame::new()
+                                        .fill(theme::BG_BASE)
+                                        .stroke(Stroke::new(1.0_f32, theme::BORDER))
+                                        .corner_radius(CornerRadius::same(10))
+                                        .inner_margin(Margin::same(9))
+                                        .show(&mut cols[0], |ui| {
+                                            ui.set_width(ui.available_width());
+                                            let pct = s.cpu.usage_percent.unwrap_or(0.0);
+                                            ui.horizontal(|ui| {
+                                                ui.label(
+                                                    RichText::new("CPU")
+                                                        .size(11.0)
+                                                        .color(theme::TEXT_MUTED),
+                                                );
+                                                ui.with_layout(
+                                                    Layout::right_to_left(Align::Center),
+                                                    |ui| {
+                                                        let lbl = s
+                                                            .cpu
+                                                            .usage_percent
+                                                            .map(|v| format!("{v:.0}%"))
+                                                            .unwrap_or_else(|| "—".into());
+                                                        ui.label(
+                                                            RichText::new(lbl)
+                                                                .size(11.0)
+                                                                .monospace()
+                                                                .strong()
+                                                                .color(theme::TEXT_PRIMARY),
+                                                        );
+                                                    },
+                                                );
+                                            });
+                                            ui.add_space(4.0);
+                                            let (bar, _) = ui.allocate_exact_size(
+                                                vec2(ui.available_width(), 5.0),
+                                                Sense::hover(),
+                                            );
+                                            ui.painter().rect_filled(
+                                                bar,
+                                                CornerRadius::same(3),
+                                                theme::BG_ELEVATED,
+                                            );
+                                            let mut fill_bar = bar;
+                                            fill_bar.set_width(
+                                                bar.width() * (pct as f32 / 100.0).clamp(0.0, 1.0),
+                                            );
+                                            ui.painter().rect_filled(
+                                                fill_bar,
+                                                CornerRadius::same(3),
+                                                theme::ACCENT,
+                                            );
+                                            ui.add_space(4.0);
+                                            ui.vertical_centered(|ui| {
+                                                ui.label(
+                                                    RichText::new(format!(
+                                                        "{} core · load {:.2}",
+                                                        s.cpu.cores, s.cpu.load_avg[0]
+                                                    ))
+                                                    .size(10.0)
+                                                    .monospace()
+                                                    .color(theme::TEXT_DIM),
+                                                );
+                                            });
+                                        });
+
+                                    // RAM card
+                                    egui::Frame::new()
+                                        .fill(theme::BG_BASE)
+                                        .stroke(Stroke::new(1.0_f32, theme::BORDER))
+                                        .corner_radius(CornerRadius::same(10))
+                                        .inner_margin(Margin::same(9))
+                                        .show(&mut cols[1], |ui| {
+                                            ui.set_width(ui.available_width());
+                                            ui.horizontal(|ui| {
+                                                ui.label(
+                                                    RichText::new("RAM")
+                                                        .size(11.0)
+                                                        .color(theme::TEXT_MUTED),
+                                                );
+                                                ui.with_layout(
+                                                    Layout::right_to_left(Align::Center),
+                                                    |ui| {
+                                                        ui.label(
+                                                            RichText::new(format!(
+                                                                "{:.0}%",
+                                                                s.memory.used_percent
+                                                            ))
+                                                            .size(11.0)
+                                                            .monospace()
+                                                            .strong()
+                                                            .color(theme::TEXT_PRIMARY),
+                                                        );
+                                                    },
+                                                );
+                                            });
+                                            ui.add_space(4.0);
+                                            let (bar, _) = ui.allocate_exact_size(
+                                                vec2(ui.available_width(), 5.0),
+                                                Sense::hover(),
+                                            );
+                                            ui.painter().rect_filled(
+                                                bar,
+                                                CornerRadius::same(3),
+                                                theme::BG_ELEVATED,
+                                            );
+                                            let mut fill_bar = bar;
+                                            fill_bar.set_width(
+                                                bar.width()
+                                                    * (s.memory.used_percent as f32 / 100.0)
+                                                        .clamp(0.0, 1.0),
+                                            );
+                                            ui.painter().rect_filled(
+                                                fill_bar,
+                                                CornerRadius::same(3),
+                                                theme::AGY,
+                                            );
+                                            ui.add_space(4.0);
+                                            ui.vertical_centered(|ui| {
+                                                ui.label(
+                                                    RichText::new(format!(
+                                                        "{ram_used:.1} / {ram_tot:.1} GB"
+                                                    ))
+                                                    .size(10.0)
+                                                    .monospace()
+                                                    .color(theme::TEXT_DIM),
+                                                );
+                                            });
+                                        });
+                                });
+
+                                ui.add_space(8.0);
+
+                                // Row 2: Temperature & Power supply
+                                ui.columns(2, |cols| {
+                                    // Temperature card
+                                    egui::Frame::new()
+                                        .fill(theme::BG_BASE)
+                                        .stroke(Stroke::new(1.0_f32, theme::BORDER))
+                                        .corner_radius(CornerRadius::same(10))
+                                        .inner_margin(Margin::same(9))
+                                        .show(&mut cols[0], |ui| {
+                                            ui.set_width(ui.available_width());
+                                            ui.vertical_centered(|ui| {
+                                                ui.label(
+                                                    RichText::new("Temperature")
+                                                        .size(11.0)
+                                                        .color(theme::TEXT_MUTED),
+                                                );
+                                                ui.add_space(2.0);
+                                                ui.horizontal_wrapped(|ui| {
+                                                    ui.spacing_mut().item_spacing.x = 5.0;
+                                                    let cpu_lbl = s
+                                                        .temperatures
+                                                        .cpu_c
+                                                        .map(|v| format!("CPU {v:.0}°"))
+                                                        .unwrap_or_else(|| "CPU —".into());
+                                                    let gpu_lbl = s
+                                                        .temperatures
+                                                        .gpu_c
+                                                        .map(|v| format!("GPU {v:.0}°"))
+                                                        .unwrap_or_else(|| "GPU —".into());
+                                                    let ssd_lbl = s
+                                                        .temperatures
+                                                        .nvme_c
+                                                        .map(|v| format!("SSD {v:.0}°"))
+                                                        .unwrap_or_else(|| "SSD —".into());
+                                                    ui.label(
+                                                        RichText::new(cpu_lbl)
+                                                            .size(10.5)
+                                                            .monospace()
+                                                            .color(temp_color(
+                                                                s.temperatures.cpu_c,
+                                                            )),
+                                                    );
+                                                    ui.label(
+                                                        RichText::new(gpu_lbl)
+                                                            .size(10.5)
+                                                            .monospace()
+                                                            .color(temp_color(
+                                                                s.temperatures.gpu_c,
+                                                            )),
+                                                    );
+                                                    ui.label(
+                                                        RichText::new(ssd_lbl)
+                                                            .size(10.5)
+                                                            .monospace()
+                                                            .color(temp_color(
+                                                                s.temperatures.nvme_c,
+                                                            )),
                                                     );
                                                 });
+                                                if let Some(rpm) = s.fan_rpm {
+                                                    ui.label(
+                                                        RichText::new(format!("{rpm} RPM"))
+                                                            .size(10.0)
+                                                            .monospace()
+                                                            .color(theme::TEXT_DIM),
+                                                    );
+                                                }
                                             });
-                                    }
-                                });
+                                        });
 
-                                ui.add_space(6.0);
-                                ui.vertical_centered(|ui| {
-                                    ui.label(
-                                        RichText::new(format!(
-                                            "Projection 24/7: {}/day · {}/month ({} €/kWh)",
-                                            format_eur(s.energy.projected_day_cost_eur),
-                                            format_eur(s.energy.projected_month_cost_eur),
-                                            s.energy.price_per_kwh
-                                        ))
-                                        .size(10.0)
-                                        .monospace()
-                                        .color(theme::TEXT_DIM),
-                                    );
-                                });
-                            });
-
-                        ui.add_space(8.0);
-
-                        // 2x2 Hardware Grid
-                        let ram_used = s.memory.used_bytes as f64 / (1024.0 * 1024.0 * 1024.0);
-                        let ram_tot = s.memory.total_bytes as f64 / (1024.0 * 1024.0 * 1024.0);
-
-                        // Row 1: CPU & RAM
-                        ui.columns(2, |cols| {
-                            // CPU card
-                            egui::Frame::new()
-                                .fill(theme::BG_BASE)
-                                .stroke(Stroke::new(1.0_f32, theme::BORDER))
-                                .corner_radius(CornerRadius::same(10))
-                                .inner_margin(Margin::same(9))
-                                .show(&mut cols[0], |ui| {
-                                    ui.set_width(ui.available_width());
-                                    let pct = s.cpu.usage_percent.unwrap_or(0.0);
-                                    ui.horizontal(|ui| {
-                                        ui.label(
-                                            RichText::new("CPU")
-                                                .size(11.0)
-                                                .color(theme::TEXT_MUTED),
-                                        );
-                                        ui.with_layout(
-                                            Layout::right_to_left(Align::Center),
-                                            |ui| {
-                                                let lbl = s
-                                                    .cpu
-                                                    .usage_percent
-                                                    .map(|v| format!("{v:.0}%"))
-                                                    .unwrap_or_else(|| "—".into());
+                                    // Power supply card
+                                    egui::Frame::new()
+                                        .fill(theme::BG_BASE)
+                                        .stroke(Stroke::new(1.0_f32, theme::BORDER))
+                                        .corner_radius(CornerRadius::same(10))
+                                        .inner_margin(Margin::same(9))
+                                        .show(&mut cols[1], |ui| {
+                                            ui.set_width(ui.available_width());
+                                            ui.vertical_centered(|ui| {
                                                 ui.label(
-                                                    RichText::new(lbl)
+                                                    RichText::new("Power supply")
+                                                        .size(11.0)
+                                                        .color(theme::TEXT_MUTED),
+                                                );
+                                                ui.add_space(2.0);
+                                                if s.battery.present {
+                                                    let cap = s
+                                                        .battery
+                                                        .capacity_percent
+                                                        .map(|v| format!("{v:.0}%"))
+                                                        .unwrap_or_else(|| "—".into());
+                                                    let status_str =
+                                                        s.battery.status.as_deref().unwrap_or("");
+                                                    ui.label(
+                                                        RichText::new(format!(
+                                                            "{cap} {status_str}"
+                                                        ))
                                                         .size(11.0)
                                                         .monospace()
                                                         .strong()
                                                         .color(theme::TEXT_PRIMARY),
-                                                );
-                                            },
-                                        );
-                                    });
-                                    ui.add_space(4.0);
-                                    let (bar, _) = ui.allocate_exact_size(
-                                        vec2(ui.available_width(), 5.0),
-                                        Sense::hover(),
-                                    );
-                                    ui.painter().rect_filled(
-                                        bar,
-                                        CornerRadius::same(3),
-                                        theme::BG_ELEVATED,
-                                    );
-                                    let mut fill_bar = bar;
-                                    fill_bar.set_width(
-                                        bar.width() * (pct as f32 / 100.0).clamp(0.0, 1.0),
-                                    );
-                                    ui.painter().rect_filled(
-                                        fill_bar,
-                                        CornerRadius::same(3),
-                                        theme::ACCENT,
-                                    );
-                                    ui.add_space(4.0);
-                                    ui.vertical_centered(|ui| {
-                                        ui.label(
-                                            RichText::new(format!(
-                                                "{} core · load {:.2}",
-                                                s.cpu.cores, s.cpu.load_avg[0]
-                                            ))
-                                            .size(10.0)
-                                            .monospace()
-                                            .color(theme::TEXT_DIM),
-                                        );
-                                    });
-                                });
-
-                            // RAM card
-                            egui::Frame::new()
-                                .fill(theme::BG_BASE)
-                                .stroke(Stroke::new(1.0_f32, theme::BORDER))
-                                .corner_radius(CornerRadius::same(10))
-                                .inner_margin(Margin::same(9))
-                                .show(&mut cols[1], |ui| {
-                                    ui.set_width(ui.available_width());
-                                    ui.horizontal(|ui| {
-                                        ui.label(
-                                            RichText::new("RAM")
-                                                .size(11.0)
-                                                .color(theme::TEXT_MUTED),
-                                        );
-                                        ui.with_layout(
-                                            Layout::right_to_left(Align::Center),
-                                            |ui| {
-                                                ui.label(
-                                                    RichText::new(format!(
-                                                        "{:.0}%",
-                                                        s.memory.used_percent
-                                                    ))
-                                                    .size(11.0)
-                                                    .monospace()
-                                                    .strong()
-                                                    .color(theme::TEXT_PRIMARY),
-                                                );
-                                            },
-                                        );
-                                    });
-                                    ui.add_space(4.0);
-                                    let (bar, _) = ui.allocate_exact_size(
-                                        vec2(ui.available_width(), 5.0),
-                                        Sense::hover(),
-                                    );
-                                    ui.painter().rect_filled(
-                                        bar,
-                                        CornerRadius::same(3),
-                                        theme::BG_ELEVATED,
-                                    );
-                                    let mut fill_bar = bar;
-                                    fill_bar.set_width(
-                                        bar.width()
-                                            * (s.memory.used_percent as f32 / 100.0)
-                                                .clamp(0.0, 1.0),
-                                    );
-                                    ui.painter().rect_filled(
-                                        fill_bar,
-                                        CornerRadius::same(3),
-                                        theme::AGY,
-                                    );
-                                    ui.add_space(4.0);
-                                    ui.vertical_centered(|ui| {
-                                        ui.label(
-                                            RichText::new(format!(
-                                                "{ram_used:.1} / {ram_tot:.1} GB"
-                                            ))
-                                            .size(10.0)
-                                            .monospace()
-                                            .color(theme::TEXT_DIM),
-                                        );
-                                    });
-                                });
-                        });
-
-                        ui.add_space(8.0);
-
-                        // Row 2: Temperature & Power supply
-                        ui.columns(2, |cols| {
-                            // Temperature card
-                            egui::Frame::new()
-                                .fill(theme::BG_BASE)
-                                .stroke(Stroke::new(1.0_f32, theme::BORDER))
-                                .corner_radius(CornerRadius::same(10))
-                                .inner_margin(Margin::same(9))
-                                .show(&mut cols[0], |ui| {
-                                    ui.set_width(ui.available_width());
-                                    ui.vertical_centered(|ui| {
-                                        ui.label(
-                                            RichText::new("Temperature")
-                                                .size(11.0)
-                                                .color(theme::TEXT_MUTED),
-                                        );
-                                        ui.add_space(2.0);
-                                        ui.horizontal_wrapped(|ui| {
-                                            ui.spacing_mut().item_spacing.x = 5.0;
-                                            let cpu_lbl = s
-                                                .temperatures
-                                                .cpu_c
-                                                .map(|v| format!("CPU {v:.0}°"))
-                                                .unwrap_or_else(|| "CPU —".into());
-                                            let gpu_lbl = s
-                                                .temperatures
-                                                .gpu_c
-                                                .map(|v| format!("GPU {v:.0}°"))
-                                                .unwrap_or_else(|| "GPU —".into());
-                                            let ssd_lbl = s
-                                                .temperatures
-                                                .nvme_c
-                                                .map(|v| format!("SSD {v:.0}°"))
-                                                .unwrap_or_else(|| "SSD —".into());
-                                            ui.label(
-                                                RichText::new(cpu_lbl)
-                                                    .size(10.5)
-                                                    .monospace()
-                                                    .color(temp_color(s.temperatures.cpu_c)),
-                                            );
-                                            ui.label(
-                                                RichText::new(gpu_lbl)
-                                                    .size(10.5)
-                                                    .monospace()
-                                                    .color(temp_color(s.temperatures.gpu_c)),
-                                            );
-                                            ui.label(
-                                                RichText::new(ssd_lbl)
-                                                    .size(10.5)
-                                                    .monospace()
-                                                    .color(temp_color(s.temperatures.nvme_c)),
-                                            );
+                                                    );
+                                                    let ac = if s.battery.ac_online.unwrap_or(false)
+                                                    {
+                                                        "AC connected"
+                                                    } else {
+                                                        "On battery"
+                                                    };
+                                                    ui.label(
+                                                        RichText::new(ac)
+                                                            .size(10.0)
+                                                            .monospace()
+                                                            .color(theme::TEXT_DIM),
+                                                    );
+                                                } else {
+                                                    ui.label(
+                                                        RichText::new("AC direct")
+                                                            .size(11.0)
+                                                            .monospace()
+                                                            .color(theme::TEXT_BODY),
+                                                    );
+                                                }
+                                            });
                                         });
-                                        if let Some(rpm) = s.fan_rpm {
-                                            ui.label(
-                                                RichText::new(format!("{rpm} RPM"))
-                                                    .size(10.0)
-                                                    .monospace()
-                                                    .color(theme::TEXT_DIM),
-                                            );
-                                        }
-                                    });
                                 });
-
-                            // Power supply card
-                            egui::Frame::new()
-                                .fill(theme::BG_BASE)
-                                .stroke(Stroke::new(1.0_f32, theme::BORDER))
-                                .corner_radius(CornerRadius::same(10))
-                                .inner_margin(Margin::same(9))
-                                .show(&mut cols[1], |ui| {
-                                    ui.set_width(ui.available_width());
-                                    ui.vertical_centered(|ui| {
-                                        ui.label(
-                                            RichText::new("Power supply")
-                                                .size(11.0)
-                                                .color(theme::TEXT_MUTED),
-                                        );
-                                        ui.add_space(2.0);
-                                        if s.battery.present {
-                                            let cap = s
-                                                .battery
-                                                .capacity_percent
-                                                .map(|v| format!("{v:.0}%"))
-                                                .unwrap_or_else(|| "—".into());
-                                            let status_str =
-                                                s.battery.status.as_deref().unwrap_or("");
-                                            ui.label(
-                                                RichText::new(format!("{cap} {status_str}"))
-                                                    .size(11.0)
-                                                    .monospace()
-                                                    .strong()
-                                                    .color(theme::TEXT_PRIMARY),
-                                            );
-                                            let ac = if s.battery.ac_online.unwrap_or(false) {
-                                                "AC connected"
-                                            } else {
-                                                "On battery"
-                                            };
-                                            ui.label(
-                                                RichText::new(ac)
-                                                    .size(10.0)
-                                                    .monospace()
-                                                    .color(theme::TEXT_DIM),
-                                            );
-                                        } else {
-                                            ui.label(
-                                                RichText::new("AC direct")
-                                                    .size(11.0)
-                                                    .monospace()
-                                                    .color(theme::TEXT_BODY),
-                                            );
-                                        }
-                                    });
-                                });
+                            } else {
+                                ui.label(
+                                    RichText::new("Reading PC sensors...")
+                                        .size(11.0)
+                                        .monospace()
+                                        .color(theme::TEXT_DIM),
+                                );
+                            }
                         });
-                    } else {
-                        ui.label(
-                            RichText::new("Reading PC sensors...")
-                                .size(11.0)
-                                .monospace()
-                                .color(theme::TEXT_DIM),
-                        );
-                    }
-                });
                 }
                 Some(SettingsSection::Connection) => {
-            // 2. Daemon Connection card (matching APK SetupScreen connection section)
-            egui::Frame::new()
-                .fill(theme::BG_SURFACE)
-                .stroke(Stroke::new(1.0_f32, theme::BORDER))
-                .corner_radius(CornerRadius::same(12))
-                .inner_margin(Margin::same(12))
-                .show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            RichText::new("Daemon Connection")
-                                .size(13.0)
-                                .strong()
-                                .color(theme::TEXT_PRIMARY),
-                        );
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            let (lbl, col) = if app.daemon_online {
-                                ("Online", theme::EMERALD)
-                            } else {
-                                ("Offline", theme::RED)
-                            };
-                            ui.label(
-                                RichText::new(lbl)
-                                    .size(11.0)
-                                    .monospace()
-                                    .strong()
-                                    .color(col),
-                            );
-                        });
-                    });
-
-                    ui.add_space(8.0);
-                    ui.label(
-                        RichText::new("Daemon URL")
-                            .size(10.5)
-                            .color(theme::TEXT_MUTED),
-                    );
+                    // 2. Daemon Connection card (matching APK SetupScreen connection section)
                     egui::Frame::new()
-                        .fill(theme::BG_BASE)
+                        .fill(theme::BG_SURFACE)
                         .stroke(Stroke::new(1.0_f32, theme::BORDER))
-                        .corner_radius(CornerRadius::same(8))
-                        .inner_margin(Margin::symmetric(9, 6))
+                        .corner_radius(CornerRadius::same(12))
+                        .inner_margin(Margin::same(12))
                         .show(ui, |ui| {
                             ui.set_width(ui.available_width());
-                            ui.label(
-                                RichText::new(app.client.base_url())
-                                    .size(11.5)
-                                    .monospace()
-                                    .color(theme::TEXT_BODY),
-                            );
-                        });
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    RichText::new("Daemon Connection")
+                                        .size(13.0)
+                                        .strong()
+                                        .color(theme::TEXT_PRIMARY),
+                                );
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    let (lbl, col) = if app.daemon_online {
+                                        ("Online", theme::EMERALD)
+                                    } else {
+                                        ("Offline", theme::RED)
+                                    };
+                                    ui.label(
+                                        RichText::new(lbl)
+                                            .size(11.0)
+                                            .monospace()
+                                            .strong()
+                                            .color(col),
+                                    );
+                                });
+                            });
 
-                    if let Some(ref root) = app.projects_root {
-                        ui.add_space(6.0);
-                        ui.label(
-                            RichText::new("Projects Root")
-                                .size(10.5)
-                                .color(theme::TEXT_MUTED),
-                        );
-                        egui::Frame::new()
-                            .fill(theme::BG_BASE)
-                            .stroke(Stroke::new(1.0_f32, theme::BORDER))
-                            .corner_radius(CornerRadius::same(8))
-                            .inner_margin(Margin::symmetric(9, 6))
-                            .show(ui, |ui| {
-                                ui.set_width(ui.available_width());
-                                ui.add(
-                                    egui::Label::new(
-                                        RichText::new(shorten_home(root))
+                            ui.add_space(8.0);
+                            ui.label(
+                                RichText::new("Daemon URL")
+                                    .size(10.5)
+                                    .color(theme::TEXT_MUTED),
+                            );
+                            egui::Frame::new()
+                                .fill(theme::BG_BASE)
+                                .stroke(Stroke::new(1.0_f32, theme::BORDER))
+                                .corner_radius(CornerRadius::same(8))
+                                .inner_margin(Margin::symmetric(9, 6))
+                                .show(ui, |ui| {
+                                    ui.set_width(ui.available_width());
+                                    ui.label(
+                                        RichText::new(app.client.base_url())
                                             .size(11.5)
                                             .monospace()
                                             .color(theme::TEXT_BODY),
-                                    )
-                                    .truncate(),
-                                );
-                            });
-                    }
-
-                    if let Some((ok, ref msg)) = app.right_sidebar.connection_status {
-                        ui.add_space(8.0);
-                        let (bg, border, fg) = if ok {
-                            (
-                                Color32::from_rgba_unmultiplied(52, 211, 153, 22),
-                                Color32::from_rgba_unmultiplied(52, 211, 153, 65),
-                                theme::EMERALD_SOFT,
-                            )
-                        } else {
-                            (
-                                Color32::from_rgba_unmultiplied(248, 113, 113, 22),
-                                Color32::from_rgba_unmultiplied(248, 113, 113, 65),
-                                theme::RED,
-                            )
-                        };
-                        egui::Frame::new()
-                            .fill(bg)
-                            .stroke(Stroke::new(1.0_f32, border))
-                            .corner_radius(CornerRadius::same(8))
-                            .inner_margin(Margin::symmetric(9, 6))
-                            .show(ui, |ui| {
-                                ui.set_width(ui.available_width());
-                                ui.vertical_centered(|ui| {
-                                    ui.label(RichText::new(msg).size(11.0).color(fg));
-                                });
-                            });
-                    }
-
-                    ui.add_space(8.0);
-                    let testing = app.right_sidebar.testing_connection;
-                    let test_btn = egui::Frame::new()
-                        .fill(if testing {
-                            theme::ACCENT_HOVER
-                        } else {
-                            theme::ACCENT
-                        })
-                        .corner_radius(CornerRadius::same(10))
-                        .inner_margin(Margin::symmetric(12, 8))
-                        .show(ui, |ui| {
-                            ui.set_width(ui.available_width());
-                            ui.vertical_centered(|ui| {
-                                ui.label(
-                                    RichText::new(if testing {
-                                        "Checking..."
-                                    } else {
-                                        "Test connection"
-                                    })
-                                    .size(12.0)
-                                    .strong()
-                                    .color(Color32::WHITE),
-                                );
-                            });
-                        })
-                        .response
-                        .interact(Sense::click());
-                    if test_btn.hovered() {
-                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                    }
-                    if test_btn.clicked() && !testing {
-                        do_test_conn = true;
-                    }
-                });
-                }
-                Some(SettingsSection::Notifications) => {
-            // 3. Notifications card (matching APK SetupScreen Notifications card)
-            egui::Frame::new()
-                .fill(theme::BG_SURFACE)
-                .stroke(Stroke::new(1.0_f32, theme::BORDER))
-                .corner_radius(CornerRadius::same(12))
-                .inner_margin(Margin::same(12))
-                .show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    let unread_count = app.unread_notifications.len();
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            RichText::new("Notifications")
-                                .size(13.0)
-                                .strong()
-                                .color(theme::TEXT_PRIMARY),
-                        );
-                        ui.label(
-                            RichText::new(if unread_count == 0 {
-                                "(0 unread)".to_string()
-                            } else {
-                                format!("({unread_count} unread)")
-                            })
-                            .size(10.5)
-                            .monospace()
-                            .color(if unread_count > 0 {
-                                theme::CLAUDE
-                            } else {
-                                theme::TEXT_DIM
-                            }),
-                        );
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            let test_notif_btn = egui::Frame::new()
-                                .fill(theme::BG_ELEVATED)
-                                .stroke(Stroke::new(1.0_f32, theme::BORDER_STRONG))
-                                .corner_radius(CornerRadius::same(8))
-                                .inner_margin(Margin::symmetric(9, 4))
-                                .show(ui, |ui| {
-                                    ui.label(
-                                        RichText::new("Test").size(11.0).color(theme::TEXT_BODY),
                                     );
+                                });
+
+                            if let Some(ref root) = app.projects_root {
+                                ui.add_space(6.0);
+                                ui.label(
+                                    RichText::new("Projects Root")
+                                        .size(10.5)
+                                        .color(theme::TEXT_MUTED),
+                                );
+                                egui::Frame::new()
+                                    .fill(theme::BG_BASE)
+                                    .stroke(Stroke::new(1.0_f32, theme::BORDER))
+                                    .corner_radius(CornerRadius::same(8))
+                                    .inner_margin(Margin::symmetric(9, 6))
+                                    .show(ui, |ui| {
+                                        ui.set_width(ui.available_width());
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(shorten_home(root))
+                                                    .size(11.5)
+                                                    .monospace()
+                                                    .color(theme::TEXT_BODY),
+                                            )
+                                            .truncate(),
+                                        );
+                                    });
+                            }
+
+                            if let Some((ok, ref msg)) = app.right_sidebar.connection_status {
+                                ui.add_space(8.0);
+                                let (bg, border, fg) = if ok {
+                                    (
+                                        Color32::from_rgba_unmultiplied(52, 211, 153, 22),
+                                        Color32::from_rgba_unmultiplied(52, 211, 153, 65),
+                                        theme::EMERALD_SOFT,
+                                    )
+                                } else {
+                                    (
+                                        Color32::from_rgba_unmultiplied(248, 113, 113, 22),
+                                        Color32::from_rgba_unmultiplied(248, 113, 113, 65),
+                                        theme::RED,
+                                    )
+                                };
+                                egui::Frame::new()
+                                    .fill(bg)
+                                    .stroke(Stroke::new(1.0_f32, border))
+                                    .corner_radius(CornerRadius::same(8))
+                                    .inner_margin(Margin::symmetric(9, 6))
+                                    .show(ui, |ui| {
+                                        ui.set_width(ui.available_width());
+                                        ui.vertical_centered(|ui| {
+                                            ui.label(RichText::new(msg).size(11.0).color(fg));
+                                        });
+                                    });
+                            }
+
+                            ui.add_space(8.0);
+                            let testing = app.right_sidebar.testing_connection;
+                            let test_btn = egui::Frame::new()
+                                .fill(if testing {
+                                    theme::ACCENT_HOVER
+                                } else {
+                                    theme::ACCENT
+                                })
+                                .corner_radius(CornerRadius::same(10))
+                                .inner_margin(Margin::symmetric(12, 8))
+                                .show(ui, |ui| {
+                                    ui.set_width(ui.available_width());
+                                    ui.vertical_centered(|ui| {
+                                        ui.label(
+                                            RichText::new(if testing {
+                                                "Checking..."
+                                            } else {
+                                                "Test connection"
+                                            })
+                                            .size(12.0)
+                                            .strong()
+                                            .color(Color32::WHITE),
+                                        );
+                                    });
                                 })
                                 .response
                                 .interact(Sense::click());
-                            if test_notif_btn.hovered() {
+                            if test_btn.hovered() {
                                 ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                             }
-                            if test_notif_btn.clicked() {
-                                do_test_notif = true;
-                            }
-
-                            if unread_count > 0 {
-                                let mark_btn = egui::Frame::new()
-                                    .fill(theme::BG_ELEVATED)
-                                    .stroke(Stroke::new(1.0_f32, theme::BORDER_STRONG))
-                                    .corner_radius(CornerRadius::same(8))
-                                    .inner_margin(Margin::symmetric(8, 4))
-                                    .show(ui, |ui| {
-                                        ui.label(
-                                            RichText::new("Mark read")
-                                                .size(10.5)
-                                                .color(theme::TEXT_MUTED),
-                                        );
-                                    })
-                                    .response
-                                    .interact(Sense::click());
-                                if mark_btn.hovered() {
-                                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                                }
-                                if mark_btn.clicked() {
-                                    do_mark_all_read = true;
-                                }
+                            if test_btn.clicked() && !testing {
+                                do_test_conn = true;
                             }
                         });
-                    });
+                }
+                Some(SettingsSection::Notifications) => {
+                    // 3. Notifications card (matching APK SetupScreen Notifications card)
+                    egui::Frame::new()
+                        .fill(theme::BG_SURFACE)
+                        .stroke(Stroke::new(1.0_f32, theme::BORDER))
+                        .corner_radius(CornerRadius::same(12))
+                        .inner_margin(Margin::same(12))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            let unread_count = app.unread_notifications.len();
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    RichText::new("Notifications")
+                                        .size(13.0)
+                                        .strong()
+                                        .color(theme::TEXT_PRIMARY),
+                                );
+                                ui.label(
+                                    RichText::new(if unread_count == 0 {
+                                        "(0 unread)".to_string()
+                                    } else {
+                                        format!("({unread_count} unread)")
+                                    })
+                                    .size(10.5)
+                                    .monospace()
+                                    .color(
+                                        if unread_count > 0 {
+                                            theme::CLAUDE
+                                        } else {
+                                            theme::TEXT_DIM
+                                        },
+                                    ),
+                                );
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    let test_notif_btn = egui::Frame::new()
+                                        .fill(theme::BG_ELEVATED)
+                                        .stroke(Stroke::new(1.0_f32, theme::BORDER_STRONG))
+                                        .corner_radius(CornerRadius::same(8))
+                                        .inner_margin(Margin::symmetric(9, 4))
+                                        .show(ui, |ui| {
+                                            ui.label(
+                                                RichText::new("Test")
+                                                    .size(11.0)
+                                                    .color(theme::TEXT_BODY),
+                                            );
+                                        })
+                                        .response
+                                        .interact(Sense::click());
+                                    if test_notif_btn.hovered() {
+                                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                                    }
+                                    if test_notif_btn.clicked() {
+                                        do_test_notif = true;
+                                    }
 
-                    if let Some((ok, ref msg)) = app.right_sidebar.notif_status {
-                        ui.add_space(4.0);
-                        ui.label(RichText::new(msg).size(11.0).color(if ok {
-                            theme::EMERALD_SOFT
-                        } else {
-                            theme::RED
-                        }));
-                    }
+                                    if unread_count > 0 {
+                                        let mark_btn = egui::Frame::new()
+                                            .fill(theme::BG_ELEVATED)
+                                            .stroke(Stroke::new(1.0_f32, theme::BORDER_STRONG))
+                                            .corner_radius(CornerRadius::same(8))
+                                            .inner_margin(Margin::symmetric(8, 4))
+                                            .show(ui, |ui| {
+                                                ui.label(
+                                                    RichText::new("Mark read")
+                                                        .size(10.5)
+                                                        .color(theme::TEXT_MUTED),
+                                                );
+                                            })
+                                            .response
+                                            .interact(Sense::click());
+                                        if mark_btn.hovered() {
+                                            ui.ctx()
+                                                .set_cursor_icon(egui::CursorIcon::PointingHand);
+                                        }
+                                        if mark_btn.clicked() {
+                                            do_mark_all_read = true;
+                                        }
+                                    }
+                                });
+                            });
 
-                    ui.add_space(4.0);
-                    ui.label(
+                            if let Some((ok, ref msg)) = app.right_sidebar.notif_status {
+                                ui.add_space(4.0);
+                                ui.label(RichText::new(msg).size(11.0).color(if ok {
+                                    theme::EMERALD_SOFT
+                                } else {
+                                    theme::RED
+                                }));
+                            }
+
+                            ui.add_space(4.0);
+                            ui.label(
                         RichText::new(
                             "Desktop notifications synced with the Helm APK via notify-send.",
                         )
                         .size(10.5)
                         .color(theme::TEXT_DIM),
                     );
-                });
+                        });
                 }
                 Some(SettingsSection::App) => {
-            // 4. Strumenti rapidi card
-            egui::Frame::new()
-                .fill(theme::BG_SURFACE)
-                .stroke(Stroke::new(1.0_f32, theme::BORDER))
-                .corner_radius(CornerRadius::same(12))
-                .inner_margin(Margin::same(12))
-                .show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.label(
-                        RichText::new("Strumenti")
-                            .size(13.0)
-                            .strong()
-                            .color(theme::TEXT_PRIMARY),
-                    );
-                    ui.add_space(8.0);
-                    ui.horizontal_wrapped(|ui| {
-                        ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+                    // 4. Strumenti rapidi card
+                    egui::Frame::new()
+                        .fill(theme::BG_SURFACE)
+                        .stroke(Stroke::new(1.0_f32, theme::BORDER))
+                        .corner_radius(CornerRadius::same(12))
+                        .inner_margin(Margin::same(12))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.label(
+                                RichText::new("Strumenti")
+                                    .size(13.0)
+                                    .strong()
+                                    .color(theme::TEXT_PRIMARY),
+                            );
+                            ui.add_space(8.0);
+                            ui.horizontal_wrapped(|ui| {
+                                ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
 
-                        let mcp_btn = egui::Frame::new()
-                            .fill(theme::BG_ELEVATED)
-                            .stroke(Stroke::new(1.0_f32, theme::BORDER_STRONG))
-                            .corner_radius(CornerRadius::same(8))
-                            .inner_margin(Margin::symmetric(10, 5))
-                            .show(ui, |ui| {
-                                ui.label(
-                                    RichText::new("MCP & Plugins")
-                                        .size(11.5)
-                                        .color(theme::TEXT_BODY),
-                                );
-                            })
-                            .response
-                            .interact(Sense::click());
-                        if mcp_btn.hovered() {
-                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                        }
-                        if mcp_btn.clicked() {
-                            open_ext_agent = Some(
-                                app.active_session
-                                    .as_ref()
-                                    .map(|s| s.agent)
-                                    .unwrap_or(app.home_agent),
+                                let mcp_btn = egui::Frame::new()
+                                    .fill(theme::BG_ELEVATED)
+                                    .stroke(Stroke::new(1.0_f32, theme::BORDER_STRONG))
+                                    .corner_radius(CornerRadius::same(8))
+                                    .inner_margin(Margin::symmetric(10, 5))
+                                    .show(ui, |ui| {
+                                        ui.label(
+                                            RichText::new("MCP & Plugins")
+                                                .size(11.5)
+                                                .color(theme::TEXT_BODY),
+                                        );
+                                    })
+                                    .response
+                                    .interact(Sense::click());
+                                if mcp_btn.hovered() {
+                                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                                }
+                                if mcp_btn.clicked() {
+                                    open_ext_agent = Some(
+                                        app.active_session
+                                            .as_ref()
+                                            .map(|s| s.agent)
+                                            .unwrap_or(app.home_agent),
+                                    );
+                                }
+
+                                let quota_btn = egui::Frame::new()
+                                    .fill(theme::BG_ELEVATED)
+                                    .stroke(Stroke::new(1.0_f32, theme::BORDER_STRONG))
+                                    .corner_radius(CornerRadius::same(8))
+                                    .inner_margin(Margin::symmetric(10, 5))
+                                    .show(ui, |ui| {
+                                        ui.label(
+                                            RichText::new("Quota")
+                                                .size(11.5)
+                                                .color(theme::TEXT_BODY),
+                                        );
+                                    })
+                                    .response
+                                    .interact(Sense::click());
+                                if quota_btn.hovered() {
+                                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                                }
+                                if quota_btn.clicked() {
+                                    open_next = Some(Modal::QuotaDetail);
+                                }
+
+                                let help_btn = egui::Frame::new()
+                                    .fill(theme::BG_ELEVATED)
+                                    .stroke(Stroke::new(1.0_f32, theme::BORDER_STRONG))
+                                    .corner_radius(CornerRadius::same(8))
+                                    .inner_margin(Margin::symmetric(10, 5))
+                                    .show(ui, |ui| {
+                                        ui.label(
+                                            RichText::new("Shortcuts")
+                                                .size(11.5)
+                                                .color(theme::TEXT_BODY),
+                                        );
+                                    })
+                                    .response
+                                    .interact(Sense::click());
+                                if help_btn.hovered() {
+                                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                                }
+                                if help_btn.clicked() {
+                                    open_next = Some(Modal::Help);
+                                }
+                            });
+                        });
+
+                    // Footer: Version Info (matching APK SetupScreen)
+                    ui.add_space(12.0);
+                    ui.vertical_centered(|ui| {
+                        ui.label(
+                            RichText::new(format!("Helm Desktop v{}", env!("CARGO_PKG_VERSION")))
+                                .size(10.5)
+                                .monospace()
+                                .color(theme::TEXT_DIM),
+                        );
+                        if let Some(ref v) = app.daemon_version {
+                            ui.label(
+                                RichText::new(format!("Daemon v{v}"))
+                                    .size(10.5)
+                                    .monospace()
+                                    .color(theme::TEXT_DIM),
                             );
                         }
-
-                        let quota_btn = egui::Frame::new()
-                            .fill(theme::BG_ELEVATED)
-                            .stroke(Stroke::new(1.0_f32, theme::BORDER_STRONG))
-                            .corner_radius(CornerRadius::same(8))
-                            .inner_margin(Margin::symmetric(10, 5))
-                            .show(ui, |ui| {
-                                ui.label(RichText::new("Quota").size(11.5).color(theme::TEXT_BODY));
-                            })
-                            .response
-                            .interact(Sense::click());
-                        if quota_btn.hovered() {
-                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                        }
-                        if quota_btn.clicked() {
-                            open_next = Some(Modal::QuotaDetail);
-                        }
-
-                        let help_btn = egui::Frame::new()
-                            .fill(theme::BG_ELEVATED)
-                            .stroke(Stroke::new(1.0_f32, theme::BORDER_STRONG))
-                            .corner_radius(CornerRadius::same(8))
-                            .inner_margin(Margin::symmetric(10, 5))
-                            .show(ui, |ui| {
-                                ui.label(
-                                    RichText::new("Shortcuts")
-                                        .size(11.5)
-                                        .color(theme::TEXT_BODY),
-                                );
-                            })
-                            .response
-                            .interact(Sense::click());
-                        if help_btn.hovered() {
-                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                        }
-                        if help_btn.clicked() {
-                            open_next = Some(Modal::Help);
-                        }
                     });
-                });
-
-            // Footer: Version Info (matching APK SetupScreen)
-            ui.add_space(12.0);
-            ui.vertical_centered(|ui| {
-                ui.label(
-                    RichText::new(format!("Helm Desktop v{}", env!("CARGO_PKG_VERSION")))
-                        .size(10.5)
-                        .monospace()
-                        .color(theme::TEXT_DIM),
-                );
-                if let Some(ref v) = app.daemon_version {
-                    ui.label(
-                        RichText::new(format!("Daemon v{v}"))
-                            .size(10.5)
-                            .monospace()
-                            .color(theme::TEXT_DIM),
-                    );
-                }
-            });
-            ui.add_space(8.0);
+                    ui.add_space(8.0);
                 }
             }
         });
@@ -10140,7 +10171,7 @@ fn draw_right_sidebar(app: &mut HelmApp, ui: &mut Ui) {
         app.fetch_system();
     }
     if do_refresh_models {
-        app.fetch_settings_models();
+        app.fetch_settings_models(true);
         app.fetch_quota(true);
     }
     if do_test_conn {
