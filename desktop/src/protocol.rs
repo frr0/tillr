@@ -159,6 +159,31 @@ pub struct ConversationSummary {
     pub updated_at: String,
     #[serde(default)]
     pub running: bool,
+    /// Number of background subagents currently running in this chat.
+    #[serde(default)]
+    pub running_subagents: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SubagentStatus {
+    Running,
+    Done,
+    Error,
+}
+
+/// A background agent started by the main agent of a session.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SubagentInfo {
+    pub id: String,
+    pub name: String,
+    pub status: SubagentStatus,
+    #[serde(default)]
+    pub activity: Option<String>,
+    pub started_at: String,
+    #[serde(default)]
+    pub ended_at: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -308,6 +333,9 @@ pub enum StreamEventPayload {
     StatusChange { status: SessionStatus },
     #[serde(rename = "queue_updated")]
     QueueUpdated { queue: Vec<QueuedMessageItem> },
+    /// Full list of subagents, replacing the previous one; empty clears it.
+    #[serde(rename = "subagents_updated")]
+    SubagentsUpdated { subagents: Vec<SubagentInfo> },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -366,6 +394,8 @@ pub struct CreateSessionResponse {
     pub enabled_mcps: Option<Vec<String>>,
     #[serde(default)]
     pub queued_messages: Option<Vec<QueuedMessageItem>>,
+    #[serde(default)]
+    pub subagents: Option<Vec<SubagentInfo>>,
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -653,6 +683,43 @@ pub struct OpenObsidianResponse {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn subagents_updated_event_parses_with_and_without_optionals() {
+        let json = r#"{"seq":3,"timestamp":"t","event":{"type":"subagents_updated","subagents":[
+            {"id":"a","name":"Explore","status":"running","activity":"Running cargo build","startedAt":"2026-01-01T00:00:00Z"},
+            {"id":"b","name":"Fix","status":"error","startedAt":"2026-01-01T00:00:00Z","endedAt":"2026-01-01T00:01:00Z"}]}}"#;
+        let ev: SequencedEvent = serde_json::from_str(json).unwrap();
+        match ev.event {
+            StreamEventPayload::SubagentsUpdated { subagents } => {
+                assert_eq!(subagents.len(), 2);
+                assert_eq!(subagents[0].status, SubagentStatus::Running);
+                assert_eq!(
+                    subagents[0].activity.as_deref(),
+                    Some("Running cargo build")
+                );
+                assert!(subagents[0].ended_at.is_none());
+                assert_eq!(subagents[1].status, SubagentStatus::Error);
+                assert!(subagents[1].activity.is_none());
+                assert!(subagents[1].ended_at.is_some());
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+
+    #[test]
+    fn conversation_summary_running_subagents_defaults_to_zero() {
+        let a: ConversationSummary = serde_json::from_str(
+            r#"{"id":"1","agent":"claude","title":"t","cwd":"/x","updatedAt":"u","running":true,"runningSubagents":2}"#,
+        )
+        .unwrap();
+        assert_eq!(a.running_subagents, 2);
+        let b: ConversationSummary = serde_json::from_str(
+            r#"{"id":"1","agent":"claude","title":"t","cwd":"/x","updatedAt":"u"}"#,
+        )
+        .unwrap();
+        assert_eq!(b.running_subagents, 0);
+    }
+
     use super::*;
 
     #[test]

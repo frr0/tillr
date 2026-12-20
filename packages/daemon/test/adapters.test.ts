@@ -384,6 +384,26 @@ readline.createInterface({ input: process.stdin }).on('line', async () => {
     expect(events.some((e) => e.type === 'tool_use' && e.id === 'sub')).toBe(true);
   });
 
+  it('reports background subagents and clears them when the process exits', async () => {
+    const agent = { task_id: 'a1', task_type: 'local_agent', description: 'Scan repo' };
+    const { events } = await playClaude(
+      'fake-claude-subagents.mjs',
+      [
+        [0, { type: 'system', subtype: 'task_started', session_id: 'c', ...agent }],
+        [0, { type: 'system', subtype: 'task_started', session_id: 'c', task_id: 'sh', task_type: 'local_bash' }],
+        [0, tasks('local_agent', 'local_bash')],
+        [0, say('Started.')],
+        [0, tasks()],
+        [0, result],
+      ],
+      true,
+    );
+    const lists = events.flatMap((e) => (e.type === 'subagents_updated' ? [e.subagents] : []));
+    expect(lists[0]).toMatchObject([{ id: 'a1', name: 'Scan repo', status: 'running' }]);
+    expect(lists.at(-1)).toEqual([]);
+    expect(events.filter((e) => e.type === 'session_started')).toHaveLength(0);
+  });
+
   it('does not wait for background shells', async () => {
     const { text } = await playClaude('fake-claude-shell.mjs', [
       [0, tasks('local_bash')],

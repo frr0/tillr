@@ -9,6 +9,7 @@ import type {
   ImageAttachment,
   InterruptSendResponse,
   QueuedMessage,
+  SubagentInfo,
   RemoveQueuedResponse,
   SequencedEvent,
   SessionSettingsResponse,
@@ -51,6 +52,7 @@ interface ManagedSession {
   process: AgentProcess | null;
   events: BufferedEvent[];
   queue: QueuedMessage[];
+  subagents: SubagentInfo[];
   nextSeq: number;
   currentTurnStartSeq: number;
   lastAssistantText: string;
@@ -193,6 +195,7 @@ export class SessionManager {
             safeMode: existing.safeMode,
             enabledMcps: existing.enabledMcps,
             queuedMessages: this.cloneQueue(existing),
+            subagents: existing.subagents.map((a) => ({ ...a })),
           };
         }
       }
@@ -217,6 +220,7 @@ export class SessionManager {
       process: null,
       events: [],
       queue: [],
+      subagents: [],
       nextSeq: 1,
       currentTurnStartSeq: 1,
       lastAssistantText: '',
@@ -242,6 +246,7 @@ export class SessionManager {
       safeMode: session.safeMode,
       enabledMcps: session.enabledMcps,
       queuedMessages: [],
+      subagents: [],
     };
   }
 
@@ -277,6 +282,9 @@ export class SessionManager {
         // user_message, so a client reopening now replays from there without duplicating history.
         if (ev.status === session.status) return;
         session.status = ev.status;
+      }
+      if (ev.type === 'subagents_updated') {
+        session.subagents = ev.subagents.map((a) => ({ ...a }));
       }
       if (ev.type === 'session_started' && ev.conversationId) {
         session.conversationId = ev.conversationId;
@@ -316,6 +324,7 @@ export class SessionManager {
       }
       if (session.process === proc) {
         session.process = null;
+        this.clearSubagents(session);
         // A replaced process may exit late; it must not end the new process's turn.
         if (session.status === 'running') {
           session.status = 'idle';
@@ -377,6 +386,12 @@ export class SessionManager {
         });
       }
     } else {
+      if (event.type === 'subagents_updated') {
+        // Each event carries the full list: only the latest one is worth replaying, and
+        // progress updates must not evict real chat history from the bounded buffer.
+        const idx = session.events.findIndex((e) => e.event.event.type === 'subagents_updated');
+        if (idx >= 0) session.events.splice(idx, 1);
+      }
       session.events.push({ firstSeq: seqEvent.seq, event: seqEvent });
     }
     this.trimBuffer(session);
@@ -399,6 +414,13 @@ export class SessionManager {
         }
       }
     }
+  }
+
+  /** No process means no running agent: empties the list and tells clients if it was not empty. */
+  private clearSubagents(session: ManagedSession): void {
+    if (session.subagents.length === 0) return;
+    session.subagents = [];
+    this.pushEvent(session, { type: 'subagents_updated', subagents: [] });
   }
 
   private cloneQueue(session: ManagedSession): QueuedMessage[] {
@@ -571,6 +593,7 @@ export class SessionManager {
         this.retired.add(session.process);
         session.process.kill();
         session.process = null;
+        this.clearSubagents(session);
       }
     }
     return { model, chrome, effort, disableSkills, safeMode, enabledMcps };
@@ -587,6 +610,7 @@ export class SessionManager {
     this.retired.add(targetProc);
     session.process = null;
     targetProc.cancel();
+    this.clearSubagents(session);
     session.status = 'idle';
     this.pushEvent(session, { type: 'status_change', status: 'idle' });
 
@@ -650,6 +674,17 @@ export class SessionManager {
       }
     }
     return ids;
+  }
+
+  /** Number of running background subagents per conversation id (only non-zero counts). */
+  getRunningSubagentCounts(): Map<string, number> {
+    const counts = new Map<string, number>();
+    for (const s of this.sessions.values()) {
+      if (!s.conversationId) continue;
+      const n = s.subagents.filter((a) => a.status === 'running').length;
+      if (n > 0) counts.set(s.conversationId, (counts.get(s.conversationId) ?? 0) + n);
+    }
+    return counts;
   }
 
   shutdownAll(): void {

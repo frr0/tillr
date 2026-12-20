@@ -10,6 +10,7 @@ import type {
   NotificationItem,
   ProjectInfo,
   QueuedMessage,
+  SubagentInfo,
   QuotaResponse,
 } from '@shellgui/shared';
 import { ShellGuiClient, type ConnectionConfig } from './api/client';
@@ -38,6 +39,7 @@ interface ActiveChat {
   initialMessages: ChatMessage[];
   initialSinceSeq: number;
   initialQueuedMessages?: QueuedMessage[];
+  initialSubagents?: SubagentInfo[];
   model?: string;
   chrome?: boolean;
   effort?: EffortLevel;
@@ -243,6 +245,7 @@ export function App() {
             initialMessages: history,
             initialSinceSeq: session.resumeFromSeq ?? 0,
             initialQueuedMessages: session.queuedMessages,
+            initialSubagents: session.subagents,
             model: session.model,
             chrome: session.chrome,
             effort: session.effort,
@@ -459,6 +462,7 @@ export function App() {
         initialMessages: history,
         initialSinceSeq: session.resumeFromSeq ?? 0,
         initialQueuedMessages: session.queuedMessages,
+            initialSubagents: session.subagents,
         model: session.model,
         chrome: session.chrome,
         effort: session.effort,
@@ -515,6 +519,7 @@ export function App() {
           initialMessages={activeChat.initialMessages}
           initialSinceSeq={activeChat.initialSinceSeq}
           initialQueuedMessages={activeChat.initialQueuedMessages}
+          initialSubagents={activeChat.initialSubagents}
           initialModel={activeChat.model}
           initialChrome={activeChat.chrome}
           initialEffort={activeChat.effort}

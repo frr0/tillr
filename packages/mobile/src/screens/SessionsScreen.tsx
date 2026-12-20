@@ -241,10 +241,12 @@ export function SessionsScreen({
                       className="w-2 h-2 rounded-full bg-[#d97757] shadow-sm shadow-[#d97757]/60"
                     />
                   )}
-                  {conv.running ? (
+                  {conv.running || conv.runningSubagents ? (
                     <span className="inline-flex items-center gap-1.5 text-[11px] text-emerald-400 font-medium">
                       <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
-                      Running
+                      {conv.runningSubagents
+                        ? `Running, ${conv.runningSubagents} ${conv.runningSubagents === 1 ? 'subagent' : 'subagents'}`
+                        : 'Running'}
                     </span>
                   ) : (
                     <span className="text-[11px] text-zinc-500">{formatRelativeTime(conv.updatedAt)}</span>
