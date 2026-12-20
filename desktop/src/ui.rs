@@ -2775,6 +2775,12 @@ fn draw_tool_call_card(
     }
 }
 
+/// Width of the composer card: the full column, never narrower than 180px.
+/// The New Chat button lives inside the card, so it no longer reserves width.
+fn composer_card_width(col_w: f32) -> f32 {
+    col_w.max(180.0)
+}
+
 fn draw_composer(app: &mut HelmApp, ui: &mut Ui) {
     let is_running = app
         .active_session
@@ -2787,10 +2793,8 @@ fn draw_composer(app: &mut HelmApp, ui: &mut Ui) {
 
     let avail_w = (ui.available_width() - 10.0).max(240.0);
     let col_w = avail_w.min(MAX_CHAT_COL_W);
-    let new_btn_w = 34.0;
-    let row_gap = 8.0;
-    let card_w = (col_w - new_btn_w - row_gap).max(180.0);
-    let row_w = card_w + row_gap + new_btn_w;
+    let card_w = composer_card_width(col_w);
+    let row_w = card_w;
     let side_pad = ((avail_w - row_w) * 0.5).max(0.0);
 
     ui.horizontal(|ui| {
@@ -3226,9 +3230,7 @@ fn draw_composer(app: &mut HelmApp, ui: &mut Ui) {
                 .clamp(34.0, MAX_COMPOSER_H);
 
             ui.with_layout(Layout::left_to_right(Align::TOP), |ui| {
-                ui.spacing_mut().item_spacing.x = row_gap;
-                let row_top = ui.cursor().top();
-                let mut send_btn_top: Option<f32> = None;
+                ui.spacing_mut().item_spacing.x = 0.0;
 
                 // Sleek floating composer card (Helm APK rounded-3xl pill)
                 ui.allocate_ui_with_layout(
@@ -3270,6 +3272,21 @@ fn draw_composer(app: &mut HelmApp, ui: &mut Ui) {
                                     Layout::left_to_right(row_align),
                                     |ui| {
                                         ui.spacing_mut().item_spacing.x = 8.0;
+
+                                        // New Chat lives inside the card, left of attach.
+                                        if icons::icon_button(
+                                            ui,
+                                            28.0,
+                                            theme::BG_ELEVATED,
+                                            "New Chat (n / Ctrl+N)",
+                                            icons::paint_plus,
+                                            theme::TEXT_MUTED,
+                                            theme::TEXT_PRIMARY,
+                                        )
+                                        .clicked()
+                                        {
+                                            app.go_home();
+                                        }
 
                                         if icons::icon_button(
                                             ui,
@@ -3470,7 +3487,6 @@ fn draw_composer(app: &mut HelmApp, ui: &mut Ui) {
                                             Vec2::splat(34.0),
                                             Sense::click(),
                                         );
-                                        send_btn_top = Some(btn_rect.top());
                                         if is_running {
                                             if btn_resp.hovered() {
                                                 ui.ctx().set_cursor_icon(
@@ -3545,34 +3561,6 @@ fn draw_composer(app: &mut HelmApp, ui: &mut Ui) {
                             });
                     },
                 );
-
-                // "+" New Chat circular CTA button (matches 34x34 Send/Stop button, aligned with it)
-                let top_offset = send_btn_top.map(|y| (y - row_top).max(0.0)).unwrap_or(8.0);
-                ui.vertical(|ui| {
-                    ui.spacing_mut().item_spacing.y = 0.0;
-                    if top_offset > 0.0 {
-                        ui.add_space(top_offset);
-                    }
-                    let (new_rect, new_resp) =
-                        ui.allocate_exact_size(Vec2::splat(new_btn_w), Sense::click());
-                    let p = ui.painter();
-                    p.rect_filled(
-                        new_rect,
-                        CornerRadius::same(theme::RADIUS_PILL),
-                        if new_resp.hovered() {
-                            theme::ACCENT_HOVER
-                        } else {
-                            theme::ACCENT
-                        },
-                    );
-                    icons::paint_plus(p, new_rect.shrink(9.0), Color32::WHITE);
-                    if new_resp.hovered() {
-                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                    }
-                    if new_resp.on_hover_text("New Chat (n / Ctrl+N)").clicked() {
-                        app.go_home();
-                    }
-                });
             });
         },
         );
@@ -9843,6 +9831,12 @@ fn draw_right_sidebar(app: &mut HelmApp, ui: &mut Ui) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn composer_card_takes_full_column_width() {
+        assert_eq!(super::composer_card_width(700.0), 700.0);
+        assert_eq!(super::composer_card_width(100.0), 180.0);
+    }
+
     #[test]
     fn subagents_label_singular_and_plural() {
         assert_eq!(super::subagents_label(1), "1 subagent working");
