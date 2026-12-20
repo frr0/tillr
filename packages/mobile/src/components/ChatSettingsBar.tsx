@@ -24,7 +24,7 @@ import { derivePreset, OptionsSheet, type McpMode } from './OptionsSheet';
 export { COMMAND_GROUPS, CommandsSheet, QUICK_COMMANDS, type QuickCommand };
 
 const CHIP =
-  'rounded-full h-9 inline-flex items-center gap-1 px-2.5 text-xs font-medium transition-colors shrink-0';
+  'rounded-full h-9 inline-flex items-center gap-1 px-2 text-xs font-medium transition-colors';
 
 type SettingsSheet = 'models' | 'options' | 'commands';
 
@@ -247,13 +247,13 @@ export function ChatSettingsBar({
       : 'Options';
 
   return (
-    <div className="flex flex-wrap items-center gap-x-1 gap-y-0.5">
+    <div className="flex flex-nowrap items-center gap-1 min-w-0">
       {projectName && (
         <span
           title={projectName}
-          className={`${CHIP} max-w-[8rem] min-w-0 text-zinc-300`}
+          className={`${CHIP} max-w-[7.5rem] min-w-0 shrink text-zinc-300`}
         >
-          <Folder className="w-3.5 h-3.5 text-[#d97757] shrink-0" />
+          <Folder className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
           <span className="truncate">{projectName}</span>
         </span>
       )}
@@ -261,7 +261,7 @@ export function ChatSettingsBar({
         role="img"
         aria-label={`Agent: ${agent}`}
         title={agentMeta(agent).label}
-        className={`w-9 h-9 inline-flex items-center justify-center shrink-0 rounded-full ${agentMeta(agent).chipActive}`}
+        className="w-8 h-9 inline-flex items-center justify-center shrink-0 rounded-full text-zinc-100"
       >
         <AgentIcon agent={agent} className="w-3.5 h-3.5" />
       </span>
@@ -271,14 +271,14 @@ export function ChatSettingsBar({
         onClick={openModels}
         disabled={locked}
         aria-label={`Model: ${modelLabel}`}
-        className={`${CHIP} max-w-[9rem] disabled:opacity-50 ${
+        className={`${CHIP} min-w-0 shrink max-w-[8rem] disabled:opacity-50 ${
           model
-            ? 'bg-[#d97757]/12 text-[#f4f3ee]'
+            ? 'bg-white/[0.1] text-[#f4f4f5]'
             : 'text-zinc-400 hover:bg-white/[0.06] hover:text-zinc-100'
         }`}
       >
         <span className="truncate">{modelLabel}</span>
-        <ChevronDown className="w-3.5 h-3.5 shrink-0 text-zinc-500" />
+        <ChevronDown className="w-3 h-3 shrink-0 text-zinc-500" />
       </button>
 
       <button
@@ -286,16 +286,16 @@ export function ChatSettingsBar({
         onClick={() => void openOptions()}
         disabled={locked}
         aria-label={optionsAriaLabel}
-        className={`${CHIP} disabled:opacity-50 ${
+        className={`${CHIP} shrink-0 disabled:opacity-50 ${
           activeSheet === 'options' || overrideCount > 0
-            ? 'bg-[#d97757]/12 text-[#e8967a]'
+            ? 'bg-white/[0.1] text-zinc-100'
             : 'text-zinc-400 hover:bg-white/[0.06] hover:text-zinc-100'
         }`}
       >
         <SlidersHorizontal className="w-3.5 h-3.5 shrink-0" />
         <span>Options</span>
         {overrideCount > 0 && (
-          <span className="inline-flex items-center justify-center min-w-[16px] h-4 px-1 rounded-full bg-[#d97757]/25 text-[10px] font-semibold text-[#e8967a]">
+          <span className="inline-flex items-center justify-center min-w-[16px] h-4 px-1 rounded-full bg-white/[0.16] text-[10px] font-semibold text-zinc-100">
             {overrideCount}
           </span>
         )}
@@ -309,9 +309,9 @@ export function ChatSettingsBar({
             setActiveSheet('commands');
           }}
           aria-label="Commands"
-          className={`${CHIP} ${
+          className={`${CHIP} shrink-0 ${
             activeSheet === 'commands'
-              ? 'bg-[#d97757]/12 text-[#e8967a]'
+              ? 'bg-white/[0.1] text-zinc-100'
               : 'text-zinc-400 hover:bg-white/[0.06] hover:text-zinc-100'
           }`}
         >
@@ -341,7 +341,7 @@ export function ChatSettingsBar({
             closeSheet();
             void save({ model: null });
           }}
-          className="w-full flex items-center gap-2.5 rounded-xl bg-[#171715] border border-white/[0.06] px-4 py-3 text-left text-sm text-zinc-200 hover:bg-white/[0.03] disabled:opacity-50"
+          className="w-full flex items-center gap-2.5 rounded-xl bg-[#0a0a0b] border border-white/[0.06] px-4 py-3 text-left text-sm text-zinc-200 hover:bg-white/[0.03] disabled:opacity-50"
         >
           <span className="flex-1 min-w-0">
             <span className="block truncate font-medium">Auto model</span>
@@ -349,14 +349,14 @@ export function ChatSettingsBar({
               Use the agent&apos;s default model
             </span>
           </span>
-          {!model && <Check className="w-4 h-4 text-[#d97757] shrink-0" />}
+          {!model && <Check className="w-4 h-4 text-zinc-300 shrink-0" />}
         </button>
         {groups.map((group) => (
           <section key={group}>
             <h3 className="mb-1.5 px-1 text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
               {group}
             </h3>
-            <div className="rounded-xl overflow-hidden bg-[#171715] border border-white/[0.06] divide-y divide-white/[0.04]">
+            <div className="rounded-xl overflow-hidden bg-[#0a0a0b] border border-white/[0.06] divide-y divide-white/[0.04]">
               {available?.models
                 .filter((m) => m.group === group)
                 .map((m) => (
@@ -377,7 +377,7 @@ export function ChatSettingsBar({
                         <span className="block truncate text-xs text-zinc-500">{m.description}</span>
                       )}
                     </span>
-                    {m.value === model && <Check className="w-4 h-4 text-[#d97757] shrink-0" />}
+                    {m.value === model && <Check className="w-4 h-4 text-zinc-300 shrink-0" />}
                   </button>
                 ))}
             </div>

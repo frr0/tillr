@@ -53,7 +53,8 @@ describe('Desktop-style NewChatPage & ChatsDrawer', () => {
     fireEvent.click(within(folderDialog).getByRole('button', { name: 'app2' }));
 
     // Pick claude agent + Lite preset
-    fireEvent.click(screen.getByRole('button', { name: /^claude$/i }));
+    fireEvent.click(screen.getByRole('button', { name: /^subscription:/i }));
+    fireEvent.click(within(screen.getByRole('dialog', { name: /select subscription/i })).getByRole('button', { name: /claude code/i }));
     fireEvent.click(screen.getByRole('button', { name: /launch options/i }));
     fireEvent.click(screen.getByRole('button', { name: /^lite$/i }));
 
@@ -142,7 +143,7 @@ describe('Desktop-style NewChatPage & ChatsDrawer', () => {
     expect(screen.getByRole('dialog', { name: /project folder/i })).toBeInTheDocument();
   });
 
-  it('filters chats in ChatsDrawer, opens a conversation, and triggers New Chat', () => {
+  it('filters chats in ChatsDrawer, opens a conversation, and omits the New Chat button', () => {
     const onOpenConversation = vi.fn();
     const onNewChat = vi.fn();
     const onClose = vi.fn();
@@ -174,8 +175,7 @@ describe('Desktop-style NewChatPage & ChatsDrawer', () => {
     expect(onOpenConversation).toHaveBeenCalledWith(conversations[1]);
     expect(onClose).toHaveBeenCalled();
 
-    // Click New Chat
-    fireEvent.click(within(drawer).getByRole('button', { name: /new chat/i }));
-    expect(onNewChat).toHaveBeenCalledTimes(1);
+    // New Chat button was moved to top header, so it is no longer in the drawer
+    expect(within(drawer).queryByRole('button', { name: /^new chat$/i })).not.toBeInTheDocument();
   });
 });

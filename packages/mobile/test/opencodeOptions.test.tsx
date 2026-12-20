@@ -24,7 +24,8 @@ function newChat(getExt: ReturnType<typeof vi.fn>, onStartChat = vi.fn()) {
       onGetExtensions={getExt}
     />,
   );
-  fireEvent.click(screen.getByRole('button', { name: /^opencode$/i }));
+  fireEvent.click(screen.getByRole('button', { name: /^subscription:/i }));
+  fireEvent.click(within(screen.getByRole('dialog', { name: /select subscription/i })).getByRole('button', { name: /opencode/i }));
   fireEvent.click(screen.getByRole('button', { name: /launch options/i }));
   return onStartChat;
 }

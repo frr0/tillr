@@ -155,7 +155,8 @@ describe('NewChatPage bottom sheets', () => {
       />,
     );
 
-    fireEvent.click(screen.getByRole('button', { name: /^claude$/i }));
+    fireEvent.click(screen.getByRole('button', { name: /^subscription:/i }));
+    fireEvent.click(within(screen.getByRole('dialog', { name: /select subscription/i })).getByRole('button', { name: /claude code/i }));
     fireEvent.click(screen.getByRole('button', { name: /launch options/i }));
     const dialog = screen.getByRole('dialog', { name: 'Launch options' });
 
@@ -192,7 +193,8 @@ describe('NewChatPage bottom sheets', () => {
       />,
     );
 
-    fireEvent.click(screen.getByRole('button', { name: /^claude$/i }));
+    fireEvent.click(screen.getByRole('button', { name: /^subscription:/i }));
+    fireEvent.click(within(screen.getByRole('dialog', { name: /select subscription/i })).getByRole('button', { name: /claude code/i }));
     fireEvent.click(screen.getByRole('button', { name: /launch options/i }));
     let dialog = screen.getByRole('dialog', { name: 'Launch options' });
     const chromeSwitch = within(dialog).getByRole('switch', { name: 'Chrome' });
@@ -292,7 +294,8 @@ describe('NewChatPage bottom sheets', () => {
 
     // Switch to claude -> send-mode command (/compact) still shows Insert badge and inserts into draft without spawning a session
     fireEvent.change(input, { target: { value: '' } });
-    fireEvent.click(screen.getByRole('button', { name: /^claude$/i }));
+    fireEvent.click(screen.getByRole('button', { name: /^subscription:/i }));
+    fireEvent.click(within(screen.getByRole('dialog', { name: /select subscription/i })).getByRole('button', { name: /claude code/i }));
     fireEvent.click(screen.getByRole('button', { name: 'Commands' }));
     const claudeDialog = screen.getByRole('dialog', { name: 'Quick commands' });
     expect(within(claudeDialog).getByText('/cost')).toBeInTheDocument();

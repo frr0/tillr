@@ -140,13 +140,13 @@ export function SystemStatusCard({ config }: SystemStatusCardProps) {
   return (
     <div
       data-testid="system-status-card"
-      className="rounded-xl bg-[#21201e] border border-white/[0.06] p-4 space-y-3.5"
+      className="rounded-xl bg-[#17171a] border border-white/[0.06] p-4 space-y-3.5"
     >
       <div className="flex items-center justify-between gap-2">
         <div className="min-w-0">
           <div className="flex items-center gap-2">
-            <Activity className="w-4 h-4 text-[#d97757] shrink-0" />
-            <span className="text-sm font-medium text-[#f4f3ee]">PC Status & Power</span>
+            <Activity className="w-4 h-4 text-zinc-300 shrink-0" />
+            <span className="text-sm font-medium text-[#f4f4f5]">PC Status & Power</span>
           </div>
           {metrics && (
             <p className="text-[11px] font-mono text-zinc-500 truncate mt-0.5">
@@ -167,8 +167,8 @@ export function SystemStatusCard({ config }: SystemStatusCardProps) {
             aria-label="Rate settings"
             className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors ${
               showSettings
-                ? 'bg-[#d97757]/20 border-[#d97757]/40 text-[#e8967a]'
-                : 'bg-[#2a2926] hover:bg-[#33322e] border-white/[0.08] text-zinc-200'
+                ? 'bg-zinc-200/20 border-white/[0.2] text-zinc-200'
+                : 'bg-[#222226] hover:bg-[#27272a] border-white/[0.08] text-zinc-200'
             }`}
           >
             <SlidersHorizontal className="w-3.5 h-3.5" />
@@ -179,9 +179,9 @@ export function SystemStatusCard({ config }: SystemStatusCardProps) {
             onClick={() => void fetchMetrics()}
             disabled={loading}
             aria-label="Refresh PC status"
-            className="inline-flex items-center gap-1 rounded-lg bg-[#2a2926] hover:bg-[#33322e] disabled:opacity-50 border border-white/[0.08] px-2.5 py-1.5 text-xs font-medium text-zinc-200"
+            className="inline-flex items-center gap-1 rounded-lg bg-[#222226] hover:bg-[#27272a] disabled:opacity-50 border border-white/[0.08] px-2.5 py-1.5 text-xs font-medium text-zinc-200"
           >
-            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin text-[#d97757]' : ''}`} />
+            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin text-zinc-300' : ''}`} />
           </button>
         </div>
       </div>
@@ -195,7 +195,7 @@ export function SystemStatusCard({ config }: SystemStatusCardProps) {
       {showSettings && (
         <form
           onSubmit={handleSaveSettings}
-          className="rounded-xl bg-[#191816] border border-white/[0.06] p-3 space-y-3"
+          className="rounded-xl bg-[#111113] border border-white/[0.06] p-3 space-y-3"
         >
           <div className="grid grid-cols-2 gap-2.5">
             <div>
@@ -205,7 +205,7 @@ export function SystemStatusCard({ config }: SystemStatusCardProps) {
                 inputMode="decimal"
                 value={priceInput}
                 onChange={(e) => setPriceInput(e.target.value)}
-                className="w-full rounded-lg bg-[#21201e] border border-zinc-800 px-2.5 py-1.5 text-xs font-mono text-zinc-100 focus:outline-none focus:border-[#d97757]/60"
+                className="w-full rounded-lg bg-[#17171a] border border-zinc-800 px-2.5 py-1.5 text-xs font-mono text-zinc-100 focus:outline-none focus:border-white/[0.2]"
               />
             </div>
             <div>
@@ -215,7 +215,7 @@ export function SystemStatusCard({ config }: SystemStatusCardProps) {
                 inputMode="decimal"
                 value={overheadInput}
                 onChange={(e) => setOverheadInput(e.target.value)}
-                className="w-full rounded-lg bg-[#21201e] border border-zinc-800 px-2.5 py-1.5 text-xs font-mono text-zinc-100 focus:outline-none focus:border-[#d97757]/60"
+                className="w-full rounded-lg bg-[#17171a] border border-zinc-800 px-2.5 py-1.5 text-xs font-mono text-zinc-100 focus:outline-none focus:border-white/[0.2]"
               />
             </div>
           </div>
@@ -225,7 +225,7 @@ export function SystemStatusCard({ config }: SystemStatusCardProps) {
                 type="button"
                 disabled={saving}
                 onClick={() => void handleReset('today')}
-                className="inline-flex items-center gap-1 rounded-lg bg-[#2a2926] hover:bg-[#33322e] border border-white/[0.06] px-2.5 py-1.5 text-[11px] text-zinc-300"
+                className="inline-flex items-center gap-1 rounded-lg bg-[#222226] hover:bg-[#27272a] border border-white/[0.06] px-2.5 py-1.5 text-[11px] text-zinc-300"
               >
                 <RotateCcw className="w-3 h-3" />
                 Reset today
@@ -234,7 +234,7 @@ export function SystemStatusCard({ config }: SystemStatusCardProps) {
                 type="button"
                 disabled={saving}
                 onClick={() => void handleReset('month')}
-                className="inline-flex items-center gap-1 rounded-lg bg-[#2a2926] hover:bg-[#33322e] border border-white/[0.06] px-2.5 py-1.5 text-[11px] text-zinc-300"
+                className="inline-flex items-center gap-1 rounded-lg bg-[#222226] hover:bg-[#27272a] border border-white/[0.06] px-2.5 py-1.5 text-[11px] text-zinc-300"
               >
                 <RotateCcw className="w-3 h-3" />
                 Reset month
@@ -243,7 +243,7 @@ export function SystemStatusCard({ config }: SystemStatusCardProps) {
             <button
               type="submit"
               disabled={saving}
-              className="rounded-lg bg-[#d97757] hover:bg-[#e08364] disabled:opacity-50 px-3 py-1.5 text-xs font-semibold text-white"
+              className="rounded-lg bg-zinc-100 hover:bg-white disabled:opacity-50 px-3 py-1.5 text-xs font-semibold text-[#0a0a0b]"
             >
               {saving ? 'Saving...' : 'Save'}
             </button>
@@ -258,14 +258,14 @@ export function SystemStatusCard({ config }: SystemStatusCardProps) {
       {metrics && (
         <>
           {/* Energy & Cost */}
-          <div className="rounded-xl bg-[#191816] border border-white/[0.06] p-3 space-y-2.5">
+          <div className="rounded-xl bg-[#111113] border border-white/[0.06] p-3 space-y-2.5">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-1.5 text-xs font-medium text-zinc-300">
                 <Zap className="w-3.5 h-3.5 text-amber-400" />
                 <span>Estimated power</span>
               </div>
               <div className="text-right">
-                <span className="text-sm font-mono font-semibold text-[#f4f3ee]">
+                <span className="text-sm font-mono font-semibold text-[#f4f4f5]">
                   {metrics.power.currentWatts.toFixed(1)} W
                 </span>
                 <span className="ml-1.5 text-[10px] font-mono text-zinc-500">
@@ -275,18 +275,18 @@ export function SystemStatusCard({ config }: SystemStatusCardProps) {
             </div>
 
             <div className="grid grid-cols-2 gap-2">
-              <div className="rounded-lg bg-[#21201e] border border-white/[0.04] p-2.5 text-center">
+              <div className="rounded-lg bg-[#17171a] border border-white/[0.04] p-2.5 text-center">
                 <div className="text-[11px] text-zinc-400">Today</div>
-                <div className="text-base font-mono font-semibold text-[#f4f3ee] mt-0.5">
+                <div className="text-base font-mono font-semibold text-[#f4f4f5] mt-0.5">
                   {formatEur(metrics.energy.todayCostEur)}
                 </div>
                 <div className="text-[11px] font-mono text-zinc-500">
                   {formatKwh(metrics.energy.todayKwh)} · {formatDuration(metrics.energy.todaySeconds)}
                 </div>
               </div>
-              <div className="rounded-lg bg-[#21201e] border border-white/[0.04] p-2.5 text-center">
+              <div className="rounded-lg bg-[#17171a] border border-white/[0.04] p-2.5 text-center">
                 <div className="text-[11px] text-zinc-400">This month</div>
-                <div className="text-base font-mono font-semibold text-[#f4f3ee] mt-0.5">
+                <div className="text-base font-mono font-semibold text-[#f4f4f5] mt-0.5">
                   {formatEur(metrics.energy.monthCostEur)}
                 </div>
                 <div className="text-[11px] font-mono text-zinc-500">
@@ -305,10 +305,10 @@ export function SystemStatusCard({ config }: SystemStatusCardProps) {
           {/* Hardware Grid */}
           <div className="grid grid-cols-2 gap-2">
             {/* CPU */}
-            <div className="rounded-xl bg-[#191816] border border-white/[0.06] p-2.5 space-y-1.5 text-center">
+            <div className="rounded-xl bg-[#111113] border border-white/[0.06] p-2.5 space-y-1.5 text-center">
               <div className="flex items-center justify-between text-[11px] text-zinc-400">
                 <span className="inline-flex items-center gap-1">
-                  <Cpu className="w-3.5 h-3.5 text-[#d97757]" />
+                  <Cpu className="w-3.5 h-3.5 text-zinc-300" />
                   CPU
                 </span>
                 <span className="font-mono text-zinc-200 font-medium">
@@ -317,7 +317,7 @@ export function SystemStatusCard({ config }: SystemStatusCardProps) {
               </div>
               <div className="h-1.5 rounded-full bg-zinc-800 overflow-hidden">
                 <div
-                  className="h-full bg-[#d97757] transition-all"
+                  className="h-full bg-zinc-200 transition-all"
                   style={{ width: `${Math.min(100, metrics.cpu.usagePercent ?? 0)}%` }}
                 />
               </div>
@@ -327,7 +327,7 @@ export function SystemStatusCard({ config }: SystemStatusCardProps) {
             </div>
 
             {/* RAM */}
-            <div className="rounded-xl bg-[#191816] border border-white/[0.06] p-2.5 space-y-1.5 text-center">
+            <div className="rounded-xl bg-[#111113] border border-white/[0.06] p-2.5 space-y-1.5 text-center">
               <div className="flex items-center justify-between text-[11px] text-zinc-400">
                 <span className="inline-flex items-center gap-1">
                   <HardDrive className="w-3.5 h-3.5 text-sky-400" />
@@ -349,7 +349,7 @@ export function SystemStatusCard({ config }: SystemStatusCardProps) {
             </div>
 
             {/* Temperatures & Fan */}
-            <div className="rounded-xl bg-[#191816] border border-white/[0.06] p-2.5 space-y-1 text-center">
+            <div className="rounded-xl bg-[#111113] border border-white/[0.06] p-2.5 space-y-1 text-center">
               <div className="flex items-center justify-center gap-1 text-[11px] text-zinc-400">
                 <Flame className="w-3.5 h-3.5 text-orange-400" />
                 <span>Temperature</span>
@@ -374,7 +374,7 @@ export function SystemStatusCard({ config }: SystemStatusCardProps) {
             </div>
 
             {/* Power / Battery */}
-            <div className="rounded-xl bg-[#191816] border border-white/[0.06] p-2.5 space-y-1 text-center">
+            <div className="rounded-xl bg-[#111113] border border-white/[0.06] p-2.5 space-y-1 text-center">
               <div className="flex items-center justify-center gap-1 text-[11px] text-zinc-400">
                 {metrics.battery.present ? (
                   <BatteryCharging className="w-3.5 h-3.5 text-emerald-400" />

@@ -1,5 +1,5 @@
 /**
- * Helm brand monogram: grey bars (currentColor) plus the orange crossbar.
+ * Helm brand monogram: neutral bars (currentColor) plus the light crossbar.
  * Same "H" as the app icon, without the square background.
  */
 export function HelmMark({ className = 'w-8 h-8' }: { className?: string }) {
@@ -7,7 +7,7 @@ export function HelmMark({ className = 'w-8 h-8' }: { className?: string }) {
     <svg viewBox="34 33 40 42" className={className} aria-hidden="true" focusable="false">
       <rect x="34" y="33" width="11" height="42" rx="3" fill="currentColor" />
       <rect x="63" y="33" width="11" height="42" rx="3" fill="currentColor" />
-      <rect x="40.5" y="49.5" width="27" height="9" rx="2.5" fill="#D97757" />
+      <rect x="40.5" y="49.5" width="27" height="9" rx="2.5" fill="#e4e4e7" />
     </svg>
   );
 }
@@ -21,7 +21,7 @@ export function HelmWordmark({ className = '' }: { className?: string }) {
     <span
       role="img"
       aria-label="Helm"
-      className={`inline-flex items-baseline font-semibold tracking-tight text-[#706F6B] ${className}`}
+      className={`inline-flex items-baseline font-semibold tracking-tight text-zinc-400 ${className}`}
     >
       <HelmMark className="inline-block h-[0.72em] w-auto shrink-0 mr-[0.04em]" />
       <span aria-hidden="true">elm</span>

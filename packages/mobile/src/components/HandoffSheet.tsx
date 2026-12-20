@@ -69,7 +69,7 @@ export function HandoffSheet({
               onClick={() => void onConfirm(target, nextRequest)}
               disabled={busy}
               aria-busy={busy}
-              className="flex-1 rounded-full bg-[#d97757] text-[#171715] text-xs font-medium px-4 py-2 active:scale-95 disabled:opacity-60 transition-all"
+              className="flex-1 rounded-full bg-zinc-100 text-[#0a0a0b] text-xs font-medium px-4 py-2 active:scale-95 disabled:opacity-60 transition-all"
             >
               Continue with {targetLabel}
             </button>
@@ -78,7 +78,7 @@ export function HandoffSheet({
       }
     >
       {!target ? (
-        <div className="rounded-xl overflow-hidden bg-[#171715] border border-white/[0.06] divide-y divide-white/[0.04]">
+        <div className="rounded-xl overflow-hidden bg-[#0a0a0b] border border-white/[0.06] divide-y divide-white/[0.04]">
           {handoffTargets(agent).map((candidate) => {
             const meta = agentMeta(candidate);
             return (
@@ -95,7 +95,7 @@ export function HandoffSheet({
                   <AgentIcon agent={candidate} className="w-5 h-5" />
                 </span>
                 <span className="flex-1 min-w-0">
-                  <span className="block text-sm font-semibold text-[#f4f3ee] truncate">
+                  <span className="block text-sm font-semibold text-[#f4f4f5] truncate">
                     {meta.label}
                   </span>
                   <span className="block text-xs text-zinc-400 leading-snug truncate">
@@ -108,12 +108,12 @@ export function HandoffSheet({
         </div>
       ) : (
         <>
-          <div className="flex items-center gap-3 rounded-xl bg-[#171715] border border-white/[0.06] px-3.5 py-2.5">
+          <div className="flex items-center gap-3 rounded-xl bg-[#0a0a0b] border border-white/[0.06] px-3.5 py-2.5">
             <span className={`shrink-0 inline-flex items-center justify-center ${agentMeta(target).text}`}>
               <AgentIcon agent={target} className="w-5 h-5" />
             </span>
             <span className="min-w-0">
-              <span className="block text-sm font-semibold text-[#f4f3ee] truncate">{targetLabel}</span>
+              <span className="block text-sm font-semibold text-[#f4f4f5] truncate">{targetLabel}</span>
               <span className="block text-xs text-zinc-400 truncate">{agentSubscription(target)}</span>
             </span>
           </div>
@@ -124,7 +124,7 @@ export function HandoffSheet({
             </h3>
             <div
               data-testid="handoff-context-preview"
-              className="rounded-xl bg-[#171715] border border-white/[0.06] px-3.5 py-3 max-h-[28dvh] overflow-y-auto text-sm leading-relaxed text-zinc-200 space-y-3"
+              className="rounded-xl bg-[#0a0a0b] border border-white/[0.06] px-3.5 py-3 max-h-[28dvh] overflow-y-auto text-sm leading-relaxed text-zinc-200 space-y-3"
             >
               {sections ? (
                 <>
@@ -162,7 +162,7 @@ export function HandoffSheet({
               onFocus={(e) => e.currentTarget.scrollIntoView?.({ block: 'nearest' })}
               disabled={busy}
               placeholder="e.g. continue the task, run the tests…"
-              className="w-full resize-none rounded-xl bg-[#171715] border border-white/[0.08] px-3.5 py-2.5 text-sm text-[#f4f3ee] placeholder:text-zinc-600 focus:outline-none focus:border-[#d97757]/60 disabled:opacity-50"
+              className="w-full resize-none rounded-xl bg-[#0a0a0b] border border-white/[0.08] px-3.5 py-2.5 text-sm text-[#f4f4f5] placeholder:text-zinc-600 focus:outline-none focus:border-white/[0.2] disabled:opacity-50"
             />
           </section>
         </>

@@ -68,6 +68,8 @@ interface ChatScreenProps {
   onBack: () => void;
   /** Opens the left slide-over chats drawer when tapping the top-left H logo. */
   onOpenDrawer?: () => void;
+  /** Starts a new chat (wired to the + button next to the top-left logo). */
+  onNewChat?: () => void;
   /** Sent once on mount (used to start a handed-off chat or first prompt from NewChatPage). */
   initialPrompt?: string;
   initialImages?: ImageAttachment[];
@@ -166,6 +168,7 @@ export function ChatScreen({
   onTurnComplete,
   onBack,
   onOpenDrawer,
+  onNewChat,
   initialPrompt,
   initialImages,
   onInitialPromptConsumed,
@@ -722,23 +725,34 @@ export function ChatScreen({
   };
 
   return (
-    <div className="h-full flex flex-col bg-[#171715] safe-top">
-      <header className="relative z-20 flex items-center gap-2.5 px-3 py-3 border-b border-white/[0.06] bg-[#171715]/90 backdrop-blur-md">
+    <div className="h-full flex flex-col bg-[#0a0a0b] safe-top">
+      <header className="relative z-20 flex items-center gap-2.5 px-3 py-3 border-b border-white/[0.06] bg-[#111113]/90 backdrop-blur-md">
         {onOpenDrawer ? (
-          <button
-            type="button"
-            onClick={onOpenDrawer}
-            aria-label="Open chats"
-            className="relative shrink-0 rounded-xl active:scale-95 transition-transform"
-          >
-            <HelmMark className="w-7 h-7 text-[#706F6B]" />
-            {unreadCount > 0 && (
-              <span
-                aria-label={`${unreadCount} unread chats`}
-                className="absolute -top-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-[#d97757] ring-2 ring-[#171715]"
-              />
-            )}
-          </button>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={onOpenDrawer}
+              aria-label="Open chats"
+              className="relative shrink-0 rounded-xl active:scale-95 transition-transform"
+            >
+              <HelmMark className="w-7 h-7 text-zinc-400" />
+              {unreadCount > 0 && (
+                <span
+                  aria-label={`${unreadCount} unread chats`}
+                  className="absolute -top-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-zinc-200 ring-2 ring-[#111113]"
+                />
+              )}
+            </button>
+            <button
+              type="button"
+              onClick={() => (onNewChat ? onNewChat() : onBack())}
+              aria-label="New chat"
+              title="New chat"
+              className="w-8 h-8 flex items-center justify-center rounded-full text-zinc-300 hover:text-white hover:bg-white/[0.06] active:scale-95 transition-all shrink-0"
+            >
+              <Plus className="w-4 h-4 stroke-[2.25]" />
+            </button>
+          </div>
         ) : (
           <button
             type="button"
@@ -760,7 +774,7 @@ export function ChatScreen({
             </span>
             <span className="text-xs text-zinc-400 truncate">{projectName}</span>
           </div>
-          <h2 className="text-sm font-medium text-[#f4f3ee] truncate mt-0.5">{title}</h2>
+          <h2 className="text-sm font-medium text-[#f4f4f5] truncate mt-0.5">{title}</h2>
         </div>
         <button
           type="button"
@@ -824,11 +838,11 @@ export function ChatScreen({
             {hasRunningSubagents ? (
               <SubagentsPanel subagents={subagents} />
             ) : running && (
-              <div className="inline-flex items-center gap-2.5 px-3.5 py-2 rounded-full bg-[#21201e] border border-white/[0.06] text-xs text-zinc-300">
+              <div className="inline-flex items-center gap-2.5 px-3.5 py-2 rounded-full bg-[#17171a] border border-white/[0.06] text-xs text-zinc-300">
                 <span className="inline-flex items-center gap-1">
-                  <span className="w-1.5 h-1.5 rounded-full bg-[#d97757] animate-bounce [animation-delay:-0.3s]" />
-                  <span className="w-1.5 h-1.5 rounded-full bg-[#d97757] animate-bounce [animation-delay:-0.15s]" />
-                  <span className="w-1.5 h-1.5 rounded-full bg-[#d97757] animate-bounce" />
+                  <span className="w-1.5 h-1.5 rounded-full bg-zinc-200 animate-bounce [animation-delay:-0.3s]" />
+                  <span className="w-1.5 h-1.5 rounded-full bg-zinc-200 animate-bounce [animation-delay:-0.15s]" />
+                  <span className="w-1.5 h-1.5 rounded-full bg-zinc-200 animate-bounce" />
                 </span>
                 <span>Thinking...</span>
               </div>
@@ -846,7 +860,7 @@ export function ChatScreen({
             type="button"
             onClick={openHandoff}
             disabled={handoffBusy}
-            className="shrink-0 rounded-full bg-[#d97757] text-[#171715] text-xs font-medium px-3 py-1.5 active:scale-95 disabled:opacity-60 transition-all"
+            className="shrink-0 rounded-full bg-zinc-100 text-[#0a0a0b] text-xs font-medium px-3 py-1.5 active:scale-95 disabled:opacity-60 transition-all"
           >
             Continue with another subscription
           </button>

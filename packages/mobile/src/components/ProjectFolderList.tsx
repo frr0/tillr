@@ -43,7 +43,7 @@ export function ProjectFolderList({
         value={cwd}
         onChange={(e) => onSelect(e.target.value)}
         placeholder="/home/francesco/Progetti/..."
-        className="w-full rounded-xl bg-[#171715] border border-white/[0.08] px-3.5 py-3 text-sm text-zinc-100"
+        className="w-full rounded-xl bg-[#0a0a0b] border border-white/[0.08] px-3.5 py-3 text-sm text-zinc-100"
       />
     );
   }
@@ -80,7 +80,7 @@ export function ProjectFolderList({
         key={project.path}
         className={`flex items-center text-sm transition-colors ${
           selected
-            ? 'bg-[#d97757]/15 text-[#f4f3ee] font-medium'
+            ? 'bg-white/[0.1] text-[#f4f4f5] font-medium'
             : 'text-zinc-300 hover:bg-white/[0.03]'
         }`}
       >
@@ -89,12 +89,12 @@ export function ProjectFolderList({
           onClick={() => onSelect(project.path)}
           className="min-w-0 flex-1 flex items-center gap-2.5 px-3.5 py-3 text-left"
         >
-          <Icon className={`w-4 h-4 shrink-0 ${selected ? 'text-[#d97757]' : 'text-zinc-500'}`} />
+          <Icon className={`w-4 h-4 shrink-0 ${selected ? 'text-zinc-300' : 'text-zinc-500'}`} />
           <span className="truncate flex-1">
             {project.name}
             {isGeneral && <span className="ml-2 text-[11px] text-zinc-500">No project</span>}
           </span>
-          {selected && <Check className="w-4 h-4 text-[#d97757] shrink-0" />}
+          {selected && <Check className="w-4 h-4 text-zinc-300 shrink-0" />}
         </button>
         {onTogglePin && !isGeneral && (
           <button
@@ -103,7 +103,7 @@ export function ProjectFolderList({
             disabled={pinningPath !== null}
             aria-label={`${project.pinned ? 'Unpin' : 'Pin'} project ${project.name}`}
             className={`w-11 h-11 flex items-center justify-center shrink-0 disabled:opacity-50 ${
-              project.pinned ? 'text-[#d97757]' : 'text-zinc-600 hover:text-zinc-300'
+              project.pinned ? 'text-zinc-300' : 'text-zinc-600 hover:text-zinc-300'
             }`}
           >
             <Pin className={`w-4 h-4 ${project.pinned ? 'fill-current' : ''}`} />
@@ -122,12 +122,12 @@ export function ProjectFolderList({
           value={query}
           onChange={(e) => onQueryChange(e.target.value)}
           placeholder="Search project folder..."
-          className="w-full rounded-full bg-[#171715] border border-white/[0.08] pl-10 pr-3.5 py-2.5 text-sm text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-[#d97757]/60"
+          className="w-full rounded-full bg-[#0a0a0b] border border-white/[0.08] pl-10 pr-3.5 py-2.5 text-sm text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-white/[0.2]"
         />
       </div>
       {pinError && <p className="text-xs text-red-400">{pinError}</p>}
       <div
-        className={`overflow-y-auto bg-[#171715] border border-white/[0.06] divide-y divide-white/[0.04] ${listClassName}`}
+        className={`overflow-y-auto bg-[#0a0a0b] border border-white/[0.06] divide-y divide-white/[0.04] ${listClassName}`}
       >
         {showGeneral && generalDir && renderRow({ name: 'General', path: generalDir }, true)}
         {sections.map((section) => (
@@ -151,7 +151,7 @@ export function ProjectFolderList({
                 type="button"
                 disabled={creatingFolder}
                 onClick={() => onCreateFolder(query.trim())}
-                className="inline-flex items-center gap-1.5 rounded-full bg-[#d97757]/15 border border-[#d97757]/40 px-3 py-1.5 text-xs font-medium text-[#e8967a]"
+                className="inline-flex items-center gap-1.5 rounded-full bg-zinc-200/15 border border-white/[0.2] px-3 py-1.5 text-xs font-medium text-zinc-200"
               >
                 <FolderPlus className="w-3.5 h-3.5" />
                 Create &quot;{query.trim()}&quot;

@@ -62,7 +62,7 @@ export function BottomSheet({
         aria-modal="true"
         aria-label={title}
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-lg rounded-t-2xl bg-[#21201e] border-t border-white/[0.08] flex flex-col max-h-[85dvh] safe-bottom shadow-2xl outline-none"
+        className="w-full max-w-lg rounded-t-2xl bg-[#17171a] border-t border-white/[0.08] flex flex-col max-h-[85dvh] safe-bottom shadow-2xl outline-none"
       >
         <div className="shrink-0 pt-2.5 pb-1 flex justify-center">
           <div className="w-10 h-1 rounded-full bg-white/15" />
@@ -70,7 +70,7 @@ export function BottomSheet({
 
         <div className="shrink-0 flex items-center justify-between gap-3 px-5 pt-2 pb-3 border-b border-white/[0.06]">
           <div className="min-w-0">
-            <h2 className="text-base font-semibold text-[#f4f3ee] truncate">{title}</h2>
+            <h2 className="text-base font-semibold text-[#f4f4f5] truncate">{title}</h2>
             {subtitle && (
               <p className="text-xs text-zinc-400 truncate mt-0.5">{subtitle}</p>
             )}
@@ -93,7 +93,7 @@ export function BottomSheet({
         </div>
 
         {footer && (
-          <div className="shrink-0 px-5 pt-3 pb-4 border-t border-white/[0.06] bg-[#21201e]">
+          <div className="shrink-0 px-5 pt-3 pb-4 border-t border-white/[0.06] bg-[#17171a]">
             {footer}
           </div>
         )}

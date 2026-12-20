@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, within } from '@testing-library/react';
 import type { ConversationSummary } from '@shellgui/shared';
 import { NewChatPage } from '../src/screens/NewChatPage';
 import { Composer } from '../src/components/Composer';
@@ -23,13 +23,35 @@ describe('NewChatPage layout', () => {
 
     const textarea = screen.getByPlaceholderText('Message agent...');
     const card = textarea.parentElement!.parentElement!;
-    for (const name of [/select project folder/i, /launch options/i, /^commands$/i, /^model:/i]) {
+    for (const name of [/select project folder/i, /^subscription:/i, /launch options/i, /^commands$/i, /^model:/i]) {
       expect(card).toContainElement(screen.getByRole('button', { name }));
     }
-    expect(card).toContainElement(screen.getByRole('group', { name: 'Subscription' }));
+    const footerRow = screen.getByRole('button', { name: /select project folder/i }).parentElement!;
+    expect(footerRow.className).toContain('flex-nowrap');
     expect(screen.getByRole('main')).not.toContainElement(
       screen.getByRole('button', { name: /launch options/i }),
     );
+    // Top header has + New chat button next to the H logo
+    const header = screen.getByRole('button', { name: /open chats/i }).closest('header')!;
+    expect(header).toContainElement(screen.getByRole('button', { name: /^new chat$/i }));
+  });
+
+  it('opens the subscription picker BottomSheet and switches provider', () => {
+    render(
+      <NewChatPage
+        projects={[{ name: 'app1', path: '/home/u/app1' }]}
+        loading={false}
+        onListModels={async () => ({ agent: 'agy', models: [] }) as never}
+        onOpenDrawer={() => {}}
+        onRefresh={() => {}}
+        onOpenSettings={() => {}}
+        onStartChat={() => {}}
+      />,
+    );
+    fireEvent.click(screen.getByRole('button', { name: /^subscription: antigravity$/i }));
+    const dialog = screen.getByRole('dialog', { name: /select subscription/i });
+    fireEvent.click(within(dialog).getByRole('button', { name: /claude code/i }));
+    expect(screen.getByRole('button', { name: /^subscription: claude code$/i })).toBeInTheDocument();
   });
 });
 

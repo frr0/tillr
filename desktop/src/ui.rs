@@ -1062,7 +1062,7 @@ fn draw_sidebar(app: &mut HelmApp, ui: &mut Ui) {
                 .show(ui, |ui| match filter {
                     AgentFilter::All => {
                         ui.label(RichText::new("All").size(11.5).strong().color(if selected {
-                            Color32::WHITE
+                            theme::BG_BASE
                         } else if hovered {
                             theme::TEXT_PRIMARY
                         } else {
@@ -1070,12 +1070,12 @@ fn draw_sidebar(app: &mut HelmApp, ui: &mut Ui) {
                         }));
                     }
                     AgentFilter::Agy => {
-                        let col = if selected { Color32::WHITE } else { theme::AGY };
+                        let col = if selected { theme::BG_BASE } else { theme::AGY };
                         icons::draw_icon(ui, 14.0, col, icons::paint_agy_logo);
                     }
                     AgentFilter::Claude => {
                         let col = if selected {
-                            Color32::WHITE
+                            theme::BG_BASE
                         } else {
                             theme::CLAUDE
                         };
@@ -1083,7 +1083,7 @@ fn draw_sidebar(app: &mut HelmApp, ui: &mut Ui) {
                     }
                     AgentFilter::Opencode => {
                         let col = if selected {
-                            Color32::WHITE
+                            theme::BG_BASE
                         } else {
                             theme::OPENCODE
                         };
@@ -1091,7 +1091,7 @@ fn draw_sidebar(app: &mut HelmApp, ui: &mut Ui) {
                     }
                     AgentFilter::Codex => {
                         let col = if selected {
-                            Color32::WHITE
+                            theme::BG_BASE
                         } else {
                             theme::CODEX
                         };
@@ -3423,7 +3423,7 @@ fn draw_composer(app: &mut HelmApp, ui: &mut Ui) {
                                             icons::paint_send_arrow(
                                                 p,
                                                 q_rect.shrink(8.0),
-                                                Color32::WHITE,
+                                                theme::BG_BASE,
                                             );
                                             if q_resp
                                                 .on_hover_text(
@@ -3485,7 +3485,7 @@ fn draw_composer(app: &mut HelmApp, ui: &mut Ui) {
                                                 p,
                                                 btn_rect.shrink(8.0),
                                                 if can_send {
-                                                    Color32::WHITE
+                                                    theme::BG_BASE
                                                 } else {
                                                     theme::TEXT_DIM
                                                 },
@@ -3975,35 +3975,11 @@ fn draw_home_agent_toggle(
             ui.spacing_mut().interact_size.y = 24.0;
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 2.0;
-                for (idx, (ag, sub, dot_col, sel_bg, sel_ring)) in [
-                    (
-                        AgentType::Agy,
-                        "Antigravity",
-                        theme::AGY,
-                        theme::AGY_BG,
-                        theme::AGY_RING,
-                    ),
-                    (
-                        AgentType::Claude,
-                        "Claude Code",
-                        theme::CLAUDE,
-                        theme::CLAUDE_BG,
-                        theme::CLAUDE_RING,
-                    ),
-                    (
-                        AgentType::Opencode,
-                        "OpenCode",
-                        theme::OPENCODE,
-                        theme::OPENCODE_BG,
-                        theme::OPENCODE_RING,
-                    ),
-                    (
-                        AgentType::Codex,
-                        "OpenAI Codex",
-                        theme::CODEX,
-                        theme::CODEX_BG,
-                        theme::CODEX_RING,
-                    ),
+                for (idx, (ag, sub)) in [
+                    (AgentType::Agy, "Antigravity"),
+                    (AgentType::Claude, "Claude Code"),
+                    (AgentType::Opencode, "OpenCode"),
+                    (AgentType::Codex, "OpenAI Codex"),
                 ]
                 .into_iter()
                 .enumerate()
@@ -4034,32 +4010,25 @@ fn draw_home_agent_toggle(
                         .unwrap_or_else(|| sub.to_string());
 
                     let resp = egui::Frame::new()
-                        .fill(if selected {
-                            sel_bg
-                        } else if hovered {
+                        .fill(if hovered {
                             theme::BG_ELEVATED
                         } else {
                             Color32::TRANSPARENT
                         })
-                        .stroke(Stroke::new(
-                            1.0_f32,
-                            if selected {
-                                sel_ring
-                            } else {
-                                Color32::TRANSPARENT
-                            },
-                        ))
+                        .stroke(Stroke::NONE)
                         .corner_radius(CornerRadius::same(theme::RADIUS_SM))
                         .inner_margin(Margin::symmetric(7, 4))
                         .show(ui, |ui| {
-                            icons::draw_icon(
-                                ui,
-                                14.0,
-                                if selected { dot_col } else { theme::TEXT_DIM },
-                                |p, r, c| {
-                                    icons::paint_agent_logo(ag, p, r, c);
-                                },
-                            );
+                            let icon_col = if selected {
+                                theme::TEXT_PRIMARY
+                            } else if hovered {
+                                theme::TEXT_MUTED
+                            } else {
+                                theme::TEXT_DIM
+                            };
+                            icons::draw_icon(ui, 14.0, icon_col, |p, r, c| {
+                                icons::paint_agent_logo(ag, p, r, c);
+                            });
                         })
                         .response
                         .interact(Sense::click())
@@ -5409,7 +5378,7 @@ fn draw_modals(app: &mut HelmApp, ctx: &egui::Context) {
                                     ui.label(
                                         RichText::new("Start Chat").size(12.5).strong().color(
                                             if can_start {
-                                                Color32::WHITE
+                                                theme::BG_BASE
                                             } else {
                                                 theme::TEXT_DIM
                                             },
@@ -5864,7 +5833,8 @@ fn draw_modals(app: &mut HelmApp, ctx: &egui::Context) {
                                             );
                                             if !opt.group.is_empty() {
                                                 egui::Frame::new()
-                                                    .fill(theme::CLAUDE_BG)
+                                                    .fill(theme::BG_ELEVATED)
+                                                    .stroke(Stroke::new(1.0_f32, theme::BORDER))
                                                     .corner_radius(CornerRadius::same(
                                                         theme::RADIUS_SM,
                                                     ))
@@ -5873,7 +5843,7 @@ fn draw_modals(app: &mut HelmApp, ctx: &egui::Context) {
                                                         ui.label(
                                                             RichText::new(&opt.group)
                                                                 .size(10.5)
-                                                                .color(theme::CLAUDE),
+                                                                .color(theme::TEXT_MUTED),
                                                         );
                                                     });
                                             }
@@ -6728,7 +6698,7 @@ fn draw_modals(app: &mut HelmApp, ctx: &egui::Context) {
                                             ))
                                             .size(12.5)
                                             .strong()
-                                            .color(Color32::WHITE),
+                                            .color(theme::BG_BASE),
                                         )
                                         .fill(theme::ACCENT)
                                         .stroke(Stroke::NONE)
@@ -7158,7 +7128,7 @@ fn draw_toggle_switch(ui: &mut Ui, on: bool, tooltip: &str) -> egui::Response {
         let x_on = rect.right() - 9.0;
         let knob_x = egui::lerp(x_off..=x_on, how_on);
         let knob_color = if on {
-            Color32::WHITE
+            theme::BG_BASE
         } else if hovered {
             theme::TEXT_BODY
         } else {
@@ -8168,7 +8138,7 @@ fn draw_unified_options_body(
                                 Color32::TRANSPARENT
                             };
                             let text_col = if active {
-                                Color32::WHITE
+                                theme::BG_BASE
                             } else if hovered {
                                 theme::TEXT_BODY
                             } else {
@@ -8840,6 +8810,93 @@ fn draw_settings_menu_card(ui: &mut Ui, section: SettingsSection) -> bool {
     resp.clicked()
 }
 
+fn pack_chip_rows(widths: &[f32], max_width: f32, gap: f32) -> Vec<Vec<usize>> {
+    let mut rows: Vec<Vec<usize>> = Vec::new();
+    let mut row: Vec<usize> = Vec::new();
+    let mut row_w = 0.0_f32;
+    let limit = max_width.max(0.0);
+
+    for (idx, &w) in widths.iter().enumerate() {
+        let chip_w = w.max(0.0);
+        if row.is_empty() {
+            row.push(idx);
+            row_w = chip_w;
+        } else if row_w + gap + chip_w <= limit {
+            row.push(idx);
+            row_w += gap + chip_w;
+        } else {
+            rows.push(row);
+            row = vec![idx];
+            row_w = chip_w;
+        }
+    }
+    if !row.is_empty() {
+        rows.push(row);
+    }
+    rows
+}
+
+fn draw_model_chips(ui: &mut Ui, models: &[ModelOption]) {
+    const GAP: f32 = 5.0;
+    const PAD_X: i8 = 7;
+    const PAD_Y: i8 = 3;
+    const STROKE_W: f32 = 1.0;
+    const FONT_SIZE: f32 = 10.5;
+
+    let max_w = (ui.available_width() - 1.0).max(40.0);
+    let font_id = egui::FontId::proportional(FONT_SIZE);
+    let extra_w = (PAD_X as f32 + STROKE_W) * 2.0;
+    let label_max_w = (max_w - extra_w).max(20.0);
+
+    let widths: Vec<f32> = ui.fonts(|f| {
+        models
+            .iter()
+            .map(|m| {
+                let text_w = f
+                    .layout_no_wrap(m.label.clone(), font_id.clone(), theme::TEXT_BODY)
+                    .size()
+                    .x;
+                (text_w + extra_w).min(max_w)
+            })
+            .collect()
+    });
+
+    let rows = pack_chip_rows(&widths, max_w, GAP);
+    ui.vertical(|ui| {
+        ui.spacing_mut().item_spacing.y = GAP;
+        for row in rows {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = GAP;
+                for idx in row {
+                    let m = &models[idx];
+                    let is_clamped = widths[idx] >= max_w - 0.5;
+                    egui::Frame::new()
+                        .fill(theme::BG_BASE)
+                        .stroke(Stroke::new(STROKE_W, theme::BORDER))
+                        .corner_radius(CornerRadius::same(8))
+                        .inner_margin(Margin::symmetric(PAD_X, PAD_Y))
+                        .show(ui, |ui| {
+                            ui.set_max_width(label_max_w);
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(&m.label)
+                                        .size(FONT_SIZE)
+                                        .color(theme::TEXT_BODY),
+                                )
+                                .wrap_mode(if is_clamped {
+                                    egui::TextWrapMode::Truncate
+                                } else {
+                                    egui::TextWrapMode::Extend
+                                }),
+                            )
+                            .on_hover_text(&m.value);
+                        });
+                }
+            });
+        }
+    });
+}
+
 fn draw_settings_models_section(
     app: &mut HelmApp,
     ui: &mut Ui,
@@ -9208,24 +9265,7 @@ fn draw_settings_models_section(
                                 .color(theme::TEXT_DIM),
                         );
                     } else {
-                        ui.horizontal_wrapped(|ui| {
-                            ui.spacing_mut().item_spacing = vec2(5.0, 5.0);
-                            for m in models {
-                                egui::Frame::new()
-                                    .fill(theme::BG_BASE)
-                                    .stroke(Stroke::new(1.0_f32, theme::BORDER))
-                                    .corner_radius(CornerRadius::same(8))
-                                    .inner_margin(Margin::symmetric(7, 3))
-                                    .show(ui, |ui| {
-                                        ui.label(
-                                            RichText::new(&m.label)
-                                                .size(10.5)
-                                                .color(theme::TEXT_BODY),
-                                        )
-                                        .on_hover_text(&m.value);
-                                    });
-                            }
-                        });
+                        draw_model_chips(ui, models);
                     }
                 } else {
                     ui.label(
@@ -9290,19 +9330,19 @@ fn draw_right_sidebar(app: &mut HelmApp, ui: &mut Ui) {
     // Header (matching APK SetupScreen header)
     ui.horizontal(|ui| {
         egui::Frame::new()
-            .fill(theme::ACCENT_SOFT)
-            .stroke(Stroke::new(1.0_f32, theme::CLAUDE_RING))
+            .fill(theme::BG_ELEVATED)
+            .stroke(Stroke::new(1.0_f32, theme::BORDER))
             .corner_radius(CornerRadius::same(8))
             .inner_margin(Margin::symmetric(8, 3))
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 5.0;
-                    icons::draw_icon(ui, 7.0, theme::ACCENT, icons::paint_dot);
+                    icons::draw_icon(ui, 7.0, theme::TEXT_PRIMARY, icons::paint_dot);
                     ui.label(
                         RichText::new("Helm Agent Client")
                             .size(10.8)
                             .strong()
-                            .color(theme::CLAUDE),
+                            .color(theme::TEXT_BODY),
                     );
                 });
             });
@@ -9607,7 +9647,7 @@ fn draw_right_sidebar(app: &mut HelmApp, ui: &mut Ui) {
                                                         })
                                                         .size(11.0)
                                                         .strong()
-                                                        .color(Color32::WHITE),
+                                                        .color(theme::BG_BASE),
                                                     );
                                                 })
                                                 .response
@@ -10177,7 +10217,7 @@ fn draw_right_sidebar(app: &mut HelmApp, ui: &mut Ui) {
                                             })
                                             .size(12.0)
                                             .strong()
-                                            .color(Color32::WHITE),
+                                            .color(theme::BG_BASE),
                                         );
                                     });
                                 })
@@ -10680,5 +10720,20 @@ mod tests {
     fn folder_display_name_uses_last_component() {
         assert_eq!(folder_display_name("/home/u/proj"), "proj");
         assert_eq!(folder_display_name("/"), "/");
+    }
+
+    #[test]
+    fn pack_chip_rows_wraps_without_overflow() {
+        // Two 80px chips + 5px gap = 165px fits in 200px; third 90px chip wraps.
+        assert_eq!(
+            pack_chip_rows(&[80.0, 80.0, 90.0, 40.0], 200.0, 5.0),
+            vec![vec![0, 1], vec![2, 3]]
+        );
+        // Oversized single chip occupies its own row rather than splitting or skipping.
+        assert_eq!(
+            pack_chip_rows(&[60.0, 260.0, 50.0], 200.0, 5.0),
+            vec![vec![0], vec![1], vec![2]]
+        );
+        assert!(pack_chip_rows(&[], 200.0, 5.0).is_empty());
     }
 }

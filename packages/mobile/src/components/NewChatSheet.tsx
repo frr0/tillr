@@ -223,7 +223,7 @@ export function NewChatSheet({
       aria-label="New Agent Session"
       className="fixed inset-0 z-50 flex items-end bg-black/60 backdrop-blur-xs"
     >
-      <div className="w-full max-w-lg max-h-[90vh] overflow-y-auto mx-auto rounded-t-2xl bg-[#21201e] border-t border-white/[0.08] px-5 pt-3 pb-6 safe-bottom space-y-4 shadow-2xl">
+      <div className="w-full max-w-lg max-h-[90vh] overflow-y-auto mx-auto rounded-t-2xl bg-[#17171a] border-t border-white/[0.08] px-5 pt-3 pb-6 safe-bottom space-y-4 shadow-2xl">
         <div className="w-10 h-1 rounded-full bg-zinc-700 mx-auto" />
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2">
@@ -239,7 +239,7 @@ export function NewChatSheet({
                 <ChevronLeft className="w-4 h-4" />
               </button>
             )}
-            <h2 className="text-lg font-semibold text-[#f4f3ee]">
+            <h2 className="text-lg font-semibold text-[#f4f4f5]">
               {showModelPicker ? `Select Model (${agent})` : 'New Agent Session'}
             </h2>
           </div>
@@ -265,15 +265,15 @@ export function NewChatSheet({
               }}
               className={`w-full flex items-center justify-between gap-2 rounded-xl px-3.5 py-2.5 text-left border transition-colors ${
                 !selectedModel
-                  ? 'bg-[#d97757]/15 border-[#d97757] text-[#f4f3ee]'
-                  : 'bg-[#171715] border-white/[0.06] text-zinc-300 hover:bg-white/[0.03]'
+                  ? 'bg-white/[0.1] border-white/[0.2] text-[#f4f4f5]'
+                  : 'bg-[#0a0a0b] border-white/[0.06] text-zinc-300 hover:bg-white/[0.03]'
               }`}
             >
               <div className="min-w-0">
                 <p className="text-sm font-medium">Default model (auto)</p>
                 <p className="text-xs text-zinc-500">Use the agent&apos;s default model</p>
               </div>
-              {!selectedModel && <Check className="w-4 h-4 text-[#d97757] shrink-0" />}
+              {!selectedModel && <Check className="w-4 h-4 text-zinc-300 shrink-0" />}
             </button>
 
             {loadingModels && !agentModels ? (
@@ -287,7 +287,7 @@ export function NewChatSheet({
                         {group}
                       </p>
                     )}
-                    <div className="rounded-xl bg-[#171715] border border-white/[0.06] divide-y divide-white/[0.04]">
+                    <div className="rounded-xl bg-[#0a0a0b] border border-white/[0.06] divide-y divide-white/[0.04]">
                       {agentModels.models
                         .filter((m) => m.group === group)
                         .map((opt) => {
@@ -302,7 +302,7 @@ export function NewChatSheet({
                               }}
                               className={`w-full flex items-center justify-between gap-2 px-3.5 py-2.5 text-left transition-colors ${
                                 isSelected
-                                  ? 'bg-[#d97757]/15 text-[#f4f3ee]'
+                                  ? 'bg-white/[0.1] text-[#f4f4f5]'
                                   : 'text-zinc-300 hover:bg-white/[0.03]'
                               }`}
                             >
@@ -314,7 +314,7 @@ export function NewChatSheet({
                                   </p>
                                 )}
                               </div>
-                              {isSelected && <Check className="w-4 h-4 text-[#d97757] shrink-0" />}
+                              {isSelected && <Check className="w-4 h-4 text-zinc-300 shrink-0" />}
                             </button>
                           );
                         })}
@@ -339,7 +339,7 @@ export function NewChatSheet({
                   className={`flex items-center justify-center gap-1.5 rounded-xl py-3 text-xs font-medium border transition-colors ${
                     agent === a
                       ? agentMeta(a).buttonActive
-                      : 'bg-[#171715] border-white/[0.08] text-zinc-400'
+                      : 'bg-[#0a0a0b] border-white/[0.08] text-zinc-400'
                   }`}
                 >
                   <AgentIcon agent={a} className="w-4 h-4 shrink-0" />
@@ -358,8 +358,8 @@ export function NewChatSheet({
                 onClick={() => setShowModelPicker(true)}
                 className={`w-full flex items-center justify-between gap-2 rounded-xl px-3.5 py-2.5 text-sm border transition-colors ${
                   selectedModel
-                    ? 'bg-[#d97757]/12 border-[#d97757]/60 text-[#f4f3ee]'
-                    : 'bg-[#171715] border-white/[0.08] text-zinc-300 hover:text-zinc-100'
+                    ? 'bg-zinc-200/12 border-white/[0.2] text-[#f4f4f5]'
+                    : 'bg-[#0a0a0b] border-white/[0.08] text-zinc-300 hover:text-zinc-100'
                 }`}
               >
                 <span className="truncate font-medium">{selectedModelLabel}</span>
@@ -378,7 +378,7 @@ export function NewChatSheet({
                     setShowCreateInput((v) => !v);
                     setFolderError(null);
                   }}
-                  className="inline-flex items-center gap-1 text-xs font-medium text-[#e8967a] hover:text-[#f0a88f]"
+                  className="inline-flex items-center gap-1 text-xs font-medium text-zinc-200 hover:text-white"
                 >
                   <FolderPlus className="w-3.5 h-3.5" />
                   <span>{showCreateInput ? 'Cancel' : 'New folder'}</span>
@@ -395,13 +395,13 @@ export function NewChatSheet({
                   placeholder="my-new-project"
                   autoCapitalize="none"
                   autoCorrect="off"
-                  className="flex-1 rounded-xl bg-[#171715] border border-[#d97757]/50 px-3 py-2 text-sm text-zinc-100 placeholder:text-zinc-500 focus:outline-none"
+                  className="flex-1 rounded-xl bg-[#0a0a0b] border border-white/[0.2] px-3 py-2 text-sm text-zinc-100 placeholder:text-zinc-500 focus:outline-none"
                 />
                 <button
                   type="button"
                   disabled={creatingFolder || !newFolderName.trim()}
                   onClick={() => handleCreateFolder(newFolderName)}
-                  className="rounded-xl bg-[#d97757] hover:bg-[#e08364] disabled:opacity-50 px-3.5 py-2 text-xs font-semibold text-white shrink-0"
+                  className="rounded-xl bg-zinc-100 hover:bg-white disabled:opacity-50 px-3.5 py-2 text-xs font-semibold text-[#0a0a0b] shrink-0"
                 >
                   {creatingFolder ? '...' : 'Create'}
                 </button>
@@ -465,7 +465,7 @@ export function NewChatSheet({
 
           <button
             type="submit"
-            className="w-full rounded-xl bg-[#d97757] hover:bg-[#e08364] active:scale-[0.99] py-3.5 text-sm font-semibold text-white transition-all"
+            className="w-full rounded-xl bg-zinc-100 hover:bg-white active:scale-[0.99] py-3.5 text-sm font-semibold text-[#0a0a0b] transition-all"
           >
             Start Chat
           </button>

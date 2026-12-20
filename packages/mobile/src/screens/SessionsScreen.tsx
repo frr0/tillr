@@ -103,8 +103,8 @@ export function SessionsScreen({
   const hiddenCount = matched.length - visible.length;
 
   return (
-    <div className="h-full flex flex-col bg-[#171715] safe-top">
-      <header className="relative z-20 flex items-center justify-between gap-2 px-3.5 pt-3 pb-2.5 border-b border-white/[0.06] bg-[#171715]/90 backdrop-blur-md">
+    <div className="h-full flex flex-col bg-[#0a0a0b] safe-top">
+      <header className="relative z-20 flex items-center justify-between gap-2 px-3.5 pt-3 pb-2.5 border-b border-white/[0.06] bg-[#0a0a0b]/90 backdrop-blur-md">
         <div className="shrink-0">
           <h1 className="text-[22px] leading-none">
             <HelmWordmark />
@@ -119,7 +119,7 @@ export function SessionsScreen({
               aria-label="Refresh"
               className="w-8 h-8 flex items-center justify-center rounded-full text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.06] active:scale-95 transition-all"
             >
-              <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin text-[#d97757]' : ''}`} />
+              <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin text-zinc-300' : ''}`} />
             </button>
             <button
               type="button"
@@ -141,7 +141,7 @@ export function SessionsScreen({
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder="Search chats or projects..."
-            className="w-full rounded-full bg-[#21201e] border border-white/[0.06] pl-10 pr-4 py-2.5 text-sm text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-[#d97757]/60 transition-colors"
+            className="w-full rounded-full bg-[#17171a] border border-white/[0.06] pl-10 pr-4 py-2.5 text-sm text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-white/[0.2] transition-colors"
           />
         </div>
 
@@ -156,8 +156,8 @@ export function SessionsScreen({
                 onClick={() => setFilter(chip)}
                 className={`inline-flex items-center justify-center px-3 py-1.5 rounded-full text-xs font-medium transition-all ${
                   filter === chip
-                    ? 'bg-[#d97757] text-white shadow-sm shadow-[#d97757]/20'
-                    : 'bg-[#21201e] text-zinc-400 border border-white/[0.06] hover:text-zinc-200'
+                    ? 'bg-zinc-100 text-[#0a0a0b] shadow-sm shadow-black/30'
+                    : 'bg-[#17171a] text-zinc-400 border border-white/[0.06] hover:text-zinc-200'
                 }`}
               >
                 {chip === 'all' ? (
@@ -167,7 +167,7 @@ export function SessionsScreen({
                     agent={chip}
                     className={`w-3.5 h-3.5 ${
                       filter === chip
-                        ? 'text-white'
+                        ? 'text-[#0a0a0b]'
                         : agentMeta(chip).text
                     }`}
                   />
@@ -185,8 +185,8 @@ export function SessionsScreen({
             }}
             className={`ml-auto inline-flex items-center gap-1.5 min-w-0 max-w-[170px] rounded-full px-3 py-1.5 text-xs font-medium border transition-colors ${
               projectFilter
-                ? 'bg-[#d97757]/15 border-[#d97757]/50 text-[#e8967a]'
-                : 'bg-[#21201e] border-white/[0.06] text-zinc-300 hover:text-zinc-100'
+                ? 'bg-white/[0.1] border-white/[0.2] text-zinc-100'
+                : 'bg-[#17171a] border-white/[0.06] text-zinc-300 hover:text-zinc-100'
             }`}
           >
             <Folder className="w-3.5 h-3.5 shrink-0 opacity-80" />
@@ -218,7 +218,7 @@ export function SessionsScreen({
               key={`${conv.agent}-${conv.id}`}
               type="button"
               onClick={() => onOpenConversation(conv)}
-              className="w-full text-left rounded-[28px] bg-[#21201e] hover:bg-[#272623] active:scale-[0.985] border border-white/[0.06] px-5 py-3.5 transition-all space-y-2"
+              className="w-full text-left rounded-[28px] bg-[#17171a] hover:bg-[#222226] active:scale-[0.985] border border-white/[0.06] px-5 py-3.5 transition-all space-y-2"
             >
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2 min-w-0">
@@ -238,7 +238,7 @@ export function SessionsScreen({
                   {unreadConversationIds?.has(conv.id) && (
                     <span
                       aria-label="Unread response"
-                      className="w-2 h-2 rounded-full bg-[#d97757] shadow-sm shadow-[#d97757]/60"
+                      className="w-2 h-2 rounded-full bg-zinc-200 shadow-sm shadow-black/30"
                     />
                   )}
                   {conv.running || conv.runningSubagents ? (
@@ -253,7 +253,7 @@ export function SessionsScreen({
                   )}
                 </div>
               </div>
-              <p className="text-[14px] font-medium leading-snug text-[#f4f3ee] line-clamp-2">
+              <p className="text-[14px] font-medium leading-snug text-[#f4f4f5] line-clamp-2">
                 {conv.title}
               </p>
             </button>
@@ -264,7 +264,7 @@ export function SessionsScreen({
           <button
             type="button"
             onClick={() => setShowAllHistory(true)}
-            className="w-full py-2.5 rounded-full bg-[#21201e] hover:bg-[#272623] border border-white/[0.06] text-xs font-medium text-zinc-400 transition-colors"
+            className="w-full py-2.5 rounded-full bg-[#17171a] hover:bg-[#222226] border border-white/[0.06] text-xs font-medium text-zinc-400 transition-colors"
           >
             Show older ({hiddenCount} more)
           </button>
@@ -278,7 +278,7 @@ export function SessionsScreen({
         <button
           type="button"
           onClick={() => setShowNewSheet(true)}
-          className="inline-flex items-center justify-center gap-2 rounded-full bg-[#d97757] hover:bg-[#e08364] active:scale-95 h-13 px-5 text-sm font-semibold text-white shadow-xl shadow-black/50 ring-1 ring-white/10 transition-all"
+          className="inline-flex items-center justify-center gap-2 rounded-full bg-zinc-100 hover:bg-white active:scale-95 h-13 px-5 text-sm font-semibold text-[#0a0a0b] shadow-xl shadow-black/50 ring-1 ring-white/10 transition-all"
         >
           <Plus className="w-4 h-4 stroke-[2.5]" />
           <span className="leading-none">New Chat</span>
@@ -291,10 +291,10 @@ export function SessionsScreen({
           aria-label="Filter by project"
           className="fixed inset-0 z-50 flex items-end bg-black/60 backdrop-blur-xs"
         >
-          <div className="w-full max-w-lg mx-auto rounded-t-[28px] bg-[#21201e] border-t border-white/[0.08] px-5 pt-3 pb-6 safe-bottom space-y-3.5 shadow-2xl">
+          <div className="w-full max-w-lg mx-auto rounded-t-[28px] bg-[#17171a] border-t border-white/[0.08] px-5 pt-3 pb-6 safe-bottom space-y-3.5 shadow-2xl">
             <div className="w-10 h-1 rounded-full bg-zinc-700 mx-auto" />
             <div className="flex items-center justify-between">
-              <h2 className="text-base font-semibold text-[#f4f3ee]">Filter by Project</h2>
+              <h2 className="text-base font-semibold text-[#f4f4f5]">Filter by Project</h2>
               <button
                 type="button"
                 aria-label="Close project filter"
@@ -312,11 +312,11 @@ export function SessionsScreen({
                 value={projectSearch}
                 onChange={(e) => setProjectSearch(e.target.value)}
                 placeholder="Search project..."
-                className="w-full rounded-full bg-[#171715] border border-white/[0.08] pl-10 pr-3.5 py-2.5 text-sm text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-[#d97757]/60"
+                className="w-full rounded-full bg-[#0a0a0b] border border-white/[0.08] pl-10 pr-3.5 py-2.5 text-sm text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-white/[0.2]"
               />
             </div>
 
-            <div className="max-h-64 overflow-y-auto rounded-[24px] bg-[#171715] border border-white/[0.06] divide-y divide-white/[0.04]">
+            <div className="max-h-64 overflow-y-auto rounded-[24px] bg-[#0a0a0b] border border-white/[0.06] divide-y divide-white/[0.04]">
               <button
                 type="button"
                 onClick={() => {
@@ -325,13 +325,13 @@ export function SessionsScreen({
                 }}
                 className={`w-full flex items-center gap-2.5 px-3.5 py-3 text-left text-sm transition-colors ${
                   projectFilter === ''
-                    ? 'bg-[#d97757]/15 text-[#f4f3ee] font-medium'
+                    ? 'bg-white/[0.1] text-[#f4f4f5] font-medium'
                     : 'text-zinc-300 hover:bg-white/[0.03]'
                 }`}
               >
-                <Folder className={`w-4 h-4 shrink-0 ${projectFilter === '' ? 'text-[#d97757]' : 'text-zinc-500'}`} />
+                <Folder className={`w-4 h-4 shrink-0 ${projectFilter === '' ? 'text-zinc-300' : 'text-zinc-500'}`} />
                 <span className="flex-1">All projects</span>
-                {projectFilter === '' && <Check className="w-4 h-4 text-[#d97757] shrink-0" />}
+                {projectFilter === '' && <Check className="w-4 h-4 text-zinc-300 shrink-0" />}
               </button>
 
               {availableProjects
@@ -348,13 +348,13 @@ export function SessionsScreen({
                       }}
                       className={`w-full flex items-center gap-2.5 px-3.5 py-3 text-left text-sm transition-colors ${
                         selected
-                          ? 'bg-[#d97757]/15 text-[#f4f3ee] font-medium'
+                          ? 'bg-white/[0.1] text-[#f4f4f5] font-medium'
                           : 'text-zinc-300 hover:bg-white/[0.03]'
                       }`}
                     >
-                      <Folder className={`w-4 h-4 shrink-0 ${selected ? 'text-[#d97757]' : 'text-zinc-500'}`} />
+                      <Folder className={`w-4 h-4 shrink-0 ${selected ? 'text-zinc-300' : 'text-zinc-500'}`} />
                       <span className="truncate flex-1">{name}</span>
-                      {selected && <Check className="w-4 h-4 text-[#d97757] shrink-0" />}
+                      {selected && <Check className="w-4 h-4 text-zinc-300 shrink-0" />}
                     </button>
                   );
                 })}
