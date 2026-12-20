@@ -344,28 +344,90 @@ fn draw_chat_area(frame: &mut Frame, app: &mut App, area: Rect) {
     let composer_height = (visible_composer_lines + 1) as u16; // +1 for thin top divider
     let composer_scroll = composer_lines.saturating_sub(visible_composer_lines);
 
+    // Queued / interrupted banners sit between the messages and the composer; the
+    // messages always keep at least 4 rows.
+    let mut banner = app
+        .active_session
+        .as_ref()
+        .map(|s| chat_banner_lines(&s.queue, s.interrupted.as_ref(), area.width as usize))
+        .unwrap_or_default();
+    let spare = area.height.saturating_sub(4 + composer_height) as usize;
+    banner.truncate(spare);
+    let banner_height = banner.len() as u16;
+
     let chunks = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
             Constraint::Min(4),                  // Messages stream
+            Constraint::Length(banner_height),   // Queued / interrupted banners
             Constraint::Length(composer_height), // Dynamic 1-line -> auto-growing command input
         ])
         .split(area);
+    let chunks = [chunks[0], chunks[1], chunks[2]];
 
     app.layout.chat = chunks[0];
-    app.layout.composer = chunks[1];
+    app.layout.composer = chunks[2];
 
     draw_messages(frame, app, chunks[0]);
+    if banner_height > 0 {
+        frame.render_widget(
+            Paragraph::new(banner).style(Style::default().bg(theme::BG_BASE)),
+            chunks[1],
+        );
+    }
     let scroll_y = composer_scroll.min(u16::MAX as usize) as u16;
-    frame.render_widget(composer_para.scroll((scroll_y, 0)), chunks[1]);
+    frame.render_widget(composer_para.scroll((scroll_y, 0)), chunks[2]);
 
-    draw_slash_autocomplete(frame, app, chunks[0], chunks[1]);
+    draw_slash_autocomplete(frame, app, chunks[0], chunks[2]);
 
     // Position the real hardware terminal cursor inside the composer (no fake inserted char!)
     if app.focus == Focus::Composer && app.modal.is_none() {
-        let (cx, cy) = compute_composer_cursor_pos(app, chunks[1], composer_scroll);
+        let (cx, cy) = compute_composer_cursor_pos(app, chunks[2], composer_scroll);
         frame.set_cursor_position(Position::new(cx, cy));
     }
+}
+
+/// Queued-messages block (dashed header + up to 3 rows) and the interrupted notice.
+fn chat_banner_lines(
+    queue: &[crate::protocol::QueuedMessageItem],
+    interrupted: Option<&crate::protocol::TurnInterruption>,
+    width: usize,
+) -> Vec<Line<'static>> {
+    let dim = Style::default().fg(theme::TEXT_DIM);
+    let mut lines = Vec::new();
+    if !queue.is_empty() {
+        let head = format!(" ┄ Queued ({}) ", queue.len());
+        let fill = width.saturating_sub(head.chars().count());
+        lines.push(Line::from(Span::styled(
+            format!("{head}{}", "┄".repeat(fill)),
+            dim,
+        )));
+        let shown = if queue.len() > 3 { 2 } else { queue.len() };
+        for (i, q) in queue.iter().take(shown).enumerate() {
+            let flat = q.text.split_whitespace().collect::<Vec<_>>().join(" ");
+            let body = if flat.is_empty() {
+                format!("[{} image(s)]", q.images.as_ref().map_or(0, Vec::len))
+            } else {
+                flat
+            };
+            let text = cut_end(&format!("   {} {body}", i + 1), width.saturating_sub(1));
+            lines.push(Line::from(Span::styled(text, dim)));
+        }
+        if queue.len() > 3 {
+            lines.push(Line::from(Span::styled(
+                format!("   … +{} more", queue.len() - 2),
+                dim,
+            )));
+        }
+    }
+    if let Some(i) = interrupted {
+        let text = format!(" ⚠ Session interrupted ({}) · /resume", i.reason.label());
+        lines.push(Line::from(Span::styled(
+            cut_end(&text, width.saturating_sub(1)),
+            Style::default().fg(theme::AMBER),
+        )));
+    }
+    lines
 }
 
 /// Inputs of the message stream, so it can be built and tested without an `App`.
@@ -802,6 +864,8 @@ struct StatusInfo {
     /// (5h remaining, weekly remaining) of the current subscription, if tracked.
     quota: Option<(Option<f64>, Option<f64>)>,
     running: bool,
+    /// Messages waiting in the daemon queue.
+    queued: usize,
     spinner: usize,
     unread: usize,
     /// Small never-dropped notes next to the mode pill (images, select mode).
@@ -886,9 +950,15 @@ fn status_right(info: &StatusInfo, show_quota: bool, show_help: bool) -> Vec<Spa
         spans.push(Span::raw("   "));
     }
     if info.running {
+        let mut label = format!("{} running", spinner_frame(info.spinner));
+        if info.queued > 0 {
+            label.push_str(&format!(" · ⏸ {}", info.queued));
+        }
+        spans.push(Span::styled(label, Style::default().fg(theme::ACCENT)));
+    } else if info.queued > 0 {
         spans.push(Span::styled(
-            format!("{} running", spinner_frame(info.spinner)),
-            Style::default().fg(theme::ACCENT),
+            format!("⏸ queued {}", info.queued),
+            Style::default().fg(theme::AMBER),
         ));
     } else {
         spans.push(Span::styled("● idle", Style::default().fg(theme::EMERALD)));
@@ -986,6 +1056,7 @@ fn draw_statusline(frame: &mut Frame, app: &App, area: Rect) {
             .map(|p| p.label().to_string()),
         quota,
         running: session.is_some_and(|s| s.status == SessionStatus::Running),
+        queued: session.map_or(0, |s| s.queue.len()),
         spinner: app.spinner_tick,
         unread: app.unread_notifications.len(),
         extras,
@@ -1032,7 +1103,20 @@ fn build_composer_paragraph(app: &App, width: u16) -> (Paragraph<'static>, usize
             .add_modifier(Modifier::BOLD),
     );
 
-    if app.composer.is_empty() && !is_focused {
+    const QUEUE_HINT: &str = "Enter queue · Alt+Enter send now · /queue manage";
+    if app.composer.is_empty() && is_focused && app.can_queue() && app.pending_images.is_empty() {
+        let inner = (width as usize).saturating_sub(2);
+        let gap = inner.saturating_sub(2 + QUEUE_HINT.chars().count());
+        let mut spans = vec![prompt_span];
+        if gap >= 2 {
+            spans.push(Span::raw(" ".repeat(gap)));
+            spans.push(Span::styled(
+                QUEUE_HINT,
+                Style::default().fg(theme::TEXT_DIM),
+            ));
+        }
+        content.push(Line::from(spans));
+    } else if app.composer.is_empty() && !is_focused {
         content.push(Line::from(vec![
             prompt_span,
             Span::styled("i to type…", Style::default().fg(theme::TEXT_DIM)),
@@ -1816,7 +1900,10 @@ fn draw_help_modal(frame: &mut Frame) -> Rect {
         Line::from("   x / dd / D / C          Delete char / clear / delete or change to end"),
         Line::from("   Ctrl+w / Ctrl+u         Delete word / clear to start (INSERT)"),
         Line::from("   Ctrl+v / Ctrl+x         Paste image from clipboard / remove last image"),
-        Line::from("   Enter / Alt+Enter       Send message / insert newline"),
+        Line::from("   Enter                   Send (queue while the agent is running)"),
+        Line::from("   Alt+Enter               Send now, interrupting (else newline)"),
+        Line::from("   Shift+Enter / Ctrl+j    Insert newline"),
+        Line::from("   /queue  /resume         Manage queued messages / continue"),
         Line::from(""),
         Line::from(Span::styled(
             " Mouse & Actions",
@@ -2041,6 +2128,7 @@ mod tests {
             permission: Some("auto".into()),
             quota: Some((Some(42.0), Some(18.0))),
             running,
+            queued: 0,
             spinner: 2,
             unread: 0,
             extras: vec![],
@@ -2058,6 +2146,66 @@ mod tests {
         assert!(r.contains("5h 42% · wk 18%"), "{r:?}");
         assert!(r.trim_end().ends_with("● idle   ? help"), "{r:?}");
         assert!(!r.contains("CPU") && !r.contains('€'));
+    }
+
+    #[test]
+    fn statusline_shows_queued_count_at_80_and_160_cols() {
+        let mut idle = status(false);
+        idle.queued = 2;
+        for w in [80, 160] {
+            let r = render_line(build_statusline(&idle, w), w as u16);
+            assert!(r.contains("⏸ queued 2"), "{r:?}");
+            assert!(!r.contains("idle"), "{r:?}");
+        }
+        let mut running = status(true);
+        running.queued = 3;
+        for w in [80, 160] {
+            let r = render_line(build_statusline(&running, w), w as u16);
+            assert!(r.contains("running · ⏸ 3"), "{r:?}");
+        }
+    }
+
+    #[test]
+    fn queued_banner_renders_at_80_cols_and_caps_rows() {
+        use crate::protocol::{InterruptionReason, QueuedMessageItem, TurnInterruption};
+        let item = |t: &str| QueuedMessageItem {
+            id: "i".into(),
+            text: t.into(),
+            images: None,
+            created_at: String::new(),
+        };
+        let two = vec![
+            item("also update the mobile client"),
+            item("then run npm test"),
+        ];
+        let lines = chat_banner_lines(&two, None, 80);
+        assert_eq!(lines.len(), 3);
+        let mut term = Terminal::new(TestBackend::new(80, 3)).unwrap();
+        term.draw(|f| f.render_widget(Paragraph::new(lines), f.area()))
+            .unwrap();
+        let buf = term.backend().buffer();
+        assert!(
+            row(buf, 0).starts_with(" ┄ Queued (2) ┄┄"),
+            "{:?}",
+            row(buf, 0)
+        );
+        assert_eq!(row(buf, 0).chars().count(), 80);
+        assert!(row(buf, 1).contains("1 also update the mobile client"));
+        assert!(row(buf, 2).contains("2 then run npm test"));
+
+        let five: Vec<_> = (0..5).map(|i| item(&format!("m{i}"))).collect();
+        let irq = TurnInterruption {
+            reason: InterruptionReason::ProcessExit,
+            at: "t".into(),
+        };
+        let lines = chat_banner_lines(&five, Some(&irq), 80);
+        assert_eq!(lines.len(), 5); // header + 2 items + "+3 more" + interrupted
+        let flat: Vec<String> = lines
+            .iter()
+            .map(|l| l.spans.iter().map(|s| s.content.to_string()).collect())
+            .collect();
+        assert!(flat[3].contains("… +3 more"), "{flat:?}");
+        assert!(flat[4].contains("⚠ Session interrupted (agent process exited) · /resume"));
     }
 
     #[test]

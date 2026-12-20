@@ -212,6 +212,51 @@ pub enum StreamEventPayload {
     Error { message: String },
     #[serde(rename = "status_change")]
     StatusChange { status: SessionStatus },
+    #[serde(rename = "queue_updated")]
+    QueueUpdated {
+        #[serde(default)]
+        queue: Vec<QueuedMessageItem>,
+    },
+    #[serde(rename = "turn_interrupted")]
+    TurnInterrupted {
+        reason: InterruptionReason,
+        at: String,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QueuedMessageItem {
+    pub id: String,
+    #[serde(default)]
+    pub text: String,
+    #[serde(default)]
+    pub images: Option<Vec<ImageAttachment>>,
+    #[serde(default)]
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InterruptionReason {
+    ProcessExit,
+    DaemonRestart,
+}
+
+impl InterruptionReason {
+    pub fn label(self) -> &'static str {
+        match self {
+            InterruptionReason::ProcessExit => "agent process exited",
+            InterruptionReason::DaemonRestart => "daemon restarted",
+        }
+    }
+}
+
+/// A turn that was cut off because the agent process died or the daemon restarted.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TurnInterruption {
+    pub reason: InterruptionReason,
+    pub at: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -324,6 +369,10 @@ pub struct CreateSessionResponse {
     pub safe_mode: Option<bool>,
     #[serde(default)]
     pub enabled_mcps: Option<Vec<String>>,
+    #[serde(default)]
+    pub queued_messages: Vec<QueuedMessageItem>,
+    #[serde(default)]
+    pub interrupted: Option<TurnInterruption>,
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -677,12 +726,36 @@ mod tests {
         ));
     }
     #[test]
-    fn tolerates_turn_interrupted_event_and_session_field() {
-        // The stream reader drops events it cannot parse, so the new event must not break it.
+    fn parses_queue_and_interruption_events_and_session_fields() {
         let json = r#"{"seq":9,"timestamp":"t","event":{"type":"turn_interrupted","reason":"process_exit","at":"x"}}"#;
-        assert!(serde_json::from_str::<SequencedEvent>(json).is_err());
-        let resp = r#"{"sessionId":"s","agent":"claude","cwd":"/","status":"idle","interrupted":{"reason":"process_exit","at":"x"}}"#;
-        assert!(serde_json::from_str::<CreateSessionResponse>(resp).is_ok());
+        let ev: SequencedEvent = serde_json::from_str(json).unwrap();
+        assert!(matches!(
+            ev.event,
+            StreamEventPayload::TurnInterrupted {
+                reason: InterruptionReason::ProcessExit,
+                ..
+            }
+        ));
+        let json = r#"{"seq":10,"timestamp":"t","event":{"type":"queue_updated","queue":[{"id":"q1","text":"hi","createdAt":"c"}]}}"#;
+        let ev: SequencedEvent = serde_json::from_str(json).unwrap();
+        match ev.event {
+            StreamEventPayload::QueueUpdated { queue } => {
+                assert_eq!(queue.len(), 1);
+                assert_eq!(queue[0].id, "q1");
+                assert_eq!(queue[0].created_at, "c");
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+        let resp = r#"{"sessionId":"s","agent":"claude","cwd":"/","status":"idle","interrupted":{"reason":"daemon_restart","at":"x"},"queuedMessages":[{"id":"q","text":"t","createdAt":"c"}]}"#;
+        let r: CreateSessionResponse = serde_json::from_str(resp).unwrap();
+        assert_eq!(r.queued_messages.len(), 1);
+        assert_eq!(
+            r.interrupted.unwrap().reason,
+            InterruptionReason::DaemonRestart
+        );
+        let bare = r#"{"sessionId":"s","agent":"claude","cwd":"/","status":"idle"}"#;
+        let r: CreateSessionResponse = serde_json::from_str(bare).unwrap();
+        assert!(r.queued_messages.is_empty() && r.interrupted.is_none());
     }
 
     #[test]
