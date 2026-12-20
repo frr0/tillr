@@ -1,16 +1,6 @@
-use ratatui::style::{Color, Modifier, Style};
+use crate::theme::*;
+use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
-
-const BG_CODE: Color = Color::Rgb(15, 15, 14); // #0f0f0e (same as APK CodeBlock)
-const BG_INLINE_CODE: Color = Color::Rgb(42, 41, 38); // #2a2926
-const BORDER: Color = Color::Rgb(62, 60, 56);
-const ACCENT: Color = Color::Rgb(217, 119, 87); // #d97757
-const CLAUDE: Color = Color::Rgb(232, 150, 122); // #e8967a
-const SKY: Color = Color::Rgb(125, 211, 252); // #7dd3fc
-const TEXT_PRIMARY: Color = Color::Rgb(244, 243, 238); // #f4f3ee
-const TEXT_BODY: Color = Color::Rgb(236, 235, 230); // #ecebe6
-const TEXT_MUTED: Color = Color::Rgb(161, 161, 170); // zinc-400
-const TEXT_DIM: Color = Color::Rgb(113, 113, 122); // zinc-500
 
 /// Render Markdown text into styled Ratatui `Line`s with clean headings, lists,
 /// blockquotes, inline formatting, and full-width fenced code blocks.
@@ -67,7 +57,7 @@ pub fn render_markdown(text: &str, indent: &str, max_width: usize) -> Vec<Line<'
             };
             out.push(Line::from(vec![
                 Span::raw(indent.to_string()),
-                Span::styled("│ ", Style::default().fg(BORDER).bg(BG_CODE)),
+                Span::styled("│ ", Style::default().fg(BORDER_STRONG).bg(BG_CODE)),
                 Span::styled(
                     format!("{padded} "),
                     Style::default().fg(TEXT_PRIMARY).bg(BG_CODE),
@@ -85,7 +75,7 @@ pub fn render_markdown(text: &str, indent: &str, max_width: usize) -> Vec<Line<'
         if is_horizontal_rule(trimmed) {
             out.push(Line::from(vec![
                 Span::raw(indent.to_string()),
-                Span::styled("─".repeat(box_width), Style::default().fg(BORDER)),
+                Span::styled("─".repeat(box_width), Style::default().fg(BORDER_STRONG)),
             ]));
             continue;
         }
@@ -289,7 +279,7 @@ fn parse_inline(text: &str, base: Style) -> Vec<Span<'static>> {
             let label: String = chars[i + 1..close_bracket].iter().collect();
             spans.push(Span::styled(
                 label,
-                Style::default().fg(SKY).add_modifier(Modifier::UNDERLINED),
+                Style::default().fg(AGY).add_modifier(Modifier::UNDERLINED),
             ));
             i = close_paren + 1;
             continue;
