@@ -1,37 +1,22 @@
 use crate::app::{App, ComposerMode, Focus, Modal};
+use crate::items::{
+    BodyLine, ItemKey, cut_end, cut_start, has_thinking, is_expanded, shorten_home,
+    summarize_tool_input, tool_body,
+};
 use crate::markdown::render_markdown;
-use crate::protocol::{AgentType, ClaudePermissionMode, MessageRole, SessionStatus, ToolStatus};
+use crate::protocol::{
+    AgentType, ChatMessage, ClaudePermissionMode, MessageRole, SessionStatus, ToolStatus,
+};
 use ratatui::Frame;
-use ratatui::layout::{Alignment, Constraint, Direction, Layout, Position, Rect};
+use ratatui::layout::{Constraint, Direction, Layout, Position, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{
     Block, Borders, Clear, List, ListItem, ListState, Padding, Paragraph, Wrap,
 };
+use std::collections::HashSet;
 
-/// Exact color palette from Helm mobile APK (`packages/mobile`).
-mod theme {
-    use ratatui::style::Color;
-
-    pub const BG_BASE: Color = Color::Rgb(23, 23, 21); // #171715
-    pub const BG_SURFACE: Color = Color::Rgb(33, 32, 30); // #21201e
-    pub const BG_ELEVATED: Color = Color::Rgb(42, 41, 38); // #2a2926
-    pub const BORDER: Color = Color::Rgb(54, 53, 49); // subtle white/[0.06] on #171715
-    pub const ACCENT: Color = Color::Rgb(217, 119, 87); // #d97757 Helm terracotta
-    pub const AGY: Color = Color::Rgb(125, 211, 252); // sky-300 #7dd3fc
-    pub const OPENCODE: Color = Color::Rgb(110, 231, 183); // emerald-300 #6ee7b7
-    pub const CODEX: Color = Color::Rgb(16, 163, 127); // #10a37f
-    pub const CLAUDE: Color = Color::Rgb(232, 150, 122); // #e8967a
-    pub const TEXT_PRIMARY: Color = Color::Rgb(244, 243, 238); // #f4f3ee
-    pub const TEXT_BODY: Color = Color::Rgb(236, 235, 230); // #ecebe6
-    pub const TEXT_MUTED: Color = Color::Rgb(161, 161, 170); // zinc-400
-    pub const TEXT_DIM: Color = Color::Rgb(113, 113, 122); // zinc-500
-    pub const EMERALD: Color = Color::Rgb(52, 211, 153); // emerald-400
-    pub const EMERALD_SOFT: Color = Color::Rgb(110, 231, 183); // emerald-300
-    pub const AMBER: Color = Color::Rgb(251, 191, 36); // amber-400
-    pub const AMBER_SOFT: Color = Color::Rgb(252, 211, 77); // amber-300
-    pub const RED: Color = Color::Rgb(248, 113, 113); // red-400
-}
+use crate::theme;
 
 pub fn draw(frame: &mut Frame, app: &mut App) {
     // Paint warm Helm canvas background (#171715) across the entire viewport
@@ -91,100 +76,134 @@ fn quota_color(pct: Option<f64>) -> Color {
     }
 }
 
-fn push_quota_spans<'a>(
-    spans: &mut Vec<Span<'a>>,
-    label: &'a str,
-    label_color: Color,
-    five_h: Option<f64>,
-    weekly: Option<f64>,
-) {
-    spans.push(Span::styled(
-        format!("{label} "),
-        Style::default()
-            .fg(label_color)
-            .add_modifier(Modifier::BOLD),
-    ));
-    spans.push(Span::styled("5h:", Style::default().fg(theme::TEXT_DIM)));
-    spans.push(Span::styled(
-        five_h
-            .map(|v| format!("{v:.0}%"))
-            .unwrap_or_else(|| "--".into()),
-        Style::default().fg(quota_color(five_h)),
-    ));
-    spans.push(Span::styled(" 7d:", Style::default().fg(theme::TEXT_DIM)));
-    spans.push(Span::styled(
-        weekly
-            .map(|v| format!("{v:.0}%"))
-            .unwrap_or_else(|| "--".into()),
-        Style::default().fg(quota_color(weekly)),
-    ));
+const SPINNER_FRAMES: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+
+fn spinner_frame(tick: usize) -> &'static str {
+    SPINNER_FRAMES[tick % SPINNER_FRAMES.len()]
 }
 
-fn draw_top_bar(frame: &mut Frame, app: &App, area: Rect) {
-    let daemon_dot = if app.daemon_online {
-        Span::styled("●", Style::default().fg(theme::EMERALD))
+fn text_width(spans: &[Span]) -> usize {
+    spans.iter().map(|s| s.content.chars().count()).sum()
+}
+
+/// Everything the top bar shows, so it can be built and tested without an `App`.
+#[derive(Debug, Clone)]
+struct HeaderInfo {
+    folder: String,
+    title: String,
+    online: bool,
+    agent: Option<AgentType>,
+    model: String,
+    chrome: bool,
+}
+
+/// Fits folder and title into `avail` columns: the title is cut first,
+/// then the folder is cut from the left.
+fn fit_header(avail: usize, folder: &str, title: &str) -> (String, Option<String>) {
+    const SEP: usize = 3; // " · "
+    let folder_w = folder.chars().count();
+    let title_w = title.chars().count();
+    if title.is_empty() {
+        return (cut_start(folder, avail), None);
+    }
+    if folder_w + SEP + title_w <= avail {
+        return (folder.to_string(), Some(title.to_string()));
+    }
+    let budget = avail.saturating_sub(folder_w + SEP);
+    if folder_w + SEP < avail && budget >= 4 {
+        return (folder.to_string(), Some(cut_end(title, budget)));
+    }
+    (cut_start(folder, avail), None)
+}
+
+fn header_line(info: &HeaderInfo, width: usize) -> Line<'static> {
+    let dim = Style::default().fg(theme::TEXT_DIM);
+    let mut right: Vec<Span<'static>> = Vec::new();
+    if info.online {
+        right.push(Span::styled("●", Style::default().fg(theme::EMERALD)));
     } else {
-        Span::styled(
-            "● OFFLINE",
+        right.push(Span::styled(
+            "● offline",
             Style::default().fg(theme::RED).add_modifier(Modifier::BOLD),
-        )
-    };
+        ));
+    }
+    if let Some(agent) = info.agent {
+        right.push(Span::raw(" "));
+        right.push(Span::styled(
+            agent.label().to_string(),
+            Style::default()
+                .fg(theme::agent_color(agent))
+                .add_modifier(Modifier::BOLD),
+        ));
+        right.push(Span::styled(" · ", dim));
+        right.push(Span::styled(
+            info.model.clone(),
+            Style::default().fg(theme::TEXT_MUTED),
+        ));
+        if info.chrome {
+            right.push(Span::styled(
+                " · chrome",
+                Style::default().fg(theme::EMERALD),
+            ));
+        }
+    }
+    right.push(Span::raw(" "));
+    let right_w = text_width(&right);
+
+    let pill = " Helm ";
+    let used = pill.chars().count() + 2 + right_w + 1;
+    let avail = width.saturating_sub(used);
+    let (folder, title) = fit_header(avail, &info.folder, &info.title);
 
     let mut spans = vec![
         Span::styled(
-            " lazyhelm ",
+            pill,
             Style::default()
                 .fg(theme::BG_BASE)
                 .bg(theme::ACCENT)
                 .add_modifier(Modifier::BOLD),
         ),
-        Span::raw(" "),
-        daemon_dot,
-        Span::styled(" │ ", Style::default().fg(theme::BORDER)),
+        Span::raw("  "),
+        Span::styled(folder, Style::default().fg(theme::TEXT_MUTED)),
     ];
-
-    if let Some(ref s) = app.active_session {
-        let agent_color = match s.agent {
-            AgentType::Agy => theme::AGY,
-            AgentType::Claude => theme::CLAUDE,
-            AgentType::Opencode => theme::OPENCODE,
-            AgentType::Codex => theme::CODEX,
-        };
-        let model = s.model.as_deref().unwrap_or("default");
+    if let Some(title) = title {
+        spans.push(Span::styled(" · ", dim));
         spans.push(Span::styled(
-            format!("{} ", s.agent.label()),
-            Style::default()
-                .fg(agent_color)
-                .add_modifier(Modifier::BOLD),
-        ));
-        spans.push(Span::styled(
-            &s.title,
+            title,
             Style::default()
                 .fg(theme::TEXT_PRIMARY)
                 .add_modifier(Modifier::BOLD),
         ));
-        spans.push(Span::raw("  "));
-        spans.push(Span::styled(model, Style::default().fg(theme::CLAUDE)));
-        if s.agent == AgentType::Claude && s.chrome {
-            spans.push(Span::styled(
-                " · chrome",
-                Style::default().fg(theme::EMERALD),
-            ));
-        }
-        if app.show_details {
-            spans.push(Span::styled(
-                " · details",
-                Style::default().fg(theme::AMBER),
-            ));
-        }
-    } else {
-        spans.push(Span::styled(
-            "no session — select from sidebar or press n",
-            Style::default().fg(theme::TEXT_DIM),
-        ));
     }
+    let pad = width.saturating_sub(text_width(&spans) + right_w).max(1);
+    spans.push(Span::raw(" ".repeat(pad)));
+    spans.extend(right);
+    Line::from(spans)
+}
 
-    let p = Paragraph::new(Line::from(spans)).style(
+fn draw_top_bar(frame: &mut Frame, app: &App, area: Rect) {
+    let (title, agent, model, chrome) = match app.active_session.as_ref() {
+        Some(s) => (
+            if s.draft {
+                "new chat".to_string()
+            } else {
+                s.title.clone()
+            },
+            Some(s.agent),
+            s.model.clone().unwrap_or_else(|| "default".to_string()),
+            s.agent == AgentType::Claude && s.chrome,
+        ),
+        None => ("no chat — press n".to_string(), None, String::new(), false),
+    };
+    let info = HeaderInfo {
+        folder: shorten_home(&app.active_cwd()),
+        title,
+        online: app.daemon_online,
+        agent,
+        model,
+        chrome,
+    };
+    let p = Paragraph::new(header_line(&info, area.width as usize)).style(
         Style::default()
             .bg(theme::BG_SURFACE)
             .fg(theme::TEXT_PRIMARY),
@@ -354,246 +373,387 @@ fn draw_chat_area(frame: &mut Frame, app: &mut App, area: Rect) {
     }
 }
 
-fn draw_messages(frame: &mut Frame, app: &mut App, area: Rect) {
-    let inner_width = area.width.saturating_sub(2);
-    let inner_height = area.height as usize;
-    let sep_width = (inner_width as usize).saturating_sub(4).clamp(10, 80);
-    let divider = "─".repeat(sep_width);
+/// Inputs of the message stream, so it can be built and tested without an `App`.
+struct ChatView<'a> {
+    messages: &'a [ChatMessage],
+    agent: AgentType,
+    /// Inner width in columns.
+    width: usize,
+    show_all: bool,
+    toggled: &'a HashSet<ItemKey>,
+    cursor: Option<&'a ItemKey>,
+    running: bool,
+    spinner: usize,
+}
 
-    let agent_color = app
-        .active_session
-        .as_ref()
-        .map(|s| match s.agent {
-            AgentType::Agy => theme::AGY,
-            AgentType::Claude => theme::CLAUDE,
-            AgentType::Opencode => theme::OPENCODE,
-            AgentType::Codex => theme::CODEX,
-        })
-        .unwrap_or(theme::CLAUDE);
+/// Splits a trailing `[Error: ...]` marker off a reply text.
+fn split_error(text: &str) -> (&str, Option<&str>) {
+    let trimmed = text.trim_end();
+    if let Some(idx) = trimmed.rfind("[Error: ")
+        && trimmed.ends_with(']')
+    {
+        let msg = &trimmed["[Error: ".len() + idx..trimmed.len() - 1];
+        return (text[..idx].trim_end(), Some(msg));
+    }
+    (text, None)
+}
 
-    let mut lines: Vec<Line> = Vec::new();
-    if app.messages.is_empty() {
+fn with_bg(mut spans: Vec<Span<'static>>, bg: Color, width: usize) -> Vec<Span<'static>> {
+    let used = text_width(&spans);
+    for s in &mut spans {
+        s.style = s.style.bg(bg);
+    }
+    if used < width {
+        spans.push(Span::styled(
+            " ".repeat(width - used),
+            Style::default().bg(bg),
+        ));
+    }
+    spans
+}
+
+fn push_item_line(
+    lines: &mut Vec<Line<'static>>,
+    selected_line: &mut Option<usize>,
+    spans: Vec<Span<'static>>,
+    selected: bool,
+    width: usize,
+) {
+    if selected {
+        *selected_line = Some(lines.len());
+        lines.push(Line::from(with_bg(spans, theme::BG_ELEVATED, width)));
+    } else {
+        lines.push(Line::from(spans));
+    }
+}
+
+fn push_body_gutter(lines: &mut Vec<Line<'static>>, text: String, color: Color) {
+    lines.push(Line::from(vec![
+        Span::styled("      │ ", Style::default().fg(theme::TEXT_DIM)),
+        Span::styled(text, Style::default().fg(color)),
+    ]));
+}
+
+/// Builds the chat lines plus the line index of the selected item, if visible.
+fn build_chat_lines(v: &ChatView) -> (Vec<Line<'static>>, Option<usize>) {
+    let width = v.width;
+    let mut lines: Vec<Line<'static>> = Vec::new();
+    let mut selected_line: Option<usize> = None;
+    let agent_color = theme::agent_color(v.agent);
+    let agent_name = theme::agent_display_name(v.agent);
+    let bar = || Span::styled("  ▌ ", Style::default().fg(theme::ACCENT));
+    let marker = |expanded: bool| if expanded { "▾ " } else { "▸ " };
+
+    if v.messages.is_empty() {
         lines.push(Line::from(""));
         lines.push(Line::from(Span::styled(
             "  Empty — i to write · n new chat · ? help",
             Style::default().fg(theme::TEXT_DIM),
         )));
-    } else {
-        for (msg_idx, msg) in app.messages.iter().enumerate() {
-            if msg_idx > 0 {
-                lines.push(Line::from(Span::styled(
-                    format!("  {divider}"),
-                    Style::default().fg(theme::BORDER),
-                )));
+    }
+
+    for msg in v.messages {
+        match msg.role {
+            MessageRole::User => {
+                lines.push(Line::from(vec![
+                    bar(),
+                    Span::styled(
+                        "You",
+                        Style::default()
+                            .fg(theme::ACCENT)
+                            .add_modifier(Modifier::BOLD),
+                    ),
+                ]));
+                if let Some(ref imgs) = msg.images
+                    && !imgs.is_empty()
+                {
+                    let mut spans = vec![bar()];
+                    for img in imgs {
+                        spans.push(Span::styled(
+                            format!(" 🖼 {} ", img.name),
+                            Style::default().fg(theme::AGY).bg(theme::BG_SURFACE),
+                        ));
+                        spans.push(Span::raw(" "));
+                    }
+                    lines.push(Line::from(spans));
+                }
+                let user_wrap_width = width.saturating_sub(6).max(10);
+                for l in msg.text.lines() {
+                    let trimmed = l.trim();
+                    if let Some(img_name) = parse_attached_image_marker(trimmed) {
+                        lines.push(Line::from(vec![
+                            bar(),
+                            Span::styled(
+                                format!(" 🖼 {img_name} "),
+                                Style::default().fg(theme::AGY).bg(theme::BG_SURFACE),
+                            ),
+                        ]));
+                        continue;
+                    }
+                    if trimmed.is_empty() {
+                        lines.push(Line::from(bar()));
+                        continue;
+                    }
+                    for wrapped in wrap_line(l, user_wrap_width) {
+                        lines.push(Line::from(vec![
+                            bar(),
+                            Span::styled(
+                                format!(" {wrapped} "),
+                                Style::default()
+                                    .fg(theme::TEXT_PRIMARY)
+                                    .bg(theme::BG_ELEVATED),
+                            ),
+                        ]));
+                    }
+                }
                 lines.push(Line::from(""));
             }
+            MessageRole::Assistant => {
+                lines.push(Line::from(vec![
+                    Span::styled(
+                        "  ◆ ",
+                        Style::default()
+                            .fg(agent_color)
+                            .add_modifier(Modifier::BOLD),
+                    ),
+                    Span::styled(
+                        agent_name,
+                        Style::default()
+                            .fg(theme::TEXT_PRIMARY)
+                            .add_modifier(Modifier::BOLD),
+                    ),
+                ]));
 
-            match msg.role {
-                MessageRole::User => {
-                    lines.push(Line::from(vec![
-                        Span::styled("  ┃ ", Style::default().fg(theme::ACCENT)),
+                if has_thinking(msg) {
+                    let thinking = msg.thinking.as_deref().unwrap_or("");
+                    let key = ItemKey::thinking(&msg.id);
+                    let expanded = is_expanded(v.show_all, v.toggled, &key);
+                    let selected = v.cursor == Some(&key);
+                    let spans = vec![
+                        Span::styled("    ", Style::default()),
+                        Span::styled(marker(expanded), Style::default().fg(theme::TEXT_DIM)),
                         Span::styled(
-                            "You",
+                            format!("Thinking · {} chars", thinking.chars().count()),
                             Style::default()
-                                .fg(theme::ACCENT)
-                                .add_modifier(Modifier::BOLD),
+                                .fg(theme::TEXT_DIM)
+                                .add_modifier(Modifier::ITALIC),
                         ),
-                    ]));
-                    if let Some(ref imgs) = msg.images
-                        && !imgs.is_empty()
-                    {
-                        let mut spans =
-                            vec![Span::styled("  ┃ ", Style::default().fg(theme::ACCENT))];
-                        for img in imgs {
-                            spans.push(Span::styled(
-                                format!(" 🖼 {} ", img.name),
-                                Style::default().fg(theme::AGY).bg(theme::BG_SURFACE),
-                            ));
-                            spans.push(Span::raw(" "));
-                        }
-                        lines.push(Line::from(spans));
-                    }
-                    let user_wrap_width = (inner_width as usize).saturating_sub(6).max(10);
-                    for l in msg.text.lines() {
-                        let trimmed = l.trim();
-                        if let Some(img_name) = parse_attached_image_marker(trimmed) {
-                            lines.push(Line::from(vec![
-                                Span::styled("  ┃ ", Style::default().fg(theme::ACCENT)),
-                                Span::styled(
-                                    format!(" 🖼 {img_name} "),
-                                    Style::default().fg(theme::AGY).bg(theme::BG_SURFACE),
-                                ),
-                            ]));
-                            continue;
-                        }
-                        if trimmed.is_empty() {
-                            lines.push(Line::from(Span::styled(
-                                "  ┃ ",
-                                Style::default().fg(theme::ACCENT),
-                            )));
-                            continue;
-                        }
-                        for wrapped in wrap_line(l, user_wrap_width) {
-                            lines.push(Line::from(vec![
-                                Span::styled("  ┃ ", Style::default().fg(theme::ACCENT)),
-                                Span::styled(
-                                    format!(" {wrapped} "),
-                                    Style::default()
-                                        .fg(theme::TEXT_PRIMARY)
-                                        .bg(theme::BG_ELEVATED),
-                                ),
-                            ]));
-                        }
-                    }
-                    lines.push(Line::from(""));
-                }
-                MessageRole::Assistant => {
-                    lines.push(Line::from(vec![
-                        Span::styled(
-                            "  ◆ ",
-                            Style::default()
-                                .fg(agent_color)
-                                .add_modifier(Modifier::BOLD),
-                        ),
-                        Span::styled(
-                            "Assistant",
-                            Style::default()
-                                .fg(theme::TEXT_PRIMARY)
-                                .add_modifier(Modifier::BOLD),
-                        ),
-                    ]));
-
-                    if let Some(ref thinking) = msg.thinking
-                        && !thinking.trim().is_empty()
-                    {
-                        if app.show_details {
-                            lines.push(Line::from(Span::styled(
-                                "  ╭─ Thinking",
-                                Style::default()
-                                    .fg(theme::TEXT_DIM)
-                                    .add_modifier(Modifier::ITALIC),
-                            )));
-                            for l in thinking.lines() {
-                                lines.push(Line::from(Span::styled(
-                                    format!("  │ {l}"),
-                                    Style::default().fg(theme::TEXT_MUTED),
-                                )));
+                    ];
+                    push_item_line(&mut lines, &mut selected_line, spans, selected, width);
+                    if expanded {
+                        for l in thinking.lines() {
+                            for w in wrap_line(l, width.saturating_sub(8).max(10)) {
+                                push_body_gutter(&mut lines, w, theme::TEXT_MUTED);
                             }
-                            lines.push(Line::from(Span::styled(
-                                "  ╰────────────────",
-                                Style::default().fg(theme::TEXT_DIM),
-                            )));
-                        } else {
-                            lines.push(Line::from(Span::styled(
-                                format!(
-                                    "  ▸ Thinking ({} chars — press 't' to expand)",
-                                    thinking.len()
-                                ),
-                                Style::default().fg(theme::TEXT_DIM),
-                            )));
                         }
                     }
+                }
 
-                    if let Some(ref tools) = msg.tool_calls {
-                        for tool in tools {
-                            let (icon, color) = match tool.status {
-                                ToolStatus::Running => ("⟳", theme::AMBER),
-                                ToolStatus::Done => ("✓", theme::EMERALD),
-                                ToolStatus::Error => ("✗", theme::RED),
-                            };
-                            lines.push(Line::from(vec![
-                                Span::raw("  "),
-                                Span::styled(
-                                    format!(" {icon} {} ", tool.name),
-                                    Style::default().fg(color).bg(theme::BG_SURFACE),
-                                ),
-                            ]));
-                            if app.show_details
-                                && let Some(ref out) = tool.output
-                            {
-                                for l in out.lines().take(8) {
-                                    lines.push(Line::from(Span::styled(
-                                        format!("    │ {l}"),
-                                        Style::default().fg(theme::TEXT_DIM),
-                                    )));
+                if let Some(ref tools) = msg.tool_calls {
+                    for (i, tool) in tools.iter().enumerate() {
+                        let key = ItemKey::tool(&msg.id, i);
+                        let body = tool_body(tool);
+                        let collapsible = !body.is_empty();
+                        let expanded = collapsible && is_expanded(v.show_all, v.toggled, &key);
+                        let selected = collapsible && v.cursor == Some(&key);
+                        let (icon, color) = match tool.status {
+                            ToolStatus::Running => (spinner_frame(v.spinner), theme::ACCENT),
+                            ToolStatus::Done => ("✓", theme::EMERALD),
+                            ToolStatus::Error => ("✗", theme::RED),
+                        };
+                        let mark = if collapsible { marker(expanded) } else { "  " };
+                        let mut spans = vec![
+                            Span::styled("    ", Style::default()),
+                            Span::styled(mark, Style::default().fg(theme::TEXT_DIM)),
+                            Span::styled(format!("{icon} "), Style::default().fg(color)),
+                            Span::styled(
+                                tool.name.clone(),
+                                Style::default()
+                                    .fg(theme::TEXT_PRIMARY)
+                                    .add_modifier(Modifier::BOLD),
+                            ),
+                        ];
+                        let used = text_width(&spans) + 2;
+                        if let Some(preview) =
+                            summarize_tool_input(&tool.input, width.saturating_sub(used))
+                            && width.saturating_sub(used) >= 6
+                        {
+                            spans.push(Span::styled(
+                                format!("  {preview}"),
+                                Style::default().fg(theme::TEXT_DIM),
+                            ));
+                        }
+                        push_item_line(&mut lines, &mut selected_line, spans, selected, width);
+                        if expanded {
+                            let max = width.saturating_sub(8).max(10);
+                            for b in body {
+                                match b {
+                                    BodyLine::Removed(t) => push_body_gutter(
+                                        &mut lines,
+                                        format!("- {}", cut_end(&t, max.saturating_sub(2))),
+                                        theme::RED,
+                                    ),
+                                    BodyLine::Added(t) => push_body_gutter(
+                                        &mut lines,
+                                        format!("+ {}", cut_end(&t, max.saturating_sub(2))),
+                                        theme::EMERALD,
+                                    ),
+                                    BodyLine::Plain(t) => push_body_gutter(
+                                        &mut lines,
+                                        cut_end(&t, max),
+                                        theme::TEXT_MUTED,
+                                    ),
+                                    BodyLine::More(n) => push_body_gutter(
+                                        &mut lines,
+                                        format!("… {n} more lines"),
+                                        theme::TEXT_DIM,
+                                    ),
                                 }
                             }
                         }
                     }
+                }
 
-                    if !msg.text.trim().is_empty() {
-                        lines.push(Line::from(""));
-                        lines.extend(render_markdown(&msg.text, "  ", inner_width as usize));
-                    }
+                let (body_text, error) = split_error(&msg.text);
+                if !body_text.trim().is_empty() {
+                    lines.push(Line::from(""));
+                    lines.extend(render_markdown(body_text, "    ", width));
+                }
 
-                    if let Some(ref usage) = msg.usage {
-                        lines.push(Line::from(Span::styled(
-                            format!("  {usage}"),
-                            Style::default().fg(theme::TEXT_DIM),
-                        )));
-                    }
-
-                    if let Some(ref opts) = msg.question_options
-                        && !opts.is_empty()
-                    {
-                        lines.push(Line::from(""));
-                        lines.push(Line::from(Span::styled(
-                            "  Quick replies (press 1..9):",
-                            Style::default().fg(theme::AMBER_SOFT),
-                        )));
-                        for (idx, opt) in opts.iter().take(9).enumerate() {
+                if let Some(err) = error {
+                    lines.push(Line::from(vec![
+                        Span::raw("    "),
+                        Span::styled(
+                            "✗ Error",
+                            Style::default().fg(theme::RED).add_modifier(Modifier::BOLD),
+                        ),
+                    ]));
+                    for l in err.lines() {
+                        for w in wrap_line(l, width.saturating_sub(8).max(10)) {
                             lines.push(Line::from(vec![
-                                Span::styled(
-                                    format!("    [{}] ", idx + 1),
-                                    Style::default()
-                                        .fg(theme::ACCENT)
-                                        .add_modifier(Modifier::BOLD),
-                                ),
-                                Span::styled(
-                                    opt.label.clone(),
-                                    Style::default().fg(theme::TEXT_PRIMARY),
-                                ),
+                                Span::styled("    │ ", Style::default().fg(theme::RED)),
+                                Span::styled(w, Style::default().fg(theme::TEXT_BODY)),
                             ]));
                         }
                     }
-
-                    lines.push(Line::from(""));
                 }
+
+                if let Some(ref usage) = msg.usage {
+                    let usage = usage.trim();
+                    let w = usage.chars().count();
+                    let pad = if w + 4 <= width { width - w } else { 4 };
+                    lines.push(Line::from(Span::styled(
+                        format!("{}{usage}", " ".repeat(pad)),
+                        Style::default().fg(theme::TEXT_DIM),
+                    )));
+                }
+
+                if let Some(ref opts) = msg.question_options
+                    && !opts.is_empty()
+                {
+                    lines.push(Line::from(""));
+                    lines.push(Line::from(Span::styled(
+                        "    Quick replies (press 1..9):",
+                        Style::default().fg(theme::AMBER_SOFT),
+                    )));
+                    for (idx, opt) in opts.iter().take(9).enumerate() {
+                        lines.push(Line::from(vec![
+                            Span::styled(
+                                format!("      [{}] ", idx + 1),
+                                Style::default()
+                                    .fg(theme::ACCENT)
+                                    .add_modifier(Modifier::BOLD),
+                            ),
+                            Span::styled(
+                                opt.label.clone(),
+                                Style::default().fg(theme::TEXT_PRIMARY),
+                            ),
+                        ]));
+                    }
+                }
+
+                lines.push(Line::from(""));
             }
         }
     }
 
-    // Bottom Thinking... indicator pill (matching Helm Android APK & Desktop GUI)
-    if app
-        .active_session
-        .as_ref()
-        .map(|s| s.status == SessionStatus::Running)
-        .unwrap_or(false)
-    {
-        let step = app.spinner_tick % 3;
-        let dot = |idx: usize| {
-            let color = if idx == step {
-                theme::ACCENT
-            } else {
-                theme::TEXT_DIM
-            };
-            Span::styled("●", Style::default().fg(color).bg(theme::BG_SURFACE))
-        };
-        lines.push(Line::from(vec![
-            Span::raw("  "),
-            Span::styled(" ", Style::default().bg(theme::BG_SURFACE)),
-            dot(0),
-            Span::styled(" ", Style::default().bg(theme::BG_SURFACE)),
-            dot(1),
-            Span::styled(" ", Style::default().bg(theme::BG_SURFACE)),
-            dot(2),
+    if v.running {
+        // Current tool: the last still-running call of the last reply.
+        let current = v
+            .messages
+            .last()
+            .filter(|m| m.role == MessageRole::Assistant)
+            .and_then(|m| m.tool_calls.as_ref())
+            .and_then(|t| t.iter().rev().find(|t| t.status == ToolStatus::Running));
+        let mut spans = vec![
             Span::styled(
-                "  Thinking... ",
-                Style::default().fg(theme::TEXT_MUTED).bg(theme::BG_SURFACE),
+                "  ◆ ",
+                Style::default()
+                    .fg(agent_color)
+                    .add_modifier(Modifier::BOLD),
             ),
-        ]));
+            Span::styled(
+                agent_name,
+                Style::default()
+                    .fg(theme::TEXT_PRIMARY)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                format!("  {} running", spinner_frame(v.spinner)),
+                Style::default().fg(theme::ACCENT),
+            ),
+        ];
+        if let Some(tool) = current {
+            spans.push(Span::styled(
+                format!(" · {}", tool.name),
+                Style::default().fg(theme::TEXT_MUTED),
+            ));
+            let used = text_width(&spans) + 2;
+            let budget = width.saturating_sub(used);
+            if budget >= 6
+                && let Some(preview) = summarize_tool_input(&tool.input, budget)
+            {
+                spans.push(Span::styled(
+                    format!("  {preview}"),
+                    Style::default().fg(theme::TEXT_DIM),
+                ));
+            }
+        }
+        lines.push(Line::from(spans));
         lines.push(Line::from(""));
     }
+
+    (lines, selected_line)
+}
+
+fn draw_messages(frame: &mut Frame, app: &mut App, area: Rect) {
+    let inner_width = area.width.saturating_sub(2);
+    let inner_height = area.height as usize;
+
+    let agent = app
+        .active_session
+        .as_ref()
+        .map(|s| s.agent)
+        .unwrap_or(app.last_agent);
+    let view = ChatView {
+        messages: &app.messages,
+        agent,
+        width: inner_width as usize,
+        show_all: app.show_details,
+        toggled: &app.toggled_items,
+        cursor: app.item_cursor.as_ref(),
+        running: app
+            .active_session
+            .as_ref()
+            .is_some_and(|s| s.status == SessionStatus::Running),
+        spinner: app.spinner_tick,
+    };
+    let (lines, selected_line) = build_chat_lines(&view);
+    let reveal = std::mem::take(&mut app.reveal_item_cursor);
+    let prefix = match selected_line {
+        Some(line) if reveal => Some(lines[..line].to_vec()),
+        _ => None,
+    };
 
     let block = Block::default()
         .padding(Padding::horizontal(1))
@@ -611,8 +771,178 @@ fn draw_messages(frame: &mut Frame, app: &mut App, area: Rect) {
         app.chat_scroll = max_scroll;
     }
 
+    // Keep the selected item on screen after `[` / `]` / toggle.
+    if let Some(prefix) = prefix {
+        let visual_line = Paragraph::new(prefix)
+            .wrap(Wrap { trim: false })
+            .line_count(inner_width);
+        if visual_line < app.chat_scroll {
+            app.auto_scroll = false;
+            app.chat_scroll = visual_line.saturating_sub(1);
+        } else if visual_line + 1 >= app.chat_scroll + inner_height {
+            app.auto_scroll = false;
+            app.chat_scroll = (visual_line + 2)
+                .saturating_sub(inner_height)
+                .min(max_scroll);
+        }
+    }
+
     let scroll_y = app.chat_scroll.min(u16::MAX as usize) as u16;
     frame.render_widget(paragraph.scroll((scroll_y, 0)), area);
+}
+
+/// Everything the statusline shows, so it can be built and tested without an `App`.
+#[derive(Debug, Clone)]
+struct StatusInfo {
+    mode_label: &'static str,
+    mode_bg: Color,
+    agent: AgentType,
+    model: String,
+    effort: Option<String>,
+    permission: Option<String>,
+    /// (5h remaining, weekly remaining) of the current subscription, if tracked.
+    quota: Option<(Option<f64>, Option<f64>)>,
+    running: bool,
+    spinner: usize,
+    unread: usize,
+    /// Small never-dropped notes next to the mode pill (images, select mode).
+    extras: Vec<(String, Color)>,
+    banner: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StatusItem {
+    Help,
+    Quota,
+    Permission,
+    Effort,
+}
+
+/// Items dropped on narrow terminals, in this order.
+const STATUS_DROP_ORDER: [StatusItem; 4] = [
+    StatusItem::Help,
+    StatusItem::Quota,
+    StatusItem::Permission,
+    StatusItem::Effort,
+];
+
+fn status_left(info: &StatusInfo, show_effort: bool, show_perm: bool) -> Vec<Span<'static>> {
+    let dim = Style::default().fg(theme::TEXT_DIM);
+    let mut spans = vec![Span::styled(
+        info.mode_label,
+        Style::default()
+            .fg(theme::BG_BASE)
+            .bg(info.mode_bg)
+            .add_modifier(Modifier::BOLD),
+    )];
+    for (text, color) in &info.extras {
+        spans.push(Span::styled(
+            format!(" {text}"),
+            Style::default().fg(*color),
+        ));
+    }
+    spans.push(Span::raw(" "));
+    spans.push(Span::styled(
+        info.agent.label().to_string(),
+        Style::default()
+            .fg(theme::agent_color(info.agent))
+            .add_modifier(Modifier::BOLD),
+    ));
+    spans.push(Span::styled(" · ", dim));
+    spans.push(Span::styled(
+        info.model.clone(),
+        Style::default().fg(theme::TEXT_MUTED),
+    ));
+    if show_effort && let Some(e) = &info.effort {
+        spans.push(Span::styled(" · ", dim));
+        spans.push(Span::styled(
+            e.clone(),
+            Style::default().fg(theme::TEXT_MUTED),
+        ));
+    }
+    if show_perm && let Some(p) = &info.permission {
+        spans.push(Span::styled(" · ", dim));
+        spans.push(Span::styled(
+            p.clone(),
+            Style::default().fg(theme::TEXT_MUTED),
+        ));
+    }
+    spans
+}
+
+fn status_right(info: &StatusInfo, show_quota: bool, show_help: bool) -> Vec<Span<'static>> {
+    let dim = Style::default().fg(theme::TEXT_DIM);
+    let pct = |v: Option<f64>| {
+        Span::styled(
+            v.map(|v| format!("{v:.0}%")).unwrap_or_else(|| "--".into()),
+            Style::default().fg(quota_color(v)),
+        )
+    };
+    let mut spans: Vec<Span<'static>> = Vec::new();
+    if show_quota && let Some((five_h, weekly)) = info.quota {
+        spans.push(Span::styled("5h ", dim));
+        spans.push(pct(five_h));
+        spans.push(Span::styled(" · wk ", dim));
+        spans.push(pct(weekly));
+        spans.push(Span::raw("   "));
+    }
+    if info.running {
+        spans.push(Span::styled(
+            format!("{} running", spinner_frame(info.spinner)),
+            Style::default().fg(theme::ACCENT),
+        ));
+    } else {
+        spans.push(Span::styled("● idle", Style::default().fg(theme::EMERALD)));
+    }
+    if info.unread > 0 {
+        spans.push(Span::raw("   "));
+        spans.push(Span::styled(
+            format!("✉ {}", info.unread),
+            Style::default()
+                .fg(theme::AMBER)
+                .add_modifier(Modifier::BOLD),
+        ));
+    }
+    if show_help {
+        spans.push(Span::raw("   "));
+        spans.push(Span::styled("? help", dim));
+    }
+    spans.push(Span::raw(" "));
+    spans
+}
+
+fn build_statusline(info: &StatusInfo, width: usize) -> Line<'static> {
+    let (mut effort, mut perm, mut quota, mut help) = (true, true, true, true);
+    let mut drops = STATUS_DROP_ORDER.iter();
+    loop {
+        let left = status_left(info, effort, perm);
+        let right = status_right(info, quota, help);
+        let (lw, rw) = (text_width(&left), text_width(&right));
+        let fits = lw + rw < width;
+        let Some(next) = (if fits { None } else { drops.next() }) else {
+            let mut spans = left;
+            let gap = width.saturating_sub(lw + rw).max(1);
+            if gap >= 8 && !info.banner.is_empty() {
+                let text = cut_end(&info.banner, gap - 4);
+                let used = text.chars().count() + 2;
+                spans.push(Span::styled(
+                    format!("  {text}"),
+                    Style::default().fg(theme::TEXT_MUTED),
+                ));
+                spans.push(Span::raw(" ".repeat(gap - used)));
+            } else {
+                spans.push(Span::raw(" ".repeat(gap)));
+            }
+            spans.extend(right);
+            return Line::from(spans);
+        };
+        match next {
+            StatusItem::Help => help = false,
+            StatusItem::Quota => quota = false,
+            StatusItem::Permission => perm = false,
+            StatusItem::Effort => effort = false,
+        }
+    }
 }
 
 fn draw_statusline(frame: &mut Frame, app: &App, area: Rect) {
@@ -628,119 +958,44 @@ fn draw_statusline(frame: &mut Frame, app: &App, area: Rect) {
             Focus::Sidebar => (" SIDEBAR ", theme::TEXT_MUTED),
         }
     };
-
-    let mut left_spans = vec![
-        Span::styled(
-            mode_label,
-            Style::default()
-                .fg(theme::BG_BASE)
-                .bg(mode_bg)
-                .add_modifier(Modifier::BOLD),
-        ),
-        Span::raw(" "),
-        Span::styled(&app.status_banner, Style::default().fg(theme::TEXT_MUTED)),
-    ];
-
+    let session = app.active_session.as_ref();
+    let agent = session.map(|s| s.agent).unwrap_or(app.last_agent);
+    let quota = app.quota.as_ref().and_then(|q| match agent {
+        AgentType::Agy => Some((q.agy.five_hour_remaining, q.agy.weekly_remaining)),
+        AgentType::Claude => Some((q.claude.five_hour_remaining, q.claude.weekly_remaining)),
+        AgentType::Opencode | AgentType::Codex => None,
+    });
+    let mut extras = Vec::new();
     if !app.pending_images.is_empty() {
-        left_spans.push(Span::styled(
-            format!(" · {} img", app.pending_images.len()),
-            Style::default().fg(theme::CLAUDE),
-        ));
+        extras.push((format!("· {} img", app.pending_images.len()), theme::CLAUDE));
     }
     if !app.mouse_captured {
-        left_spans.push(Span::styled(
-            " · SELECT",
-            Style::default().fg(theme::AMBER_SOFT),
-        ));
+        extras.push(("· SELECT".to_string(), theme::AMBER_SOFT));
     }
-    left_spans.push(Span::styled(
-        "  │  n:new m:model b:side ?:help",
-        Style::default().fg(theme::TEXT_DIM),
-    ));
-
-    // Right side: Quota + System metrics (moved from old top bar)
-    let mut right_spans: Vec<Span> = Vec::new();
-    if let Some(ref q) = app.quota {
-        push_quota_spans(
-            &mut right_spans,
-            "agy",
-            theme::AGY,
-            q.agy.five_hour_remaining,
-            q.agy.weekly_remaining,
-        );
-        if let Some(ref sec) = q.agy.secondary
-            && (sec.five_hour_remaining.is_some() || sec.weekly_remaining.is_some())
-        {
-            right_spans.push(Span::styled(" (+", Style::default().fg(theme::TEXT_DIM)));
-            push_quota_spans(
-                &mut right_spans,
-                &sec.label,
-                theme::CLAUDE,
-                sec.five_hour_remaining,
-                sec.weekly_remaining,
-            );
-            right_spans.push(Span::styled(")", Style::default().fg(theme::TEXT_DIM)));
-        }
-        right_spans.push(Span::raw("  "));
-        push_quota_spans(
-            &mut right_spans,
-            "claude",
-            theme::CLAUDE,
-            q.claude.five_hour_remaining,
-            q.claude.weekly_remaining,
-        );
-    }
-
-    if let Some(ref sys) = app.system {
-        if !right_spans.is_empty() {
-            right_spans.push(Span::styled(" │ ", Style::default().fg(theme::BORDER)));
-        }
-        let cpu = sys
-            .cpu
-            .usage_percent
-            .map(|v| format!("{v:.0}%"))
-            .unwrap_or_else(|| "-".into());
-        let temp = sys
-            .temperatures
-            .cpu_c
-            .map(|v| format!("{v:.0}°"))
-            .unwrap_or_else(|| "-".into());
-        let ram_gb = sys.memory.used_bytes as f64 / (1024.0 * 1024.0 * 1024.0);
-        let tot_gb = sys.memory.total_bytes as f64 / (1024.0 * 1024.0 * 1024.0);
-        right_spans.push(Span::styled(
-            format!(
-                "CPU {cpu} {temp} · {ram_gb:.1}/{tot_gb:.0}G · {:.0}W · €{:.2}/d ",
-                sys.power.current_watts, sys.energy.today_cost_eur
-            ),
-            Style::default().fg(theme::TEXT_DIM),
-        ));
-    } else if !right_spans.is_empty() {
-        right_spans.push(Span::raw(" "));
-    }
-
-    let right_line = Line::from(right_spans);
-    let right_width = (right_line.width() as u16).min(area.width.saturating_sub(16));
-
-    // Paint statusline background across the entire row
+    let info = StatusInfo {
+        mode_label,
+        mode_bg,
+        agent,
+        model: session
+            .and_then(|s| s.model.clone())
+            .unwrap_or_else(|| "default".to_string()),
+        effort: session
+            .and_then(|s| s.effort)
+            .map(|e| e.as_str().to_string()),
+        permission: session
+            .and_then(|s| s.permission_mode)
+            .map(|p| p.label().to_string()),
+        quota,
+        running: session.is_some_and(|s| s.status == SessionStatus::Running),
+        spinner: app.spinner_tick,
+        unread: app.unread_notifications.len(),
+        extras,
+        banner: app.status_banner.clone(),
+    };
     frame.render_widget(
-        Block::default().style(Style::default().bg(theme::BG_SURFACE)),
-        area,
-    );
-
-    let cols = Layout::default()
-        .direction(Direction::Horizontal)
-        .constraints([Constraint::Min(10), Constraint::Length(right_width)])
-        .split(area);
-
-    frame.render_widget(
-        Paragraph::new(Line::from(left_spans)).style(Style::default().bg(theme::BG_SURFACE)),
-        cols[0],
-    );
-    frame.render_widget(
-        Paragraph::new(right_line)
-            .alignment(Alignment::Right)
+        Paragraph::new(build_statusline(&info, area.width as usize))
             .style(Style::default().bg(theme::BG_SURFACE)),
-        cols[1],
+        area,
     );
 }
 
@@ -1545,6 +1800,9 @@ fn draw_help_modal(frame: &mut Frame) -> Rect {
         Line::from("   Ctrl+d / Ctrl+u         Half-page down / up"),
         Line::from("   Ctrl+f / Ctrl+b         Full-page down / up"),
         Line::from("   gg / G                  Jump to top / bottom"),
+        Line::from(
+            "   ] / [ · Enter / Space   Select next / previous tool or thinking · expand / collapse it",
+        ),
         Line::from("   /                       Filter sessions (Esc to clear)"),
         Line::from(""),
         Line::from(Span::styled(
@@ -1578,7 +1836,7 @@ fn draw_help_modal(frame: &mut Frame) -> Rect {
         Line::from("   M · Shift+Drag          Toggle mouse capture / select text directly"),
         Line::from("   Click / Scroll          Select chats, focus panes, scroll, close modals"),
         Line::from(
-            "   b / Alt+e  Sidebar · n  New chat · N  New chat in folder · f  Filter agent · m  Model · c  Chrome · t  Details",
+            "   b / Alt+e  Sidebar · n  New chat · N  New chat in folder · f  Filter agent · m  Model · c  Chrome · t  Expand/collapse all",
         ),
         Line::from("   1..9  Quick replies · s  System/Energy"),
         Line::from("   x / Ctrl+C  Cancel turn · r  Refresh · q / ZZ  Quit"),
@@ -1717,5 +1975,346 @@ mod tests {
             Some("123-clipboard-1.png")
         );
         assert_eq!(parse_attached_image_marker("normal text"), None);
+    }
+
+    use crate::protocol::ToolCallBlock;
+    use ratatui::Terminal;
+    use ratatui::backend::TestBackend;
+    use ratatui::buffer::Buffer;
+    use serde_json::json;
+
+    fn row(buf: &Buffer, y: u16) -> String {
+        (0..buf.area.width)
+            .map(|x| buf[(x, y)].symbol().to_string())
+            .collect()
+    }
+
+    fn render_line(line: Line<'static>, width: u16) -> String {
+        let mut term = Terminal::new(TestBackend::new(width, 1)).unwrap();
+        term.draw(|f| f.render_widget(Paragraph::new(line), f.area()))
+            .unwrap();
+        row(term.backend().buffer(), 0)
+    }
+
+    fn header(online: bool, title: &str) -> HeaderInfo {
+        HeaderInfo {
+            folder: "~/Progetti/shellgui".into(),
+            title: title.into(),
+            online,
+            agent: Some(AgentType::Claude),
+            model: "Opus 5.5".into(),
+            chrome: false,
+        }
+    }
+
+    #[test]
+    fn header_shows_folder_title_and_right_aligned_subscription() {
+        let r = render_line(header_line(&header(true, "Fix duplicated header"), 80), 80);
+        assert!(r.starts_with(" Helm "), "{r:?}");
+        assert!(
+            r.contains("~/Progetti/shellgui · Fix duplicated header"),
+            "{r:?}"
+        );
+        assert!(r.trim_end().ends_with("● claude · Opus 5.5"), "{r:?}");
+        assert_eq!(r.chars().count(), 80);
+        let wide = render_line(header_line(&header(true, "t"), 160), 160);
+        assert!(wide.trim_end().ends_with("● claude · Opus 5.5"));
+    }
+
+    #[test]
+    fn header_shows_offline_in_red() {
+        let line = header_line(&header(false, "x"), 80);
+        assert!(render_line(line.clone(), 80).contains("● offline"));
+        assert!(line.spans.iter().any(|s| s.style.fg == Some(theme::RED)));
+    }
+
+    #[test]
+    fn header_cuts_title_first_then_folder_from_the_left() {
+        let (f, t) = fit_header(30, "~/Progetti/shellgui", "A very long chat title here");
+        assert_eq!(f, "~/Progetti/shellgui");
+        let t = t.unwrap();
+        assert!(t.ends_with('…') && 19 + 3 + t.chars().count() <= 30, "{t}");
+        let (f, t) = fit_header(12, "~/Progetti/shellgui", "title");
+        assert_eq!(t, None);
+        assert_eq!(f.chars().count(), 12);
+        assert!(f.starts_with('…') && f.ends_with("shellgui"), "{f}");
+        let (f, t) = fit_header(60, "~/p", "short");
+        assert_eq!((f.as_str(), t.as_deref()), ("~/p", Some("short")));
+    }
+
+    fn status(running: bool) -> StatusInfo {
+        StatusInfo {
+            mode_label: " INSERT ",
+            mode_bg: theme::ACCENT,
+            agent: AgentType::Claude,
+            model: "Opus 5.5".into(),
+            effort: Some("high".into()),
+            permission: Some("auto".into()),
+            quota: Some((Some(42.0), Some(18.0))),
+            running,
+            spinner: 2,
+            unread: 0,
+            extras: vec![],
+            banner: String::new(),
+        }
+    }
+
+    #[test]
+    fn statusline_at_80_cols_shows_everything_in_order() {
+        let r = render_line(build_statusline(&status(false), 80), 80);
+        assert!(
+            r.starts_with(" INSERT  claude · Opus 5.5 · high · auto"),
+            "{r:?}"
+        );
+        assert!(r.contains("5h 42% · wk 18%"), "{r:?}");
+        assert!(r.trim_end().ends_with("● idle   ? help"), "{r:?}");
+        assert!(!r.contains("CPU") && !r.contains('€'));
+    }
+
+    #[test]
+    fn statusline_at_160_cols_right_aligns_and_shows_banner() {
+        let mut info = status(true);
+        info.banner = "Copied last reply".into();
+        info.unread = 3;
+        let r = render_line(build_statusline(&info, 160), 160);
+        assert_eq!(r.chars().count(), 160);
+        assert!(r.contains("Copied last reply"), "{r:?}");
+        assert!(r.contains("⠹ running"), "{r:?}");
+        assert!(r.trim_end().ends_with("✉ 3   ? help"), "{r:?}");
+    }
+
+    #[test]
+    fn statusline_drops_help_then_quota_then_permission_then_effort() {
+        let info = status(false);
+        let at = |w: usize| render_line(build_statusline(&info, w as u16 as usize), w as u16);
+        let full = text_width(&status_left(&info, true, true))
+            + text_width(&status_right(&info, true, true));
+        let no_help = text_width(&status_left(&info, true, true))
+            + text_width(&status_right(&info, true, false));
+        let r = at(full - 1);
+        assert!(
+            !r.contains("help") && r.contains("5h") && r.contains("auto"),
+            "{r:?}"
+        );
+        let r = at(no_help - 1);
+        assert!(
+            !r.contains("5h") && r.contains("auto") && r.contains("high"),
+            "{r:?}"
+        );
+        let base = text_width(&status_right(&info, false, false));
+        let r = at(text_width(&status_left(&info, true, true)) + base);
+        assert!(!r.contains("auto") && r.contains("high"), "{r:?}");
+        let r = at(text_width(&status_left(&info, true, false)) + base);
+        assert!(
+            !r.contains("high") && r.contains("claude · Opus 5.5") && r.contains("idle"),
+            "{r:?}"
+        );
+    }
+
+    #[test]
+    fn statusline_hides_quota_when_untracked() {
+        let mut info = status(false);
+        info.quota = None;
+        assert!(!render_line(build_statusline(&info, 100), 100).contains("5h"));
+    }
+
+    #[test]
+    fn splits_error_marker_from_reply_text() {
+        assert_eq!(
+            split_error("partial\n[Error: boom]"),
+            ("partial", Some("boom"))
+        );
+        assert_eq!(split_error("[Error: boom]"), ("", Some("boom")));
+        assert_eq!(split_error("plain text"), ("plain text", None));
+        assert_eq!(
+            split_error("see [Error: x] above"),
+            ("see [Error: x] above", None)
+        );
+    }
+
+    fn assistant_with_tools() -> ChatMessage {
+        let tool = |id: &str, name: &str, input, output: Option<&str>, status| ToolCallBlock {
+            id: id.into(),
+            name: name.into(),
+            input,
+            output: output.map(str::to_string),
+            status,
+        };
+        ChatMessage {
+            id: "m1".into(),
+            role: MessageRole::Assistant,
+            text: "I fixed `ui.rs`.".into(),
+            images: None,
+            thinking: Some("x".repeat(420)),
+            tool_calls: Some(vec![
+                tool(
+                    "a",
+                    "Read",
+                    json!({"file_path": "desktop/src/ui.rs"}),
+                    None,
+                    ToolStatus::Done,
+                ),
+                tool(
+                    "b",
+                    "Edit",
+                    json!({"file_path": "desktop/src/ui.rs", "old_string": "draw_header(ui);", "new_string": "// once"}),
+                    Some("ok"),
+                    ToolStatus::Done,
+                ),
+                tool(
+                    "c",
+                    "Bash",
+                    json!({"command": "cargo test"}),
+                    Some("boom"),
+                    ToolStatus::Error,
+                ),
+            ]),
+            question_options: None,
+            usage: Some("1.2k in · 340 out · 12s".into()),
+            created_at: String::new(),
+        }
+    }
+
+    fn render_chat(view: &ChatView, w: u16, h: u16) -> Vec<String> {
+        let (lines, _) = build_chat_lines(view);
+        let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
+        term.draw(|f| f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), f.area()))
+            .unwrap();
+        let buf = term.backend().buffer().clone();
+        (0..h)
+            .map(|y| row(&buf, y).trim_end().to_string())
+            .collect()
+    }
+
+    #[test]
+    fn message_with_tools_shows_agent_name_previews_and_usage() {
+        let msgs = vec![assistant_with_tools()];
+        let toggled = HashSet::new();
+        let view = ChatView {
+            messages: &msgs,
+            agent: AgentType::Claude,
+            width: 78,
+            show_all: false,
+            toggled: &toggled,
+            cursor: None,
+            running: false,
+            spinner: 0,
+        };
+        let rows = render_chat(&view, 78, 12);
+        assert_eq!(rows[0], "  ◆ Claude");
+        assert_eq!(rows[1], "    ▸ Thinking · 420 chars");
+        assert_eq!(rows[2], "      ✓ Read  desktop/src/ui.rs");
+        assert_eq!(rows[3], "    ▸ ✓ Edit  desktop/src/ui.rs");
+        assert_eq!(rows[4], "    ▸ ✗ Bash  cargo test");
+        assert!(rows.iter().any(|r| r.contains("I fixed")));
+        assert!(
+            rows.iter()
+                .any(|r| r.ends_with("1.2k in · 340 out · 12s") && r.starts_with(' '))
+        );
+        assert!(!rows.iter().any(|r| r.contains("Assistant")));
+    }
+
+    #[test]
+    fn toggling_one_item_expands_only_that_item_with_gutter() {
+        let msgs = vec![assistant_with_tools()];
+        let mut toggled = HashSet::new();
+        toggled.insert(ItemKey::tool("m1", 1));
+        let key = ItemKey::tool("m1", 1);
+        let view = ChatView {
+            messages: &msgs,
+            agent: AgentType::Claude,
+            width: 78,
+            show_all: false,
+            toggled: &toggled,
+            cursor: Some(&key),
+            running: false,
+            spinner: 0,
+        };
+        let (lines, selected) = build_chat_lines(&view);
+        assert_eq!(selected, Some(3));
+        let rows = render_chat(&view, 78, 12);
+        assert_eq!(rows[3], "    ▾ ✓ Edit  desktop/src/ui.rs");
+        assert_eq!(rows[4], "      │ - draw_header(ui);");
+        assert_eq!(rows[5], "      │ + // once");
+        assert_eq!(rows[6], "    ▸ ✗ Bash  cargo test");
+        assert_eq!(
+            lines[3].spans.last().unwrap().style.bg,
+            Some(theme::BG_ELEVATED)
+        );
+    }
+
+    #[test]
+    fn running_turn_shows_spinner_line_with_current_tool() {
+        let mut m = assistant_with_tools();
+        m.tool_calls.as_mut().unwrap()[2].status = ToolStatus::Running;
+        m.text.clear();
+        m.usage = None;
+        let msgs = vec![m];
+        let toggled = HashSet::new();
+        let view = ChatView {
+            messages: &msgs,
+            agent: AgentType::Agy,
+            width: 78,
+            show_all: false,
+            toggled: &toggled,
+            cursor: None,
+            running: true,
+            spinner: 2,
+        };
+        let rows = render_chat(&view, 78, 12);
+        assert!(
+            rows.iter()
+                .any(|r| r == "  ◆ Antigravity  ⠹ running · Bash  cargo test"),
+            "{rows:#?}"
+        );
+        assert!(!rows.iter().any(|r| r.contains("Thinking...")));
+    }
+
+    #[test]
+    fn error_reply_renders_red_error_block() {
+        let mut m = assistant_with_tools();
+        m.tool_calls = None;
+        m.thinking = None;
+        m.text = "[Error: rate limited]".into();
+        m.usage = None;
+        let msgs = vec![m];
+        let toggled = HashSet::new();
+        let view = ChatView {
+            messages: &msgs,
+            agent: AgentType::Claude,
+            width: 78,
+            show_all: false,
+            toggled: &toggled,
+            cursor: None,
+            running: false,
+            spinner: 0,
+        };
+        let rows = render_chat(&view, 78, 6);
+        assert_eq!(rows[1], "    ✗ Error");
+        assert_eq!(rows[2], "    │ rate limited");
+        assert!(!rows.iter().any(|r| r.contains("[Error")));
+    }
+
+    #[test]
+    fn no_separator_between_messages() {
+        let mut msgs = vec![assistant_with_tools(), assistant_with_tools()];
+        msgs[1].id = "m2".into();
+        let toggled = HashSet::new();
+        let view = ChatView {
+            messages: &msgs,
+            agent: AgentType::Claude,
+            width: 40,
+            show_all: false,
+            toggled: &toggled,
+            cursor: None,
+            running: false,
+            spinner: 0,
+        };
+        let (lines, _) = build_chat_lines(&view);
+        assert!(
+            !lines
+                .iter()
+                .any(|l| l.spans.iter().any(|s| s.content.contains('─')))
+        );
     }
 }

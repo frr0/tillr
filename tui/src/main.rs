@@ -4,10 +4,12 @@ mod clipboard;
 mod commands;
 mod config;
 mod handoff;
+mod items;
 mod markdown;
 mod popup;
 mod protocol;
 mod settings;
+mod theme;
 mod ui;
 
 use crate::app::{App, AppAction};

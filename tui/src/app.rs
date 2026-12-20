@@ -341,6 +341,12 @@ pub struct App {
     pub chat_max_scroll: usize,
     pub auto_scroll: bool,
     pub show_details: bool,
+    /// Items whose expansion differs from the global `show_details` flag.
+    pub toggled_items: std::collections::HashSet<crate::items::ItemKey>,
+    /// Collapsible item selected with `[` / `]` in the chat pane.
+    pub item_cursor: Option<crate::items::ItemKey>,
+    /// Scroll the selected item into view on the next draw.
+    pub reveal_item_cursor: bool,
 
     pub composer: String,
     pub composer_cursor: usize,
@@ -407,6 +413,9 @@ impl App {
             chat_max_scroll: 0,
             auto_scroll: true,
             show_details: false,
+            toggled_items: std::collections::HashSet::new(),
+            item_cursor: None,
+            reveal_item_cursor: false,
             composer: String::new(),
             composer_cursor: 0,
             composer_mode: ComposerMode::Insert,
@@ -2662,6 +2671,7 @@ impl App {
             }
             (KeyCode::Char('t'), KeyModifiers::NONE) => {
                 self.show_details = !self.show_details;
+                self.toggled_items.clear();
             }
             (KeyCode::Char('n'), KeyModifiers::NONE) => self.start_default_draft(),
             (KeyCode::Char('N'), _) => self.open_new_chat_modal(),
@@ -2801,12 +2811,46 @@ impl App {
                 self.focus = Focus::Composer;
                 self.composer_mode = ComposerMode::Normal;
             }
+            (KeyCode::Char(']'), KeyModifiers::NONE) => self.move_item_cursor(true),
+            (KeyCode::Char('['), KeyModifiers::NONE) => self.move_item_cursor(false),
+            (KeyCode::Char(' '), KeyModifiers::NONE) => {
+                self.toggle_selected_item();
+            }
             (KeyCode::Enter, _) => {
-                self.focus = Focus::Composer;
-                self.composer_mode = ComposerMode::Insert;
+                // Enter only toggles while an item is selected; otherwise it
+                // keeps its original meaning (jump into the composer).
+                if !self.toggle_selected_item() {
+                    self.focus = Focus::Composer;
+                    self.composer_mode = ComposerMode::Insert;
+                }
             }
             _ => {}
         }
+    }
+
+    fn move_item_cursor(&mut self, forward: bool) {
+        let items = crate::items::collapsible_items(&self.messages);
+        self.item_cursor = crate::items::step_cursor(&items, self.item_cursor.as_ref(), forward);
+        self.reveal_item_cursor = true;
+        if self.item_cursor.is_none() {
+            self.status_banner = "Nothing to expand yet".to_string();
+        }
+    }
+
+    /// Toggles the selected item; returns false when nothing is selected.
+    fn toggle_selected_item(&mut self) -> bool {
+        let Some(key) = self.item_cursor.clone() else {
+            return false;
+        };
+        if !crate::items::collapsible_items(&self.messages).contains(&key) {
+            self.item_cursor = None;
+            return false;
+        }
+        if !self.toggled_items.remove(&key) {
+            self.toggled_items.insert(key);
+        }
+        self.reveal_item_cursor = true;
+        true
     }
 
     fn handle_composer_key(&mut self, key: KeyEvent) {
@@ -4099,6 +4143,66 @@ mod tests {
             msgs[0].tool_calls.as_ref().unwrap()[0].status,
             ToolStatus::Error
         );
+    }
+
+    fn app_with_collapsible_items() -> App {
+        let mut app = mk_app();
+        app.focus = Focus::Chat;
+        app.messages = vec![ChatMessage {
+            id: "m1".into(),
+            role: MessageRole::Assistant,
+            text: String::new(),
+            images: None,
+            thinking: Some("hmm".into()),
+            tool_calls: Some(vec![ToolCallBlock {
+                id: "t".into(),
+                name: "Bash".into(),
+                input: serde_json::json!({}),
+                output: Some("out".into()),
+                status: ToolStatus::Done,
+            }]),
+            question_options: None,
+            usage: None,
+            created_at: String::new(),
+        }];
+        app
+    }
+
+    #[test]
+    fn bracket_keys_select_items_and_enter_space_toggle_them() {
+        let mut app = app_with_collapsible_items();
+        app.handle_key(key(KeyCode::Char(']')));
+        assert_eq!(app.item_cursor, Some(crate::items::ItemKey::thinking("m1")));
+        app.handle_key(key(KeyCode::Char(']')));
+        assert_eq!(app.item_cursor, Some(crate::items::ItemKey::tool("m1", 0)));
+        app.handle_key(key(KeyCode::Char('[')));
+        assert_eq!(app.item_cursor, Some(crate::items::ItemKey::thinking("m1")));
+
+        app.handle_key(key(KeyCode::Enter));
+        assert!(
+            app.toggled_items
+                .contains(&crate::items::ItemKey::thinking("m1"))
+        );
+        assert_eq!(
+            app.focus,
+            Focus::Chat,
+            "Enter toggles instead of entering the composer"
+        );
+        app.handle_key(key(KeyCode::Char(' ')));
+        assert!(app.toggled_items.is_empty());
+
+        // `t` resets per-item toggles and flips the global flag.
+        app.handle_key(key(KeyCode::Enter));
+        app.handle_key(key(KeyCode::Char('t')));
+        assert!(app.show_details && app.toggled_items.is_empty());
+    }
+
+    #[test]
+    fn enter_without_selected_item_still_focuses_composer() {
+        let mut app = app_with_collapsible_items();
+        app.handle_key(key(KeyCode::Enter));
+        assert_eq!(app.focus, Focus::Composer);
+        assert_eq!(app.composer_mode, ComposerMode::Insert);
     }
 
     fn mk_app() -> App {
