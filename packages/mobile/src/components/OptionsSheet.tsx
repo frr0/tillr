@@ -107,14 +107,14 @@ function ToggleSwitch({
       onClick={onClick}
       className={`inline-flex items-center gap-2 rounded-full pl-2.5 pr-1 py-1 text-[11px] font-medium border transition-colors disabled:opacity-50 shrink-0 ${
         checked
-          ? 'bg-white/[0.1] border-white/[0.2] text-zinc-100'
+          ? 'bg-emerald-500/15 border-emerald-400/35 text-emerald-200'
           : 'bg-[#17171a] border-white/[0.08] text-zinc-400 hover:text-zinc-200'
       }`}
     >
       <span>{checked ? 'On' : 'Off'}</span>
       <span
         className={`relative inline-flex h-4 w-7 items-center rounded-full transition-colors ${
-          checked ? 'bg-zinc-200' : 'bg-zinc-600'
+          checked ? 'bg-emerald-400/85' : 'bg-zinc-600'
         }`}
       >
         <span
@@ -130,14 +130,14 @@ function ToggleSwitch({
 const pillClass = (active: boolean) =>
   `px-3 py-1.5 rounded-full text-[11px] font-medium border text-center transition-colors disabled:opacity-50 ${
     active
-      ? 'bg-white/[0.1] border-white/[0.2] text-zinc-100'
+      ? 'bg-violet-500/15 border-violet-400/35 text-violet-200'
       : 'bg-[#17171a] border-white/[0.08] text-zinc-300 hover:text-zinc-100'
   }`;
 
 const segmentClass = (active: boolean) =>
   `px-3 py-1 rounded-full text-[11px] font-medium transition-colors disabled:opacity-50 ${
     active
-      ? 'bg-zinc-200/20 text-zinc-100 ring-1 ring-white/[0.16]'
+      ? 'bg-violet-500/20 text-violet-200 ring-1 ring-violet-400/35'
       : 'text-zinc-400 hover:text-zinc-200'
   }`;
 
@@ -214,7 +214,7 @@ export function OptionsContent({
         <span className="text-xs font-medium text-zinc-400">Preset</span>
         <div className="flex items-center gap-2">
           {preset === 'custom' && (
-            <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-zinc-200/15 border border-white/[0.2] text-zinc-200">
+            <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-violet-500/15 border border-violet-400/35 text-violet-200">
               Custom
             </span>
           )}

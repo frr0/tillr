@@ -1,5 +1,5 @@
 /**
- * Helm brand monogram: neutral bars (currentColor) plus the light crossbar.
+ * Helm brand monogram: neutral bars (currentColor) plus the warm terracotta crossbar.
  * Same "H" as the app icon, without the square background.
  */
 export function HelmMark({ className = 'w-8 h-8' }: { className?: string }) {
@@ -7,7 +7,7 @@ export function HelmMark({ className = 'w-8 h-8' }: { className?: string }) {
     <svg viewBox="34 33 40 42" className={className} aria-hidden="true" focusable="false">
       <rect x="34" y="33" width="11" height="42" rx="3" fill="currentColor" />
       <rect x="63" y="33" width="11" height="42" rx="3" fill="currentColor" />
-      <rect x="40.5" y="49.5" width="27" height="9" rx="2.5" fill="#e4e4e7" />
+      <rect x="40.5" y="49.5" width="27" height="9" rx="2.5" fill="#d97757" />
     </svg>
   );
 }

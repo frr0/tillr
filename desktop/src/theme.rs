@@ -34,14 +34,18 @@ pub const TEXT_BODY: Color32 = Color32::from_rgb(228, 227, 221); // #e4e3dd
 pub const TEXT_MUTED: Color32 = Color32::from_rgb(156, 155, 150); // warm zinc-400
 pub const TEXT_DIM: Color32 = Color32::from_rgb(112, 111, 107); // warm zinc-500
 pub const TEXT_ACCENT: Color32 = Color32::from_rgb(217, 119, 87); // #d97757 Helm terracotta for markdown links/headings
+pub const BRAND_TERRACOTTA: Color32 = Color32::from_rgb(0xd9, 0x77, 0x57); // #d97757 Helm logo crossbar
 // Inline `code`: low-contrast chip, readable but not shouting
 pub const BG_INLINE_CODE: Color32 = Color32::from_rgb(35, 34, 32); // #232220
-pub const TEXT_INLINE_CODE: Color32 = Color32::from_rgb(221, 205, 192); // warm off-white #ddcdc0
+pub const TEXT_INLINE_CODE: Color32 = Color32::from_rgb(0xfd, 0xe6, 0x8a); // amber-200 #fde68a
 
 pub const EMERALD: Color32 = Color32::from_rgb(52, 211, 153);
 pub const EMERALD_SOFT: Color32 = Color32::from_rgb(110, 231, 183);
 pub const AMBER: Color32 = Color32::from_rgb(251, 191, 36);
 pub const AMBER_SOFT: Color32 = Color32::from_rgb(252, 211, 77);
+pub const SKY: Color32 = Color32::from_rgb(0x7d, 0xd3, 0xfc); // #7dd3fc sky-300
+pub const VIOLET: Color32 = Color32::from_rgb(0xa7, 0x8b, 0xfa); // #a78bfa violet-400
+pub const VIOLET_SOFT: Color32 = Color32::from_rgb(0xdd, 0xd6, 0xfe); // #ddd6fe violet-200
 pub const RED: Color32 = Color32::from_rgb(248, 113, 113);
 
 pub const BACKDROP: Color32 = Color32::from_rgba_premultiplied(0, 0, 0, 155);

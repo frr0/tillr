@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import type {
   AgentType,
@@ -44,6 +44,8 @@ interface ChatSettingsBarProps {
   disabled: boolean;
   onError: (message: string | null) => void;
   onSelectCommand?: (command: string, mode: 'send' | 'insert') => void;
+  /** Optional image attach button rendered before Options and Commands. */
+  attachButton?: ReactNode;
 }
 
 export function ChatSettingsBar({
@@ -60,6 +62,7 @@ export function ChatSettingsBar({
   disabled,
   onError,
   onSelectCommand,
+  attachButton,
 }: ChatSettingsBarProps) {
   const [model, setModel] = useState(initialModel);
   const [chrome, setChrome] = useState(initialChrome);
@@ -251,9 +254,9 @@ export function ChatSettingsBar({
       {projectName && (
         <span
           title={projectName}
-          className={`${CHIP} max-w-[7.5rem] min-w-0 shrink text-zinc-300`}
+          className={`${CHIP} max-w-[9.5rem] min-w-0 shrink text-zinc-300 overflow-hidden`}
         >
-          <Folder className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
+          <Folder className="w-3.5 h-3.5 text-amber-300/80 shrink-0" />
           <span className="truncate">{projectName}</span>
         </span>
       )}
@@ -263,7 +266,7 @@ export function ChatSettingsBar({
         title={agentMeta(agent).label}
         className="w-8 h-9 inline-flex items-center justify-center shrink-0 rounded-full text-zinc-100"
       >
-        <AgentIcon agent={agent} className="w-3.5 h-3.5" />
+        <AgentIcon agent={agent} className={`w-3.5 h-3.5 ${agentMeta(agent).text}`} />
       </span>
 
       <button
@@ -271,7 +274,7 @@ export function ChatSettingsBar({
         onClick={openModels}
         disabled={locked}
         aria-label={`Model: ${modelLabel}`}
-        className={`${CHIP} min-w-0 shrink max-w-[8rem] disabled:opacity-50 ${
+        className={`${CHIP} min-w-0 shrink max-w-[10.5rem] overflow-hidden disabled:opacity-50 ${
           model
             ? 'bg-white/[0.1] text-[#f4f4f5]'
             : 'text-zinc-400 hover:bg-white/[0.06] hover:text-zinc-100'
@@ -281,44 +284,48 @@ export function ChatSettingsBar({
         <ChevronDown className="w-3 h-3 shrink-0 text-zinc-500" />
       </button>
 
-      <button
-        type="button"
-        onClick={() => void openOptions()}
-        disabled={locked}
-        aria-label={optionsAriaLabel}
-        className={`${CHIP} shrink-0 disabled:opacity-50 ${
-          activeSheet === 'options' || overrideCount > 0
-            ? 'bg-white/[0.1] text-zinc-100'
-            : 'text-zinc-400 hover:bg-white/[0.06] hover:text-zinc-100'
-        }`}
-      >
-        <SlidersHorizontal className="w-3.5 h-3.5 shrink-0" />
-        <span>Options</span>
-        {overrideCount > 0 && (
-          <span className="inline-flex items-center justify-center min-w-[16px] h-4 px-1 rounded-full bg-white/[0.16] text-[10px] font-semibold text-zinc-100">
-            {overrideCount}
-          </span>
-        )}
-      </button>
+      <div className="ml-auto flex items-center gap-0.5 shrink-0">
+        {attachButton}
 
-      {onSelectCommand && (
         <button
           type="button"
-          onClick={() => {
-            setSheetError(null);
-            setActiveSheet('commands');
-          }}
-          aria-label="Commands"
-          className={`${CHIP} shrink-0 ${
-            activeSheet === 'commands'
-              ? 'bg-white/[0.1] text-zinc-100'
-              : 'text-zinc-400 hover:bg-white/[0.06] hover:text-zinc-100'
+          onClick={() => void openOptions()}
+          disabled={locked}
+          aria-label={optionsAriaLabel}
+          title={optionsAriaLabel}
+          className={`relative w-9 h-9 rounded-full inline-flex items-center justify-center shrink-0 transition-colors disabled:opacity-50 ${
+            activeSheet === 'options' || overrideCount > 0
+              ? 'bg-violet-500/15 ring-1 ring-violet-400/30 text-violet-300/85'
+              : 'text-violet-300/85 hover:bg-white/[0.06]'
           }`}
         >
-          <Terminal className="w-3.5 h-3.5 shrink-0 opacity-80" />
-          <span>Commands</span>
+          <SlidersHorizontal className="w-4 h-4 shrink-0" />
+          {overrideCount > 0 && (
+            <span className="absolute -top-0.5 -right-0.5 inline-flex items-center justify-center min-w-[15px] h-[15px] px-1 rounded-full bg-violet-500/30 border border-violet-400/40 text-[9px] font-semibold text-violet-200 leading-none">
+              {overrideCount}
+            </span>
+          )}
         </button>
-      )}
+
+        {onSelectCommand && (
+          <button
+            type="button"
+            onClick={() => {
+              setSheetError(null);
+              setActiveSheet('commands');
+            }}
+            aria-label="Commands"
+            title="Commands"
+            className={`w-9 h-9 rounded-full inline-flex items-center justify-center shrink-0 transition-colors ${
+              activeSheet === 'commands'
+                ? 'bg-emerald-500/15 ring-1 ring-emerald-400/30 text-emerald-300/85'
+                : 'text-emerald-300/85 hover:bg-white/[0.06]'
+            }`}
+          >
+            <Terminal className="w-4 h-4 shrink-0" />
+          </button>
+        )}
+      </div>
 
       {/* Sheets are portaled: the Composer has a backdrop-filter that would trap position: fixed. */}
       {createPortal(
