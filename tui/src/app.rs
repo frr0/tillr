@@ -3,6 +3,10 @@ use crate::clipboard::{
     ClipboardContent, copy_to_clipboard, extract_last_code_block, read_clipboard,
     try_load_image_from_text,
 };
+use crate::commands::{
+    self, AgentCommandMode, CommandEntry, CommandGroup, EntryAction, HelmCommand, Parsed,
+};
+use crate::popup::{Popup, PopupItem, PopupOutcome};
 use crate::protocol::*;
 use chrono::Utc;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
@@ -116,19 +120,23 @@ pub struct ModelPickerModal {
     pub error: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PopupKind {
+    Copy,
+    Chats,
+}
+
 #[derive(Debug, Clone)]
-pub struct QuickTerminalModal {
-    pub command: String,
-    pub running: bool,
-    pub result: Option<ExecResponse>,
-    pub error: Option<String>,
+pub struct PopupState {
+    pub kind: PopupKind,
+    pub popup: Popup,
 }
 
 #[derive(Debug, Clone)]
 pub enum Modal {
+    Popup(PopupState),
     NewChat(NewChatModal),
     ModelPicker(ModelPickerModal),
-    QuickTerminal(QuickTerminalModal),
     SystemDetail,
     Help,
 }
@@ -153,7 +161,6 @@ pub enum AppAction {
     SessionUpdated(Result<SessionSettingsResponse, String>),
     TurnCancelled(Result<bool, String>),
     ModelsLoaded(Result<ModelsResponse, String>),
-    ExecFinished(Result<ExecResponse, String>),
     NotificationEvent(NotificationStreamEvent),
 }
 
@@ -196,6 +203,10 @@ pub struct App {
     pub composer: String,
     pub composer_cursor: usize,
     pub composer_mode: ComposerMode,
+    /// Highlighted row of the slash autocomplete.
+    pub slash_selected: usize,
+    /// Composer text for which the user closed the autocomplete with Esc.
+    slash_dismissed_for: Option<String>,
     pub pending_images: Vec<(ImageAttachment, usize)>,
 
     pub search_query: String,
@@ -226,8 +237,8 @@ impl App {
             stream_handle: None,
             should_quit: false,
             mouse_captured: true,
-            show_sidebar: true,
-            focus: Focus::Sidebar,
+            show_sidebar: false,
+            focus: Focus::Composer,
             modal: None,
             daemon_online: false,
             daemon_version: None,
@@ -253,6 +264,8 @@ impl App {
             composer: String::new(),
             composer_cursor: 0,
             composer_mode: ComposerMode::Insert,
+            slash_selected: 0,
+            slash_dismissed_for: None,
             pending_images: Vec::new(),
             search_query: String::new(),
             searching: false,
@@ -691,6 +704,11 @@ impl App {
         }
         self.composer.clear();
         self.composer_cursor = 0;
+        self.slash_dismissed_for = None;
+        if let Parsed::Helm(cmd) = commands::parse_submission(&text) {
+            self.execute_helm_command(cmd);
+            return;
+        }
         let images: Vec<ImageAttachment> =
             self.pending_images.drain(..).map(|(img, _)| img).collect();
         let images_opt = if images.is_empty() {
@@ -894,6 +912,238 @@ impl App {
         }
     }
 
+    // ---- Slash commands -------------------------------------------------
+
+    /// Entries of the slash autocomplete for the current composer text (empty when inactive).
+    pub fn slash_entries(&self) -> Vec<CommandGroup> {
+        if !self.slash_active() {
+            return Vec::new();
+        }
+        let query = self.composer.trim_start_matches('/');
+        commands::filter_commands(self.active_session.as_ref().map(|s| s.agent), query)
+    }
+
+    pub fn slash_active(&self) -> bool {
+        self.focus == Focus::Composer
+            && self.composer_mode == ComposerMode::Insert
+            && self.modal.is_none()
+            && self.composer.starts_with('/')
+            && !self.composer.contains(char::is_whitespace)
+            && self.slash_dismissed_for.as_deref() != Some(self.composer.as_str())
+    }
+
+    fn current_slash_entry(&self) -> Option<CommandEntry> {
+        let groups = self.slash_entries();
+        let flat = commands::flatten(&groups);
+        flat.get(self.slash_selected.min(flat.len().saturating_sub(1)))
+            .map(|e| (*e).clone())
+    }
+
+    /// Handles autocomplete keys; returns true when the key was consumed.
+    fn handle_slash_key(&mut self, key: KeyEvent) -> bool {
+        if !self.slash_active() {
+            return false;
+        }
+        let groups = self.slash_entries();
+        let len = commands::flatten(&groups).len();
+        if len == 0 {
+            return false;
+        }
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        match key.code {
+            KeyCode::Up => {
+                self.slash_selected = self.slash_selected.saturating_sub(1);
+            }
+            KeyCode::Char('p') if ctrl => {
+                self.slash_selected = self.slash_selected.saturating_sub(1);
+            }
+            KeyCode::Down => {
+                self.slash_selected = (self.slash_selected + 1).min(len - 1);
+            }
+            KeyCode::Char('n') if ctrl => {
+                self.slash_selected = (self.slash_selected + 1).min(len - 1);
+            }
+            KeyCode::Esc => {
+                self.slash_dismissed_for = Some(self.composer.clone());
+            }
+            KeyCode::Tab => {
+                if let Some(entry) = self.current_slash_entry() {
+                    self.composer = match entry.action {
+                        EntryAction::Helm(_) => entry.label.clone(),
+                        EntryAction::Agent(c) => c.text.to_string(),
+                    };
+                    self.composer_cursor = self.composer.chars().count();
+                    self.slash_selected = 0;
+                }
+            }
+            KeyCode::Enter
+                if !key
+                    .modifiers
+                    .intersects(KeyModifiers::ALT | KeyModifiers::SHIFT) =>
+            {
+                if let Some(entry) = self.current_slash_entry() {
+                    self.run_slash_entry(entry);
+                }
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    fn run_slash_entry(&mut self, entry: CommandEntry) {
+        match entry.action {
+            EntryAction::Helm(cmd) => {
+                self.slash_dismissed_for = None;
+                self.composer.clear();
+                self.composer_cursor = 0;
+                self.slash_selected = 0;
+                self.execute_helm_command(cmd);
+            }
+            EntryAction::Agent(c) => {
+                self.slash_selected = 0;
+                match c.mode {
+                    AgentCommandMode::Send => {
+                        self.composer = c.text.to_string();
+                        self.send_composer_message();
+                    }
+                    AgentCommandMode::Insert => {
+                        self.composer = c.text.to_string();
+                        self.composer_cursor = self.composer.chars().count();
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn execute_helm_command(&mut self, cmd: HelmCommand) {
+        match cmd {
+            HelmCommand::Model => self.open_model_picker(),
+            HelmCommand::Copy => self.open_copy_popup(),
+            HelmCommand::Chats => self.open_chats_popup(),
+            HelmCommand::New => self.open_new_chat_modal(),
+            HelmCommand::Help => self.modal = Some(Modal::Help),
+            HelmCommand::Cancel => self.cancel_active_turn(),
+            HelmCommand::Quit => self.should_quit = true,
+            HelmCommand::System => {
+                self.fetch_system();
+                self.modal = Some(Modal::SystemDetail);
+            }
+        }
+    }
+
+    pub fn open_copy_popup(&mut self) {
+        self.modal = Some(Modal::Popup(PopupState {
+            kind: PopupKind::Copy,
+            popup: Popup::new(
+                "Copy",
+                vec![
+                    PopupItem::action("Whole chat", "whole"),
+                    PopupItem::action("Last reply", "reply"),
+                    PopupItem::action("Last code block", "code"),
+                ],
+            ),
+        }));
+    }
+
+    /// Recent conversations, those in the current folder first.
+    pub fn open_chats_popup(&mut self) {
+        let cwd = self.active_cwd();
+        let visible: Vec<&ConversationSummary> = self
+            .conversations
+            .iter()
+            .filter(|c| !self.is_hidden_automated(c))
+            .collect();
+        let (here, other): (Vec<_>, Vec<_>) = visible
+            .into_iter()
+            .partition(|c| is_same_or_subpath(&c.cwd, &cwd));
+        let items: Vec<PopupItem> = here
+            .into_iter()
+            .chain(other)
+            .take(Self::CHATS_POPUP_LIMIT)
+            .map(|c| {
+                let folder = c.cwd.rsplit('/').find(|p| !p.is_empty()).unwrap_or("");
+                PopupItem::action(c.title.clone(), c.id.clone())
+                    .with_value(format!("{} · {folder}", c.agent.label()))
+            })
+            .collect();
+        if items.is_empty() {
+            self.status_banner = "No chats yet".to_string();
+            return;
+        }
+        self.modal = Some(Modal::Popup(PopupState {
+            kind: PopupKind::Chats,
+            popup: Popup::new("Chats", items),
+        }));
+    }
+
+    const CHATS_POPUP_LIMIT: usize = 50;
+
+    fn run_popup_action(&mut self, kind: PopupKind, id: &str) {
+        match kind {
+            PopupKind::Copy => match id {
+                "whole" => self.copy_whole_chat(),
+                "reply" => self.yank_last_assistant_message(),
+                "code" => self.yank_last_code_block(),
+                _ => {}
+            },
+            PopupKind::Chats => {
+                if let Some(conv) = self.conversations.iter().find(|c| c.id == id).cloned() {
+                    self.open_conversation(&conv);
+                    self.focus = Focus::Composer;
+                }
+            }
+        }
+    }
+
+    pub fn copy_whole_chat(&mut self) {
+        if self
+            .messages
+            .iter()
+            .all(|m| m.text.trim().is_empty() && m.tool_calls.as_ref().is_none_or(|t| t.is_empty()))
+        {
+            self.status_banner = "Nothing to copy".to_string();
+            return;
+        }
+        let agent = self
+            .active_session
+            .as_ref()
+            .map(|s| s.agent.label())
+            .unwrap_or("Assistant");
+        let md = format_chat_markdown(&self.messages, agent);
+        match copy_to_clipboard(&md) {
+            Ok(()) => {
+                self.status_banner = format!("Copied whole chat ({} chars)", md.chars().count())
+            }
+            Err(err) => self.status_banner = format!("Copy failed: {err}"),
+        }
+    }
+
+    pub fn open_new_chat_modal(&mut self) {
+        let target_cwd = self.active_cwd();
+        let default_idx = self
+            .projects
+            .iter()
+            .position(|p| normalize_path(&p.path) == normalize_path(&target_cwd))
+            .or_else(|| {
+                self.projects
+                    .iter()
+                    .position(|p| is_same_or_subpath(&target_cwd, &p.path))
+            })
+            .unwrap_or(0);
+        let default_agent = self
+            .active_session
+            .as_ref()
+            .map(|s| s.agent)
+            .unwrap_or(AgentType::Agy);
+        self.modal = Some(Modal::NewChat(NewChatModal {
+            agent: default_agent,
+            project_idx: default_idx,
+            permission_idx: 0,
+            query: String::new(),
+            searching: false,
+        }));
+    }
+
     pub fn open_model_picker(&mut self) {
         let Some(ref session) = self.active_session else {
             self.status_banner = "Open or create a session first".to_string();
@@ -1079,20 +1329,6 @@ impl App {
                         }
                         Err(err) => {
                             picker.error = Some(err);
-                        }
-                    }
-                }
-            }
-            AppAction::ExecFinished(res) => {
-                if let Some(Modal::QuickTerminal(ref mut term)) = self.modal {
-                    term.running = false;
-                    match res {
-                        Ok(out) => {
-                            term.result = Some(out);
-                            term.error = None;
-                        }
-                        Err(err) => {
-                            term.error = Some(err);
                         }
                     }
                 }
@@ -1325,7 +1561,9 @@ impl App {
         if self.pending_key == Some('w') {
             self.pending_key = None;
             match key.code {
-                KeyCode::Char('h') | KeyCode::Left => self.focus = Focus::Sidebar,
+                KeyCode::Char('h') | KeyCode::Left if self.show_sidebar => {
+                    self.focus = Focus::Sidebar
+                }
                 KeyCode::Char('l') | KeyCode::Right => self.focus = Focus::Chat,
                 KeyCode::Char('j') | KeyCode::Down => {
                     self.focus = Focus::Composer;
@@ -1336,7 +1574,8 @@ impl App {
                     self.focus = match self.focus {
                         Focus::Sidebar => Focus::Chat,
                         Focus::Chat => Focus::Composer,
-                        Focus::Composer => Focus::Sidebar,
+                        Focus::Composer if self.show_sidebar => Focus::Sidebar,
+                        Focus::Composer => Focus::Chat,
                     };
                 }
                 _ => {}
@@ -1473,31 +1712,7 @@ impl App {
             (KeyCode::Char('t'), KeyModifiers::NONE) => {
                 self.show_details = !self.show_details;
             }
-            (KeyCode::Char('n'), KeyModifiers::NONE) => {
-                let target_cwd = self.active_cwd();
-                let default_idx = self
-                    .projects
-                    .iter()
-                    .position(|p| normalize_path(&p.path) == normalize_path(&target_cwd))
-                    .or_else(|| {
-                        self.projects
-                            .iter()
-                            .position(|p| is_same_or_subpath(&target_cwd, &p.path))
-                    })
-                    .unwrap_or(0);
-                let default_agent = self
-                    .active_session
-                    .as_ref()
-                    .map(|s| s.agent)
-                    .unwrap_or(AgentType::Agy);
-                self.modal = Some(Modal::NewChat(NewChatModal {
-                    agent: default_agent,
-                    project_idx: default_idx,
-                    permission_idx: 0,
-                    query: String::new(),
-                    searching: false,
-                }));
-            }
+            (KeyCode::Char('n'), KeyModifiers::NONE) => self.open_new_chat_modal(),
             (KeyCode::Char('m'), KeyModifiers::NONE) => self.open_model_picker(),
             (KeyCode::Char('M'), _) => {
                 self.mouse_captured = !self.mouse_captured;
@@ -1512,14 +1727,6 @@ impl App {
             (KeyCode::Char('Y'), _) => self.yank_last_code_block(),
             (KeyCode::Char('c'), KeyModifiers::NONE) => self.toggle_claude_chrome(),
             (KeyCode::Char('x'), KeyModifiers::NONE) => self.cancel_active_turn(),
-            (KeyCode::Char('!'), _) => {
-                self.modal = Some(Modal::QuickTerminal(QuickTerminalModal {
-                    command: String::new(),
-                    running: false,
-                    result: None,
-                    error: None,
-                }));
-            }
             (KeyCode::Char('s'), KeyModifiers::NONE) => {
                 self.fetch_system();
                 self.modal = Some(Modal::SystemDetail);
@@ -1658,12 +1865,30 @@ impl App {
     }
 
     fn handle_composer_insert_key(&mut self, key: KeyEvent) {
+        if self.handle_slash_key(key) {
+            return;
+        }
+        let before = self.composer.clone();
+        self.handle_composer_insert_key_inner(key);
+        if self.composer != before {
+            self.slash_selected = 0;
+            self.slash_dismissed_for = None;
+        }
+    }
+
+    fn handle_composer_insert_key_inner(&mut self, key: KeyEvent) {
         match (key.code, key.modifiers) {
             (KeyCode::Esc, _) => {
                 self.composer_mode = ComposerMode::Normal;
                 self.composer_cursor = self.composer_cursor.saturating_sub(1);
             }
-            (KeyCode::Tab, _) => self.focus = Focus::Sidebar,
+            (KeyCode::Tab, _) => {
+                self.focus = if self.show_sidebar {
+                    Focus::Sidebar
+                } else {
+                    Focus::Chat
+                };
+            }
             (KeyCode::Char('s'), m) if m.contains(KeyModifiers::CONTROL) => {
                 self.send_composer_message();
             }
@@ -1845,11 +2070,18 @@ impl App {
             return;
         };
 
-        if key.code == KeyCode::Esc && !matches!(modal, Modal::NewChat(_)) {
+        if key.code == KeyCode::Esc && !matches!(modal, Modal::NewChat(_) | Modal::Popup(_)) {
             return;
         }
 
         match modal {
+            Modal::Popup(mut st) => match st.popup.handle_key(key) {
+                PopupOutcome::Close => {}
+                PopupOutcome::Run(id) => self.run_popup_action(st.kind, &id),
+                PopupOutcome::None | PopupOutcome::Toggled(..) => {
+                    self.modal = Some(Modal::Popup(st));
+                }
+            },
             Modal::Help | Modal::SystemDetail => {
                 if key.code == KeyCode::Char('q') || key.code == KeyCode::Enter {
                     return;
@@ -2056,46 +2288,52 @@ impl App {
                 }
                 self.modal = Some(Modal::ModelPicker(picker));
             }
-            Modal::QuickTerminal(mut term) => {
-                match (key.code, key.modifiers) {
-                    (KeyCode::Enter, _) => {
-                        let cmd = term.command.trim().to_string();
-                        if !cmd.is_empty() && !term.running {
-                            term.running = true;
-                            term.error = None;
-                            let cwd = self.active_cwd();
-                            let client = self.client.clone();
-                            let tx = self.action_tx.clone();
-                            tokio::spawn(async move {
-                                let res = client
-                                    .exec_command(cwd, cmd)
-                                    .await
-                                    .map_err(|e| e.to_string());
-                                let _ = tx.send(AppAction::ExecFinished(res));
-                            });
-                        }
-                    }
-                    (KeyCode::Char('u'), m) if m.contains(KeyModifiers::CONTROL) => {
-                        term.command.clear();
-                    }
-                    (KeyCode::Char('w'), m) if m.contains(KeyModifiers::CONTROL) => {
-                        let len = term.command.chars().count();
-                        let target = prev_word_start(&term.command, len);
-                        let byte_idx = char_to_byte_idx(&term.command, target);
-                        term.command.truncate(byte_idx);
-                    }
-                    (KeyCode::Backspace, _) => {
-                        term.command.pop();
-                    }
-                    (KeyCode::Char(c), m) if !m.contains(KeyModifiers::CONTROL) => {
-                        term.command.push(c);
-                    }
-                    _ => {}
-                }
-                self.modal = Some(Modal::QuickTerminal(term));
-            }
         }
     }
+}
+
+/// Formats the conversation as markdown: text only, tool calls summarized in one line.
+pub fn format_chat_markdown(messages: &[ChatMessage], agent: &str) -> String {
+    let mut sections = Vec::new();
+    for m in messages {
+        let title = match m.role {
+            MessageRole::User => "You".to_string(),
+            MessageRole::Assistant => {
+                let mut c = agent.chars();
+                match c.next() {
+                    Some(f) => f.to_uppercase().collect::<String>() + c.as_str(),
+                    None => "Assistant".to_string(),
+                }
+            }
+        };
+        let mut body = m.text.trim().to_string();
+        if let Some(calls) = &m.tool_calls
+            && !calls.is_empty()
+        {
+            let names: Vec<String> = calls
+                .iter()
+                .map(|t| {
+                    let st = match t.status {
+                        ToolStatus::Running => "running",
+                        ToolStatus::Done => "done",
+                        ToolStatus::Error => "error",
+                    };
+                    format!("{} ({st})", t.name)
+                })
+                .collect();
+            if !body.is_empty() {
+                body.push_str("\n\n");
+            }
+            body.push_str(&format!("_Tool calls: {}_", names.join(", ")));
+        }
+        if body.is_empty() {
+            continue;
+        }
+        sections.push(format!("## {title}\n\n{body}"));
+    }
+    let mut out = sections.join("\n\n");
+    out.push('\n');
+    out
 }
 
 pub fn char_to_byte_idx(s: &str, char_idx: usize) -> usize {
@@ -2644,13 +2882,222 @@ mod tests {
         let client = DaemonClient::new(&cfg).unwrap();
         let (tx, _rx) = mpsc::unbounded_channel();
         let (stx, _srx) = mpsc::unbounded_channel();
-        App::new(
+        let mut app = App::new(
             client,
             tx,
             stx,
             launch_cwd.to_string(),
             projects_root.map(str::to_string),
-        )
+        );
+        // Legacy layout assumed by most tests; the real default hides the sidebar.
+        app.show_sidebar = true;
+        app.focus = Focus::Sidebar;
+        app
+    }
+
+    fn type_text(app: &mut App, text: &str) {
+        for c in text.chars() {
+            app.handle_key(key(KeyCode::Char(c)));
+        }
+    }
+
+    #[test]
+    fn real_defaults_hide_sidebar_and_focus_composer() {
+        let cfg = crate::config::TuiConfig {
+            base_url: "http://127.0.0.1:7890".into(),
+            auth_token: "t".into(),
+            projects_root: None,
+        };
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let (stx, _srx) = mpsc::unbounded_channel();
+        let app = App::new(
+            DaemonClient::new(&cfg).unwrap(),
+            tx,
+            stx,
+            String::new(),
+            None,
+        );
+        assert!(!app.show_sidebar);
+        assert_eq!(app.focus, Focus::Composer);
+        assert_eq!(app.composer_mode, ComposerMode::Insert);
+    }
+
+    #[test]
+    fn slash_autocomplete_navigates_completes_and_closes() {
+        let mut app = mk_app();
+        app.focus = Focus::Composer;
+        app.active_session = Some(mk_session());
+        type_text(&mut app, "/");
+        assert!(app.slash_active());
+        let groups = app.slash_entries();
+        assert_eq!(groups[0].title, "HELM");
+        assert_eq!(groups[1].title, "AGY");
+        // navigation
+        app.handle_key(key(KeyCode::Down));
+        assert_eq!(app.slash_selected, 1);
+        app.handle_key(ctrl('p'));
+        assert_eq!(app.slash_selected, 0);
+        app.handle_key(ctrl('n'));
+        app.handle_key(key(KeyCode::Up));
+        assert_eq!(app.slash_selected, 0);
+        // filter + Tab completes the helm command
+        type_text(&mut app, "mo");
+        assert_eq!(app.slash_selected, 0);
+        app.handle_key(key(KeyCode::Tab));
+        assert_eq!(app.composer, "/model");
+        // Esc closes the popup, stays in Insert mode
+        app.composer.clear();
+        app.composer_cursor = 0;
+        type_text(&mut app, "/c");
+        assert!(app.slash_active());
+        app.handle_key(key(KeyCode::Esc));
+        assert!(!app.slash_active());
+        assert_eq!(app.composer_mode, ComposerMode::Insert);
+        assert_eq!(app.composer, "/c");
+        // typing again re-opens it
+        type_text(&mut app, "o");
+        assert!(app.slash_active());
+    }
+
+    #[test]
+    fn slash_dismissal_does_not_stick_after_clearing_composer() {
+        let mut app = mk_app();
+        app.focus = Focus::Composer;
+        type_text(&mut app, "/c");
+        app.handle_key(key(KeyCode::Esc));
+        assert!(!app.slash_active());
+        app.handle_key(ctrl('u'));
+        assert!(app.composer.is_empty());
+        type_text(&mut app, "/c");
+        assert!(app.slash_active());
+    }
+
+    fn mk_conv(id: &str, cwd: &str) -> ConversationSummary {
+        ConversationSummary {
+            id: id.into(),
+            agent: AgentType::Claude,
+            title: format!("chat {id}"),
+            cwd: cwd.into(),
+            updated_at: String::new(),
+            running: false,
+            automated: false,
+        }
+    }
+
+    #[test]
+    fn chats_popup_lists_current_folder_first_and_handles_empty() {
+        let mut app = mk_app_with_cwd("/work/a", None);
+        app.open_chats_popup();
+        assert!(app.modal.is_none());
+        assert_eq!(app.status_banner, "No chats yet");
+
+        app.conversations = vec![
+            mk_conv("1", "/work/b"),
+            mk_conv("2", "/work/a/sub"),
+            mk_conv("3", "/work/c"),
+            mk_conv("4", "/work/a"),
+        ];
+        app.open_chats_popup();
+        let Some(Modal::Popup(st)) = &app.modal else {
+            panic!("expected popup");
+        };
+        let titles: Vec<_> = st.popup.items().iter().map(|i| i.label.as_str()).collect();
+        assert_eq!(titles, vec!["chat 2", "chat 4", "chat 1", "chat 3"]);
+    }
+
+    #[test]
+    fn slash_enter_runs_helm_command_locally() {
+        let mut app = mk_app();
+        app.focus = Focus::Composer;
+        type_text(&mut app, "/qu");
+        app.handle_key(key(KeyCode::Enter));
+        assert!(app.should_quit);
+        assert!(app.composer.is_empty());
+
+        let mut app = mk_app();
+        app.focus = Focus::Composer;
+        type_text(&mut app, "/copy");
+        app.handle_key(key(KeyCode::Esc)); // close popup
+        app.handle_key(key(KeyCode::Enter)); // submit typed text
+        assert!(matches!(
+            app.modal,
+            Some(Modal::Popup(PopupState {
+                kind: PopupKind::Copy,
+                ..
+            }))
+        ));
+    }
+
+    #[test]
+    fn slash_enter_inserts_agent_insert_command() {
+        let mut app = mk_app();
+        app.focus = Focus::Composer;
+        app.active_session = Some(mk_session());
+        type_text(&mut app, "/pla");
+        app.handle_key(key(KeyCode::Enter));
+        assert_eq!(app.composer, "/plan ");
+        assert_eq!(app.composer_cursor, 6);
+        assert!(!app.slash_active());
+    }
+
+    #[test]
+    fn slash_inactive_in_normal_mode_or_with_space() {
+        let mut app = mk_app();
+        app.focus = Focus::Composer;
+        app.composer = "/model x".into();
+        assert!(!app.slash_active());
+        app.composer = "/model".into();
+        assert!(app.slash_active());
+        app.composer_mode = ComposerMode::Normal;
+        assert!(!app.slash_active());
+    }
+
+    #[test]
+    fn copy_popup_lists_three_targets() {
+        let mut app = mk_app();
+        app.open_copy_popup();
+        let Some(Modal::Popup(st)) = &app.modal else {
+            panic!("expected popup");
+        };
+        assert_eq!(st.popup.items().len(), 3);
+        // Esc closes a root-level popup
+        app.handle_key(key(KeyCode::Esc));
+        assert!(app.modal.is_none());
+    }
+
+    #[test]
+    fn whole_chat_markdown_formats_roles_and_tool_calls() {
+        let mk = |role, text: &str, tools: Option<Vec<ToolCallBlock>>| ChatMessage {
+            id: "x".into(),
+            role,
+            text: text.into(),
+            images: None,
+            thinking: None,
+            tool_calls: tools,
+            question_options: None,
+            usage: None,
+            created_at: String::new(),
+        };
+        let msgs = vec![
+            mk(MessageRole::User, "fix it", None),
+            mk(
+                MessageRole::Assistant,
+                "Done.",
+                Some(vec![ToolCallBlock {
+                    id: "t".into(),
+                    name: "Edit".into(),
+                    input: serde_json::Value::Null,
+                    output: None,
+                    status: ToolStatus::Done,
+                }]),
+            ),
+            mk(MessageRole::Assistant, "  ", None),
+        ];
+        let md = format_chat_markdown(&msgs, "claude");
+        assert_eq!(
+            md,
+            "## You\n\nfix it\n\n## Claude\n\nDone.\n\n_Tool calls: Edit (done)_\n"
+        );
     }
 
     fn key(code: KeyCode) -> KeyEvent {
