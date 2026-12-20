@@ -15,3 +15,14 @@ export function HelmLogo({ className = 'w-8 h-8' }: { className?: string }) {
     </svg>
   );
 }
+
+/** The monogram without its square background: grey bars (currentColor) and the orange crossbar. */
+export function HelmMark({ className = 'w-8 h-8' }: { className?: string }) {
+  return (
+    <svg viewBox="34 33 40 42" className={className} aria-hidden="true" focusable="false">
+      <rect x="34" y="33" width="11" height="42" rx="3" fill="currentColor" />
+      <rect x="63" y="33" width="11" height="42" rx="3" fill="currentColor" />
+      <rect x="40.5" y="49.5" width="27" height="9" rx="2.5" fill="#D97757" />
+    </svg>
+  );
+}

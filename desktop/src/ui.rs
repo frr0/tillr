@@ -17,7 +17,6 @@ use egui::{
 };
 
 const MAX_CHAT_COL_W: f32 = 820.0;
-const COMPOSER_CARD_MAX_W: f32 = 540.0;
 
 impl eframe::App for HelmApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
@@ -1140,86 +1139,114 @@ fn draw_sidebar(app: &mut HelmApp, ui: &mut Ui) {
                     );
                 });
             }
+            ui.spacing_mut().item_spacing.y = 0.0;
             for (idx, conv) in filtered.iter().enumerate() {
                 let is_active = active_cid.as_deref() == Some(conv.id.as_str());
                 let is_selected = sidebar_focused && idx == app.selected_conv_idx;
 
-                let row_id = ui.make_persistent_id(("sidebar_conv_row", conv.id.as_str()));
-                let row_hovered = ui.rect_contains_pointer(
-                    ui.ctx()
-                        .data(|d| d.get_temp::<egui::Rect>(row_id))
-                        .unwrap_or(egui::Rect::NOTHING),
-                );
-
-                let fill = if is_active {
+                let unread = !conv.running && app.has_unread_conversation(&conv.id);
+                let (rect, resp) =
+                    ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::click());
+                let hovered = resp.hovered();
+                let row_bg = if is_active {
                     theme::BG_ELEVATED
-                } else if is_selected || row_hovered {
+                } else if is_selected || hovered {
                     theme::BG_SURFACE
                 } else {
-                    Color32::TRANSPARENT
+                    theme::BG_SIDEBAR
                 };
-                let stroke = if is_active {
-                    Stroke::new(1.0_f32, theme::BORDER_STRONG)
-                } else if is_selected || row_hovered {
-                    Stroke::new(1.0_f32, theme::BORDER)
-                } else {
-                    Stroke::NONE
-                };
-
-                let frame_resp = egui::Frame::new()
-                    .fill(fill)
-                    .stroke(stroke)
-                    .corner_radius(CornerRadius::same(14))
-                    .inner_margin(Margin {
-                        left: 12,
-                        right: 12,
-                        top: 8,
-                        bottom: 8,
-                    })
-                    .show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 6.0;
-                            if conv.running {
-                                icons::draw_icon(ui, 8.0, theme::EMERALD, icons::paint_dot);
-                            } else if app.has_unread_conversation(&conv.id) {
-                                icons::draw_icon(ui, 8.0, theme::ACCENT, icons::paint_dot);
-                            }
-                            let badge_fg = match conv.agent {
-                                AgentType::Agy => theme::AGY,
-                                AgentType::Claude => theme::CLAUDE,
-                                AgentType::Opencode => theme::OPENCODE,
-                            };
-                            icons::draw_icon(ui, 15.0, badge_fg, |p, r, c| {
-                                icons::paint_agent_logo(conv.agent, p, r, c);
-                            });
-                            ui.add(
-                                egui::Label::new(RichText::new(&conv.title).size(12.8).color(
-                                    if is_active || is_selected {
-                                        theme::TEXT_PRIMARY
-                                    } else {
-                                        theme::TEXT_BODY
-                                    },
-                                ))
-                                .truncate(),
-                            );
-                        });
-                        let proj = std::path::Path::new(&conv.cwd)
-                            .file_name()
-                            .and_then(|s| s.to_str())
-                            .unwrap_or(&conv.cwd);
-                        ui.add_space(1.0);
-                        ui.add(
-                            egui::Label::new(RichText::new(proj).size(11.0).color(theme::TEXT_DIM))
-                                .truncate(),
+                if ui.is_rect_visible(rect) {
+                    let p = ui.painter();
+                    if is_active || is_selected || hovered {
+                        p.rect_filled(rect, CornerRadius::same(8), row_bg);
+                    }
+                    if is_selected && !is_active {
+                        p.rect_stroke(
+                            rect,
+                            CornerRadius::same(8),
+                            Stroke::new(1.0_f32, theme::BORDER_STRONG),
+                            egui::StrokeKind::Inside,
                         );
-                    });
-
-                let resp = frame_resp.response.interact(Sense::click());
-                ui.ctx().data_mut(|d| d.insert_temp(row_id, resp.rect));
-                if resp.hovered() {
-                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                    }
+                    let badge = egui::Rect::from_center_size(
+                        pos2(rect.left() + 18.0, rect.center().y),
+                        Vec2::splat(18.0),
+                    );
+                    p.rect_filled(badge, CornerRadius::same(5), theme::BORDER);
+                    p.text(
+                        badge.center(),
+                        egui::Align2::CENTER_CENTER,
+                        conv_badge_letter(&conv.cwd),
+                        egui::FontId::proportional(10.5),
+                        theme::TEXT_MUTED,
+                    );
+                    let has_dot = conv.running || unread;
+                    let text_left = rect.left() + 34.0;
+                    let text_right = rect.right() - if has_dot { 22.0 } else { 8.0 };
+                    let text_rect = egui::Rect::from_min_max(
+                        pos2(text_left, rect.top()),
+                        pos2(text_right.max(text_left), rect.bottom()),
+                    );
+                    let title_col = if is_active || is_selected {
+                        theme::TEXT_PRIMARY
+                    } else {
+                        theme::TEXT_BODY
+                    };
+                    let galley = p.layout_no_wrap(
+                        conv.title.replace('\n', " "),
+                        egui::FontId::proportional(13.0),
+                        title_col,
+                    );
+                    let overflow = galley.size().x > text_rect.width();
+                    let text_pos = pos2(text_left, rect.center().y - galley.size().y * 0.5);
+                    p.with_clip_rect(text_rect.intersect(ui.clip_rect()))
+                        .galley(text_pos, galley, title_col);
+                    if overflow {
+                        // Fade the title out into the row background.
+                        let fade = egui::Rect::from_min_max(
+                            pos2((text_right - 28.0).max(text_left), rect.top() + 2.0),
+                            pos2(text_right, rect.bottom() - 2.0),
+                        );
+                        let mut mesh = egui::Mesh::default();
+                        let clear = Color32::TRANSPARENT;
+                        let i = mesh.vertices.len() as u32;
+                        for (pt, col) in [
+                            (fade.left_top(), clear),
+                            (fade.right_top(), row_bg),
+                            (fade.right_bottom(), row_bg),
+                            (fade.left_bottom(), clear),
+                        ] {
+                            mesh.vertices.push(egui::epaint::Vertex {
+                                pos: pt,
+                                uv: egui::epaint::WHITE_UV,
+                                color: col,
+                            });
+                        }
+                        mesh.indices.extend([i, i + 1, i + 2, i, i + 2, i + 3]);
+                        p.add(egui::Shape::mesh(mesh));
+                    }
+                    if has_dot {
+                        p.circle_filled(
+                            pos2(rect.right() - 12.0, rect.center().y),
+                            4.0,
+                            if conv.running {
+                                theme::EMERALD
+                            } else {
+                                theme::ACCENT
+                            },
+                        );
+                    }
                 }
+                let mut tip = format!(
+                    "{}\n{} · {}",
+                    conv.title,
+                    conv.agent.label(),
+                    shorten_home(&conv.cwd)
+                );
+                if let Some(t) = relative_time(&conv.updated_at) {
+                    tip.push_str(&format!(" · {t}"));
+                }
+                let resp = resp.on_hover_text(tip);
                 if is_selected && app.scroll_selected_conv {
                     resp.scroll_to_me(Some(Align::Center));
                     app.scroll_selected_conv = false;
@@ -1287,6 +1314,28 @@ fn draw_sidebar(app: &mut HelmApp, ui: &mut Ui) {
     if let Some(conv) = clicked_conv {
         app.open_conversation(&conv);
     }
+}
+
+/// Uppercase first letter of the project folder name for the sidebar badge ("?" if none).
+fn conv_badge_letter(cwd: &str) -> String {
+    folder_display_name(cwd)
+        .trim_start_matches('/')
+        .chars()
+        .find(|c| c.is_alphanumeric())
+        .map(|c| c.to_uppercase().collect())
+        .unwrap_or_else(|| "?".to_string())
+}
+
+/// Compact "5m ago" style age of an RFC 3339 timestamp.
+fn relative_time(ts: &str) -> Option<String> {
+    let t = chrono::DateTime::parse_from_rfc3339(ts).ok()?;
+    let secs = (chrono::Utc::now() - t.with_timezone(&chrono::Utc)).num_seconds();
+    Some(match secs {
+        s if s < 60 => "just now".to_string(),
+        s if s < 3600 => format!("{}m ago", s / 60),
+        s if s < 86_400 => format!("{}h ago", s / 3600),
+        s => format!("{}d ago", s / 86_400),
+    })
 }
 
 fn agent_accent(agent: AgentType) -> Color32 {
@@ -1760,923 +1809,7 @@ fn draw_chat_messages(app: &mut HelmApp, ui: &mut Ui) {
                             );
                         });
                     } else {
-                        let cwd = app.active_cwd();
-                        let folder = std::path::Path::new(&cwd)
-                            .file_name()
-                            .and_then(|n| n.to_str())
-                            .filter(|n| !n.is_empty())
-                            .unwrap_or(&cwd)
-                            .to_string();
-                        let mut launch_empty_agent: Option<AgentType> = None;
-
-                        let home_h_id = ui.make_persistent_id("home_content_height");
-                        let cached_h = ui
-                            .ctx()
-                            .data(|d| d.get_temp::<f32>(home_h_id))
-                            .unwrap_or(205.0);
-                        let top_pad = ((avail_h - cached_h) * 0.5).max(24.0);
-                        ui.add_space(top_pad);
-                        let content_top = ui.cursor().top();
-                        ui.vertical_centered(|ui| {
-                            ui.label(
-                                RichText::new("Helm")
-                                    .size(28.0)
-                                    .strong()
-                                    .color(theme::TEXT_PRIMARY),
-                            );
-                            ui.add_space(6.0);
-                            ui.label(
-                                RichText::new("Choose a project folder and agent, then type below")
-                                    .size(13.0)
-                                    .color(theme::TEXT_MUTED),
-                            );
-                        });
-
-                        ui.add_space(16.0);
-
-                        let picker_w = col_w.min(COMPOSER_CARD_MAX_W);
-                        let picker_pad = ((col_w - picker_w) * 0.5).max(0.0);
-
-                        // Interactive searchable project folder selector
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 0.0;
-                            if picker_pad > 0.0 {
-                                ui.add_space(picker_pad);
-                            }
-                            ui.allocate_ui_with_layout(
-                                vec2(picker_w, 0.0),
-                                Layout::top_down(Align::LEFT),
-                                |ui| {
-                                    ui.set_width(picker_w);
-                                    let popup_id = ui.make_persistent_id("home_folder_popup");
-                                    let trigger_id = ui.make_persistent_id("home_folder_trigger");
-                                    let is_open = ui.memory(|m| m.is_popup_open(popup_id));
-                                    let trigger_hovered = ui.rect_contains_pointer(
-                                        ui.ctx()
-                                            .data(|d| d.get_temp::<egui::Rect>(trigger_id))
-                                            .unwrap_or(egui::Rect::NOTHING),
-                                    );
-
-                                    let trigger_resp = egui::Frame::new()
-                                        .fill(if trigger_hovered || is_open {
-                                            theme::BG_ELEVATED
-                                        } else {
-                                            theme::BG_SURFACE
-                                        })
-                                        .stroke(Stroke::new(
-                                            1.0_f32,
-                                            if is_open || trigger_hovered {
-                                                theme::BORDER_STRONG
-                                            } else {
-                                                theme::BORDER
-                                            },
-                                        ))
-                                        .corner_radius(CornerRadius::same(theme::RADIUS_MD))
-                                        .inner_margin(Margin::symmetric(12, 9))
-                                        .show(ui, |ui| {
-                                            ui.set_min_width(ui.available_width());
-                                            ui.set_max_width(ui.available_width());
-                                            let avail_w = ui.available_width();
-                                            let chevron_w = 18.0_f32;
-                                            let left_w = (avail_w - chevron_w).max(60.0);
-                                            ui.horizontal(|ui| {
-                                                ui.spacing_mut().item_spacing.x = 0.0;
-                                                ui.allocate_ui_with_layout(
-                                                    vec2(left_w, 16.0),
-                                                    Layout::left_to_right(Align::Center),
-                                                    |ui| {
-                                                        ui.set_clip_rect(
-                                                            ui.max_rect().intersect(ui.clip_rect()),
-                                                        );
-                                                        ui.spacing_mut().item_spacing.x = 8.0;
-                                                        icons::draw_icon(
-                                                            ui,
-                                                            13.0,
-                                                            theme::TEXT_DIM,
-                                                            icons::paint_folder,
-                                                        );
-                                                        ui.add(
-                                                            egui::Label::new(
-                                                                RichText::new("Folder")
-                                                                    .size(11.5)
-                                                                    .color(theme::TEXT_DIM),
-                                                            )
-                                                            .wrap_mode(egui::TextWrapMode::Extend)
-                                                            .selectable(false),
-                                                        );
-                                                        ui.add(
-                                                            egui::Label::new(
-                                                                RichText::new(&folder)
-                                                                    .size(12.5)
-                                                                    .strong()
-                                                                    .color(theme::TEXT_PRIMARY),
-                                                            )
-                                                            .wrap_mode(egui::TextWrapMode::Truncate)
-                                                            .selectable(false),
-                                                        );
-                                                        if ui.available_width() > 24.0 {
-                                                            ui.add(
-                                                                egui::Label::new(
-                                                                    RichText::new(shorten_home(&cwd))
-                                                                        .size(11.5)
-                                                                        .color(theme::TEXT_MUTED),
-                                                                )
-                                                                .wrap_mode(egui::TextWrapMode::Truncate)
-                                                                .selectable(false),
-                                                            );
-                                                        }
-                                                    },
-                                                );
-                                                ui.allocate_ui_with_layout(
-                                                    vec2(chevron_w, 16.0),
-                                                    Layout::right_to_left(Align::Center),
-                                                    |ui| {
-                                                        icons::draw_icon(
-                                                            ui,
-                                                            12.0,
-                                                            theme::TEXT_MUTED,
-                                                            if is_open {
-                                                                icons::paint_chevron_up
-                                                            } else {
-                                                                icons::paint_chevron_down
-                                                            },
-                                                        );
-                                                    },
-                                                );
-                                            });
-                                        })
-                                        .response
-                                        .interact(Sense::click());
-
-                                    ui.ctx().data_mut(|d| {
-                                        d.insert_temp(trigger_id, trigger_resp.rect);
-                                    });
-                                    if trigger_resp.hovered() {
-                                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                                    }
-                                    if trigger_resp.clicked() {
-                                        ui.memory_mut(|m| m.toggle_popup(popup_id));
-                                    }
-                                    if app.open_home_folder_popup {
-                                        ui.memory_mut(|m| m.open_popup(popup_id));
-                                        app.open_home_folder_popup = false;
-                                    }
-
-                                    let mut close_popup = false;
-                                    let mut picked_cwd: Option<String> = None;
-                                    let mut pin_toggle: Option<String> = None;
-                                    let popup_open_now = ui.memory(|m| m.is_popup_open(popup_id));
-
-                                    if popup_open_now {
-                                        const POPUP_PAD: i8 = 8;
-                                        let popup_outer_w = trigger_resp.rect.width();
-                                        let inner_w = (popup_outer_w - (POPUP_PAD as f32 * 2.0))
-                                            .max(200.0);
-                                        let popup_pos = pos2(
-                                            trigger_resp.rect.left(),
-                                            trigger_resp.rect.bottom() + 6.0,
-                                        );
-
-                                        let area_resp = egui::Area::new(popup_id)
-                                            .order(egui::Order::Foreground)
-                                            .movable(false)
-                                            .constrain(true)
-                                            .fixed_pos(popup_pos)
-                                            .show(ui.ctx(), |ui| {
-                                                egui::Frame::new()
-                                                    .fill(theme::BG_SURFACE)
-                                                    .stroke(Stroke::new(
-                                                        1.0_f32,
-                                                        theme::BORDER_STRONG,
-                                                    ))
-                                                    .corner_radius(CornerRadius::same(16))
-                                                    .shadow(theme::modal_shadow())
-                                                    .inner_margin(Margin::same(POPUP_PAD))
-                                                    .show(ui, |ui| {
-                                                        ui.set_min_width(inner_w);
-                                                        ui.set_max_width(inner_w);
-
-                                                        let search_id = ui.make_persistent_id(
-                                                            "home_folder_search_input",
-                                                        );
-                                                        let search_focused =
-                                                            ui.memory(|m| m.has_focus(search_id));
-
-                                                        egui::Frame::new()
-                                                            .fill(theme::BG_BASE)
-                                                            .stroke(Stroke::new(
-                                                                1.0_f32,
-                                                                if search_focused {
-                                                                    theme::BORDER_STRONG
-                                                                } else {
-                                                                    theme::BORDER
-                                                                },
-                                                            ))
-                                                            .corner_radius(CornerRadius::same(
-                                                                theme::RADIUS_MD,
-                                                            ))
-                                                            .inner_margin(Margin::symmetric(8, 5))
-                                                            .show(ui, |ui| {
-                                                                let s_w = ui.available_width();
-                                                                ui.set_min_width(s_w);
-                                                                ui.set_max_width(s_w);
-                                                                let row_h = (ui.text_style_height(
-                                                                    &egui::TextStyle::Body,
-                                                                ) + 4.0)
-                                                                    .max(22.0);
-                                                                ui.allocate_ui_with_layout(
-                                                                    vec2(s_w, row_h),
-                                                                    Layout::left_to_right(
-                                                                        Align::Center,
-                                                                    ),
-                                                                    |ui| {
-                                                                        ui.spacing_mut()
-                                                                            .item_spacing
-                                                                            .x = 6.0;
-                                                                        icons::draw_icon(
-                                                                            ui,
-                                                                            12.0,
-                                                                            theme::TEXT_DIM,
-                                                                            icons::paint_search,
-                                                                        );
-                                                                        let has_clear = !app
-                                                                            .home_folder_search
-                                                                            .is_empty();
-                                                                        let w = (ui
-                                                                            .available_width()
-                                                                            - if has_clear {
-                                                                                20.0
-                                                                            } else {
-                                                                                0.0
-                                                                            })
-                                                                        .max(60.0);
-                                                                        let resp = ui.add_sized(
-                                                                            vec2(w, row_h),
-                                                                            TextEdit::singleline(
-                                                                                &mut app.home_folder_search,
-                                                                            )
-                                                                            .id(search_id)
-                                                                            .frame(false)
-                                                                            .vertical_align(
-                                                                                Align::Center,
-                                                                            )
-                                                                            .hint_text(
-                                                                                RichText::new(
-                                                                                    "Search folders...",
-                                                                                )
-                                                                                .color(
-                                                                                    theme::TEXT_DIM,
-                                                                                ),
-                                                                            ),
-                                                                        );
-                                                                        if !app.home_folder_popup_was_open
-                                                                            || !resp.has_focus()
-                                                                        {
-                                                                            resp.request_focus();
-                                                                        }
-                                                                        if has_clear
-                                                                            && icons::icon_button(
-                                                                                ui,
-                                                                                18.0,
-                                                                                theme::BG_ELEVATED,
-                                                                                "Clear",
-                                                                                icons::paint_close,
-                                                                                theme::TEXT_DIM,
-                                                                                theme::TEXT_PRIMARY,
-                                                                            )
-                                                                            .clicked()
-                                                                        {
-                                                                            app.home_folder_search
-                                                                                .clear();
-                                                                            resp.request_focus();
-                                                                        }
-                                                                    },
-                                                                );
-                                                            });
-
-                                                        let filtered = app
-                                                            .project_entries(&app.home_folder_search);
-
-                                                        if ui.input(|i| i.key_pressed(Key::Escape)) {
-                                                            close_popup = true;
-                                                        }
-                                                        if ui.input(|i| i.key_pressed(Key::Enter))
-                                                            && let Some(first) = filtered.first()
-                                                        {
-                                                            picked_cwd =
-                                                                Some(first.path.to_string());
-                                                            close_popup = true;
-                                                        }
-
-                                                        ui.add_space(6.0);
-                                                        ScrollArea::vertical()
-                                                            .id_salt("home_folder_popup_scroll")
-                                                            .max_height(240.0)
-                                                            .auto_shrink([false, true])
-                                                            .show(ui, |ui| {
-                                                                let list_w = ui
-                                                                    .available_width()
-                                                                    .min(inner_w);
-                                                                ui.set_min_width(list_w);
-                                                                ui.set_max_width(list_w);
-                                                                if filtered.is_empty() {
-                                                                    ui.add_space(8.0);
-                                                                    ui.vertical_centered(|ui| {
-                                                                        ui.label(
-                                                                            RichText::new(
-                                                                                "No matching folders",
-                                                                            )
-                                                                            .size(12.0)
-                                                                            .color(theme::TEXT_DIM),
-                                                                        );
-                                                                    });
-                                                                    ui.add_space(8.0);
-                                                                } else {
-                                                                    let mut prev_section = None;
-                                                                    for entry in &filtered {
-                                                                        let (name, path) =
-                                                                            (entry.name, entry.path);
-                                                                        if let Some(h) =
-                                                                            crate::state::section_header(
-                                                                                prev_section,
-                                                                                entry.section,
-                                                                            )
-                                                                        {
-                                                                            picker_section_header(
-                                                                                ui, h,
-                                                                            );
-                                                                        }
-                                                                        prev_section =
-                                                                            Some(entry.section);
-                                                                        let is_cur = path == cwd;
-                                                                        let row_id = ui
-                                                                            .make_persistent_id((
-                                                                                "home_folder_row",
-                                                                                path,
-                                                                            ));
-                                                                        let row_hovered = ui
-                                                                            .rect_contains_pointer(
-                                                                                ui.ctx()
-                                                                                    .data(|d| {
-                                                                                        d.get_temp::<egui::Rect>(
-                                                                                            row_id,
-                                                                                        )
-                                                                                    })
-                                                                                    .unwrap_or(
-                                                                                        egui::Rect::NOTHING,
-                                                                                    ),
-                                                                            );
-                                                                        let row_fill = if is_cur {
-                                                                            theme::BG_ELEVATED
-                                                                        } else if row_hovered {
-                                                                            theme::BG_SUBTLE
-                                                                        } else {
-                                                                            Color32::TRANSPARENT
-                                                                        };
-                                                                        let row_out = egui::Frame::new()
-                                                                            .fill(row_fill)
-                                                                            .corner_radius(
-                                                                                CornerRadius::same(
-                                                                                    theme::RADIUS_SM,
-                                                                                ),
-                                                                            )
-                                                                            .inner_margin(
-                                                                                Margin::symmetric(
-                                                                                    8, 6,
-                                                                                ),
-                                                                            )
-                                                                            .show(ui, |ui| {
-                                                                                let r_w = ui
-                                                                                    .available_width();
-                                                                                ui.set_min_width(
-                                                                                    r_w,
-                                                                                );
-                                                                                ui.set_max_width(
-                                                                                    r_w,
-                                                                                );
-                                                                                let right_w = if entry
-                                                                                    .is_general()
-                                                                                {
-                                                                                    if is_cur {
-                                                                                        18.0
-                                                                                    } else {
-                                                                                        0.0
-                                                                                    }
-                                                                                } else if is_cur {
-                                                                                    40.0
-                                                                                } else {
-                                                                                    20.0
-                                                                                };
-                                                                                let left_w =
-                                                                                    (r_w - right_w)
-                                                                                        .max(60.0);
-                                                                                ui.horizontal(|ui| {
-                                                                                    ui.spacing_mut()
-                                                                                        .item_spacing
-                                                                                        .x = 0.0;
-                                                                                    ui.allocate_ui_with_layout(
-                                                                                        vec2(
-                                                                                            left_w,
-                                                                                            18.0,
-                                                                                        ),
-                                                                                        Layout::left_to_right(
-                                                                                            Align::Center,
-                                                                                        ),
-                                                                                        |ui| {
-                                                                                            ui.set_clip_rect(
-                                                                                                ui.max_rect()
-                                                                                                    .intersect(ui.clip_rect()),
-                                                                                            );
-                                                                                            ui.spacing_mut()
-                                                                                                .item_spacing
-                                                                                                .x = 7.0;
-                                                                                            icons::draw_icon(
-                                                                                                ui,
-                                                                                                12.0,
-                                                                                                if is_cur {
-                                                                                                    theme::TEXT_PRIMARY
-                                                                                                } else {
-                                                                                                    theme::TEXT_DIM
-                                                                                                },
-                                                                                                icons::paint_folder,
-                                                                                            );
-                                                                                            ui.add(
-                                                                                                egui::Label::new(
-                                                                                                    RichText::new(name)
-                                                                                                        .size(12.5)
-                                                                                                        .strong()
-                                                                                                        .color(if is_cur {
-                                                                                                            theme::TEXT_PRIMARY
-                                                                                                        } else {
-                                                                                                            theme::TEXT_BODY
-                                                                                                        }),
-                                                                                                )
-                                                                                                .wrap_mode(egui::TextWrapMode::Truncate)
-                                                                                                .selectable(false),
-                                                                                            );
-                                                                                            if ui.available_width() > 24.0 {
-                                                                                                ui.add(
-                                                                                                    egui::Label::new(
-                                                                                                        RichText::new(
-                                                                                                            if entry.is_general() {
-                                                                                                                "No project".to_string()
-                                                                                                            } else {
-                                                                                                                shorten_home(path)
-                                                                                                            },
-                                                                                                        )
-                                                                                                        .size(11.0)
-                                                                                                        .color(theme::TEXT_DIM),
-                                                                                                    )
-                                                                                                    .wrap_mode(egui::TextWrapMode::Truncate)
-                                                                                                    .selectable(false),
-                                                                                                );
-                                                                                            }
-                                                                                        },
-                                                                                    );
-                                                                                    if right_w > 0.0 {
-                                                                                        ui.allocate_ui_with_layout(
-                                                                                            vec2(
-                                                                                                right_w,
-                                                                                                18.0,
-                                                                                            ),
-                                                                                            Layout::right_to_left(
-                                                                                                Align::Center,
-                                                                                            ),
-                                                                                            |ui| {
-                                                                                                ui.spacing_mut()
-                                                                                                    .item_spacing
-                                                                                                    .x = 6.0;
-                                                                                                let pin = (!entry.is_general())
-                                                                                                    .then(|| pin_toggle_icon(ui, entry.is_pinned()));
-                                                                                                if is_cur {
-                                                                                                    icons::draw_icon(
-                                                                                                        ui,
-                                                                                                        11.0,
-                                                                                                        theme::TEXT_PRIMARY,
-                                                                                                        icons::paint_check,
-                                                                                                    );
-                                                                                                }
-                                                                                                pin
-                                                                                            },
-                                                                                        )
-                                                                                        .inner
-                                                                                    } else {
-                                                                                        None
-                                                                                    }
-                                                                                })
-                                                                                .inner
-                                                                            });
-                                                                        let pin_resp = row_out.inner;
-                                                                        let row_resp = row_out
-                                                                            .response
-                                                                            .interact(Sense::click());
-                                                                        ui.ctx().data_mut(|d| {
-                                                                            d.insert_temp(
-                                                                                row_id,
-                                                                                row_resp.rect,
-                                                                            );
-                                                                        });
-                                                                        if row_resp.hovered() {
-                                                                            ui.ctx().set_cursor_icon(
-                                                                                egui::CursorIcon::PointingHand,
-                                                                            );
-                                                                        }
-                                                                        if pin_resp
-                                                                            .as_ref()
-                                                                            .is_some_and(|p| {
-                                                                                pin_clicked(
-                                                                                    ui, &row_resp,
-                                                                                    p,
-                                                                                )
-                                                                            })
-                                                                        {
-                                                                            pin_toggle = Some(
-                                                                                path.to_string(),
-                                                                            );
-                                                                        } else if row_resp.clicked()
-                                                                        {
-                                                                            picked_cwd = Some(
-                                                                                path.to_string(),
-                                                                            );
-                                                                            close_popup = true;
-                                                                        }
-                                                                    }
-                                                                }
-                                                            });
-                                                    });
-                                            });
-                                        let area_rect = area_resp.response.rect;
-
-                                        if app.home_folder_popup_was_open && !close_popup {
-                                            let clicked_outside = ui.input(|i| {
-                                                i.pointer.any_pressed()
-                                                    && i.pointer.interact_pos().is_some_and(|pos| {
-                                                        !trigger_resp.rect.contains(pos)
-                                                            && !area_rect.contains(pos)
-                                                    })
-                                            });
-                                            if clicked_outside {
-                                                close_popup = true;
-                                            }
-                                        }
-                                    }
-
-                                    if let Some(path) = picked_cwd {
-                                        app.launch_cwd = path;
-                                    }
-                                    if let Some(path) = pin_toggle {
-                                        app.toggle_project_pin(&path);
-                                    }
-                                    if close_popup {
-                                        app.home_folder_search.clear();
-                                        ui.memory_mut(|m| {
-                                            if let Some(id) = m.focused() {
-                                                m.surrender_focus(id);
-                                            }
-                                            m.close_popup();
-                                        });
-                                    }
-                                    let now_open = ui.memory(|m| m.is_popup_open(popup_id));
-                                    if app.home_folder_popup_was_open && !now_open {
-                                        app.home_folder_search.clear();
-                                    }
-                                    app.home_folder_popup_was_open = now_open;
-                                },
-                            );
-                        });
-
-                        ui.add_space(10.0);
-                        // Single compact row: Subscription (agent) + Model + Options
-                        let mut open_model_picker = false;
-                        let mut clear_launch_model = false;
-                        let mut switch_home_agent: Option<AgentType> = None;
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 0.0;
-                            if picker_pad > 0.0 {
-                                ui.add_space(picker_pad);
-                            }
-                            ui.allocate_ui_with_layout(
-                                vec2(picker_w, 0.0),
-                                Layout::left_to_right(Align::Center),
-                                |ui| {
-                                    ui.set_width(picker_w);
-                                    ui.spacing_mut().item_spacing.x = 8.0;
-
-                                    // 1. Subscription segmented toggle (Antigravity | Claude)
-                                    let fmt_pct = |v: Option<f64>| {
-                                        v.map(|x| format!("{x:.0}%"))
-                                            .unwrap_or_else(|| "--".into())
-                                    };
-                                    egui::Frame::new()
-                                        .fill(theme::BG_SURFACE)
-                                        .stroke(Stroke::new(1.0_f32, theme::BORDER))
-                                        .corner_radius(CornerRadius::same(theme::RADIUS_MD))
-                                        .inner_margin(Margin::same(3))
-                                        .show(ui, |ui| {
-                                            ui.horizontal(|ui| {
-                                                ui.spacing_mut().item_spacing.x = 3.0;
-                                                for (idx, (ag, sub, dot_col, sel_bg, sel_ring)) in [
-                                                    (
-                                                        AgentType::Agy,
-                                                        "Antigravity",
-                                                        theme::AGY,
-                                                        theme::AGY_BG,
-                                                        theme::AGY_RING,
-                                                    ),
-                                                    (
-                                                        AgentType::Claude,
-                                                        "Claude Code",
-                                                        theme::CLAUDE,
-                                                        theme::CLAUDE_BG,
-                                                        theme::CLAUDE_RING,
-                                                    ),
-                                                    (
-                                                        AgentType::Opencode,
-                                                        "OpenCode",
-                                                        theme::OPENCODE,
-                                                        theme::OPENCODE_BG,
-                                                        theme::OPENCODE_RING,
-                                                    ),
-                                                ]
-                                                .into_iter()
-                                                .enumerate()
-                                                {
-                                                    let selected = app.home_agent == ag;
-                                                    let seg_id = ui.make_persistent_id(format!(
-                                                        "launch_agent_seg_{idx}"
-                                                    ));
-                                                    let hovered = ui.rect_contains_pointer(
-                                                        ui.ctx()
-                                                            .data(|d| d.get_temp::<egui::Rect>(seg_id))
-                                                            .unwrap_or(egui::Rect::NOTHING),
-                                                    );
-                                                    let quota_tip = app
-                                                        .quota
-                                                        .as_ref()
-                                                        .and_then(|q| {
-                                                            let (p5, p7) = match ag {
-                                                                AgentType::Agy => (
-                                                                    q.agy.five_hour_remaining,
-                                                                    q.agy.weekly_remaining,
-                                                                ),
-                                                                AgentType::Claude => (
-                                                                    q.claude.five_hour_remaining,
-                                                                    q.claude.weekly_remaining,
-                                                                ),
-                                                                // No quota is reported for OpenCode.
-                                                                AgentType::Opencode => return None,
-                                                            };
-                                                            Some(format!(
-                                                                "{sub} ({}/{})",
-                                                                fmt_pct(p5),
-                                                                fmt_pct(p7)
-                                                            ))
-                                                        })
-                                                        .unwrap_or_else(|| sub.to_string());
-
-                                                    let resp = egui::Frame::new()
-                                                        .fill(if selected {
-                                                            sel_bg
-                                                        } else if hovered {
-                                                            theme::BG_ELEVATED
-                                                        } else {
-                                                            Color32::TRANSPARENT
-                                                        })
-                                                        .stroke(Stroke::new(
-                                                            1.0_f32,
-                                                            if selected {
-                                                                sel_ring
-                                                            } else {
-                                                                Color32::TRANSPARENT
-                                                            },
-                                                        ))
-                                                        .corner_radius(CornerRadius::same(
-                                                            theme::RADIUS_SM,
-                                                        ))
-                                                        .inner_margin(Margin::symmetric(8, 5))
-                                                        .show(ui, |ui| {
-                                                            icons::draw_icon(
-                                                                ui,
-                                                                15.0,
-                                                                if selected {
-                                                                    dot_col
-                                                                } else {
-                                                                    theme::TEXT_MUTED
-                                                                },
-                                                                |p, r, c| {
-                                                                    icons::paint_agent_logo(
-                                                                        ag, p, r, c,
-                                                                    );
-                                                                },
-                                                            );
-                                                        })
-                                                        .response
-                                                        .interact(Sense::click())
-                                                        .on_hover_text(quota_tip);
-                                                    ui.ctx().data_mut(|d| {
-                                                        d.insert_temp(seg_id, resp.rect);
-                                                    });
-                                                    if resp.hovered() {
-                                                        ui.ctx().set_cursor_icon(
-                                                            egui::CursorIcon::PointingHand,
-                                                        );
-                                                    }
-                                                    if resp.double_clicked() {
-                                                        launch_empty_agent = Some(ag);
-                                                    } else if resp.clicked() {
-                                                        if app.home_agent != ag {
-                                                            switch_home_agent = Some(ag);
-                                                        }
-                                                        app.home_agent = ag;
-                                                        app.focus_composer = true;
-                                                    }
-                                                }
-                                            });
-                                        });
-
-                                    // 3 (measured first for right-side reserve) + 2. Model trigger
-                                    let opts_label = match app.launch_opts.preset {
-                                        LaunchPreset::Full => "Options",
-                                        LaunchPreset::Lite => "Lite",
-                                        LaunchPreset::Custom => "Custom",
-                                    };
-                                    let opts_count =
-                                        launch_opts_override_count(&app.launch_opts, app.home_agent);
-                                    let opts_active = app.launch_opts.preset != LaunchPreset::Full
-                                        || opts_count > 0;
-                                    let pills_w_id = ui.make_persistent_id("home_right_pills_w");
-                                    let cached_pills_w = ui
-                                        .ctx()
-                                        .data(|d| d.get_temp::<f32>(pills_w_id))
-                                        .unwrap_or(218.0);
-                                    let model_w = (ui.available_width() - cached_pills_w - 8.0)
-                                        .max(100.0);
-
-                                    let trigger_id = ui.make_persistent_id("home_model_trigger");
-                                    let trigger_hovered = ui.rect_contains_pointer(
-                                        ui.ctx()
-                                            .data(|d| d.get_temp::<egui::Rect>(trigger_id))
-                                            .unwrap_or(egui::Rect::NOTHING),
-                                    );
-                                    let cur_model_label = app
-                                        .launch_opts
-                                        .model_label_for(app.home_agent)
-                                        .map(|s| s.to_string());
-                                    let has_custom_model = cur_model_label.is_some();
-
-                                    let trigger_resp = egui::Frame::new()
-                                        .fill(if trigger_hovered {
-                                            theme::BG_ELEVATED
-                                        } else {
-                                            theme::BG_SURFACE
-                                        })
-                                        .stroke(Stroke::new(
-                                            1.0_f32,
-                                            if trigger_hovered {
-                                                theme::BORDER_STRONG
-                                            } else if has_custom_model {
-                                                theme::ACCENT
-                                            } else {
-                                                theme::BORDER
-                                            },
-                                        ))
-                                        .corner_radius(CornerRadius::same(theme::RADIUS_MD))
-                                        .inner_margin(Margin::symmetric(10, 7))
-                                        .show(ui, |ui| {
-                                            ui.set_width((model_w - 22.0).max(70.0));
-                                            ui.horizontal(|ui| {
-                                                ui.spacing_mut().item_spacing.x = 6.0;
-                                                ui.add(
-                                                    egui::Label::new(
-                                                        RichText::new(
-                                                            cur_model_label
-                                                                .as_deref()
-                                                                .unwrap_or("Auto model"),
-                                                        )
-                                                        .size(12.0)
-                                                        .strong()
-                                                        .color(if has_custom_model {
-                                                            theme::TEXT_PRIMARY
-                                                        } else {
-                                                            theme::TEXT_BODY
-                                                        }),
-                                                    )
-                                                    .truncate(),
-                                                );
-                                                ui.with_layout(
-                                                    Layout::right_to_left(Align::Center),
-                                                    |ui| {
-                                                        icons::draw_icon(
-                                                            ui,
-                                                            11.0,
-                                                            theme::TEXT_MUTED,
-                                                            icons::paint_chevron_down,
-                                                        );
-                                                        if has_custom_model
-                                                            && icons::icon_button(
-                                                                ui,
-                                                                16.0,
-                                                                theme::BG_BASE,
-                                                                "Reset to default model",
-                                                                icons::paint_close,
-                                                                theme::TEXT_MUTED,
-                                                                theme::TEXT_PRIMARY,
-                                                            )
-                                                            .clicked()
-                                                        {
-                                                            clear_launch_model = true;
-                                                        }
-                                                    },
-                                                );
-                                            });
-                                        })
-                                        .response
-                                        .interact(Sense::click())
-                                        .on_hover_text("Select model (m)");
-
-                                    ui.ctx().data_mut(|d| {
-                                        d.insert_temp(trigger_id, trigger_resp.rect);
-                                    });
-                                    if trigger_resp.hovered() {
-                                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                                    }
-                                    if trigger_resp.clicked() && !clear_launch_model {
-                                        open_model_picker = true;
-                                    }
-
-                                    // 3. Options & Commands modal triggers
-                                    let opts_open = app.is_options_modal_open(true);
-                                    let opts_resp = draw_control_pill(
-                                        ui,
-                                        ui.make_persistent_id("home_options_trigger"),
-                                        opts_label,
-                                        opts_active,
-                                        opts_open,
-                                        (opts_count > 0).then_some(opts_count),
-                                        icons::paint_settings,
-                                        "Launch options (Preset, Effort, Skills, Safe, Permission, MCP)",
-                                        true,
-                                    );
-                                    if opts_resp.clicked() {
-                                        app.open_options_modal(true);
-                                    }
-
-                                    let cmds_open = app.is_commands_modal_open(true);
-                                    let cmds_resp = draw_control_pill(
-                                        ui,
-                                        ui.make_persistent_id("home_commands_trigger"),
-                                        "Commands",
-                                        false,
-                                        cmds_open,
-                                        None,
-                                        icons::paint_terminal,
-                                        "Quick CLI commands",
-                                        true,
-                                    );
-                                    if cmds_resp.clicked() {
-                                        app.open_commands_modal(true);
-                                    }
-
-                                    let measured_pills_w =
-                                        (cmds_resp.rect.right() - opts_resp.rect.left()).max(160.0);
-                                    if (measured_pills_w - cached_pills_w).abs() > 1.0 {
-                                        ui.ctx().data_mut(|d| {
-                                            d.insert_temp(pills_w_id, measured_pills_w);
-                                        });
-                                        ui.ctx().request_repaint();
-                                    }
-                                },
-                            );
-                        });
-
-                        ui.add_space(14.0);
-                        ui.vertical_centered(|ui| {
-                            ui.label(
-                                RichText::new(
-                                    "Or open a chat from the sidebar · double-click an agent for an empty chat · ? for keys",
-                                )
-                                .size(11.5)
-                                .color(theme::TEXT_DIM),
-                            );
-                        });
-                        let measured_h = (ui.cursor().top() - content_top).max(1.0);
-                        ui.ctx().data_mut(|d| {
-                            d.insert_temp(home_h_id, measured_h);
-                        });
-                        if (measured_h - cached_h).abs() > 1.0 {
-                            ui.ctx().request_repaint();
-                        }
-                        ui.add_space(24.0);
-
-                        if clear_launch_model {
-                            app.launch_opts.set_model_for(app.home_agent, None, None, None);
-                        }
-                        if open_model_picker {
-                            app.open_launch_model_picker(app.home_agent);
-                        }
-                        if let Some(ag) = launch_empty_agent {
-                            app.start_launch_session(ag);
-                        }
+                        draw_home_brand(ui, avail_h);
                     }
                     return;
                 }
@@ -3423,6 +2556,9 @@ fn draw_composer(app: &mut HelmApp, ui: &mut Ui) {
         .map(|s| s.status == SessionStatus::Running)
         .unwrap_or(false);
 
+    // Home screen (no session, none opening): the launch controls live inside the card.
+    let show_home_controls = app.active_session.is_none() && !app.opening_session;
+
     let avail_w = (ui.available_width() - 10.0).max(240.0);
     let col_w = avail_w.min(MAX_CHAT_COL_W);
     let new_btn_w = 34.0;
@@ -3886,7 +3022,10 @@ fn draw_composer(app: &mut HelmApp, ui: &mut Ui) {
                                 },
                             ))
                             .corner_radius(CornerRadius::same(
-                                if prev_row_h <= 36.0 && app.composer.lines().count() <= 1 {
+                                if !show_home_controls
+                                    && prev_row_h <= 36.0
+                                    && app.composer.lines().count() <= 1
+                                {
                                     theme::RADIUS_PILL
                                 } else {
                                     theme::RADIUS_CARD
@@ -4166,6 +3305,10 @@ fn draw_composer(app: &mut HelmApp, ui: &mut Ui) {
                                         }
                                     },
                                 );
+                                if show_home_controls {
+                                    ui.add_space(4.0);
+                                    draw_home_controls(app, ui);
+                                }
                                 let next_row_h = actual_input_h.clamp(34.0, MAX_COMPOSER_H);
                                 if (next_row_h - prev_row_h).abs() > 0.5 {
                                     ui.ctx().data_mut(|d| {
@@ -4208,6 +3351,893 @@ fn draw_composer(app: &mut HelmApp, ui: &mut Ui) {
         },
         );
     });
+}
+
+/// Brand mark shown alone in the centre of the empty home screen: the "H"
+/// monogram (no square background) followed by the "Helm" wordmark.
+fn draw_home_brand(ui: &mut Ui, avail_h: f32) {
+    const FONT_SIZE: f32 = 44.0;
+    let font = egui::FontId::proportional(FONT_SIZE);
+    let galley = ui
+        .painter()
+        .layout_no_wrap("Helm".to_string(), font, theme::TEXT_DIM);
+    let cap_h = FONT_SIZE * 0.76;
+    let mark_h = cap_h;
+    let mark_w = mark_h * (40.0 / 42.0);
+    let gap = 10.0;
+    let total_w = mark_w + gap + galley.size().x;
+    let row_h = galley.size().y;
+    ui.add_space(((avail_h - row_h) * 0.5).max(24.0));
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), row_h), Sense::hover());
+    let left = rect.center().x - total_w * 0.5;
+    // Capitals sit roughly between 22% and 94% of the line box; align the H to them.
+    let baseline = rect.top() + row_h * 0.80;
+    let mark = egui::Rect::from_min_size(pos2(left, baseline - mark_h), vec2(mark_w, mark_h));
+    icons::paint_helm_monogram(ui.painter(), mark, theme::TEXT_DIM, theme::ACCENT);
+    ui.painter().galley(
+        pos2(left + mark_w + gap, rect.top()),
+        galley,
+        theme::TEXT_DIM,
+    );
+}
+
+/// Width cache key for a home control chip (used to pack the chips into rows).
+fn home_chip_w_id(ui: &Ui, idx: usize) -> egui::Id {
+    ui.make_persistent_id(("home_chip_w", idx))
+}
+
+/// Folder / agent / model / options / commands controls shown inside the
+/// composer card while no session is active. Chips are packed into as many rows
+/// as the card width requires.
+fn draw_home_controls(app: &mut HelmApp, ui: &mut Ui) {
+    const N: usize = 5;
+    const GAP: f32 = 4.0;
+    let cwd = app.active_cwd();
+    let folder = folder_display_name(&cwd);
+    let avail_w = ui.available_width();
+    let mut widths = [0.0_f32; N];
+    for (i, w) in widths.iter_mut().enumerate() {
+        let id = home_chip_w_id(ui, i);
+        *w = ui
+            .ctx()
+            .data(|d| d.get_temp::<f32>(id))
+            .unwrap_or([110.0, 112.0, 110.0, 90.0, 100.0][i]);
+    }
+    let mut rows: Vec<Vec<usize>> = vec![Vec::new()];
+    let mut used = 0.0_f32;
+    for (i, w) in widths.iter().enumerate() {
+        let cur = rows.last_mut().expect("rows is never empty");
+        if !cur.is_empty() && used + GAP + w > avail_w {
+            rows.push(vec![i]);
+            used = *w;
+        } else {
+            used += if cur.is_empty() { *w } else { GAP + w };
+            cur.push(i);
+        }
+    }
+
+    let mut launch_empty_agent: Option<AgentType> = None;
+    let mut open_model_picker = false;
+    let mut clear_launch_model = false;
+    let max_label_w = (avail_w - 60.0).clamp(40.0, 130.0);
+    let n_rows = rows.len();
+    for (r, row) in rows.into_iter().enumerate() {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = GAP;
+            for i in row {
+                let rect = match i {
+                    0 => draw_home_folder_chip(app, ui, &cwd, &folder, max_label_w),
+                    1 => draw_home_agent_toggle(app, ui, &mut launch_empty_agent),
+                    2 => draw_home_model_chip(
+                        app,
+                        ui,
+                        max_label_w,
+                        &mut open_model_picker,
+                        &mut clear_launch_model,
+                    ),
+                    3 => {
+                        let opts_count =
+                            launch_opts_override_count(&app.launch_opts, app.home_agent);
+                        let label = match app.launch_opts.preset {
+                            LaunchPreset::Full => "Options",
+                            LaunchPreset::Lite => "Lite",
+                            LaunchPreset::Custom => "Custom",
+                        };
+                        let active = app.launch_opts.preset != LaunchPreset::Full || opts_count > 0;
+                        let open = app.is_options_modal_open(true);
+                        let (resp, _) = home_chip(
+                            ui,
+                            ui.make_persistent_id("home_options_trigger"),
+                            Some(icons::paint_settings),
+                            label,
+                            max_label_w,
+                            active,
+                            open,
+                            (opts_count > 0).then_some(opts_count),
+                            false,
+                            "Launch options (Preset, Effort, Skills, Safe, Permission, MCP)",
+                        );
+                        if resp.clicked() {
+                            app.open_options_modal(true);
+                        }
+                        resp.rect
+                    }
+                    _ => {
+                        let open = app.is_commands_modal_open(true);
+                        let (resp, _) = home_chip(
+                            ui,
+                            ui.make_persistent_id("home_commands_trigger"),
+                            Some(icons::paint_terminal),
+                            "Commands",
+                            max_label_w,
+                            false,
+                            open,
+                            None,
+                            false,
+                            "Quick CLI commands",
+                        );
+                        if resp.clicked() {
+                            app.open_commands_modal(true);
+                        }
+                        resp.rect
+                    }
+                };
+                let id = home_chip_w_id(ui, i);
+                let prev = ui.ctx().data(|d| d.get_temp::<f32>(id)).unwrap_or(0.0);
+                if (prev - rect.width()).abs() > 1.0 {
+                    ui.ctx().data_mut(|d| d.insert_temp(id, rect.width()));
+                    ui.ctx().request_repaint();
+                }
+            }
+        });
+        if r + 1 < n_rows {
+            ui.add_space(2.0);
+        }
+    }
+
+    if clear_launch_model {
+        app.launch_opts
+            .set_model_for(app.home_agent, None, None, None);
+    }
+    if open_model_picker {
+        app.open_launch_model_picker(app.home_agent);
+    }
+    if let Some(ag) = launch_empty_agent {
+        app.start_launch_session(ag);
+    }
+}
+
+/// Last path component of `cwd` (the whole string if there is none).
+fn folder_display_name(cwd: &str) -> String {
+    std::path::Path::new(cwd)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .filter(|n| !n.is_empty())
+        .unwrap_or(cwd)
+        .to_string()
+}
+
+/// Discreet chip used by the home controls: no fill/border at rest, subtle hover
+/// fill, accent colours when active or open. Returns the response and whether the
+/// inline "clear" button (only when `clearable`) was clicked.
+#[allow(clippy::too_many_arguments)]
+fn home_chip(
+    ui: &mut Ui,
+    id: egui::Id,
+    paint_icon: Option<fn(&egui::Painter, egui::Rect, Color32)>,
+    label: &str,
+    max_label_w: f32,
+    active: bool,
+    open: bool,
+    badge: Option<usize>,
+    clearable: bool,
+    tooltip: &str,
+) -> (egui::Response, bool) {
+    let highlighted = active || open;
+    let hovered = ui.rect_contains_pointer(
+        ui.ctx()
+            .data(|d| d.get_temp::<egui::Rect>(id))
+            .unwrap_or(egui::Rect::NOTHING),
+    );
+    let fill = if highlighted {
+        theme::ACCENT_SOFT
+    } else if hovered {
+        theme::BG_ELEVATED
+    } else {
+        Color32::TRANSPARENT
+    };
+    let fg = if highlighted {
+        theme::ACCENT
+    } else if hovered {
+        theme::TEXT_BODY
+    } else {
+        theme::TEXT_MUTED
+    };
+    let icon_col = if highlighted {
+        theme::ACCENT
+    } else if hovered {
+        theme::TEXT_MUTED
+    } else {
+        theme::TEXT_DIM
+    };
+    let mut cleared = false;
+    let resp = egui::Frame::new()
+        .fill(fill)
+        .corner_radius(CornerRadius::same(theme::RADIUS_SM))
+        .inner_margin(Margin::symmetric(8, 5))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 5.0;
+                if let Some(paint) = paint_icon {
+                    icons::draw_icon(ui, 13.0, icon_col, paint);
+                }
+                ui.allocate_ui_with_layout(
+                    vec2(max_label_w, 16.0),
+                    Layout::left_to_right(Align::Center),
+                    |ui| {
+                        ui.add(
+                            egui::Label::new(RichText::new(label).size(12.0).color(fg))
+                                .truncate()
+                                .selectable(false),
+                        );
+                    },
+                );
+                if let Some(count) = badge.filter(|c| *c > 0) {
+                    egui::Frame::new()
+                        .fill(theme::ACCENT.gamma_multiply(0.22))
+                        .corner_radius(CornerRadius::same(theme::RADIUS_PILL))
+                        .inner_margin(Margin::symmetric(5, 0))
+                        .show(ui, |ui| {
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(count.to_string())
+                                        .size(10.0)
+                                        .strong()
+                                        .color(fg),
+                                )
+                                .wrap_mode(egui::TextWrapMode::Extend)
+                                .selectable(false),
+                            );
+                        });
+                }
+                if clearable
+                    && icons::icon_button(
+                        ui,
+                        16.0,
+                        theme::BG_BASE,
+                        "Reset to default model",
+                        icons::paint_close,
+                        theme::TEXT_MUTED,
+                        theme::TEXT_PRIMARY,
+                    )
+                    .clicked()
+                {
+                    cleared = true;
+                }
+                icons::draw_icon(
+                    ui,
+                    10.0,
+                    icon_col,
+                    if open {
+                        icons::paint_chevron_up
+                    } else {
+                        icons::paint_chevron_down
+                    },
+                );
+            });
+        })
+        .response
+        .interact(Sense::click());
+    let resp = if open {
+        resp
+    } else {
+        resp.on_hover_text(tooltip)
+    };
+    ui.ctx().data_mut(|d| d.insert_temp(id, resp.rect));
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    (resp, cleared)
+}
+
+/// Agent segmented control of the home controls. Double-click launches an empty chat.
+fn draw_home_agent_toggle(
+    app: &mut HelmApp,
+    ui: &mut Ui,
+    launch_empty_agent: &mut Option<AgentType>,
+) -> egui::Rect {
+    let fmt_pct = |v: Option<f64>| v.map(|x| format!("{x:.0}%")).unwrap_or_else(|| "--".into());
+    egui::Frame::new()
+        .corner_radius(CornerRadius::same(theme::RADIUS_MD))
+        .show(ui, |ui| {
+            // Start the row as tall as a segment, otherwise it overflows downwards.
+            ui.spacing_mut().interact_size.y = 24.0;
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 2.0;
+                for (idx, (ag, sub, dot_col, sel_bg, sel_ring)) in [
+                    (
+                        AgentType::Agy,
+                        "Antigravity",
+                        theme::AGY,
+                        theme::AGY_BG,
+                        theme::AGY_RING,
+                    ),
+                    (
+                        AgentType::Claude,
+                        "Claude Code",
+                        theme::CLAUDE,
+                        theme::CLAUDE_BG,
+                        theme::CLAUDE_RING,
+                    ),
+                    (
+                        AgentType::Opencode,
+                        "OpenCode",
+                        theme::OPENCODE,
+                        theme::OPENCODE_BG,
+                        theme::OPENCODE_RING,
+                    ),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    let selected = app.home_agent == ag;
+                    let seg_id = ui.make_persistent_id(format!("launch_agent_seg_{idx}"));
+                    let hovered = ui.rect_contains_pointer(
+                        ui.ctx()
+                            .data(|d| d.get_temp::<egui::Rect>(seg_id))
+                            .unwrap_or(egui::Rect::NOTHING),
+                    );
+                    let quota_tip = app
+                        .quota
+                        .as_ref()
+                        .and_then(|q| {
+                            let (p5, p7) = match ag {
+                                AgentType::Agy => {
+                                    (q.agy.five_hour_remaining, q.agy.weekly_remaining)
+                                }
+                                AgentType::Claude => {
+                                    (q.claude.five_hour_remaining, q.claude.weekly_remaining)
+                                }
+                                // No quota is reported for OpenCode.
+                                AgentType::Opencode => return None,
+                            };
+                            Some(format!("{sub} ({}/{})", fmt_pct(p5), fmt_pct(p7)))
+                        })
+                        .unwrap_or_else(|| sub.to_string());
+
+                    let resp = egui::Frame::new()
+                        .fill(if selected {
+                            sel_bg
+                        } else if hovered {
+                            theme::BG_ELEVATED
+                        } else {
+                            Color32::TRANSPARENT
+                        })
+                        .stroke(Stroke::new(
+                            1.0_f32,
+                            if selected {
+                                sel_ring
+                            } else {
+                                Color32::TRANSPARENT
+                            },
+                        ))
+                        .corner_radius(CornerRadius::same(theme::RADIUS_SM))
+                        .inner_margin(Margin::symmetric(7, 4))
+                        .show(ui, |ui| {
+                            icons::draw_icon(
+                                ui,
+                                14.0,
+                                if selected { dot_col } else { theme::TEXT_DIM },
+                                |p, r, c| {
+                                    icons::paint_agent_logo(ag, p, r, c);
+                                },
+                            );
+                        })
+                        .response
+                        .interact(Sense::click())
+                        .on_hover_text(quota_tip);
+                    ui.ctx().data_mut(|d| {
+                        d.insert_temp(seg_id, resp.rect);
+                    });
+                    if resp.hovered() {
+                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                    }
+                    if resp.double_clicked() {
+                        *launch_empty_agent = Some(ag);
+                    } else if resp.clicked() {
+                        app.home_agent = ag;
+                        app.focus_composer = true;
+                    }
+                }
+            });
+        })
+        .response
+        .rect
+}
+
+/// Model chip of the home controls (opens the launch model picker modal).
+fn draw_home_model_chip(
+    app: &mut HelmApp,
+    ui: &mut Ui,
+    max_label_w: f32,
+    open_model_picker: &mut bool,
+    clear_launch_model: &mut bool,
+) -> egui::Rect {
+    let cur = app
+        .launch_opts
+        .model_label_for(app.home_agent)
+        .map(|s| s.to_string());
+    let (resp, cleared) = home_chip(
+        ui,
+        ui.make_persistent_id("home_model_trigger"),
+        None,
+        cur.as_deref().unwrap_or("Auto model"),
+        max_label_w,
+        cur.is_some(),
+        false,
+        None,
+        cur.is_some(),
+        "Select model (m)",
+    );
+    if cleared {
+        *clear_launch_model = true;
+    } else if resp.clicked() {
+        *open_model_picker = true;
+    }
+    resp.rect
+}
+
+/// Folder chip of the home controls plus its searchable project popup, which
+/// opens upwards because the chip lives in the composer at the window bottom.
+fn draw_home_folder_chip(
+    app: &mut HelmApp,
+    ui: &mut Ui,
+    cwd: &str,
+    folder: &str,
+    max_label_w: f32,
+) -> egui::Rect {
+    let popup_id = ui.make_persistent_id("home_folder_popup");
+    let trigger_id = ui.make_persistent_id("home_folder_trigger");
+    let is_open = ui.memory(|m| m.is_popup_open(popup_id));
+    let (trigger_resp, _) = home_chip(
+        ui,
+        trigger_id,
+        Some(icons::paint_folder),
+        folder,
+        max_label_w,
+        false,
+        is_open,
+        None,
+        false,
+        &shorten_home(cwd),
+    );
+    if trigger_resp.clicked() {
+        ui.memory_mut(|m| m.toggle_popup(popup_id));
+    }
+    if app.open_home_folder_popup {
+        ui.memory_mut(|m| m.open_popup(popup_id));
+        app.open_home_folder_popup = false;
+    }
+
+    let mut close_popup = false;
+    let mut picked_cwd: Option<String> = None;
+    let mut pin_toggle: Option<String> = None;
+    let popup_open_now = ui.memory(|m| m.is_popup_open(popup_id));
+
+    if popup_open_now {
+        const POPUP_PAD: i8 = 8;
+        let popup_outer_w = (ui.ctx().screen_rect().width() - 32.0).clamp(240.0, 540.0);
+        let inner_w = (popup_outer_w - (POPUP_PAD as f32 * 2.0)).max(200.0);
+        // The trigger sits near the window bottom: open upwards, bottom edge just above it.
+        let popup_pos = pos2(trigger_resp.rect.left(), trigger_resp.rect.top() - 6.0);
+        let space_above = trigger_resp.rect.top() - ui.ctx().screen_rect().top() - 22.0;
+        let list_max_h = (space_above - 80.0).clamp(60.0, 240.0);
+
+        let area_resp = egui::Area::new(popup_id)
+                                            .order(egui::Order::Foreground)
+                                            .movable(false)
+                                            .constrain(true)
+                                            .pivot(egui::Align2::LEFT_BOTTOM)
+                                            .fixed_pos(popup_pos)
+                                            .show(ui.ctx(), |ui| {
+                                                egui::Frame::new()
+                                                    .fill(theme::BG_SURFACE)
+                                                    .stroke(Stroke::new(
+                                                        1.0_f32,
+                                                        theme::BORDER_STRONG,
+                                                    ))
+                                                    .corner_radius(CornerRadius::same(16))
+                                                    .shadow(theme::modal_shadow())
+                                                    .inner_margin(Margin::same(POPUP_PAD))
+                                                    .show(ui, |ui| {
+                                                        ui.set_min_width(inner_w);
+                                                        ui.set_max_width(inner_w);
+
+                                                        let search_id = ui.make_persistent_id(
+                                                            "home_folder_search_input",
+                                                        );
+                                                        let search_focused =
+                                                            ui.memory(|m| m.has_focus(search_id));
+
+                                                        egui::Frame::new()
+                                                            .fill(theme::BG_BASE)
+                                                            .stroke(Stroke::new(
+                                                                1.0_f32,
+                                                                if search_focused {
+                                                                    theme::BORDER_STRONG
+                                                                } else {
+                                                                    theme::BORDER
+                                                                },
+                                                            ))
+                                                            .corner_radius(CornerRadius::same(
+                                                                theme::RADIUS_MD,
+                                                            ))
+                                                            .inner_margin(Margin::symmetric(8, 5))
+                                                            .show(ui, |ui| {
+                                                                let s_w = ui.available_width();
+                                                                ui.set_min_width(s_w);
+                                                                ui.set_max_width(s_w);
+                                                                let row_h = (ui.text_style_height(
+                                                                    &egui::TextStyle::Body,
+                                                                ) + 4.0)
+                                                                    .max(22.0);
+                                                                ui.allocate_ui_with_layout(
+                                                                    vec2(s_w, row_h),
+                                                                    Layout::left_to_right(
+                                                                        Align::Center,
+                                                                    ),
+                                                                    |ui| {
+                                                                        ui.spacing_mut()
+                                                                            .item_spacing
+                                                                            .x = 6.0;
+                                                                        icons::draw_icon(
+                                                                            ui,
+                                                                            12.0,
+                                                                            theme::TEXT_DIM,
+                                                                            icons::paint_search,
+                                                                        );
+                                                                        let has_clear = !app
+                                                                            .home_folder_search
+                                                                            .is_empty();
+                                                                        let w = (ui
+                                                                            .available_width()
+                                                                            - if has_clear {
+                                                                                20.0
+                                                                            } else {
+                                                                                0.0
+                                                                            })
+                                                                        .max(60.0);
+                                                                        let resp = ui.add_sized(
+                                                                            vec2(w, row_h),
+                                                                            TextEdit::singleline(
+                                                                                &mut app.home_folder_search,
+                                                                            )
+                                                                            .id(search_id)
+                                                                            .frame(false)
+                                                                            .vertical_align(
+                                                                                Align::Center,
+                                                                            )
+                                                                            .hint_text(
+                                                                                RichText::new(
+                                                                                    "Search folders...",
+                                                                                )
+                                                                                .color(
+                                                                                    theme::TEXT_DIM,
+                                                                                ),
+                                                                            ),
+                                                                        );
+                                                                        if !app.home_folder_popup_was_open
+                                                                            || !resp.has_focus()
+                                                                        {
+                                                                            resp.request_focus();
+                                                                        }
+                                                                        if has_clear
+                                                                            && icons::icon_button(
+                                                                                ui,
+                                                                                18.0,
+                                                                                theme::BG_ELEVATED,
+                                                                                "Clear",
+                                                                                icons::paint_close,
+                                                                                theme::TEXT_DIM,
+                                                                                theme::TEXT_PRIMARY,
+                                                                            )
+                                                                            .clicked()
+                                                                        {
+                                                                            app.home_folder_search
+                                                                                .clear();
+                                                                            resp.request_focus();
+                                                                        }
+                                                                    },
+                                                                );
+                                                            });
+
+                                                        let filtered = app
+                                                            .project_entries(&app.home_folder_search);
+
+                                                        if ui.input(|i| i.key_pressed(Key::Escape)) {
+                                                            close_popup = true;
+                                                        }
+                                                        if ui.input(|i| i.key_pressed(Key::Enter))
+                                                            && let Some(first) = filtered.first()
+                                                        {
+                                                            picked_cwd =
+                                                                Some(first.path.to_string());
+                                                            close_popup = true;
+                                                        }
+
+                                                        ui.add_space(6.0);
+                                                        ScrollArea::vertical()
+                                                            .id_salt("home_folder_popup_scroll")
+                                                            .max_height(list_max_h)
+                                                            .auto_shrink([false, true])
+                                                            .show(ui, |ui| {
+                                                                let list_w = ui
+                                                                    .available_width()
+                                                                    .min(inner_w);
+                                                                ui.set_min_width(list_w);
+                                                                ui.set_max_width(list_w);
+                                                                if filtered.is_empty() {
+                                                                    ui.add_space(8.0);
+                                                                    ui.vertical_centered(|ui| {
+                                                                        ui.label(
+                                                                            RichText::new(
+                                                                                "No matching folders",
+                                                                            )
+                                                                            .size(12.0)
+                                                                            .color(theme::TEXT_DIM),
+                                                                        );
+                                                                    });
+                                                                    ui.add_space(8.0);
+                                                                } else {
+                                                                    let mut prev_section = None;
+                                                                    for entry in &filtered {
+                                                                        let (name, path) =
+                                                                            (entry.name, entry.path);
+                                                                        if let Some(h) =
+                                                                            crate::state::section_header(
+                                                                                prev_section,
+                                                                                entry.section,
+                                                                            )
+                                                                        {
+                                                                            picker_section_header(
+                                                                                ui, h,
+                                                                            );
+                                                                        }
+                                                                        prev_section =
+                                                                            Some(entry.section);
+                                                                        let is_cur = path == cwd;
+                                                                        let row_id = ui
+                                                                            .make_persistent_id((
+                                                                                "home_folder_row",
+                                                                                path,
+                                                                            ));
+                                                                        let row_hovered = ui
+                                                                            .rect_contains_pointer(
+                                                                                ui.ctx()
+                                                                                    .data(|d| {
+                                                                                        d.get_temp::<egui::Rect>(
+                                                                                            row_id,
+                                                                                        )
+                                                                                    })
+                                                                                    .unwrap_or(
+                                                                                        egui::Rect::NOTHING,
+                                                                                    ),
+                                                                            );
+                                                                        let row_fill = if is_cur {
+                                                                            theme::BG_ELEVATED
+                                                                        } else if row_hovered {
+                                                                            theme::BG_SUBTLE
+                                                                        } else {
+                                                                            Color32::TRANSPARENT
+                                                                        };
+                                                                        let row_out = egui::Frame::new()
+                                                                            .fill(row_fill)
+                                                                            .corner_radius(
+                                                                                CornerRadius::same(
+                                                                                    theme::RADIUS_SM,
+                                                                                ),
+                                                                            )
+                                                                            .inner_margin(
+                                                                                Margin::symmetric(
+                                                                                    8, 6,
+                                                                                ),
+                                                                            )
+                                                                            .show(ui, |ui| {
+                                                                                let r_w = ui
+                                                                                    .available_width();
+                                                                                ui.set_min_width(
+                                                                                    r_w,
+                                                                                );
+                                                                                ui.set_max_width(
+                                                                                    r_w,
+                                                                                );
+                                                                                let right_w = if entry
+                                                                                    .is_general()
+                                                                                {
+                                                                                    if is_cur {
+                                                                                        18.0
+                                                                                    } else {
+                                                                                        0.0
+                                                                                    }
+                                                                                } else if is_cur {
+                                                                                    40.0
+                                                                                } else {
+                                                                                    20.0
+                                                                                };
+                                                                                let left_w =
+                                                                                    (r_w - right_w)
+                                                                                        .max(60.0);
+                                                                                ui.horizontal(|ui| {
+                                                                                    ui.spacing_mut()
+                                                                                        .item_spacing
+                                                                                        .x = 0.0;
+                                                                                    ui.allocate_ui_with_layout(
+                                                                                        vec2(
+                                                                                            left_w,
+                                                                                            18.0,
+                                                                                        ),
+                                                                                        Layout::left_to_right(
+                                                                                            Align::Center,
+                                                                                        ),
+                                                                                        |ui| {
+                                                                                            ui.set_clip_rect(
+                                                                                                ui.max_rect()
+                                                                                                    .intersect(ui.clip_rect()),
+                                                                                            );
+                                                                                            ui.spacing_mut()
+                                                                                                .item_spacing
+                                                                                                .x = 7.0;
+                                                                                            icons::draw_icon(
+                                                                                                ui,
+                                                                                                12.0,
+                                                                                                if is_cur {
+                                                                                                    theme::TEXT_PRIMARY
+                                                                                                } else {
+                                                                                                    theme::TEXT_DIM
+                                                                                                },
+                                                                                                icons::paint_folder,
+                                                                                            );
+                                                                                            ui.add(
+                                                                                                egui::Label::new(
+                                                                                                    RichText::new(name)
+                                                                                                        .size(12.5)
+                                                                                                        .strong()
+                                                                                                        .color(if is_cur {
+                                                                                                            theme::TEXT_PRIMARY
+                                                                                                        } else {
+                                                                                                            theme::TEXT_BODY
+                                                                                                        }),
+                                                                                                )
+                                                                                                .wrap_mode(egui::TextWrapMode::Truncate)
+                                                                                                .selectable(false),
+                                                                                            );
+                                                                                            if ui.available_width() > 24.0 {
+                                                                                                ui.add(
+                                                                                                    egui::Label::new(
+                                                                                                        RichText::new(
+                                                                                                            if entry.is_general() {
+                                                                                                                "No project".to_string()
+                                                                                                            } else {
+                                                                                                                shorten_home(path)
+                                                                                                            },
+                                                                                                        )
+                                                                                                        .size(11.0)
+                                                                                                        .color(theme::TEXT_DIM),
+                                                                                                    )
+                                                                                                    .wrap_mode(egui::TextWrapMode::Truncate)
+                                                                                                    .selectable(false),
+                                                                                                );
+                                                                                            }
+                                                                                        },
+                                                                                    );
+                                                                                    if right_w > 0.0 {
+                                                                                        ui.allocate_ui_with_layout(
+                                                                                            vec2(
+                                                                                                right_w,
+                                                                                                18.0,
+                                                                                            ),
+                                                                                            Layout::right_to_left(
+                                                                                                Align::Center,
+                                                                                            ),
+                                                                                            |ui| {
+                                                                                                ui.spacing_mut()
+                                                                                                    .item_spacing
+                                                                                                    .x = 6.0;
+                                                                                                let pin = (!entry.is_general())
+                                                                                                    .then(|| pin_toggle_icon(ui, entry.is_pinned()));
+                                                                                                if is_cur {
+                                                                                                    icons::draw_icon(
+                                                                                                        ui,
+                                                                                                        11.0,
+                                                                                                        theme::TEXT_PRIMARY,
+                                                                                                        icons::paint_check,
+                                                                                                    );
+                                                                                                }
+                                                                                                pin
+                                                                                            },
+                                                                                        )
+                                                                                        .inner
+                                                                                    } else {
+                                                                                        None
+                                                                                    }
+                                                                                })
+                                                                                .inner
+                                                                            });
+                                                                        let pin_resp = row_out.inner;
+                                                                        let row_resp = row_out
+                                                                            .response
+                                                                            .interact(Sense::click());
+                                                                        ui.ctx().data_mut(|d| {
+                                                                            d.insert_temp(
+                                                                                row_id,
+                                                                                row_resp.rect,
+                                                                            );
+                                                                        });
+                                                                        if row_resp.hovered() {
+                                                                            ui.ctx().set_cursor_icon(
+                                                                                egui::CursorIcon::PointingHand,
+                                                                            );
+                                                                        }
+                                                                        if pin_resp
+                                                                            .as_ref()
+                                                                            .is_some_and(|p| {
+                                                                                pin_clicked(
+                                                                                    ui, &row_resp,
+                                                                                    p,
+                                                                                )
+                                                                            })
+                                                                        {
+                                                                            pin_toggle = Some(
+                                                                                path.to_string(),
+                                                                            );
+                                                                        } else if row_resp.clicked()
+                                                                        {
+                                                                            picked_cwd = Some(
+                                                                                path.to_string(),
+                                                                            );
+                                                                            close_popup = true;
+                                                                        }
+                                                                    }
+                                                                }
+                                                            });
+                                                    });
+                                            });
+        let area_rect = area_resp.response.rect;
+
+        if app.home_folder_popup_was_open && !close_popup {
+            let clicked_outside = ui.input(|i| {
+                i.pointer.any_pressed()
+                    && i.pointer.interact_pos().is_some_and(|pos| {
+                        !trigger_resp.rect.contains(pos) && !area_rect.contains(pos)
+                    })
+            });
+            if clicked_outside {
+                close_popup = true;
+            }
+        }
+    }
+
+    if let Some(path) = picked_cwd {
+        app.launch_cwd = path;
+    }
+    if let Some(path) = pin_toggle {
+        app.toggle_project_pin(&path);
+    }
+    if close_popup {
+        app.home_folder_search.clear();
+        ui.memory_mut(|m| {
+            if let Some(id) = m.focused() {
+                m.surrender_focus(id);
+            }
+            m.close_popup();
+        });
+    }
+    let now_open = ui.memory(|m| m.is_popup_open(popup_id));
+    if app.home_folder_popup_was_open && !now_open {
+        app.home_folder_search.clear();
+    }
+    app.home_folder_popup_was_open = now_open;
+    trigger_resp.rect
 }
 
 fn draw_status_bar(app: &mut HelmApp, ui: &mut Ui) {
@@ -9692,5 +9722,19 @@ mod tests {
         assert!(commands_send_will_insert(false, true, 0, false));
         assert!(commands_send_will_insert(false, false, 1, false));
         assert!(commands_send_will_insert(false, false, 0, true));
+    }
+
+    #[test]
+    fn conv_badge_letter_uses_project_folder_initial() {
+        assert_eq!(conv_badge_letter("/home/u/shellgui"), "S");
+        assert_eq!(conv_badge_letter("/home/u/épsilon"), "É");
+        assert_eq!(conv_badge_letter(""), "?");
+        assert_eq!(conv_badge_letter("/"), "?");
+    }
+
+    #[test]
+    fn folder_display_name_uses_last_component() {
+        assert_eq!(folder_display_name("/home/u/proj"), "proj");
+        assert_eq!(folder_display_name("/"), "/");
     }
 }

@@ -389,6 +389,24 @@ pub fn paint_helm_logo(p: &egui::Painter, r: Rect, _color: Color32) {
     p.rect_filled(map(40.5, 49.5, 27.0, 9.0), cr(2.5), terracotta);
 }
 
+/// The Helm "H" monogram without the square background: two vertical bars in
+/// `bars` and the horizontal crossbar in `crossbar`. `r` is the bounding box of
+/// the H (bars span 40x42 in the 72-unit source artwork, see `paint_helm_logo`).
+pub fn paint_helm_monogram(p: &egui::Painter, r: Rect, bars: Color32, crossbar: Color32) {
+    let s = (r.width() / 40.0).min(r.height() / 42.0);
+    let origin = r.center() - vec2(40.0, 42.0) * s * 0.5;
+    let map = |x: f32, y: f32, w: f32, h: f32| {
+        Rect::from_min_size(
+            pos2(origin.x + (x - 34.0) * s, origin.y + (y - 33.0) * s),
+            vec2(w * s, h * s),
+        )
+    };
+    let cr = |v: f32| CornerRadius::same((v * s).round().clamp(0.0, 255.0) as u8);
+    p.rect_filled(map(34.0, 33.0, 11.0, 42.0), cr(3.0), bars);
+    p.rect_filled(map(63.0, 33.0, 11.0, 42.0), cr(3.0), bars);
+    p.rect_filled(map(40.5, 49.5, 27.0, 9.0), cr(2.5), crossbar);
+}
+
 /// Window / taskbar icon decoded from the bundled PNG.
 pub fn app_icon_data() -> Option<egui::IconData> {
     let img = image::load_from_memory(include_bytes!("../assets/helm-icon-256.png")).ok()?;

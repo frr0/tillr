@@ -34,8 +34,11 @@ import { ProjectFolderList } from '../components/ProjectFolderList';
 import { AgentIcon } from '../components/AgentIcon';
 import { AGENT_ORDER, agentMeta } from '../agents';
 import { Composer } from '../components/Composer';
-import { HelmLogo } from '../components/HelmLogo';
+import { HelmLogo, HelmMark } from '../components/HelmLogo';
 import { HomeQuotaBar } from '../components/QuotaStrip';
+
+const CHIP =
+  'rounded-full h-9 inline-flex items-center gap-1 px-2.5 text-xs font-medium transition-colors shrink-0';
 
 type NewChatSheet = 'folder' | 'model' | 'options' | 'commands';
 
@@ -320,54 +323,44 @@ export function NewChatPage({
         </div>
       </header>
 
-      <main className="flex-1 overflow-y-auto px-4 py-6 flex flex-col justify-center">
-        <div className="w-full max-w-md mx-auto space-y-5">
-          <div className="text-center space-y-1.5">
-            <h1 className="text-2xl font-semibold tracking-tight text-[#f4f3ee]">Helm</h1>
-            <p className="text-xs text-zinc-400">
-              Choose a project folder and agent, then type below
-            </p>
+      <main className="flex-1 overflow-y-auto px-4 py-6 flex flex-col items-center justify-center gap-4">
+        <h1 className="flex items-center gap-2.5 text-[44px] leading-none font-semibold tracking-tight text-zinc-500">
+          <HelmMark className="h-[0.72em] w-auto shrink-0" />
+          <span>Helm</span>
+        </h1>
+        {error && (
+          <div className="max-w-md rounded-xl bg-red-500/10 border border-red-500/20 px-3 py-1.5 text-xs text-red-300">
+            {error}
           </div>
+        )}
+      </main>
 
-          {error && (
-            <div className="rounded-2xl bg-red-500/12 border border-red-500/25 px-3.5 py-2.5 text-xs text-red-300">
-              {error}
-            </div>
-          )}
-
-          {/* Project folder selector (desktop-style) */}
-          <button
-            type="button"
-            onClick={() => {
-              setFolderQuery('');
-              setShowCreateInput(false);
-              setFolderError(null);
-              setActiveSheet('folder');
-            }}
-            aria-label="Select project folder"
-            className="w-full flex items-center gap-2.5 rounded-full bg-[#21201e] hover:bg-[#272623] active:scale-[0.99] border border-white/[0.08] px-4 py-3 text-left transition-all"
-          >
-            <Folder className="w-4 h-4 text-[#d97757] shrink-0" />
-            <div className="min-w-0 flex-1">
-              <div className="flex items-baseline gap-2 min-w-0">
-                <span className="text-sm font-medium text-[#f4f3ee] truncate">
-                  {folderNameFromPath(cwd)}
-                </span>
-                {cwd && (
-                  <span className="text-[11px] text-zinc-500 truncate">{shortenPath(cwd)}</span>
-                )}
-              </div>
-            </div>
-            <ChevronDown className="w-4 h-4 text-zinc-500 shrink-0" />
-          </button>
-
-          {/* Single compact row: Subscription (agent) + Model + Options + Commands */}
-          <div className="flex items-center gap-1.5 overflow-x-auto">
-            <div
-              role="group"
-              aria-label="Subscription"
-              className="inline-flex items-center p-0.5 rounded-full bg-[#21201e] border border-white/[0.08] shrink-0"
+      <Composer
+        running={false}
+        disabled={creating}
+        draftInsert={draftInsert}
+        onSend={handleSend}
+        onStop={() => {}}
+        footer={
+          <div className="flex flex-wrap items-center gap-x-1 gap-y-0.5">
+            <button
+              type="button"
+              onClick={() => {
+                setFolderQuery('');
+                setShowCreateInput(false);
+                setFolderError(null);
+                setActiveSheet('folder');
+              }}
+              aria-label="Select project folder"
+              title={cwd ? shortenPath(cwd) : 'Select folder'}
+              className="max-w-[10rem] h-9 inline-flex items-center gap-1.5 rounded-full px-2.5 text-xs font-medium text-zinc-300 hover:bg-white/[0.06] hover:text-zinc-100 transition-colors"
             >
+              <Folder className="w-3.5 h-3.5 text-[#d97757] shrink-0" />
+              <span className="truncate">{folderNameFromPath(cwd)}</span>
+              <ChevronDown className="w-3.5 h-3.5 text-zinc-500 shrink-0" />
+            </button>
+
+            <div role="group" aria-label="Subscription" className="inline-flex items-center shrink-0">
               {AGENT_ORDER.map((a) => (
                 <button
                   key={a}
@@ -375,8 +368,10 @@ export function NewChatPage({
                   aria-label={a}
                   title={agentMeta(a).label}
                   onClick={() => setAgent(a)}
-                  className={`w-7 h-7 flex items-center justify-center rounded-full transition-all active:scale-95 ${
-                    agent === a ? agentMeta(a).chipActive : 'text-zinc-500 hover:text-zinc-200'
+                  className={`w-9 h-9 flex items-center justify-center rounded-full transition-all active:scale-95 ${
+                    agent === a
+                      ? agentMeta(a).chipActive
+                      : 'text-zinc-500 hover:text-zinc-200 hover:bg-white/[0.06]'
                   }`}
                 >
                   <AgentIcon agent={a} className="w-3.5 h-3.5" />
@@ -389,10 +384,10 @@ export function NewChatPage({
                 type="button"
                 onClick={() => setActiveSheet('model')}
                 aria-label={`Model: ${selectedModelLabel}`}
-                className={`flex-1 min-w-[92px] h-9 flex items-center justify-between gap-1 rounded-full px-2.5 text-xs font-medium border transition-colors ${
+                className={`${CHIP} max-w-[9rem] ${
                   selectedModel
-                    ? 'bg-[#d97757]/12 border-[#d97757]/55 text-[#f4f3ee]'
-                    : 'bg-[#21201e] border-white/[0.08] text-zinc-300 hover:text-zinc-100'
+                    ? 'bg-[#d97757]/12 text-[#f4f3ee]'
+                    : 'text-zinc-400 hover:bg-white/[0.06] hover:text-zinc-100'
                 }`}
               >
                 <span className="truncate">{selectedModelLabel}</span>
@@ -404,18 +399,16 @@ export function NewChatPage({
               type="button"
               onClick={() => setActiveSheet('options')}
               aria-label="Launch options"
-              className={`h-9 inline-flex items-center gap-1 rounded-full px-2 text-xs font-medium border transition-colors shrink-0 ${
+              className={`${CHIP} ${
                 activeSheet === 'options' ||
                 preset !== 'full' ||
                 (agent === 'claude' && permissionMode !== 'auto')
-                  ? 'bg-[#d97757]/12 border-[#d97757]/55 text-[#e8967a]'
-                  : 'bg-[#21201e] border-white/[0.08] text-zinc-300 hover:text-zinc-100'
+                  ? 'bg-[#d97757]/12 text-[#e8967a]'
+                  : 'text-zinc-400 hover:bg-white/[0.06] hover:text-zinc-100'
               }`}
             >
               <SlidersHorizontal className="w-3.5 h-3.5 shrink-0" />
-              <span>
-                {preset === 'full' ? 'Options' : preset === 'lite' ? 'Lite' : 'Custom'}
-              </span>
+              <span>{preset === 'full' ? 'Options' : preset === 'lite' ? 'Lite' : 'Custom'}</span>
             </button>
 
             <button
@@ -423,25 +416,17 @@ export function NewChatPage({
               onClick={() => setActiveSheet('commands')}
               disabled={creating}
               aria-label="Commands"
-              className={`h-9 inline-flex items-center gap-1 rounded-full px-2 text-xs font-medium border transition-colors shrink-0 disabled:opacity-50 ${
+              className={`${CHIP} disabled:opacity-50 ${
                 activeSheet === 'commands'
-                  ? 'bg-[#d97757]/12 border-[#d97757]/55 text-[#e8967a]'
-                  : 'bg-[#21201e] border-white/[0.08] text-zinc-300 hover:text-zinc-100'
+                  ? 'bg-[#d97757]/12 text-[#e8967a]'
+                  : 'text-zinc-400 hover:bg-white/[0.06] hover:text-zinc-100'
               }`}
             >
               <Terminal className="w-3.5 h-3.5 shrink-0 opacity-80" />
               <span>Commands</span>
             </button>
           </div>
-        </div>
-      </main>
-
-      <Composer
-        running={false}
-        disabled={creating}
-        draftInsert={draftInsert}
-        onSend={handleSend}
-        onStop={() => {}}
+        }
       />
 
       {/* Launch Options Sheet (Unified single-page layout) */}

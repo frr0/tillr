@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import type { ImageAttachment } from '@shellgui/shared';
 import { ArrowUp, ImagePlus, Square, X } from 'lucide-react';
 
@@ -17,6 +17,8 @@ interface ComposerProps {
   onInterruptSend?: (text?: string, images?: ImageAttachment[]) => void;
   onRemoveQueued?: (id: string) => void;
   onStop: () => void;
+  /** Optional controls rendered inside the card, below the input row. */
+  footer?: ReactNode;
 }
 
 async function fileToAttachment(file: File): Promise<ImageAttachment> {
@@ -70,6 +72,7 @@ export function Composer({
   onInterruptSend,
   onRemoveQueued,
   onStop,
+  footer,
 }: ComposerProps) {
   const [text, setText] = useState('');
   const [images, setImages] = useState<ImageAttachment[]>([]);
@@ -205,76 +208,79 @@ export function Composer({
         </div>
       )}
 
-      <div className="flex items-center gap-2 rounded-[29px] bg-[#242320] border border-white/[0.08] focus-within:border-[#d97757]/60 p-2 shadow-lg shadow-black/20 transition-colors">
-        <input
-          ref={fileInputRef}
-          type="file"
-          accept="image/*"
-          multiple
-          onChange={(e) => handleFiles(e.target.files)}
-          className="hidden"
-        />
-        <button
-          type="button"
-          onClick={() => fileInputRef.current?.click()}
-          disabled={disabled}
-          aria-label="Attach image"
-          className="shrink-0 w-10 h-10 rounded-full text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.06] disabled:opacity-40 flex items-center justify-center transition-colors"
-        >
-          <ImagePlus className="w-5 h-5" />
-        </button>
-
-        <textarea
-          ref={textareaRef}
-          rows={1}
-          value={text}
-          onChange={(e) => handleInput(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
-              e.preventDefault();
-              if (running) {
-                submitImmediate();
-              } else {
-                submit();
-              }
-            }
-          }}
-          placeholder={running ? 'Queue message...' : 'Message agent...'}
-          className="flex-1 bg-transparent resize-none text-[15px] leading-snug text-[#f4f3ee] placeholder:text-zinc-500 focus:outline-none max-h-40 py-2"
-        />
-
-        {running ? (
-          <div className="flex items-center gap-1.5 shrink-0">
-            {canSend && (
-              <button
-                type="button"
-                onClick={submit}
-                aria-label="Queue message"
-                className="shrink-0 w-10 h-10 rounded-full bg-[#d97757] hover:bg-[#e08364] active:scale-95 flex items-center justify-center text-white transition-all"
-              >
-                <ArrowUp className="w-5 h-5 stroke-[2.25]" />
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={onStop}
-              aria-label="Stop"
-              className="shrink-0 w-10 h-10 rounded-full bg-red-500/90 hover:bg-red-500 active:scale-95 flex items-center justify-center text-white transition-all"
-            >
-              <Square className="w-3.5 h-3.5 fill-current" />
-            </button>
-          </div>
-        ) : (
+      <div className="rounded-[29px] bg-[#242320] border border-white/[0.08] focus-within:border-[#d97757]/60 p-2 shadow-lg shadow-black/20 transition-colors">
+        <div className="flex items-center gap-2">
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept="image/*"
+            multiple
+            onChange={(e) => handleFiles(e.target.files)}
+            className="hidden"
+          />
           <button
             type="button"
-            onClick={submit}
-            disabled={!canSend}
-            aria-label="Send"
-            className="shrink-0 w-10 h-10 rounded-full bg-[#d97757] hover:bg-[#e08364] active:scale-95 disabled:bg-zinc-800 disabled:text-zinc-600 flex items-center justify-center text-white transition-all"
+            onClick={() => fileInputRef.current?.click()}
+            disabled={disabled}
+            aria-label="Attach image"
+            className="shrink-0 w-10 h-10 rounded-full text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.06] disabled:opacity-40 flex items-center justify-center transition-colors"
           >
-            <ArrowUp className="w-5 h-5 stroke-[2.25]" />
+            <ImagePlus className="w-5 h-5" />
           </button>
-        )}
+
+          <textarea
+            ref={textareaRef}
+            rows={1}
+            value={text}
+            onChange={(e) => handleInput(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
+                e.preventDefault();
+                if (running) {
+                  submitImmediate();
+                } else {
+                  submit();
+                }
+              }
+            }}
+            placeholder={running ? 'Queue message...' : 'Message agent...'}
+            className="flex-1 bg-transparent resize-none text-[15px] leading-snug text-[#f4f3ee] placeholder:text-zinc-500 focus:outline-none max-h-40 py-2"
+          />
+
+          {running ? (
+            <div className="flex items-center gap-1.5 shrink-0">
+              {canSend && (
+                <button
+                  type="button"
+                  onClick={submit}
+                  aria-label="Queue message"
+                  className="shrink-0 w-10 h-10 rounded-full bg-[#d97757] hover:bg-[#e08364] active:scale-95 flex items-center justify-center text-white transition-all"
+                >
+                  <ArrowUp className="w-5 h-5 stroke-[2.25]" />
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={onStop}
+                aria-label="Stop"
+                className="shrink-0 w-10 h-10 rounded-full bg-red-500/90 hover:bg-red-500 active:scale-95 flex items-center justify-center text-white transition-all"
+              >
+                <Square className="w-3.5 h-3.5 fill-current" />
+              </button>
+            </div>
+          ) : (
+            <button
+              type="button"
+              onClick={submit}
+              disabled={!canSend}
+              aria-label="Send"
+              className="shrink-0 w-10 h-10 rounded-full bg-[#d97757] hover:bg-[#e08364] active:scale-95 disabled:bg-zinc-800 disabled:text-zinc-600 flex items-center justify-center text-white transition-all"
+            >
+              <ArrowUp className="w-5 h-5 stroke-[2.25]" />
+            </button>
+          )}
+        </div>
+        {footer && <div className="pt-1.5">{footer}</div>}
       </div>
     </div>
   );
