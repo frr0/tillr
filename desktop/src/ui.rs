@@ -4616,11 +4616,12 @@ fn draw_status_bar(app: &mut HelmApp, ui: &mut Ui) {
                 app.modal = Some(Modal::Help);
             }
 
-            let pal_id = ui.id().with("status_bar_palette_btn");
-            let pal_hovered = ui
-                .ctx()
-                .data(|d| d.get_temp::<bool>(pal_id))
-                .unwrap_or(false);
+            let pal_id = ui.make_persistent_id("status_bar_palette_btn");
+            let pal_hovered = ui.rect_contains_pointer(
+                ui.ctx()
+                    .data(|d| d.get_temp::<egui::Rect>(pal_id))
+                    .unwrap_or(egui::Rect::NOTHING),
+            );
             let pal_resp = egui::Frame::new()
                 .fill(if pal_hovered {
                     theme::BG_ELEVATED
@@ -4649,8 +4650,7 @@ fn draw_status_bar(app: &mut HelmApp, ui: &mut Ui) {
                 .response
                 .interact(Sense::click())
                 .on_hover_text("Open Command Palette (Ctrl+K / Ctrl+P)");
-            ui.ctx()
-                .data_mut(|d| d.insert_temp(pal_id, pal_resp.hovered()));
+            ui.ctx().data_mut(|d| d.insert_temp(pal_id, pal_resp.rect));
             if pal_resp.hovered() {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
             }
@@ -4929,7 +4929,11 @@ fn draw_modals(app: &mut HelmApp, ctx: &egui::Context) {
 
                                     // Agent 2x2 Subscription Cards
                                     let rows = agent_grid_rows(&AGENT_ORDER);
-                                    let card_min_h = if app.quota.is_some() { 76.0 } else { 48.0 };
+                                    let card_min_h = match app.quota.as_ref() {
+                                        Some(q) if q.agy.secondary.is_some() => 92.0,
+                                        Some(_) => 76.0,
+                                        None => 48.0,
+                                    };
                                     for (row_idx, row_agents) in rows.iter().enumerate() {
                                         if row_idx > 0 {
                                             ui.add_space(8.0);
@@ -4939,13 +4943,18 @@ fn draw_modals(app: &mut HelmApp, ctx: &egui::Context) {
                                             {
                                                 let (name, desc, accent, bg) = agent_meta(ag);
                                                 let sel = m.agent == ag;
-                                                let hover_id = cols[col_idx]
-                                                    .id()
-                                                    .with(("new_chat_agent_card_hover", ag as u8));
-                                                let hovered = cols[col_idx]
-                                                    .ctx()
-                                                    .data(|d| d.get_temp::<bool>(hover_id))
-                                                    .unwrap_or(false);
+                                                let card_id = cols[col_idx].make_persistent_id((
+                                                    "new_chat_agent_card",
+                                                    ag as u8,
+                                                ));
+                                                let hovered = cols[col_idx].rect_contains_pointer(
+                                                    cols[col_idx]
+                                                        .ctx()
+                                                        .data(|d| {
+                                                            d.get_temp::<egui::Rect>(card_id)
+                                                        })
+                                                        .unwrap_or(egui::Rect::NOTHING),
+                                                );
                                                 let style =
                                                     agent_card_style(accent, bg, sel, hovered);
 
@@ -4961,7 +4970,10 @@ fn draw_modals(app: &mut HelmApp, ctx: &egui::Context) {
                                                     .inner_margin(Margin::symmetric(12, 10))
                                                     .show(&mut cols[col_idx], |ui| {
                                                         ui.set_width(ui.available_width());
-                                                        ui.set_min_height(card_min_h);
+                                                        ui.set_min_height(
+                                                            (card_min_h - 2.0 * style.stroke_width)
+                                                                .max(0.0),
+                                                        );
                                                         ui.horizontal(|ui| {
                                                             ui.spacing_mut().item_spacing.x = 7.0;
                                                             icons::draw_icon(
@@ -4999,15 +5011,28 @@ fn draw_modals(app: &mut HelmApp, ctx: &egui::Context) {
                                                                                 ),
                                                                             )
                                                                             .show(ui, |ui| {
-                                                                                ui.label(
-                                                                                    RichText::new(
-                                                                                        "✓ Selected",
-                                                                                    )
-                                                                                    .size(10.0)
-                                                                                    .strong()
-                                                                                    .color(
-                                                                                        theme::BG_BASE,
-                                                                                    ),
+                                                                                ui.horizontal(
+                                                                                    |ui| {
+                                                                                        ui.spacing_mut()
+                                                                                            .item_spacing
+                                                                                            .x = 3.0;
+                                                                                        icons::draw_icon(
+                                                                                            ui,
+                                                                                            10.0,
+                                                                                            theme::BG_BASE,
+                                                                                            icons::paint_check,
+                                                                                        );
+                                                                                        ui.label(
+                                                                                            RichText::new(
+                                                                                                "Selected",
+                                                                                            )
+                                                                                            .size(10.0)
+                                                                                            .strong()
+                                                                                            .color(
+                                                                                                theme::BG_BASE,
+                                                                                            ),
+                                                                                        );
+                                                                                    },
                                                                                 );
                                                                             });
                                                                     },
@@ -5121,9 +5146,9 @@ fn draw_modals(app: &mut HelmApp, ctx: &egui::Context) {
                                                     })
                                                     .response
                                                     .interact(Sense::click());
-                                                cols[col_idx].ctx().data_mut(|d| {
-                                                    d.insert_temp(hover_id, resp.hovered())
-                                                });
+                                                cols[col_idx]
+                                                    .ctx()
+                                                    .data_mut(|d| d.insert_temp(card_id, resp.rect));
                                                 if resp.hovered() {
                                                     cols[col_idx].ctx().set_cursor_icon(
                                                         egui::CursorIcon::PointingHand,
@@ -10897,6 +10922,12 @@ mod tests {
         assert_eq!(rows[1].len(), 2);
         let flat: Vec<AgentType> = rows.into_iter().flatten().collect();
         assert_eq!(flat, AGENT_ORDER);
+
+        assert!(agent_grid_rows(&[]).is_empty());
+        let odd = agent_grid_rows(&[AgentType::Agy, AgentType::Claude, AgentType::Codex]);
+        assert_eq!(odd.len(), 2);
+        assert_eq!(odd[0], vec![AgentType::Agy, AgentType::Claude]);
+        assert_eq!(odd[1], vec![AgentType::Codex]);
     }
 
     #[test]
@@ -10905,20 +10936,27 @@ mod tests {
         assert_eq!(sel.fill, theme::AGY_BG);
         assert_eq!(sel.stroke_width, 2.0);
         assert_eq!(sel.stroke_color, theme::AGY);
+        assert_eq!(sel.icon_color, theme::AGY);
         assert_eq!(sel.title_color, theme::AGY);
         assert_eq!(sel.subtitle_color, theme::TEXT_BODY);
         assert!(sel.show_selected_badge);
+
+        // Selected takes precedence over hovered.
+        let sel_hov = agent_card_style(theme::AGY, theme::AGY_BG, true, true);
+        assert_eq!(sel_hov, sel);
 
         let hov = agent_card_style(theme::AGY, theme::AGY_BG, false, true);
         assert_eq!(hov.fill, theme::BG_SURFACE);
         assert_eq!(hov.stroke_width, 1.0);
         assert_eq!(hov.stroke_color, theme::BORDER_STRONG);
+        assert_eq!(hov.icon_color, theme::TEXT_BODY);
         assert!(!hov.show_selected_badge);
 
         let idle = agent_card_style(theme::AGY, theme::AGY_BG, false, false);
         assert_eq!(idle.fill, theme::BG_BASE);
         assert_eq!(idle.stroke_width, 1.0);
         assert_eq!(idle.stroke_color, theme::BORDER);
+        assert_eq!(idle.icon_color, theme::TEXT_DIM);
         assert_eq!(idle.title_color, theme::TEXT_MUTED);
         assert_eq!(idle.subtitle_color, theme::TEXT_DIM);
         assert!(!idle.show_selected_badge);
