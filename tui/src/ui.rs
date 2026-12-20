@@ -1259,6 +1259,19 @@ fn draw_popup_modal(frame: &mut Frame, popup: &crate::popup::Popup) -> Rect {
     area
 }
 
+fn truncate_one_line(s: &str, max: usize) -> String {
+    let flat: String = s
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    if flat.chars().count() <= max {
+        return flat;
+    }
+    let mut out: String = flat.chars().take(max.saturating_sub(1)).collect();
+    out.push('…');
+    out
+}
+
 /// Single-line input (energy price, extra watts, provider key).
 fn draw_input_modal(frame: &mut Frame, m: &crate::settings::InputModal) -> Rect {
     let screen = frame.area();
@@ -1294,7 +1307,7 @@ fn draw_input_modal(frame: &mut Frame, m: &crate::settings::InputModal) -> Rect 
     ];
     lines.push(match &m.error {
         Some(e) => Line::from(Span::styled(
-            format!(" ⚠ {e}"),
+            truncate_one_line(&format!(" ⚠ {e}"), width as usize - 2),
             Style::default().fg(theme::RED),
         )),
         None => Line::from(""),

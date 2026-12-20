@@ -255,7 +255,10 @@ pub enum AppAction {
     SystemLoaded(Result<SystemMetricsResponse, String>),
     ProviderKeysLoaded(Result<ProviderKeysResponse, String>),
     /// Result of a settings mutation (energy edit/reset, provider key set/clear).
-    SettingsMutated(Result<SettingsMutation, String>),
+    SettingsMutated {
+        id: u64,
+        result: Result<SettingsMutation, String>,
+    },
     HistoryLoaded {
         req_id: u64,
         result: Result<Vec<ChatMessage>, String>,
@@ -357,6 +360,9 @@ pub struct App {
     pub quota: Option<QuotaResponse>,
     pub system: Option<SystemMetricsResponse>,
     pub provider_keys: Option<Vec<ProviderKeyInfo>>,
+    /// Id of the in-flight settings mutation, if any (one at a time).
+    settings_pending: Option<u64>,
+    settings_req_counter: u64,
     pub spinner_tick: usize,
     pub unread_notifications: Vec<NotificationItem>,
     pub terminal_focused: bool,
@@ -417,6 +423,8 @@ impl App {
             quota: None,
             system: None,
             provider_keys: None,
+            settings_pending: None,
+            settings_req_counter: 0,
             spinner_tick: 0,
             unread_notifications: Vec::new(),
             terminal_focused: true,
@@ -1732,44 +1740,63 @@ impl App {
         }
     }
 
-    fn submit_energy(&mut self, req: UpdateEnergySettingsRequest) {
-        self.status_banner = "Updating energy settings...".to_string();
+    /// Reserves the single mutation slot; `None` (with a banner) when one is already running.
+    fn begin_settings_mutation(&mut self, banner: &str) -> Option<u64> {
+        if self.settings_pending.is_some() {
+            self.status_banner = "Wait for the previous settings change".to_string();
+            return None;
+        }
+        self.settings_req_counter += 1;
+        let id = self.settings_req_counter;
+        self.settings_pending = Some(id);
+        self.status_banner = banner.to_string();
+        Some(id)
+    }
+
+    fn submit_energy(&mut self, req: UpdateEnergySettingsRequest) -> Option<u64> {
+        let id = self.begin_settings_mutation("Updating energy settings...")?;
         let client = self.client.clone();
         let tx = self.action_tx.clone();
         tokio::spawn(async move {
-            let res = client
+            let result = client
                 .update_energy_settings(&req)
                 .await
                 .map(|m| SettingsMutation::Energy(Box::new(m)))
                 .map_err(|e| e.to_string());
-            let _ = tx.send(AppAction::SettingsMutated(res));
+            let _ = tx.send(AppAction::SettingsMutated { id, result });
         });
+        Some(id)
     }
 
-    fn submit_key(&mut self, agent: String, key: Option<String>) {
-        self.status_banner = "Updating provider key...".to_string();
+    fn submit_key(&mut self, agent: String, key: Option<String>) -> Option<u64> {
+        let id = self.begin_settings_mutation("Updating provider key...")?;
         let client = self.client.clone();
         let tx = self.action_tx.clone();
         tokio::spawn(async move {
-            let res = client
+            let result = client
                 .set_provider_key(&agent, key)
                 .await
                 .map(SettingsMutation::Keys)
                 .map_err(|e| e.to_string());
-            let _ = tx.send(AppAction::SettingsMutated(res));
+            let _ = tx.send(AppAction::SettingsMutated { id, result });
         });
+        Some(id)
     }
 
     fn handle_input_key(&mut self, mut m: InputModal, key: KeyEvent) {
         match m.handle_key(key) {
             InputOutcome::Cancel => self.show_settings_at(m.back),
+            InputOutcome::Submit if m.req_id.is_some() || self.settings_pending.is_some() => {
+                self.status_banner = "Wait for the previous settings change".to_string();
+                self.modal = Some(Modal::Input(m));
+            }
             InputOutcome::Submit => match m.validate() {
                 Ok(InputSubmit::Energy(req)) => {
-                    self.submit_energy(req);
+                    m.req_id = self.submit_energy(req);
                     self.modal = Some(Modal::Input(m));
                 }
                 Ok(InputSubmit::Key { agent, key }) => {
-                    self.submit_key(agent, Some(key));
+                    m.req_id = self.submit_key(agent, Some(key));
                     self.modal = Some(Modal::Input(m));
                 }
                 Err(e) => {
@@ -1781,7 +1808,13 @@ impl App {
         }
     }
 
-    fn finish_settings_mutation(&mut self, result: Result<SettingsMutation, String>) {
+    fn finish_settings_mutation(&mut self, id: u64, result: Result<SettingsMutation, String>) {
+        if self.settings_pending != Some(id) {
+            return;
+        }
+        self.settings_pending = None;
+        // Only the input modal that issued this request may be closed or annotated by it.
+        let owns_modal = matches!(&self.modal, Some(Modal::Input(m)) if m.req_id == Some(id));
         match result {
             Ok(mutation) => {
                 match mutation {
@@ -1790,20 +1823,20 @@ impl App {
                 }
                 self.status_banner = "Settings updated".to_string();
                 match self.modal.take() {
-                    Some(Modal::Input(m)) => self.show_settings_at(m.back),
+                    Some(Modal::Input(m)) if owns_modal => self.show_settings_at(m.back),
                     other => {
                         self.modal = other;
                         self.refresh_settings_popup();
                     }
                 }
             }
-            Err(err) => {
-                if let Some(Modal::Input(m)) = &mut self.modal {
+            Err(err) => match &mut self.modal {
+                Some(Modal::Input(m)) if owns_modal => {
+                    m.req_id = None;
                     m.error = Some(err);
-                } else {
-                    self.status_banner = format!("Settings error: {err}");
                 }
-            }
+                _ => self.status_banner = format!("Settings error: {err}"),
+            },
         }
     }
 
@@ -1983,6 +2016,9 @@ impl App {
             }
             AppAction::QuotaLoaded(Ok(q)) => {
                 self.quota = Some(q);
+                if self.status_banner == "Refreshing quota..." {
+                    self.status_banner = "Quota updated".to_string();
+                }
                 self.refresh_quota_popup();
             }
             AppAction::QuotaLoaded(Err(err)) => {
@@ -2004,7 +2040,7 @@ impl App {
                     self.status_banner = format!("Provider keys error: {err}");
                 }
             }
-            AppAction::SettingsMutated(result) => self.finish_settings_mutation(result),
+            AppAction::SettingsMutated { id, result } => self.finish_settings_mutation(id, result),
             AppAction::HistoryLoaded { req_id, result } => {
                 if req_id != self.open_req_id {
                     return;
@@ -2236,28 +2272,34 @@ impl App {
                     }
                 }
             }
-            AppAction::NotificationEvent(ev) => match ev {
-                NotificationStreamEvent::Snapshot { notifications } => {
-                    self.unread_notifications =
-                        notifications.into_iter().filter(|n| !n.read).collect();
+            AppAction::NotificationEvent(ev) => {
+                self.apply_notification_event(ev);
+                self.refresh_settings_popup();
+            }
+        }
+    }
+
+    fn apply_notification_event(&mut self, ev: NotificationStreamEvent) {
+        match ev {
+            NotificationStreamEvent::Snapshot { notifications } => {
+                self.unread_notifications = notifications.into_iter().filter(|n| !n.read).collect();
+            }
+            NotificationStreamEvent::Read { ids } => {
+                self.unread_notifications.retain(|n| !ids.contains(&n.id));
+            }
+            NotificationStreamEvent::Created { notification } => {
+                if self.terminal_focused && self.is_viewing_notification(&notification) {
+                    self.mark_notifications_read(MarkNotificationsReadRequest {
+                        ids: Some(vec![notification.id]),
+                        ..Default::default()
+                    });
+                } else {
+                    self.unread_notifications
+                        .retain(|n| n.id != notification.id);
+                    self.unread_notifications.insert(0, notification.clone());
+                    fire_desktop_notification(&notification);
                 }
-                NotificationStreamEvent::Read { ids } => {
-                    self.unread_notifications.retain(|n| !ids.contains(&n.id));
-                }
-                NotificationStreamEvent::Created { notification } => {
-                    if self.terminal_focused && self.is_viewing_notification(&notification) {
-                        self.mark_notifications_read(MarkNotificationsReadRequest {
-                            ids: Some(vec![notification.id]),
-                            ..Default::default()
-                        });
-                    } else {
-                        self.unread_notifications
-                            .retain(|n| n.id != notification.id);
-                        self.unread_notifications.insert(0, notification.clone());
-                        fire_desktop_notification(&notification);
-                    }
-                }
-            },
+            }
         }
     }
 
@@ -4107,6 +4149,72 @@ mod tests {
         assert!(m.error.is_some());
         app.handle_key(key(KeyCode::Esc));
         assert!(app.popup_kind_open(PopupKind::Settings));
+    }
+
+    fn pending_input(app: &mut App, id: u64) {
+        let mut m = InputModal::new(InputKind::Price, "", (vec![2], 0));
+        m.req_id = Some(id);
+        app.settings_pending = Some(id);
+        app.modal = Some(Modal::Input(m));
+    }
+
+    #[test]
+    fn finish_settings_mutation_ok_returns_to_settings_at_saved_position() {
+        let mut app = mk_app();
+        pending_input(&mut app, 1);
+        app.finish_settings_mutation(
+            1,
+            Ok(SettingsMutation::Keys(ProviderKeysResponse {
+                keys: vec![],
+            })),
+        );
+        assert!(app.settings_pending.is_none());
+        let Some(Modal::Popup(st)) = &app.modal else {
+            panic!("back to settings");
+        };
+        assert_eq!(st.kind, PopupKind::Settings);
+        assert_eq!(st.popup.position().1, 0);
+        assert!(app.provider_keys.is_some());
+    }
+
+    #[test]
+    fn finish_settings_mutation_err_shows_in_modal_and_unlocks() {
+        let mut app = mk_app();
+        pending_input(&mut app, 1);
+        app.finish_settings_mutation(1, Err("HTTP 400: bad".into()));
+        let Some(Modal::Input(m)) = &app.modal else {
+            panic!("input stays");
+        };
+        assert_eq!(m.error.as_deref(), Some("HTTP 400: bad"));
+        assert!(m.req_id.is_none());
+        assert!(app.settings_pending.is_none());
+    }
+
+    #[test]
+    fn stale_settings_completion_is_ignored_or_leaves_other_modal_alone() {
+        let mut app = mk_app();
+        pending_input(&mut app, 2);
+        // Unknown id: nothing changes.
+        app.finish_settings_mutation(1, Err("x".into()));
+        assert_eq!(app.settings_pending, Some(2));
+        assert!(matches!(&app.modal, Some(Modal::Input(m)) if m.error.is_none()));
+        // Completion of a request whose modal was replaced must not touch the new modal.
+        app.settings_pending = Some(3);
+        app.finish_settings_mutation(3, Err("late".into()));
+        let Some(Modal::Input(m)) = &app.modal else {
+            panic!("input stays");
+        };
+        assert!(m.error.is_none());
+        assert!(app.status_banner.contains("late"));
+        // Enter is ignored while a mutation is pending.
+        pending_input(&mut app, 4);
+        if let Some(Modal::Input(m)) = &mut app.modal {
+            m.req_id = None;
+            m.push_str("0.3");
+        }
+        app.handle_key(key(KeyCode::Enter));
+        assert!(matches!(&app.modal, Some(Modal::Input(m)) if m.req_id.is_none()));
+        assert_eq!(app.settings_pending, Some(4));
     }
 
     #[test]

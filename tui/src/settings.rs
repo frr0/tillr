@@ -85,6 +85,21 @@ fn key_status(k: &ProviderKeyInfo) -> String {
     }
 }
 
+/// Actions for one provider: "Clear key" only exists for keys stored in the daemon config;
+/// env-provided keys are shown as a read-only hint.
+fn provider_key_actions(k: &ProviderKeyInfo) -> Vec<PopupItem> {
+    let mut v = vec![PopupItem::action("Set key", format!("key:set:{}", k.agent))];
+    match k.source.as_str() {
+        "config" => v.push(PopupItem::action(
+            "Clear key",
+            format!("key:clear:{}", k.agent),
+        )),
+        "env" => v.push(info(format!("From env ({})", k.env_var), "")),
+        _ => {}
+    }
+    v
+}
+
 /// Everything the `/settings` popup displays.
 pub struct SettingsData<'a> {
     pub system: Option<&'a SystemMetricsResponse>,
@@ -168,16 +183,7 @@ pub fn settings_popup(d: &SettingsData) -> Popup {
             "Provider keys",
             None,
             keys.iter()
-                .map(|k| {
-                    submenu(
-                        &k.agent,
-                        Some(key_status(k)),
-                        vec![
-                            PopupItem::action("Set key", format!("key:set:{}", k.agent)),
-                            PopupItem::action("Clear key", format!("key:clear:{}", k.agent)),
-                        ],
-                    )
-                })
+                .map(|k| submenu(&k.agent, Some(key_status(k)), provider_key_actions(k)))
                 .collect(),
         ),
     };
@@ -214,6 +220,8 @@ pub struct InputModal {
     pub buf: String,
     pub masked: bool,
     pub error: Option<String>,
+    /// Id of the settings mutation this modal submitted, while it is in flight.
+    pub req_id: Option<u64>,
     /// Settings popup position to return to.
     pub back: (Vec<usize>, usize),
 }
@@ -240,6 +248,7 @@ impl InputModal {
             buf: initial.to_string(),
             masked,
             error: None,
+            req_id: None,
             back,
         }
     }
@@ -407,6 +416,23 @@ mod tests {
         };
         assert!(matches!(&acts[0].kind, ItemKind::Action(id) if id == "key:set:claude"));
         assert!(matches!(&acts[1].kind, ItemKind::Action(id) if id == "key:clear:claude"));
+        // Unconfigured keys have nothing to clear.
+        let ItemKind::Submenu(acts) = &agents[1].kind else {
+            panic!("agent submenu");
+        };
+        assert_eq!(acts.len(), 1);
+        // Env keys show a read-only hint instead of a clear action.
+        let env = ProviderKeyInfo {
+            agent: "agy".into(),
+            env_var: "AGY_KEY".into(),
+            configured: true,
+            source: "env".into(),
+            masked_key: None,
+        };
+        let acts = provider_key_actions(&env);
+        assert_eq!(acts.len(), 2);
+        assert_eq!(acts[1].label, "From env (AGY_KEY)");
+        assert!(matches!(&acts[1].kind, ItemKind::Action(id) if id == NOOP));
     }
 
     #[test]
