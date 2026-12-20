@@ -12,7 +12,7 @@ export const PROVIDER_KEY_ENV_VARS: Record<AgentType, string> = {
 const CONTROL_CHAR_RE = /[\r\n\0]/;
 
 export function maskApiKey(key: string): string {
-  if (key.length <= 8) return '••••';
+  if (key.length < 12) return '••••';
   return `${key.slice(0, 3)}…${key.slice(-4)}`;
 }
 

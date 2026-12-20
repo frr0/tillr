@@ -240,7 +240,7 @@ export async function listAgyConversations(
 const SAFE_CONVERSATION_ID = /^[a-zA-Z0-9._-]+$/;
 
 export function isValidConversationId(id: string): boolean {
-  return SAFE_CONVERSATION_ID.test(id) && id !== '.' && !id.includes('..');
+  return SAFE_CONVERSATION_ID.test(id) && !id.startsWith('-') && id !== '.' && !id.includes('..');
 }
 
 export async function readAgyConversation(

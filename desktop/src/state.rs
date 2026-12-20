@@ -552,6 +552,7 @@ pub struct SettingsSidebarState {
     pub provider_keys: [Option<ProviderKeyInfo>; AGENT_ORDER.len()],
     pub provider_keys_loading: bool,
     pub provider_keys_error: Option<String>,
+    pub provider_keys_req_id: u64,
     pub editing_key_agent: Option<AgentType>,
     pub key_draft: String,
     pub key_saving: [bool; AGENT_ORDER.len()],
@@ -576,6 +577,7 @@ impl Default for SettingsSidebarState {
             provider_keys: std::array::from_fn(|_| None),
             provider_keys_loading: false,
             provider_keys_error: None,
+            provider_keys_req_id: 0,
             editing_key_agent: None,
             key_draft: String::new(),
             key_saving: [false; AGENT_ORDER.len()],
@@ -634,7 +636,10 @@ pub enum AppAction {
         req_id: u64,
         result: Result<ModelsResponse, String>,
     },
-    ProviderKeysLoaded(Result<ProviderKeysResponse, String>),
+    ProviderKeysLoaded {
+        req_id: u64,
+        result: Result<ProviderKeysResponse, String>,
+    },
     ProviderKeySaved {
         agent: AgentType,
         result: Result<ProviderKeysResponse, String>,
@@ -1402,6 +1407,8 @@ impl HelmApp {
         if self.right_sidebar.provider_keys_loading {
             return;
         }
+        let req_id = self.right_sidebar.provider_keys_req_id.wrapping_add(1);
+        self.right_sidebar.provider_keys_req_id = req_id;
         self.right_sidebar.provider_keys_loading = true;
         self.right_sidebar.provider_keys_error = None;
         let client = self.client.clone();
@@ -1409,7 +1416,11 @@ impl HelmApp {
         let repaint = self.repaint_ctx.clone();
         self.rt.spawn(async move {
             let result = client.get_provider_keys().await.map_err(|e| e.to_string());
-            Self::send_action(&tx, &repaint, AppAction::ProviderKeysLoaded(result));
+            Self::send_action(
+                &tx,
+                &repaint,
+                AppAction::ProviderKeysLoaded { req_id, result },
+            );
         });
     }
 
@@ -1418,6 +1429,10 @@ impl HelmApp {
         if self.right_sidebar.key_saving[slot] {
             return;
         }
+        // Invalidate any in-flight GET so a pre-save snapshot cannot overwrite the saved state.
+        self.right_sidebar.provider_keys_req_id =
+            self.right_sidebar.provider_keys_req_id.wrapping_add(1);
+        self.right_sidebar.provider_keys_loading = false;
         self.right_sidebar.key_saving[slot] = true;
         self.right_sidebar.key_error[slot] = None;
         let client = self.client.clone();
@@ -3174,7 +3189,10 @@ impl HelmApp {
                     }
                 }
             }
-            AppAction::ProviderKeysLoaded(result) => {
+            AppAction::ProviderKeysLoaded { req_id, result } => {
+                if req_id != self.right_sidebar.provider_keys_req_id {
+                    return;
+                }
                 self.right_sidebar.provider_keys_loading = false;
                 match result {
                     Ok(resp) => {
@@ -6505,16 +6523,20 @@ mod tests {
         );
 
         let codex_slot = settings_agent_slot(AgentType::Codex);
+        app.right_sidebar.provider_keys_req_id = 1;
         app.right_sidebar.provider_keys_loading = true;
-        app.handle_action(AppAction::ProviderKeysLoaded(Ok(ProviderKeysResponse {
-            keys: vec![ProviderKeyInfo {
-                agent: AgentType::Codex,
-                env_var: "OPENAI_API_KEY".into(),
-                configured: false,
-                source: "none".into(),
-                masked_key: None,
-            }],
-        })));
+        app.handle_action(AppAction::ProviderKeysLoaded {
+            req_id: 1,
+            result: Ok(ProviderKeysResponse {
+                keys: vec![ProviderKeyInfo {
+                    agent: AgentType::Codex,
+                    env_var: "OPENAI_API_KEY".into(),
+                    configured: false,
+                    source: "none".into(),
+                    masked_key: None,
+                }],
+            }),
+        });
         assert!(!app.right_sidebar.provider_keys_loading);
         assert_eq!(
             app.provider_key_for(AgentType::Codex).unwrap().source,
@@ -6571,5 +6593,93 @@ mod tests {
         assert_eq!(app.right_sidebar.editing_key_agent, None);
         assert!(app.right_sidebar.key_draft.is_empty());
         assert!(app.right_sidebar.key_error[codex_slot].is_none());
+    }
+
+    #[tokio::test]
+    async fn stale_provider_keys_loaded_is_ignored_after_newer_fetch_or_save() {
+        let cfg = crate::config::AppConfig {
+            base_url: "http://127.0.0.1:7890".into(),
+            auth_token: "test".into(),
+            projects_root: None,
+        };
+        let client = DaemonClient::new(&cfg).unwrap();
+        let mut app = HelmApp::new(
+            tokio::runtime::Handle::current(),
+            client,
+            "/tmp".into(),
+            None,
+            None,
+        );
+
+        // Start a GET (req_id = 1)
+        app.fetch_provider_keys();
+        let stale_req_id = app.right_sidebar.provider_keys_req_id;
+        assert_eq!(stale_req_id, 1);
+        assert!(app.right_sidebar.provider_keys_loading);
+
+        // A save starts before the GET resolves, bumping req_id and clearing loading flag.
+        app.save_provider_key(AgentType::Codex, Some("sk-new-9999".into()));
+        assert!(app.right_sidebar.provider_keys_req_id > stale_req_id);
+        assert!(!app.right_sidebar.provider_keys_loading);
+
+        // Save completes with the fresh key.
+        app.handle_action(AppAction::ProviderKeySaved {
+            agent: AgentType::Codex,
+            result: Ok(ProviderKeysResponse {
+                keys: vec![ProviderKeyInfo {
+                    agent: AgentType::Codex,
+                    env_var: "OPENAI_API_KEY".into(),
+                    configured: true,
+                    source: "config".into(),
+                    masked_key: Some("sk-…9999".into()),
+                }],
+            }),
+        });
+
+        // Stale GET (req_id = 1) arrives later with pre-save state and must be ignored.
+        app.handle_action(AppAction::ProviderKeysLoaded {
+            req_id: stale_req_id,
+            result: Ok(ProviderKeysResponse {
+                keys: vec![ProviderKeyInfo {
+                    agent: AgentType::Codex,
+                    env_var: "OPENAI_API_KEY".into(),
+                    configured: false,
+                    source: "none".into(),
+                    masked_key: None,
+                }],
+            }),
+        });
+        let current = app.provider_key_for(AgentType::Codex).unwrap();
+        assert!(current.configured);
+        assert_eq!(current.source, "config");
+        assert_eq!(current.masked_key.as_deref(), Some("sk-…9999"));
+
+        // A stale error response must also be ignored.
+        app.handle_action(AppAction::ProviderKeysLoaded {
+            req_id: stale_req_id,
+            result: Err("stale network error".into()),
+        });
+        assert!(app.right_sidebar.provider_keys_error.is_none());
+
+        // Matching req_id updates state normally.
+        let fresh_req_id = app.right_sidebar.provider_keys_req_id;
+        app.right_sidebar.provider_keys_loading = true;
+        app.handle_action(AppAction::ProviderKeysLoaded {
+            req_id: fresh_req_id,
+            result: Ok(ProviderKeysResponse {
+                keys: vec![ProviderKeyInfo {
+                    agent: AgentType::Codex,
+                    env_var: "OPENAI_API_KEY".into(),
+                    configured: false,
+                    source: "none".into(),
+                    masked_key: None,
+                }],
+            }),
+        });
+        assert!(!app.right_sidebar.provider_keys_loading);
+        assert_eq!(
+            app.provider_key_for(AgentType::Codex).unwrap().source,
+            "none"
+        );
     }
 }

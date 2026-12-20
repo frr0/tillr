@@ -392,8 +392,17 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
     if (!validated.ok) {
       return reply.code(400).send({ error: validated.error });
     }
-    applyProviderKey(config, agent, validated.value);
-    saveConfigAtomic(configPath, config);
+    const nextConfig: DaemonConfig = {
+      ...config,
+      ...(config.providerKeys ? { providerKeys: { ...config.providerKeys } } : {}),
+    };
+    applyProviderKey(nextConfig, agent, validated.value);
+    saveConfigAtomic(configPath, nextConfig);
+    if (nextConfig.providerKeys) {
+      config.providerKeys = nextConfig.providerKeys;
+    } else {
+      delete config.providerKeys;
+    }
     modelService.invalidate(agent);
     if (agent === 'agy' || agent === 'claude') {
       quotaService.invalidate();
@@ -788,7 +797,11 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
     }
     const { model, chrome, effort, disableSkills, safeMode, enabledMcps } = body;
     const validEfforts: EffortLevel[] = ['low', 'medium', 'high', 'xhigh', 'max'];
-    if (model !== undefined && model !== null && typeof model !== 'string') {
+    if (
+      model !== undefined &&
+      model !== null &&
+      (typeof model !== 'string' || model.startsWith('-') || !model.trim())
+    ) {
       return reply.code(400).send({ error: 'Invalid model' });
     }
     if (chrome !== undefined && typeof chrome !== 'boolean') {

@@ -164,9 +164,13 @@ async function findSessionFile(sessionsDir: string, id: string): Promise<string 
   for (const { file } of files) {
     try {
       const handle = await fs.open(file, 'r');
+      let bytesRead = 0;
       const buf = Buffer.alloc(4096);
-      const { bytesRead } = await handle.read(buf, 0, buf.length, 0);
-      await handle.close();
+      try {
+        ({ bytesRead } = await handle.read(buf, 0, buf.length, 0));
+      } finally {
+        await handle.close();
+      }
       const firstLine = buf.subarray(0, bytesRead).toString('utf8').split(/\r?\n/, 1)[0];
       if (!firstLine) continue;
       const meta = JSON.parse(firstLine) as { type?: string; payload?: { id?: string } };

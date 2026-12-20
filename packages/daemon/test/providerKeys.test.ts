@@ -38,6 +38,7 @@ describe('providerKeys helpers', () => {
   it('masks keys without leaking raw secrets', () => {
     expect(maskApiKey('short')).toBe('••••');
     expect(maskApiKey('12345678')).toBe('••••');
+    expect(maskApiKey('12345678901')).toBe('••••');
     expect(maskApiKey('sk-1234567890abcd')).toBe('sk-…abcd');
   });
 
@@ -60,13 +61,13 @@ describe('providerKeys helpers', () => {
       codex: 'OPENAI_API_KEY',
     });
 
-    const baseEnv = { OPENAI_API_KEY: 'sk-env-9999', PATH: '/usr/bin' };
-    const envWithConfig = buildProviderEnv('codex', { providerKeys: { codex: 'sk-cfg-1111' } }, baseEnv);
-    expect(envWithConfig.OPENAI_API_KEY).toBe('sk-cfg-1111');
+    const baseEnv = { OPENAI_API_KEY: 'sk-envkey-9999', PATH: '/usr/bin' };
+    const envWithConfig = buildProviderEnv('codex', { providerKeys: { codex: 'sk-config-1111' } }, baseEnv);
+    expect(envWithConfig.OPENAI_API_KEY).toBe('sk-config-1111');
     expect(envWithConfig.FORCE_COLOR).toBe('0');
     expect(envWithConfig.PATH).toBe('/usr/bin');
 
-    const status = getProviderKeysResponse({ providerKeys: { codex: 'sk-cfg-1111' } }, baseEnv);
+    const status = getProviderKeysResponse({ providerKeys: { codex: 'sk-config-1111' } }, baseEnv);
     expect(status.keys.map((k) => k.agent)).toEqual(['agy', 'claude', 'opencode', 'codex']);
     expect(status.keys.find((k) => k.agent === 'codex')).toEqual({
       agent: 'codex',
@@ -76,7 +77,7 @@ describe('providerKeys helpers', () => {
       maskedKey: 'sk-…1111',
     });
 
-    const cfg: Pick<DaemonConfig, 'providerKeys'> = { providerKeys: { codex: 'sk-cfg-1111' } };
+    const cfg: Pick<DaemonConfig, 'providerKeys'> = { providerKeys: { codex: 'sk-config-1111' } };
     applyProviderKey(cfg, 'codex', null);
     expect(cfg.providerKeys).toBeUndefined();
     const afterDelete = getProviderKeysResponse(cfg, baseEnv);
@@ -214,5 +215,47 @@ describe('GET/PUT /api/providers/keys', () => {
       payload: { apiKey: 'sk-123\nINJECT=1' },
     });
     expect(newline.statusCode).toBe(400);
+  });
+
+  it('does not mutate in-memory config.providerKeys when saveConfigAtomic fails', async () => {
+    // Seed an existing key in memory.
+    config.providerKeys = { codex: 'sk-existing-12345' };
+    // Point configPath at an existing directory (with a blocking child) so rename/write fails.
+    const badPath = path.join(tmpDir, 'blocker');
+    await fs.writeFile(badPath, 'not a dir');
+    const failingApp = buildServer({
+      config,
+      configPath: path.join(badPath, 'config.json'),
+      sessionManager: new SessionManager({
+        agy: dummyAdapter(),
+        claude: dummyAdapter(),
+        opencode: dummyAdapter(),
+        codex: dummyAdapter(),
+      }),
+      systemMonitor: new SystemMonitor({ statePath: path.join(tmpDir, 'energy2.json') }),
+      projectPinStore: new ProjectPinStore(path.join(tmpDir, 'pins2.json')),
+    });
+    await failingApp.ready();
+    try {
+      const res = await failingApp.inject({
+        method: 'PUT',
+        url: '/api/providers/keys/codex',
+        headers,
+        payload: { apiKey: 'sk-new-should-not-persist' },
+      });
+      expect(res.statusCode).toBe(500);
+      expect(config.providerKeys?.codex).toBe('sk-existing-12345');
+
+      const clearRes = await failingApp.inject({
+        method: 'PUT',
+        url: '/api/providers/keys/codex',
+        headers,
+        payload: { apiKey: null },
+      });
+      expect(clearRes.statusCode).toBe(500);
+      expect(config.providerKeys?.codex).toBe('sk-existing-12345');
+    } finally {
+      await failingApp.close();
+    }
   });
 });

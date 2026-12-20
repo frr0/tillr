@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type {
   AgentQuota,
   AgentType,
@@ -98,27 +98,52 @@ export function ModelsSettingsCard({ config }: ModelsSettingsCardProps) {
   const [keysByAgent, setKeysByAgent] = useState<Partial<Record<AgentType, ProviderKeyInfo>>>({});
   const [editingAgent, setEditingAgent] = useState<AgentType | null>(null);
   const [keyDraft, setKeyDraft] = useState('');
-  const [savingAgent, setSavingAgent] = useState<AgentType | null>(null);
+  const [savingByAgent, setSavingByAgent] = useState<Partial<Record<AgentType, boolean>>>({});
   const [keyErrors, setKeyErrors] = useState<Partial<Record<AgentType, string>>>({});
   const [refreshTick, setRefreshTick] = useState(0);
 
+  const genRef = useRef(0);
+  const keysGenRef = useRef(0);
+  const modelGenRef = useRef<Partial<Record<AgentType, number>>>({});
+  const editingAgentRef = useRef<AgentType | null>(null);
+
   useEffect(() => {
+    editingAgentRef.current = editingAgent;
+  }, [editingAgent]);
+
+  useEffect(() => {
+    const gen = ++genRef.current;
+    const keysGen = ++keysGenRef.current;
+
     if (!config?.host || !config?.token) {
       setQuota(null);
       setModelsByAgent({});
       setKeysByAgent({});
+      setSavingByAgent({});
+      editingAgentRef.current = null;
       setEditingAgent(null);
       setKeyDraft('');
       setKeyErrors({});
-      return;
+      return () => {
+        genRef.current += 1;
+        keysGenRef.current += 1;
+      };
     }
 
-    let cancelled = false;
     let client: ShellGuiClient;
     try {
       client = new ShellGuiClient(config);
     } catch {
-      return;
+      return () => {
+        genRef.current += 1;
+        keysGenRef.current += 1;
+      };
+    }
+
+    const batchModelGen: Partial<Record<AgentType, number>> = {};
+    for (const agent of AGENT_ORDER) {
+      batchModelGen[agent] = (modelGenRef.current[agent] ?? 0) + 1;
+      modelGenRef.current[agent] = batchModelGen[agent];
     }
 
     setModelsByAgent(
@@ -128,45 +153,56 @@ export function ModelsSettingsCard({ config }: ModelsSettingsCardProps) {
     client
       .getQuota()
       .then((res) => {
-        if (!cancelled) setQuota(res);
+        if (genRef.current === gen) setQuota(res);
       })
       .catch(() => {
-        if (!cancelled) setQuota(null);
+        if (genRef.current === gen) setQuota(null);
       });
 
     client
       .getProviderKeys()
       .then((res) => {
-        if (!cancelled) setKeysByAgent(mapKeys(res.keys ?? []));
+        if (genRef.current === gen && keysGenRef.current === keysGen) {
+          setKeysByAgent(mapKeys(res.keys ?? []));
+        }
       })
       .catch(() => {
-        if (!cancelled) setKeysByAgent({});
+        if (genRef.current === gen && keysGenRef.current === keysGen) {
+          setKeysByAgent({});
+        }
       });
 
     Promise.allSettled(AGENT_ORDER.map((agent) => client.listModels(agent))).then((results) => {
-      if (cancelled) return;
-      const next: Partial<Record<AgentType, ProviderModelsState>> = {};
-      results.forEach((result, idx) => {
-        const agent = AGENT_ORDER[idx];
-        if (result.status === 'fulfilled') {
-          next[agent] = {
-            loading: false,
-            plan: result.value.plan,
-            models: result.value.models ?? [],
-          };
-        } else {
-          next[agent] = { loading: false, models: [], error: true };
-        }
+      if (genRef.current !== gen) return;
+      setModelsByAgent((prev) => {
+        const next: Partial<Record<AgentType, ProviderModelsState>> = { ...prev };
+        results.forEach((result, idx) => {
+          const agent = AGENT_ORDER[idx];
+          if (modelGenRef.current[agent] !== batchModelGen[agent]) return;
+          if (result.status === 'fulfilled') {
+            next[agent] = {
+              loading: false,
+              plan: result.value.plan,
+              models: result.value.models ?? [],
+            };
+          } else {
+            next[agent] = { loading: false, models: [], error: true };
+          }
+        });
+        return next;
       });
-      setModelsByAgent(next);
     });
 
     return () => {
-      cancelled = true;
+      genRef.current += 1;
+      keysGenRef.current += 1;
     };
   }, [config?.host, config?.port, config?.token, refreshTick]);
 
-  const refreshAgentModels = (client: ShellGuiClient, agent: AgentType) => {
+  const refreshAgentModels = (client: ShellGuiClient, agent: AgentType, gen: number) => {
+    const modelGen = (modelGenRef.current[agent] ?? 0) + 1;
+    modelGenRef.current[agent] = modelGen;
+
     setModelsByAgent((prev) => ({
       ...prev,
       [agent]: { ...prev[agent], loading: true, models: prev[agent]?.models ?? [], error: false },
@@ -174,6 +210,7 @@ export function ModelsSettingsCard({ config }: ModelsSettingsCardProps) {
     client
       .listModels(agent)
       .then((res) => {
+        if (genRef.current !== gen || modelGenRef.current[agent] !== modelGen) return;
         setModelsByAgent((prev) => ({
           ...prev,
           [agent]: {
@@ -184,6 +221,7 @@ export function ModelsSettingsCard({ config }: ModelsSettingsCardProps) {
         }));
       })
       .catch(() => {
+        if (genRef.current !== gen || modelGenRef.current[agent] !== modelGen) return;
         setModelsByAgent((prev) => ({
           ...prev,
           [agent]: { loading: false, models: [], error: true },
@@ -192,14 +230,18 @@ export function ModelsSettingsCard({ config }: ModelsSettingsCardProps) {
   };
 
   const openEditor = (agent: AgentType) => {
+    editingAgentRef.current = agent;
     setEditingAgent(agent);
     setKeyDraft('');
     setKeyErrors((prev) => ({ ...prev, [agent]: undefined }));
   };
 
   const cancelEditor = (agent: AgentType) => {
-    setEditingAgent(null);
-    setKeyDraft('');
+    if (editingAgentRef.current === agent) {
+      editingAgentRef.current = null;
+      setKeyDraft('');
+    }
+    setEditingAgent((cur) => (cur === agent ? null : cur));
     setKeyErrors((prev) => ({ ...prev, [agent]: undefined }));
   };
 
@@ -215,21 +257,31 @@ export function ModelsSettingsCard({ config }: ModelsSettingsCardProps) {
       return;
     }
 
-    setSavingAgent(agent);
+    const gen = genRef.current;
+    const keysGen = ++keysGenRef.current;
+
+    setSavingByAgent((prev) => ({ ...prev, [agent]: true }));
     setKeyErrors((prev) => ({ ...prev, [agent]: undefined }));
     try {
       const res = await client.setProviderKey(agent, trimmed);
+      if (genRef.current !== gen || keysGenRef.current !== keysGen) return;
       setKeysByAgent(mapKeys(res.keys ?? []));
-      setKeyDraft('');
-      setEditingAgent(null);
-      refreshAgentModels(client, agent);
+      if (editingAgentRef.current === agent) {
+        editingAgentRef.current = null;
+        setKeyDraft('');
+        setEditingAgent((cur) => (cur === agent ? null : cur));
+      }
+      refreshAgentModels(client, agent, gen);
     } catch (err) {
+      if (genRef.current !== gen || keysGenRef.current !== keysGen) return;
       setKeyErrors((prev) => ({
         ...prev,
         [agent]: (err as Error).message || 'Failed to save API key',
       }));
     } finally {
-      setSavingAgent(null);
+      if (genRef.current === gen) {
+        setSavingByAgent((prev) => ({ ...prev, [agent]: false }));
+      }
     }
   };
 
@@ -243,23 +295,31 @@ export function ModelsSettingsCard({ config }: ModelsSettingsCardProps) {
       return;
     }
 
-    setSavingAgent(agent);
+    const gen = genRef.current;
+    const keysGen = ++keysGenRef.current;
+
+    setSavingByAgent((prev) => ({ ...prev, [agent]: true }));
     setKeyErrors((prev) => ({ ...prev, [agent]: undefined }));
     try {
       const res = await client.setProviderKey(agent, null);
+      if (genRef.current !== gen || keysGenRef.current !== keysGen) return;
       setKeysByAgent(mapKeys(res.keys ?? []));
-      if (editingAgent === agent) {
-        setEditingAgent(null);
+      if (editingAgentRef.current === agent) {
+        editingAgentRef.current = null;
         setKeyDraft('');
+        setEditingAgent((cur) => (cur === agent ? null : cur));
       }
-      refreshAgentModels(client, agent);
+      refreshAgentModels(client, agent, gen);
     } catch (err) {
+      if (genRef.current !== gen || keysGenRef.current !== keysGen) return;
       setKeyErrors((prev) => ({
         ...prev,
         [agent]: (err as Error).message || 'Failed to remove API key',
       }));
     } finally {
-      setSavingAgent(null);
+      if (genRef.current === gen) {
+        setSavingByAgent((prev) => ({ ...prev, [agent]: false }));
+      }
     }
   };
 
@@ -288,7 +348,7 @@ export function ModelsSettingsCard({ config }: ModelsSettingsCardProps) {
         const agentQuota = agent === 'agy' ? quota?.agy : agent === 'claude' ? quota?.claude : null;
         const keyInfo = keysByAgent[agent];
         const isEditing = editingAgent === agent;
-        const isSaving = savingAgent === agent;
+        const isSaving = Boolean(savingByAgent[agent]);
         const keyError = keyErrors[agent];
         const source = keyInfo?.source ?? 'none';
 

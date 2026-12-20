@@ -17,16 +17,31 @@ export function resolveCodexBinary(): string {
 
 type Json = Record<string, any>;
 
+function assertSafeArg(name: string, value: string): void {
+  if (!value || value.startsWith('-') || /[\s\0-\x1f\x7f]/.test(value)) {
+    throw new Error(`Invalid Codex ${name}`);
+  }
+}
+
 function saveImagesToTmp(images: ImageAttachment[]): { dir: string; paths: string[] } {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'shellgui-codex-'));
-  const paths = images.map((img, idx) => {
-    const ext = img.mimeType.includes('png') ? '.png' : img.mimeType.includes('webp') ? '.webp' : '.jpg';
-    const base = img.name.replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 40) || `image_${idx}`;
-    const file = path.join(dir, `${idx}-${base}${base.endsWith(ext) ? '' : ext}`);
-    fs.writeFileSync(file, Buffer.from(img.dataBase64, 'base64'), { mode: 0o600 });
-    return file;
-  });
-  return { dir, paths };
+  try {
+    const paths = images.map((img, idx) => {
+      const ext = img.mimeType.includes('png') ? '.png' : img.mimeType.includes('webp') ? '.webp' : '.jpg';
+      const base = img.name.replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 40) || `image_${idx}`;
+      const file = path.join(dir, `${idx}-${base}${base.endsWith(ext) ? '' : ext}`);
+      fs.writeFileSync(file, Buffer.from(img.dataBase64, 'base64'), { mode: 0o600 });
+      return file;
+    });
+    return { dir, paths };
+  } catch (err) {
+    try {
+      fs.rmSync(dir, { recursive: true, force: true });
+    } catch {
+      // Best-effort cleanup.
+    }
+    throw err;
+  }
 }
 
 function stringifyOutput(value: unknown): string {
@@ -63,12 +78,15 @@ export class CodexAdapter implements AgentAdapter {
 
   constructor(private readonly getEnv: EnvProvider = defaultEnv) {}
 
-  /** Arguments of one turn, without attached images or the trailing `-` stdin marker. */
-  buildArgs(opts: SpawnOptions): string[] {
+  /** Arguments of one turn, with image flags before `--` and without the trailing `-` stdin marker. */
+  buildArgs(opts: SpawnOptions, imagePaths: string[] = []): string[] {
+    if (opts.model !== undefined) assertSafeArg('model', opts.model);
+    if (opts.conversationId !== undefined) assertSafeArg('conversationId', opts.conversationId);
+    const imgFlags = imagePaths.flatMap((p) => ['-i', p]);
     if (opts.conversationId) {
       const args = ['exec', 'resume', '--json', '--skip-git-repo-check'];
       if (opts.model) args.push('-m', opts.model);
-      args.push(opts.conversationId);
+      args.push(...imgFlags, '--', opts.conversationId);
       return args;
     }
     const sandbox =
@@ -79,7 +97,7 @@ export class CodexAdapter implements AgentAdapter {
           : 'workspace-write';
     const args = ['exec', '--json', '--skip-git-repo-check', '--color', 'never'];
     if (opts.model) args.push('-m', opts.model);
-    args.push('-C', opts.cwd, '-s', sandbox);
+    args.push('-C', opts.cwd, '-s', sandbox, ...imgFlags, '--');
     return args;
   }
 
@@ -87,7 +105,7 @@ export class CodexAdapter implements AgentAdapter {
     return spawnCodexProcess(
       opts.binary ?? resolveCodexBinary(),
       opts,
-      (o) => this.buildArgs(o),
+      (o, imagePaths) => this.buildArgs(o, imagePaths),
       this.getEnv,
     );
   }
@@ -100,7 +118,7 @@ export class CodexAdapter implements AgentAdapter {
 export function spawnCodexProcess(
   binary: string,
   opts: SpawnOptions,
-  buildArgs: (opts: SpawnOptions) => string[],
+  buildArgs: (opts: SpawnOptions, imagePaths?: string[]) => string[],
   getEnv: EnvProvider = defaultEnv,
 ): AgentProcess {
   const eventListeners = new Set<(ev: StreamEventPayload) => void>();
@@ -403,18 +421,13 @@ export function spawnCodexProcess(
     };
 
     try {
-      const args = buildArgs({ ...opts, conversationId: sessionId });
+      let imagePaths: string[] = [];
       if (images && images.length > 0) {
         const saved = saveImagesToTmp(images);
         tmpDir = saved.dir;
-        const imgFlags = saved.paths.flatMap((p) => ['-i', p]);
-        if (sessionId) {
-          // Insert `-i <file>` before the trailing positional `<SESSION_ID>`.
-          args.splice(Math.max(0, args.length - 1), 0, ...imgFlags);
-        } else {
-          args.push(...imgFlags);
-        }
+        imagePaths = saved.paths;
       }
+      const args = buildArgs({ ...opts, conversationId: sessionId }, imagePaths);
       args.push('-');
       child = spawn(binary, args, {
         cwd: opts.cwd,

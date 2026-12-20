@@ -91,7 +91,7 @@ export function saveConfigAtomic(configPath: string, config: DaemonConfig): void
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   const tmpPath = path.join(dir, `.${path.basename(configPath)}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`);
   try {
-    fs.writeFileSync(tmpPath, JSON.stringify(config, null, 2) + '\n', { mode: 0o600 });
+    fs.writeFileSync(tmpPath, JSON.stringify(config, null, 2) + '\n', { mode: 0o600, flag: 'wx' });
     fs.renameSync(tmpPath, configPath);
   } catch (err) {
     try {

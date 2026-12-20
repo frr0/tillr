@@ -7,6 +7,7 @@ import { CodexAdapter } from '../src/adapters/codexAdapter.js';
 import { isAgentType } from '../src/agents.js';
 import { CODEX_CURATED_MODELS, ModelService } from '../src/models.js';
 import { listCodexConversations, readCodexConversation } from '../src/history/codexHistory.js';
+import { isValidConversationId } from '../src/history/agyHistory.js';
 import { listExtensions, toggleExtension } from '../src/extensions.js';
 
 let tmp: string;
@@ -91,20 +92,42 @@ describe('CodexAdapter', () => {
     expect(isAgentType('codex')).toBe(true);
   });
 
-  it('builds first-turn and resume args accurately', () => {
+  it('builds first-turn and resume args accurately with `--` before positionals', () => {
     const adapter = new CodexAdapter();
     expect(adapter.buildArgs({ cwd: '/work' })).toEqual([
-      'exec', '--json', '--skip-git-repo-check', '--color', 'never', '-C', '/work', '-s', 'workspace-write',
+      'exec', '--json', '--skip-git-repo-check', '--color', 'never', '-C', '/work', '-s', 'workspace-write', '--',
     ]);
     expect(adapter.buildArgs({ cwd: '/work', model: 'gpt-5.3-codex', permissionMode: 'bypassPermissions' })).toEqual([
-      'exec', '--json', '--skip-git-repo-check', '--color', 'never', '-m', 'gpt-5.3-codex', '-C', '/work', '-s', 'danger-full-access',
+      'exec', '--json', '--skip-git-repo-check', '--color', 'never', '-m', 'gpt-5.3-codex', '-C', '/work', '-s', 'danger-full-access', '--',
     ]);
     expect(adapter.buildArgs({ cwd: '/work', permissionMode: 'plan' })).toEqual([
-      'exec', '--json', '--skip-git-repo-check', '--color', 'never', '-C', '/work', '-s', 'read-only',
+      'exec', '--json', '--skip-git-repo-check', '--color', 'never', '-C', '/work', '-s', 'read-only', '--',
     ]);
     expect(adapter.buildArgs({ cwd: '/work', model: 'gpt-5.4', conversationId: 'thr_1' })).toEqual([
-      'exec', 'resume', '--json', '--skip-git-repo-check', '-m', 'gpt-5.4', 'thr_1',
+      'exec', 'resume', '--json', '--skip-git-repo-check', '-m', 'gpt-5.4', '--', 'thr_1',
     ]);
+  });
+
+  it('places -i image flags before `--` on both first-turn and resume', () => {
+    const adapter = new CodexAdapter();
+    expect(adapter.buildArgs({ cwd: '/work' }, ['/tmp/a.png', '/tmp/b.jpg'])).toEqual([
+      'exec', '--json', '--skip-git-repo-check', '--color', 'never', '-C', '/work', '-s', 'workspace-write',
+      '-i', '/tmp/a.png', '-i', '/tmp/b.jpg', '--',
+    ]);
+    expect(adapter.buildArgs({ cwd: '/work', model: 'gpt-5.4', conversationId: 'thr_1' }, ['/tmp/a.png'])).toEqual([
+      'exec', 'resume', '--json', '--skip-git-repo-check', '-m', 'gpt-5.4', '-i', '/tmp/a.png', '--', 'thr_1',
+    ]);
+  });
+
+  it('rejects leading-dash or control-char conversationId and model', () => {
+    const adapter = new CodexAdapter();
+    expect(() => adapter.buildArgs({ cwd: '/work', model: '-c=bad' })).toThrow(/model/i);
+    expect(() => adapter.buildArgs({ cwd: '/work', model: 'gpt 5' })).toThrow(/model/i);
+    expect(() => adapter.buildArgs({ cwd: '/work', conversationId: '--last' })).toThrow(/conversationId/i);
+    expect(() => adapter.buildArgs({ cwd: '/work', conversationId: 'thr\n1' })).toThrow(/conversationId/i);
+    expect(isValidConversationId('--last')).toBe(false);
+    expect(isValidConversationId('-x')).toBe(false);
+    expect(isValidConversationId('thr_1')).toBe(true);
   });
 
   it('parses Codex JSONL items, deduplicates deltas, and injects OPENAI_API_KEY', async () => {
@@ -159,7 +182,7 @@ describe('CodexAdapter', () => {
     const metaText = second.filter((e) => e.type === 'text_delta').pop() as { text: string };
     const payload = JSON.parse(metaText.text.trim());
     expect(payload.argv.slice(0, 4)).toEqual(['exec', 'resume', '--json', '--skip-git-repo-check']);
-    expect(payload.argv.slice(-2)).toEqual(['thr_fake_123', '-']);
+    expect(payload.argv.slice(-3)).toEqual(['--', 'thr_fake_123', '-']);
     expect(payload.prompt).toBe('second');
   });
 

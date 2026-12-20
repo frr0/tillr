@@ -273,6 +273,77 @@ describe('SetupScreen', () => {
     expect(JSON.parse(String(deleteCall[1]?.body))).toEqual({ apiKey: null });
   });
 
+  it('ignores a stale getProviderKeys response resolving after setProviderKey', async () => {
+    let resolveStaleGet!: (res: Response) => void;
+    const staleKeys = makeInitialKeys();
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith('/api/health')) {
+        return new Response(JSON.stringify({ ok: true, version: '0.1.0', projectsRoot: '/tmp' }), {
+          status: 200,
+        });
+      }
+      if (url.endsWith('/api/providers/keys') && (!init?.method || init.method === 'GET')) {
+        return new Promise<Response>((resolve) => {
+          resolveStaleGet = resolve;
+        });
+      }
+      if (url.endsWith('/api/providers/keys/codex') && init?.method === 'PUT') {
+        const updated = staleKeys.map((k) =>
+          k.agent === 'codex'
+            ? {
+                ...k,
+                configured: true,
+                source: 'config' as const,
+                maskedKey: 'sk-new…5678',
+              }
+            : k,
+        );
+        return new Response(JSON.stringify({ keys: updated }), { status: 200 });
+      }
+      if (url.includes('/api/quota')) {
+        return new Response(JSON.stringify(sampleQuota), { status: 200 });
+      }
+      const modelsMatch =
+        /\/api\/agents\/([^/?]+)\/models/.exec(url) ?? /\/api\/models\?agent=([^&]+)/.exec(url);
+      if (modelsMatch) {
+        const agent = modelsMatch[1];
+        return new Response(JSON.stringify(sampleModels[agent] ?? { agent, models: [] }), {
+          status: 200,
+        });
+      }
+      return new Response('{}', { status: 404 });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(
+      <SetupScreen initialConfig={connectedConfig} onConnected={() => {}} onClose={() => {}} />,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Modelli' }));
+    const codexCard = await screen.findByTestId('provider-card-codex');
+
+    fireEvent.click(within(codexCard).getByRole('button', { name: 'Aggiungi API key' }));
+    const input = within(codexCard).getByLabelText('Codex API key');
+    fireEvent.change(input, { target: { value: 'sk-newkey5678' } });
+    fireEvent.click(within(codexCard).getByRole('button', { name: 'Salva' }));
+
+    await waitFor(() => {
+      expect(within(codexCard).getByTestId('provider-key-status-codex')).toHaveTextContent(
+        'API Key: sk-new…5678',
+      );
+    });
+
+    // Now resolve the older in-flight GET with the pre-save state.
+    resolveStaleGet(new Response(JSON.stringify({ keys: staleKeys }), { status: 200 }));
+    await Promise.resolve();
+
+    expect(within(codexCard).getByTestId('provider-key-status-codex')).toHaveTextContent(
+      'API Key: sk-new…5678',
+    );
+  });
+
   it('shows offline fallback in Modelli when not connected', () => {
     render(<SetupScreen initialConfig={null} onConnected={() => {}} />);
 
