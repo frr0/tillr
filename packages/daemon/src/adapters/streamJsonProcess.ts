@@ -44,6 +44,12 @@ function extractQuestionOptions(name: string, input: unknown): QuestionOption[] 
   return options.length > 0 ? options : null;
 }
 
+/**
+ * Claude queues a new turn right after a background agent ends. Wait this long for it to start
+ * before treating the session as finished.
+ */
+const AGENT_WAKE_GRACE_MS = 3000;
+
 const AGY_CLI_SLASH_CMD = /^\/(usage|models|agents|help|changelog)(\s.*)?$/i;
 
 export function spawnStreamJsonProcess(
@@ -77,6 +83,13 @@ export function spawnStreamJsonProcess(
   let turnUsage: string | undefined;
   let pendingTurnEnd: Promise<void> | null = null;
 
+  // Claude ends its turn (`result`) while background agents are still working, then starts another
+  // one when they report. The held turn_complete is sent only once no agent work is left.
+  let runningAgents = 0;
+  let agentReportPending = false;
+  let heldTurnComplete: StreamEventPayload | null = null;
+  let wakeTimer: NodeJS.Timeout | null = null;
+
   const emittedAgyTools = new Set<string>();
 
   const emit = (ev: StreamEventPayload) => {
@@ -92,6 +105,38 @@ export function spawnStreamJsonProcess(
     lastTextTrailingNewlines = 0;
     emittedThinkingInTurn = false;
     thinkingBlockBoundary = false;
+  };
+
+  const clearWakeTimer = () => {
+    if (wakeTimer) clearTimeout(wakeTimer);
+    wakeTimer = null;
+  };
+
+  const discardHeldTurn = () => {
+    clearWakeTimer();
+    heldTurnComplete = null;
+  };
+
+  const releaseHeldTurn = () => {
+    const ev = heldTurnComplete;
+    discardHeldTurn();
+    agentReportPending = false;
+    if (!ev) return;
+    resetTurnTextState();
+    emit(ev);
+  };
+
+  /** Releases the held turn_complete if no agent is running and Claude does not resume shortly. */
+  const scheduleHeldTurnRelease = () => {
+    clearWakeTimer();
+    if (heldTurnComplete && runningAgents === 0) {
+      wakeTimer = setTimeout(releaseHeldTurn, AGENT_WAKE_GRACE_MS);
+    }
+  };
+
+  const onClaudeTurnStart = () => {
+    discardHeldTurn();
+    agentReportPending = false;
   };
 
   const emitClaudeText = (text: string) => {
@@ -273,6 +318,19 @@ export function spawnStreamJsonProcess(
       return;
     }
 
+    if (type === 'system' && obj.subtype === 'background_tasks_changed') {
+      // Background shells are ignored: a dev server may never end.
+      const agents = Array.isArray(obj.tasks)
+        ? obj.tasks.filter((t) => t?.task_type === 'local_agent').length
+        : 0;
+      if (agents < runningAgents) agentReportPending = true;
+      runningAgents = agents;
+      scheduleHeldTurnRelease();
+      return;
+    }
+
+    if (type === 'system' && obj.subtype === 'init') onClaudeTurnStart();
+
     if (type === 'system' && (obj.subtype === 'init' || typeof obj.session_id === 'string')) {
       const sid = String(obj.session_id ?? obj.conversation_id ?? '');
       if (sid) {
@@ -281,6 +339,12 @@ export function spawnStreamJsonProcess(
       return;
     }
 
+    // Subagent messages carry parent_tool_use_id. Only their tool calls are shown: their text is
+    // addressed to the main agent, and must not touch the text state of the main thread.
+    const fromSubagent = Boolean(obj.parent_tool_use_id);
+
+    if (type === 'stream_event' && fromSubagent) return;
+
     if (type === 'stream_event' && obj.event && typeof obj.event === 'object') {
       const inner = obj.event as Record<string, unknown>;
       if (inner.type === 'message_start') {
@@ -288,9 +352,9 @@ export function spawnStreamJsonProcess(
         sawThinkingDelta = false;
         if (emittedTextInTurn) textBlockBoundary = true;
         if (emittedThinkingInTurn) thinkingBlockBoundary = true;
-        // Claude can start a turn on its own (e.g. when a background task ends). Subagent messages
-        // carry parent_tool_use_id and have no `result` of their own, so they do not count.
-        if (!obj.parent_tool_use_id) emit({ type: 'status_change', status: 'running' });
+        // Claude can start a turn on its own (e.g. when a background task ends).
+        discardHeldTurn();
+        emit({ type: 'status_change', status: 'running' });
         return;
       }
       if (inner.type === 'content_block_start' && inner.content_block && typeof inner.content_block === 'object') {
@@ -323,6 +387,7 @@ export function spawnStreamJsonProcess(
       const content = msg.content;
       if (Array.isArray(content)) {
         for (const block of content as Record<string, unknown>[]) {
+          if (fromSubagent && block.type !== 'tool_use') continue;
           if (block.type === 'text' && typeof block.text === 'string' && !sawTextDelta) {
             emitClaudeText(block.text);
             textBlockBoundary = true;
@@ -342,6 +407,7 @@ export function spawnStreamJsonProcess(
           }
         }
       }
+      if (fromSubagent) return;
       sawTextDelta = false;
       sawThinkingDelta = false;
       if (emittedTextInTurn) textBlockBoundary = true;
@@ -367,7 +433,6 @@ export function spawnStreamJsonProcess(
     }
 
     if (type === 'result') {
-      resetTurnTextState();
       const convId =
         typeof obj.session_id === 'string'
           ? obj.session_id
@@ -380,13 +445,20 @@ export function spawnStreamJsonProcess(
           message: typeof obj.result === 'string' ? obj.result : 'Agent turn failed',
         });
       }
-      emit({
+      heldTurnComplete = {
         type: 'turn_complete',
         conversationId: convId,
         costUsd: typeof obj.total_cost_usd === 'number' ? obj.total_cost_usd : undefined,
         ...(turnUsage ? { usage: turnUsage } : {}),
-      });
+      };
       turnUsage = undefined;
+      if (runningAgents > 0 || agentReportPending) {
+        sawTextDelta = false;
+        sawThinkingDelta = false;
+        scheduleHeldTurnRelease();
+      } else {
+        releaseHeldTurn();
+      }
     }
   };
 
@@ -425,6 +497,7 @@ export function spawnStreamJsonProcess(
   child.on('close', (code, signal) => {
     closed = true;
     processLines(splitter.flush());
+    releaseHeldTurn();
     if (code && code !== 0 && !sawError) {
       const msg = stderrBuf.trim() || `${binary} exited with code ${code}`;
       emit({ type: 'error', message: msg });
@@ -480,6 +553,7 @@ export function spawnStreamJsonProcess(
       lastUserText = text;
       turnStartMs = Date.now();
       turnUsage = undefined;
+      discardHeldTurn();
       resetTurnTextState();
       if (protocol === 'agy' && (!images || images.length === 0) && AGY_CLI_SLASH_CMD.test(text.trim())) {
         runAgyOneShotSlash(text.trim());
