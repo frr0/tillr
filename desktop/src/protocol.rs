@@ -336,6 +336,35 @@ pub enum StreamEventPayload {
     /// Full list of subagents, replacing the previous one; empty clears it.
     #[serde(rename = "subagents_updated")]
     SubagentsUpdated { subagents: Vec<SubagentInfo> },
+    /// The running turn ended without completing; cleared by the next `user_message`.
+    #[serde(rename = "turn_interrupted")]
+    TurnInterrupted {
+        reason: InterruptionReason,
+        at: String,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InterruptionReason {
+    ProcessExit,
+    DaemonRestart,
+}
+
+impl InterruptionReason {
+    pub fn explanation(self) -> &'static str {
+        match self {
+            InterruptionReason::ProcessExit => "The agent process stopped before finishing.",
+            InterruptionReason::DaemonRestart => "The daemon restarted before the agent finished.",
+        }
+    }
+}
+
+/// A turn that was cut off because the agent process died or the daemon restarted.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TurnInterruption {
+    pub reason: InterruptionReason,
+    pub at: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -382,6 +411,9 @@ pub struct CreateSessionResponse {
     pub latest_seq: Option<u64>,
     #[serde(default)]
     pub resume_from_seq: Option<u64>,
+    /// Set when the last turn of this conversation was cut off and no newer turn started.
+    #[serde(default)]
+    pub interrupted: Option<TurnInterruption>,
     #[serde(default)]
     pub model: Option<String>,
     #[serde(default)]
@@ -685,6 +717,27 @@ pub struct OpenObsidianResponse {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn turn_interrupted_event_and_session_response_parse() {
+        let json = r#"{"seq":9,"timestamp":"t","event":{"type":"turn_interrupted","reason":"daemon_restart","at":"2026-01-01T00:00:00Z"}}"#;
+        let ev: SequencedEvent = serde_json::from_str(json).unwrap();
+        match ev.event {
+            StreamEventPayload::TurnInterrupted { reason, at } => {
+                assert_eq!(reason, InterruptionReason::DaemonRestart);
+                assert_eq!(at, "2026-01-01T00:00:00Z");
+            }
+            other => panic!("unexpected event {other:?}"),
+        }
+        let resp: CreateSessionResponse = serde_json::from_str(
+            r#"{"sessionId":"s","agent":"claude","cwd":"/","status":"idle","interrupted":{"reason":"process_exit","at":"x"}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            resp.interrupted.unwrap().reason,
+            InterruptionReason::ProcessExit
+        );
+    }
+
     #[test]
     fn subagents_updated_event_parses_with_and_without_optionals() {
         let json = r#"{"seq":3,"timestamp":"t","event":{"type":"subagents_updated","subagents":[

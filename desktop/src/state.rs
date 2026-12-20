@@ -304,6 +304,9 @@ pub fn toggle_mcp_id(
     next
 }
 
+pub const RESUME_PROMPT: &str = "Continue from where you left off.";
+const MAX_REOPEN_ATTEMPTS: u32 = 5;
+
 #[derive(Debug, Clone)]
 pub struct ActiveSession {
     pub session_id: String,
@@ -541,6 +544,10 @@ pub enum AppAction {
     MessageSent(Result<(), String>),
     SessionUpdated(Result<SessionSettingsResponse, String>),
     TurnCancelled(Result<bool, String>),
+    /// Retry opening a chat the daemon forgot (restart), once the daemon may be back.
+    RetryReopen {
+        req_id: u64,
+    },
     ModelsLoaded(Result<ModelsResponse, String>),
     NotificationEvent(NotificationStreamEvent),
     ObsidianOpened {
@@ -641,6 +648,12 @@ pub struct HelmApp {
     pub pending_images: Vec<(ImageAttachment, usize)>,
     pub pending_initial_message: Option<(String, Vec<(ImageAttachment, usize)>)>,
     pub queued_messages: Vec<QueuedMessage>,
+    /// Set while the open chat's last turn was cut off; shown as a notice above the composer.
+    pub interrupted: Option<TurnInterruption>,
+    /// Notice taken by a send, put back if that send fails.
+    interrupted_before_send: Option<TurnInterruption>,
+    /// Chat being reopened after the daemon lost its session, with the attempts made so far.
+    lost_reopen: Option<(ConversationSummary, u32)>,
     /// Background subagents of the active chat (replaced wholesale by `subagents_updated`).
     pub subagents: Vec<SubagentInfo>,
     pub queued_by_conv: HashMap<String, Vec<QueuedMessage>>,
@@ -737,6 +750,9 @@ impl HelmApp {
             pending_images: Vec::new(),
             pending_initial_message: None,
             queued_messages: Vec::new(),
+            interrupted: None,
+            interrupted_before_send: None,
+            lost_reopen: None,
             subagents: Vec::new(),
             queued_by_conv: HashMap::new(),
             last_dispatched_queued: None,
@@ -1251,6 +1267,9 @@ impl HelmApp {
             handle.abort();
         }
         self.active_session = None;
+        self.interrupted = None;
+        self.interrupted_before_send = None;
+        self.lost_reopen = None;
         self.opening_session = true;
         self.pending_initial_message = None;
         self.queued_messages = self.queued_by_conv.remove(&conv.id).unwrap_or_default();
@@ -1369,6 +1388,9 @@ impl HelmApp {
             handle.abort();
         }
         self.active_session = None;
+        self.interrupted = None;
+        self.interrupted_before_send = None;
+        self.lost_reopen = None;
         self.opening_session = true;
         self.queued_messages.clear();
         self.subagents.clear();
@@ -1446,6 +1468,9 @@ impl HelmApp {
             handle.abort();
         }
         self.active_session = None;
+        self.interrupted = None;
+        self.interrupted_before_send = None;
+        self.lost_reopen = None;
         self.pending_initial_message = None;
         self.queued_messages.clear();
         self.subagents.clear();
@@ -2074,6 +2099,7 @@ impl HelmApp {
         });
         self.start_new_assistant = true;
         session.status = SessionStatus::Running;
+        self.interrupted_before_send = self.interrupted.take();
         self.scroll_to_bottom = true;
         self.status_text = "Agent running...".to_string();
 
@@ -2088,6 +2114,37 @@ impl HelmApp {
                 .map_err(|e| e.to_string());
             Self::send_action(&tx, &repaint, AppAction::MessageSent(res));
         });
+    }
+
+    /// Asks the agent to carry on after an interrupted turn. The composer draft is left alone.
+    pub fn resume_interrupted(&mut self) {
+        let idle = self
+            .active_session
+            .as_ref()
+            .is_some_and(|s| s.status == SessionStatus::Idle);
+        if self.interrupted.is_none() || !idle || self.opening_session {
+            return;
+        }
+        self.send_text_and_images(RESUME_PROMPT.to_string(), None);
+    }
+
+    /// Schedules another attempt to reopen a chat lost to a daemon restart, if attempts are left.
+    fn schedule_reopen_retry(&mut self) -> bool {
+        let Some((summary, attempt)) = self.lost_reopen.take() else {
+            return false;
+        };
+        if attempt >= MAX_REOPEN_ATTEMPTS {
+            return false;
+        }
+        self.lost_reopen = Some((summary, attempt + 1));
+        let req_id = self.open_req_id;
+        let tx = self.action_tx.clone();
+        let repaint = self.repaint_ctx.clone();
+        self.rt.spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(1500 * u64::from(attempt))).await;
+            Self::send_action(&tx, &repaint, AppAction::RetryReopen { req_id });
+        });
+        true
     }
 
     pub fn cancel_active_turn(&mut self) {
@@ -2588,6 +2645,9 @@ impl HelmApp {
                             .map(QueuedMessage::from_item)
                             .collect();
                         self.subagents = resp.subagents.unwrap_or_default();
+                        self.interrupted = resp.interrupted;
+                        self.interrupted_before_send = None;
+                        self.lost_reopen = None;
                         self.connect_stream(session_id, since_seq);
                         self.status_text = "Ready".to_string();
                         if let Some((text, raw_images)) = self.pending_initial_message.take() {
@@ -2605,6 +2665,10 @@ impl HelmApp {
                         }
                     }
                     Err(err) => {
+                        if self.schedule_reopen_retry() {
+                            self.status_text = format!("Reconnecting to daemon... ({err})");
+                            return;
+                        }
                         if let Some((text, raw_images)) = self.pending_initial_message.take() {
                             if self.composer.is_empty() {
                                 self.composer = text;
@@ -2617,7 +2681,19 @@ impl HelmApp {
                     }
                 }
             }
+            AppAction::RetryReopen { req_id } => {
+                if req_id == self.open_req_id
+                    && self.active_session.is_none()
+                    && !self.opening_session
+                    && let Some((summary, attempt)) = self.lost_reopen.take()
+                {
+                    // open_conversation resets the chat state, so the retry bookkeeping is put back.
+                    self.open_conversation(&summary);
+                    self.lost_reopen = Some((summary, attempt));
+                }
+            }
             AppAction::MessageSent(Ok(())) => {
+                self.interrupted_before_send = None;
                 self.last_dispatched_queued = None;
                 self.status_text = "Agent running...".to_string();
             }
@@ -2628,6 +2704,7 @@ impl HelmApp {
                 let is_stale_session =
                     err.contains("404") || err.to_lowercase().contains("session not found");
                 if is_stale_session {
+                    self.interrupted_before_send = None;
                     self.last_dispatched_queued = None;
                     // Daemon restarted while chat was open: pop optimistic bubble and auto-reopen
                     let retry_msg = if self
@@ -2680,6 +2757,10 @@ impl HelmApp {
                         self.messages.pop();
                     }
                     self.queued_messages.insert(0, failed);
+                }
+                // No new turn started, so the chat is still cut off.
+                if let Some(notice) = self.interrupted_before_send.take() {
+                    self.interrupted = Some(notice);
                 }
                 self.status_text = format!("Send failed: {err}");
             }
@@ -2868,6 +2949,20 @@ impl HelmApp {
                 if let StreamEventPayload::SubagentsUpdated { ref subagents } = event.event {
                     self.subagents = subagents.clone();
                 }
+                // Events replay in order, so a later turn always clears an older notice.
+                match event.event {
+                    StreamEventPayload::TurnInterrupted { reason, ref at } => {
+                        self.interrupted = Some(TurnInterruption {
+                            reason,
+                            at: at.clone(),
+                        });
+                    }
+                    StreamEventPayload::UserMessage { .. }
+                    | StreamEventPayload::StatusChange {
+                        status: SessionStatus::Running,
+                    } => self.interrupted = None,
+                    _ => {}
+                }
                 let refresh_convs = apply_stream_event(
                     &mut self.messages,
                     self.active_session.as_mut(),
@@ -2905,9 +3000,33 @@ impl HelmApp {
                     }
                     settle_running_tool_calls(&mut self.messages, ToolStatus::Done);
                     self.subagents.clear();
+                    self.reopen_lost_session();
                 }
             }
         }
+    }
+
+    /// The daemon forgot the session (restart): open the conversation again so the interrupted
+    /// notice shows up without waiting for a send. Retried while the daemon comes back.
+    fn reopen_lost_session(&mut self) {
+        let Some(s) = self.active_session.clone() else {
+            return;
+        };
+        let Some(conversation_id) = s.conversation_id else {
+            return;
+        };
+        let summary = ConversationSummary {
+            id: conversation_id,
+            agent: s.agent,
+            title: s.title,
+            cwd: s.cwd,
+            updated_at: String::new(),
+            running: false,
+            running_subagents: 0,
+        };
+        self.open_conversation(&summary);
+        self.lost_reopen = Some((summary, 1));
+        self.status_text = "Daemon restarted — reconnecting session...".to_string();
     }
 
     fn is_active_session(&self, session_id: &str) -> bool {
@@ -3276,6 +3395,14 @@ pub fn apply_stream_event(
             if *status == SessionStatus::Idle {
                 settle_running_tool_calls(messages, ToolStatus::Done);
             }
+            false
+        }
+        StreamEventPayload::TurnInterrupted { .. } => {
+            if let Some(s) = session {
+                s.status = SessionStatus::Idle;
+            }
+            settle_running_tool_calls(messages, ToolStatus::Done);
+            *start_new_assistant = true;
             false
         }
         StreamEventPayload::QueueUpdated { .. } | StreamEventPayload::SubagentsUpdated { .. } => {
@@ -4562,6 +4689,183 @@ mod tests {
         send(&mut app, 6, vec![sub("e", SubagentStatus::Running)]);
         app.new_chat_here();
         assert!(app.subagents.is_empty());
+    }
+
+    fn interrupted_test_app(conversation_id: Option<&str>) -> HelmApp {
+        let cfg = crate::config::AppConfig {
+            base_url: "http://127.0.0.1:1".into(),
+            auth_token: "test".into(),
+            projects_root: Some("/home/francesco/Progetti".into()),
+        };
+        let client = DaemonClient::new(&cfg).unwrap();
+        let mut app = HelmApp::new(
+            tokio::runtime::Handle::current(),
+            client,
+            "/home/francesco/Progetti/shellgui".into(),
+            Some("/home/francesco/Progetti".into()),
+            None,
+        );
+        app.active_session = Some(ActiveSession {
+            session_id: "s1".into(),
+            agent: AgentType::Claude,
+            cwd: "/home/francesco/Progetti/shellgui".into(),
+            conversation_id: conversation_id.map(str::to_string),
+            title: "Test".into(),
+            status: SessionStatus::Running,
+            model: None,
+            chrome: false,
+            effort: None,
+            disable_skills: false,
+            safe_mode: false,
+            enabled_mcps: None,
+            last_seq: 1,
+            resume_user_seq: None,
+        });
+        app
+    }
+
+    fn push_event(app: &mut HelmApp, seq: u64, event: StreamEventPayload) {
+        app.handle_stream_signal(StreamSignal::Event {
+            session_id: "s1".into(),
+            event: SequencedEvent {
+                seq,
+                timestamp: String::new(),
+                event,
+            },
+        });
+    }
+
+    fn interruption_event() -> StreamEventPayload {
+        StreamEventPayload::TurnInterrupted {
+            reason: InterruptionReason::ProcessExit,
+            at: "2026-01-01T00:00:00Z".into(),
+        }
+    }
+
+    #[tokio::test]
+    async fn interrupted_event_sets_the_notice_and_a_new_turn_clears_it() {
+        let mut app = interrupted_test_app(None);
+        push_event(
+            &mut app,
+            2,
+            StreamEventPayload::StatusChange {
+                status: SessionStatus::Idle,
+            },
+        );
+        push_event(&mut app, 3, interruption_event());
+        assert_eq!(
+            app.interrupted.as_ref().map(|i| i.reason),
+            Some(InterruptionReason::ProcessExit)
+        );
+        assert_eq!(
+            app.active_session.as_ref().unwrap().status,
+            SessionStatus::Idle
+        );
+        // A replayed stale event followed by a newer turn must not leave a notice behind.
+        push_event(
+            &mut app,
+            4,
+            StreamEventPayload::UserMessage {
+                text: "go".into(),
+                images: None,
+            },
+        );
+        assert!(app.interrupted.is_none());
+        push_event(&mut app, 5, interruption_event());
+        push_event(
+            &mut app,
+            6,
+            StreamEventPayload::StatusChange {
+                status: SessionStatus::Running,
+            },
+        );
+        assert!(app.interrupted.is_none());
+    }
+
+    #[tokio::test]
+    async fn resume_sends_continue_keeps_draft_and_ignores_repeats() {
+        let mut app = interrupted_test_app(None);
+        app.active_session.as_mut().unwrap().status = SessionStatus::Idle;
+        app.interrupted = Some(TurnInterruption {
+            reason: InterruptionReason::DaemonRestart,
+            at: "x".into(),
+        });
+        app.composer = "my draft".into();
+        app.resume_interrupted();
+        app.resume_interrupted();
+        assert_eq!(app.composer, "my draft");
+        assert!(app.interrupted.is_none());
+        let users: Vec<_> = app
+            .messages
+            .iter()
+            .filter(|m| m.role == MessageRole::User)
+            .collect();
+        assert_eq!(users.len(), 1);
+        assert_eq!(users[0].text, RESUME_PROMPT);
+        assert_eq!(
+            app.active_session.as_ref().unwrap().status,
+            SessionStatus::Running
+        );
+    }
+
+    #[tokio::test]
+    async fn failed_send_brings_the_notice_back() {
+        let mut app = interrupted_test_app(None);
+        app.active_session.as_mut().unwrap().status = SessionStatus::Idle;
+        app.interrupted = Some(TurnInterruption {
+            reason: InterruptionReason::ProcessExit,
+            at: "x".into(),
+        });
+        app.resume_interrupted();
+        assert!(app.interrupted.is_none());
+        app.handle_action(AppAction::MessageSent(Err("connection refused".into())));
+        assert!(app.interrupted.is_some());
+        app.resume_interrupted();
+        app.handle_action(AppAction::MessageSent(Ok(())));
+        assert!(app.interrupted.is_none());
+    }
+
+    #[tokio::test]
+    async fn lost_session_reopens_the_conversation_and_retries_a_bounded_number_of_times() {
+        let mut app = interrupted_test_app(Some("conv-1"));
+        app.handle_stream_signal(StreamSignal::Disconnected {
+            session_id: "s1".into(),
+            reason: "session not found".into(),
+        });
+        assert!(app.opening_session);
+        assert!(app.active_session.is_none());
+        let mut attempts = 1;
+        while app.schedule_reopen_retry() {
+            attempts += 1;
+        }
+        assert_eq!(attempts, MAX_REOPEN_ATTEMPTS);
+        // Giving up leaves nothing to retry.
+        assert!(app.lost_reopen.is_none());
+    }
+
+    #[tokio::test]
+    async fn reopened_session_response_carries_the_notice() {
+        let mut app = interrupted_test_app(Some("conv-1"));
+        app.handle_stream_signal(StreamSignal::Disconnected {
+            session_id: "s1".into(),
+            reason: "session not found".into(),
+        });
+        let req_id = app.open_req_id;
+        app.handle_action(AppAction::SessionCreated {
+            req_id,
+            title: "Test".into(),
+            result: Ok(
+                serde_json::from_str(
+                    r#"{"sessionId":"s2","agent":"claude","cwd":"/tmp","conversationId":"conv-1","status":"idle","interrupted":{"reason":"daemon_restart","at":"x"}}"#,
+                )
+                .unwrap(),
+            ),
+        });
+        assert_eq!(
+            app.interrupted.as_ref().map(|i| i.reason),
+            Some(InterruptionReason::DaemonRestart)
+        );
+        assert!(app.lost_reopen.is_none());
     }
 
     #[tokio::test]
