@@ -229,7 +229,7 @@ export function ChatsDrawer({
           </div>
         )}
 
-        <div className="flex-1 overflow-y-auto px-2.5 pt-1 pb-4 space-y-1.5">
+        <div className="flex-1 overflow-y-auto px-2.5 pt-1 pb-4 space-y-0.5">
           {visible.length === 0 ? (
             <div className="text-center py-14 px-3 space-y-1.5">
               <p className="text-zinc-400 text-xs font-medium">
@@ -242,56 +242,65 @@ export function ChatsDrawer({
           ) : (
             visible.map((conv) => {
               const isActive = Boolean(activeConversationId && activeConversationId === conv.id);
+              const projectName = conv.cwd ? projectNameFromCwd(conv.cwd) : '';
+              const letter = (projectName.match(/[\p{L}\p{N}]/u)?.[0] ?? '?').toUpperCase();
+              const relTime = formatRelativeTime(conv.updatedAt);
+              const details = [agentMeta(conv.agent).label, projectName, relTime]
+                .filter(Boolean)
+                .join(' \u00b7 ');
+              const descId = `chat-row-desc-${conv.agent}-${conv.id}`;
               return (
                 <button
                   key={`${conv.agent}-${conv.id}`}
                   type="button"
+                  title={details}
+                  aria-describedby={descId}
                   onClick={() => {
                     onClose();
                     onOpenConversation(conv);
                   }}
-                  className={`w-full text-left rounded-2xl px-3.5 py-2.5 border transition-all space-y-1.5 active:scale-[0.985] ${
-                    isActive
-                      ? 'bg-[#d97757]/15 border-[#d97757]/45'
-                      : 'bg-[#22211f] hover:bg-[#292825] border-white/[0.05]'
+                  className={`w-full min-h-10 flex items-center gap-2.5 text-left rounded-lg px-2 py-1.5 transition-colors active:bg-white/[0.08] ${
+                    isActive ? 'bg-white/[0.09]' : 'hover:bg-white/[0.05]'
                   }`}
                 >
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-1.5 min-w-0">
-                      <span
-                        aria-label={conv.agent}
-                        title={agentMeta(conv.agent).label}
-                        className={`inline-flex items-center justify-center shrink-0 ${agentMeta(conv.agent).text}`}
-                      >
-                        <AgentIcon agent={conv.agent} className="w-3.5 h-3.5" />
-                      </span>
-                      <span className="inline-flex items-center gap-1 text-[11px] text-zinc-400 truncate">
-                        <Folder className="w-2.5 h-2.5 text-zinc-500 shrink-0" />
-                        <span className="truncate">{projectNameFromCwd(conv.cwd)}</span>
-                      </span>
-                    </div>
-                    <div className="flex items-center gap-1.5 shrink-0">
+                  <span
+                    aria-hidden="true"
+                    className="w-5 h-5 shrink-0 rounded-md bg-white/[0.08] text-[10px] font-semibold text-zinc-400 flex items-center justify-center"
+                  >
+                    {letter}
+                  </span>
+                  <span
+                    className={`flex-1 min-w-0 overflow-hidden whitespace-nowrap text-sm leading-snug ${
+                      isActive ? 'text-[#f4f3ee]' : 'text-zinc-300'
+                    }`}
+                    style={{
+                      WebkitMaskImage: 'linear-gradient(to right, #000 calc(100% - 28px), transparent)',
+                      maskImage: 'linear-gradient(to right, #000 calc(100% - 28px), transparent)',
+                    }}
+                  >
+                    {conv.title}
+                  </span>
+                  <span id={descId} className="sr-only">
+                    {details}
+                  </span>
+                  {(unreadConversationIds?.has(conv.id) || conv.running) && (
+                    <span className="flex items-center gap-1.5 shrink-0">
                       {unreadConversationIds?.has(conv.id) && (
                         <span
+                          role="img"
                           aria-label="Unread response"
-                          className="w-2 h-2 rounded-full bg-[#d97757] shadow-sm shadow-[#d97757]/60"
+                          className="w-2 h-2 rounded-full bg-[#d97757]"
                         />
                       )}
-                      {conv.running ? (
-                        <span className="inline-flex items-center gap-1 text-[10px] text-emerald-400 font-medium">
-                          <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
-                          Running
-                        </span>
-                      ) : (
-                        <span className="text-[10px] text-zinc-500">
-                          {formatRelativeTime(conv.updatedAt)}
-                        </span>
+                      {conv.running && (
+                        <span
+                          role="img"
+                          aria-label="Running"
+                          className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse"
+                        />
                       )}
-                    </div>
-                  </div>
-                  <p className="text-[13px] font-medium leading-snug text-[#f4f3ee] line-clamp-2">
-                    {conv.title}
-                  </p>
+                    </span>
+                  )}
                 </button>
               );
             })
