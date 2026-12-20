@@ -254,7 +254,7 @@ export function ChatSettingsBar({
       {projectName && (
         <span
           title={projectName}
-          className={`${CHIP} max-w-[9.5rem] min-w-0 shrink text-zinc-300`}
+          className={`${CHIP} max-w-[9.5rem] min-w-0 shrink text-zinc-300 overflow-hidden`}
         >
           <Folder className="w-3.5 h-3.5 text-amber-300/80 shrink-0" />
           <span className="truncate">{projectName}</span>
@@ -274,7 +274,7 @@ export function ChatSettingsBar({
         onClick={openModels}
         disabled={locked}
         aria-label={`Model: ${modelLabel}`}
-        className={`${CHIP} min-w-0 shrink max-w-[10.5rem] disabled:opacity-50 ${
+        className={`${CHIP} min-w-0 shrink max-w-[10.5rem] overflow-hidden disabled:opacity-50 ${
           model
             ? 'bg-white/[0.1] text-[#f4f4f5]'
             : 'text-zinc-400 hover:bg-white/[0.06] hover:text-zinc-100'

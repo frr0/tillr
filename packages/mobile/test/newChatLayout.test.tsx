@@ -144,6 +144,25 @@ describe('Composer footer', () => {
     const outer = screen.getByPlaceholderText('Message agent...').parentElement!.parentElement!;
     expect(outer).toContainElement(screen.getByTestId('f'));
     expect(outer.children[1]).toContainElement(screen.getByRole('button', { name: 'Attach image' }));
+
+    rerender(
+      <Composer
+        running={false}
+        onSend={() => {}}
+        onStop={() => {}}
+        footer={(attach) => (
+          <div data-testid="rp-footer">
+            <span data-testid="slot">{attach}</span>
+          </div>
+        )}
+      />,
+    );
+    const rpInputRow = screen.getByPlaceholderText('Message agent...').parentElement!;
+    const rpCard = rpInputRow.parentElement!;
+    const rpAttach = screen.getByRole('button', { name: 'Attach image' });
+    expect(rpInputRow).not.toContainElement(rpAttach);
+    expect(rpCard.children[1]).toContainElement(rpAttach);
+    expect(screen.getByTestId('slot')).toContainElement(rpAttach);
   });
 });
 

@@ -397,11 +397,13 @@ export function NewChatPage({
             preset !== 'full' ||
             (agent === 'claude' && (permissionMode !== 'auto' || chrome));
           const optionsTitle =
-            preset === 'full'
-              ? 'Launch options'
-              : preset === 'lite'
-                ? 'Launch options (Lite)'
-                : 'Launch options (Custom)';
+            preset === 'lite'
+              ? 'Launch options (Lite)'
+              : preset === 'custom'
+                ? 'Launch options (Custom)'
+                : hasOptionsOverride
+                  ? 'Launch options (customized)'
+                  : 'Launch options';
           return (
             <div className="flex flex-nowrap items-center gap-1 min-w-0">
               <button
@@ -414,7 +416,7 @@ export function NewChatPage({
                 }}
                 aria-label="Select project folder"
                 title={cwd ? shortenPath(cwd) : 'Select folder'}
-                className="min-w-0 shrink max-w-[9.5rem] h-9 inline-flex items-center gap-1 rounded-full px-2 text-xs font-medium text-zinc-300 hover:bg-white/[0.06] hover:text-zinc-100 transition-colors"
+                className="min-w-0 shrink max-w-[9.5rem] h-9 inline-flex items-center gap-1 rounded-full px-2 text-xs font-medium text-zinc-300 hover:bg-white/[0.06] hover:text-zinc-100 transition-colors overflow-hidden"
               >
                 <Folder className="w-3.5 h-3.5 text-amber-300/80 shrink-0" />
                 <span className="truncate">{folderNameFromPath(cwd)}</span>
@@ -437,7 +439,7 @@ export function NewChatPage({
                   type="button"
                   onClick={() => setActiveSheet('model')}
                   aria-label={`Model: ${selectedModelLabel}`}
-                  className={`${CHIP} min-w-0 shrink max-w-[10.5rem] ${
+                  className={`${CHIP} min-w-0 shrink max-w-[10.5rem] overflow-hidden ${
                     selectedModel
                       ? 'bg-white/[0.1] text-[#f4f4f5]'
                       : 'text-zinc-400 hover:bg-white/[0.06] hover:text-zinc-100'

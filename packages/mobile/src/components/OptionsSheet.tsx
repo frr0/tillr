@@ -214,7 +214,7 @@ export function OptionsContent({
         <span className="text-xs font-medium text-zinc-400">Preset</span>
         <div className="flex items-center gap-2">
           {preset === 'custom' && (
-            <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-zinc-200/15 border border-white/[0.2] text-zinc-200">
+            <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-violet-500/15 border border-violet-400/35 text-violet-200">
               Custom
             </span>
           )}

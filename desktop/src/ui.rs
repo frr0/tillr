@@ -3533,7 +3533,7 @@ const CHIP_COUNT: usize = 6;
 /// Behaviour of chip `idx` in the composer controls. On the home screen every
 /// chip is a menu; in an open chat the project folder and the agent are plain
 /// information, model and options are locked while a turn runs and the
-/// commands chip is always available.
+/// commands and attach chips are always available.
 fn composer_chip_kind(chat: bool, running: bool, idx: usize) -> ChipKind {
     if !chat {
         return ChipKind::Menu;
@@ -3562,7 +3562,7 @@ struct OptionsChipState {
     count: usize,
 }
 
-/// Folder / agent / model / options / commands controls shown inside the
+/// Folder / agent / model / options / commands / attach controls shown inside the
 /// composer card, on the home screen (`chat == false`, launch controls) and in
 /// an open chat (`chat == true`, controls of the active session). Chips are
 /// packed into as many rows as the card width requires.
@@ -7570,14 +7570,14 @@ fn draw_quick_command_tile(
                         .fill(if is_instant {
                             theme::EMERALD.gamma_multiply(0.16)
                         } else {
-                            theme::BG_BASE
+                            theme::SKY.gamma_multiply(0.16)
                         })
                         .stroke(Stroke::new(
                             1.0_f32,
                             if is_instant {
                                 theme::EMERALD.gamma_multiply(0.45)
                             } else {
-                                theme::BORDER
+                                theme::SKY.gamma_multiply(0.45)
                             },
                         ))
                         .corner_radius(CornerRadius::same(theme::RADIUS_PILL))
@@ -7589,7 +7589,7 @@ fn draw_quick_command_tile(
                                         if is_instant {
                                             theme::EMERALD_SOFT
                                         } else {
-                                            theme::TEXT_MUTED
+                                            theme::SKY
                                         },
                                     ),
                                 )
@@ -7877,12 +7877,12 @@ fn draw_session_mcps_section(
                                     .unwrap_or(egui::Rect::NOTHING),
                             );
                             let fill = if active {
-                                theme::BG_ELEVATED
+                                theme::VIOLET.gamma_multiply(0.20)
                             } else {
                                 Color32::TRANSPARENT
                             };
                             let text_col = if active {
-                                theme::TEXT_PRIMARY
+                                theme::VIOLET_SOFT
                             } else if hovered {
                                 theme::TEXT_BODY
                             } else {
@@ -7891,7 +7891,7 @@ fn draw_session_mcps_section(
                             let resp = egui::Frame::new()
                                 .fill(fill)
                                 .stroke(if active {
-                                    Stroke::new(1.0_f32, theme::BORDER_STRONG)
+                                    Stroke::new(1.0_f32, theme::VIOLET.gamma_multiply(0.55))
                                 } else {
                                     Stroke::NONE
                                 })
@@ -8790,7 +8790,7 @@ fn draw_settings_menu_card(ui: &mut Ui, section: SettingsSection) -> bool {
         .stroke(Stroke::new(
             1.0_f32,
             if hovered {
-                theme::EMERALD.gamma_multiply(0.45)
+                theme::BORDER_STRONG
             } else {
                 theme::BORDER
             },
