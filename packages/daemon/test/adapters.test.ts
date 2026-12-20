@@ -290,6 +290,125 @@ readline.createInterface({ input: process.stdin }).on('line', () => {
     ]);
   });
 
+  /** Spawns a fake Claude that writes `steps` ([delayMs, event]) after the first user message. */
+  async function playClaude(name: string, steps: [number, unknown][], exit = false) {
+    const fakeScript = path.join(tmpDir, name);
+    await fs.writeFile(
+      fakeScript,
+      `#!/usr/bin/env node
+import readline from 'node:readline';
+const steps = ${JSON.stringify(steps)};
+readline.createInterface({ input: process.stdin }).on('line', async () => {
+  for (const [ms, ev] of steps) {
+    if (ms) await new Promise((r) => setTimeout(r, ms));
+    process.stdout.write(JSON.stringify(ev) + '\\n');
+  }
+  ${exit ? 'process.exit(0);' : ''}
+});
+`,
+      { mode: 0o755 },
+    );
+    const proc = new ClaudeAdapter().spawn({ cwd: tmpDir, binary: fakeScript });
+    const events: StreamEventPayload[] = [];
+    const done = new Promise<void>((resolve) => {
+      proc.onEvent((ev) => {
+        events.push(ev);
+        if (ev.type === 'turn_complete') resolve();
+      });
+    });
+    proc.sendUserMessage('go');
+    try {
+      await done;
+    } finally {
+      proc.kill();
+    }
+    const text = events.map((e) => (e.type === 'text_delta' ? e.text : '')).join('');
+    return { events, text, completions: events.filter((e) => e.type === 'turn_complete').length };
+  }
+
+  const tasks = (...types: string[]) => ({
+    type: 'system',
+    subtype: 'background_tasks_changed',
+    tasks: types.map((task_type, i) => ({ task_id: `t${i}`, task_type })),
+  });
+  const say = (text: string, parent: string | null = null) => ({
+    type: 'assistant',
+    parent_tool_use_id: parent,
+    message: { content: [{ type: 'text', text }] },
+  });
+  const init = { type: 'system', subtype: 'init', session_id: 'c' };
+  const result = { type: 'result', subtype: 'success', session_id: 'c' };
+
+  it('completes the turn only after background agents have reported', async () => {
+    const { text, completions } = await playClaude('fake-claude-bg.mjs', [
+      [0, tasks('local_agent', 'local_agent')],
+      [0, say('Started.')],
+      [0, result],
+      [50, say('internal report', 'toolu_agent')],
+      [0, tasks('local_agent')],
+      [50, init],
+      [0, say('First done.')],
+      // The second agent ends during this turn: its report starts another one after `result`.
+      [0, tasks()],
+      [0, result],
+      [50, init],
+      [0, say('All done.')],
+      [0, result],
+    ]);
+    expect(completions).toBe(1);
+    expect(text).toBe('Started.\n\nFirst done.\n\nAll done.');
+  });
+
+  it('shows subagent tool calls without splitting the main text being streamed', async () => {
+    const delta = (text: string, parent: string | null = null) => ({
+      type: 'stream_event',
+      parent_tool_use_id: parent,
+      event: { type: 'content_block_delta', delta: { type: 'text_delta', text } },
+    });
+    const { events, text } = await playClaude('fake-claude-interleaved.mjs', [
+      [0, delta('Hel')],
+      [0, delta('hidden', 'toolu_agent')],
+      [
+        0,
+        {
+          type: 'assistant',
+          parent_tool_use_id: 'toolu_agent',
+          message: { content: [{ type: 'tool_use', id: 'sub', name: 'Bash', input: {} }] },
+        },
+      ],
+      [0, delta('lo')],
+      [0, say('Hello')],
+      [0, result],
+    ]);
+    expect(text).toBe('Hello');
+    expect(events.some((e) => e.type === 'tool_use' && e.id === 'sub')).toBe(true);
+  });
+
+  it('does not wait for background shells', async () => {
+    const { text } = await playClaude('fake-claude-shell.mjs', [
+      [0, tasks('local_bash')],
+      [0, say('Server up.')],
+      [0, result],
+      [300, say('late')],
+    ]);
+    expect(text).toBe('Server up.');
+  });
+
+  it('completes a held turn when Claude does not resume or exits', async () => {
+    const stopped: [number, unknown][] = [
+      [0, tasks('local_agent')],
+      [0, say('Started.')],
+      [0, result],
+      [0, tasks()],
+    ];
+    const [idle, exited] = await Promise.all([
+      playClaude('fake-claude-stopped.mjs', stopped),
+      playClaude('fake-claude-exit.mjs', stopped.slice(0, 3), true),
+    ]);
+    expect(idle.completions).toBe(1);
+    expect(exited.completions).toBe(1);
+  });
+
   it('speaks agy 1.5.30 event-keyed stream-json protocol on stdin and stdout', async () => {
     const fakeAgy = path.join(tmpDir, 'fake-agy.mjs');
     await fs.writeFile(
