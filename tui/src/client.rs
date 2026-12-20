@@ -175,31 +175,21 @@ impl DaemonClient {
             .json(&payload)
             .send()
             .await?;
-        let val: serde_json::Value = Self::parse_response(resp).await?;
-        let queue = val
-            .get("queue")
-            .cloned()
-            .map(serde_json::from_value)
-            .transpose()?
-            .unwrap_or_default();
-        Ok(queue)
+        let r: EnqueueResponse = Self::parse_response(resp).await?;
+        Ok(r.queue)
     }
 
+    /// Returns `(removed, queue)`; `removed == false` means the daemon no longer had the
+    /// item (it was already dispatched).
     pub async fn remove_queued_message(
         &self,
         session_id: &str,
         queue_id: &str,
-    ) -> Result<Vec<QueuedMessageItem>> {
+    ) -> Result<(bool, Vec<QueuedMessageItem>)> {
         let path = format!("/api/sessions/{session_id}/queue/{queue_id}");
         let resp = self.http.delete(self.url(&path)).send().await?;
-        let val: serde_json::Value = Self::parse_response(resp).await?;
-        let queue = val
-            .get("queue")
-            .cloned()
-            .map(serde_json::from_value)
-            .transpose()?
-            .unwrap_or_default();
-        Ok(queue)
+        let r: RemoveResponse = Self::parse_response(resp).await?;
+        Ok((r.removed, r.queue))
     }
 
     pub async fn interrupt_and_send(
@@ -217,14 +207,8 @@ impl DaemonClient {
             body.insert("images".into(), serde_json::to_value(imgs)?);
         }
         let resp = self.http.post(self.url(&path)).json(&body).send().await?;
-        let val: serde_json::Value = Self::parse_response(resp).await?;
-        let queue = val
-            .get("queue")
-            .cloned()
-            .map(serde_json::from_value)
-            .transpose()?
-            .unwrap_or_default();
-        Ok(queue)
+        let r: InterruptSendResponse = Self::parse_response(resp).await?;
+        Ok(r.queue)
     }
 
     pub async fn get_models(&self, agent: AgentType) -> Result<ModelsResponse> {

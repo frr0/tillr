@@ -236,6 +236,32 @@ pub struct QueuedMessageItem {
     pub created_at: String,
 }
 
+#[derive(Debug, Clone, Deserialize)]
+pub struct EnqueueResponse {
+    #[serde(default)]
+    pub queued: bool,
+    #[serde(default)]
+    pub item: Option<QueuedMessageItem>,
+    #[serde(default)]
+    pub queue: Vec<QueuedMessageItem>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct RemoveResponse {
+    #[serde(default)]
+    pub removed: bool,
+    #[serde(default)]
+    pub queue: Vec<QueuedMessageItem>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct InterruptSendResponse {
+    #[serde(default)]
+    pub sent: bool,
+    #[serde(default)]
+    pub queue: Vec<QueuedMessageItem>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum InterruptionReason {

@@ -83,6 +83,38 @@ impl AgentFilter {
 /// Prompt sent by `/resume` after an interrupted turn (same text as the desktop client).
 pub const RESUME_PROMPT: &str = "Continue from where you left off.";
 
+type QueueFlow = (
+    QueueOp,
+    Option<(String, Vec<ImageAttachment>)>,
+    Result<Vec<QueuedMessageItem>, String>,
+);
+
+/// DELETE the item, then interrupt-and-send it; stops after the DELETE when the daemon
+/// no longer had the item (it was already dispatched).
+async fn send_queued_now_flow(
+    client: &DaemonClient,
+    session_id: &str,
+    item: QueuedMessageItem,
+) -> QueueFlow {
+    match client.remove_queued_message(session_id, &item.id).await {
+        Err(e) => (QueueOp::SendNow, None, Err(e.to_string())),
+        Ok((false, queue)) => (QueueOp::AlreadySent, None, Ok(queue)),
+        Ok((true, _)) => {
+            let images = item.images.unwrap_or_default();
+            let restore = Some((item.text.clone(), images.clone()));
+            let result = client
+                .interrupt_and_send(
+                    session_id,
+                    Some(item.text),
+                    (!images.is_empty()).then_some(images),
+                )
+                .await
+                .map_err(|e| e.to_string());
+            (QueueOp::SendNow, restore, result)
+        }
+    }
+}
+
 /// One popup row for a queued message: `N preview`, newlines flattened.
 fn queue_preview(n: usize, item: &QueuedMessageItem) -> String {
     let flat: String = item.text.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -270,6 +302,19 @@ pub enum SettingsMutation {
     Keys(ProviderKeysResponse),
 }
 
+/// Which queue operation a `QueueSynced` result belongs to (drives the status banner).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QueueOp {
+    Enqueue,
+    Delete,
+    /// Send-now of a queued item (remove, then interrupt-and-send).
+    SendNow,
+    /// Alt+Enter interrupt-and-send of the draft.
+    InterruptSend,
+    /// The item was already dispatched by the daemon before we could remove it.
+    AlreadySent,
+}
+
 #[derive(Debug)]
 pub enum AppAction {
     HealthLoaded(Result<HealthResponse, String>),
@@ -313,6 +358,7 @@ pub enum AppAction {
     /// daemon's full queue on success.
     QueueSynced {
         session_id: String,
+        op: QueueOp,
         /// Optimistic local item to drop when the request failed.
         pending_id: Option<String>,
         /// Draft to put back in the composer when the request failed.
@@ -390,6 +436,8 @@ pub struct App {
     /// Composer text for which the user closed the autocomplete with Esc.
     slash_dismissed_for: Option<String>,
     pub pending_images: Vec<(ImageAttachment, usize)>,
+    /// Monotonic counter for optimistic queue item ids.
+    pending_seq: u64,
 
     pub search_query: String,
     pub searching: bool,
@@ -459,6 +507,7 @@ impl App {
             slash_selected: 0,
             slash_dismissed_for: None,
             pending_images: Vec::new(),
+            pending_seq: 0,
             search_query: String::new(),
             searching: false,
             pending_key: None,
@@ -1242,7 +1291,8 @@ impl App {
             return;
         };
         let now = Utc::now();
-        let pending_id = format!("pending-{}", now.timestamp_millis());
+        self.pending_seq += 1;
+        let pending_id = format!("pending-{}-{}", now.timestamp_millis(), self.pending_seq);
         session.queue.push(QueuedMessageItem {
             id: pending_id.clone(),
             text: text.clone(),
@@ -1262,6 +1312,7 @@ impl App {
                 .map_err(|e| e.to_string());
             let _ = tx.send(AppAction::QueueSynced {
                 session_id,
+                op: QueueOp::Enqueue,
                 pending_id: Some(pending_id),
                 restore_draft: restore,
                 result,
@@ -1317,6 +1368,7 @@ impl App {
                 .map_err(|e| e.to_string());
             let _ = tx.send(AppAction::QueueSynced {
                 session_id,
+                op: QueueOp::InterruptSend,
                 pending_id: None,
                 restore_draft,
                 result,
@@ -1327,6 +1379,7 @@ impl App {
     fn handle_queue_synced(
         &mut self,
         session_id: String,
+        op: QueueOp,
         pending_id: Option<String>,
         restore_draft: Option<(String, Vec<ImageAttachment>)>,
         result: Result<Vec<QueuedMessageItem>, String>,
@@ -1340,8 +1393,15 @@ impl App {
                 if is_active && let Some(s) = self.active_session.as_mut() {
                     s.queue = queue;
                 }
-                if pending_id.is_none() {
-                    self.status_banner = "Sent".to_string();
+                match op {
+                    QueueOp::Enqueue => {}
+                    QueueOp::Delete => self.status_banner = "Removed from queue".to_string(),
+                    QueueOp::SendNow | QueueOp::InterruptSend => {
+                        self.status_banner = "Sent".to_string();
+                    }
+                    QueueOp::AlreadySent => {
+                        self.status_banner = "Already sent by the agent".to_string();
+                    }
                 }
             }
             Err(err) => {
@@ -1416,20 +1476,20 @@ impl App {
         }
     }
 
+    /// Deletes a queued item; it stays listed until the daemon confirms.
     fn delete_queued(&mut self, id: &str) {
-        let Some(s) = self.active_session.as_mut() else {
+        let Some(s) = self.active_session.as_ref() else {
             return;
         };
-        let Some(pos) = s.queue.iter().position(|q| q.id == id) else {
-            return;
-        };
-        s.queue.remove(pos);
-        let session_id = s.session_id.clone();
-        self.refresh_queue_popup();
-        self.status_banner = "Removed from queue".to_string();
         if id.starts_with("pending-") {
+            self.status_banner = "Still queuing, try again in a moment".to_string();
             return;
         }
+        if !s.queue.iter().any(|q| q.id == id) {
+            return;
+        }
+        let session_id = s.session_id.clone();
+        self.status_banner = "Removing...".to_string();
         let id = id.to_string();
         let client = self.client.clone();
         let tx = self.action_tx.clone();
@@ -1437,9 +1497,11 @@ impl App {
             let result = client
                 .remove_queued_message(&session_id, &id)
                 .await
+                .map(|(_, queue)| queue)
                 .map_err(|e| e.to_string());
             let _ = tx.send(AppAction::QueueSynced {
                 session_id,
+                op: QueueOp::Delete,
                 pending_id: None,
                 restore_draft: None,
                 result,
@@ -1447,48 +1509,35 @@ impl App {
         });
     }
 
-    /// Removes a queued item, then interrupts the turn and sends it right away.
+    /// Removes a queued item, then interrupts the turn and sends it right away. Unless
+    /// the daemon already dispatched the item, in which case nothing is interrupted.
     fn send_queued_now(&mut self, id: &str) {
-        let Some(s) = self.active_session.as_mut() else {
+        let Some(s) = self.active_session.as_ref() else {
             return;
         };
         if id.starts_with("pending-") {
+            // The popup stays open: the item has no server id yet.
             self.status_banner = "Still queuing, try again in a moment".to_string();
             return;
         }
-        let Some(pos) = s.queue.iter().position(|q| q.id == id) else {
+        let Some(item) = s.queue.iter().find(|q| q.id == id).cloned() else {
             return;
         };
-        let item = s.queue.remove(pos);
         let session_id = s.session_id.clone();
+        if matches!(&self.modal, Some(Modal::Popup(st)) if st.kind == PopupKind::Queue) {
+            self.modal = None;
+        }
         self.status_banner = "Interrupting turn...".to_string();
         let client = self.client.clone();
         let tx = self.action_tx.clone();
         tokio::spawn(async move {
-            let removed = client.remove_queued_message(&session_id, &item.id).await;
-            if let Err(e) = removed {
-                let _ = tx.send(AppAction::QueueSynced {
-                    session_id,
-                    pending_id: None,
-                    restore_draft: None,
-                    result: Err(e.to_string()),
-                });
-                return;
-            }
-            let images = item.images.unwrap_or_default();
-            let restore = Some((item.text.clone(), images.clone()));
-            let result = client
-                .interrupt_and_send(
-                    &session_id,
-                    Some(item.text),
-                    (!images.is_empty()).then_some(images),
-                )
-                .await
-                .map_err(|e| e.to_string());
+            let (op, restore_draft, result) =
+                send_queued_now_flow(&client, &session_id, item).await;
             let _ = tx.send(AppAction::QueueSynced {
                 session_id,
+                op,
                 pending_id: None,
-                restore_draft: restore,
+                restore_draft,
                 result,
             });
         });
@@ -2601,10 +2650,11 @@ impl App {
             }
             AppAction::QueueSynced {
                 session_id,
+                op,
                 pending_id,
                 restore_draft,
                 result,
-            } => self.handle_queue_synced(session_id, pending_id, restore_draft, result),
+            } => self.handle_queue_synced(session_id, op, pending_id, restore_draft, result),
             AppAction::ModelsLoaded(res) => {
                 if let Some(Modal::ModelPicker(ref mut picker)) = self.modal {
                     picker.loading = false;
@@ -3474,7 +3524,10 @@ impl App {
                     let kind = st.kind;
                     if matches!(
                         kind,
-                        PopupKind::Options | PopupKind::Quota | PopupKind::Settings
+                        PopupKind::Options
+                            | PopupKind::Quota
+                            | PopupKind::Settings
+                            | PopupKind::Queue
                     ) {
                         self.modal = Some(Modal::Popup(st));
                     }
@@ -6191,6 +6244,7 @@ mod tests {
         let pid = queue_ids(&app).remove(0);
         app.handle_action(AppAction::QueueSynced {
             session_id: "s1".into(),
+            op: QueueOp::Enqueue,
             pending_id: Some(pid.clone()),
             restore_draft: Some(("later".into(), vec![])),
             result: Ok(vec![qitem("q1", "later")]),
@@ -6204,6 +6258,7 @@ mod tests {
             .push(qitem("pending-9", "oops"));
         app.handle_action(AppAction::QueueSynced {
             session_id: "s1".into(),
+            op: QueueOp::Enqueue,
             pending_id: Some("pending-9".into()),
             restore_draft: Some(("oops".into(), vec![])),
             result: Err("HTTP 500: boom".into()),
@@ -6216,6 +6271,7 @@ mod tests {
         app.composer = "typing".into();
         app.handle_action(AppAction::QueueSynced {
             session_id: "s1".into(),
+            op: QueueOp::Enqueue,
             pending_id: None,
             restore_draft: Some(("lost".into(), vec![])),
             result: Err("HTTP 404: session not found".into()),
@@ -6329,6 +6385,94 @@ mod tests {
         assert_eq!(app.composer, "a\n");
     }
 
+    #[test]
+    fn pending_ids_are_unique_and_banners_follow_the_operation() {
+        let mut app = queue_app(SessionStatus::Idle);
+        for op in [QueueOp::SendNow, QueueOp::InterruptSend] {
+            app.handle_action(AppAction::QueueSynced {
+                session_id: "s1".into(),
+                op,
+                pending_id: None,
+                restore_draft: None,
+                result: Ok(vec![]),
+            });
+            assert_eq!(app.status_banner, "Sent");
+        }
+        app.handle_action(AppAction::QueueSynced {
+            session_id: "s1".into(),
+            op: QueueOp::AlreadySent,
+            pending_id: None,
+            restore_draft: None,
+            result: Ok(vec![]),
+        });
+        assert_eq!(app.status_banner, "Already sent by the agent");
+    }
+
+    /// Serves canned HTTP responses on localhost and records each request line.
+    async fn fake_daemon(
+        body: &'static str,
+    ) -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let log = seen.clone();
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    return;
+                };
+                let mut buf = vec![0u8; 4096];
+                let n = sock.read(&mut buf).await.unwrap_or(0);
+                let head = String::from_utf8_lossy(&buf[..n]).to_string();
+                log.lock()
+                    .unwrap()
+                    .push(head.lines().next().unwrap_or("").to_string());
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+            }
+        });
+        (url, seen)
+    }
+
+    #[tokio::test]
+    async fn send_now_does_not_interrupt_when_item_was_already_dispatched() {
+        let (url, seen) = fake_daemon(r#"{"removed":false,"queue":[]}"#).await;
+        let client = DaemonClient::new(&crate::config::TuiConfig {
+            base_url: url,
+            auth_token: "t".into(),
+            projects_root: None,
+        })
+        .unwrap();
+        let (op, restore, result) = send_queued_now_flow(&client, "s1", qitem("q1", "hi")).await;
+        assert_eq!(op, QueueOp::AlreadySent);
+        assert!(restore.is_none());
+        assert_eq!(result.unwrap().len(), 0);
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 1, "{seen:?}");
+        assert!(seen[0].starts_with("DELETE /api/sessions/s1/queue/q1"));
+    }
+
+    #[tokio::test]
+    async fn send_now_interrupts_after_a_successful_remove() {
+        let (url, seen) = fake_daemon(r#"{"removed":true,"sent":true,"queue":[]}"#).await;
+        let client = DaemonClient::new(&crate::config::TuiConfig {
+            base_url: url,
+            auth_token: "t".into(),
+            projects_root: None,
+        })
+        .unwrap();
+        let (op, restore, result) = send_queued_now_flow(&client, "s1", qitem("q1", "hi")).await;
+        assert_eq!(op, QueueOp::SendNow);
+        assert!(restore.is_some() && result.is_ok());
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 2, "{seen:?}");
+        assert!(seen[1].starts_with("POST /api/sessions/s1/interrupt-send"));
+    }
+
     #[tokio::test]
     async fn resume_requires_interruption_and_idle() {
         let mut app = queue_app(SessionStatus::Idle);
@@ -6363,9 +6507,41 @@ mod tests {
         let labels: Vec<_> = st.popup.items().iter().map(|i| i.label.clone()).collect();
         assert_eq!(labels, vec!["1 first line", "2 [0 image(s)]", "3 third"]);
 
+        // `d` on a still-pending item is rejected and the item stays listed.
         app.handle_key(key(KeyCode::Char('d')));
-        assert_eq!(queue_ids(&app), vec!["q2", "q3"]);
+        assert_eq!(queue_ids(&app), vec!["pending-1", "q2", "q3"]);
+        assert_eq!(app.status_banner, "Still queuing, try again in a moment");
+        // So is Enter, and the popup stays open.
+        app.status_banner.clear();
+        app.handle_key(key(KeyCode::Enter));
+        assert_eq!(app.status_banner, "Still queuing, try again in a moment");
         assert!(matches!(app.modal, Some(Modal::Popup(_))));
+
+        // Deleting a server item: listed until the daemon confirms, then "Removed".
+        app.handle_key(key(KeyCode::Down));
+        app.handle_key(key(KeyCode::Char('d')));
+        assert_eq!(queue_ids(&app), vec!["pending-1", "q2", "q3"]);
+        app.handle_action(AppAction::QueueSynced {
+            session_id: "s1".into(),
+            op: QueueOp::Delete,
+            pending_id: None,
+            restore_draft: None,
+            result: Ok(vec![qitem("pending-1", "x"), qitem("q3", "third")]),
+        });
+        assert_eq!(app.status_banner, "Removed from queue");
+        assert_ne!(app.status_banner, "Sent");
+        assert_eq!(queue_ids(&app), vec!["pending-1", "q3"]);
+
+        // A failed DELETE keeps the item.
+        app.handle_action(AppAction::QueueSynced {
+            session_id: "s1".into(),
+            op: QueueOp::Delete,
+            pending_id: None,
+            restore_draft: None,
+            result: Err("HTTP 500: boom".into()),
+        });
+        assert_eq!(queue_ids(&app), vec!["pending-1", "q3"]);
+        assert!(app.status_banner.contains("Queue failed"));
 
         // A stream update closes the popup once the queue is empty.
         app.handle_stream_signal(StreamSignal::Event {
