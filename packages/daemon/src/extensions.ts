@@ -156,11 +156,13 @@ export function listClaudeMcpsSync(homeDir: string = os.homedir()): ExtensionIte
   ];
 }
 
-async function listAgyPlugins(): Promise<ExtensionItem[]> {
+async function listAgyPlugins(
+  env: Record<string, string | undefined> = { ...process.env, FORCE_COLOR: '0' },
+): Promise<ExtensionItem[]> {
   try {
     const { stdout } = await execFileAsync('agy', ['plugin', 'list', '--json'], {
       timeout: 15_000,
-      env: { ...process.env, FORCE_COLOR: '0' },
+      env,
     });
     const parsed = JSON.parse(stdout);
     if (!Array.isArray(parsed)) return [];
@@ -185,11 +187,13 @@ async function listAgyPlugins(): Promise<ExtensionItem[]> {
   }
 }
 
-async function listClaudePlugins(): Promise<ExtensionItem[]> {
+async function listClaudePlugins(
+  env: Record<string, string | undefined> = { ...process.env, FORCE_COLOR: '0' },
+): Promise<ExtensionItem[]> {
   try {
     const { stdout } = await execFileAsync('claude', ['plugin', 'list', '--json'], {
       timeout: 15_000,
-      env: { ...process.env, FORCE_COLOR: '0' },
+      env,
     });
     const parsed = JSON.parse(stdout);
     if (!Array.isArray(parsed)) return [];
@@ -323,20 +327,24 @@ async function toggleOpencodeMcp(id: string, enabled: boolean, homeDir: string):
 export async function listExtensions(
   agent: AgentType,
   homeDir: string = os.homedir(),
+  env?: Record<string, string | undefined>,
 ): Promise<ExtensionsResponse> {
   if (agent === 'opencode') {
     return { agent, mcps: listOpencodeMcpsSync(homeDir), plugins: [] };
   }
+  if (agent === 'codex') {
+    return { agent, mcps: [], plugins: [] };
+  }
   if (agent === 'agy') {
     const [mcps, plugins] = await Promise.all([
       Promise.resolve(listAgyMcpsSync(homeDir)),
-      listAgyPlugins(),
+      listAgyPlugins(env),
     ]);
     return { agent, mcps, plugins };
   }
   const [mcps, plugins] = await Promise.all([
     Promise.resolve(listClaudeMcpsSync(homeDir)),
-    listClaudePlugins(),
+    listClaudePlugins(env),
   ]);
   return { agent, mcps, plugins };
 }
@@ -344,6 +352,7 @@ export async function listExtensions(
 export async function toggleExtension(
   req: ToggleExtensionRequest,
   homeDir: string = os.homedir(),
+  env?: Record<string, string | undefined>,
 ): Promise<ExtensionsResponse> {
   if (!isValidExtensionId(req.id)) {
     throw new Error('Invalid extension id');
@@ -351,7 +360,10 @@ export async function toggleExtension(
   if (req.agent === 'opencode') {
     if (req.kind === 'plugin') throw new Error('Plugins are not supported for opencode');
     await toggleOpencodeMcp(req.id, req.enabled, homeDir);
-    return listExtensions('opencode', homeDir);
+    return listExtensions('opencode', homeDir, env);
+  }
+  if (req.agent === 'codex') {
+    throw new Error('Extensions are not yet supported for codex');
   }
 
   if (req.kind === 'plugin') {
@@ -359,9 +371,9 @@ export async function toggleExtension(
     const sub = req.enabled ? 'enable' : 'disable';
     await execFileAsync(bin, ['plugin', sub, req.id], {
       timeout: 20_000,
-      env: { ...process.env, FORCE_COLOR: '0' },
+      env: env ?? { ...process.env, FORCE_COLOR: '0' },
     });
-    return listExtensions(req.agent, homeDir);
+    return listExtensions(req.agent, homeDir, env);
   }
 
   // kind === 'mcp'
@@ -419,6 +431,7 @@ export function writeSessionMcpOverride(
   enabledMcps: string[],
   homeDir: string = os.homedir(),
 ): string | null {
+  if (agent === 'codex' || agent === 'opencode') return null;
   const enabledSet = new Set(enabledMcps);
   const outServers: Record<string, Record<string, unknown>> = {};
 

@@ -66,7 +66,7 @@ describe('interrupted turns', () => {
     return {
       adapter,
       sm: new SessionManager(
-        { claude: adapter, agy: adapter, opencode: adapter },
+        { claude: adapter, agy: adapter, opencode: adapter, codex: adapter },
         { cancelGraceMs: 10, turnStore: store },
       ),
     };

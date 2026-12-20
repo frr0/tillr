@@ -64,15 +64,17 @@ describe('handoff helpers', () => {
   });
 
   it('lists every other harness in display order', () => {
-    expect(handoffTargets('agy')).toEqual(['claude', 'opencode']);
-    expect(handoffTargets('claude')).toEqual(['agy', 'opencode']);
-    expect(handoffTargets('opencode')).toEqual(['agy', 'claude']);
+    expect(handoffTargets('agy')).toEqual(['claude', 'opencode', 'codex']);
+    expect(handoffTargets('claude')).toEqual(['agy', 'opencode', 'codex']);
+    expect(handoffTargets('opencode')).toEqual(['agy', 'claude', 'codex']);
+    expect(handoffTargets('codex')).toEqual(['agy', 'claude', 'opencode']);
   });
 
   it('describes the subscription behind each harness', () => {
     expect(agentSubscription('agy')).toBe('Google Antigravity · Gemini subscription');
     expect(agentSubscription('claude')).toBe('Claude subscription · Claude Code');
     expect(agentSubscription('opencode')).toBe('OpenCode free · GitHub Copilot');
+    expect(agentSubscription('codex')).toBe('ChatGPT / OpenAI');
   });
 
   it('builds the handoff prompt with the next request and a git hint', () => {

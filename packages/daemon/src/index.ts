@@ -3,8 +3,10 @@ import { defaultGeneralDir, loadOrCreateConfigWithStatus } from './config.js';
 import { ensureGeneralDir } from './projects.js';
 import { AgyAdapter } from './adapters/agyAdapter.js';
 import { ClaudeAdapter } from './adapters/claudeAdapter.js';
+import { CodexAdapter } from './adapters/codexAdapter.js';
 import { OpencodeAdapter } from './adapters/opencodeAdapter.js';
-import { ModelService } from './models.js';
+import { createDefaultModelFetchers, ModelService } from './models.js';
+import { buildProviderEnv } from './providerKeys.js';
 import { ChromeChatStore } from './chromeChats.js';
 import { TurnStore } from './turnStore.js';
 import { HelmChatRegistry } from './helmChats.js';
@@ -20,12 +22,18 @@ async function main() {
     console.warn('General folder unavailable:', (err as Error).message);
     config.generalDir = undefined;
   }
-  const modelService = new ModelService();
+  const modelService = new ModelService(
+    createDefaultModelFetchers((agent) => buildProviderEnv(agent, config)),
+  );
   const sessionManager = new SessionManager(
     {
-      agy: new AgyAdapter(),
-      claude: new ClaudeAdapter(),
-      opencode: new OpencodeAdapter(() => modelService.opencodeDefaultModel()),
+      agy: new AgyAdapter(() => buildProviderEnv('agy', config)),
+      claude: new ClaudeAdapter(() => buildProviderEnv('claude', config)),
+      opencode: new OpencodeAdapter(
+        () => modelService.opencodeDefaultModel(),
+        () => buildProviderEnv('opencode', config),
+      ),
+      codex: new CodexAdapter(() => buildProviderEnv('codex', config)),
     },
     {
       projectsRoot: config.projectsRoot,
@@ -39,7 +47,7 @@ async function main() {
   const systemMonitor = new SystemMonitor();
   systemMonitor.start();
 
-  const server = buildServer({ config, sessionManager, systemMonitor, modelService });
+  const server = buildServer({ config, configPath, sessionManager, systemMonitor, modelService });
   await server.listen({ host: config.host, port: config.port });
 
   console.log(`ShellGUI daemon listening on http://${config.host}:${config.port}`);

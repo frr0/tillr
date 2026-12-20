@@ -118,23 +118,32 @@ export function parseAgyUsageJson(output: string): {
   return { quota: parseAgyUsage(String(json?.response ?? '')), buckets };
 }
 
-async function runCli(binary: string, args: string[]): Promise<string> {
+type QuotaEnvProvider = (agent: 'agy' | 'claude') => Record<string, string | undefined>;
+const defaultQuotaEnv: QuotaEnvProvider = () => ({ ...process.env, FORCE_COLOR: '0' });
+
+async function runCli(
+  binary: string,
+  args: string[],
+  env: Record<string, string | undefined>,
+): Promise<string> {
   const { stdout } = await execFileAsync(binary, args, {
     timeout: 30_000,
-    env: { ...process.env, FORCE_COLOR: '0' },
+    env,
   });
   return stdout;
 }
 
-async function fetchAgyQuota(): Promise<ParsedQuota> {
-  const out = await runCli('agy', ['--output-format', 'json', '--print', '/usage']);
+async function fetchAgyQuota(getEnv: QuotaEnvProvider = defaultQuotaEnv): Promise<ParsedQuota> {
+  const out = await runCli('agy', ['--output-format', 'json', '--print', '/usage'], getEnv('agy'));
   const { quota, buckets } = parseAgyUsageJson(out);
   void recordAgyQuota(buckets);
   return quota;
 }
 
-async function fetchClaudeQuota(): Promise<ParsedQuota> {
-  return parseClaudeUsage(await runCli('claude', ['--no-session-persistence', '--print', '/usage']));
+async function fetchClaudeQuota(getEnv: QuotaEnvProvider = defaultQuotaEnv): Promise<ParsedQuota> {
+  return parseClaudeUsage(
+    await runCli('claude', ['--no-session-persistence', '--print', '/usage'], getEnv('claude')),
+  );
 }
 
 /** How long the last good values stay visible while the CLI keeps failing. */
@@ -145,6 +154,15 @@ export interface QuotaFetchers {
   claude: () => Promise<ParsedQuota>;
 }
 
+export function createDefaultQuotaFetchers(
+  getEnv: QuotaEnvProvider = defaultQuotaEnv,
+): QuotaFetchers {
+  return {
+    agy: () => fetchAgyQuota(getEnv),
+    claude: () => fetchClaudeQuota(getEnv),
+  };
+}
+
 export class QuotaService {
   private cache: { value: QuotaResponse; expiresAt: number } | null = null;
   private inflight: Promise<QuotaResponse> | null = null;
@@ -152,8 +170,12 @@ export class QuotaService {
 
   constructor(
     private readonly ttlMs: number = 60_000,
-    private readonly fetchers: QuotaFetchers = { agy: fetchAgyQuota, claude: fetchClaudeQuota },
+    private readonly fetchers: QuotaFetchers = createDefaultQuotaFetchers(),
   ) {}
+
+  invalidate(): void {
+    this.cache = null;
+  }
 
   /** A failed read keeps the last good values (with their old updatedAt) instead of blanking them. */
   private async fetchOne(agent: keyof QuotaFetchers): Promise<AgentQuota> {

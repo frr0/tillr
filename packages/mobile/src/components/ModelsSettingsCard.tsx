@@ -1,5 +1,11 @@
 import { useEffect, useState } from 'react';
-import type { AgentQuota, AgentType, ModelOption, QuotaResponse } from '@shellgui/shared';
+import type {
+  AgentQuota,
+  AgentType,
+  ModelOption,
+  ProviderKeyInfo,
+  QuotaResponse,
+} from '@shellgui/shared';
 import { AGENT_META, AGENT_ORDER, AGENT_SUBSCRIPTION } from '../agents';
 import { ShellGuiClient, type ConnectionConfig } from '../api/client';
 import { AgentIcon } from './AgentIcon';
@@ -13,6 +19,14 @@ interface ProviderModelsState {
   plan?: string;
   models: ModelOption[];
   error?: boolean;
+}
+
+function mapKeys(keys: ProviderKeyInfo[]): Partial<Record<AgentType, ProviderKeyInfo>> {
+  const next: Partial<Record<AgentType, ProviderKeyInfo>> = {};
+  for (const item of keys) {
+    next[item.agent] = item;
+  }
+  return next;
 }
 
 function quotaTextColor(pct: number | null): string {
@@ -81,11 +95,21 @@ export function ModelsSettingsCard({ config }: ModelsSettingsCardProps) {
   const [modelsByAgent, setModelsByAgent] = useState<
     Partial<Record<AgentType, ProviderModelsState>>
   >({});
+  const [keysByAgent, setKeysByAgent] = useState<Partial<Record<AgentType, ProviderKeyInfo>>>({});
+  const [editingAgent, setEditingAgent] = useState<AgentType | null>(null);
+  const [keyDraft, setKeyDraft] = useState('');
+  const [savingAgent, setSavingAgent] = useState<AgentType | null>(null);
+  const [keyErrors, setKeyErrors] = useState<Partial<Record<AgentType, string>>>({});
+  const [refreshTick, setRefreshTick] = useState(0);
 
   useEffect(() => {
     if (!config?.host || !config?.token) {
       setQuota(null);
       setModelsByAgent({});
+      setKeysByAgent({});
+      setEditingAgent(null);
+      setKeyDraft('');
+      setKeyErrors({});
       return;
     }
 
@@ -110,6 +134,15 @@ export function ModelsSettingsCard({ config }: ModelsSettingsCardProps) {
         if (!cancelled) setQuota(null);
       });
 
+    client
+      .getProviderKeys()
+      .then((res) => {
+        if (!cancelled) setKeysByAgent(mapKeys(res.keys ?? []));
+      })
+      .catch(() => {
+        if (!cancelled) setKeysByAgent({});
+      });
+
     Promise.allSettled(AGENT_ORDER.map((agent) => client.listModels(agent))).then((results) => {
       if (cancelled) return;
       const next: Partial<Record<AgentType, ProviderModelsState>> = {};
@@ -131,11 +164,118 @@ export function ModelsSettingsCard({ config }: ModelsSettingsCardProps) {
     return () => {
       cancelled = true;
     };
-  }, [config?.host, config?.port, config?.token]);
+  }, [config?.host, config?.port, config?.token, refreshTick]);
+
+  const refreshAgentModels = (client: ShellGuiClient, agent: AgentType) => {
+    setModelsByAgent((prev) => ({
+      ...prev,
+      [agent]: { ...prev[agent], loading: true, models: prev[agent]?.models ?? [], error: false },
+    }));
+    client
+      .listModels(agent)
+      .then((res) => {
+        setModelsByAgent((prev) => ({
+          ...prev,
+          [agent]: {
+            loading: false,
+            plan: res.plan,
+            models: res.models ?? [],
+          },
+        }));
+      })
+      .catch(() => {
+        setModelsByAgent((prev) => ({
+          ...prev,
+          [agent]: { loading: false, models: [], error: true },
+        }));
+      });
+  };
+
+  const openEditor = (agent: AgentType) => {
+    setEditingAgent(agent);
+    setKeyDraft('');
+    setKeyErrors((prev) => ({ ...prev, [agent]: undefined }));
+  };
+
+  const cancelEditor = (agent: AgentType) => {
+    setEditingAgent(null);
+    setKeyDraft('');
+    setKeyErrors((prev) => ({ ...prev, [agent]: undefined }));
+  };
+
+  const saveKey = async (agent: AgentType) => {
+    if (!config) return;
+    const trimmed = keyDraft.trim();
+    if (!trimmed) return;
+    let client: ShellGuiClient;
+    try {
+      client = new ShellGuiClient(config);
+    } catch (err) {
+      setKeyErrors((prev) => ({ ...prev, [agent]: (err as Error).message || 'Invalid config' }));
+      return;
+    }
+
+    setSavingAgent(agent);
+    setKeyErrors((prev) => ({ ...prev, [agent]: undefined }));
+    try {
+      const res = await client.setProviderKey(agent, trimmed);
+      setKeysByAgent(mapKeys(res.keys ?? []));
+      setKeyDraft('');
+      setEditingAgent(null);
+      refreshAgentModels(client, agent);
+    } catch (err) {
+      setKeyErrors((prev) => ({
+        ...prev,
+        [agent]: (err as Error).message || 'Failed to save API key',
+      }));
+    } finally {
+      setSavingAgent(null);
+    }
+  };
+
+  const removeKey = async (agent: AgentType) => {
+    if (!config) return;
+    let client: ShellGuiClient;
+    try {
+      client = new ShellGuiClient(config);
+    } catch (err) {
+      setKeyErrors((prev) => ({ ...prev, [agent]: (err as Error).message || 'Invalid config' }));
+      return;
+    }
+
+    setSavingAgent(agent);
+    setKeyErrors((prev) => ({ ...prev, [agent]: undefined }));
+    try {
+      const res = await client.setProviderKey(agent, null);
+      setKeysByAgent(mapKeys(res.keys ?? []));
+      if (editingAgent === agent) {
+        setEditingAgent(null);
+        setKeyDraft('');
+      }
+      refreshAgentModels(client, agent);
+    } catch (err) {
+      setKeyErrors((prev) => ({
+        ...prev,
+        [agent]: (err as Error).message || 'Failed to remove API key',
+      }));
+    } finally {
+      setSavingAgent(null);
+    }
+  };
 
   return (
     <div data-testid="models-settings-card" className="space-y-3">
-      {!isConnected && (
+      {isConnected ? (
+        <div className="flex justify-end px-1">
+          <button
+            type="button"
+            onClick={() => setRefreshTick((t) => t + 1)}
+            className="text-[11px] font-medium text-zinc-400 hover:text-[#f4f3ee] transition-colors"
+          >
+            Aggiorna
+          </button>
+        </div>
+      ) : (
         <p className="text-xs text-zinc-500 px-1">
           Connect to your daemon to view live quota and available models.
         </p>
@@ -146,6 +286,18 @@ export function ModelsSettingsCard({ config }: ModelsSettingsCardProps) {
         const subscription = AGENT_SUBSCRIPTION[agent];
         const state = modelsByAgent[agent];
         const agentQuota = agent === 'agy' ? quota?.agy : agent === 'claude' ? quota?.claude : null;
+        const keyInfo = keysByAgent[agent];
+        const isEditing = editingAgent === agent;
+        const isSaving = savingAgent === agent;
+        const keyError = keyErrors[agent];
+        const source = keyInfo?.source ?? 'none';
+
+        const keyStatusText =
+          source === 'config'
+            ? `API Key: ${keyInfo?.maskedKey ?? '••••'}`
+            : source === 'env'
+              ? `Env: ${keyInfo?.maskedKey ?? '••••'}`
+              : 'Abbonamento / CLI';
 
         return (
           <div
@@ -173,6 +325,100 @@ export function ModelsSettingsCard({ config }: ModelsSettingsCardProps) {
             </div>
 
             {isConnected && agentQuota && <QuotaSummaryRow data={agentQuota} />}
+
+            {isConnected && (
+              <div
+                data-testid={`provider-key-section-${agent}`}
+                className="space-y-2 rounded-lg bg-[#171715] border border-white/[0.05] px-2.5 py-2"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2">
+                      <span className="text-[11px] font-medium text-zinc-500 uppercase tracking-wide">
+                        API Key
+                      </span>
+                      {keyInfo?.envVar && (
+                        <span className="text-[10px] font-mono text-zinc-500 truncate">
+                          {keyInfo.envVar}
+                        </span>
+                      )}
+                    </div>
+                    <p
+                      data-testid={`provider-key-status-${agent}`}
+                      className="text-xs font-mono text-zinc-300 truncate mt-0.5"
+                    >
+                      {keyStatusText}
+                    </p>
+                  </div>
+
+                  {!isEditing && (
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => openEditor(agent)}
+                        disabled={isSaving}
+                        className="text-[11px] px-2 py-1 rounded-md bg-white/[0.06] hover:bg-white/[0.1] text-zinc-200 transition-colors disabled:opacity-50"
+                      >
+                        {keyInfo?.configured ? 'Modifica' : 'Aggiungi API key'}
+                      </button>
+                      {source === 'config' && (
+                        <button
+                          type="button"
+                          onClick={() => void removeKey(agent)}
+                          disabled={isSaving}
+                          className="text-[11px] px-2 py-1 rounded-md bg-red-500/15 hover:bg-red-500/25 text-red-300 transition-colors disabled:opacity-50"
+                        >
+                          Rimuovi
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </div>
+
+                {isEditing && (
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      void saveKey(agent);
+                    }}
+                    className="flex flex-col sm:flex-row gap-2 pt-1"
+                  >
+                    <input
+                      type="password"
+                      value={keyDraft}
+                      onChange={(e) => setKeyDraft(e.target.value)}
+                      placeholder={keyInfo?.envVar ? `Paste ${keyInfo.envVar}` : 'Paste API key'}
+                      aria-label={`${meta.label} API key`}
+                      autoComplete="off"
+                      className="flex-1 min-w-0 px-2.5 py-1.5 rounded-md bg-[#21201e] border border-white/[0.1] text-xs font-mono text-[#f4f3ee] placeholder:text-zinc-500 focus:outline-none focus:border-white/[0.25]"
+                    />
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="submit"
+                        disabled={isSaving || !keyDraft.trim()}
+                        className="text-[11px] font-medium px-2.5 py-1.5 rounded-md bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-300 border border-emerald-500/30 transition-colors disabled:opacity-50"
+                      >
+                        Salva
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => cancelEditor(agent)}
+                        disabled={isSaving}
+                        className="text-[11px] px-2.5 py-1.5 rounded-md bg-white/[0.06] hover:bg-white/[0.1] text-zinc-300 transition-colors disabled:opacity-50"
+                      >
+                        Annulla
+                      </button>
+                    </div>
+                  </form>
+                )}
+
+                {keyError && (
+                  <p role="alert" className="text-[11px] text-red-400">
+                    {keyError}
+                  </p>
+                )}
+              </div>
+            )}
 
             <div className="space-y-1.5">
               <div className="text-[11px] font-medium text-zinc-500 uppercase tracking-wide">

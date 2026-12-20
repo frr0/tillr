@@ -9,10 +9,16 @@ pub enum AgentType {
     Agy,
     Claude,
     Opencode,
+    Codex,
 }
 
 /// All harnesses in the order shown in pickers.
-pub const AGENT_ORDER: [AgentType; 3] = [AgentType::Agy, AgentType::Claude, AgentType::Opencode];
+pub const AGENT_ORDER: [AgentType; 4] = [
+    AgentType::Agy,
+    AgentType::Claude,
+    AgentType::Opencode,
+    AgentType::Codex,
+];
 
 impl AgentType {
     pub fn as_str(&self) -> &'static str {
@@ -20,6 +26,7 @@ impl AgentType {
             AgentType::Agy => "agy",
             AgentType::Claude => "claude",
             AgentType::Opencode => "opencode",
+            AgentType::Codex => "codex",
         }
     }
 
@@ -28,6 +35,7 @@ impl AgentType {
             AgentType::Agy => "agy",
             AgentType::Claude => "claude",
             AgentType::Opencode => "opencode",
+            AgentType::Codex => "codex",
         }
     }
 
@@ -45,8 +53,24 @@ impl AgentType {
             AgentType::Agy => "Google Antigravity · Gemini subscription",
             AgentType::Claude => "Claude subscription · Claude Code",
             AgentType::Opencode => "OpenCode free · GitHub Copilot",
+            AgentType::Codex => "ChatGPT / OpenAI",
         }
     }
+}
+
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderKeyInfo {
+    pub agent: AgentType,
+    pub env_var: String,
+    pub configured: bool,
+    pub source: String, // "config" | "env" | "none"
+    pub masked_key: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct ProviderKeysResponse {
+    pub keys: Vec<ProviderKeyInfo>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -792,17 +816,34 @@ mod tests {
     }
 
     #[test]
-    fn deserializes_conversations_with_opencode() {
+    fn deserializes_conversations_with_opencode_and_codex() {
         let json = r#"[
             {"id":"a","agent":"agy","title":"t","cwd":"/x","updatedAt":"2026-12-15T09:00:00Z"},
-            {"id":"b","agent":"opencode","title":"t","cwd":"/x","updatedAt":"2026-12-15T09:00:00Z"}
+            {"id":"b","agent":"opencode","title":"t","cwd":"/x","updatedAt":"2026-12-15T09:00:00Z"},
+            {"id":"c","agent":"codex","title":"t","cwd":"/x","updatedAt":"2026-12-15T09:00:00Z"}
         ]"#;
         let convs: Vec<ConversationSummary> = serde_json::from_str(json).unwrap();
         assert_eq!(convs[1].agent, AgentType::Opencode);
+        assert_eq!(convs[2].agent, AgentType::Codex);
         assert_eq!(AgentType::Opencode.as_str(), "opencode");
+        assert_eq!(AgentType::Codex.as_str(), "codex");
+        assert_eq!(AgentType::Codex.subscription_subtitle(), "ChatGPT / OpenAI");
         assert_eq!(
             serde_json::to_string(&AgentType::Opencode).unwrap(),
             "\"opencode\""
+        );
+        assert_eq!(
+            serde_json::to_string(&AgentType::Codex).unwrap(),
+            "\"codex\""
+        );
+        assert_eq!(
+            AGENT_ORDER,
+            [
+                AgentType::Agy,
+                AgentType::Claude,
+                AgentType::Opencode,
+                AgentType::Codex
+            ]
         );
     }
 
@@ -810,16 +851,41 @@ mod tests {
     fn handoff_targets_are_ordered_and_exclude_source() {
         assert_eq!(
             AgentType::handoff_targets(AgentType::Agy),
-            vec![AgentType::Claude, AgentType::Opencode]
+            vec![AgentType::Claude, AgentType::Opencode, AgentType::Codex]
         );
         assert_eq!(
             AgentType::handoff_targets(AgentType::Claude),
-            vec![AgentType::Agy, AgentType::Opencode]
+            vec![AgentType::Agy, AgentType::Opencode, AgentType::Codex]
         );
         assert_eq!(
             AgentType::handoff_targets(AgentType::Opencode),
-            vec![AgentType::Agy, AgentType::Claude]
+            vec![AgentType::Agy, AgentType::Claude, AgentType::Codex]
         );
+        assert_eq!(
+            AgentType::handoff_targets(AgentType::Codex),
+            vec![AgentType::Agy, AgentType::Claude, AgentType::Opencode]
+        );
+    }
+
+    #[test]
+    fn deserializes_provider_keys_response() {
+        let json = r#"{
+            "keys": [
+                {"agent":"codex","envVar":"OPENAI_API_KEY","configured":true,"source":"config","maskedKey":"sk-…abcd"},
+                {"agent":"claude","envVar":"ANTHROPIC_API_KEY","configured":true,"source":"env","maskedKey":"sk-…1234"},
+                {"agent":"agy","envVar":"GEMINI_API_KEY","configured":false,"source":"none","maskedKey":null}
+            ]
+        }"#;
+        let resp: ProviderKeysResponse = serde_json::from_str(json).unwrap();
+        assert_eq!(resp.keys.len(), 3);
+        assert_eq!(resp.keys[0].agent, AgentType::Codex);
+        assert_eq!(resp.keys[0].env_var, "OPENAI_API_KEY");
+        assert!(resp.keys[0].configured);
+        assert_eq!(resp.keys[0].source, "config");
+        assert_eq!(resp.keys[0].masked_key.as_deref(), Some("sk-…abcd"));
+        assert_eq!(resp.keys[1].source, "env");
+        assert!(!resp.keys[2].configured);
+        assert_eq!(resp.keys[2].masked_key, None);
     }
 
     #[test]

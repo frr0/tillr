@@ -27,16 +27,18 @@ import type {
   NotificationsResponse,
   OpenObsidianRequest,
   SendMessageRequest,
+  SetProviderKeyRequest,
   ToggleExtensionRequest,
   UpdateEnergySettingsRequest,
   UpdateSessionRequest,
 } from '@shellgui/shared';
-import type { DaemonConfig } from './config.js';
+import { defaultConfigPath, saveConfigAtomic, type DaemonConfig } from './config.js';
 import { isAllowedOrigin, TicketStore, verifyBearerToken } from './auth.js';
 import { isValidExtensionId, listExtensions, toggleExtension } from './extensions.js';
 import { InvalidCwdError, createProject, listProjects, validateProjectCwd } from './projects.js';
 import {
   isValidConversationId,
+  readCodexConversation,
   readOpencodeConversation,
   listAllConversations,
   readAgyParentIds,
@@ -51,7 +53,7 @@ import {
 } from './sessions/sessionManager.js';
 import { ProjectPinStore } from './projectPins.js';
 import { isAgentType } from './agents.js';
-import { ModelService, ModelsUnavailableError } from './models.js';
+import { createDefaultModelFetchers, ModelService, ModelsUnavailableError } from './models.js';
 import { NotificationStore } from './notifications.js';
 import {
   ObsidianFileNotFoundError,
@@ -59,11 +61,19 @@ import {
   ObsidianVaultNotFoundError,
   openInObsidian,
 } from './obsidian.js';
-import { QuotaService } from './quota.js';
+import {
+  applyProviderKey,
+  buildProviderEnv,
+  getProviderKeysResponse,
+  validateProviderKey,
+} from './providerKeys.js';
+import { createDefaultQuotaFetchers, QuotaService } from './quota.js';
 import { SystemMonitor } from './systemMonitor.js';
 
 export interface ServerDeps {
   config: DaemonConfig;
+  /** Path to config.json for atomic persistence (e.g. provider API keys). */
+  configPath?: string;
   sessionManager: SessionManager;
   notificationStore?: NotificationStore;
   systemMonitor?: SystemMonitor;
@@ -72,6 +82,7 @@ export interface ServerDeps {
   brainDir?: string;
   claudeProjectsDir?: string;
   opencodeDbPath?: string;
+  codexSessionsDir?: string;
   /** Antigravity `conversation_summaries.db`, which records subagent parentage. */
   agySummariesDbPath?: string;
   /** Chats whose cwd is inside it count as automated probes. Defaults to os.tmpdir(). */
@@ -99,15 +110,21 @@ export function buildInteractiveShellScript(shellPath: string): string {
 }
 
 export function buildServer(deps: ServerDeps): FastifyInstance {
-  const { config, sessionManager, brainDir, claudeProjectsDir, opencodeDbPath } = deps;
+  const { config, sessionManager, brainDir, claudeProjectsDir, opencodeDbPath, codexSessionsDir } = deps;
+  const configPath = deps.configPath ?? defaultConfigPath();
   const { agySummariesDbPath, tmpDir } = deps;
   const validateCwd = (cwd: string) =>
     validateProjectCwd(cwd, config.projectsRoot, config.generalDir);
   const maxAuthFailures = deps.maxAuthFailuresPerMin ?? 20;
   const maxConcurrentExec = deps.maxConcurrentExec ?? 4;
-  const quotaService = new QuotaService();
+  const quotaService = new QuotaService(
+    60_000,
+    createDefaultQuotaFetchers((agent) => buildProviderEnv(agent, config)),
+  );
   const systemMonitor = deps.systemMonitor ?? new SystemMonitor();
-  const modelService = deps.modelService ?? new ModelService();
+  const modelService =
+    deps.modelService ??
+    new ModelService(createDefaultModelFetchers((agent) => buildProviderEnv(agent, config)));
   const notificationStore = deps.notificationStore ?? new NotificationStore();
   const projectPinStore = deps.projectPinStore ?? new ProjectPinStore();
   const ticketStore = new TicketStore();
@@ -358,12 +375,38 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
     }
   });
 
+  app.get('/api/providers/keys', async () => {
+    return getProviderKeysResponse(config);
+  });
+
+  app.put('/api/providers/keys/:agent', async (request, reply) => {
+    const { agent } = request.params as { agent: string };
+    if (!isAgentType(agent)) {
+      return reply.code(400).send({ error: 'Invalid agent' });
+    }
+    const body = request.body as Partial<SetProviderKeyRequest> | undefined;
+    if (!body || typeof body !== 'object' || !('apiKey' in body)) {
+      return reply.code(400).send({ error: 'apiKey is required (string or null)' });
+    }
+    const validated = validateProviderKey(body.apiKey);
+    if (!validated.ok) {
+      return reply.code(400).send({ error: validated.error });
+    }
+    applyProviderKey(config, agent, validated.value);
+    saveConfigAtomic(configPath, config);
+    modelService.invalidate(agent);
+    if (agent === 'agy' || agent === 'claude') {
+      quotaService.invalidate();
+    }
+    return getProviderKeysResponse(config);
+  });
+
   app.get('/api/extensions', async (request, reply) => {
     const { agent } = request.query as { agent?: string };
     if (!isAgentType(agent)) {
       return reply.code(400).send({ error: 'Invalid agent' });
     }
-    return listExtensions(agent);
+    return listExtensions(agent, undefined, buildProviderEnv(agent, config));
   });
 
   app.post('/api/extensions/toggle', async (request, reply) => {
@@ -379,12 +422,16 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
       return reply.code(400).send({ error: 'Invalid extension toggle payload' });
     }
     try {
-      return await toggleExtension({
-        agent: body.agent,
-        kind: body.kind,
-        id: body.id,
-        enabled: body.enabled,
-      });
+      return await toggleExtension(
+        {
+          agent: body.agent,
+          kind: body.kind,
+          id: body.id,
+          enabled: body.enabled,
+        },
+        undefined,
+        buildProviderEnv(body.agent, config),
+      );
     } catch (err) {
       return reply.code(400).send({ error: err instanceof Error ? err.message : String(err) });
     }
@@ -616,6 +663,7 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
       brainDir,
       claudeProjectsDir,
       opencodeDbPath,
+      codexSessionsDir,
       activeIds,
       // Computed per request, outside the transcript summary caches, so it cannot go stale.
       automation: {
@@ -647,6 +695,9 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
     }
     if (params.agent === 'opencode') {
       return readOpencodeConversation(params.id, opencodeDbPath);
+    }
+    if (params.agent === 'codex') {
+      return readCodexConversation(params.id, codexSessionsDir);
     }
     return reply.code(400).send({ error: 'Invalid agent' });
   });

@@ -39,6 +39,7 @@ pub enum AgentFilter {
     Agy,
     Claude,
     Opencode,
+    Codex,
 }
 
 impl AgentFilter {
@@ -47,7 +48,8 @@ impl AgentFilter {
             AgentFilter::All => AgentFilter::Agy,
             AgentFilter::Agy => AgentFilter::Claude,
             AgentFilter::Claude => AgentFilter::Opencode,
-            AgentFilter::Opencode => AgentFilter::All,
+            AgentFilter::Opencode => AgentFilter::Codex,
+            AgentFilter::Codex => AgentFilter::All,
         }
     }
 
@@ -57,6 +59,7 @@ impl AgentFilter {
             AgentFilter::Agy => "agy",
             AgentFilter::Claude => "claude",
             AgentFilter::Opencode => "opencode",
+            AgentFilter::Codex => "codex",
         }
     }
 
@@ -66,6 +69,7 @@ impl AgentFilter {
             AgentFilter::Agy => agent == AgentType::Agy,
             AgentFilter::Claude => agent == AgentType::Claude,
             AgentFilter::Opencode => agent == AgentType::Opencode,
+            AgentFilter::Codex => agent == AgentType::Codex,
         }
     }
 }
@@ -1891,7 +1895,16 @@ impl App {
                             m.agent = match m.agent {
                                 AgentType::Agy => AgentType::Claude,
                                 AgentType::Claude => AgentType::Opencode,
-                                AgentType::Opencode => AgentType::Agy,
+                                AgentType::Opencode => AgentType::Codex,
+                                AgentType::Codex => AgentType::Agy,
+                            };
+                        }
+                        (KeyCode::BackTab, _) => {
+                            m.agent = match m.agent {
+                                AgentType::Agy => AgentType::Codex,
+                                AgentType::Claude => AgentType::Agy,
+                                AgentType::Opencode => AgentType::Claude,
+                                AgentType::Codex => AgentType::Opencode,
                             };
                         }
                         (KeyCode::Backspace, _) => {
@@ -1924,11 +1937,14 @@ impl App {
                     (KeyCode::Char('/'), _) => {
                         m.searching = true;
                     }
-                    (KeyCode::Left, _) | (KeyCode::Char('h'), KeyModifiers::NONE) => {
+                    (KeyCode::Left, _)
+                    | (KeyCode::BackTab, _)
+                    | (KeyCode::Char('h'), KeyModifiers::NONE) => {
                         m.agent = match m.agent {
-                            AgentType::Agy => AgentType::Opencode,
+                            AgentType::Agy => AgentType::Codex,
                             AgentType::Claude => AgentType::Agy,
                             AgentType::Opencode => AgentType::Claude,
+                            AgentType::Codex => AgentType::Opencode,
                         };
                     }
                     (KeyCode::Right, _)
@@ -1937,7 +1953,8 @@ impl App {
                         m.agent = match m.agent {
                             AgentType::Agy => AgentType::Claude,
                             AgentType::Claude => AgentType::Opencode,
-                            AgentType::Opencode => AgentType::Agy,
+                            AgentType::Opencode => AgentType::Codex,
+                            AgentType::Codex => AgentType::Agy,
                         };
                     }
                     (KeyCode::Down, _) | (KeyCode::Char('j'), KeyModifiers::NONE) => {
@@ -3103,7 +3120,7 @@ mod tests {
     fn agent_filter_cycles_through_opencode_and_matches_it() {
         let mut f = AgentFilter::All;
         let mut seen = Vec::new();
-        for _ in 0..4 {
+        for _ in 0..5 {
             f = f.next();
             seen.push(f);
         }
@@ -3113,17 +3130,21 @@ mod tests {
                 AgentFilter::Agy,
                 AgentFilter::Claude,
                 AgentFilter::Opencode,
+                AgentFilter::Codex,
                 AgentFilter::All
             ]
         );
         assert!(AgentFilter::Opencode.matches(AgentType::Opencode));
         assert!(!AgentFilter::Opencode.matches(AgentType::Claude));
         assert!(!AgentFilter::Claude.matches(AgentType::Opencode));
+        assert!(AgentFilter::Codex.matches(AgentType::Codex));
+        assert!(!AgentFilter::Codex.matches(AgentType::Claude));
         assert_eq!(AgentFilter::Opencode.label(), "opencode");
+        assert_eq!(AgentFilter::Codex.label(), "codex");
     }
 
     #[test]
-    fn new_chat_modal_tab_cycles_agents_including_opencode() {
+    fn new_chat_modal_tab_cycles_agents_including_opencode_and_codex() {
         let mut app = mk_app();
         app.handle_key(key(KeyCode::Char('n')));
         let agent = |app: &App| match app.modal {
@@ -3136,6 +3157,10 @@ mod tests {
         app.handle_key(key(KeyCode::Tab));
         assert_eq!(agent(&app), AgentType::Opencode);
         app.handle_key(key(KeyCode::Tab));
+        assert_eq!(agent(&app), AgentType::Codex);
+        app.handle_key(key(KeyCode::Tab));
         assert_eq!(agent(&app), AgentType::Agy);
+        app.handle_key(key(KeyCode::BackTab));
+        assert_eq!(agent(&app), AgentType::Codex);
     }
 }

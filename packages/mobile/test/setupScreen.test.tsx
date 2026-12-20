@@ -1,6 +1,11 @@
 import { afterEach, describe, it, expect, vi } from 'vitest';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
-import type { ModelsResponse, QuotaResponse, SystemMetricsResponse } from '@shellgui/shared';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import type {
+  ModelsResponse,
+  ProviderKeyInfo,
+  QuotaResponse,
+  SystemMetricsResponse,
+} from '@shellgui/shared';
 import { SetupScreen } from '../src/screens/SetupScreen';
 
 const sampleMetrics: SystemMetricsResponse = {
@@ -56,9 +61,29 @@ const sampleModels: Record<string, ModelsResponse> = {
     agent: 'opencode',
     models: [{ value: 'gpt-5', label: 'GPT-5', group: 'Copilot' }],
   },
+  codex: {
+    agent: 'codex',
+    models: [{ value: 'gpt-5-codex', label: 'GPT-5 Codex', group: 'Codex' }],
+  },
 };
 
-function stubConnectedFetch() {
+function makeInitialKeys(): ProviderKeyInfo[] {
+  return [
+    { agent: 'agy', envVar: 'GEMINI_API_KEY', configured: false, source: 'none' },
+    {
+      agent: 'claude',
+      envVar: 'ANTHROPIC_API_KEY',
+      configured: true,
+      source: 'env',
+      maskedKey: 'sk-ant-…9999',
+    },
+    { agent: 'opencode', envVar: 'OPENCODE_API_KEY', configured: false, source: 'none' },
+    { agent: 'codex', envVar: 'OPENAI_API_KEY', configured: false, source: 'none' },
+  ];
+}
+
+function stubConnectedFetch(initialKeys: ProviderKeyInfo[] = makeInitialKeys()) {
+  let keys = initialKeys.map((k) => ({ ...k }));
   const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
     if (url.endsWith('/api/health')) {
@@ -78,6 +103,28 @@ function stubConnectedFetch() {
         }),
         { status: 200 },
       );
+    }
+    if (url.endsWith('/api/providers/keys') && (!init?.method || init.method === 'GET')) {
+      return new Response(JSON.stringify({ keys }), { status: 200 });
+    }
+    const keyPutMatch = /\/api\/providers\/keys\/([^/?]+)$/.exec(url);
+    if (keyPutMatch && init?.method === 'PUT') {
+      const agent = keyPutMatch[1];
+      const body = JSON.parse(String(init.body)) as { apiKey: string | null };
+      keys = keys.map((k) => {
+        if (k.agent !== agent) return k;
+        if (!body.apiKey) {
+          return { agent: k.agent, envVar: k.envVar, configured: false, source: 'none' as const };
+        }
+        return {
+          agent: k.agent,
+          envVar: k.envVar,
+          configured: true,
+          source: 'config' as const,
+          maskedKey: `${body.apiKey.slice(0, 6)}…${body.apiKey.slice(-4)}`,
+        };
+      });
+      return new Response(JSON.stringify({ keys }), { status: 200 });
     }
     if (url.includes('/api/quota')) {
       return new Response(JSON.stringify(sampleQuota), { status: 200 });
@@ -148,11 +195,14 @@ describe('SetupScreen', () => {
     const agyCard = await screen.findByTestId('provider-card-agy');
     const claudeCard = screen.getByTestId('provider-card-claude');
     const opencodeCard = screen.getByTestId('provider-card-opencode');
+    const codexCard = screen.getByTestId('provider-card-codex');
 
     expect(agyCard).toHaveTextContent('Antigravity');
     expect(agyCard).toHaveTextContent('Google Antigravity · Gemini subscription');
     expect(claudeCard).toHaveTextContent('Claude Code');
     expect(opencodeCard).toHaveTextContent('OpenCode');
+    expect(codexCard).toHaveTextContent('Codex');
+    expect(codexCard).toHaveTextContent('ChatGPT / OpenAI');
 
     await waitFor(() => {
       expect(agyCard).toHaveTextContent('80%');
@@ -162,10 +212,65 @@ describe('SetupScreen', () => {
       expect(claudeCard).toHaveTextContent('35%');
       expect(claudeCard).toHaveTextContent('Claude Sonnet 4');
       expect(opencodeCard).toHaveTextContent('GPT-5');
+      expect(codexCard).toHaveTextContent('GPT-5 Codex');
     });
 
     fireEvent.click(screen.getByRole('button', { name: 'Back to settings' }));
     expect(screen.getByRole('navigation', { name: 'Settings sections' })).toBeInTheDocument();
+  });
+
+  it('adds, saves, masks, and removes an API key for Codex in Modelli', async () => {
+    const fetchMock = stubConnectedFetch();
+
+    render(
+      <SetupScreen initialConfig={connectedConfig} onConnected={() => {}} onClose={() => {}} />,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Modelli' }));
+    const codexCard = await screen.findByTestId('provider-card-codex');
+    const claudeCard = screen.getByTestId('provider-card-claude');
+
+    await waitFor(() => {
+      expect(within(codexCard).getByTestId('provider-key-status-codex')).toHaveTextContent(
+        'Abbonamento / CLI',
+      );
+      expect(codexCard).toHaveTextContent('OPENAI_API_KEY');
+      expect(within(claudeCard).getByTestId('provider-key-status-claude')).toHaveTextContent(
+        'Env: sk-ant-…9999',
+      );
+    });
+
+    fireEvent.click(within(codexCard).getByRole('button', { name: 'Aggiungi API key' }));
+    const input = within(codexCard).getByLabelText('Codex API key') as HTMLInputElement;
+    expect(input.type).toBe('password');
+    fireEvent.change(input, { target: { value: 'sk-proj-secret1234' } });
+    fireEvent.click(within(codexCard).getByRole('button', { name: 'Salva' }));
+
+    await waitFor(() => {
+      expect(within(codexCard).getByTestId('provider-key-status-codex')).toHaveTextContent(
+        'API Key: sk-pro…1234',
+      );
+    });
+    expect(within(codexCard).queryByLabelText('Codex API key')).not.toBeInTheDocument();
+
+    const putCall = fetchMock.mock.calls.find(
+      ([url, init]) => String(url).endsWith('/api/providers/keys/codex') && init?.method === 'PUT',
+    );
+    expect(putCall).toBeDefined();
+    expect(JSON.parse(String(putCall![1]?.body))).toEqual({ apiKey: 'sk-proj-secret1234' });
+
+    fireEvent.click(within(codexCard).getByRole('button', { name: 'Rimuovi' }));
+
+    await waitFor(() => {
+      expect(within(codexCard).getByTestId('provider-key-status-codex')).toHaveTextContent(
+        'Abbonamento / CLI',
+      );
+    });
+
+    const deleteCall = fetchMock.mock.calls.filter(
+      ([url, init]) => String(url).endsWith('/api/providers/keys/codex') && init?.method === 'PUT',
+    )[1];
+    expect(JSON.parse(String(deleteCall[1]?.body))).toEqual({ apiKey: null });
   });
 
   it('shows offline fallback in Modelli when not connected', () => {

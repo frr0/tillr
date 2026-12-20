@@ -4,6 +4,13 @@ import type { AgentAdapter, AgentProcess, SpawnOptions } from './types.js';
 export class AgyAdapter implements AgentAdapter {
   readonly agent = 'agy' as const;
 
+  constructor(
+    private readonly getEnv: () => Record<string, string | undefined> = () => ({
+      ...process.env,
+      FORCE_COLOR: '0',
+    }),
+  ) {}
+
   buildArgs(opts: SpawnOptions): string[] {
     const args = [
       '--sandbox',
@@ -33,6 +40,12 @@ export class AgyAdapter implements AgentAdapter {
   }
 
   spawn(opts: SpawnOptions): AgentProcess {
-    return spawnStreamJsonProcess(opts.binary ?? 'agy', this.buildArgs(opts), opts.cwd, 'agy');
+    return spawnStreamJsonProcess(
+      opts.binary ?? 'agy',
+      this.buildArgs(opts),
+      opts.cwd,
+      'agy',
+      this.getEnv,
+    );
   }
 }

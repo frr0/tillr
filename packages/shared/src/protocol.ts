@@ -1,4 +1,22 @@
-export type AgentType = 'agy' | 'claude' | 'opencode';
+export type AgentType = 'agy' | 'claude' | 'opencode' | 'codex';
+
+export type ProviderKeySource = 'config' | 'env' | 'none';
+
+export interface ProviderKeyInfo {
+  agent: AgentType;
+  envVar: string;
+  configured: boolean;
+  source: ProviderKeySource;
+  maskedKey?: string;
+}
+
+export interface ProviderKeysResponse {
+  keys: ProviderKeyInfo[];
+}
+
+export interface SetProviderKeyRequest {
+  apiKey: string | null;
+}
 
 export type ClaudePermissionMode = 'auto' | 'bypassPermissions' | 'plan';
 

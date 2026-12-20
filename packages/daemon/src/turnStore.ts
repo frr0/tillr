@@ -2,6 +2,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import type { AgentType, TurnInterruption } from '@shellgui/shared';
+import { AGENT_TYPES } from './agents.js';
 
 const MAX_ENTRIES = 200;
 
@@ -19,7 +20,7 @@ export interface TurnRecord {
   at: string;
 }
 
-const AGENTS = new Set<string>(['claude', 'agy', 'opencode']);
+const AGENTS = new Set<string>(AGENT_TYPES);
 
 function parseRecord(raw: unknown): TurnRecord | null {
   if (!raw || typeof raw !== 'object') return null;

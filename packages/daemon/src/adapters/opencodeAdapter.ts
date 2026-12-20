@@ -50,6 +50,10 @@ export class OpencodeAdapter implements AgentAdapter {
    */
   constructor(
     private readonly defaultModel: () => Promise<string> = async () => OPENCODE_FALLBACK_MODEL,
+    private readonly getEnv: () => Record<string, string | undefined> = () => ({
+      ...process.env,
+      FORCE_COLOR: '0',
+    }),
   ) {}
 
   /** Arguments of one turn, without the files and the message. */
@@ -66,6 +70,7 @@ export class OpencodeAdapter implements AgentAdapter {
       opts,
       (o) => this.buildArgs(o),
       this.defaultModel,
+      this.getEnv,
     );
   }
 }
@@ -79,6 +84,7 @@ export function spawnOpencodeProcess(
   opts: SpawnOptions,
   buildArgs: (opts: SpawnOptions) => string[],
   defaultModel: () => Promise<string>,
+  getEnv: () => Record<string, string | undefined> = () => ({ ...process.env, FORCE_COLOR: '0' }),
 ): AgentProcess {
   const eventListeners = new Set<(ev: StreamEventPayload) => void>();
   const exitListeners = new Set<
@@ -251,6 +257,7 @@ export function spawnOpencodeProcess(
             disableSkills: opts.disableSkills,
             enabledMcps: opts.enabledMcps,
             signal: abort.signal,
+            env: getEnv(),
           });
           if (created) {
             sessionId = created;
@@ -282,7 +289,7 @@ export function spawnOpencodeProcess(
       child = spawn(binary, args, {
         cwd: opts.cwd,
         stdio: ['ignore', 'pipe', 'pipe'],
-        env: { ...process.env, FORCE_COLOR: '0' },
+        env: getEnv(),
       });
     } catch (err) {
       return finish(null, null, err as Error);

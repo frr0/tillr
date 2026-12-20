@@ -674,6 +674,35 @@ pub fn paint_opencode_logo(p: &egui::Painter, r: Rect, color: Color32) {
     );
 }
 
+/// Geometric hexagonal knot emblem for OpenAI Codex.
+pub fn paint_codex_logo(p: &egui::Painter, r: Rect, color: Color32) {
+    let c = r.center();
+    let size = r.width().min(r.height());
+    let outer_r = size * 0.44;
+    let inner_r = size * 0.21;
+    let stroke = Stroke::new((size * 0.11).clamp(1.15, 2.0), color);
+    let sides = 6usize;
+    let mut outer = [pos2(0.0, 0.0); 6];
+    let mut inner = [pos2(0.0, 0.0); 6];
+    for i in 0..sides {
+        let angle = -std::f32::consts::FRAC_PI_2 + (i as f32) * (std::f32::consts::TAU / 6.0);
+        outer[i] = pos2(c.x + outer_r * angle.cos(), c.y + outer_r * angle.sin());
+        let inner_angle = angle + std::f32::consts::FRAC_PI_6;
+        inner[i] = pos2(
+            c.x + inner_r * inner_angle.cos(),
+            c.y + inner_r * inner_angle.sin(),
+        );
+    }
+    for i in 0..sides {
+        let next = (i + 1) % sides;
+        // Outer hexagonal frame
+        p.line_segment([outer[i], outer[next]], stroke);
+        // Inner knot chord linking each outer corner to an inner vertex
+        p.line_segment([outer[i], inner[i]], stroke);
+        p.line_segment([inner[i], inner[next]], stroke);
+    }
+}
+
 /// Dispatches the brand icon for an agent
 pub fn paint_agent_logo(
     agent: crate::protocol::AgentType,
@@ -685,6 +714,7 @@ pub fn paint_agent_logo(
         crate::protocol::AgentType::Agy => paint_agy_logo(p, r, color),
         crate::protocol::AgentType::Claude => paint_claude_logo(p, r, color),
         crate::protocol::AgentType::Opencode => paint_opencode_logo(p, r, color),
+        crate::protocol::AgentType::Codex => paint_codex_logo(p, r, color),
     }
 }
 

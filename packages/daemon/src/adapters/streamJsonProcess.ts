@@ -58,11 +58,12 @@ export function spawnStreamJsonProcess(
   args: string[],
   cwd: string,
   protocol: AgentType = 'claude',
+  getEnv: () => Record<string, string | undefined> = () => ({ ...process.env, FORCE_COLOR: '0' }),
 ): AgentProcess {
   const child = spawn(binary, args, {
     cwd,
     stdio: ['pipe', 'pipe', 'pipe'],
-    env: { ...process.env, FORCE_COLOR: '0' },
+    env: getEnv(),
   });
 
   const eventListeners = new Set<(ev: StreamEventPayload) => void>();
@@ -180,7 +181,7 @@ export function spawnStreamJsonProcess(
     execFile(
       binary,
       ['--print', cmdText],
-      { cwd, timeout: 15000, env: { ...process.env, FORCE_COLOR: '0' } },
+      { cwd, timeout: 15000, env: getEnv() },
       (err, stdout, stderr) => {
         if (err) {
           emit({

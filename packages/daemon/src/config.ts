@@ -1,8 +1,11 @@
 import crypto from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import fs from 'node:fs/promises';
+import fs from 'node:fs';
+import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import type { AgentType } from '@shellgui/shared';
+import { isAgentType } from './agents.js';
 
 export interface DaemonConfig {
   host: string;
@@ -15,6 +18,8 @@ export interface DaemonConfig {
   obsidianVaultPath?: string;
   /** Optional explicit Obsidian vault name (defaults to basename of vault path). */
   obsidianVaultName?: string;
+  /** Optional per-provider API keys injected into spawned agent processes. */
+  providerKeys?: Partial<Record<AgentType, string>>;
 }
 
 export interface LoadConfigOptions {
@@ -68,6 +73,36 @@ function readObsidianConfigOverrides(
   };
 }
 
+function readProviderKeys(raw: unknown): Partial<Record<AgentType, string>> | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const out: Partial<Record<AgentType, string>> = {};
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    if (!isAgentType(k) || typeof v !== 'string') continue;
+    const trimmed = v.trim();
+    if (!trimmed || /[\r\n\0]/.test(trimmed)) continue;
+    out[k] = trimmed;
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+/** Persists daemon config atomically with owner-only permissions (0700 dir, 0600 file). */
+export function saveConfigAtomic(configPath: string, config: DaemonConfig): void {
+  const dir = path.dirname(configPath);
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const tmpPath = path.join(dir, `.${path.basename(configPath)}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`);
+  try {
+    fs.writeFileSync(tmpPath, JSON.stringify(config, null, 2) + '\n', { mode: 0o600 });
+    fs.renameSync(tmpPath, configPath);
+  } catch (err) {
+    try {
+      fs.rmSync(tmpPath, { force: true });
+    } catch {
+      // Best-effort cleanup.
+    }
+    throw err;
+  }
+}
+
 export async function loadOrCreateConfigWithStatus(
   options: LoadConfigOptions = {},
 ): Promise<LoadConfigResult> {
@@ -75,7 +110,7 @@ export async function loadOrCreateConfigWithStatus(
   const detect = options.detectTailscaleIp ?? defaultDetectTailscaleIp;
 
   try {
-    const raw = await fs.readFile(configPath, 'utf8');
+    const raw = await fsp.readFile(configPath, 'utf8');
     const parsed = JSON.parse(raw) as Partial<DaemonConfig>;
     if (
       typeof parsed.host === 'string' &&
@@ -85,6 +120,7 @@ export async function loadOrCreateConfigWithStatus(
       parsed.authToken.trim() &&
       typeof parsed.projectsRoot === 'string'
     ) {
+      const providerKeys = readProviderKeys(parsed.providerKeys);
       return {
         config: {
           host: parsed.host,
@@ -95,6 +131,7 @@ export async function loadOrCreateConfigWithStatus(
             ? { generalDir: parsed.generalDir }
             : {}),
           ...readObsidianConfigOverrides(parsed),
+          ...(providerKeys ? { providerKeys } : {}),
         },
         created: false,
         configPath,
@@ -113,8 +150,7 @@ export async function loadOrCreateConfigWithStatus(
     ...readObsidianConfigOverrides(),
   };
 
-  await fs.mkdir(path.dirname(configPath), { recursive: true, mode: 0o700 });
-  await fs.writeFile(configPath, JSON.stringify(config, null, 2) + '\n', { mode: 0o600 });
+  saveConfigAtomic(configPath, config);
   return { config, created: true, configPath };
 }
 

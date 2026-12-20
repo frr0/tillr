@@ -9,6 +9,7 @@ pub enum AgentType {
     Agy,
     Claude,
     Opencode,
+    Codex,
 }
 
 impl AgentType {
@@ -17,6 +18,7 @@ impl AgentType {
             AgentType::Agy => "agy",
             AgentType::Claude => "claude",
             AgentType::Opencode => "opencode",
+            AgentType::Codex => "codex",
         }
     }
 
@@ -25,6 +27,7 @@ impl AgentType {
             AgentType::Agy => "agy",
             AgentType::Claude => "claude",
             AgentType::Opencode => "opencode",
+            AgentType::Codex => "codex",
         }
     }
 }
@@ -476,19 +479,26 @@ mod tests {
     use super::*;
 
     #[test]
-    fn deserializes_conversation_list_with_opencode() {
+    fn deserializes_conversation_list_with_opencode_and_codex() {
         let json = r#"[
             {"id":"a","agent":"agy","title":"A","cwd":"/x","updatedAt":"t"},
-            {"id":"b","agent":"opencode","title":"B","cwd":"/x","updatedAt":"t","running":true,"automated":true}
+            {"id":"b","agent":"opencode","title":"B","cwd":"/x","updatedAt":"t","running":true,"automated":true},
+            {"id":"c","agent":"codex","title":"C","cwd":"/x","updatedAt":"t"}
         ]"#;
         let list: Vec<ConversationSummary> = serde_json::from_str(json).unwrap();
         assert_eq!(list[1].agent, AgentType::Opencode);
+        assert_eq!(list[2].agent, AgentType::Codex);
         assert!(!list[0].automated);
         assert!(list[1].automated);
         assert_eq!(AgentType::Opencode.as_str(), "opencode");
+        assert_eq!(AgentType::Codex.as_str(), "codex");
         assert_eq!(
             serde_json::to_string(&AgentType::Opencode).unwrap(),
             "\"opencode\""
+        );
+        assert_eq!(
+            serde_json::to_string(&AgentType::Codex).unwrap(),
+            "\"codex\""
         );
     }
 

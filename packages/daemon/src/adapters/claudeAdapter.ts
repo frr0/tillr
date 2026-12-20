@@ -9,6 +9,13 @@ import type { AgentAdapter, AgentProcess, SpawnOptions } from './types.js';
 export class ClaudeAdapter implements AgentAdapter {
   readonly agent = 'claude' as const;
 
+  constructor(
+    private readonly getEnv: () => Record<string, string | undefined> = () => ({
+      ...process.env,
+      FORCE_COLOR: '0',
+    }),
+  ) {}
+
   buildArgs(opts: SpawnOptions): string[] {
     const args = [
       '--print',
@@ -55,6 +62,12 @@ export class ClaudeAdapter implements AgentAdapter {
   }
 
   spawn(opts: SpawnOptions): AgentProcess {
-    return spawnStreamJsonProcess(opts.binary ?? 'claude', this.buildArgs(opts), opts.cwd, 'claude');
+    return spawnStreamJsonProcess(
+      opts.binary ?? 'claude',
+      this.buildArgs(opts),
+      opts.cwd,
+      'claude',
+      this.getEnv,
+    );
   }
 }

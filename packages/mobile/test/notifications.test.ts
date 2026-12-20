@@ -315,7 +315,11 @@ describe('notification helpers', () => {
 
     expect(extractTapTarget(null)).toBeNull();
     expect(extractTapTarget('bad')).toBeNull();
-    expect(extractTapTarget({ agent: 'codex', cwd: '/repo' })).toBeNull();
+    expect(extractTapTarget({ agent: 'unknown', cwd: '/repo' })).toBeNull();
+    expect(extractTapTarget({ agent: 'codex', cwd: '/repo' })).toEqual({
+      agent: 'codex',
+      cwd: '/repo',
+    });
     expect(extractTapTarget({ agent: 'claude', cwd: '   ' })).toBeNull();
     expect(extractTapTarget({ agent: 'agy' })).toBeNull();
   });
