@@ -336,6 +336,112 @@ pub fn paint_settings(p: &egui::Painter, r: Rect, color: Color32) {
     }
 }
 
+/// Stacked layers icon (for Models & Subscriptions)
+pub fn paint_layers(p: &egui::Painter, r: Rect, color: Color32) {
+    let c = r.center();
+    let w = r.width() * 0.36;
+    let h = r.height() * 0.14;
+    let dy = r.height() * 0.13;
+    let stroke = Stroke::new(1.4_f32, color);
+    let top = vec![
+        pos2(c.x, c.y - dy - h),
+        pos2(c.x + w, c.y - dy),
+        pos2(c.x, c.y - dy + h),
+        pos2(c.x - w, c.y - dy),
+    ];
+    p.add(egui::Shape::closed_line(top, stroke));
+    p.line_segment(
+        [
+            pos2(c.x - w, c.y + dy * 0.15),
+            pos2(c.x, c.y + dy * 0.15 + h),
+        ],
+        stroke,
+    );
+    p.line_segment(
+        [
+            pos2(c.x + w, c.y + dy * 0.15),
+            pos2(c.x, c.y + dy * 0.15 + h),
+        ],
+        stroke,
+    );
+    p.line_segment(
+        [
+            pos2(c.x - w, c.y + dy * 1.25),
+            pos2(c.x, c.y + dy * 1.25 + h),
+        ],
+        stroke,
+    );
+    p.line_segment(
+        [
+            pos2(c.x + w, c.y + dy * 1.25),
+            pos2(c.x, c.y + dy * 1.25 + h),
+        ],
+        stroke,
+    );
+}
+
+/// Bell icon (for Notifications)
+pub fn paint_bell(p: &egui::Painter, r: Rect, color: Color32) {
+    let c = r.center();
+    let s = r.width().min(r.height());
+    let stroke = Stroke::new(1.4_f32, color);
+    let top_y = c.y - s * 0.28;
+    let bot_y = c.y + s * 0.15;
+    let hw = s * 0.28;
+    p.line_segment(
+        [
+            pos2(c.x - hw * 0.72, top_y + s * 0.12),
+            pos2(c.x - hw * 0.72, bot_y - s * 0.04),
+        ],
+        stroke,
+    );
+    p.line_segment(
+        [
+            pos2(c.x + hw * 0.72, top_y + s * 0.12),
+            pos2(c.x + hw * 0.72, bot_y - s * 0.04),
+        ],
+        stroke,
+    );
+    p.line_segment(
+        [
+            pos2(c.x - hw * 0.72, top_y + s * 0.12),
+            pos2(c.x - hw * 0.35, top_y),
+        ],
+        stroke,
+    );
+    p.line_segment(
+        [pos2(c.x - hw * 0.35, top_y), pos2(c.x + hw * 0.35, top_y)],
+        stroke,
+    );
+    p.line_segment(
+        [
+            pos2(c.x + hw * 0.35, top_y),
+            pos2(c.x + hw * 0.72, top_y + s * 0.12),
+        ],
+        stroke,
+    );
+    p.line_segment([pos2(c.x - hw, bot_y), pos2(c.x + hw, bot_y)], stroke);
+    p.line_segment(
+        [
+            pos2(c.x - hw * 0.72, bot_y - s * 0.04),
+            pos2(c.x - hw, bot_y),
+        ],
+        stroke,
+    );
+    p.line_segment(
+        [
+            pos2(c.x + hw * 0.72, bot_y - s * 0.04),
+            pos2(c.x + hw, bot_y),
+        ],
+        stroke,
+    );
+    p.circle_filled(
+        pos2(c.x, bot_y + s * 0.12),
+        (s * 0.075).clamp(1.0, 1.8),
+        color,
+    );
+}
+
 /// Solid status dot
 /// Terminal (`>_`) icon
 pub fn paint_terminal(p: &egui::Painter, r: Rect, color: Color32) {

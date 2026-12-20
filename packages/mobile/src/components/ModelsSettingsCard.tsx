@@ -1,0 +1,208 @@
+import { useEffect, useState } from 'react';
+import type { AgentQuota, AgentType, ModelOption, QuotaResponse } from '@shellgui/shared';
+import { AGENT_META, AGENT_ORDER, AGENT_SUBSCRIPTION } from '../agents';
+import { ShellGuiClient, type ConnectionConfig } from '../api/client';
+import { AgentIcon } from './AgentIcon';
+
+interface ModelsSettingsCardProps {
+  config: ConnectionConfig | null;
+}
+
+interface ProviderModelsState {
+  loading: boolean;
+  plan?: string;
+  models: ModelOption[];
+  error?: boolean;
+}
+
+function quotaTextColor(pct: number | null): string {
+  if (pct === null) return 'text-zinc-500';
+  if (pct <= 15) return 'text-red-400';
+  if (pct <= 40) return 'text-amber-300';
+  return 'text-emerald-300';
+}
+
+function pctLabel(pct: number | null): string {
+  return pct === null ? '--' : `${pct}%`;
+}
+
+function QuotaSummaryRow({ data }: { data: AgentQuota }) {
+  const hasPrimary = data.fiveHourRemaining !== null || data.weeklyRemaining !== null;
+  const hasSecondary = Boolean(
+    data.secondary &&
+      (data.secondary.fiveHourRemaining !== null || data.secondary.weeklyRemaining !== null),
+  );
+
+  if (!hasPrimary && !hasSecondary) {
+    return data.error ? (
+      <p className="text-[11px] text-zinc-500">Quota unavailable</p>
+    ) : null;
+  }
+
+  return (
+    <div className="space-y-1">
+      {hasPrimary && (
+        <div className="flex items-center justify-between gap-2 text-xs rounded-lg bg-[#171715] border border-white/[0.05] px-2.5 py-1.5">
+          <span className="text-zinc-400">Quota left</span>
+          <span className="font-mono">
+            <span className="text-zinc-500 mr-1">5h</span>
+            <span className={quotaTextColor(data.fiveHourRemaining)}>
+              {pctLabel(data.fiveHourRemaining)}
+            </span>
+            <span className="text-zinc-600 mx-1.5">·</span>
+            <span className="text-zinc-500 mr-1">7d</span>
+            <span className={quotaTextColor(data.weeklyRemaining)}>
+              {pctLabel(data.weeklyRemaining)}
+            </span>
+          </span>
+        </div>
+      )}
+      {hasSecondary && data.secondary && (
+        <div className="flex items-center justify-between gap-2 text-[11px] px-2.5">
+          <span className="text-[#e8967a]/85 truncate">+ {data.secondary.label}</span>
+          <span className="font-mono shrink-0">
+            <span className={quotaTextColor(data.secondary.fiveHourRemaining)}>
+              {pctLabel(data.secondary.fiveHourRemaining)}
+            </span>
+            <span className="text-zinc-600 mx-1">·</span>
+            <span className={quotaTextColor(data.secondary.weeklyRemaining)}>
+              {pctLabel(data.secondary.weeklyRemaining)}
+            </span>
+          </span>
+        </div>
+      )}
+    </div>
+  );
+}
+
+export function ModelsSettingsCard({ config }: ModelsSettingsCardProps) {
+  const isConnected = Boolean(config?.host && config?.token);
+  const [quota, setQuota] = useState<QuotaResponse | null>(null);
+  const [modelsByAgent, setModelsByAgent] = useState<
+    Partial<Record<AgentType, ProviderModelsState>>
+  >({});
+
+  useEffect(() => {
+    if (!config?.host || !config?.token) {
+      setQuota(null);
+      setModelsByAgent({});
+      return;
+    }
+
+    let cancelled = false;
+    let client: ShellGuiClient;
+    try {
+      client = new ShellGuiClient(config);
+    } catch {
+      return;
+    }
+
+    setModelsByAgent(
+      Object.fromEntries(AGENT_ORDER.map((a) => [a, { loading: true, models: [] }])),
+    );
+
+    client
+      .getQuota()
+      .then((res) => {
+        if (!cancelled) setQuota(res);
+      })
+      .catch(() => {
+        if (!cancelled) setQuota(null);
+      });
+
+    Promise.allSettled(AGENT_ORDER.map((agent) => client.listModels(agent))).then((results) => {
+      if (cancelled) return;
+      const next: Partial<Record<AgentType, ProviderModelsState>> = {};
+      results.forEach((result, idx) => {
+        const agent = AGENT_ORDER[idx];
+        if (result.status === 'fulfilled') {
+          next[agent] = {
+            loading: false,
+            plan: result.value.plan,
+            models: result.value.models ?? [],
+          };
+        } else {
+          next[agent] = { loading: false, models: [], error: true };
+        }
+      });
+      setModelsByAgent(next);
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [config?.host, config?.port, config?.token]);
+
+  return (
+    <div data-testid="models-settings-card" className="space-y-3">
+      {!isConnected && (
+        <p className="text-xs text-zinc-500 px-1">
+          Connect to your daemon to view live quota and available models.
+        </p>
+      )}
+
+      {AGENT_ORDER.map((agent) => {
+        const meta = AGENT_META[agent];
+        const subscription = AGENT_SUBSCRIPTION[agent];
+        const state = modelsByAgent[agent];
+        const agentQuota = agent === 'agy' ? quota?.agy : agent === 'claude' ? quota?.claude : null;
+
+        return (
+          <div
+            key={agent}
+            data-testid={`provider-card-${agent}`}
+            className="rounded-xl bg-[#21201e] border border-white/[0.06] p-4 space-y-3"
+          >
+            <div className="flex items-start gap-3">
+              <div
+                className={`w-9 h-9 rounded-lg bg-white/[0.05] border border-white/[0.06] flex items-center justify-center shrink-0 ${meta.text}`}
+              >
+                <AgentIcon agent={agent} className="w-4 h-4" />
+              </div>
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center justify-between gap-2">
+                  <h2 className="text-sm font-semibold text-[#f4f3ee] truncate">{meta.label}</h2>
+                  {state?.plan && (
+                    <span className="text-[10px] font-mono uppercase tracking-wide px-2 py-0.5 rounded-full bg-white/[0.06] text-zinc-300 shrink-0">
+                      {state.plan}
+                    </span>
+                  )}
+                </div>
+                <p className="text-xs text-zinc-400 truncate">{subscription}</p>
+              </div>
+            </div>
+
+            {isConnected && agentQuota && <QuotaSummaryRow data={agentQuota} />}
+
+            <div className="space-y-1.5">
+              <div className="text-[11px] font-medium text-zinc-500 uppercase tracking-wide">
+                Models
+              </div>
+              {!isConnected ? (
+                <p className="text-xs text-zinc-500">Offline</p>
+              ) : state?.loading ? (
+                <p className="text-xs text-zinc-500">Loading models...</p>
+              ) : state?.models && state.models.length > 0 ? (
+                <div className="flex flex-wrap gap-1.5">
+                  {state.models.map((model) => (
+                    <span
+                      key={model.value}
+                      title={model.description || model.value}
+                      className="text-[11px] px-2.5 py-1 rounded-lg bg-[#171715] border border-white/[0.06] text-zinc-300"
+                    >
+                      {model.label}
+                    </span>
+                  ))}
+                </div>
+              ) : (
+                <p className="text-xs text-zinc-500">
+                  {state?.error ? 'Unavailable offline' : 'No models available'}
+                </p>
+              )}
+            </div>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
