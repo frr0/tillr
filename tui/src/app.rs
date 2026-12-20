@@ -6,11 +6,12 @@ use crate::clipboard::{
 use crate::commands::{
     self, AgentCommandMode, CommandEntry, CommandGroup, EntryAction, HelmCommand, Parsed,
 };
-use crate::popup::{Popup, PopupItem, PopupOutcome};
+use crate::popup::{ItemKind, Popup, PopupItem, PopupOutcome};
 use crate::protocol::*;
 use chrono::Utc;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::layout::{Position, Rect};
+use std::collections::HashMap;
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
@@ -88,6 +89,13 @@ pub struct ActiveSession {
     pub status: SessionStatus,
     pub model: Option<String>,
     pub chrome: bool,
+    pub effort: Option<EffortLevel>,
+    pub disable_skills: bool,
+    pub safe_mode: bool,
+    /// `None` = global default, `Some([])` = no MCP servers.
+    pub enabled_mcps: Option<Vec<String>>,
+    /// Known only for chats created in this run; not patchable.
+    pub permission_mode: Option<ClaudePermissionMode>,
     pub last_seq: u64,
 }
 
@@ -100,6 +108,8 @@ pub struct NewChatModal {
     pub searching: bool,
 }
 
+const LOCKED_MSG: &str = "Locked while turn is running";
+
 /// Value of the picker entry that goes back to the agent's default model.
 const DEFAULT_MODEL_VALUE: &str = "";
 
@@ -109,6 +119,7 @@ fn default_model_option() -> ModelOption {
         label: "Default model".to_string(),
         description: Some("Use the agent's default model".to_string()),
         group: "Auto".to_string(),
+        efforts: None,
     }
 }
 
@@ -124,6 +135,8 @@ pub struct ModelPickerModal {
 pub enum PopupKind {
     Copy,
     Chats,
+    Options,
+    Extensions,
 }
 
 #[derive(Debug, Clone)]
@@ -155,12 +168,28 @@ pub enum AppAction {
     SessionCreated {
         req_id: u64,
         title: String,
+        /// Permission mode requested at creation (the daemon does not echo it).
+        permission_mode: Option<ClaudePermissionMode>,
         result: Result<CreateSessionResponse, String>,
     },
     MessageSent(Result<(), String>),
-    SessionUpdated(Result<SessionSettingsResponse, String>),
+    SessionUpdated {
+        session_id: String,
+        result: Result<SessionSettingsResponse, String>,
+    },
     TurnCancelled(Result<bool, String>),
     ModelsLoaded(Result<ModelsResponse, String>),
+    OptionsLoaded {
+        agent: AgentType,
+        /// `None` when the models were already cached.
+        models: Option<Result<ModelsResponse, String>>,
+        extensions: Result<ExtensionsResponse, String>,
+    },
+    ExtensionsLoaded {
+        /// Open the popup (`/extensions`) instead of refreshing an open one.
+        open: bool,
+        result: Result<ExtensionsResponse, String>,
+    },
     NotificationEvent(NotificationStreamEvent),
 }
 
@@ -192,6 +221,10 @@ pub struct App {
     pub sidebar_offset: usize,
 
     pub active_session: Option<ActiveSession>,
+    models_cache: HashMap<AgentType, Vec<ModelOption>>,
+    extensions_cache: Option<ExtensionsResponse>,
+    /// A session PATCH from `/options` is awaiting its response.
+    options_in_flight: bool,
     pub open_req_id: u64,
     pub messages: Vec<ChatMessage>,
     pub start_new_assistant: bool,
@@ -264,6 +297,9 @@ impl App {
             composer: String::new(),
             composer_cursor: 0,
             composer_mode: ComposerMode::Insert,
+            models_cache: HashMap::new(),
+            extensions_cache: None,
+            options_in_flight: false,
             slash_selected: 0,
             slash_dismissed_for: None,
             pending_images: Vec::new(),
@@ -636,6 +672,11 @@ impl App {
             conversation_id: Some(conv.id.clone()),
             permission_mode: None,
             model: None,
+            effort: None,
+            disable_skills: None,
+            safe_mode: None,
+            chrome: None,
+            enabled_mcps: None,
         };
         tokio::spawn(async move {
             let res = client2
@@ -645,6 +686,7 @@ impl App {
             let _ = tx2.send(AppAction::SessionCreated {
                 req_id,
                 title,
+                permission_mode: None,
                 result: res,
             });
         });
@@ -686,12 +728,19 @@ impl App {
                 None
             },
             model: None,
+            effort: None,
+            disable_skills: None,
+            safe_mode: None,
+            chrome: None,
+            enabled_mcps: None,
         };
+        let permission_mode = req.permission_mode;
         tokio::spawn(async move {
             let res = client.create_session(&req).await.map_err(|e| e.to_string());
             let _ = tx.send(AppAction::SessionCreated {
                 req_id,
                 title: format!("New ({project_name})"),
+                permission_mode,
                 result: res,
             });
         });
@@ -861,13 +910,16 @@ impl App {
                 .update_session(
                     &session_id,
                     &UpdateSessionRequest {
-                        model: None,
                         chrome: Some(next),
+                        ..Default::default()
                     },
                 )
                 .await
                 .map_err(|e| e.to_string());
-            let _ = tx.send(AppAction::SessionUpdated(res));
+            let _ = tx.send(AppAction::SessionUpdated {
+                session_id,
+                result: res,
+            });
         });
     }
 
@@ -1020,6 +1072,8 @@ impl App {
             HelmCommand::Model => self.open_model_picker(),
             HelmCommand::Copy => self.open_copy_popup(),
             HelmCommand::Chats => self.open_chats_popup(),
+            HelmCommand::Options => self.open_options_popup(),
+            HelmCommand::Extensions => self.open_extensions_popup(),
             HelmCommand::New => self.open_new_chat_modal(),
             HelmCommand::Help => self.modal = Some(Modal::Help),
             HelmCommand::Cancel => self.cancel_active_turn(),
@@ -1076,6 +1130,193 @@ impl App {
         }));
     }
 
+    /// Models, extensions, then the options popup (needs both to be accurate).
+    pub fn open_options_popup(&mut self) {
+        let Some(ref session) = self.active_session else {
+            self.status_banner = "Open or create a session first".to_string();
+            return;
+        };
+        if self.is_running() {
+            self.status_banner = LOCKED_MSG.to_string();
+            return;
+        }
+        let agent = session.agent;
+        let need_models = !self.models_cache.contains_key(&agent);
+        self.status_banner = "Loading options...".to_string();
+        let client = self.client.clone();
+        let tx = self.action_tx.clone();
+        tokio::spawn(async move {
+            let models = if need_models {
+                Some(client.get_models(agent).await.map_err(|e| e.to_string()))
+            } else {
+                None
+            };
+            let extensions = client
+                .get_extensions(agent)
+                .await
+                .map_err(|e| e.to_string());
+            let _ = tx.send(AppAction::OptionsLoaded {
+                agent,
+                models,
+                extensions,
+            });
+        });
+    }
+
+    fn build_options_popup(&self) -> Option<Popup> {
+        let session = self.active_session.as_ref()?;
+        Some(options_popup(
+            session,
+            &self.current_efforts(),
+            &self.session_mcps(),
+        ))
+    }
+
+    /// Efforts allowed for the active session's model (from the cached model list).
+    fn current_efforts(&self) -> Vec<EffortLevel> {
+        let Some(session) = self.active_session.as_ref() else {
+            return Vec::new();
+        };
+        let models = self
+            .models_cache
+            .get(&session.agent)
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
+        allowed_efforts(session, models)
+    }
+
+    fn session_mcps(&self) -> Vec<ExtensionItem> {
+        match (&self.extensions_cache, &self.active_session) {
+            (Some(ext), Some(s)) if ext.agent == s.agent => ext.mcps.clone(),
+            _ => Vec::new(),
+        }
+    }
+
+    fn apply_settings(&mut self, settings: SessionSettingsResponse) {
+        if let Some(ref mut s) = self.active_session {
+            s.model = settings.model;
+            s.chrome = settings.chrome;
+            s.effort = settings.effort;
+            s.disable_skills = settings.disable_skills;
+            s.safe_mode = settings.safe_mode;
+            s.enabled_mcps = settings.enabled_mcps;
+        }
+    }
+
+    /// Rebuilds an open Options popup from the session state, keeping its position.
+    fn refresh_options_popup(&mut self) {
+        let Some(mut popup) = self.build_options_popup() else {
+            return;
+        };
+        if let Some(Modal::Popup(st)) = &mut self.modal
+            && st.kind == PopupKind::Options
+        {
+            let (path, sel) = st.popup.position();
+            popup.restore(path, sel);
+            st.popup = popup;
+        }
+    }
+
+    fn refresh_extensions_popup(&mut self) {
+        let Some(ext) = &self.extensions_cache else {
+            return;
+        };
+        let mut popup = build_extensions_popup(ext);
+        if let Some(Modal::Popup(st)) = &mut self.modal
+            && st.kind == PopupKind::Extensions
+        {
+            let (path, sel) = st.popup.position();
+            popup.restore(path, sel);
+            st.popup = popup;
+        }
+    }
+
+    fn run_options_action(&mut self, id: &str, on: bool) {
+        if id == "permissions" {
+            self.status_banner = "Permission mode is set at chat creation".to_string();
+            return;
+        }
+        let Some(session) = self.active_session.as_ref() else {
+            return;
+        };
+        if self.is_running() {
+            self.status_banner = LOCKED_MSG.to_string();
+            self.refresh_options_popup();
+            return;
+        }
+        if self.options_in_flight {
+            self.status_banner = "Updating... wait for the previous change".to_string();
+            self.refresh_options_popup();
+            return;
+        }
+        let efforts = self.current_efforts();
+        let Some(req) = options_request(session, &self.session_mcps(), &efforts, id, on) else {
+            return;
+        };
+        let session_id = session.session_id.clone();
+        self.options_in_flight = true;
+        self.status_banner = "Updating session...".to_string();
+        let client = self.client.clone();
+        let tx = self.action_tx.clone();
+        tokio::spawn(async move {
+            let res = client
+                .update_session(&session_id, &req)
+                .await
+                .map_err(|e| e.to_string());
+            let _ = tx.send(AppAction::SessionUpdated {
+                session_id,
+                result: res,
+            });
+        });
+    }
+
+    /// `/extensions`: global agent config, so it is not locked while a turn runs.
+    pub fn open_extensions_popup(&mut self) {
+        let Some(ref session) = self.active_session else {
+            self.status_banner = "Open or create a session first".to_string();
+            return;
+        };
+        let agent = session.agent;
+        self.status_banner = "Loading extensions...".to_string();
+        let client = self.client.clone();
+        let tx = self.action_tx.clone();
+        tokio::spawn(async move {
+            let result = client
+                .get_extensions(agent)
+                .await
+                .map_err(|e| e.to_string());
+            let _ = tx.send(AppAction::ExtensionsLoaded { open: true, result });
+        });
+    }
+
+    fn toggle_extension_item(&mut self, id: &str, on: bool) {
+        let Some(agent) = self.active_session.as_ref().map(|s| s.agent) else {
+            return;
+        };
+        let Some((kind, ext_id)) = id.split_once(':') else {
+            return;
+        };
+        let req = ToggleExtensionRequest {
+            agent,
+            kind: kind.to_string(),
+            id: ext_id.to_string(),
+            enabled: on,
+        };
+        self.status_banner = "Updating extension...".to_string();
+        let client = self.client.clone();
+        let tx = self.action_tx.clone();
+        tokio::spawn(async move {
+            let result = client
+                .toggle_extension(&req)
+                .await
+                .map_err(|e| e.to_string());
+            let _ = tx.send(AppAction::ExtensionsLoaded {
+                open: false,
+                result,
+            });
+        });
+    }
+
     const CHATS_POPUP_LIMIT: usize = 50;
 
     fn run_popup_action(&mut self, kind: PopupKind, id: &str) {
@@ -1086,6 +1327,8 @@ impl App {
                 "code" => self.yank_last_code_block(),
                 _ => {}
             },
+            PopupKind::Options => self.run_options_action(id, true),
+            PopupKind::Extensions => {}
             PopupKind::Chats => {
                 if let Some(conv) = self.conversations.iter().find(|c| c.id == id).cloned() {
                     self.open_conversation(&conv);
@@ -1150,6 +1393,10 @@ impl App {
             return;
         };
         let agent = session.agent;
+        if self.is_running() {
+            self.status_banner = LOCKED_MSG.to_string();
+            return;
+        }
         self.modal = Some(Modal::ModelPicker(ModelPickerModal {
             loading: true,
             models: Vec::new(),
@@ -1250,6 +1497,7 @@ impl App {
             AppAction::SessionCreated {
                 req_id,
                 title,
+                permission_mode,
                 result,
             } => {
                 if req_id != self.open_req_id {
@@ -1268,8 +1516,14 @@ impl App {
                             status: resp.status,
                             model: resp.model,
                             chrome: resp.chrome.unwrap_or(false),
+                            effort: resp.effort,
+                            disable_skills: resp.disable_skills.unwrap_or(false),
+                            safe_mode: resp.safe_mode.unwrap_or(false),
+                            enabled_mcps: resp.enabled_mcps,
+                            permission_mode,
                             last_seq: since_seq,
                         });
+                        self.options_in_flight = false;
                         self.connect_stream(session_id, since_seq);
                         self.focus = Focus::Composer;
                         self.composer_mode = ComposerMode::Insert;
@@ -1289,16 +1543,79 @@ impl App {
                 }
                 self.status_banner = format!("Send failed: {err}");
             }
-            AppAction::SessionUpdated(Ok(settings)) => {
-                if let Some(ref mut s) = self.active_session {
-                    s.model = settings.model;
-                    s.chrome = settings.chrome;
+            AppAction::SessionUpdated { session_id, result } => {
+                if self.active_session.as_ref().map(|s| s.session_id.as_str())
+                    != Some(session_id.as_str())
+                {
+                    return;
                 }
-                self.status_banner = "Session settings updated".to_string();
+                self.options_in_flight = false;
+                match result {
+                    Ok(settings) => {
+                        self.apply_settings(settings);
+                        self.status_banner = "Session settings updated".to_string();
+                    }
+                    Err(err) => self.status_banner = format!("Update failed: {err}"),
+                }
+                self.refresh_options_popup();
             }
-            AppAction::SessionUpdated(Err(err)) => {
-                self.status_banner = format!("Update failed: {err}");
+            AppAction::OptionsLoaded {
+                agent,
+                models,
+                extensions,
+            } => {
+                if self.active_session.as_ref().map(|s| s.agent) != Some(agent) {
+                    return;
+                }
+                if self.is_running() {
+                    self.status_banner = LOCKED_MSG.to_string();
+                    return;
+                }
+                match models {
+                    Some(Ok(data)) => {
+                        self.models_cache.insert(agent, data.models);
+                    }
+                    Some(Err(err)) => self.status_banner = format!("Models error: {err}"),
+                    None => {}
+                }
+                match extensions {
+                    Ok(ext) => self.extensions_cache = Some(ext),
+                    Err(err) => self.status_banner = format!("Extensions error: {err}"),
+                }
+                if self.status_banner == "Loading options..." {
+                    self.status_banner.clear();
+                }
+                if let Some(popup) = self.build_options_popup() {
+                    self.modal = Some(Modal::Popup(PopupState {
+                        kind: PopupKind::Options,
+                        popup,
+                    }));
+                }
             }
+            AppAction::ExtensionsLoaded { open, result } => match result {
+                Ok(ext) => {
+                    if self.active_session.as_ref().map(|s| s.agent) != Some(ext.agent) {
+                        return;
+                    }
+                    self.status_banner.clear();
+                    let popup = build_extensions_popup(&ext);
+                    self.extensions_cache = Some(ext);
+                    if open {
+                        self.modal = Some(Modal::Popup(PopupState {
+                            kind: PopupKind::Extensions,
+                            popup,
+                        }));
+                    } else {
+                        self.refresh_extensions_popup();
+                    }
+                }
+                Err(err) => {
+                    self.status_banner = format!("Extensions error: {err}");
+                    if !open {
+                        self.refresh_extensions_popup();
+                    }
+                }
+            },
             AppAction::TurnCancelled(Ok(cancelled)) => {
                 if cancelled {
                     self.status_banner = "Turn cancelled".to_string();
@@ -1314,6 +1631,7 @@ impl App {
                     picker.loading = false;
                     match res {
                         Ok(data) => {
+                            self.models_cache.insert(data.agent, data.models.clone());
                             let current = self
                                 .active_session
                                 .as_ref()
@@ -2077,8 +2395,23 @@ impl App {
         match modal {
             Modal::Popup(mut st) => match st.popup.handle_key(key) {
                 PopupOutcome::Close => {}
-                PopupOutcome::Run(id) => self.run_popup_action(st.kind, &id),
-                PopupOutcome::None | PopupOutcome::Toggled(..) => {
+                PopupOutcome::Run(id) => {
+                    let kind = st.kind;
+                    if kind == PopupKind::Options {
+                        self.modal = Some(Modal::Popup(st));
+                    }
+                    self.run_popup_action(kind, &id);
+                }
+                PopupOutcome::Toggled(id, on) => {
+                    let kind = st.kind;
+                    self.modal = Some(Modal::Popup(st));
+                    match kind {
+                        PopupKind::Options => self.run_options_action(&id, on),
+                        PopupKind::Extensions => self.toggle_extension_item(&id, on),
+                        _ => {}
+                    }
+                }
+                PopupOutcome::None => {
                     self.modal = Some(Modal::Popup(st));
                 }
             },
@@ -2259,7 +2592,9 @@ impl App {
                         picker.selected = picker.selected.saturating_sub(8);
                     }
                     (KeyCode::Enter, _) => {
-                        if let Some(opt) = picker.models.get(picker.selected)
+                        if self.is_running() {
+                            self.status_banner = LOCKED_MSG.to_string();
+                        } else if let Some(opt) = picker.models.get(picker.selected)
                             && let Some(ref session) = self.active_session
                         {
                             let session_id = session.session_id.clone();
@@ -2274,12 +2609,15 @@ impl App {
                                         &session_id,
                                         &UpdateSessionRequest {
                                             model: Some(model),
-                                            chrome: None,
+                                            ..Default::default()
                                         },
                                     )
                                     .await
                                     .map_err(|e| e.to_string());
-                                let _ = tx.send(AppAction::SessionUpdated(res));
+                                let _ = tx.send(AppAction::SessionUpdated {
+                                    session_id,
+                                    result: res,
+                                });
                             });
                             return;
                         }
@@ -2290,6 +2628,223 @@ impl App {
             }
         }
     }
+}
+
+/// Effort levels offered for the session's model (none for OpenCode).
+fn allowed_efforts(session: &ActiveSession, models: &[ModelOption]) -> Vec<EffortLevel> {
+    if session.agent == AgentType::Opencode {
+        return Vec::new();
+    }
+    session
+        .model
+        .as_deref()
+        .and_then(|m| models.iter().find(|o| o.value == m))
+        .and_then(|o| o.efforts.clone())
+        .unwrap_or_else(|| EffortLevel::DEFAULTS.to_vec())
+}
+
+/// Effort the Lite preset uses: Low when the model accepts it, else the CLI default.
+fn lite_effort(efforts: &[EffortLevel]) -> Option<EffortLevel> {
+    efforts
+        .contains(&EffortLevel::Low)
+        .then_some(EffortLevel::Low)
+}
+
+/// Full / Lite / Custom, ignoring the options the agent does not support.
+fn detect_preset(s: &ActiveSession, efforts: &[EffortLevel]) -> &'static str {
+    let (effort, lite, safe) = if s.agent == AgentType::Opencode {
+        (None, None, false)
+    } else {
+        (s.effort, lite_effort(efforts), s.safe_mode)
+    };
+    match s.enabled_mcps.as_deref() {
+        None if effort.is_none() && !s.disable_skills && !safe => "Full",
+        Some([]) if effort == lite && s.disable_skills && !safe => "Lite",
+        _ => "Custom",
+    }
+}
+
+/// Next sorted custom MCP list after toggling `server_id` (starts from the global set if unset).
+fn toggle_mcp_id(
+    current: Option<&[String]>,
+    mcps: &[ExtensionItem],
+    server_id: &str,
+) -> Vec<String> {
+    let mut next: Vec<String> = match current {
+        Some(list) => list.to_vec(),
+        None => mcps
+            .iter()
+            .filter(|m| m.enabled)
+            .map(|m| m.id.clone())
+            .collect(),
+    };
+    if let Some(pos) = next.iter().position(|id| id == server_id) {
+        next.remove(pos);
+    } else {
+        next.push(server_id.to_string());
+    }
+    next.sort();
+    next.dedup();
+    next
+}
+
+fn toggle_item(label: &str, id: &str, on: bool) -> PopupItem {
+    PopupItem {
+        label: label.to_string(),
+        value: None,
+        kind: ItemKind::Toggle {
+            id: id.to_string(),
+            on,
+        },
+    }
+}
+
+/// Marks the active choice of a submenu with the value "current".
+fn current_marker(item: PopupItem, active: bool) -> PopupItem {
+    if active {
+        item.with_value("current")
+    } else {
+        item
+    }
+}
+
+fn submenu_item(label: &str, value: String, children: Vec<PopupItem>) -> PopupItem {
+    PopupItem {
+        label: label.to_string(),
+        value: Some(value),
+        kind: ItemKind::Submenu(children),
+    }
+}
+
+/// Builds the `/options` popup from the session state.
+fn options_popup(s: &ActiveSession, efforts: &[EffortLevel], mcps: &[ExtensionItem]) -> Popup {
+    let mut items = Vec::new();
+    if !efforts.is_empty() {
+        let cur = s.effort.map(|e| e.as_str()).unwrap_or("default");
+        let mut children = vec![current_marker(
+            PopupItem::action("default", "effort:default"),
+            cur == "default",
+        )];
+        children.extend(efforts.iter().map(|e| {
+            current_marker(
+                PopupItem::action(e.as_str(), format!("effort:{}", e.as_str())),
+                cur == e.as_str(),
+            )
+        }));
+        items.push(submenu_item("Effort", cur.to_string(), children));
+    }
+    if s.agent == AgentType::Claude {
+        let mode = s
+            .permission_mode
+            .map(|m| m.label())
+            .unwrap_or("set at creation");
+        items.push(PopupItem::action("Permissions", "permissions").with_value(mode));
+    }
+    let mcp_value = match s.enabled_mcps.as_deref() {
+        None => "default".to_string(),
+        Some([]) => "none".to_string(),
+        Some(l) => format!("{} selected", l.len()),
+    };
+    let mut mcp_children = vec![
+        PopupItem::action("Global default", "mcp:default"),
+        PopupItem::action("None", "mcp:none"),
+    ];
+    mcp_children.extend(mcps.iter().map(|m| {
+        let on = match s.enabled_mcps.as_deref() {
+            Some(list) => list.contains(&m.id),
+            None => m.enabled,
+        };
+        toggle_item(&m.name, &format!("mcp-server:{}", m.id), on)
+    }));
+    items.push(submenu_item("MCP", mcp_value, mcp_children));
+    items.push(toggle_item("Skills", "skills", !s.disable_skills));
+    if s.agent != AgentType::Opencode {
+        items.push(toggle_item("Safe mode", "safe", s.safe_mode));
+    }
+    if s.agent == AgentType::Claude {
+        items.push(toggle_item("Chrome", "chrome", s.chrome));
+    }
+    let preset = detect_preset(s, efforts);
+    items.push(submenu_item(
+        "Preset",
+        preset.to_string(),
+        vec![
+            current_marker(PopupItem::action("Full", "preset:full"), preset == "Full"),
+            current_marker(PopupItem::action("Lite", "preset:lite"), preset == "Lite"),
+        ],
+    ));
+    Popup::new("Options", items)
+}
+
+/// Maps an `/options` popup item to the PATCH body. `on` is the new toggle state.
+fn options_request(
+    s: &ActiveSession,
+    mcps: &[ExtensionItem],
+    efforts: &[EffortLevel],
+    id: &str,
+    on: bool,
+) -> Option<UpdateSessionRequest> {
+    let generic = s.agent != AgentType::Opencode;
+    let mut r = UpdateSessionRequest::default();
+    match id {
+        "preset:full" => {
+            r.effort = generic.then_some(None);
+            r.disable_skills = Some(false);
+            r.safe_mode = generic.then_some(false);
+            r.enabled_mcps = Some(None);
+        }
+        "preset:lite" => {
+            r.effort = generic.then_some(lite_effort(efforts));
+            r.disable_skills = Some(true);
+            r.safe_mode = generic.then_some(false);
+            r.enabled_mcps = Some(Some(Vec::new()));
+        }
+        "skills" => r.disable_skills = Some(!on),
+        "safe" if generic => r.safe_mode = Some(on),
+        "chrome" if s.agent == AgentType::Claude => r.chrome = Some(on),
+        "mcp:default" => r.enabled_mcps = Some(None),
+        "mcp:none" => r.enabled_mcps = Some(Some(Vec::new())),
+        _ => {
+            if let Some(e) = id.strip_prefix("effort:") {
+                let level = [
+                    EffortLevel::Low,
+                    EffortLevel::Medium,
+                    EffortLevel::High,
+                    EffortLevel::Xhigh,
+                    EffortLevel::Max,
+                ]
+                .into_iter()
+                .find(|l| l.as_str() == e);
+                if !generic || (level.is_none() && e != "default") {
+                    return None;
+                }
+                r.effort = Some(level);
+            } else {
+                let server = id.strip_prefix("mcp-server:")?;
+                r.enabled_mcps = Some(Some(toggle_mcp_id(s.enabled_mcps.as_deref(), mcps, server)));
+            }
+        }
+    }
+    Some(r)
+}
+
+/// Builds the `/extensions` popup: MCP servers and plugins as toggles.
+fn build_extensions_popup(ext: &ExtensionsResponse) -> Popup {
+    let group = |label: &str, kind: &str, list: &[ExtensionItem]| {
+        let on = list.iter().filter(|i| i.enabled).count();
+        let children = list
+            .iter()
+            .map(|i| toggle_item(&i.name, &format!("{kind}:{}", i.id), i.enabled))
+            .collect();
+        submenu_item(label, format!("{on}/{} on", list.len()), children)
+    };
+    Popup::new(
+        "Extensions",
+        vec![
+            group("MCP servers", "mcp", &ext.mcps),
+            group("Plugins", "plugin", &ext.plugins),
+        ],
+    )
 }
 
 /// Formats the conversation as markdown: text only, tool calls summarized in one line.
@@ -2678,7 +3233,31 @@ mod tests {
             status: SessionStatus::Running,
             model: None,
             chrome: false,
+            effort: None,
+            disable_skills: false,
+            safe_mode: false,
+            enabled_mcps: None,
+            permission_mode: None,
             last_seq: 0,
+        }
+    }
+
+    const LOW: [EffortLevel; 3] = [EffortLevel::Low, EffortLevel::Medium, EffortLevel::High];
+
+    fn mcp(id: &str, enabled: bool) -> ExtensionItem {
+        ExtensionItem {
+            id: id.into(),
+            name: id.into(),
+            enabled,
+            summary: None,
+        }
+    }
+
+    fn idle_claude() -> ActiveSession {
+        ActiveSession {
+            agent: AgentType::Claude,
+            status: SessionStatus::Idle,
+            ..mk_session()
         }
     }
 
@@ -3609,5 +4188,305 @@ mod tests {
         assert_eq!(agent(&app), AgentType::Agy);
         app.handle_key(key(KeyCode::BackTab));
         assert_eq!(agent(&app), AgentType::Codex);
+    }
+
+    #[test]
+    fn options_requests_for_presets_and_toggles() {
+        let s = idle_claude();
+        let full = options_request(&s, &[], &LOW, "preset:full", true).unwrap();
+        assert_eq!(full.effort, Some(None));
+        assert_eq!(full.disable_skills, Some(false));
+        assert_eq!(full.safe_mode, Some(false));
+        assert_eq!(full.enabled_mcps, Some(None));
+        let lite = options_request(&s, &[], &LOW, "preset:lite", true).unwrap();
+        assert_eq!(lite.effort, Some(Some(EffortLevel::Low)));
+        assert_eq!(lite.disable_skills, Some(true));
+        assert_eq!(lite.enabled_mcps, Some(Some(vec![])));
+        // OpenCode has no effort or safe mode.
+        let oc = ActiveSession {
+            agent: AgentType::Opencode,
+            ..s.clone()
+        };
+        let lite = options_request(&oc, &[], &LOW, "preset:lite", true).unwrap();
+        assert_eq!((lite.effort, lite.safe_mode), (None, None));
+        assert!(options_request(&oc, &[], &LOW, "safe", true).is_none());
+
+        let r = options_request(&s, &[], &LOW, "effort:xhigh", true).unwrap();
+        assert_eq!(r.effort, Some(Some(EffortLevel::Xhigh)));
+        let r = options_request(&s, &[], &LOW, "effort:default", true).unwrap();
+        assert_eq!(r.effort, Some(None));
+        // Skills toggle "on" means skills enabled.
+        let r = options_request(&s, &[], &LOW, "skills", false).unwrap();
+        assert_eq!(r.disable_skills, Some(true));
+        let r = options_request(&s, &[], &LOW, "safe", true).unwrap();
+        assert_eq!(r.safe_mode, Some(true));
+        let r = options_request(&s, &[], &LOW, "chrome", true).unwrap();
+        assert_eq!(r.chrome, Some(true));
+        assert!(options_request(&s, &[], &LOW, "bogus", true).is_none());
+    }
+
+    #[test]
+    fn mcp_toggle_starts_from_global_set_then_edits_custom_list() {
+        let mcps = vec![mcp("a", true), mcp("b", false), mcp("c", true)];
+        let mut s = idle_claude();
+        let r = options_request(&s, &mcps, &LOW, "mcp-server:b", true).unwrap();
+        assert_eq!(
+            r.enabled_mcps,
+            Some(Some(vec!["a".into(), "b".into(), "c".into()]))
+        );
+        s.enabled_mcps = Some(vec!["a".into()]);
+        let r = options_request(&s, &mcps, &LOW, "mcp-server:a", false).unwrap();
+        assert_eq!(r.enabled_mcps, Some(Some(vec![])));
+        let r = options_request(&s, &mcps, &LOW, "mcp:default", true).unwrap();
+        assert_eq!(r.enabled_mcps, Some(None));
+    }
+
+    #[test]
+    fn options_popup_reflects_agent_and_state() {
+        let mut s = idle_claude();
+        s.effort = Some(EffortLevel::High);
+        let p = options_popup(
+            &s,
+            &[EffortLevel::Low, EffortLevel::High],
+            &[mcp("a", true)],
+        );
+        let labels: Vec<_> = p.items().iter().map(|i| i.label.as_str()).collect();
+        assert_eq!(
+            labels,
+            [
+                "Effort",
+                "Permissions",
+                "MCP",
+                "Skills",
+                "Safe mode",
+                "Chrome",
+                "Preset"
+            ]
+        );
+        assert_eq!(p.items()[0].value.as_deref(), Some("high"));
+        assert_eq!(p.items()[6].value.as_deref(), Some("Custom"));
+        let oc = ActiveSession {
+            agent: AgentType::Opencode,
+            ..idle_claude()
+        };
+        let p = options_popup(&oc, &[], &[]);
+        let labels: Vec<_> = p.items().iter().map(|i| i.label.as_str()).collect();
+        assert_eq!(labels, ["MCP", "Skills", "Preset"]);
+        assert_eq!(p.items()[2].value.as_deref(), Some("Full"));
+        assert!(allowed_efforts(&oc, &[]).is_empty());
+    }
+
+    #[test]
+    fn allowed_efforts_follow_model_with_defaults_when_unknown() {
+        let mut s = idle_claude();
+        s.model = Some("m1".into());
+        let mk = |efforts| ModelOption {
+            value: "m1".into(),
+            label: "M".into(),
+            description: None,
+            group: String::new(),
+            efforts,
+        };
+        assert_eq!(allowed_efforts(&s, &[mk(Some(vec![]))]), vec![]);
+        assert_eq!(
+            allowed_efforts(&s, &[mk(Some(vec![EffortLevel::Max]))]),
+            vec![EffortLevel::Max]
+        );
+        assert_eq!(
+            allowed_efforts(&s, &[mk(None)]),
+            EffortLevel::DEFAULTS.to_vec()
+        );
+        assert_eq!(allowed_efforts(&s, &[]), EffortLevel::DEFAULTS.to_vec());
+    }
+
+    #[test]
+    fn running_turn_locks_model_and_options_but_not_extensions() {
+        let mut app = mk_app();
+        app.active_session = Some(mk_session()); // Running
+        app.execute_helm_command(HelmCommand::Options);
+        assert_eq!(app.status_banner, LOCKED_MSG);
+        app.status_banner.clear();
+        app.execute_helm_command(HelmCommand::Model);
+        assert_eq!(app.status_banner, LOCKED_MSG);
+        assert!(app.modal.is_none());
+        // Without a session both ask to open one first.
+        let mut app = mk_app();
+        app.execute_helm_command(HelmCommand::Options);
+        assert_eq!(app.status_banner, "Open or create a session first");
+        app.execute_helm_command(HelmCommand::Extensions);
+        assert_eq!(app.status_banner, "Open or create a session first");
+    }
+
+    #[test]
+    fn extensions_popup_builds_toggles_from_response() {
+        let ext = ExtensionsResponse {
+            agent: AgentType::Claude,
+            mcps: vec![mcp("a", true), mcp("b", false)],
+            plugins: vec![mcp("p", true)],
+        };
+        let mut p = build_extensions_popup(&ext);
+        assert_eq!(p.items()[0].value.as_deref(), Some("1/2 on"));
+        let down = key(KeyCode::Down);
+        assert_eq!(p.handle_key(key(KeyCode::Enter)), PopupOutcome::None);
+        assert_eq!(p.items().len(), 2);
+        p.handle_key(down);
+        assert_eq!(
+            p.handle_key(key(KeyCode::Char(' '))),
+            PopupOutcome::Toggled("mcp:b".into(), true)
+        );
+    }
+
+    #[test]
+    fn lite_preset_only_sends_low_when_the_model_allows_it() {
+        let s = idle_claude();
+        let r = options_request(&s, &[], &[EffortLevel::High], "preset:lite", true).unwrap();
+        assert_eq!(r.effort, Some(None));
+        let r = options_request(&s, &[], &[], "preset:lite", true).unwrap();
+        assert_eq!(r.effort, Some(None));
+        // Lite as sent on such a model is detected back as Lite.
+        let lite = ActiveSession {
+            disable_skills: true,
+            enabled_mcps: Some(vec![]),
+            ..idle_claude()
+        };
+        assert_eq!(detect_preset(&lite, &[EffortLevel::High]), "Lite");
+        assert_eq!(detect_preset(&lite, &LOW), "Custom");
+        let low = ActiveSession {
+            effort: Some(EffortLevel::Low),
+            ..lite
+        };
+        assert_eq!(detect_preset(&low, &LOW), "Lite");
+    }
+
+    #[test]
+    fn submenus_mark_the_current_choice() {
+        let mut s = idle_claude();
+        s.effort = Some(EffortLevel::Medium);
+        let p = options_popup(&s, &LOW, &[]);
+        let cur = |i: &PopupItem| i.value.as_deref() == Some("current");
+        let ItemKind::Submenu(effort) = &p.items()[0].kind else {
+            panic!()
+        };
+        let marked: Vec<_> = effort.iter().filter(|i| cur(i)).map(|i| &i.label).collect();
+        assert_eq!(marked, ["medium"]);
+        let ItemKind::Submenu(preset) = &p.items().last().unwrap().kind else {
+            panic!()
+        };
+        assert!(preset.iter().all(|i| !cur(i)));
+    }
+
+    fn created(req_id: u64, perm: Option<ClaudePermissionMode>, ok: bool) -> AppAction {
+        AppAction::SessionCreated {
+            req_id,
+            title: "t".into(),
+            permission_mode: perm,
+            result: if ok {
+                Ok(serde_json::from_str(
+                    r#"{"sessionId":"n","agent":"claude","cwd":"/","status":"idle"}"#,
+                )
+                .unwrap())
+            } else {
+                Err("boom".into())
+            },
+        }
+    }
+
+    #[tokio::test]
+    async fn permission_mode_comes_with_the_created_session_only() {
+        let mut app = mk_app();
+        app.open_req_id = 1;
+        app.handle_action(created(0, Some(ClaudePermissionMode::Plan), true)); // stale
+        assert!(app.active_session.is_none());
+        app.handle_action(created(1, Some(ClaudePermissionMode::Plan), false));
+        app.handle_action(created(1, None, true));
+        assert_eq!(app.active_session.unwrap().permission_mode, None);
+        let mut app = mk_app();
+        app.handle_action(created(0, Some(ClaudePermissionMode::Plan), true));
+        assert_eq!(
+            app.active_session.unwrap().permission_mode,
+            Some(ClaudePermissionMode::Plan)
+        );
+    }
+
+    #[test]
+    fn extensions_loaded_for_another_agent_is_ignored() {
+        let mut app = mk_app();
+        app.active_session = Some(idle_claude());
+        let ext = ExtensionsResponse {
+            agent: AgentType::Opencode,
+            mcps: vec![mcp("a", true)],
+            plugins: vec![],
+        };
+        app.handle_action(AppAction::ExtensionsLoaded {
+            open: true,
+            result: Ok(ext),
+        });
+        assert!(app.modal.is_none());
+        assert!(app.extensions_cache.is_none());
+    }
+
+    #[test]
+    fn options_loaded_respects_lock_and_clears_loading_banner() {
+        let loaded = |agent| AppAction::OptionsLoaded {
+            agent,
+            models: None,
+            extensions: Ok(ExtensionsResponse {
+                agent,
+                mcps: vec![],
+                plugins: vec![],
+            }),
+        };
+        let mut app = mk_app();
+        app.active_session = Some(ActiveSession {
+            status: SessionStatus::Running,
+            ..idle_claude()
+        });
+        app.status_banner = "Loading options...".into();
+        app.handle_action(loaded(AgentType::Claude));
+        assert!(app.modal.is_none());
+        assert_eq!(app.status_banner, LOCKED_MSG);
+        app.active_session.as_mut().unwrap().status = SessionStatus::Idle;
+        app.status_banner = "Loading options...".into();
+        app.handle_action(loaded(AgentType::Claude));
+        assert!(matches!(app.modal, Some(Modal::Popup(_))));
+        assert!(app.status_banner.is_empty());
+    }
+
+    #[test]
+    fn session_updated_for_another_session_is_ignored() {
+        let mut app = mk_app();
+        app.active_session = Some(idle_claude()); // id "s1"
+        app.options_in_flight = true;
+        let settings = || SessionSettingsResponse {
+            model: Some("x".into()),
+            chrome: true,
+            effort: None,
+            disable_skills: true,
+            safe_mode: false,
+            enabled_mcps: None,
+        };
+        app.handle_action(AppAction::SessionUpdated {
+            session_id: "other".into(),
+            result: Ok(settings()),
+        });
+        let s = app.active_session.as_ref().unwrap();
+        assert!(!s.disable_skills && s.model.is_none());
+        // A stale response must not release the guard for the active session's PATCH.
+        assert!(app.options_in_flight);
+        app.handle_action(AppAction::SessionUpdated {
+            session_id: "s1".into(),
+            result: Ok(settings()),
+        });
+        assert!(app.active_session.as_ref().unwrap().disable_skills);
+    }
+
+    #[test]
+    fn options_change_is_refused_while_a_patch_is_in_flight() {
+        let mut app = mk_app();
+        app.active_session = Some(idle_claude());
+        app.options_in_flight = true;
+        app.run_options_action("skills", false);
+        assert!(app.status_banner.starts_with("Updating"));
+        assert!(app.options_in_flight);
     }
 }

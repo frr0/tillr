@@ -9,6 +9,8 @@ pub enum HelmCommand {
     Model,
     Copy,
     Chats,
+    Options,
+    Extensions,
     New,
     Help,
     Cancel,
@@ -16,10 +18,20 @@ pub enum HelmCommand {
     System,
 }
 
-pub const HELM_COMMANDS: [(&str, &str, HelmCommand); 8] = [
+pub const HELM_COMMANDS: [(&str, &str, HelmCommand); 10] = [
     ("model", "Change model", HelmCommand::Model),
     ("copy", "Copy chat, reply or code block", HelmCommand::Copy),
     ("chats", "Switch chat", HelmCommand::Chats),
+    (
+        "options",
+        "Effort, MCP, skills and presets",
+        HelmCommand::Options,
+    ),
+    (
+        "extensions",
+        "Enable MCP servers and plugins",
+        HelmCommand::Extensions,
+    ),
     ("new", "Start a new chat", HelmCommand::New),
     ("help", "Show keybindings and commands", HelmCommand::Help),
     ("cancel", "Stop the running turn", HelmCommand::Cancel),
@@ -311,6 +323,18 @@ mod tests {
         assert_eq!(g[1].title, "CLAUDE");
         assert_eq!(g[0].entries.len(), HELM_COMMANDS.len());
         assert_eq!(g[1].entries.len(), 12);
+    }
+
+    #[test]
+    fn registry_includes_options_and_extensions() {
+        assert_eq!(
+            parse_submission("/options"),
+            Parsed::Helm(HelmCommand::Options)
+        );
+        assert_eq!(
+            parse_submission("/extensions"),
+            Parsed::Helm(HelmCommand::Extensions)
+        );
     }
 
     #[test]
