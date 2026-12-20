@@ -4622,34 +4622,35 @@ fn draw_status_bar(app: &mut HelmApp, ui: &mut Ui) {
                     .data(|d| d.get_temp::<egui::Rect>(pal_id))
                     .unwrap_or(egui::Rect::NOTHING),
             );
-            let pal_resp = egui::Frame::new()
-                .fill(if pal_hovered {
-                    theme::BG_ELEVATED
-                } else {
-                    theme::BG_SURFACE
-                })
-                .stroke(Stroke::new(
-                    1.0_f32,
-                    if pal_hovered {
-                        theme::BORDER_STRONG
+            let pal_resp =
+                egui::Frame::new()
+                    .fill(if pal_hovered {
+                        theme::BG_ELEVATED
                     } else {
-                        theme::BORDER
-                    },
-                ))
-                .corner_radius(CornerRadius::same(theme::RADIUS_PILL))
-                .inner_margin(Margin::symmetric(8, 2))
-                .show(ui, |ui| {
-                    ui.label(RichText::new("Ctrl+K Palette").size(10.8).color(
+                        theme::BG_SURFACE
+                    })
+                    .stroke(Stroke::new(
+                        1.0_f32,
                         if pal_hovered {
-                            theme::TEXT_PRIMARY
+                            theme::BORDER_STRONG
                         } else {
-                            theme::TEXT_MUTED
+                            theme::BORDER
                         },
-                    ));
-                })
-                .response
-                .interact(Sense::click())
-                .on_hover_text("Open Command Palette (Ctrl+K / Ctrl+P)");
+                    ))
+                    .corner_radius(CornerRadius::same(theme::RADIUS_PILL))
+                    .inner_margin(Margin::symmetric(8, 2))
+                    .show(ui, |ui| {
+                        ui.label(RichText::new("Ctrl+K Palette").size(10.8).color(
+                            if pal_hovered {
+                                theme::TEXT_PRIMARY
+                            } else {
+                                theme::TEXT_MUTED
+                            },
+                        ));
+                    })
+                    .response
+                    .interact(Sense::click())
+                    .on_hover_text("Open Command Palette (Ctrl+K / Ctrl+P)");
             ui.ctx().data_mut(|d| d.insert_temp(pal_id, pal_resp.rect));
             if pal_resp.hovered() {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
