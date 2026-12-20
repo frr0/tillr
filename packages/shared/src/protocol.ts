@@ -44,6 +44,19 @@ export interface ConversationSummary {
   cwd: string;
   updatedAt: string;
   running: boolean;
+  /** Background subagents still working in this conversation. Omitted when there are none. */
+  runningSubagents?: number;
+}
+
+/** A background agent started by the main agent of a session. Background shells are not included. */
+export interface SubagentInfo {
+  id: string;
+  name: string;
+  status: 'running' | 'done' | 'error';
+  /** Short description of the latest action, e.g. "Running cargo build". */
+  activity?: string;
+  startedAt: string;
+  endedAt?: string;
 }
 
 export interface ToolCallBlock {
@@ -101,7 +114,9 @@ export type StreamEventPayload =
   | { type: 'turn_complete'; conversationId?: string; costUsd?: number; usage?: string }
   | { type: 'error'; message: string }
   | { type: 'status_change'; status: 'running' | 'idle' }
-  | { type: 'queue_updated'; queue: QueuedMessage[] };
+  | { type: 'queue_updated'; queue: QueuedMessage[] }
+  /** Full list, replacing the previous one. An empty list clears it. */
+  | { type: 'subagents_updated'; subagents: SubagentInfo[] };
 
 export interface SequencedEvent {
   seq: number;
@@ -137,6 +152,7 @@ export interface CreateSessionResponse {
   safeMode?: boolean;
   enabledMcps?: string[];
   queuedMessages?: QueuedMessage[];
+  subagents?: SubagentInfo[];
 }
 
 /** Settings that can change mid-chat; they apply from the next message. */
