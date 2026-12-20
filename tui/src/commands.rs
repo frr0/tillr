@@ -21,9 +21,11 @@ pub enum HelmCommand {
     System,
     Quota,
     Settings,
+    Queue,
+    Resume,
 }
 
-pub const HELM_COMMANDS: [(&str, &str, HelmCommand); 15] = [
+pub const HELM_COMMANDS: [(&str, &str, HelmCommand); 17] = [
     ("model", "Change model", HelmCommand::Model),
     (
         "sub",
@@ -66,6 +68,12 @@ pub const HELM_COMMANDS: [(&str, &str, HelmCommand); 15] = [
         "settings",
         "System, connection, notifications, provider keys",
         HelmCommand::Settings,
+    ),
+    ("queue", "Manage queued messages", HelmCommand::Queue),
+    (
+        "resume",
+        "Continue an interrupted turn",
+        HelmCommand::Resume,
     ),
 ];
 
@@ -448,6 +456,11 @@ mod tests {
         assert_eq!(
             parse_submission("/Settings x"),
             Parsed::Helm(HelmCommand::Settings)
+        );
+        assert_eq!(parse_submission("/queue"), Parsed::Helm(HelmCommand::Queue));
+        assert_eq!(
+            parse_submission("/resume"),
+            Parsed::Helm(HelmCommand::Resume)
         );
         assert_eq!(parse_submission("/compact"), Parsed::Passthrough);
         assert_eq!(parse_submission("/xyz arg"), Parsed::Passthrough);

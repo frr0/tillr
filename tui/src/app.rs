@@ -80,6 +80,55 @@ impl AgentFilter {
     }
 }
 
+/// Prompt sent by `/resume` after an interrupted turn (same text as the desktop client).
+pub const RESUME_PROMPT: &str = "Continue from where you left off.";
+
+type QueueFlow = (
+    QueueOp,
+    Option<(String, Vec<ImageAttachment>)>,
+    Result<Vec<QueuedMessageItem>, String>,
+);
+
+/// DELETE the item, then interrupt-and-send it; stops after the DELETE when the daemon
+/// no longer had the item (it was already dispatched).
+async fn send_queued_now_flow(
+    client: &DaemonClient,
+    session_id: &str,
+    item: QueuedMessageItem,
+) -> QueueFlow {
+    match client.remove_queued_message(session_id, &item.id).await {
+        Err(e) => (QueueOp::SendNow, None, Err(e.to_string())),
+        Ok((false, queue)) => (QueueOp::AlreadySent, None, Ok(queue)),
+        Ok((true, _)) => {
+            let images = item.images.unwrap_or_default();
+            let restore = Some((item.text.clone(), images.clone()));
+            let result = client
+                .interrupt_and_send(
+                    session_id,
+                    Some(item.text),
+                    (!images.is_empty()).then_some(images),
+                )
+                .await
+                .map_err(|e| e.to_string());
+            (QueueOp::SendNow, restore, result)
+        }
+    }
+}
+
+/// One popup row for a queued message: `N preview`, newlines flattened.
+fn queue_preview(n: usize, item: &QueuedMessageItem) -> String {
+    let flat: String = item.text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let body = if flat.is_empty() {
+        let k = item.images.as_ref().map_or(0, Vec::len);
+        format!("[{k} image(s)]")
+    } else if flat.chars().count() > 60 {
+        format!("{}…", flat.chars().take(60).collect::<String>())
+    } else {
+        flat
+    };
+    format!("{n} {body}")
+}
+
 #[derive(Debug, Clone)]
 pub struct ActiveSession {
     /// Empty while `draft` (no daemon session exists yet).
@@ -101,6 +150,10 @@ pub struct ActiveSession {
     /// Known only for chats created in this run; not patchable.
     pub permission_mode: Option<ClaudePermissionMode>,
     pub last_seq: u64,
+    /// Messages waiting for the running turn to finish (daemon-owned, mirrored here).
+    pub queue: Vec<QueuedMessageItem>,
+    /// Set when the last turn was cut off (agent exit / daemon restart).
+    pub interrupted: Option<TurnInterruption>,
 }
 
 impl ActiveSession {
@@ -135,6 +188,8 @@ impl ActiveSession {
                 None
             },
             last_seq: 0,
+            queue: Vec::new(),
+            interrupted: None,
         }
     }
 
@@ -221,6 +276,7 @@ pub enum PopupKind {
     Extensions,
     Quota,
     Settings,
+    Queue,
 }
 
 #[derive(Debug, Clone)]
@@ -244,6 +300,19 @@ pub enum Modal {
 pub enum SettingsMutation {
     Energy(Box<SystemMetricsResponse>),
     Keys(ProviderKeysResponse),
+}
+
+/// Which queue operation a `QueueSynced` result belongs to (drives the status banner).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QueueOp {
+    Enqueue,
+    Delete,
+    /// Send-now of a queued item (remove, then interrupt-and-send).
+    SendNow,
+    /// Alt+Enter interrupt-and-send of the draft.
+    InterruptSend,
+    /// The item was already dispatched by the daemon before we could remove it.
+    AlreadySent,
 }
 
 #[derive(Debug)]
@@ -285,6 +354,17 @@ pub enum AppAction {
         result: Result<SessionSettingsResponse, String>,
     },
     TurnCancelled(Result<bool, String>),
+    /// Result of a queue mutation (enqueue / delete / interrupt-and-send); carries the
+    /// daemon's full queue on success.
+    QueueSynced {
+        session_id: String,
+        op: QueueOp,
+        /// Optimistic local item to drop when the request failed.
+        pending_id: Option<String>,
+        /// Draft to put back in the composer when the request failed.
+        restore_draft: Option<(String, Vec<ImageAttachment>)>,
+        result: Result<Vec<QueuedMessageItem>, String>,
+    },
     ModelsLoaded(Result<ModelsResponse, String>),
     OptionsLoaded {
         agent: AgentType,
@@ -356,6 +436,8 @@ pub struct App {
     /// Composer text for which the user closed the autocomplete with Esc.
     slash_dismissed_for: Option<String>,
     pub pending_images: Vec<(ImageAttachment, usize)>,
+    /// Monotonic counter for optimistic queue item ids.
+    pending_seq: u64,
 
     pub search_query: String,
     pub searching: bool,
@@ -425,6 +507,7 @@ impl App {
             slash_selected: 0,
             slash_dismissed_for: None,
             pending_images: Vec::new(),
+            pending_seq: 0,
             search_query: String::new(),
             searching: false,
             pending_key: None,
@@ -1024,6 +1107,11 @@ impl App {
             self.status_banner = "Creating the session...".to_string();
             return;
         }
+        if !session.draft && (session.status == SessionStatus::Running || !session.queue.is_empty())
+        {
+            self.enqueue_message(text, images);
+            return;
+        }
 
         // Clear question options on previous assistant message
         if let Some(last) = self.messages.last_mut() {
@@ -1171,6 +1259,303 @@ impl App {
                 .map_err(|e| e.to_string());
             let _ = tx.send(AppAction::TurnCancelled(res));
         });
+    }
+
+    /// Queue (or interrupt-send) is possible: a non-draft chat that is running or has a queue.
+    pub fn can_queue(&self) -> bool {
+        self.active_session.as_ref().is_some_and(|s| {
+            !s.draft && (s.status == SessionStatus::Running || !s.queue.is_empty())
+        })
+    }
+
+    /// Puts a failed draft back unless the user has already typed something new.
+    fn restore_draft(&mut self, text: String, images: Vec<ImageAttachment>) {
+        if self.pending_images.is_empty() && !images.is_empty() {
+            self.pending_images = images
+                .into_iter()
+                .map(|img| {
+                    let len = img.data_base64.len() / 4 * 3;
+                    (img, len)
+                })
+                .collect();
+        }
+        if self.composer.is_empty() {
+            self.composer = text;
+            self.composer_cursor = self.composer.chars().count();
+        }
+    }
+
+    /// Adds the message to the daemon queue; the item shows up optimistically.
+    fn enqueue_message(&mut self, text: String, images: Option<Vec<ImageAttachment>>) {
+        let Some(session) = self.active_session.as_mut() else {
+            return;
+        };
+        let now = Utc::now();
+        self.pending_seq += 1;
+        let pending_id = format!("pending-{}-{}", now.timestamp_millis(), self.pending_seq);
+        session.queue.push(QueuedMessageItem {
+            id: pending_id.clone(),
+            text: text.clone(),
+            images: images.clone(),
+            created_at: now.to_rfc3339(),
+        });
+        let session_id = session.session_id.clone();
+        self.status_banner = "Queued".to_string();
+        self.refresh_queue_popup();
+        let client = self.client.clone();
+        let tx = self.action_tx.clone();
+        tokio::spawn(async move {
+            let restore = Some((text.clone(), images.clone().unwrap_or_default()));
+            let result = client
+                .enqueue_message(&session_id, text, images)
+                .await
+                .map_err(|e| e.to_string());
+            let _ = tx.send(AppAction::QueueSynced {
+                session_id,
+                op: QueueOp::Enqueue,
+                pending_id: Some(pending_id),
+                restore_draft: restore,
+                result,
+            });
+        });
+    }
+
+    /// Alt+Enter: cancel the running turn and send the draft (or the first queued item).
+    pub fn interrupt_and_send_now(&mut self) {
+        if !self.can_queue() {
+            return;
+        }
+        let text = self.composer.trim().to_string();
+        if text.is_empty()
+            && self.pending_images.is_empty()
+            && self
+                .active_session
+                .as_ref()
+                .is_some_and(|s| s.queue.is_empty())
+        {
+            self.status_banner = "Nothing to send".to_string();
+            return;
+        }
+        let images: Vec<ImageAttachment> =
+            self.pending_images.drain(..).map(|(img, _)| img).collect();
+        self.composer.clear();
+        self.composer_cursor = 0;
+        self.slash_dismissed_for = None;
+        let has_draft = !text.is_empty() || !images.is_empty();
+        let restore = has_draft.then(|| (text.clone(), images.clone()));
+        let text_opt = (!text.is_empty()).then_some(text);
+        let images_opt = (!images.is_empty()).then_some(images);
+        self.spawn_interrupt_send(text_opt, images_opt, restore);
+    }
+
+    fn spawn_interrupt_send(
+        &mut self,
+        text: Option<String>,
+        images: Option<Vec<ImageAttachment>>,
+        restore_draft: Option<(String, Vec<ImageAttachment>)>,
+    ) {
+        let Some(session) = self.active_session.as_ref() else {
+            return;
+        };
+        let session_id = session.session_id.clone();
+        self.status_banner = "Interrupting turn...".to_string();
+        let client = self.client.clone();
+        let tx = self.action_tx.clone();
+        tokio::spawn(async move {
+            let result = client
+                .interrupt_and_send(&session_id, text, images)
+                .await
+                .map_err(|e| e.to_string());
+            let _ = tx.send(AppAction::QueueSynced {
+                session_id,
+                op: QueueOp::InterruptSend,
+                pending_id: None,
+                restore_draft,
+                result,
+            });
+        });
+    }
+
+    fn handle_queue_synced(
+        &mut self,
+        session_id: String,
+        op: QueueOp,
+        pending_id: Option<String>,
+        restore_draft: Option<(String, Vec<ImageAttachment>)>,
+        result: Result<Vec<QueuedMessageItem>, String>,
+    ) {
+        let is_active = self
+            .active_session
+            .as_ref()
+            .is_some_and(|s| s.session_id == session_id);
+        match result {
+            Ok(queue) => {
+                if is_active && let Some(s) = self.active_session.as_mut() {
+                    s.queue = queue;
+                }
+                match op {
+                    QueueOp::Enqueue => {}
+                    QueueOp::Delete => self.status_banner = "Removed from queue".to_string(),
+                    QueueOp::SendNow | QueueOp::InterruptSend => {
+                        self.status_banner = "Sent".to_string();
+                    }
+                    QueueOp::AlreadySent => {
+                        self.status_banner = "Already sent by the agent".to_string();
+                    }
+                }
+            }
+            Err(err) => {
+                if is_active
+                    && let Some(id) = pending_id
+                    && let Some(s) = self.active_session.as_mut()
+                    && let Some(pos) = s.queue.iter().position(|q| q.id == id)
+                {
+                    s.queue.remove(pos);
+                }
+                if is_active && let Some((text, images)) = restore_draft {
+                    self.restore_draft(text, images);
+                }
+                self.status_banner = if err.contains("404") || err.contains("not found") {
+                    "Session not found on the daemon; start a new chat with /new".to_string()
+                } else {
+                    format!("Queue failed: {err}")
+                };
+            }
+        }
+        self.refresh_queue_popup();
+    }
+
+    /// `/queue`: list queued messages (Enter sends one now, `d` deletes it).
+    pub fn open_queue_popup(&mut self) {
+        let empty = self
+            .active_session
+            .as_ref()
+            .is_none_or(|s| s.queue.is_empty());
+        if empty {
+            self.status_banner = "Queue is empty".to_string();
+            return;
+        }
+        let popup = self.build_queue_popup();
+        self.modal = Some(Modal::Popup(PopupState {
+            kind: PopupKind::Queue,
+            popup,
+        }));
+    }
+
+    fn build_queue_popup(&self) -> Popup {
+        let items = self
+            .active_session
+            .as_ref()
+            .map(|s| s.queue.as_slice())
+            .unwrap_or_default()
+            .iter()
+            .enumerate()
+            .map(|(i, q)| PopupItem::action(queue_preview(i + 1, q), q.id.clone()))
+            .collect();
+        Popup::new("Queue", items).with_hint("Enter send now · d delete · Esc close")
+    }
+
+    /// Keeps an open `/queue` popup in sync; closes it when the queue is empty.
+    fn refresh_queue_popup(&mut self) {
+        if !matches!(&self.modal, Some(Modal::Popup(st)) if st.kind == PopupKind::Queue) {
+            return;
+        }
+        if self
+            .active_session
+            .as_ref()
+            .is_none_or(|s| s.queue.is_empty())
+        {
+            self.modal = None;
+            return;
+        }
+        let mut popup = self.build_queue_popup();
+        if let Some(Modal::Popup(st)) = &mut self.modal {
+            let (path, sel) = st.popup.position();
+            popup.restore(path, sel);
+            st.popup = popup;
+        }
+    }
+
+    /// Deletes a queued item; it stays listed until the daemon confirms.
+    fn delete_queued(&mut self, id: &str) {
+        let Some(s) = self.active_session.as_ref() else {
+            return;
+        };
+        if id.starts_with("pending-") {
+            self.status_banner = "Still queuing, try again in a moment".to_string();
+            return;
+        }
+        if !s.queue.iter().any(|q| q.id == id) {
+            return;
+        }
+        let session_id = s.session_id.clone();
+        self.status_banner = "Removing...".to_string();
+        let id = id.to_string();
+        let client = self.client.clone();
+        let tx = self.action_tx.clone();
+        tokio::spawn(async move {
+            let result = client
+                .remove_queued_message(&session_id, &id)
+                .await
+                .map(|(_, queue)| queue)
+                .map_err(|e| e.to_string());
+            let _ = tx.send(AppAction::QueueSynced {
+                session_id,
+                op: QueueOp::Delete,
+                pending_id: None,
+                restore_draft: None,
+                result,
+            });
+        });
+    }
+
+    /// Removes a queued item, then interrupts the turn and sends it right away. Unless
+    /// the daemon already dispatched the item, in which case nothing is interrupted.
+    fn send_queued_now(&mut self, id: &str) {
+        let Some(s) = self.active_session.as_ref() else {
+            return;
+        };
+        if id.starts_with("pending-") {
+            // The popup stays open: the item has no server id yet.
+            self.status_banner = "Still queuing, try again in a moment".to_string();
+            return;
+        }
+        let Some(item) = s.queue.iter().find(|q| q.id == id).cloned() else {
+            return;
+        };
+        let session_id = s.session_id.clone();
+        if matches!(&self.modal, Some(Modal::Popup(st)) if st.kind == PopupKind::Queue) {
+            self.modal = None;
+        }
+        self.status_banner = "Interrupting turn...".to_string();
+        let client = self.client.clone();
+        let tx = self.action_tx.clone();
+        tokio::spawn(async move {
+            let (op, restore_draft, result) =
+                send_queued_now_flow(&client, &session_id, item).await;
+            let _ = tx.send(AppAction::QueueSynced {
+                session_id,
+                op,
+                pending_id: None,
+                restore_draft,
+                result,
+            });
+        });
+    }
+
+    /// `/resume`: continue a turn the daemon reported as interrupted.
+    pub fn resume_interrupted(&mut self) {
+        let Some(s) = self.active_session.as_ref() else {
+            self.status_banner = "No active session".to_string();
+            return;
+        };
+        if s.interrupted.is_none() {
+            self.status_banner = "Nothing to resume".to_string();
+        } else if s.status == SessionStatus::Running {
+            self.status_banner = "Turn is already running".to_string();
+        } else {
+            self.send_text_message(RESUME_PROMPT.to_string());
+        }
     }
 
     pub fn toggle_claude_chrome(&mut self) {
@@ -1379,6 +1764,8 @@ impl App {
             HelmCommand::Quit => self.should_quit = true,
             HelmCommand::Quota => self.open_quota_popup(),
             HelmCommand::Settings => self.open_settings_popup(),
+            HelmCommand::Queue => self.open_queue_popup(),
+            HelmCommand::Resume => self.resume_interrupted(),
             HelmCommand::System => {
                 self.fetch_system();
                 self.modal = Some(Modal::SystemDetail);
@@ -1873,6 +2260,7 @@ impl App {
             }
             PopupKind::Options => self.run_options_action(id, true),
             PopupKind::Extensions | PopupKind::Quota => {}
+            PopupKind::Queue => self.send_queued_now(id),
             PopupKind::Settings => self.run_settings_action(id),
             PopupKind::Chats => {
                 if let Some(conv) = self.conversations.iter().find(|c| c.id == id).cloned() {
@@ -1977,6 +2365,8 @@ impl App {
             enabled_mcps: resp.enabled_mcps,
             permission_mode,
             last_seq: since_seq,
+            queue: resp.queued_messages,
+            interrupted: resp.interrupted,
         });
         self.options_in_flight = false;
         self.connect_stream(session_id, since_seq);
@@ -2258,6 +2648,13 @@ impl App {
             AppAction::TurnCancelled(Err(err)) => {
                 self.status_banner = format!("Cancel failed: {err}");
             }
+            AppAction::QueueSynced {
+                session_id,
+                op,
+                pending_id,
+                restore_draft,
+                result,
+            } => self.handle_queue_synced(session_id, op, pending_id, restore_draft, result),
             AppAction::ModelsLoaded(res) => {
                 if let Some(Modal::ModelPicker(ref mut picker)) = self.modal {
                     picker.loading = false;
@@ -2338,6 +2735,9 @@ impl App {
                     &event,
                 );
                 self.auto_scroll = true;
+                if matches!(event.event, StreamEventPayload::QueueUpdated { .. }) {
+                    self.refresh_queue_popup();
+                }
                 if let StreamEventPayload::Error { ref message } = event.event {
                     self.status_banner = format!("Agent error: {message}");
                 }
@@ -2907,9 +3307,16 @@ impl App {
                 self.composer.drain(..byte_idx);
                 self.composer_cursor = 0;
             }
+            (KeyCode::Enter, m) if m.contains(KeyModifiers::ALT) && self.can_queue() => {
+                self.interrupt_and_send_now();
+            }
             (KeyCode::Enter, m)
                 if m.contains(KeyModifiers::ALT) || m.contains(KeyModifiers::SHIFT) =>
             {
+                self.insert_composer_char('\n');
+            }
+            // Ctrl+J is LF: a newline that works in every terminal.
+            (KeyCode::Char('j'), m) if m.contains(KeyModifiers::CONTROL) => {
                 self.insert_composer_char('\n');
             }
             (KeyCode::Enter, _) => {
@@ -3094,6 +3501,22 @@ impl App {
                 self.status_banner = "Refreshing quota...".to_string();
                 self.fetch_quota(true);
             }
+            Modal::Popup(st)
+                if st.kind == PopupKind::Queue && matches!(key.code, KeyCode::Char('d' | 'D')) =>
+            {
+                let id = st
+                    .popup
+                    .items()
+                    .get(st.popup.selected)
+                    .and_then(|i| match &i.kind {
+                        crate::popup::ItemKind::Action(id) => Some(id.clone()),
+                        _ => None,
+                    });
+                self.modal = Some(Modal::Popup(st));
+                if let Some(id) = id {
+                    self.delete_queued(&id);
+                }
+            }
             Modal::Input(m) => self.handle_input_key(m, key),
             Modal::Popup(mut st) => match st.popup.handle_key(key) {
                 PopupOutcome::Close => {}
@@ -3101,7 +3524,10 @@ impl App {
                     let kind = st.kind;
                     if matches!(
                         kind,
-                        PopupKind::Options | PopupKind::Quota | PopupKind::Settings
+                        PopupKind::Options
+                            | PopupKind::Quota
+                            | PopupKind::Settings
+                            | PopupKind::Queue
                     ) {
                         self.modal = Some(Modal::Popup(st));
                     }
@@ -3777,6 +4203,9 @@ pub fn apply_stream_event(
         }
         StreamEventPayload::UserMessage { text, images } => {
             *start_new_assistant = true;
+            if let Some(s) = session {
+                s.interrupted = None;
+            }
             let ev_norm = normalize_user_text_for_dedup(text);
             let already_last = messages
                 .last()
@@ -3899,9 +4328,27 @@ pub fn apply_stream_event(
             msg.text.push_str(&format!("[Error: {message}]"));
             false
         }
+        StreamEventPayload::QueueUpdated { queue } => {
+            if let Some(s) = session {
+                s.queue = queue.clone();
+            }
+            false
+        }
+        StreamEventPayload::TurnInterrupted { reason, at } => {
+            if let Some(s) = session {
+                s.interrupted = Some(TurnInterruption {
+                    reason: *reason,
+                    at: at.clone(),
+                });
+            }
+            false
+        }
         StreamEventPayload::StatusChange { status } => {
             if let Some(s) = session {
                 s.status = *status;
+                if *status == SessionStatus::Running {
+                    s.interrupted = None;
+                }
             }
             if *status == SessionStatus::Idle {
                 settle_running_tool_calls(messages, ToolStatus::Done);
@@ -3947,6 +4394,8 @@ mod tests {
             enabled_mcps: None,
             permission_mode: None,
             last_seq: 0,
+            queue: Vec::new(),
+            interrupted: None,
         }
     }
 
@@ -5733,5 +6182,372 @@ mod tests {
         app.run_options_action("skills", false);
         assert!(app.status_banner.starts_with("Updating"));
         assert!(app.options_in_flight);
+    }
+
+    fn qitem(id: &str, text: &str) -> QueuedMessageItem {
+        QueuedMessageItem {
+            id: id.into(),
+            text: text.into(),
+            images: None,
+            created_at: String::new(),
+        }
+    }
+
+    fn queue_app(status: SessionStatus) -> App {
+        let mut app = mk_app();
+        app.active_session = Some(ActiveSession {
+            status,
+            ..mk_session()
+        });
+        app.focus = Focus::Composer;
+        app.composer_mode = ComposerMode::Insert;
+        app
+    }
+
+    fn queue_ids(app: &App) -> Vec<String> {
+        app.active_session
+            .as_ref()
+            .unwrap()
+            .queue
+            .iter()
+            .map(|q| q.id.clone())
+            .collect()
+    }
+
+    fn ev(seq: u64, event: StreamEventPayload) -> SequencedEvent {
+        SequencedEvent {
+            seq,
+            timestamp: "t".into(),
+            event,
+        }
+    }
+
+    #[tokio::test]
+    async fn enter_while_running_queues_optimistically() {
+        let mut app = queue_app(SessionStatus::Running);
+        app.composer = "later".into();
+        app.composer_cursor = 5;
+        app.handle_key(key(KeyCode::Enter));
+        assert!(app.composer.is_empty());
+        assert!(app.messages.is_empty());
+        let ids = queue_ids(&app);
+        assert_eq!(ids.len(), 1);
+        assert!(ids[0].starts_with("pending-"));
+        assert_eq!(app.active_session.as_ref().unwrap().queue[0].text, "later");
+    }
+
+    #[tokio::test]
+    async fn queue_synced_ok_replaces_and_err_restores_draft() {
+        let mut app = queue_app(SessionStatus::Running);
+        app.composer = "later".into();
+        app.handle_key(key(KeyCode::Enter));
+        let pid = queue_ids(&app).remove(0);
+        app.handle_action(AppAction::QueueSynced {
+            session_id: "s1".into(),
+            op: QueueOp::Enqueue,
+            pending_id: Some(pid.clone()),
+            restore_draft: Some(("later".into(), vec![])),
+            result: Ok(vec![qitem("q1", "later")]),
+        });
+        assert_eq!(queue_ids(&app), vec!["q1"]);
+
+        app.active_session
+            .as_mut()
+            .unwrap()
+            .queue
+            .push(qitem("pending-9", "oops"));
+        app.handle_action(AppAction::QueueSynced {
+            session_id: "s1".into(),
+            op: QueueOp::Enqueue,
+            pending_id: Some("pending-9".into()),
+            restore_draft: Some(("oops".into(), vec![])),
+            result: Err("HTTP 500: boom".into()),
+        });
+        assert_eq!(queue_ids(&app), vec!["q1"]);
+        assert_eq!(app.composer, "oops");
+        assert!(app.status_banner.contains("Queue failed"));
+
+        // A newer draft is not overwritten; 404 suggests /new.
+        app.composer = "typing".into();
+        app.handle_action(AppAction::QueueSynced {
+            session_id: "s1".into(),
+            op: QueueOp::Enqueue,
+            pending_id: None,
+            restore_draft: Some(("lost".into(), vec![])),
+            result: Err("HTTP 404: session not found".into()),
+        });
+        assert_eq!(app.composer, "typing");
+        assert!(app.status_banner.contains("/new"));
+    }
+
+    #[test]
+    fn stream_events_replace_queue_and_track_interruption() {
+        let mut messages = Vec::new();
+        let mut s = mk_session();
+        let mut start = false;
+        apply_stream_event(
+            &mut messages,
+            Some(&mut s),
+            &mut start,
+            &ev(
+                1,
+                StreamEventPayload::QueueUpdated {
+                    queue: vec![qitem("a", "x"), qitem("b", "y")],
+                },
+            ),
+        );
+        assert_eq!(s.queue.len(), 2);
+        apply_stream_event(
+            &mut messages,
+            Some(&mut s),
+            &mut start,
+            &ev(2, StreamEventPayload::QueueUpdated { queue: vec![] }),
+        );
+        assert!(s.queue.is_empty());
+
+        let interrupt = |seq| {
+            ev(
+                seq,
+                StreamEventPayload::TurnInterrupted {
+                    reason: InterruptionReason::DaemonRestart,
+                    at: "t".into(),
+                },
+            )
+        };
+        apply_stream_event(&mut messages, Some(&mut s), &mut start, &interrupt(3));
+        assert!(s.interrupted.is_some());
+        apply_stream_event(
+            &mut messages,
+            Some(&mut s),
+            &mut start,
+            &ev(
+                4,
+                StreamEventPayload::UserMessage {
+                    text: "go".into(),
+                    images: None,
+                },
+            ),
+        );
+        assert!(s.interrupted.is_none());
+        apply_stream_event(&mut messages, Some(&mut s), &mut start, &interrupt(5));
+        apply_stream_event(
+            &mut messages,
+            Some(&mut s),
+            &mut start,
+            &ev(
+                6,
+                StreamEventPayload::StatusChange {
+                    status: SessionStatus::Running,
+                },
+            ),
+        );
+        assert!(s.interrupted.is_none());
+    }
+
+    fn alt_enter() -> KeyEvent {
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::ALT)
+    }
+
+    #[tokio::test]
+    async fn alt_enter_newline_when_idle_interrupts_when_running() {
+        let mut app = queue_app(SessionStatus::Idle);
+        app.composer = "a".into();
+        app.composer_cursor = 1;
+        app.handle_key(alt_enter());
+        assert_eq!(app.composer, "a\n");
+
+        let mut app = queue_app(SessionStatus::Running);
+        app.composer = "now".into();
+        app.composer_cursor = 3;
+        app.handle_key(alt_enter());
+        assert!(app.composer.is_empty());
+        assert_eq!(app.status_banner, "Interrupting turn...");
+
+        // Empty draft and empty queue: nothing to send.
+        app.handle_key(alt_enter());
+        assert_eq!(app.status_banner, "Nothing to send");
+        // Empty draft with a queue flushes its first item.
+        app.active_session
+            .as_mut()
+            .unwrap()
+            .queue
+            .push(qitem("q", "z"));
+        app.handle_key(alt_enter());
+        assert_eq!(app.status_banner, "Interrupting turn...");
+    }
+
+    #[test]
+    fn ctrl_j_inserts_newline() {
+        let mut app = queue_app(SessionStatus::Idle);
+        app.composer = "a".into();
+        app.composer_cursor = 1;
+        app.handle_key(KeyEvent::new(KeyCode::Char('j'), KeyModifiers::CONTROL));
+        assert_eq!(app.composer, "a\n");
+    }
+
+    #[test]
+    fn pending_ids_are_unique_and_banners_follow_the_operation() {
+        let mut app = queue_app(SessionStatus::Idle);
+        for op in [QueueOp::SendNow, QueueOp::InterruptSend] {
+            app.handle_action(AppAction::QueueSynced {
+                session_id: "s1".into(),
+                op,
+                pending_id: None,
+                restore_draft: None,
+                result: Ok(vec![]),
+            });
+            assert_eq!(app.status_banner, "Sent");
+        }
+        app.handle_action(AppAction::QueueSynced {
+            session_id: "s1".into(),
+            op: QueueOp::AlreadySent,
+            pending_id: None,
+            restore_draft: None,
+            result: Ok(vec![]),
+        });
+        assert_eq!(app.status_banner, "Already sent by the agent");
+    }
+
+    /// Serves canned HTTP responses on localhost and records each request line.
+    async fn fake_daemon(
+        body: &'static str,
+    ) -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let log = seen.clone();
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    return;
+                };
+                let mut buf = vec![0u8; 4096];
+                let n = sock.read(&mut buf).await.unwrap_or(0);
+                let head = String::from_utf8_lossy(&buf[..n]).to_string();
+                log.lock()
+                    .unwrap()
+                    .push(head.lines().next().unwrap_or("").to_string());
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+            }
+        });
+        (url, seen)
+    }
+
+    #[tokio::test]
+    async fn send_now_does_not_interrupt_when_item_was_already_dispatched() {
+        let (url, seen) = fake_daemon(r#"{"removed":false,"queue":[]}"#).await;
+        let client = DaemonClient::new(&crate::config::TuiConfig {
+            base_url: url,
+            auth_token: "t".into(),
+            projects_root: None,
+        })
+        .unwrap();
+        let (op, restore, result) = send_queued_now_flow(&client, "s1", qitem("q1", "hi")).await;
+        assert_eq!(op, QueueOp::AlreadySent);
+        assert!(restore.is_none());
+        assert_eq!(result.unwrap().len(), 0);
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 1, "{seen:?}");
+        assert!(seen[0].starts_with("DELETE /api/sessions/s1/queue/q1"));
+    }
+
+    #[tokio::test]
+    async fn send_now_interrupts_after_a_successful_remove() {
+        let (url, seen) = fake_daemon(r#"{"removed":true,"sent":true,"queue":[]}"#).await;
+        let client = DaemonClient::new(&crate::config::TuiConfig {
+            base_url: url,
+            auth_token: "t".into(),
+            projects_root: None,
+        })
+        .unwrap();
+        let (op, restore, result) = send_queued_now_flow(&client, "s1", qitem("q1", "hi")).await;
+        assert_eq!(op, QueueOp::SendNow);
+        assert!(restore.is_some() && result.is_ok());
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 2, "{seen:?}");
+        assert!(seen[1].starts_with("POST /api/sessions/s1/interrupt-send"));
+    }
+
+    #[tokio::test]
+    async fn resume_requires_interruption_and_idle() {
+        let mut app = queue_app(SessionStatus::Idle);
+        app.execute_helm_command(HelmCommand::Resume);
+        assert_eq!(app.status_banner, "Nothing to resume");
+        app.active_session.as_mut().unwrap().interrupted = Some(TurnInterruption {
+            reason: InterruptionReason::ProcessExit,
+            at: "t".into(),
+        });
+        app.execute_helm_command(HelmCommand::Resume);
+        assert_eq!(app.messages.last().unwrap().text, RESUME_PROMPT);
+        // Now running: refuses to resume again.
+        app.execute_helm_command(HelmCommand::Resume);
+        assert_eq!(app.status_banner, "Turn is already running");
+    }
+
+    #[tokio::test]
+    async fn queue_popup_lists_deletes_and_closes() {
+        let mut app = queue_app(SessionStatus::Running);
+        app.execute_helm_command(HelmCommand::Queue);
+        assert!(app.modal.is_none());
+        assert_eq!(app.status_banner, "Queue is empty");
+
+        let mut multi = qitem("pending-1", "first\nline");
+        multi.images = Some(vec![]);
+        app.active_session.as_mut().unwrap().queue =
+            vec![multi, qitem("q2", ""), qitem("q3", "third")];
+        app.execute_helm_command(HelmCommand::Queue);
+        let Some(Modal::Popup(st)) = &app.modal else {
+            panic!("popup expected");
+        };
+        let labels: Vec<_> = st.popup.items().iter().map(|i| i.label.clone()).collect();
+        assert_eq!(labels, vec!["1 first line", "2 [0 image(s)]", "3 third"]);
+
+        // `d` on a still-pending item is rejected and the item stays listed.
+        app.handle_key(key(KeyCode::Char('d')));
+        assert_eq!(queue_ids(&app), vec!["pending-1", "q2", "q3"]);
+        assert_eq!(app.status_banner, "Still queuing, try again in a moment");
+        // So is Enter, and the popup stays open.
+        app.status_banner.clear();
+        app.handle_key(key(KeyCode::Enter));
+        assert_eq!(app.status_banner, "Still queuing, try again in a moment");
+        assert!(matches!(app.modal, Some(Modal::Popup(_))));
+
+        // Deleting a server item: listed until the daemon confirms, then "Removed".
+        app.handle_key(key(KeyCode::Down));
+        app.handle_key(key(KeyCode::Char('d')));
+        assert_eq!(queue_ids(&app), vec!["pending-1", "q2", "q3"]);
+        app.handle_action(AppAction::QueueSynced {
+            session_id: "s1".into(),
+            op: QueueOp::Delete,
+            pending_id: None,
+            restore_draft: None,
+            result: Ok(vec![qitem("pending-1", "x"), qitem("q3", "third")]),
+        });
+        assert_eq!(app.status_banner, "Removed from queue");
+        assert_ne!(app.status_banner, "Sent");
+        assert_eq!(queue_ids(&app), vec!["pending-1", "q3"]);
+
+        // A failed DELETE keeps the item.
+        app.handle_action(AppAction::QueueSynced {
+            session_id: "s1".into(),
+            op: QueueOp::Delete,
+            pending_id: None,
+            restore_draft: None,
+            result: Err("HTTP 500: boom".into()),
+        });
+        assert_eq!(queue_ids(&app), vec!["pending-1", "q3"]);
+        assert!(app.status_banner.contains("Queue failed"));
+
+        // A stream update closes the popup once the queue is empty.
+        app.handle_stream_signal(StreamSignal::Event {
+            session_id: "s1".into(),
+            event: ev(1, StreamEventPayload::QueueUpdated { queue: vec![] }),
+        });
+        assert!(app.modal.is_none());
     }
 }

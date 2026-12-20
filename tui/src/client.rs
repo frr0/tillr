@@ -161,6 +161,56 @@ impl DaemonClient {
             .unwrap_or(false))
     }
 
+    pub async fn enqueue_message(
+        &self,
+        session_id: &str,
+        text: String,
+        images: Option<Vec<ImageAttachment>>,
+    ) -> Result<Vec<QueuedMessageItem>> {
+        let path = format!("/api/sessions/{session_id}/queue");
+        let payload = SendMessageRequest { text, images };
+        let resp = self
+            .http
+            .post(self.url(&path))
+            .json(&payload)
+            .send()
+            .await?;
+        let r: EnqueueResponse = Self::parse_response(resp).await?;
+        Ok(r.queue)
+    }
+
+    /// Returns `(removed, queue)`; `removed == false` means the daemon no longer had the
+    /// item (it was already dispatched).
+    pub async fn remove_queued_message(
+        &self,
+        session_id: &str,
+        queue_id: &str,
+    ) -> Result<(bool, Vec<QueuedMessageItem>)> {
+        let path = format!("/api/sessions/{session_id}/queue/{queue_id}");
+        let resp = self.http.delete(self.url(&path)).send().await?;
+        let r: RemoveResponse = Self::parse_response(resp).await?;
+        Ok((r.removed, r.queue))
+    }
+
+    pub async fn interrupt_and_send(
+        &self,
+        session_id: &str,
+        text: Option<String>,
+        images: Option<Vec<ImageAttachment>>,
+    ) -> Result<Vec<QueuedMessageItem>> {
+        let path = format!("/api/sessions/{session_id}/interrupt-send");
+        let mut body = serde_json::Map::new();
+        if let Some(t) = text {
+            body.insert("text".into(), serde_json::Value::String(t));
+        }
+        if let Some(imgs) = images {
+            body.insert("images".into(), serde_json::to_value(imgs)?);
+        }
+        let resp = self.http.post(self.url(&path)).json(&body).send().await?;
+        let r: InterruptSendResponse = Self::parse_response(resp).await?;
+        Ok(r.queue)
+    }
+
     pub async fn get_models(&self, agent: AgentType) -> Result<ModelsResponse> {
         let resp = self
             .http
