@@ -109,7 +109,7 @@ pub fn render_markdown(text: &str, indent: &str, max_width: usize) -> Vec<Line<'
                 Span::styled(
                     strip_simple_inline(h),
                     Style::default()
-                        .fg(ACCENT)
+                        .fg(TEXT_ACCENT)
                         .add_modifier(Modifier::BOLD | Modifier::UNDERLINED),
                 ),
             ]));
@@ -144,7 +144,7 @@ pub fn render_markdown(text: &str, indent: &str, max_width: usize) -> Vec<Line<'
                 Span::raw(format!("{indent}{sub_indent}")),
                 Span::styled(
                     "• ",
-                    Style::default().fg(ACCENT).add_modifier(Modifier::BOLD),
+                    Style::default().fg(TEXT_ACCENT).add_modifier(Modifier::BOLD),
                 ),
             ];
             let cont_prefix = vec![Span::raw(format!("{indent}{sub_indent}  "))];
@@ -167,7 +167,7 @@ pub fn render_markdown(text: &str, indent: &str, max_width: usize) -> Vec<Line<'
                 Span::raw(format!("{indent}{sub_indent}")),
                 Span::styled(
                     marker,
-                    Style::default().fg(ACCENT).add_modifier(Modifier::BOLD),
+                    Style::default().fg(TEXT_ACCENT).add_modifier(Modifier::BOLD),
                 ),
             ];
             let cont_prefix = vec![Span::raw(format!("{indent}{sub_indent}{cont_spaces}"))];

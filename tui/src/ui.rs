@@ -19,16 +19,16 @@ use std::collections::HashSet;
 use crate::theme;
 
 pub fn draw(frame: &mut Frame, app: &mut App) {
-    // Paint warm Helm canvas background (#171715) across the entire viewport
+    // Paint deep obsidian canvas background (#0a0a0b) across the entire viewport
     let bg = Block::default().style(Style::default().bg(theme::BG_BASE).fg(theme::TEXT_BODY));
     frame.render_widget(bg, frame.area());
 
     let root = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
-            Constraint::Length(1), // Top bar: lazyhelm pill + active session info
+            Constraint::Length(2), // Top bar: Helm wordmark + session info + bottom rule
             Constraint::Min(6),    // Main workspace (sidebar + chat + composer)
-            Constraint::Length(1), // Global Vim statusline (left: mode/status · right: quota/sys)
+            Constraint::Length(2), // Bottom bar: top rule + status / model / quota / keys
         ])
         .split(frame.area());
 
@@ -100,7 +100,7 @@ struct HeaderInfo {
 /// Fits folder and title into `avail` columns: the title is cut first,
 /// then the folder is cut from the left.
 fn fit_header(avail: usize, folder: &str, title: &str) -> (String, Option<String>) {
-    const SEP: usize = 3; // " · "
+    const SEP: usize = 3; // " / "
     let folder_w = folder.chars().count();
     let title_w = title.chars().count();
     if title.is_empty() {
@@ -150,24 +150,25 @@ fn header_line(info: &HeaderInfo, width: usize) -> Line<'static> {
     right.push(Span::raw(" "));
     let right_w = text_width(&right);
 
-    let pill = " Helm ";
-    let used = pill.chars().count() + 2 + right_w + 1;
+    let prefix_w = 1 + 4 + 2; // " " + "Helm" + "  "
+    let used = prefix_w + right_w + 1;
     let avail = width.saturating_sub(used);
     let (folder, title) = fit_header(avail, &info.folder, &info.title);
 
     let mut spans = vec![
+        Span::raw(" "),
         Span::styled(
-            pill,
+            "H",
             Style::default()
-                .fg(theme::BG_BASE)
-                .bg(theme::ACCENT)
+                .fg(theme::BRAND_TERRACOTTA)
                 .add_modifier(Modifier::BOLD),
         ),
+        Span::styled("elm", Style::default().fg(theme::TEXT_DIM)),
         Span::raw("  "),
         Span::styled(folder, Style::default().fg(theme::TEXT_MUTED)),
     ];
     if let Some(title) = title {
-        spans.push(Span::styled(" · ", dim));
+        spans.push(Span::styled(" / ", dim));
         spans.push(Span::styled(
             title,
             Style::default()
@@ -203,10 +204,15 @@ fn draw_top_bar(frame: &mut Frame, app: &App, area: Rect) {
         model,
         chrome,
     };
-    let p = Paragraph::new(header_line(&info, area.width as usize)).style(
-        Style::default()
-            .bg(theme::BG_SURFACE)
-            .fg(theme::TEXT_PRIMARY),
+    let p = Paragraph::new(header_line(&info, area.width as usize)).block(
+        Block::default()
+            .borders(Borders::BOTTOM)
+            .border_style(Style::default().fg(theme::BORDER))
+            .style(
+                Style::default()
+                    .bg(theme::BG_BASE)
+                    .fg(theme::TEXT_PRIMARY),
+            ),
     );
     frame.render_widget(p, area);
 }
@@ -253,7 +259,7 @@ fn draw_sidebar(frame: &mut Frame, app: &mut App, area: Rect) {
         Block::default()
             .borders(Borders::RIGHT)
             .border_style(border_style)
-            .style(Style::default().bg(theme::BG_BASE)),
+            .style(Style::default().bg(theme::BG_SIDEBAR)),
     );
     frame.render_widget(header, chunks[0]);
 
@@ -320,7 +326,7 @@ fn draw_sidebar(frame: &mut Frame, app: &mut App, area: Rect) {
             Block::default()
                 .borders(Borders::RIGHT)
                 .border_style(border_style)
-                .style(Style::default().bg(theme::BG_BASE)),
+                .style(Style::default().bg(theme::BG_SIDEBAR)),
         )
         .highlight_style(
             Style::default()
@@ -503,14 +509,6 @@ fn build_chat_lines(v: &ChatView) -> (Vec<Line<'static>>, Option<usize>) {
     let agent_name = theme::agent_display_name(v.agent);
     let bar = || Span::styled("  ▌ ", Style::default().fg(theme::ACCENT));
     let marker = |expanded: bool| if expanded { "▾ " } else { "▸ " };
-
-    if v.messages.is_empty() {
-        lines.push(Line::from(""));
-        lines.push(Line::from(Span::styled(
-            "  Empty — i to write · n new chat · ? help",
-            Style::default().fg(theme::TEXT_DIM),
-        )));
-    }
 
     for msg in v.messages {
         match msg.role {
@@ -786,7 +784,58 @@ fn build_chat_lines(v: &ChatView) -> (Vec<Line<'static>>, Option<usize>) {
     (lines, selected_line)
 }
 
+/// 5-row Unicode block-art `"Helm"` wordmark with a terracotta `H` crossbar.
+const EMPTY_WORDMARK_WIDTH: usize = 19;
+const EMPTY_WORDMARK_HEIGHT: usize = 5;
+
+fn empty_wordmark_lines(width: usize, height: usize) -> Vec<Line<'static>> {
+    let dim = Style::default().fg(theme::TEXT_DIM);
+    let terra = Style::default().fg(theme::BRAND_TERRACOTTA);
+
+    if width < EMPTY_WORDMARK_WIDTH || height < EMPTY_WORDMARK_HEIGHT {
+        let top_pad = height.saturating_sub(1) / 2;
+        let left_pad = width.saturating_sub(4) / 2;
+        let mut lines = vec![Line::from(""); top_pad];
+        lines.push(Line::from(vec![
+            Span::raw(" ".repeat(left_pad)),
+            Span::styled("H", terra.add_modifier(Modifier::BOLD)),
+            Span::styled("elm", dim),
+        ]));
+        return lines;
+    }
+
+    let top_pad = height.saturating_sub(EMPTY_WORDMARK_HEIGHT) / 2;
+    let left_pad = width.saturating_sub(EMPTY_WORDMARK_WIDTH) / 2;
+    let pad = || Span::raw(" ".repeat(left_pad));
+
+    let mut lines = vec![Line::from(""); top_pad];
+    lines.push(Line::from(vec![pad(), Span::styled("█   █      █       ", dim)]));
+    lines.push(Line::from(vec![pad(), Span::styled("█   █      █       ", dim)]));
+    lines.push(Line::from(vec![
+        pad(),
+        Span::styled("█", dim),
+        Span::styled("▀▀▀", terra),
+        Span::styled("█  ██  █  █▀█▀█", dim),
+    ]));
+    lines.push(Line::from(vec![pad(), Span::styled("█   █ █▄▄█ █  █ █ █", dim)]));
+    lines.push(Line::from(vec![pad(), Span::styled("▀   ▀  ▀▀▀ ▀  ▀   ▀", dim)]));
+    lines
+}
+
+fn draw_empty_wordmark(frame: &mut Frame, area: Rect) {
+    let lines = empty_wordmark_lines(area.width as usize, area.height as usize);
+    let para = Paragraph::new(lines).style(Style::default().bg(theme::BG_BASE));
+    frame.render_widget(para, area);
+}
+
 fn draw_messages(frame: &mut Frame, app: &mut App, area: Rect) {
+    if app.messages.is_empty() && app.active_session.as_ref().is_none_or(|s| s.status != SessionStatus::Running) {
+        app.chat_max_scroll = 0;
+        app.chat_scroll = 0;
+        draw_empty_wordmark(frame, area);
+        return;
+    }
+
     let inner_width = area.width.saturating_sub(2);
     let inner_height = area.height as usize;
 
@@ -855,8 +904,8 @@ fn draw_messages(frame: &mut Frame, app: &mut App, area: Rect) {
 /// Everything the statusline shows, so it can be built and tested without an `App`.
 #[derive(Debug, Clone)]
 struct StatusInfo {
-    mode_label: &'static str,
-    mode_bg: Color,
+    /// Optional transient badge shown only for `SEARCH` or `SELECT` mode.
+    mode_badge: Option<(&'static str, Color)>,
     agent: AgentType,
     model: String,
     effort: Option<String>,
@@ -868,14 +917,14 @@ struct StatusInfo {
     queued: usize,
     spinner: usize,
     unread: usize,
-    /// Small never-dropped notes next to the mode pill (images, select mode).
+    /// Small never-dropped notes after the model metadata (e.g. attached images).
     extras: Vec<(String, Color)>,
     banner: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum StatusItem {
-    Help,
+    Keys,
     Quota,
     Permission,
     Effort,
@@ -883,7 +932,7 @@ enum StatusItem {
 
 /// Items dropped on narrow terminals, in this order.
 const STATUS_DROP_ORDER: [StatusItem; 4] = [
-    StatusItem::Help,
+    StatusItem::Keys,
     StatusItem::Quota,
     StatusItem::Permission,
     StatusItem::Effort,
@@ -891,20 +940,41 @@ const STATUS_DROP_ORDER: [StatusItem; 4] = [
 
 fn status_left(info: &StatusInfo, show_effort: bool, show_perm: bool) -> Vec<Span<'static>> {
     let dim = Style::default().fg(theme::TEXT_DIM);
-    let mut spans = vec![Span::styled(
-        info.mode_label,
-        Style::default()
-            .fg(theme::BG_BASE)
-            .bg(info.mode_bg)
-            .add_modifier(Modifier::BOLD),
-    )];
-    for (text, color) in &info.extras {
+    let mut spans = vec![Span::raw(" ")];
+    if let Some((label, bg)) = info.mode_badge {
         spans.push(Span::styled(
-            format!(" {text}"),
-            Style::default().fg(*color),
+            label,
+            Style::default()
+                .fg(theme::BG_BASE)
+                .bg(bg)
+                .add_modifier(Modifier::BOLD),
+        ));
+        spans.push(Span::raw(" "));
+    }
+    if info.running {
+        spans.push(Span::styled(
+            format!("{} running", spinner_frame(info.spinner)),
+            Style::default().fg(theme::ACCENT),
+        ));
+        if info.queued > 0 {
+            spans.push(Span::styled(
+                format!(" · ⏸ {}", info.queued),
+                Style::default().fg(theme::AMBER),
+            ));
+        }
+    } else if info.queued > 0 {
+        spans.push(Span::styled(
+            format!("⏸ {} queued", info.queued),
+            Style::default().fg(theme::AMBER),
+        ));
+    } else {
+        spans.push(Span::styled("●", Style::default().fg(theme::EMERALD)));
+        spans.push(Span::styled(
+            " idle",
+            Style::default().fg(theme::TEXT_MUTED),
         ));
     }
-    spans.push(Span::raw(" "));
+    spans.push(Span::raw("  "));
     spans.push(Span::styled(
         info.agent.label().to_string(),
         Style::default()
@@ -930,10 +1000,16 @@ fn status_left(info: &StatusInfo, show_effort: bool, show_perm: bool) -> Vec<Spa
             Style::default().fg(theme::TEXT_MUTED),
         ));
     }
+    for (text, color) in &info.extras {
+        spans.push(Span::styled(
+            format!(" {text}"),
+            Style::default().fg(*color),
+        ));
+    }
     spans
 }
 
-fn status_right(info: &StatusInfo, show_quota: bool, show_help: bool) -> Vec<Span<'static>> {
+fn status_right(info: &StatusInfo, show_quota: bool, show_keys: bool) -> Vec<Span<'static>> {
     let dim = Style::default().fg(theme::TEXT_DIM);
     let pct = |v: Option<f64>| {
         Span::styled(
@@ -947,24 +1023,11 @@ fn status_right(info: &StatusInfo, show_quota: bool, show_help: bool) -> Vec<Spa
         spans.push(pct(five_h));
         spans.push(Span::styled(" · wk ", dim));
         spans.push(pct(weekly));
-        spans.push(Span::raw("   "));
-    }
-    if info.running {
-        let mut label = format!("{} running", spinner_frame(info.spinner));
-        if info.queued > 0 {
-            label.push_str(&format!(" · ⏸ {}", info.queued));
-        }
-        spans.push(Span::styled(label, Style::default().fg(theme::ACCENT)));
-    } else if info.queued > 0 {
-        spans.push(Span::styled(
-            format!("⏸ queued {}", info.queued),
-            Style::default().fg(theme::AMBER),
-        ));
-    } else {
-        spans.push(Span::styled("● idle", Style::default().fg(theme::EMERALD)));
     }
     if info.unread > 0 {
-        spans.push(Span::raw("   "));
+        if !spans.is_empty() {
+            spans.push(Span::raw("   "));
+        }
         spans.push(Span::styled(
             format!("✉ {}", info.unread),
             Style::default()
@@ -972,20 +1035,22 @@ fn status_right(info: &StatusInfo, show_quota: bool, show_help: bool) -> Vec<Spa
                 .add_modifier(Modifier::BOLD),
         ));
     }
-    if show_help {
-        spans.push(Span::raw("   "));
-        spans.push(Span::styled("? help", dim));
+    if show_keys {
+        if !spans.is_empty() {
+            spans.push(Span::raw("   "));
+        }
+        spans.push(Span::styled("? keys", dim));
     }
     spans.push(Span::raw(" "));
     spans
 }
 
 fn build_statusline(info: &StatusInfo, width: usize) -> Line<'static> {
-    let (mut effort, mut perm, mut quota, mut help) = (true, true, true, true);
+    let (mut effort, mut perm, mut quota, mut keys) = (true, true, true, true);
     let mut drops = STATUS_DROP_ORDER.iter();
     loop {
         let left = status_left(info, effort, perm);
-        let right = status_right(info, quota, help);
+        let right = status_right(info, quota, keys);
         let (lw, rw) = (text_width(&left), text_width(&right));
         let fits = lw + rw < width;
         let Some(next) = (if fits { None } else { drops.next() }) else {
@@ -1006,7 +1071,7 @@ fn build_statusline(info: &StatusInfo, width: usize) -> Line<'static> {
             return Line::from(spans);
         };
         match next {
-            StatusItem::Help => help = false,
+            StatusItem::Keys => keys = false,
             StatusItem::Quota => quota = false,
             StatusItem::Permission => perm = false,
             StatusItem::Effort => effort = false,
@@ -1015,17 +1080,12 @@ fn build_statusline(info: &StatusInfo, width: usize) -> Line<'static> {
 }
 
 fn draw_statusline(frame: &mut Frame, app: &App, area: Rect) {
-    let (mode_label, mode_bg) = if app.searching {
-        (" SEARCH ", theme::AMBER)
+    let mode_badge = if app.searching {
+        Some((" SEARCH ", theme::AMBER))
+    } else if !app.mouse_captured {
+        Some((" SELECT ", theme::AMBER_SOFT))
     } else {
-        match app.focus {
-            Focus::Composer if app.composer_mode == ComposerMode::Insert => {
-                (" INSERT ", theme::ACCENT)
-            }
-            Focus::Composer => (" NORMAL ", theme::AMBER),
-            Focus::Chat => (" CHAT ", theme::AGY),
-            Focus::Sidebar => (" SIDEBAR ", theme::TEXT_MUTED),
-        }
+        None
     };
     let session = app.active_session.as_ref();
     let agent = session.map(|s| s.agent).unwrap_or(app.last_agent);
@@ -1038,12 +1098,8 @@ fn draw_statusline(frame: &mut Frame, app: &App, area: Rect) {
     if !app.pending_images.is_empty() {
         extras.push((format!("· {} img", app.pending_images.len()), theme::CLAUDE));
     }
-    if !app.mouse_captured {
-        extras.push(("· SELECT".to_string(), theme::AMBER_SOFT));
-    }
     let info = StatusInfo {
-        mode_label,
-        mode_bg,
+        mode_badge,
         agent,
         model: session
             .and_then(|s| s.model.clone())
@@ -1063,8 +1119,12 @@ fn draw_statusline(frame: &mut Frame, app: &App, area: Rect) {
         banner: app.status_banner.clone(),
     };
     frame.render_widget(
-        Paragraph::new(build_statusline(&info, area.width as usize))
-            .style(Style::default().bg(theme::BG_SURFACE)),
+        Paragraph::new(build_statusline(&info, area.width as usize)).block(
+            Block::default()
+                .borders(Borders::TOP)
+                .border_style(Style::default().fg(theme::BORDER))
+                .style(Style::default().bg(theme::BG_SIDEBAR)),
+        ),
         area,
     );
 }
@@ -2085,14 +2145,20 @@ mod tests {
 
     #[test]
     fn header_shows_folder_title_and_right_aligned_subscription() {
-        let r = render_line(header_line(&header(true, "Fix duplicated header"), 80), 80);
-        assert!(r.starts_with(" Helm "), "{r:?}");
+        let line = header_line(&header(true, "Fix duplicated header"), 80);
+        let r = render_line(line.clone(), 80);
+        assert!(r.starts_with(" Helm  "), "{r:?}");
         assert!(
-            r.contains("~/Progetti/shellgui · Fix duplicated header"),
+            r.contains("~/Progetti/shellgui / Fix duplicated header"),
             "{r:?}"
         );
         assert!(r.trim_end().ends_with("● claude · Opus 5.5"), "{r:?}");
         assert_eq!(r.chars().count(), 80);
+        assert!(
+            line.spans
+                .iter()
+                .any(|s| s.content == "H" && s.style.fg == Some(theme::BRAND_TERRACOTTA))
+        );
         let wide = render_line(header_line(&header(true, "t"), 160), 160);
         assert!(wide.trim_end().ends_with("● claude · Opus 5.5"));
     }
@@ -2120,8 +2186,7 @@ mod tests {
 
     fn status(running: bool) -> StatusInfo {
         StatusInfo {
-            mode_label: " INSERT ",
-            mode_bg: theme::ACCENT,
+            mode_badge: None,
             agent: AgentType::Claude,
             model: "Opus 5.5".into(),
             effort: Some("high".into()),
@@ -2140,11 +2205,11 @@ mod tests {
     fn statusline_at_80_cols_shows_everything_in_order() {
         let r = render_line(build_statusline(&status(false), 80), 80);
         assert!(
-            r.starts_with(" INSERT  claude · Opus 5.5 · high · auto"),
+            r.starts_with(" ● idle  claude · Opus 5.5 · high · auto"),
             "{r:?}"
         );
         assert!(r.contains("5h 42% · wk 18%"), "{r:?}");
-        assert!(r.trim_end().ends_with("● idle   ? help"), "{r:?}");
+        assert!(r.trim_end().ends_with("? keys"), "{r:?}");
         assert!(!r.contains("CPU") && !r.contains('€'));
     }
 
@@ -2154,7 +2219,7 @@ mod tests {
         idle.queued = 2;
         for w in [80, 160] {
             let r = render_line(build_statusline(&idle, w), w as u16);
-            assert!(r.contains("⏸ queued 2"), "{r:?}");
+            assert!(r.contains("⏸ 2 queued"), "{r:?}");
             assert!(!r.contains("idle"), "{r:?}");
         }
         let mut running = status(true);
@@ -2163,6 +2228,67 @@ mod tests {
             let r = render_line(build_statusline(&running, w), w as u16);
             assert!(r.contains("running · ⏸ 3"), "{r:?}");
         }
+    }
+
+    #[test]
+    fn statusline_hides_mode_pills_in_normal_insert_chat_and_sidebar_focus() {
+        let cfg = crate::config::TuiConfig {
+            base_url: "http://127.0.0.1:7890".into(),
+            auth_token: "test".into(),
+            projects_root: None,
+        };
+        let client = crate::DaemonClient::new(&cfg).unwrap();
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let (stx, _srx) = tokio::sync::mpsc::unbounded_channel();
+        let mut app = crate::app::App::new(client, tx, stx, String::new(), None);
+        let cases = [
+            (Focus::Composer, ComposerMode::Insert),
+            (Focus::Composer, ComposerMode::Normal),
+            (Focus::Chat, ComposerMode::Normal),
+            (Focus::Sidebar, ComposerMode::Normal),
+        ];
+        for (focus, mode) in cases {
+            app.focus = focus;
+            app.composer_mode = mode;
+            let mut term = Terminal::new(TestBackend::new(80, 2)).unwrap();
+            term.draw(|f| draw_statusline(f, &app, f.area())).unwrap();
+            let line = row(term.backend().buffer(), 1);
+            for forbidden in ["INSERT", "NORMAL", "CHAT", "SIDEBAR"] {
+                assert!(
+                    !line.contains(forbidden),
+                    "unexpected mode pill {forbidden:?} in {line:?} ({focus:?}/{mode:?})"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn empty_chat_renders_centered_helm_wordmark_with_terracotta_crossbar() {
+        let lines = empty_wordmark_lines(60, 15);
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.spans.iter().any(|s| s.content == "▀▀▀"
+                    && s.style.fg == Some(theme::BRAND_TERRACOTTA))),
+            "missing terracotta H crossbar"
+        );
+        let mut term = Terminal::new(TestBackend::new(60, 15)).unwrap();
+        term.draw(|f| draw_empty_wordmark(f, f.area())).unwrap();
+        let buf = term.backend().buffer();
+        let mid_row = row(buf, 7);
+        assert!(mid_row.contains("█▀▀▀█  ██  █  █▀█▀█"), "{mid_row:?}");
+        let start_col = mid_row.find("█▀▀▀█").unwrap();
+        assert!((18..=22).contains(&start_col), "not centered: {start_col}");
+    }
+
+    #[test]
+    fn empty_chat_wordmark_falls_back_on_small_terminal() {
+        let lines = empty_wordmark_lines(16, 3);
+        let mut term = Terminal::new(TestBackend::new(16, 3)).unwrap();
+        term.draw(|f| f.render_widget(Paragraph::new(lines), f.area()))
+            .unwrap();
+        let r = row(term.backend().buffer(), 1);
+        assert!(r.contains("Helm"), "{r:?}");
     }
 
     #[test]
@@ -2217,23 +2343,23 @@ mod tests {
         assert_eq!(r.chars().count(), 160);
         assert!(r.contains("Copied last reply"), "{r:?}");
         assert!(r.contains("⠹ running"), "{r:?}");
-        assert!(r.trim_end().ends_with("✉ 3   ? help"), "{r:?}");
+        assert!(r.trim_end().ends_with("✉ 3   ? keys"), "{r:?}");
     }
 
     #[test]
-    fn statusline_drops_help_then_quota_then_permission_then_effort() {
+    fn statusline_drops_keys_then_quota_then_permission_then_effort() {
         let info = status(false);
         let at = |w: usize| render_line(build_statusline(&info, w as u16 as usize), w as u16);
         let full = text_width(&status_left(&info, true, true))
             + text_width(&status_right(&info, true, true));
-        let no_help = text_width(&status_left(&info, true, true))
+        let no_keys = text_width(&status_left(&info, true, true))
             + text_width(&status_right(&info, true, false));
         let r = at(full - 1);
         assert!(
-            !r.contains("help") && r.contains("5h") && r.contains("auto"),
+            !r.contains("keys") && r.contains("5h") && r.contains("auto"),
             "{r:?}"
         );
-        let r = at(no_help - 1);
+        let r = at(no_keys - 1);
         assert!(
             !r.contains("5h") && r.contains("auto") && r.contains("high"),
             "{r:?}"
