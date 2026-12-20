@@ -121,6 +121,25 @@ describe('daemon HTTP/WS server', () => {
     expect(badSession.statusCode).toBe(400);
 
     // Non-string cwd, invalid permissionMode, flag injection in model, duplicate token query, path traversal
+    for (const chrome of ['yes', 1]) {
+      const badChrome = await app.inject({
+        method: 'POST',
+        url: '/api/sessions',
+        headers: { authorization: `Bearer ${token}` },
+        payload: { agent: 'claude', cwd: path.join(tmpDir, 'projA'), chrome },
+      });
+      expect(badChrome.statusCode).toBe(400);
+      expect(badChrome.json()).toEqual({ error: 'Invalid chrome setting' });
+    }
+    const chromeOther = await app.inject({
+      method: 'POST',
+      url: '/api/sessions',
+      headers: { authorization: `Bearer ${token}` },
+      payload: { agent: 'agy', cwd: path.join(tmpDir, 'projA'), chrome: true },
+    });
+    expect(chromeOther.statusCode).toBe(400);
+    expect(chromeOther.json()).toEqual({ error: 'Chrome is only available for claude' });
+
     const nonStringCwd = await app.inject({
       method: 'POST',
       url: '/api/sessions',
