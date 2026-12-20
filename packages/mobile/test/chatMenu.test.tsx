@@ -108,11 +108,15 @@ describe('ChatScreen overflow menu', () => {
     expect(screen.queryByRole('dialog', { name: 'Chat options' })).not.toBeInTheDocument();
   });
 
-  it('renders a New chat button next to the drawer logo in the header and invokes onNewChat', () => {
+  it('renders a New chat button inside the composer (not in the header) and invokes onNewChat', () => {
     const onNewChat = vi.fn();
     renderChat({ onOpenDrawer: vi.fn(), onNewChat });
     const header = screen.getByRole('button', { name: /open chats/i }).closest('header')!;
-    const newChatBtn = within(header).getByRole('button', { name: /^new chat$/i });
+    expect(within(header).queryByRole('button', { name: /^new chat$/i })).not.toBeInTheDocument();
+    const newChatBtn = screen.getByRole('button', { name: /^new chat$/i });
+    const send = screen.getByRole('button', { name: 'Send' });
+    const box = send.closest('.rounded-\\[29px\\]')!;
+    expect(box).toContainElement(newChatBtn);
     fireEvent.click(newChatBtn);
     expect(onNewChat).toHaveBeenCalledTimes(1);
   });

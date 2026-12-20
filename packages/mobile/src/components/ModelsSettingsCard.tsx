@@ -367,7 +367,7 @@ export function ModelsSettingsCard({ config }: ModelsSettingsCardProps) {
           >
             <div className="flex items-start gap-3">
               <div
-                className={`w-9 h-9 rounded-lg bg-white/[0.05] border border-white/[0.06] flex items-center justify-center shrink-0 ${meta.text}`}
+                className="w-9 h-9 rounded-lg bg-white/[0.05] border border-white/[0.06] flex items-center justify-center shrink-0 text-zinc-200"
               >
                 <AgentIcon agent={agent} className="w-4 h-4" />
               </div>

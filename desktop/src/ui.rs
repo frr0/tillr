@@ -8717,10 +8717,10 @@ fn settings_section_icon(
     section: SettingsSection,
 ) -> (fn(&egui::Painter, egui::Rect, Color32), Color32) {
     match section {
-        SettingsSection::Models => (icons::paint_layers, theme::CLAUDE),
-        SettingsSection::System => (icons::paint_terminal, theme::AGY),
-        SettingsSection::Connection => (icons::paint_swap, theme::EMERALD_SOFT),
-        SettingsSection::Notifications => (icons::paint_bell, theme::AMBER_SOFT),
+        SettingsSection::Models => (icons::paint_layers, theme::TEXT_BODY),
+        SettingsSection::System => (icons::paint_terminal, theme::TEXT_BODY),
+        SettingsSection::Connection => (icons::paint_swap, theme::TEXT_BODY),
+        SettingsSection::Notifications => (icons::paint_bell, theme::TEXT_BODY),
         SettingsSection::App => (icons::paint_settings, theme::TEXT_BODY),
     }
 }
@@ -8731,15 +8731,6 @@ fn provider_display_name(agent: AgentType) -> &'static str {
         AgentType::Claude => "Claude",
         AgentType::Opencode => "OpenCode",
         AgentType::Codex => "Codex",
-    }
-}
-
-fn provider_accent_colors(agent: AgentType) -> (Color32, Color32, Color32) {
-    match agent {
-        AgentType::Agy => (theme::AGY, theme::AGY_BG, theme::AGY_RING),
-        AgentType::Claude => (theme::CLAUDE, theme::CLAUDE_BG, theme::CLAUDE_RING),
-        AgentType::Opencode => (theme::OPENCODE, theme::OPENCODE_BG, theme::OPENCODE_RING),
-        AgentType::Codex => (theme::CODEX, theme::CODEX_BG, theme::CODEX_RING),
     }
 }
 
@@ -8939,7 +8930,6 @@ fn draw_settings_models_section(
         if idx > 0 {
             ui.add_space(8.0);
         }
-        let (accent, bg, ring) = provider_accent_colors(agent);
         let plan_opt = app
             .settings_models_for(agent)
             .and_then(|m| m.plan.as_deref())
@@ -8969,12 +8959,12 @@ fn draw_settings_models_section(
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
                     egui::Frame::new()
-                        .fill(bg)
-                        .stroke(Stroke::new(1.0_f32, ring))
+                        .fill(theme::BG_ELEVATED)
+                        .stroke(Stroke::new(1.0_f32, theme::BORDER))
                         .corner_radius(CornerRadius::same(8))
                         .inner_margin(Margin::same(5))
                         .show(ui, |ui| {
-                            icons::draw_icon(ui, 16.0, accent, |p, r, c| {
+                            icons::draw_icon(ui, 16.0, theme::TEXT_BODY, |p, r, c| {
                                 icons::paint_agent_logo(agent, p, r, c);
                             });
                         });
@@ -8989,12 +8979,16 @@ fn draw_settings_models_section(
                             );
                             if let Some(ref plan) = plan_opt {
                                 egui::Frame::new()
-                                    .fill(bg)
+                                    .fill(theme::BG_ELEVATED)
+                                    .stroke(Stroke::new(1.0_f32, theme::BORDER))
                                     .corner_radius(CornerRadius::same(6))
                                     .inner_margin(Margin::symmetric(6, 1))
                                     .show(ui, |ui| {
                                         ui.label(
-                                            RichText::new(plan).size(9.5).strong().color(accent),
+                                            RichText::new(plan)
+                                                .size(9.5)
+                                                .strong()
+                                                .color(theme::TEXT_MUTED),
                                         );
                                     });
                             }
@@ -9497,7 +9491,7 @@ fn draw_right_sidebar(app: &mut HelmApp, ui: &mut Ui) {
                                         .show(ui, |ui| {
                                             ui.label(RichText::new("Rate").size(11.0).color(
                                                 if show_tariff {
-                                                    theme::CLAUDE
+                                                    theme::TEXT_PRIMARY
                                                 } else {
                                                     theme::TEXT_BODY
                                                 },
@@ -9936,7 +9930,7 @@ fn draw_right_sidebar(app: &mut HelmApp, ui: &mut Ui) {
                                             ui.painter().rect_filled(
                                                 fill_bar,
                                                 CornerRadius::same(3),
-                                                theme::AGY,
+                                                theme::ACCENT,
                                             );
                                             ui.add_space(4.0);
                                             ui.vertical_centered(|ui| {
@@ -10258,7 +10252,7 @@ fn draw_right_sidebar(app: &mut HelmApp, ui: &mut Ui) {
                                     .monospace()
                                     .color(
                                         if unread_count > 0 {
-                                            theme::CLAUDE
+                                            theme::TEXT_PRIMARY
                                         } else {
                                             theme::TEXT_DIM
                                         },

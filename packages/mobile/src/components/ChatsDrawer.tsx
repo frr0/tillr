@@ -121,7 +121,7 @@ export function ChatsDrawer({
       >
         <span
           aria-hidden="true"
-          className="w-5 h-5 shrink-0 rounded-md bg-white/[0.08] text-[10px] font-semibold text-zinc-400 flex items-center justify-center"
+          className={`w-5 h-5 shrink-0 rounded-md bg-white/[0.08] text-[10px] font-semibold flex items-center justify-center ${agentMeta(conv.agent).text}`}
         >
           {letter}
         </span>
@@ -257,7 +257,9 @@ export function ChatsDrawer({
                   onClick={() => setFilter(chip)}
                   className={`inline-flex items-center justify-center px-2.5 py-1 rounded-full text-[11px] font-medium transition-all ${
                     filter === chip
-                      ? 'bg-zinc-100 text-[#0a0a0b]'
+                      ? chip === 'all'
+                        ? 'bg-zinc-100 text-[#0a0a0b]'
+                        : agentMeta(chip).chipActive
                       : 'bg-[#17171a] text-zinc-400 border border-white/[0.06] hover:text-zinc-200'
                   }`}
                 >
@@ -266,11 +268,7 @@ export function ChatsDrawer({
                   ) : (
                     <AgentIcon
                       agent={chip}
-                      className={`w-3 h-3 ${
-                        filter === chip
-                          ? 'text-[#0a0a0b]'
-                          : agentMeta(chip).text
-                      }`}
+                      className={`w-3 h-3 ${agentMeta(chip).text}`}
                     />
                   )}
                 </button>

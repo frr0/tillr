@@ -579,8 +579,8 @@ fn append_inline(
                 .trim()
                 .to_string();
             let mut fmt = style.format();
-            fmt.color = theme::ACCENT;
-            fmt.underline = Stroke::new(1.0_f32, theme::ACCENT);
+            fmt.color = theme::TEXT_ACCENT;
+            fmt.underline = Stroke::new(1.0_f32, theme::TEXT_ACCENT);
             let start_char = job.text.chars().count();
             job.append(&label, 0.0, fmt);
             let end_char = job.text.chars().count();
@@ -600,8 +600,8 @@ fn append_inline(
             flush(job, &mut buf);
             let url: String = chars[i..end].iter().collect();
             let mut fmt = style.format();
-            fmt.color = theme::ACCENT;
-            fmt.underline = Stroke::new(1.0_f32, theme::ACCENT);
+            fmt.color = theme::TEXT_ACCENT;
+            fmt.underline = Stroke::new(1.0_f32, theme::TEXT_ACCENT);
             let start_char = job.text.chars().count();
             job.append(&url, 0.0, fmt);
             let end_char = job.text.chars().count();
@@ -911,7 +911,7 @@ pub fn render_markdown(ui: &mut Ui, md: &str) -> Option<MarkdownAction> {
                     _ => 14.0,
                 };
                 let color = if level <= 2 {
-                    theme::ACCENT
+                    theme::TEXT_ACCENT
                 } else {
                     theme::TEXT_PRIMARY
                 };

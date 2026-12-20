@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import type { ImageAttachment } from '@shellgui/shared';
-import { ArrowUp, ImagePlus, Square, X } from 'lucide-react';
+import { ArrowUp, ImagePlus, Plus, Square, X } from 'lucide-react';
 
 export interface QueuedComposerMessage {
   id: string;
@@ -30,6 +30,8 @@ interface ComposerProps {
   footer?: ReactNode;
   /** Increment to clear the composer input and focus it (e.g. tapping + on NewChatPage). */
   resetSeq?: number;
+  /** Optional handler for a compact `+` new-chat button inside the composer row. */
+  onNewChat?: () => void;
 }
 
 async function fileToAttachment(file: File): Promise<ImageAttachment> {
@@ -87,6 +89,7 @@ export function Composer({
   onStop,
   footer,
   resetSeq = 0,
+  onNewChat,
 }: ComposerProps) {
   const [text, setText] = useState(initialDraft?.text ?? '');
   const [images, setImages] = useState<ImageAttachment[]>(initialDraft?.images ?? []);
@@ -248,6 +251,18 @@ export function Composer({
             onChange={(e) => handleFiles(e.target.files)}
             className="hidden"
           />
+          {onNewChat && (
+            <button
+              type="button"
+              onClick={onNewChat}
+              disabled={disabled}
+              aria-label="New chat"
+              title="New chat"
+              className="shrink-0 w-10 h-10 rounded-full text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.06] disabled:opacity-40 flex items-center justify-center transition-colors"
+            >
+              <Plus className="w-5 h-5" />
+            </button>
+          )}
           <button
             type="button"
             onClick={() => fileInputRef.current?.click()}
@@ -274,7 +289,7 @@ export function Composer({
               }
             }}
             placeholder={running ? 'Queue message...' : 'Message agent...'}
-            className="flex-1 bg-transparent resize-none text-[15px] leading-snug text-[#f4f4f5] placeholder:text-zinc-500 focus:outline-none max-h-40 py-2"
+            className="flex-1 min-w-0 bg-transparent resize-none text-[15px] leading-snug text-[#f4f4f5] placeholder:text-zinc-500 focus:outline-none max-h-40 py-2"
           />
 
           {running ? (

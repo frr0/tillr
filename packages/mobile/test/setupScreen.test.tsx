@@ -204,6 +204,18 @@ describe('SetupScreen', () => {
     expect(codexCard).toHaveTextContent('Codex');
     expect(codexCard).toHaveTextContent('ChatGPT / OpenAI');
 
+    // Settings → Modelli keeps provider icons monochrome (no brand colors)
+    for (const [card, forbiddenClass] of [
+      [agyCard, 'text-sky-300'],
+      [claudeCard, 'text-[#e8967a]'],
+      [opencodeCard, 'text-emerald-300'],
+      [codexCard, 'text-[#10A37F]'],
+    ] as const) {
+      const iconBox = card.querySelector('svg')?.parentElement;
+      expect(iconBox?.className).toContain('text-zinc-200');
+      expect(iconBox?.className).not.toContain(forbiddenClass);
+    }
+
     await waitFor(() => {
       expect(agyCard).toHaveTextContent('80%');
       expect(agyCard).toHaveTextContent('62%');
