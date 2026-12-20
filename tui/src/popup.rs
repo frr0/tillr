@@ -1,7 +1,5 @@
 //! Generic nested popup menu (used by `/copy`, `/chats`, and later `/options`).
 
-#![allow(dead_code)] // Submenu/Toggle are used by the upcoming /options PRs.
-
 use crossterm::event::{KeyCode, KeyEvent};
 
 #[derive(Debug, Clone)]
@@ -65,6 +63,29 @@ impl Popup {
         }
     }
 
+    /// Current submenu path and selection, to restore after a rebuild.
+    pub fn position(&self) -> (Vec<usize>, usize) {
+        (self.path.clone(), self.selected)
+    }
+
+    /// Re-enters a saved position; falls back to the top level when it no longer fits.
+    pub fn restore(&mut self, path: Vec<usize>, selected: usize) {
+        self.path.clear();
+        self.selected = 0;
+        for i in path {
+            if matches!(
+                self.items().get(i).map(|it| &it.kind),
+                Some(ItemKind::Submenu(c)) if !c.is_empty()
+            ) {
+                self.path.push(i);
+            } else {
+                return;
+            }
+        }
+        self.selected = selected.min(self.items().len().saturating_sub(1));
+    }
+
+    #[cfg(test)]
     pub fn depth(&self) -> usize {
         self.path.len()
     }

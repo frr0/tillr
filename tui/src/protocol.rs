@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum AgentType {
     Agy,
@@ -209,6 +209,60 @@ pub struct SequencedEvent {
     pub event: StreamEventPayload,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum EffortLevel {
+    Low,
+    Medium,
+    High,
+    Xhigh,
+    Max,
+}
+
+impl EffortLevel {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            EffortLevel::Low => "low",
+            EffortLevel::Medium => "medium",
+            EffortLevel::High => "high",
+            EffortLevel::Xhigh => "xhigh",
+            EffortLevel::Max => "max",
+        }
+    }
+
+    /// Levels offered when the model does not say which ones it accepts.
+    pub const DEFAULTS: &'static [Self] = &[Self::Low, Self::Medium, Self::High];
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExtensionItem {
+    pub id: String,
+    pub name: String,
+    pub enabled: bool,
+    #[serde(default)]
+    pub summary: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExtensionsResponse {
+    pub agent: AgentType,
+    #[serde(default)]
+    pub mcps: Vec<ExtensionItem>,
+    #[serde(default)]
+    pub plugins: Vec<ExtensionItem>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ToggleExtensionRequest {
+    pub agent: AgentType,
+    pub kind: String,
+    pub id: String,
+    pub enabled: bool,
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CreateSessionRequest {
@@ -220,6 +274,16 @@ pub struct CreateSessionRequest {
     pub permission_mode: Option<ClaudePermissionMode>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub effort: Option<EffortLevel>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub disable_skills: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub safe_mode: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub chrome: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub enabled_mcps: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -239,9 +303,17 @@ pub struct CreateSessionResponse {
     pub model: Option<String>,
     #[serde(default)]
     pub chrome: Option<bool>,
+    #[serde(default)]
+    pub effort: Option<EffortLevel>,
+    #[serde(default)]
+    pub disable_skills: Option<bool>,
+    #[serde(default)]
+    pub safe_mode: Option<bool>,
+    #[serde(default)]
+    pub enabled_mcps: Option<Vec<String>>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UpdateSessionRequest {
     /// `Some(None)` goes back to the agent's default model.
@@ -249,6 +321,16 @@ pub struct UpdateSessionRequest {
     pub model: Option<Option<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub chrome: Option<bool>,
+    /// `Some(None)` goes back to the CLI default effort.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub effort: Option<Option<EffortLevel>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub disable_skills: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub safe_mode: Option<bool>,
+    /// `Some(None)` = global default, `Some(Some([]))` = no MCP servers.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub enabled_mcps: Option<Option<Vec<String>>>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -258,6 +340,14 @@ pub struct SessionSettingsResponse {
     pub model: Option<String>,
     #[serde(default)]
     pub chrome: bool,
+    #[serde(default)]
+    pub effort: Option<EffortLevel>,
+    #[serde(default)]
+    pub disable_skills: bool,
+    #[serde(default)]
+    pub safe_mode: bool,
+    #[serde(default)]
+    pub enabled_mcps: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -269,6 +359,9 @@ pub struct ModelOption {
     pub description: Option<String>,
     #[serde(default)]
     pub group: String,
+    /// Effort levels the model accepts; `None` when unknown, empty when not configurable.
+    #[serde(default)]
+    pub efforts: Option<Vec<EffortLevel>>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -536,5 +629,40 @@ mod tests {
         assert!(serde_json::from_str::<SequencedEvent>(json).is_err());
         let resp = r#"{"sessionId":"s","agent":"claude","cwd":"/","status":"idle","interrupted":{"reason":"process_exit","at":"x"}}"#;
         assert!(serde_json::from_str::<CreateSessionResponse>(resp).is_ok());
+    }
+
+    #[test]
+    fn update_request_distinguishes_null_from_omitted() {
+        let req = UpdateSessionRequest {
+            effort: Some(None),
+            enabled_mcps: Some(Some(vec![])),
+            ..Default::default()
+        };
+        let v = serde_json::to_value(&req).unwrap();
+        assert_eq!(v, serde_json::json!({"effort": null, "enabledMcps": []}));
+        let v = serde_json::to_value(UpdateSessionRequest {
+            effort: Some(Some(EffortLevel::Xhigh)),
+            enabled_mcps: Some(None),
+            ..Default::default()
+        })
+        .unwrap();
+        assert_eq!(
+            v,
+            serde_json::json!({"effort": "xhigh", "enabledMcps": null})
+        );
+        let v = serde_json::to_value(UpdateSessionRequest::default()).unwrap();
+        assert_eq!(v, serde_json::json!({}));
+    }
+
+    #[test]
+    fn model_option_efforts_parse_as_unknown_empty_or_list() {
+        let m: ModelOption = serde_json::from_str(r#"{"value":"a","label":"A"}"#).unwrap();
+        assert!(m.efforts.is_none());
+        let m: ModelOption =
+            serde_json::from_str(r#"{"value":"a","label":"A","efforts":[]}"#).unwrap();
+        assert_eq!(m.efforts, Some(vec![]));
+        let m: ModelOption =
+            serde_json::from_str(r#"{"value":"a","label":"A","efforts":["low","max"]}"#).unwrap();
+        assert_eq!(m.efforts, Some(vec![EffortLevel::Low, EffortLevel::Max]));
     }
 }
