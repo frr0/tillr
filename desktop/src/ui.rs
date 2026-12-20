@@ -1122,15 +1122,30 @@ fn draw_sidebar(app: &mut HelmApp, ui: &mut Ui) {
         .and_then(|s| s.conversation_id.clone());
     let filtered: Vec<_> = app.filtered_conversations().into_iter().cloned().collect();
     let hidden_count = app.hidden_conversations_count();
+    let normal_len = app.visible_normal_count();
+    let automated_total = app.automated_count();
+    let automated_hidden = app.automated_hidden_count();
+    let automated_label = format!(
+        "{} Automated ({automated_total})",
+        if app.automated_open() {
+            "\u{25be}"
+        } else {
+            "\u{25b8}"
+        }
+    );
     let sidebar_focused = app.focus == Focus::Sidebar;
     let mut clicked_conv = None;
     let mut expand_history = false;
+    let mut toggle_automated = false;
+    let mut expand_automated = false;
+    // Set once the "Show older" button and the Automated header are drawn between the two lists.
+    let mut group_done = false;
 
     ScrollArea::vertical()
         .id_salt("sidebar_convs")
         .auto_shrink([false, false])
         .show(ui, |ui| {
-            if filtered.is_empty() {
+            if filtered.is_empty() && automated_total == 0 {
                 ui.add_space(24.0);
                 ui.vertical_centered(|ui| {
                     ui.label(
@@ -1142,6 +1157,27 @@ fn draw_sidebar(app: &mut HelmApp, ui: &mut Ui) {
             }
             ui.spacing_mut().item_spacing.y = 0.0;
             for (idx, conv) in filtered.iter().enumerate() {
+                if idx == normal_len && !group_done {
+                    group_done = true;
+                    if hidden_count > 0
+                        && sidebar_more_button(
+                            ui,
+                            "sidebar_show_older_btn",
+                            format!("Show older ({hidden_count} more)"),
+                            false,
+                        )
+                    {
+                        expand_history = true;
+                    }
+                    if automated_total > 0 {
+                        toggle_automated = sidebar_more_button(
+                            ui,
+                            "sidebar_automated_btn",
+                            automated_label.clone(),
+                            true,
+                        );
+                    }
+                }
                 let is_active = active_cid.as_deref() == Some(conv.id.as_str());
                 let is_selected = sidebar_focused && idx == app.selected_conv_idx;
 
@@ -1291,56 +1327,98 @@ fn draw_sidebar(app: &mut HelmApp, ui: &mut Ui) {
                 ui.add_space(2.0);
             }
 
-            if hidden_count > 0 {
-                ui.add_space(4.0);
-                let more_id = ui.make_persistent_id("sidebar_show_older_btn");
-                let more_hovered = ui.rect_contains_pointer(
-                    ui.ctx()
-                        .data(|d| d.get_temp::<egui::Rect>(more_id))
-                        .unwrap_or(egui::Rect::NOTHING),
-                );
-                let show_more = egui::Frame::new()
-                    .fill(if more_hovered {
-                        theme::BG_ELEVATED
-                    } else {
-                        theme::BG_SURFACE
-                    })
-                    .stroke(Stroke::new(1.0_f32, theme::BORDER))
-                    .corner_radius(CornerRadius::same(theme::RADIUS_MD))
-                    .inner_margin(Margin::symmetric(14, 8))
-                    .show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        ui.vertical_centered(|ui| {
-                            ui.label(
-                                RichText::new(format!("Show older ({hidden_count} more)"))
-                                    .size(11.5)
-                                    .color(if more_hovered {
-                                        theme::TEXT_PRIMARY
-                                    } else {
-                                        theme::TEXT_MUTED
-                                    }),
-                            );
-                        });
-                    })
-                    .response
-                    .interact(Sense::click());
-                ui.ctx()
-                    .data_mut(|d| d.insert_temp(more_id, show_more.rect));
-                if show_more.hovered() {
-                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                }
-                if show_more.clicked() {
+            if !group_done {
+                if hidden_count > 0
+                    && sidebar_more_button(
+                        ui,
+                        "sidebar_show_older_btn",
+                        format!("Show older ({hidden_count} more)"),
+                        false,
+                    )
+                {
                     expand_history = true;
                 }
+                if automated_total > 0 {
+                    toggle_automated = sidebar_more_button(
+                        ui,
+                        "sidebar_automated_btn",
+                        automated_label.clone(),
+                        true,
+                    );
+                }
+            }
+            if automated_hidden > 0
+                && sidebar_more_button(
+                    ui,
+                    "sidebar_automated_older_btn",
+                    format!("Show older ({automated_hidden} more)"),
+                    false,
+                )
+            {
+                expand_automated = true;
             }
         });
 
     if expand_history {
         app.show_all_history = true;
     }
+    if toggle_automated {
+        app.show_automated = !app.show_automated;
+    }
+    if expand_automated {
+        app.show_all_automated = true;
+    }
     if let Some(conv) = clicked_conv {
         app.open_conversation(&conv);
     }
+}
+
+/// Full-width pill button used under the sidebar chat lists ("Show older", "Automated").
+/// Returns true when clicked. `left_aligned` is used by the group header.
+fn sidebar_more_button(
+    ui: &mut egui::Ui,
+    id_salt: &str,
+    label: String,
+    left_aligned: bool,
+) -> bool {
+    ui.add_space(4.0);
+    let more_id = ui.make_persistent_id(id_salt);
+    let more_hovered = ui.rect_contains_pointer(
+        ui.ctx()
+            .data(|d| d.get_temp::<egui::Rect>(more_id))
+            .unwrap_or(egui::Rect::NOTHING),
+    );
+    let text = RichText::new(label).size(11.5).color(if more_hovered {
+        theme::TEXT_PRIMARY
+    } else {
+        theme::TEXT_MUTED
+    });
+    let response = egui::Frame::new()
+        .fill(if more_hovered {
+            theme::BG_ELEVATED
+        } else {
+            theme::BG_SURFACE
+        })
+        .stroke(Stroke::new(1.0_f32, theme::BORDER))
+        .corner_radius(CornerRadius::same(theme::RADIUS_MD))
+        .inner_margin(Margin::symmetric(14, 8))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            if left_aligned {
+                ui.label(text);
+            } else {
+                ui.vertical_centered(|ui| {
+                    ui.label(text);
+                });
+            }
+        })
+        .response
+        .interact(Sense::click());
+    ui.ctx().data_mut(|d| d.insert_temp(more_id, response.rect));
+    if response.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    response.clicked()
 }
 
 /// "1 subagent working" / "N subagents working".

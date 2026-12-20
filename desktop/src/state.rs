@@ -614,6 +614,10 @@ pub struct HelmApp {
     pub focus_sidebar_search: bool,
     pub agent_filter: AgentFilter,
     pub show_all_history: bool,
+    /// The collapsed "Automated" group of the sidebar is expanded.
+    pub show_automated: bool,
+    /// Lift the 15-row limit of the expanded Automated group.
+    pub show_all_automated: bool,
     pub selected_conv_idx: usize,
     pub scroll_selected_conv: bool,
     pub projects: Vec<ProjectInfo>,
@@ -712,6 +716,8 @@ impl HelmApp {
             focus_sidebar_search: false,
             agent_filter: AgentFilter::All,
             show_all_history: false,
+            show_automated: false,
+            show_all_automated: false,
             selected_conv_idx: 0,
             scroll_selected_conv: false,
             projects: Vec::new(),
@@ -865,23 +871,84 @@ impl HelmApp {
         !self.sidebar_search.trim().is_empty() || self.agent_filter != AgentFilter::All
     }
 
-    pub fn filtered_conversations(&self) -> Vec<&ConversationSummary> {
-        let matched = self.matched_conversations();
-        if self.is_filtering_conversations() || self.show_all_history {
-            matched
+    /// Id of the open chat, which never moves into the Automated group.
+    fn open_conversation_id(&self) -> Option<&str> {
+        self.active_session
+            .as_ref()
+            .and_then(|s| s.conversation_id.as_deref())
+    }
+
+    /// Matches that belong to the Automated group. A running or open chat stays in the main list.
+    fn is_grouped_automated(&self, c: &ConversationSummary) -> bool {
+        c.automated
+            && !c.running
+            && c.running_subagents == 0
+            && self.open_conversation_id() != Some(c.id.as_str())
+    }
+
+    fn matched_normal(&self) -> Vec<&ConversationSummary> {
+        let mut v = self.matched_conversations();
+        v.retain(|c| !self.is_grouped_automated(c));
+        v
+    }
+
+    fn matched_automated(&self) -> Vec<&ConversationSummary> {
+        let mut v = self.matched_conversations();
+        v.retain(|c| self.is_grouped_automated(c));
+        v
+    }
+
+    /// Number of chats in the Automated group; the group is hidden when it is 0.
+    pub fn automated_count(&self) -> usize {
+        self.matched_automated().len()
+    }
+
+    /// The group is open on request, or while searching so that search still finds its chats.
+    pub fn automated_open(&self) -> bool {
+        self.show_automated || !self.sidebar_search.trim().is_empty()
+    }
+
+    pub fn automated_hidden_count(&self) -> usize {
+        if !self.automated_open() || self.show_all_automated {
+            0
         } else {
-            matched
-                .into_iter()
-                .take(Self::RECENT_CONVERSATIONS_LIMIT)
-                .collect()
+            self.automated_count()
+                .saturating_sub(Self::RECENT_CONVERSATIONS_LIMIT)
         }
+    }
+
+    /// Rows of the main list currently shown (the Automated rows follow them in
+    /// `filtered_conversations`).
+    pub fn visible_normal_count(&self) -> usize {
+        let n = self.matched_normal().len();
+        if self.is_filtering_conversations() || self.show_all_history {
+            n
+        } else {
+            n.min(Self::RECENT_CONVERSATIONS_LIMIT)
+        }
+    }
+
+    /// Rows in display order: the main list, then the Automated group when it is open.
+    pub fn filtered_conversations(&self) -> Vec<&ConversationSummary> {
+        let mut rows = self.matched_normal();
+        if !(self.is_filtering_conversations() || self.show_all_history) {
+            rows.truncate(Self::RECENT_CONVERSATIONS_LIMIT);
+        }
+        if self.automated_open() {
+            let mut auto = self.matched_automated();
+            if !self.show_all_automated {
+                auto.truncate(Self::RECENT_CONVERSATIONS_LIMIT);
+            }
+            rows.extend(auto);
+        }
+        rows
     }
 
     pub fn hidden_conversations_count(&self) -> usize {
         if self.is_filtering_conversations() || self.show_all_history {
             0
         } else {
-            self.matched_conversations()
+            self.matched_normal()
                 .len()
                 .saturating_sub(Self::RECENT_CONVERSATIONS_LIMIT)
         }
@@ -939,7 +1006,7 @@ impl HelmApp {
             .map(|p| normalize_path(&p.path))
             .collect();
         let mut last: Vec<Option<&str>> = vec![None; self.projects.len()];
-        for c in &self.conversations {
+        for c in self.conversations.iter().filter(|c| !c.automated) {
             let cwd = normalize_path(&c.cwd);
             for (i, pp) in paths.iter().enumerate() {
                 if self.projects[i].pinned || !path_within(&cwd, pp) {
@@ -2651,6 +2718,7 @@ impl HelmApp {
                             updated_at: String::new(),
                             running: false,
                             running_subagents: 0,
+                            automated: false,
                         };
                         self.open_conversation(&summary);
                         if let Some(m) = retry_msg {
@@ -2777,6 +2845,7 @@ impl HelmApp {
                                 updated_at: String::new(),
                                 running: false,
                                 running_subagents: 0,
+                                automated: false,
                             };
                             self.open_conversation(&summary);
                             if let Some(draft) = restore_draft {
@@ -3929,6 +3998,7 @@ mod tests {
                 updated_at: "2026-12-15T09:00:00Z".into(),
                 running: false,
                 running_subagents: 0,
+                automated: false,
             },
         ])));
         // Must NOT auto-open an existing chat or auto-pick an agent
@@ -4145,6 +4215,7 @@ mod tests {
                 updated_at: "2026-12-15T09:00:00Z".into(),
                 running: false,
                 running_subagents: 0,
+                automated: false,
             })
             .collect();
 
@@ -4168,6 +4239,63 @@ mod tests {
         app.show_all_history = true;
         assert_eq!(app.filtered_conversations().len(), 22);
         assert_eq!(app.hidden_conversations_count(), 0);
+    }
+
+    #[tokio::test]
+    async fn groups_automated_conversations_separately() {
+        let cfg = crate::config::AppConfig {
+            base_url: "http://127.0.0.1:7890".into(),
+            auth_token: "test".into(),
+            projects_root: None,
+        };
+        let client = DaemonClient::new(&cfg).unwrap();
+        let mut app = HelmApp::new(
+            tokio::runtime::Handle::current(),
+            client,
+            String::new(),
+            None,
+            None,
+        );
+        let mk = |id: String, automated: bool, running: bool| ConversationSummary {
+            id,
+            agent: AgentType::Claude,
+            title: "Probe reply".into(),
+            cwd: "/tmp/cap".into(),
+            updated_at: "2026-12-15T09:00:00Z".into(),
+            running,
+            running_subagents: 0,
+            automated,
+        };
+        let mut convs: Vec<_> = (0..17).map(|i| mk(format!("n{i}"), false, false)).collect();
+        convs.extend((0..20).map(|i| mk(format!("a{i}"), true, false)));
+        convs.push(mk("ar".into(), true, true));
+        app.conversations = convs;
+
+        // Automated chats leave the main list and its "older" count; a running one stays.
+        assert_eq!(app.automated_count(), 20);
+        assert_eq!(app.hidden_conversations_count(), 3);
+        assert_eq!(app.visible_normal_count(), 15);
+        assert_eq!(app.filtered_conversations().len(), 15);
+
+        // Expanding the group is limited like the main list.
+        app.show_automated = true;
+        assert_eq!(app.filtered_conversations().len(), 30);
+        assert_eq!(app.automated_hidden_count(), 5);
+        app.show_all_automated = true;
+        assert_eq!(app.filtered_conversations().len(), 35);
+        assert_eq!(app.automated_hidden_count(), 0);
+
+        // Search still finds automated chats without expanding the group.
+        app.show_automated = false;
+        app.show_all_automated = false;
+        app.sidebar_search = "probe".into();
+        assert!(app.automated_open());
+        assert_eq!(app.filtered_conversations().len(), 33);
+
+        // No automated chats: the group is hidden.
+        app.sidebar_search.clear();
+        app.conversations.retain(|c| !c.automated);
+        assert_eq!(app.automated_count(), 0);
     }
 
     #[tokio::test]
@@ -4321,6 +4449,7 @@ mod tests {
             updated_at: updated_at.into(),
             running: false,
             running_subagents: 0,
+            automated: false,
         }
     }
 
