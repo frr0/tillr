@@ -873,7 +873,7 @@ export function ChatScreen({
         onInterruptSend={handleInterruptSend}
         onRemoveQueued={handleRemoveQueued}
         onStop={handleStop}
-        footer={
+        footer={(attachButton) => (
           <ChatSettingsBar
             client={client}
             sessionId={sessionId}
@@ -888,8 +888,9 @@ export function ChatScreen({
             disabled={running}
             onError={setErrorBanner}
             onSelectCommand={handleSelectCommand}
+            attachButton={attachButton}
           />
-        }
+        )}
       />
 
       <BottomSheet open={showMenu} onClose={() => setShowMenu(false)} title="Chat options">

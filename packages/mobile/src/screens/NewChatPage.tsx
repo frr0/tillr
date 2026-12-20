@@ -392,84 +392,103 @@ export function NewChatPage({
         }}
         onSend={handleSend}
         onStop={() => {}}
-        footer={
-          <div className="flex flex-nowrap items-center gap-1 min-w-0">
-            <button
-              type="button"
-              onClick={() => {
-                setFolderQuery('');
-                setShowCreateInput(false);
-                setFolderError(null);
-                setActiveSheet('folder');
-              }}
-              aria-label="Select project folder"
-              title={cwd ? shortenPath(cwd) : 'Select folder'}
-              className="min-w-0 shrink max-w-[7.5rem] h-9 inline-flex items-center gap-1 rounded-full px-2 text-xs font-medium text-zinc-300 hover:bg-white/[0.06] hover:text-zinc-100 transition-colors"
-            >
-              <Folder className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
-              <span className="truncate">{folderNameFromPath(cwd)}</span>
-              <ChevronDown className="w-3 h-3 text-zinc-500 shrink-0" />
-            </button>
-
-            <button
-              type="button"
-              aria-label={`Subscription: ${agentMeta(agent).label}`}
-              title={agentMeta(agent).label}
-              onClick={() => setActiveSheet('provider')}
-              className="h-9 inline-flex items-center gap-0.5 px-2 rounded-full text-zinc-100 hover:bg-white/[0.06] transition-all active:scale-95 shrink-0"
-            >
-              <AgentIcon agent={agent} className="w-3.5 h-3.5 text-zinc-100" />
-              <ChevronDown className="w-3 h-3 text-zinc-500 shrink-0" />
-            </button>
-
-            {onListModels && (
+        footer={(attachButton) => {
+          const hasOptionsOverride =
+            preset !== 'full' ||
+            (agent === 'claude' && (permissionMode !== 'auto' || chrome));
+          const optionsTitle =
+            preset === 'full'
+              ? 'Launch options'
+              : preset === 'lite'
+                ? 'Launch options (Lite)'
+                : 'Launch options (Custom)';
+          return (
+            <div className="flex flex-nowrap items-center gap-1 min-w-0">
               <button
                 type="button"
-                onClick={() => setActiveSheet('model')}
-                aria-label={`Model: ${selectedModelLabel}`}
-                className={`${CHIP} min-w-0 shrink max-w-[8rem] ${
-                  selectedModel
-                    ? 'bg-white/[0.1] text-[#f4f4f5]'
-                    : 'text-zinc-400 hover:bg-white/[0.06] hover:text-zinc-100'
-                }`}
+                onClick={() => {
+                  setFolderQuery('');
+                  setShowCreateInput(false);
+                  setFolderError(null);
+                  setActiveSheet('folder');
+                }}
+                aria-label="Select project folder"
+                title={cwd ? shortenPath(cwd) : 'Select folder'}
+                className="min-w-0 shrink max-w-[9.5rem] h-9 inline-flex items-center gap-1 rounded-full px-2 text-xs font-medium text-zinc-300 hover:bg-white/[0.06] hover:text-zinc-100 transition-colors"
               >
-                <span className="truncate">{selectedModelLabel}</span>
+                <Folder className="w-3.5 h-3.5 text-amber-300/80 shrink-0" />
+                <span className="truncate">{folderNameFromPath(cwd)}</span>
                 <ChevronDown className="w-3 h-3 text-zinc-500 shrink-0" />
               </button>
-            )}
 
-            <button
-              type="button"
-              onClick={() => setActiveSheet('options')}
-              aria-label="Launch options"
-              className={`${CHIP} shrink-0 ${
-                activeSheet === 'options' ||
-                preset !== 'full' ||
-                (agent === 'claude' && (permissionMode !== 'auto' || chrome))
-                  ? 'bg-white/[0.1] text-zinc-100'
-                  : 'text-zinc-400 hover:bg-white/[0.06] hover:text-zinc-100'
-              }`}
-            >
-              <SlidersHorizontal className="w-3.5 h-3.5 shrink-0" />
-              <span>{preset === 'full' ? 'Options' : preset === 'lite' ? 'Lite' : 'Custom'}</span>
-            </button>
+              <button
+                type="button"
+                aria-label={`Subscription: ${agentMeta(agent).label}`}
+                title={agentMeta(agent).label}
+                onClick={() => setActiveSheet('provider')}
+                className="h-9 inline-flex items-center gap-0.5 px-2 rounded-full text-zinc-100 hover:bg-white/[0.06] transition-all active:scale-95 shrink-0"
+              >
+                <AgentIcon agent={agent} className={`w-3.5 h-3.5 ${agentMeta(agent).text}`} />
+                <ChevronDown className="w-3 h-3 text-zinc-500 shrink-0" />
+              </button>
 
-            <button
-              type="button"
-              onClick={() => setActiveSheet('commands')}
-              disabled={creating}
-              aria-label="Commands"
-              className={`${CHIP} shrink-0 disabled:opacity-50 ${
-                activeSheet === 'commands'
-                  ? 'bg-white/[0.1] text-zinc-100'
-                  : 'text-zinc-400 hover:bg-white/[0.06] hover:text-zinc-100'
-              }`}
-            >
-              <Terminal className="w-3.5 h-3.5 shrink-0 opacity-80" />
-              <span>Commands</span>
-            </button>
-          </div>
-        }
+              {onListModels && (
+                <button
+                  type="button"
+                  onClick={() => setActiveSheet('model')}
+                  aria-label={`Model: ${selectedModelLabel}`}
+                  className={`${CHIP} min-w-0 shrink max-w-[10.5rem] ${
+                    selectedModel
+                      ? 'bg-white/[0.1] text-[#f4f4f5]'
+                      : 'text-zinc-400 hover:bg-white/[0.06] hover:text-zinc-100'
+                  }`}
+                >
+                  <span className="truncate">{selectedModelLabel}</span>
+                  <ChevronDown className="w-3 h-3 text-zinc-500 shrink-0" />
+                </button>
+              )}
+
+              <div className="ml-auto flex items-center gap-0.5 shrink-0">
+                {attachButton}
+
+                <button
+                  type="button"
+                  onClick={() => setActiveSheet('options')}
+                  aria-label="Launch options"
+                  title={optionsTitle}
+                  className={`relative w-9 h-9 rounded-full inline-flex items-center justify-center shrink-0 transition-colors ${
+                    activeSheet === 'options' || hasOptionsOverride
+                      ? 'bg-violet-500/15 ring-1 ring-violet-400/30 text-violet-300/85'
+                      : 'text-violet-300/85 hover:bg-white/[0.06]'
+                  }`}
+                >
+                  <SlidersHorizontal className="w-4 h-4 shrink-0" />
+                  {hasOptionsOverride && (
+                    <span
+                      aria-hidden="true"
+                      className="absolute top-1.5 right-1.5 w-1.5 h-1.5 rounded-full bg-violet-400"
+                    />
+                  )}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setActiveSheet('commands')}
+                  disabled={creating}
+                  aria-label="Commands"
+                  title="Commands"
+                  className={`w-9 h-9 rounded-full inline-flex items-center justify-center shrink-0 transition-colors disabled:opacity-50 ${
+                    activeSheet === 'commands'
+                      ? 'bg-emerald-500/15 ring-1 ring-emerald-400/30 text-emerald-300/85'
+                      : 'text-emerald-300/85 hover:bg-white/[0.06]'
+                  }`}
+                >
+                  <Terminal className="w-4 h-4 shrink-0" />
+                </button>
+              </div>
+            </div>
+          );
+        }}
       />
 
       {/* Provider / Subscription Picker Sheet */}

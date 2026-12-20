@@ -1869,8 +1869,8 @@ fn draw_session_header(app: &mut HelmApp, ui: &mut Ui) {
             });
         } else {
             if !app.show_sidebar {
-                icons::draw_icon(ui, 24.0, theme::ACCENT, |p, r, _| {
-                    icons::paint_helm_monogram(p, r, theme::TEXT_DIM, theme::ACCENT);
+                icons::draw_icon(ui, 24.0, theme::BRAND_TERRACOTTA, |p, r, _| {
+                    icons::paint_helm_monogram(p, r, theme::TEXT_DIM, theme::BRAND_TERRACOTTA);
                 });
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -3226,7 +3226,7 @@ fn draw_composer(app: &mut HelmApp, ui: &mut Ui) {
                                     |ui| {
                                         ui.spacing_mut().item_spacing.x = 8.0;
 
-                                        // New Chat lives inside the card, left of attach.
+                                        // New Chat lives inside the card, left of input.
                                         if icons::icon_button(
                                             ui,
                                             28.0,
@@ -3240,21 +3240,6 @@ fn draw_composer(app: &mut HelmApp, ui: &mut Ui) {
                                         {
                                             app.go_home();
                                         }
-
-                                        if icons::icon_button(
-                                            ui,
-                                            28.0,
-                                            theme::BG_ELEVATED,
-                                            "Attach image from clipboard (Ctrl+V) or drag & drop",
-                                            icons::paint_paperclip,
-                                            theme::TEXT_MUTED,
-                                            theme::TEXT_PRIMARY,
-                                        )
-                                        .clicked()
-                                            && !app.paste_image_from_clipboard() {
-                                                app.status_text =
-                                                    "No image in clipboard".to_string();
-                                            }
 
                                         // Auto-growing multiline input:
                                         // - Enter sends (or queues while agent is running)
@@ -3536,12 +3521,14 @@ fn home_chip_w_id(ui: &Ui, chat: bool, idx: usize) -> egui::Id {
     ui.make_persistent_id(("home_chip_w", chat, idx))
 }
 
-/// Chip indices of the composer controls row (commands is the last, index 4).
+/// Chip indices of the composer controls row (commands is index 4, attach is last).
 const CHIP_FOLDER: usize = 0;
 const CHIP_AGENT: usize = 1;
 const CHIP_MODEL: usize = 2;
 const CHIP_OPTIONS: usize = 3;
-const CHIP_COUNT: usize = 5;
+const CHIP_COMMANDS: usize = 4;
+const CHIP_ATTACH: usize = 5;
+const CHIP_COUNT: usize = 6;
 
 /// Behaviour of chip `idx` in the composer controls. On the home screen every
 /// chip is a menu; in an open chat the project folder and the agent are plain
@@ -3604,7 +3591,7 @@ fn draw_composer_controls(app: &mut HelmApp, ui: &mut Ui, chat: bool) {
         *w = ui
             .ctx()
             .data(|d| d.get_temp::<f32>(id))
-            .unwrap_or([110.0, 112.0, 110.0, 90.0, 100.0][i]);
+            .unwrap_or([110.0, 112.0, 110.0, 90.0, 100.0, 28.0][i]);
     }
     let mut rows: Vec<Vec<usize>> = vec![Vec::new()];
     let mut used = 0.0_f32;
@@ -3661,6 +3648,7 @@ fn draw_composer_controls(app: &mut HelmApp, ui: &mut Ui, chat: bool) {
                             ui,
                             ui.make_persistent_id("chat_folder_chip"),
                             Some(&icons::paint_folder),
+                            Some(theme::AMBER_SOFT),
                             &folder,
                             max_label_w,
                             false,
@@ -3682,6 +3670,7 @@ fn draw_composer_controls(app: &mut HelmApp, ui: &mut Ui, chat: bool) {
                             ui,
                             ui.make_persistent_id("chat_agent_chip"),
                             Some(&move |p, r, c| icons::paint_agent_logo(ag, p, r, c)),
+                            Some(agent_accent(ag)),
                             ag.label(),
                             max_label_w,
                             false,
@@ -3699,6 +3688,7 @@ fn draw_composer_controls(app: &mut HelmApp, ui: &mut Ui, chat: bool) {
                         let (resp, _) = home_chip(
                             ui,
                             ui.make_persistent_id("chat_model_trigger"),
+                            None,
                             None,
                             s.model.as_deref().unwrap_or("Auto model"),
                             max_label_w,
@@ -3731,6 +3721,7 @@ fn draw_composer_controls(app: &mut HelmApp, ui: &mut Ui, chat: bool) {
                             ui,
                             ui.make_persistent_id("home_options_trigger"),
                             Some(&icons::paint_settings),
+                            Some(theme::VIOLET),
                             opts_state.label,
                             max_label_w,
                             opts_state.active,
@@ -3753,12 +3744,13 @@ fn draw_composer_controls(app: &mut HelmApp, ui: &mut Ui, chat: bool) {
                         }
                         resp.rect
                     }
-                    _ => {
+                    (CHIP_COMMANDS, _) => {
                         let open = app.is_commands_modal_open(!chat);
                         let (resp, _) = home_chip(
                             ui,
                             ui.make_persistent_id("home_commands_trigger"),
                             Some(&icons::paint_terminal),
+                            Some(theme::EMERALD_SOFT),
                             "Commands",
                             max_label_w,
                             false,
@@ -3773,6 +3765,22 @@ fn draw_composer_controls(app: &mut HelmApp, ui: &mut Ui, chat: bool) {
                         }
                         resp.rect
                     }
+                    (CHIP_ATTACH, _) => {
+                        let resp = icons::icon_button(
+                            ui,
+                            26.0,
+                            theme::BG_ELEVATED,
+                            "Attach image from clipboard (Ctrl+V) or drag & drop",
+                            icons::paint_paperclip,
+                            theme::SKY.gamma_multiply(0.85),
+                            theme::SKY,
+                        );
+                        if resp.clicked() && !app.paste_image_from_clipboard() {
+                            app.status_text = "No image in clipboard".to_string();
+                        }
+                        resp.rect
+                    }
+                    _ => egui::Rect::NOTHING,
                 };
                 let id = home_chip_w_id(ui, chat, i);
                 let prev = ui.ctx().data(|d| d.get_temp::<f32>(id)).unwrap_or(0.0);
@@ -3834,6 +3842,7 @@ fn home_chip(
     ui: &mut Ui,
     id: egui::Id,
     paint_icon: Option<&ChipIconFn>,
+    icon_tint: Option<Color32>,
     label: &str,
     max_label_w: f32,
     active: bool,
@@ -3866,7 +3875,24 @@ fn home_chip(
     } else {
         theme::TEXT_MUTED
     };
-    let icon_col = if kind == ChipKind::Locked {
+    let icon_col = if let Some(tint) = icon_tint {
+        if kind == ChipKind::Locked {
+            tint.gamma_multiply(0.45)
+        } else if highlighted || hovered {
+            tint
+        } else {
+            tint.gamma_multiply(0.85)
+        }
+    } else if kind == ChipKind::Locked {
+        theme::TEXT_DIM
+    } else if highlighted {
+        theme::ACCENT
+    } else if hovered {
+        theme::TEXT_MUTED
+    } else {
+        theme::TEXT_DIM
+    };
+    let chevron_col = if kind == ChipKind::Locked {
         theme::TEXT_DIM
     } else if highlighted {
         theme::ACCENT
@@ -3899,7 +3925,7 @@ fn home_chip(
                 );
                 if let Some(count) = badge.filter(|c| *c > 0) {
                     egui::Frame::new()
-                        .fill(theme::ACCENT.gamma_multiply(0.22))
+                        .fill(theme::VIOLET.gamma_multiply(0.22))
                         .corner_radius(CornerRadius::same(theme::RADIUS_PILL))
                         .inner_margin(Margin::symmetric(5, 0))
                         .show(ui, |ui| {
@@ -3908,7 +3934,7 @@ fn home_chip(
                                     RichText::new(count.to_string())
                                         .size(10.0)
                                         .strong()
-                                        .color(fg),
+                                        .color(theme::VIOLET_SOFT),
                                 )
                                 .wrap_mode(egui::TextWrapMode::Extend)
                                 .selectable(false),
@@ -3933,7 +3959,7 @@ fn home_chip(
                     icons::draw_icon(
                         ui,
                         10.0,
-                        icon_col,
+                        chevron_col,
                         if open {
                             icons::paint_chevron_up
                         } else {
@@ -4019,12 +4045,13 @@ fn draw_home_agent_toggle(
                         .corner_radius(CornerRadius::same(theme::RADIUS_SM))
                         .inner_margin(Margin::symmetric(7, 4))
                         .show(ui, |ui| {
+                            let base = agent_accent(ag);
                             let icon_col = if selected {
-                                theme::TEXT_PRIMARY
+                                base
                             } else if hovered {
-                                theme::TEXT_MUTED
+                                base.gamma_multiply(0.80)
                             } else {
-                                theme::TEXT_DIM
+                                base.gamma_multiply(0.45)
                             };
                             icons::draw_icon(ui, 14.0, icon_col, |p, r, c| {
                                 icons::paint_agent_logo(ag, p, r, c);
@@ -4068,6 +4095,7 @@ fn draw_home_model_chip(
         ui,
         ui.make_persistent_id("home_model_trigger"),
         None,
+        None,
         cur.as_deref().unwrap_or("Auto model"),
         max_label_w,
         cur.is_some(),
@@ -4101,6 +4129,7 @@ fn draw_home_folder_chip(
         ui,
         trigger_id,
         Some(&icons::paint_folder),
+        Some(theme::AMBER_SOFT),
         folder,
         max_label_w,
         false,
@@ -7104,9 +7133,9 @@ fn draw_toggle_switch(ui: &mut Ui, on: bool, tooltip: &str) -> egui::Response {
         let p = ui.painter();
         if on {
             let fill = if hovered {
-                theme::ACCENT_HOVER
+                theme::EMERALD_SOFT
             } else {
-                theme::ACCENT
+                theme::EMERALD
             };
             p.rect_filled(rect, radius, fill);
         } else {
@@ -7154,14 +7183,14 @@ fn option_selector_pill(
     );
     let (fill, stroke_col, text_col, icon_col) = match tone {
         SelectorTone::Accent => (
-            theme::ACCENT_SOFT,
+            theme::VIOLET.gamma_multiply(0.20),
             if hovered {
-                theme::ACCENT_HOVER
+                theme::VIOLET.gamma_multiply(0.80)
             } else {
-                theme::ACCENT
+                theme::VIOLET.gamma_multiply(0.55)
             },
-            theme::ACCENT,
-            theme::ACCENT,
+            theme::VIOLET_SOFT,
+            theme::VIOLET,
         ),
         SelectorTone::Neutral => (
             if hovered {
@@ -7501,7 +7530,7 @@ fn draw_quick_command_tile(
         .stroke(Stroke::new(
             1.0_f32,
             if hovered {
-                theme::BORDER_STRONG
+                theme::EMERALD.gamma_multiply(0.45)
             } else {
                 theme::BORDER
             },
@@ -7529,11 +7558,7 @@ fn draw_quick_command_tile(
                                     .monospace()
                                     .size(11.5)
                                     .strong()
-                                    .color(if hovered {
-                                        theme::ACCENT
-                                    } else {
-                                        theme::TEXT_PRIMARY
-                                    }),
+                                    .color(theme::EMERALD_SOFT),
                             )
                             .wrap_mode(egui::TextWrapMode::Truncate)
                             .selectable(false),
@@ -7543,14 +7568,14 @@ fn draw_quick_command_tile(
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     egui::Frame::new()
                         .fill(if is_instant {
-                            theme::ACCENT_SOFT
+                            theme::EMERALD.gamma_multiply(0.16)
                         } else {
                             theme::BG_BASE
                         })
                         .stroke(Stroke::new(
                             1.0_f32,
                             if is_instant {
-                                theme::ACCENT.gamma_multiply(0.45)
+                                theme::EMERALD.gamma_multiply(0.45)
                             } else {
                                 theme::BORDER
                             },
@@ -7562,7 +7587,7 @@ fn draw_quick_command_tile(
                                 egui::Label::new(
                                     RichText::new(badge_label).size(9.5).strong().color(
                                         if is_instant {
-                                            theme::ACCENT
+                                            theme::EMERALD_SOFT
                                         } else {
                                             theme::TEXT_MUTED
                                         },
@@ -8133,12 +8158,17 @@ fn draw_unified_options_body(
                                     .unwrap_or(egui::Rect::NOTHING),
                             );
                             let fill = if active {
-                                theme::ACCENT
+                                theme::VIOLET.gamma_multiply(0.20)
                             } else {
                                 Color32::TRANSPARENT
                             };
+                            let stroke = if active {
+                                Stroke::new(1.0_f32, theme::VIOLET.gamma_multiply(0.55))
+                            } else {
+                                Stroke::NONE
+                            };
                             let text_col = if active {
-                                theme::BG_BASE
+                                theme::VIOLET_SOFT
                             } else if hovered {
                                 theme::TEXT_BODY
                             } else {
@@ -8146,6 +8176,7 @@ fn draw_unified_options_body(
                             };
                             let resp = egui::Frame::new()
                                 .fill(fill)
+                                .stroke(stroke)
                                 .corner_radius(CornerRadius::same(theme::RADIUS_PILL))
                                 .inner_margin(Margin::symmetric(12, 3))
                                 .show(ui, |ui| {
@@ -8175,8 +8206,8 @@ fn draw_unified_options_body(
 
             if view.preset == LaunchPreset::Custom {
                 egui::Frame::new()
-                    .fill(theme::ACCENT_SOFT)
-                    .stroke(Stroke::new(1.0_f32, theme::ACCENT.gamma_multiply(0.55)))
+                    .fill(theme::VIOLET.gamma_multiply(0.20))
+                    .stroke(Stroke::new(1.0_f32, theme::VIOLET.gamma_multiply(0.55)))
                     .corner_radius(CornerRadius::same(theme::RADIUS_PILL))
                     .inner_margin(Margin::symmetric(8, 2))
                     .show(ui, |ui| {
@@ -8185,7 +8216,7 @@ fn draw_unified_options_body(
                                 RichText::new("Custom")
                                     .size(10.5)
                                     .strong()
-                                    .color(theme::ACCENT),
+                                    .color(theme::VIOLET_SOFT),
                             )
                             .wrap_mode(egui::TextWrapMode::Extend)
                             .selectable(false),
@@ -8408,12 +8439,12 @@ fn draw_unified_options_body(
                                             .unwrap_or(egui::Rect::NOTHING),
                                     );
                                     let fill = if active {
-                                        theme::BG_ELEVATED
+                                        theme::VIOLET.gamma_multiply(0.20)
                                     } else {
                                         Color32::TRANSPARENT
                                     };
                                     let text_col = if active {
-                                        theme::TEXT_PRIMARY
+                                        theme::VIOLET_SOFT
                                     } else if hovered {
                                         theme::TEXT_BODY
                                     } else {
@@ -8422,7 +8453,7 @@ fn draw_unified_options_body(
                                     let resp = egui::Frame::new()
                                         .fill(fill)
                                         .stroke(if active {
-                                            Stroke::new(1.0_f32, theme::BORDER_STRONG)
+                                            Stroke::new(1.0_f32, theme::VIOLET.gamma_multiply(0.55))
                                         } else {
                                             Stroke::NONE
                                         })
@@ -8759,7 +8790,7 @@ fn draw_settings_menu_card(ui: &mut Ui, section: SettingsSection) -> bool {
         .stroke(Stroke::new(
             1.0_f32,
             if hovered {
-                theme::BORDER_STRONG
+                theme::EMERALD.gamma_multiply(0.45)
             } else {
                 theme::BORDER
             },
@@ -10696,11 +10727,12 @@ mod tests {
             composer_chip_kind(true, true, CHIP_OPTIONS),
             ChipKind::Locked
         );
-        // Commands stay available while a turn runs.
+        // Commands and attach stay available while a turn runs.
         assert_eq!(
-            composer_chip_kind(true, true, CHIP_COUNT - 1),
+            composer_chip_kind(true, true, CHIP_COMMANDS),
             ChipKind::Menu
         );
+        assert_eq!(composer_chip_kind(true, true, CHIP_ATTACH), ChipKind::Menu);
     }
 
     #[test]

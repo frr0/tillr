@@ -289,7 +289,7 @@ export function CommandsSheet({
                     className="w-full min-h-[54px] flex items-center gap-3.5 px-4 py-3 text-left hover:bg-white/[0.04] active:bg-white/[0.06] transition-colors"
                   >
                     <span className="flex-1 min-w-0 space-y-0.5">
-                      <span className="block font-mono font-semibold text-sm text-[#f4f4f5] truncate">
+                      <span className="block font-mono font-semibold text-sm text-emerald-300 truncate">
                         {cmd.label}
                       </span>
                       <span className="block text-xs text-zinc-400 leading-snug">
@@ -299,8 +299,8 @@ export function CommandsSheet({
                     <span
                       className={`shrink-0 rounded-full px-2.5 py-1 text-[11px] font-medium border ${
                         effectiveMode === 'send'
-                          ? 'bg-white/[0.1] border-white/[0.2] text-zinc-100'
-                          : 'bg-white/[0.05] border-white/[0.1] text-zinc-300'
+                          ? 'bg-emerald-500/15 border-emerald-400/30 text-emerald-200'
+                          : 'bg-sky-500/15 border-sky-400/30 text-sky-200'
                       }`}
                     >
                       {effectiveMode === 'send' ? 'Send' : 'Insert'}

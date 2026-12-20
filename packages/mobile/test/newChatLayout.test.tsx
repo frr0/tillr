@@ -124,14 +124,18 @@ describe('NewChatPage layout', () => {
 });
 
 describe('Composer footer', () => {
-  it('renders the footer inside the card only when provided', () => {
+  it('renders the attach button in the bottom toolbar row and includes footer content when provided', () => {
     const { container, rerender } = render(
       <Composer running={false} onSend={() => {}} onStop={() => {}} />,
     );
-    const card = screen.getByPlaceholderText('Message agent...').parentElement!.parentElement!;
+    const inputRow = screen.getByPlaceholderText('Message agent...').parentElement!;
+    const card = inputRow.parentElement!;
     expect(card.className).toContain('rounded-[29px]');
     expect(card.className).toContain('p-2');
-    expect(card.children).toHaveLength(1);
+    expect(card.children).toHaveLength(2);
+    const attachBtn = screen.getByRole('button', { name: 'Attach image' });
+    expect(inputRow).not.toContainElement(attachBtn);
+    expect(card.children[1]).toContainElement(attachBtn);
     expect(container.querySelector('[data-testid="f"]')).toBeNull();
 
     rerender(
@@ -139,6 +143,7 @@ describe('Composer footer', () => {
     );
     const outer = screen.getByPlaceholderText('Message agent...').parentElement!.parentElement!;
     expect(outer).toContainElement(screen.getByTestId('f'));
+    expect(outer.children[1]).toContainElement(screen.getByRole('button', { name: 'Attach image' }));
   });
 });
 

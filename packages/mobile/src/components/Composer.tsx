@@ -27,7 +27,7 @@ interface ComposerProps {
   onRemoveQueued?: (id: string) => void;
   onStop: () => void;
   /** Optional controls rendered inside the card, below the input row. */
-  footer?: ReactNode;
+  footer?: ReactNode | ((attachButton: ReactNode) => ReactNode);
   /** Increment to clear the composer input and focus it (e.g. tapping + on NewChatPage). */
   resetSeq?: number;
   /** Optional handler for a compact `+` new-chat button inside the composer row. */
@@ -176,6 +176,19 @@ export function Composer({
     if (fileInputRef.current) fileInputRef.current.value = '';
   };
 
+  const attachButton = (
+    <button
+      type="button"
+      onClick={() => fileInputRef.current?.click()}
+      disabled={disabled}
+      aria-label="Attach image"
+      title="Attach image"
+      className="shrink-0 w-9 h-9 rounded-full text-sky-300/80 hover:text-sky-200 hover:bg-white/[0.06] disabled:opacity-40 inline-flex items-center justify-center transition-colors"
+    >
+      <ImagePlus className="w-4 h-4 shrink-0" />
+    </button>
+  );
+
   return (
     <div className="bg-[#0a0a0b]/95 backdrop-blur-md px-3 pt-1 pb-3 safe-bottom space-y-2">
       {queuedMessages.length > 0 && (
@@ -263,15 +276,6 @@ export function Composer({
               <Plus className="w-5 h-5" />
             </button>
           )}
-          <button
-            type="button"
-            onClick={() => fileInputRef.current?.click()}
-            disabled={disabled}
-            aria-label="Attach image"
-            className="shrink-0 w-10 h-10 rounded-full text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.06] disabled:opacity-40 flex items-center justify-center transition-colors"
-          >
-            <ImagePlus className="w-5 h-5" />
-          </button>
 
           <textarea
             ref={textareaRef}
@@ -325,7 +329,18 @@ export function Composer({
             </button>
           )}
         </div>
-        {footer && <div className="pt-1.5">{footer}</div>}
+        <div className="pt-1.5">
+          {typeof footer === 'function' ? (
+            footer(attachButton)
+          ) : footer ? (
+            <div className="flex flex-nowrap items-center gap-1 min-w-0">
+              <div className="flex-1 min-w-0">{footer}</div>
+              {attachButton}
+            </div>
+          ) : (
+            <div className="flex items-center justify-end">{attachButton}</div>
+          )}
+        </div>
       </div>
     </div>
   );

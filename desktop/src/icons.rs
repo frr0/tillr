@@ -541,7 +541,7 @@ pub fn draw_wordmark(ui: &mut Ui, font_size: f32) -> egui::Response {
             ui.painter(),
             mark,
             crate::theme::TEXT_DIM,
-            crate::theme::ACCENT,
+            crate::theme::BRAND_TERRACOTTA,
         );
         ui.painter().galley(
             pos2(rect.left() + layout.text_dx, rect.top()),
