@@ -32,7 +32,12 @@ pub enum StreamSignal {
         session_id: String,
         reason: String,
     },
-    /// The stream is gone for good (session lost or credentials rejected).
+    /// The daemon no longer knows the session (it restarted): the chat can be reopened.
+    SessionLost {
+        session_id: String,
+        reason: String,
+    },
+    /// The stream is gone for good for another reason (credentials rejected, bad URL).
     Disconnected {
         session_id: String,
         reason: String,
@@ -43,6 +48,7 @@ pub enum StreamSignal {
 enum StreamEnd {
     Retry(String),
     Fatal(String),
+    SessionLost(String),
     ReceiverGone,
 }
 
@@ -100,7 +106,7 @@ async fn run_stream_once(
                 }
             }
             Ok(Message::Close(Some(frame))) if frame.code == CloseCode::Policy => {
-                return StreamEnd::Fatal(frame.reason.to_string());
+                return StreamEnd::SessionLost(frame.reason.to_string());
             }
             Ok(Message::Close(_)) => break,
             Ok(_) => {}
@@ -498,6 +504,10 @@ impl DaemonClient {
                         emit(StreamSignal::Disconnected { session_id, reason });
                         return;
                     }
+                    StreamEnd::SessionLost(reason) => {
+                        emit(StreamSignal::SessionLost { session_id, reason });
+                        return;
+                    }
                     StreamEnd::Retry(reason) => {
                         if !emit(StreamSignal::Reconnecting {
                             session_id: session_id.clone(),
@@ -610,7 +620,8 @@ mod tests {
                 StreamSignal::Connected { .. } => "connected".to_string(),
                 StreamSignal::Event { event, .. } => format!("event {}", event.seq),
                 StreamSignal::Reconnecting { .. } => "reconnecting".to_string(),
-                StreamSignal::Disconnected { reason, .. } => format!("lost: {reason}"),
+                StreamSignal::SessionLost { reason, .. } => format!("lost: {reason}"),
+                StreamSignal::Disconnected { reason, .. } => format!("gone: {reason}"),
             });
         }
         assert_eq!(

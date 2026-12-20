@@ -81,7 +81,9 @@ export function spawnOpencodeProcess(
   defaultModel: () => Promise<string>,
 ): AgentProcess {
   const eventListeners = new Set<(ev: StreamEventPayload) => void>();
-  const exitListeners = new Set<(code: number | null, signal: NodeJS.Signals | null) => void>();
+  const exitListeners = new Set<
+    (code: number | null, signal: NodeJS.Signals | null, syntheticError?: boolean) => void
+  >();
   const pending: Array<{ text: string; images?: ImageAttachment[] }> = [];
   let sessionId = opts.conversationId;
   let announcedSession = false;
@@ -97,10 +99,14 @@ export function spawnOpencodeProcess(
     for (const cb of eventListeners) cb(ev);
   };
 
-  const notifyExit = (code: number | null, signal: NodeJS.Signals | null) => {
+  const notifyExit = (
+    code: number | null,
+    signal: NodeJS.Signals | null,
+    syntheticError = false,
+  ) => {
     if (exited) return;
     exited = true;
-    for (const cb of exitListeners) cb(code, signal);
+    for (const cb of exitListeners) cb(code, signal, syntheticError);
   };
 
   const runTurn = async (text: string, images?: ImageAttachment[]) => {
@@ -187,12 +193,29 @@ export function spawnOpencodeProcess(
       if (!running) return;
       for (const line of splitter.flush()) handleLine(line);
       if (tmpDir) fs.rmSync(tmpDir, { recursive: true, force: true });
+      // The child died on its own: a signal, or a non-zero exit the agent did not explain with an
+      // error event. The turn did not finish, so it is reported as an exit instead of completing.
+      const agentErrored = sawError;
+      const crashed =
+        !cancelled &&
+        !killed &&
+        !spawnError &&
+        (signal !== null || (code !== null && code !== 0 && !agentErrored));
+      let syntheticError = false;
       if (!cancelled && !killed && !sawError) {
         if (spawnError) {
           emitError(`Failed to start opencode: ${spawnError.message}`);
-        } else if (code !== 0) {
-          emitError(stderr.trim() || `opencode exited with code ${code ?? signal}`);
+        } else if (code !== 0 && !signal) {
+          syntheticError = true;
+          emitError(stderr.trim() || `opencode exited with code ${code}`);
         }
+      }
+      if (crashed) {
+        running = false;
+        child = null;
+        pending.length = 0;
+        notifyExit(code, signal, syntheticError);
+        return;
       }
       const totalIn = tokens.input + tokens.cache;
       emit({

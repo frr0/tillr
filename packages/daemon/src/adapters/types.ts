@@ -24,7 +24,10 @@ export interface AgentProcess {
   cancel(): void;
   kill(): void;
   onEvent(cb: (ev: StreamEventPayload) => void): void;
-  onExit(cb: (code: number | null, signal: NodeJS.Signals | null) => void): void;
+  /** `syntheticError` is true when the adapter itself emitted an error event describing this exit. */
+  onExit(
+    cb: (code: number | null, signal: NodeJS.Signals | null, syntheticError?: boolean) => void,
+  ): void;
 }
 
 export interface AgentAdapter {

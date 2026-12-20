@@ -8,7 +8,16 @@ export interface QueuedComposerMessage {
   images?: ImageAttachment[];
 }
 
+export interface ComposerDraft {
+  text: string;
+  images: ImageAttachment[];
+}
+
 interface ComposerProps {
+  /** Draft to start with, e.g. carried over when the chat is reopened. */
+  initialDraft?: ComposerDraft;
+  /** Reports every change of the unsent draft. */
+  onDraftChange?: (draft: ComposerDraft) => void;
   running: boolean;
   disabled?: boolean;
   queuedMessages?: QueuedComposerMessage[];
@@ -68,14 +77,21 @@ export function Composer({
   disabled,
   queuedMessages = [],
   draftInsert = null,
+  initialDraft,
+  onDraftChange,
   onSend,
   onInterruptSend,
   onRemoveQueued,
   onStop,
   footer,
 }: ComposerProps) {
-  const [text, setText] = useState('');
-  const [images, setImages] = useState<ImageAttachment[]>([]);
+  const [text, setText] = useState(initialDraft?.text ?? '');
+  const [images, setImages] = useState<ImageAttachment[]>(initialDraft?.images ?? []);
+  const onDraftChangeRef = useRef(onDraftChange);
+  onDraftChangeRef.current = onDraftChange;
+  useEffect(() => {
+    onDraftChangeRef.current?.({ text, images });
+  }, [text, images]);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const pendingFocusRef = useRef(false);

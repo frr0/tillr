@@ -535,4 +535,12 @@ mod tests {
             }
         ));
     }
+    #[test]
+    fn tolerates_turn_interrupted_event_and_session_field() {
+        // The stream reader drops events it cannot parse, so the new event must not break it.
+        let json = r#"{"seq":9,"timestamp":"t","event":{"type":"turn_interrupted","reason":"process_exit","at":"x"}}"#;
+        assert!(serde_json::from_str::<SequencedEvent>(json).is_err());
+        let resp = r#"{"sessionId":"s","agent":"claude","cwd":"/","status":"idle","interrupted":{"reason":"process_exit","at":"x"}}"#;
+        assert!(serde_json::from_str::<CreateSessionResponse>(resp).is_ok());
+    }
 }

@@ -2935,6 +2935,60 @@ fn draw_composer(app: &mut HelmApp, ui: &mut Ui) {
                 }
             }
 
+            // Interrupted-turn notice: the agent stopped before finishing, offer to carry on
+            if !is_running
+                && !app.opening_session
+                && let Some(reason) = app.interrupted.as_ref().map(|i| i.reason)
+            {
+                let mut resume = false;
+                egui::Frame::new()
+                    .fill(theme::BG_SUBTLE)
+                    .stroke(Stroke::new(1.0_f32, theme::AMBER_SOFT))
+                    .corner_radius(CornerRadius::same(theme::RADIUS_CARD))
+                    .inner_margin(Margin::symmetric(12, 8))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 8.0;
+                            ui.vertical(|ui| {
+                                ui.spacing_mut().item_spacing.y = 1.0;
+                                ui.label(
+                                    RichText::new("Session interrupted")
+                                        .size(12.0)
+                                        .strong()
+                                        .color(theme::AMBER_SOFT),
+                                );
+                                ui.label(
+                                    RichText::new(reason.explanation())
+                                        .size(12.0)
+                                        .color(theme::TEXT_BODY),
+                                );
+                            });
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                let btn = ui.add(
+                                    egui::Button::new(
+                                        RichText::new("Resume")
+                                            .size(12.0)
+                                            .color(theme::TEXT_PRIMARY),
+                                    )
+                                    .fill(theme::ACCENT_SOFT)
+                                    .corner_radius(CornerRadius::same(theme::RADIUS_PILL)),
+                                );
+                                if btn.hovered() {
+                                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                                }
+                                if btn.clicked() {
+                                    resume = true;
+                                }
+                            });
+                        });
+                    });
+                ui.add_space(6.0);
+                if resume {
+                    app.resume_interrupted();
+                }
+            }
+
             // Queued messages banner (when user sends while agent is running)
             if !app.queued_messages.is_empty() {
                 let mut remove_q_idx = None;

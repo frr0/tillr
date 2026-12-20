@@ -8,11 +8,12 @@ import type {
   QueuedMessage,
   SequencedEvent,
   SubagentInfo,
+  TurnInterruption,
 } from '@shellgui/shared';
 import { ArrowLeft, ArrowRightLeft, Check, Copy, Plus, Terminal, WifiOff } from 'lucide-react';
 import type { ShellGuiClient, StreamConnectionStatus } from '../api/client';
 import { MessageBubble, copyText, isLocalMarkdownLink } from '../components/MessageBubble';
-import { Composer, type QueuedComposerMessage } from '../components/Composer';
+import { Composer, type ComposerDraft, type QueuedComposerMessage } from '../components/Composer';
 import { ChatSettingsBar } from '../components/ChatSettingsBar';
 import { ChatQuotaPill } from '../components/QuotaStrip';
 import { QuickTerminalSheet } from '../components/QuickTerminalSheet';
@@ -22,6 +23,7 @@ import { AgentIcon } from '../components/AgentIcon';
 import { agentMeta } from '../agents';
 import { HelmLogo } from '../components/HelmLogo';
 import { SubagentsPanel } from '../components/SubagentsPanel';
+import { InterruptedNotice, RESUME_PROMPT } from '../components/InterruptedNotice';
 
 interface ChatScreenProps {
   client: ShellGuiClient;
@@ -34,6 +36,16 @@ interface ChatScreenProps {
   initialSinceSeq?: number;
   initialQueuedMessages?: QueuedMessage[];
   initialSubagents?: SubagentInfo[];
+  /** Set when the daemon reports that the last turn of this conversation was cut off. */
+  initialInterrupted?: TurnInterruption;
+  conversationId?: string;
+  /**
+   * Called when the daemon no longer knows this session. Should reopen the conversation and
+   * resolve true when the screen is being replaced; false shows the "go back" fallback.
+   */
+  onSessionLost?: (conversationId?: string, getDraft?: () => ComposerDraft) => Promise<boolean>;
+  /** Unsent composer draft to restore, set only when this chat replaces its own lost session. */
+  initialDraft?: ComposerDraft;
   initialModel?: string;
   initialChrome?: boolean;
   initialEffort?: EffortLevel;
@@ -129,6 +141,10 @@ export function ChatScreen({
   initialSinceSeq = 0,
   initialQueuedMessages = [],
   initialSubagents,
+  initialInterrupted,
+  conversationId,
+  onSessionLost,
+  initialDraft,
   initialModel,
   initialChrome = false,
   initialEffort,
@@ -156,6 +172,20 @@ export function ChatScreen({
   const [showTerminal, setShowTerminal] = useState(false);
   const [streamStatus, setStreamStatus] = useState<StreamConnectionStatus>('connecting');
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
+  const [interrupted, setInterruptedState] = useState<TurnInterruption | null>(
+    initialInterrupted ?? null,
+  );
+  const interruptedRef = useRef<TurnInterruption | null>(initialInterrupted ?? null);
+  const setInterrupted = (value: TurnInterruption | null) => {
+    interruptedRef.current = value;
+    setInterruptedState(value);
+  };
+  const [resuming, setResuming] = useState(false);
+  const resumingRef = useRef(false);
+  const conversationIdRef = useRef(conversationId);
+  const draftRef = useRef<ComposerDraft>(initialDraft ?? { text: '', images: [] });
+  const onSessionLostRef = useRef(onSessionLost);
+  onSessionLostRef.current = onSessionLost;
   const listRef = useRef<HTMLDivElement>(null);
   const autoScrollRef = useRef(true);
   const lastSeqRef = useRef(initialSinceSeq);
@@ -164,7 +194,7 @@ export function ChatScreen({
   const latestAssistantTextRef = useRef('');
   const startNewAssistantRef = useRef(false);
   const queuedRef = useRef<QueuedComposerMessage[]>(initialQueuedMessages);
-  const sendNowRef = useRef<(text: string, images?: ImageAttachment[]) => Promise<void>>(async () => {});
+  const sendNowRef = useRef<(text: string, images?: ImageAttachment[]) => Promise<boolean>>(async () => true);
 
   useEffect(() => {
     queuedRef.current = queuedMessages;
@@ -177,8 +207,20 @@ export function ChatScreen({
         setSubagents([]);
         runningRef.current = false;
         setRunning(false);
-        setErrorBanner('Daemon restarted — go back and reopen the chat to resume.');
         setMessages((prev) => settleRunningToolCalls(prev, 'done'));
+        const showFallback = () =>
+          setErrorBanner('Daemon restarted — go back and reopen the chat to resume.');
+        const reopen = onSessionLostRef.current;
+        if (!reopen) {
+          showFallback();
+          return;
+        }
+        reopen(conversationIdRef.current, () => draftRef.current).then(
+          (reopened) => {
+            if (!reopened) showFallback();
+          },
+          showFallback,
+        );
       },
       onEvent: (seqEv: SequencedEvent) => {
         if (seqEv.seq <= lastSeqRef.current) return;
@@ -186,6 +228,7 @@ export function ChatScreen({
         const ev = seqEv.event;
         if (ev.type === 'user_message') {
           const isRunning = runningRef.current;
+          setInterrupted(null);
           if (!isRunning) {
             startNewAssistantRef.current = true;
           }
@@ -246,6 +289,7 @@ export function ChatScreen({
           runningRef.current = ev.status === 'running';
           setRunning(ev.status === 'running');
           if (ev.status === 'running') {
+            setInterrupted(null);
             setErrorBanner(null);
             latestAssistantTextRef.current = '';
           } else {
@@ -261,6 +305,7 @@ export function ChatScreen({
           return;
         }
         if (ev.type === 'turn_complete') {
+          if (ev.conversationId) conversationIdRef.current = ev.conversationId;
           runningRef.current = false;
           setRunning(false);
           startNewAssistantRef.current = true;
@@ -276,7 +321,17 @@ export function ChatScreen({
           return;
         }
 
-        if (ev.type === 'session_started') return;
+        if (ev.type === 'turn_interrupted') {
+          runningRef.current = false;
+          setRunning(false);
+          setInterrupted({ reason: ev.reason, at: ev.at });
+          return;
+        }
+
+        if (ev.type === 'session_started') {
+          if (ev.conversationId) conversationIdRef.current = ev.conversationId;
+          return;
+        }
 
         if (ev.type === 'tool_result') {
           setMessages((prev) => {
@@ -445,8 +500,11 @@ export function ChatScreen({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [showTerminal]);
 
-  const sendImmediately = async (text: string, images?: ImageAttachment[]) => {
+  /** Resolves true once the daemon accepted the message. */
+  const sendImmediately = async (text: string, images?: ImageAttachment[]): Promise<boolean> => {
     setErrorBanner(null);
+    const previousInterruption = interruptedRef.current;
+    setInterrupted(null);
     autoScrollRef.current = true;
     const optimisticId = `user-${Date.now()}`;
     setMessages((prev) => [
@@ -468,7 +526,11 @@ export function ChatScreen({
     } catch (err) {
       setMessages((prev) => prev.filter((m) => m.id !== optimisticId));
       setErrorBanner((err as Error).message || 'Failed to send message');
+      // No new turn started, so the chat is still cut off.
+      if (previousInterruption && !runningRef.current) setInterrupted(previousInterruption);
+      return false;
     }
+    return true;
   };
   sendNowRef.current = sendImmediately;
 
@@ -541,6 +603,19 @@ export function ChatScreen({
       return;
     }
     await sendImmediately(text, images);
+  };
+
+  const handleResume = async () => {
+    if (resumingRef.current || !interruptedRef.current) return;
+    resumingRef.current = true;
+    setResuming(true);
+    try {
+      if (running || queuedRef.current.length > 0) await handleSend(RESUME_PROMPT);
+      else await sendImmediately(RESUME_PROMPT);
+    } finally {
+      resumingRef.current = false;
+      setResuming(false);
+    }
   };
 
   const handleInterruptSend = async (text?: string, images?: ImageAttachment[]) => {
@@ -807,10 +882,18 @@ export function ChatScreen({
         onSelectCommand={handleSelectCommand}
       />
 
+      {interrupted && !running && (
+        <InterruptedNotice interruption={interrupted} busy={resuming} onResume={handleResume} />
+      )}
+
       <Composer
         running={running}
         queuedMessages={queuedMessages}
         draftInsert={draftInsert}
+        initialDraft={initialDraft}
+        onDraftChange={(d) => {
+          draftRef.current = d;
+        }}
         onSend={handleSend}
         onInterruptSend={handleInterruptSend}
         onRemoveQueued={handleRemoveQueued}

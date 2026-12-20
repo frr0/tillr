@@ -33,6 +33,9 @@ if (msg === 'SLEEP') {
 } else if (msg === 'ERR') {
   out({ type: 'error', error: { type: 'UnknownError', message: 'boom' } });
   process.exit(1);
+} else if (msg === 'KILL') {
+  out({ type: 'step_start', part: {} });
+  process.kill(process.pid, 'SIGKILL');
 } else if (msg === 'FAIL') {
   console.error('  bad things  ');
   process.exit(2);
@@ -135,9 +138,33 @@ describe('OpencodeAdapter', () => {
     const err = await turn('ERR');
     expect(err.map((e) => e.type)).toEqual(['session_started', 'error', 'turn_complete']);
     expect(err[1]).toEqual({ type: 'error', message: 'boom' });
-    const fail = await turn('FAIL');
-    expect(fail.filter((e) => e.type === 'error')).toEqual([{ type: 'error', message: 'bad things' }]);
-    expect(fail.filter((e) => e.type === 'turn_complete')).toHaveLength(1);
+  });
+
+  const exited = async (exits: unknown[]) => {
+    for (let i = 0; i < 100 && exits.length === 0; i++) await new Promise((r) => setTimeout(r, 20));
+  };
+
+  it('reports a crash without an agent error as an exit, flagged synthetic, and no turn_complete', async () => {
+    const { proc, events, exits } = start({ model: 'opencode/x' });
+    proc.sendUserMessage('FAIL');
+    await exited(exits);
+    expect(exits).toEqual([[2, null, true]]);
+    expect(events.filter((e) => e.type === 'error')).toEqual([{ type: 'error', message: 'bad things' }]);
+    expect(events.some((e) => e.type === 'turn_complete')).toBe(false);
+  });
+
+  it('reports a SIGKILLed child as an exit with the signal and no turn_complete', async () => {
+    const { proc, events, exits } = start({ model: 'opencode/x' });
+    proc.sendUserMessage('KILL');
+    await exited(exits);
+    expect(exits).toEqual([[null, 'SIGKILL', false]]);
+    expect(events.some((e) => e.type === 'turn_complete' || e.type === 'error')).toBe(false);
+  });
+
+  it('keeps an agent-reported error as a completed turn', async () => {
+    const { turn, exits } = start({ model: 'opencode/x' });
+    await turn('ERR');
+    expect(exits).toEqual([]);
   });
 
   it('reports a spawn failure as error + turn_complete', async () => {
