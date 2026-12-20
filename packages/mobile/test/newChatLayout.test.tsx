@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { fireEvent, render, screen, within } from '@testing-library/react';
 import type { ConversationSummary } from '@shellgui/shared';
 import { NewChatPage } from '../src/screens/NewChatPage';
@@ -36,6 +36,23 @@ describe('NewChatPage layout', () => {
     const newChatBtn = screen.getByRole('button', { name: /^new chat$/i });
     expect(header).not.toContainElement(newChatBtn);
     expect(card).toContainElement(newChatBtn);
+  });
+
+  it('triggers onNewChat when clicking + inside the composer', () => {
+    const onNewChat = vi.fn();
+    render(
+      <NewChatPage
+        projects={[{ name: 'app1', path: '/home/u/app1' }]}
+        loading={false}
+        onOpenDrawer={() => {}}
+        onNewChat={onNewChat}
+        onRefresh={() => {}}
+        onOpenSettings={() => {}}
+        onStartChat={() => {}}
+      />,
+    );
+    fireEvent.click(screen.getByRole('button', { name: /^new chat$/i }));
+    expect(onNewChat).toHaveBeenCalledTimes(1);
   });
 
   it('hides quota percentages from the header and shows them inside the 3-dot menu', () => {

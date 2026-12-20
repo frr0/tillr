@@ -45,7 +45,15 @@ import {
 const CHIP =
   'rounded-full h-9 inline-flex items-center gap-1 px-2 text-xs font-medium transition-colors';
 
-type NewChatSheet = 'folder' | 'provider' | 'model' | 'options' | 'commands' | 'menu';
+type NewChatSheet =
+  | 'folder'
+  | 'provider'
+  | 'model'
+  | 'options'
+  | 'commands'
+  | 'menu'
+  | 'usage-agy'
+  | 'usage-claude';
 
 function shortenPath(p: string): string {
   return p.replace(/^\/home\/[^/]+/, '~');
@@ -122,7 +130,6 @@ export function NewChatPage({
   const [customMcps, setCustomMcps] = useState<string[]>([]);
 
   const [activeSheet, setActiveSheet] = useState<NewChatSheet | null>(null);
-  const [usageAgent, setUsageAgent] = useState<'agy' | 'claude' | null>(null);
   const [composerResetSeq, setComposerResetSeq] = useState(0);
   const [draftInsert, setDraftInsert] = useState<{ text: string; seq: number } | null>(null);
   const [folderQuery, setFolderQuery] = useState('');
@@ -299,7 +306,19 @@ export function NewChatPage({
     .filter((entry): entry is { agent: 'agy' | 'claude'; data: NonNullable<QuotaResponse['agy']> } =>
       hasChatQuota(entry.agent, entry.data),
     );
+  const usageAgent: 'agy' | 'claude' | null =
+    activeSheet === 'usage-agy'
+      ? 'agy'
+      : activeSheet === 'usage-claude'
+        ? 'claude'
+        : null;
   const activeUsageQuota = usageAgent && quota ? quota[usageAgent] : null;
+
+  useEffect(() => {
+    if (usageAgent && !hasChatQuota(usageAgent, activeUsageQuota)) {
+      setActiveSheet(null);
+    }
+  }, [usageAgent, activeUsageQuota]);
 
   return (
     <div className="h-full flex flex-col bg-[#0a0a0b] safe-top">
@@ -689,10 +708,7 @@ export function NewChatPage({
               <button
                 key={entry.agent}
                 type="button"
-                onClick={() => {
-                  setActiveSheet(null);
-                  setUsageAgent(entry.agent);
-                }}
+                onClick={() => setActiveSheet(entry.agent === 'agy' ? 'usage-agy' : 'usage-claude')}
                 className="w-full min-h-[52px] flex items-center gap-3.5 px-5 py-3 text-left text-[15px] text-zinc-100 hover:bg-white/[0.04] active:bg-white/[0.07] transition-colors"
               >
                 <ChatQuotaSummary
@@ -711,7 +727,7 @@ export function NewChatPage({
       {usageAgent && activeUsageQuota && hasChatQuota(usageAgent, activeUsageQuota) && (
         <QuotaDetailsSheet
           open
-          onClose={() => setUsageAgent(null)}
+          onClose={() => setActiveSheet(null)}
           agent={usageAgent}
           data={activeUsageQuota}
         />

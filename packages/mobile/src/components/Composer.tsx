@@ -255,9 +255,10 @@ export function Composer({
             <button
               type="button"
               onClick={onNewChat}
+              disabled={disabled}
               aria-label="New chat"
               title="New chat"
-              className="shrink-0 w-10 h-10 rounded-full text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.06] flex items-center justify-center transition-colors"
+              className="shrink-0 w-10 h-10 rounded-full text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.06] disabled:opacity-40 flex items-center justify-center transition-colors"
             >
               <Plus className="w-5 h-5" />
             </button>
@@ -288,7 +289,7 @@ export function Composer({
               }
             }}
             placeholder={running ? 'Queue message...' : 'Message agent...'}
-            className="flex-1 bg-transparent resize-none text-[15px] leading-snug text-[#f4f4f5] placeholder:text-zinc-500 focus:outline-none max-h-40 py-2"
+            className="flex-1 min-w-0 bg-transparent resize-none text-[15px] leading-snug text-[#f4f4f5] placeholder:text-zinc-500 focus:outline-none max-h-40 py-2"
           />
 
           {running ? (
