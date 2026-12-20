@@ -8717,10 +8717,10 @@ fn settings_section_icon(
     section: SettingsSection,
 ) -> (fn(&egui::Painter, egui::Rect, Color32), Color32) {
     match section {
-        SettingsSection::Models => (icons::paint_layers, theme::CLAUDE),
-        SettingsSection::System => (icons::paint_terminal, theme::AGY),
-        SettingsSection::Connection => (icons::paint_swap, theme::EMERALD_SOFT),
-        SettingsSection::Notifications => (icons::paint_bell, theme::AMBER_SOFT),
+        SettingsSection::Models => (icons::paint_layers, theme::TEXT_BODY),
+        SettingsSection::System => (icons::paint_terminal, theme::TEXT_BODY),
+        SettingsSection::Connection => (icons::paint_swap, theme::TEXT_BODY),
+        SettingsSection::Notifications => (icons::paint_bell, theme::TEXT_BODY),
         SettingsSection::App => (icons::paint_settings, theme::TEXT_BODY),
     }
 }
@@ -9497,7 +9497,7 @@ fn draw_right_sidebar(app: &mut HelmApp, ui: &mut Ui) {
                                         .show(ui, |ui| {
                                             ui.label(RichText::new("Rate").size(11.0).color(
                                                 if show_tariff {
-                                                    theme::CLAUDE
+                                                    theme::TEXT_PRIMARY
                                                 } else {
                                                     theme::TEXT_BODY
                                                 },
@@ -9936,7 +9936,7 @@ fn draw_right_sidebar(app: &mut HelmApp, ui: &mut Ui) {
                                             ui.painter().rect_filled(
                                                 fill_bar,
                                                 CornerRadius::same(3),
-                                                theme::AGY,
+                                                theme::ACCENT,
                                             );
                                             ui.add_space(4.0);
                                             ui.vertical_centered(|ui| {
@@ -10258,7 +10258,7 @@ fn draw_right_sidebar(app: &mut HelmApp, ui: &mut Ui) {
                                     .monospace()
                                     .color(
                                         if unread_count > 0 {
-                                            theme::CLAUDE
+                                            theme::TEXT_PRIMARY
                                         } else {
                                             theme::TEXT_DIM
                                         },

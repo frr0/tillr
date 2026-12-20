@@ -728,31 +728,20 @@ export function ChatScreen({
     <div className="h-full flex flex-col bg-[#0a0a0b] safe-top">
       <header className="relative z-20 flex items-center gap-2.5 px-3 py-3 border-b border-white/[0.06] bg-[#111113]/90 backdrop-blur-md">
         {onOpenDrawer ? (
-          <div className="flex items-center gap-1.5 shrink-0">
-            <button
-              type="button"
-              onClick={onOpenDrawer}
-              aria-label="Open chats"
-              className="relative shrink-0 rounded-xl active:scale-95 transition-transform"
-            >
-              <HelmMark className="w-7 h-7 text-zinc-400" />
-              {unreadCount > 0 && (
-                <span
-                  aria-label={`${unreadCount} unread chats`}
-                  className="absolute -top-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-zinc-200 ring-2 ring-[#111113]"
-                />
-              )}
-            </button>
-            <button
-              type="button"
-              onClick={() => (onNewChat ? onNewChat() : onBack())}
-              aria-label="New chat"
-              title="New chat"
-              className="w-8 h-8 flex items-center justify-center rounded-full text-zinc-300 hover:text-white hover:bg-white/[0.06] active:scale-95 transition-all shrink-0"
-            >
-              <Plus className="w-4 h-4 stroke-[2.25]" />
-            </button>
-          </div>
+          <button
+            type="button"
+            onClick={onOpenDrawer}
+            aria-label="Open chats"
+            className="relative shrink-0 rounded-xl active:scale-95 transition-transform"
+          >
+            <HelmMark className="w-7 h-7 text-zinc-400" />
+            {unreadCount > 0 && (
+              <span
+                aria-label={`${unreadCount} unread chats`}
+                className="absolute -top-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-zinc-200 ring-2 ring-[#111113]"
+              />
+            )}
+          </button>
         ) : (
           <button
             type="button"
@@ -879,6 +868,7 @@ export function ChatScreen({
         onDraftChange={(d) => {
           draftRef.current = d;
         }}
+        onNewChat={() => (onNewChat ? onNewChat() : onBack())}
         onSend={handleSend}
         onInterruptSend={handleInterruptSend}
         onRemoveQueued={handleRemoveQueued}

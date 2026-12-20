@@ -156,7 +156,9 @@ export function SessionsScreen({
                 onClick={() => setFilter(chip)}
                 className={`inline-flex items-center justify-center px-3 py-1.5 rounded-full text-xs font-medium transition-all ${
                   filter === chip
-                    ? 'bg-zinc-100 text-[#0a0a0b] shadow-sm shadow-black/30'
+                    ? chip === 'all'
+                      ? 'bg-zinc-100 text-[#0a0a0b] shadow-sm shadow-black/30'
+                      : agentMeta(chip).chipActive
                     : 'bg-[#17171a] text-zinc-400 border border-white/[0.06] hover:text-zinc-200'
                 }`}
               >
@@ -165,11 +167,7 @@ export function SessionsScreen({
                 ) : (
                   <AgentIcon
                     agent={chip}
-                    className={`w-3.5 h-3.5 ${
-                      filter === chip
-                        ? 'text-[#0a0a0b]'
-                        : agentMeta(chip).text
-                    }`}
+                    className={`w-3.5 h-3.5 ${agentMeta(chip).text}`}
                   />
                 )}
               </button>

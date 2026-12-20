@@ -33,13 +33,14 @@ pub const CODEX_BG: Color32 = Color32::from_rgb(14, 42, 34);
 pub const CODEX_RING: Color32 = Color32::from_rgb(28, 92, 74);
 pub const RING_SUBTLE: Color32 = Color32::from_rgba_premultiplied(26, 26, 26, 26);
 
-pub const TEXT_PRIMARY: Color32 = Color32::from_rgb(244, 244, 245); // #f4f4f5
-pub const TEXT_BODY: Color32 = Color32::from_rgb(228, 228, 231); // #e4e4e7
-pub const TEXT_MUTED: Color32 = Color32::from_rgb(161, 161, 170); // #a1a1aa zinc-400
-pub const TEXT_DIM: Color32 = Color32::from_rgb(113, 113, 122); // #71717a zinc-500
+pub const TEXT_PRIMARY: Color32 = Color32::from_rgb(245, 244, 239); // #f5f4ef
+pub const TEXT_BODY: Color32 = Color32::from_rgb(228, 227, 221); // #e4e3dd
+pub const TEXT_MUTED: Color32 = Color32::from_rgb(156, 155, 150); // warm zinc-400
+pub const TEXT_DIM: Color32 = Color32::from_rgb(112, 111, 107); // warm zinc-500
+pub const TEXT_ACCENT: Color32 = Color32::from_rgb(217, 119, 87); // #d97757 Helm terracotta for markdown links/headings
 // Inline `code`: low-contrast chip, readable but not shouting
-pub const BG_INLINE_CODE: Color32 = Color32::from_rgb(28, 28, 31); // #1c1c1f
-pub const TEXT_INLINE_CODE: Color32 = Color32::from_rgb(228, 228, 231); // #e4e4e7
+pub const BG_INLINE_CODE: Color32 = Color32::from_rgb(35, 34, 32); // #232220
+pub const TEXT_INLINE_CODE: Color32 = Color32::from_rgb(221, 205, 192); // warm off-white #ddcdc0
 
 pub const EMERALD: Color32 = Color32::from_rgb(52, 211, 153);
 pub const EMERALD_SOFT: Color32 = Color32::from_rgb(110, 231, 183);

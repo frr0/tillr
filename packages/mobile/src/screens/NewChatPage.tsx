@@ -17,7 +17,7 @@ import {
   ChevronDown,
   Folder,
   FolderPlus,
-  Plus,
+  MoreVertical,
   RefreshCw,
   Settings,
   SlidersHorizontal,
@@ -36,12 +36,16 @@ import { AgentIcon } from '../components/AgentIcon';
 import { AGENT_ORDER, agentMeta, agentSubscription } from '../agents';
 import { Composer } from '../components/Composer';
 import { HelmMark, HelmWordmark } from '../components/HelmLogo';
-import { HomeQuotaBar } from '../components/QuotaStrip';
+import {
+  ChatQuotaSummary,
+  hasChatQuota,
+  QuotaDetailsSheet,
+} from '../components/QuotaStrip';
 
 const CHIP =
   'rounded-full h-9 inline-flex items-center gap-1 px-2 text-xs font-medium transition-colors';
 
-type NewChatSheet = 'folder' | 'provider' | 'model' | 'options' | 'commands';
+type NewChatSheet = 'folder' | 'provider' | 'model' | 'options' | 'commands' | 'menu';
 
 function shortenPath(p: string): string {
   return p.replace(/^\/home\/[^/]+/, '~');
@@ -118,6 +122,7 @@ export function NewChatPage({
   const [customMcps, setCustomMcps] = useState<string[]>([]);
 
   const [activeSheet, setActiveSheet] = useState<NewChatSheet | null>(null);
+  const [usageAgent, setUsageAgent] = useState<'agy' | 'claude' | null>(null);
   const [composerResetSeq, setComposerResetSeq] = useState(0);
   const [draftInsert, setDraftInsert] = useState<{ text: string; seq: number } | null>(null);
   const [folderQuery, setFolderQuery] = useState('');
@@ -289,61 +294,58 @@ export function NewChatPage({
     mcpMode,
   });
   const modelGroups = [...new Set(agentModels?.models.map((m) => m.group))];
+  const quotaEntries = (['agy', 'claude'] as const)
+    .map((a) => ({ agent: a, data: quota?.[a] ?? null }))
+    .filter((entry): entry is { agent: 'agy' | 'claude'; data: NonNullable<QuotaResponse['agy']> } =>
+      hasChatQuota(entry.agent, entry.data),
+    );
+  const activeUsageQuota = usageAgent && quota ? quota[usageAgent] : null;
 
   return (
     <div className="h-full flex flex-col bg-[#0a0a0b] safe-top">
       <header className="relative z-20 flex items-center justify-between gap-2 px-3.5 pt-3 pb-2.5 border-b border-white/[0.06] bg-[#111113]/90 backdrop-blur-md">
-        <div className="flex items-center gap-1.5 shrink-0">
-          <button
-            type="button"
-            onClick={onOpenDrawer}
-            aria-label="Open chats"
-            className="relative shrink-0 rounded-xl active:scale-95 transition-transform"
-          >
-            <HelmMark className="w-7 h-7 text-zinc-400" />
-            {unreadCount > 0 && (
-              <span
-                aria-label={`${unreadCount} unread chats`}
-                className="absolute -top-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-zinc-200 ring-2 ring-[#111113]"
-              />
-            )}
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setComposerResetSeq((s) => s + 1);
-              setDraftInsert(null);
-              setActiveSheet(null);
-              onNewChat?.();
-            }}
-            aria-label="New chat"
-            title="New chat"
-            className="w-8 h-8 flex items-center justify-center rounded-full text-zinc-300 hover:text-white hover:bg-white/[0.06] active:scale-95 transition-all shrink-0"
-          >
-            <Plus className="w-4 h-4 stroke-[2.25]" />
-          </button>
-        </div>
+        <button
+          type="button"
+          onClick={onOpenDrawer}
+          aria-label="Open chats"
+          className="relative shrink-0 rounded-xl active:scale-95 transition-transform"
+        >
+          <HelmMark className="w-7 h-7 text-zinc-400" />
+          {unreadCount > 0 && (
+            <span
+              aria-label={`${unreadCount} unread chats`}
+              className="absolute -top-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-zinc-200 ring-2 ring-[#111113]"
+            />
+          )}
+        </button>
 
-        <div className="flex items-center gap-1.5 min-w-0">
-          <HomeQuotaBar quota={quota} />
-          <div className="flex items-center gap-0.5 shrink-0">
-            <button
-              type="button"
-              onClick={onRefresh}
-              aria-label="Refresh"
-              className="w-8 h-8 flex items-center justify-center rounded-full text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.06] active:scale-95 transition-all"
-            >
-              <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin text-zinc-300' : ''}`} />
-            </button>
-            <button
-              type="button"
-              onClick={onOpenSettings}
-              aria-label="Settings"
-              className="w-8 h-8 flex items-center justify-center rounded-full text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.06] active:scale-95 transition-all"
-            >
-              <Settings className="w-4 h-4" />
-            </button>
-          </div>
+        <div className="flex items-center gap-0.5 shrink-0">
+          <button
+            type="button"
+            onClick={onRefresh}
+            aria-label="Refresh"
+            className="w-8 h-8 flex items-center justify-center rounded-full text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.06] active:scale-95 transition-all"
+          >
+            <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin text-zinc-300' : ''}`} />
+          </button>
+          <button
+            type="button"
+            onClick={onOpenSettings}
+            aria-label="Settings"
+            className="w-8 h-8 flex items-center justify-center rounded-full text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.06] active:scale-95 transition-all"
+          >
+            <Settings className="w-4 h-4" />
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveSheet('menu')}
+            aria-label="More options"
+            aria-haspopup="dialog"
+            aria-expanded={activeSheet === 'menu'}
+            className="w-8 h-8 flex items-center justify-center rounded-full text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.06] active:scale-95 transition-all"
+          >
+            <MoreVertical className="w-4 h-4" />
+          </button>
         </div>
       </header>
 
@@ -363,6 +365,12 @@ export function NewChatPage({
         disabled={creating}
         draftInsert={draftInsert}
         resetSeq={composerResetSeq}
+        onNewChat={() => {
+          setComposerResetSeq((s) => s + 1);
+          setDraftInsert(null);
+          setActiveSheet(null);
+          onNewChat?.();
+        }}
         onSend={handleSend}
         onStop={() => {}}
         footer={
@@ -669,6 +677,45 @@ export function NewChatPage({
         insertOnly
         onSelectCommand={(command) => handleSelectCommand(command)}
       />
+
+      <BottomSheet
+        open={activeSheet === 'menu'}
+        onClose={() => setActiveSheet(null)}
+        title="Usage"
+      >
+        {quotaEntries.length > 0 ? (
+          <div className="-mx-5 -my-4 divide-y divide-white/[0.04]">
+            {quotaEntries.map((entry) => (
+              <button
+                key={entry.agent}
+                type="button"
+                onClick={() => {
+                  setActiveSheet(null);
+                  setUsageAgent(entry.agent);
+                }}
+                className="w-full min-h-[52px] flex items-center gap-3.5 px-5 py-3 text-left text-[15px] text-zinc-100 hover:bg-white/[0.04] active:bg-white/[0.07] transition-colors"
+              >
+                <ChatQuotaSummary
+                  agent={entry.agent}
+                  data={entry.data}
+                  label={agentMeta(entry.agent).label}
+                />
+              </button>
+            ))}
+          </div>
+        ) : (
+          <p className="text-sm text-zinc-400 py-2">No usage data available.</p>
+        )}
+      </BottomSheet>
+
+      {usageAgent && activeUsageQuota && hasChatQuota(usageAgent, activeUsageQuota) && (
+        <QuotaDetailsSheet
+          open
+          onClose={() => setUsageAgent(null)}
+          agent={usageAgent}
+          data={activeUsageQuota}
+        />
+      )}
     </div>
   );
 }

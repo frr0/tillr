@@ -320,7 +320,15 @@ function pctLabel(value: number | null): string {
 }
 
 /** Compact "5h 80% - 7d 60%" summary plus the rings, for the chat overflow menu. */
-export function ChatQuotaSummary({ agent, data }: { agent: AgentType; data: AgentQuota }) {
+export function ChatQuotaSummary({
+  agent,
+  data,
+  label = 'Usage',
+}: {
+  agent: AgentType;
+  data: AgentQuota;
+  label?: string;
+}) {
   return (
     <span className="flex items-center gap-3 min-w-0">
       <DualQuotaRing
@@ -329,7 +337,7 @@ export function ChatQuotaSummary({ agent, data }: { agent: AgentType; data: Agen
         agent={agent}
       />
       <span className="min-w-0">
-        <span className="block text-sm font-medium text-zinc-100">Usage</span>
+        <span className="block text-sm font-medium text-zinc-100">{label}</span>
         <span className="block text-xs text-zinc-400 font-mono truncate">
           5h {pctLabel(data.fiveHourRemaining)} · 7d {pctLabel(data.weeklyRemaining)}
         </span>
