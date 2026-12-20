@@ -1899,27 +1899,6 @@ fn draw_session_header(app: &mut HelmApp, ui: &mut Ui) {
                 }
 
                 draw_terminal_toggle_button(app, ui);
-
-                let pal_resp = egui::Frame::new()
-                    .fill(theme::BG_SURFACE)
-                    .stroke(Stroke::new(1.0_f32, theme::BORDER))
-                    .corner_radius(CornerRadius::same(8))
-                    .inner_margin(Margin::symmetric(10, 4))
-                    .show(ui, |ui| {
-                        ui.label(
-                            RichText::new("Ctrl+K  Palette")
-                                .size(11.5)
-                                .color(theme::TEXT_MUTED),
-                        );
-                    })
-                    .response
-                    .interact(Sense::click());
-                if pal_resp.hovered() {
-                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                }
-                if pal_resp.clicked() {
-                    app.open_command_palette();
-                }
             });
         }
     });
@@ -4637,6 +4616,48 @@ fn draw_status_bar(app: &mut HelmApp, ui: &mut Ui) {
                 app.modal = Some(Modal::Help);
             }
 
+            let pal_id = ui.id().with("status_bar_palette_btn");
+            let pal_hovered = ui
+                .ctx()
+                .data(|d| d.get_temp::<bool>(pal_id))
+                .unwrap_or(false);
+            let pal_resp = egui::Frame::new()
+                .fill(if pal_hovered {
+                    theme::BG_ELEVATED
+                } else {
+                    theme::BG_SURFACE
+                })
+                .stroke(Stroke::new(
+                    1.0_f32,
+                    if pal_hovered {
+                        theme::BORDER_STRONG
+                    } else {
+                        theme::BORDER
+                    },
+                ))
+                .corner_radius(CornerRadius::same(theme::RADIUS_PILL))
+                .inner_margin(Margin::symmetric(8, 2))
+                .show(ui, |ui| {
+                    ui.label(RichText::new("Ctrl+K Palette").size(10.8).color(
+                        if pal_hovered {
+                            theme::TEXT_PRIMARY
+                        } else {
+                            theme::TEXT_MUTED
+                        },
+                    ));
+                })
+                .response
+                .interact(Sense::click())
+                .on_hover_text("Open Command Palette (Ctrl+K / Ctrl+P)");
+            ui.ctx()
+                .data_mut(|d| d.insert_temp(pal_id, pal_resp.hovered()));
+            if pal_resp.hovered() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            }
+            if pal_resp.clicked() {
+                app.open_command_palette();
+            }
+
             // Global Subscriptions Quota Quick Strip (5h/7d for all plans; clickable -> QuotaDetail)
             if let Some(ref q) = app.quota {
                 let fmt =
@@ -4692,6 +4713,64 @@ fn draw_status_bar(app: &mut HelmApp, ui: &mut Ui) {
             }
         });
     });
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct AgentCardStyle {
+    fill: Color32,
+    stroke_width: f32,
+    stroke_color: Color32,
+    icon_color: Color32,
+    title_color: Color32,
+    subtitle_color: Color32,
+    show_selected_badge: bool,
+}
+
+fn agent_card_style(accent: Color32, bg: Color32, selected: bool, hovered: bool) -> AgentCardStyle {
+    if selected {
+        AgentCardStyle {
+            fill: bg,
+            stroke_width: 2.0,
+            stroke_color: accent,
+            icon_color: accent,
+            title_color: accent,
+            subtitle_color: theme::TEXT_BODY,
+            show_selected_badge: true,
+        }
+    } else if hovered {
+        AgentCardStyle {
+            fill: theme::BG_SURFACE,
+            stroke_width: 1.0,
+            stroke_color: theme::BORDER_STRONG,
+            icon_color: theme::TEXT_BODY,
+            title_color: theme::TEXT_BODY,
+            subtitle_color: theme::TEXT_MUTED,
+            show_selected_badge: false,
+        }
+    } else {
+        AgentCardStyle {
+            fill: theme::BG_BASE,
+            stroke_width: 1.0,
+            stroke_color: theme::BORDER,
+            icon_color: theme::TEXT_DIM,
+            title_color: theme::TEXT_MUTED,
+            subtitle_color: theme::TEXT_DIM,
+            show_selected_badge: false,
+        }
+    }
+}
+
+fn agent_grid_rows(agents: &[AgentType]) -> Vec<Vec<AgentType>> {
+    agents.chunks(2).map(|c| c.to_vec()).collect()
+}
+
+fn agent_meta(ag: AgentType) -> (&'static str, &'static str, Color32, Color32) {
+    match ag {
+        AgentType::Agy => ("agy", "Antigravity CLI", theme::AGY, theme::AGY_BG),
+        AgentType::Claude => ("claude", "Claude Code", theme::CLAUDE, theme::CLAUDE_BG),
+        AgentType::Opencode => ("opencode", "OpenCode", theme::OPENCODE, theme::OPENCODE_BG),
+        AgentType::Codex => ("codex", "OpenAI Codex", theme::CODEX, theme::CODEX_BG),
+    }
 }
 
 fn draw_modal_backdrop(ctx: &egui::Context) -> bool {
@@ -4797,9 +4876,9 @@ fn draw_modals(app: &mut HelmApp, ctx: &egui::Context) {
                 .resizable(false)
                 .order(egui::Order::Foreground)
                 .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-                .default_width(490.0)
-                .min_width(490.0)
-                .max_width(490.0)
+                .default_width(520.0)
+                .min_width(520.0)
+                .max_width(520.0)
                 .frame(modal_frame())
                 .show(ctx, |ui| {
                     // Header
@@ -4848,167 +4927,214 @@ fn draw_modals(app: &mut HelmApp, ctx: &egui::Context) {
                                 .show(ui, |ui| {
                                     ui.set_width(ui.available_width());
 
-                                    // Agent Segmented Cards
-                                    ui.columns(AGENT_ORDER.len(), |cols| {
-                                        for (idx, (ag, name, desc, accent, bg)) in [
-                                            (
-                                                AgentType::Agy,
-                                                "agy",
-                                                "Antigravity CLI",
-                                                theme::AGY,
-                                                theme::AGY_BG,
-                                            ),
-                                            (
-                                                AgentType::Claude,
-                                                "claude",
-                                                "Claude Code",
-                                                theme::CLAUDE,
-                                                theme::CLAUDE_BG,
-                                            ),
-                                            (
-                                                AgentType::Opencode,
-                                                "opencode",
-                                                "OpenCode",
-                                                theme::OPENCODE,
-                                                theme::OPENCODE_BG,
-                                            ),
-                                            (
-                                                AgentType::Codex,
-                                                "codex",
-                                                "OpenAI Codex",
-                                                theme::CODEX,
-                                                theme::CODEX_BG,
-                                            ),
-                                        ]
-                                        .into_iter()
-                                        .enumerate()
-                                        {
-                                            let sel = m.agent == ag;
-                                            let resp = egui::Frame::new()
-                                                .fill(if sel { bg } else { theme::BG_BASE })
-                                                .stroke(Stroke::new(
-                                                    if sel { 1.5_f32 } else { 1.0_f32 },
-                                                    if sel { accent } else { theme::BORDER },
-                                                ))
-                                                .corner_radius(CornerRadius::same(theme::RADIUS_MD))
-                                                .inner_margin(Margin::symmetric(12, 9))
-                                                .show(&mut cols[idx], |ui| {
-                                                    ui.set_width(ui.available_width());
-                                                    ui.horizontal(|ui| {
-                                                        ui.spacing_mut().item_spacing.x = 7.0;
-                                                        icons::draw_icon(
-                                                            ui,
-                                                            9.0,
-                                                            if sel { accent } else { theme::TEXT_DIM },
-                                                            icons::paint_dot,
-                                                        );
+                                    // Agent 2x2 Subscription Cards
+                                    let rows = agent_grid_rows(&AGENT_ORDER);
+                                    let card_min_h = if app.quota.is_some() { 76.0 } else { 48.0 };
+                                    for (row_idx, row_agents) in rows.iter().enumerate() {
+                                        if row_idx > 0 {
+                                            ui.add_space(8.0);
+                                        }
+                                        ui.columns(2, |cols| {
+                                            for (col_idx, ag) in row_agents.iter().copied().enumerate()
+                                            {
+                                                let (name, desc, accent, bg) = agent_meta(ag);
+                                                let sel = m.agent == ag;
+                                                let hover_id = cols[col_idx]
+                                                    .id()
+                                                    .with(("new_chat_agent_card_hover", ag as u8));
+                                                let hovered = cols[col_idx]
+                                                    .ctx()
+                                                    .data(|d| d.get_temp::<bool>(hover_id))
+                                                    .unwrap_or(false);
+                                                let style =
+                                                    agent_card_style(accent, bg, sel, hovered);
+
+                                                let resp = egui::Frame::new()
+                                                    .fill(style.fill)
+                                                    .stroke(Stroke::new(
+                                                        style.stroke_width,
+                                                        style.stroke_color,
+                                                    ))
+                                                    .corner_radius(CornerRadius::same(
+                                                        theme::RADIUS_BOX,
+                                                    ))
+                                                    .inner_margin(Margin::symmetric(12, 10))
+                                                    .show(&mut cols[col_idx], |ui| {
+                                                        ui.set_width(ui.available_width());
+                                                        ui.set_min_height(card_min_h);
+                                                        ui.horizontal(|ui| {
+                                                            ui.spacing_mut().item_spacing.x = 7.0;
+                                                            icons::draw_icon(
+                                                                ui,
+                                                                15.0,
+                                                                style.icon_color,
+                                                                |p, r, c| {
+                                                                    icons::paint_agent_logo(
+                                                                        ag, p, r, c,
+                                                                    )
+                                                                },
+                                                            );
+                                                            ui.label(
+                                                                RichText::new(name)
+                                                                    .size(13.5)
+                                                                    .strong()
+                                                                    .color(style.title_color),
+                                                            );
+                                                            if style.show_selected_badge {
+                                                                ui.with_layout(
+                                                                    Layout::right_to_left(
+                                                                        Align::Center,
+                                                                    ),
+                                                                    |ui| {
+                                                                        egui::Frame::new()
+                                                                            .fill(accent)
+                                                                            .corner_radius(
+                                                                                CornerRadius::same(
+                                                                                    theme::RADIUS_PILL,
+                                                                                ),
+                                                                            )
+                                                                            .inner_margin(
+                                                                                Margin::symmetric(
+                                                                                    7, 2,
+                                                                                ),
+                                                                            )
+                                                                            .show(ui, |ui| {
+                                                                                ui.label(
+                                                                                    RichText::new(
+                                                                                        "✓ Selected",
+                                                                                    )
+                                                                                    .size(10.0)
+                                                                                    .strong()
+                                                                                    .color(
+                                                                                        theme::BG_BASE,
+                                                                                    ),
+                                                                                );
+                                                                            });
+                                                                    },
+                                                                );
+                                                            }
+                                                        });
+                                                        ui.add_space(2.0);
                                                         ui.label(
-                                                            RichText::new(name)
-                                                                .size(13.5)
-                                                                .strong()
-                                                                .color(if sel {
-                                                                    accent
-                                                                } else {
-                                                                    theme::TEXT_BODY
-                                                                }),
+                                                            RichText::new(desc)
+                                                                .size(11.0)
+                                                                .color(style.subtitle_color),
                                                         );
-                                                    });
-                                                    ui.label(
-                                                        RichText::new(desc)
-                                                            .size(11.0)
-                                                            .color(theme::TEXT_DIM),
-                                                    );
-                                                    if let Some(ref q) = app.quota {
-                                                        let fmt = |v: Option<f64>| {
-                                                            v.map(|x| format!("{x:.0}%"))
-                                                                .unwrap_or_else(|| "--".into())
-                                                        };
-                                                        ui.add_space(4.0);
-                                                        match ag {
-                                                            AgentType::Agy => {
-                                                                ui.horizontal(|ui| {
-                                                                    ui.spacing_mut().item_spacing.x = 4.0;
-                                                                    ui.label(
-                                                                        RichText::new("Gemini")
-                                                                            .size(10.5)
-                                                                            .color(theme::TEXT_MUTED),
-                                                                    );
-                                                                    ui.label(
-                                                                        RichText::new(format!(
-                                                                            "{} / {}",
-                                                                            fmt(q.agy.five_hour_remaining),
-                                                                            fmt(q.agy.weekly_remaining)
-                                                                        ))
-                                                                        .size(10.5)
-                                                                        .strong()
-                                                                        .color(theme::quota_color(
-                                                                            q.agy.five_hour_remaining,
-                                                                        )),
-                                                                    );
-                                                                });
-                                                                if let Some(ref sec) = q.agy.secondary {
+                                                        if let Some(ref q) = app.quota {
+                                                            let fmt = |v: Option<f64>| {
+                                                                v.map(|x| format!("{x:.0}%"))
+                                                                    .unwrap_or_else(|| "--".into())
+                                                            };
+                                                            ui.add_space(5.0);
+                                                            match ag {
+                                                                AgentType::Agy => {
                                                                     ui.horizontal(|ui| {
-                                                                        ui.spacing_mut().item_spacing.x = 4.0;
+                                                                        ui.spacing_mut()
+                                                                            .item_spacing
+                                                                            .x = 4.0;
                                                                         ui.label(
-                                                                            RichText::new("Claude (Pro)")
+                                                                            RichText::new("Gemini")
                                                                                 .size(10.5)
-                                                                                .color(theme::TEXT_MUTED),
+                                                                                .color(
+                                                                                    theme::TEXT_MUTED,
+                                                                                ),
                                                                         );
                                                                         ui.label(
                                                                             RichText::new(format!(
                                                                                 "{} / {}",
-                                                                                fmt(sec.five_hour_remaining),
-                                                                                fmt(sec.weekly_remaining)
+                                                                                fmt(q.agy.five_hour_remaining),
+                                                                                fmt(q.agy.weekly_remaining)
                                                                             ))
                                                                             .size(10.5)
                                                                             .strong()
                                                                             .color(theme::quota_color(
-                                                                                sec.five_hour_remaining,
+                                                                                q.agy.five_hour_remaining,
                                                                             )),
                                                                         );
                                                                     });
+                                                                    if let Some(ref sec) =
+                                                                        q.agy.secondary
+                                                                    {
+                                                                        ui.horizontal(|ui| {
+                                                                            ui.spacing_mut()
+                                                                                .item_spacing
+                                                                                .x = 4.0;
+                                                                            ui.label(
+                                                                                RichText::new(
+                                                                                    "Claude (Pro)",
+                                                                                )
+                                                                                .size(10.5)
+                                                                                .color(
+                                                                                    theme::TEXT_MUTED,
+                                                                                ),
+                                                                            );
+                                                                            ui.label(
+                                                                                RichText::new(format!(
+                                                                                    "{} / {}",
+                                                                                    fmt(sec.five_hour_remaining),
+                                                                                    fmt(sec.weekly_remaining)
+                                                                                ))
+                                                                                .size(10.5)
+                                                                                .strong()
+                                                                                .color(
+                                                                                    theme::quota_color(
+                                                                                        sec.five_hour_remaining,
+                                                                                    ),
+                                                                                ),
+                                                                            );
+                                                                        });
+                                                                    }
                                                                 }
-                                                            }
-                                                            AgentType::Claude => {
-                                                                ui.horizontal(|ui| {
-                                                                    ui.spacing_mut().item_spacing.x = 4.0;
-                                                                    ui.label(
-                                                                        RichText::new("5h / 7d")
+                                                                AgentType::Claude => {
+                                                                    ui.horizontal(|ui| {
+                                                                        ui.spacing_mut()
+                                                                            .item_spacing
+                                                                            .x = 4.0;
+                                                                        ui.label(
+                                                                            RichText::new("5h / 7d")
+                                                                                .size(10.5)
+                                                                                .color(
+                                                                                    theme::TEXT_MUTED,
+                                                                                ),
+                                                                        );
+                                                                        ui.label(
+                                                                            RichText::new(format!(
+                                                                                "{} / {}",
+                                                                                fmt(q.claude.five_hour_remaining),
+                                                                                fmt(q.claude.weekly_remaining)
+                                                                            ))
                                                                             .size(10.5)
-                                                                            .color(theme::TEXT_MUTED),
-                                                                    );
-                                                                    ui.label(
-                                                                        RichText::new(format!(
-                                                                            "{} / {}",
-                                                                            fmt(q.claude.five_hour_remaining),
-                                                                            fmt(q.claude.weekly_remaining)
-                                                                        ))
-                                                                        .size(10.5)
-                                                                        .strong()
-                                                                        .color(theme::quota_color(
-                                                                            q.claude.five_hour_remaining,
-                                                                        )),
-                                                                    );
-                                                                });
+                                                                            .strong()
+                                                                            .color(
+                                                                                theme::quota_color(
+                                                                                    q.claude.five_hour_remaining,
+                                                                                ),
+                                                                            ),
+                                                                        );
+                                                                    });
+                                                                }
+                                                                // No quota is reported for OpenCode or Codex.
+                                                                AgentType::Opencode
+                                                                | AgentType::Codex => {}
                                                             }
-                                                            // No quota is reported for OpenCode or Codex.
-                                                            AgentType::Opencode
-                                                            | AgentType::Codex => {}
                                                         }
-                                                    }
-                                                })
-                                                .response
-                                                .interact(Sense::click());
-                                            if resp.hovered() {
-                                                cols[idx]
-                                                    .ctx()
-                                                    .set_cursor_icon(egui::CursorIcon::PointingHand);
+                                                    })
+                                                    .response
+                                                    .interact(Sense::click());
+                                                cols[col_idx].ctx().data_mut(|d| {
+                                                    d.insert_temp(hover_id, resp.hovered())
+                                                });
+                                                if resp.hovered() {
+                                                    cols[col_idx].ctx().set_cursor_icon(
+                                                        egui::CursorIcon::PointingHand,
+                                                    );
+                                                }
+                                                if resp.clicked() {
+                                                    m.agent = ag;
+                                                }
                                             }
-                                            if resp.clicked() {
-                                                m.agent = ag;
-                                            }
-                                        }
-                                    });
+                                        });
+                                    }
 
                                     // Unified launch options & extensions card (both agy & claude)
                                     ui.add_space(10.0);
@@ -10761,5 +10887,49 @@ mod tests {
             vec![vec![0], vec![1], vec![2]]
         );
         assert!(pack_chip_rows(&[], 200.0, 5.0).is_empty());
+    }
+
+    #[test]
+    fn agent_grid_rows_chunks_all_agents_into_two_by_two() {
+        let rows = agent_grid_rows(&AGENT_ORDER);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].len(), 2);
+        assert_eq!(rows[1].len(), 2);
+        let flat: Vec<AgentType> = rows.into_iter().flatten().collect();
+        assert_eq!(flat, AGENT_ORDER);
+    }
+
+    #[test]
+    fn agent_card_style_distinguishes_selected_hovered_and_idle() {
+        let sel = agent_card_style(theme::AGY, theme::AGY_BG, true, false);
+        assert_eq!(sel.fill, theme::AGY_BG);
+        assert_eq!(sel.stroke_width, 2.0);
+        assert_eq!(sel.stroke_color, theme::AGY);
+        assert_eq!(sel.title_color, theme::AGY);
+        assert_eq!(sel.subtitle_color, theme::TEXT_BODY);
+        assert!(sel.show_selected_badge);
+
+        let hov = agent_card_style(theme::AGY, theme::AGY_BG, false, true);
+        assert_eq!(hov.fill, theme::BG_SURFACE);
+        assert_eq!(hov.stroke_width, 1.0);
+        assert_eq!(hov.stroke_color, theme::BORDER_STRONG);
+        assert!(!hov.show_selected_badge);
+
+        let idle = agent_card_style(theme::AGY, theme::AGY_BG, false, false);
+        assert_eq!(idle.fill, theme::BG_BASE);
+        assert_eq!(idle.stroke_width, 1.0);
+        assert_eq!(idle.stroke_color, theme::BORDER);
+        assert_eq!(idle.title_color, theme::TEXT_MUTED);
+        assert_eq!(idle.subtitle_color, theme::TEXT_DIM);
+        assert!(!idle.show_selected_badge);
+    }
+
+    #[test]
+    fn agent_meta_covers_all_agents_in_order() {
+        for ag in AGENT_ORDER {
+            let (name, desc, _, _) = agent_meta(ag);
+            assert!(!name.is_empty());
+            assert!(!desc.is_empty());
+        }
     }
 }
