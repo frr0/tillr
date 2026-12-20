@@ -75,6 +75,8 @@ pub struct LaunchOptions {
     pub effort: Option<EffortLevel>,
     pub disable_skills: bool,
     pub safe_mode: bool,
+    /// Claude only. One-shot: reset after each new chat and never remembered (uses browser logins).
+    pub chrome: bool,
     pub mcp_mode: McpSelectionMode,
     pub permission_mode: Option<ClaudePermissionMode>,
     pub agy_model: Option<String>,
@@ -94,6 +96,7 @@ impl Default for LaunchOptions {
             effort: None,
             disable_skills: false,
             safe_mode: false,
+            chrome: false,
             mcp_mode: McpSelectionMode::Default,
             permission_mode: None,
             agy_model: None,
@@ -1295,6 +1298,8 @@ impl HelmApp {
             effort: None,
             disable_skills: None,
             safe_mode: None,
+            // Reopening keeps the daemon's stored Chrome value.
+            chrome: None,
             enabled_mcps: None,
         };
         self.rt.spawn(async move {
@@ -1342,6 +1347,7 @@ impl HelmApp {
             } else {
                 None
             },
+            chrome: (self.launch_opts.chrome && agent == AgentType::Claude).then_some(true),
             enabled_mcps: self.launch_opts.to_enabled_mcps(),
         }
     }
@@ -1381,6 +1387,7 @@ impl HelmApp {
         let tx = self.action_tx.clone();
         let repaint = self.repaint_ctx.clone();
         let req = self.build_create_session_request(agent, cwd, permission_mode);
+        self.launch_opts.chrome = false;
         self.rt.spawn(async move {
             let res = client.create_session(&req).await.map_err(|e| e.to_string());
             Self::send_action(
@@ -3612,6 +3619,37 @@ mod tests {
         assert_eq!(req.disable_skills, Some(true));
         assert_eq!(req.enabled_mcps, Some(Vec::new()));
         assert!(app.should_auto_fetch_extensions(AgentType::Opencode));
+    }
+
+    #[tokio::test]
+    async fn launch_chrome_is_sent_only_for_claude_when_on_and_reset_after_create() {
+        let cfg = crate::config::AppConfig {
+            base_url: "http://127.0.0.1:7890".into(),
+            auth_token: "test".into(),
+            projects_root: None,
+        };
+        let client = DaemonClient::new(&cfg).unwrap();
+        let mut app = HelmApp::new(
+            tokio::runtime::Handle::current(),
+            client,
+            "/tmp".into(),
+            None,
+            None,
+        );
+        let off = app.build_create_session_request(AgentType::Claude, "/tmp".into(), None);
+        assert_eq!(off.chrome, None);
+        app.launch_opts.chrome = true;
+        let on = app.build_create_session_request(AgentType::Claude, "/tmp".into(), None);
+        assert_eq!(on.chrome, Some(true));
+        assert_eq!(
+            serde_json::to_value(&on).unwrap()["chrome"],
+            serde_json::json!(true)
+        );
+        let agy = app.build_create_session_request(AgentType::Agy, "/tmp".into(), None);
+        assert_eq!(agy.chrome, None);
+        assert!(serde_json::to_value(&agy).unwrap().get("chrome").is_none());
+        app.create_new_session(AgentType::Claude, "/tmp".into(), None);
+        assert!(!app.launch_opts.chrome);
     }
 
     #[test]

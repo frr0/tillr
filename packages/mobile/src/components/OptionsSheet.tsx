@@ -40,7 +40,7 @@ export function derivePreset(opts: {
 }
 
 export interface OptionsContentProps {
-  /** 'new' shows Claude Permission mode; 'active' shows Claude Chrome. */
+  /** 'new' also shows Claude Permission mode; Chrome shows for Claude in both modes. */
   mode: 'new' | 'active';
   agent: AgentType;
   /** True while a turn is running or a session mutation is in flight. */
@@ -183,7 +183,7 @@ export function OptionsContent({
   const isOpencode = agent === 'opencode';
   const skillsEnabled = !disableSkills;
   const effortText = effortLabel(effort);
-  const showChrome = mode === 'active' && agent === 'claude' && Boolean(onToggleChrome);
+  const showChrome = agent === 'claude' && Boolean(onToggleChrome);
   const showPermissionMode =
     mode === 'new' && agent === 'claude' && Boolean(onSelectPermissionMode);
 
@@ -578,7 +578,7 @@ export function OptionsSheet({
     subtitle ??
     (contentProps.mode === 'new'
       ? contentProps.agent === 'claude'
-        ? 'Preset, tools, MCPs, and Claude permissions'
+        ? 'Preset, tools, Chrome, MCPs, and Claude permissions'
         : contentProps.agent === 'opencode'
           ? 'Skills and MCPs'
           : 'Preset, effort, tools, and MCPs'
