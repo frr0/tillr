@@ -6,6 +6,7 @@ import { ClaudeAdapter } from './adapters/claudeAdapter.js';
 import { OpencodeAdapter } from './adapters/opencodeAdapter.js';
 import { ModelService } from './models.js';
 import { ChromeChatStore } from './chromeChats.js';
+import { HelmChatRegistry } from './helmChats.js';
 import { SessionManager } from './sessions/sessionManager.js';
 import { SystemMonitor } from './systemMonitor.js';
 import { buildServer } from './server.js';
@@ -29,6 +30,7 @@ async function main() {
       projectsRoot: config.projectsRoot,
       generalDir: config.generalDir,
       chromeStore: new ChromeChatStore(),
+      helmChats: new HelmChatRegistry(),
     },
   );
 
