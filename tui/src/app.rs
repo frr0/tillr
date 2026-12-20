@@ -8,6 +8,7 @@ use crate::commands::{
 };
 use crate::popup::{ItemKind, Popup, PopupItem, PopupOutcome};
 use crate::protocol::*;
+use crate::settings::{self, InputKind, InputModal, InputOutcome, InputSubmit, SettingsData};
 use chrono::Utc;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::layout::{Position, Rect};
@@ -218,6 +219,8 @@ pub enum PopupKind {
     Handoff,
     Options,
     Extensions,
+    Quota,
+    Settings,
 }
 
 #[derive(Debug, Clone)]
@@ -234,6 +237,13 @@ pub enum Modal {
     SystemDetail,
     Help,
     Handoff(crate::handoff::HandoffModal),
+    Input(InputModal),
+}
+
+#[derive(Debug)]
+pub enum SettingsMutation {
+    Energy(Box<SystemMetricsResponse>),
+    Keys(ProviderKeysResponse),
 }
 
 #[derive(Debug)]
@@ -243,6 +253,12 @@ pub enum AppAction {
     ConversationsLoaded(Result<Vec<ConversationSummary>, String>),
     QuotaLoaded(Result<QuotaResponse, String>),
     SystemLoaded(Result<SystemMetricsResponse, String>),
+    ProviderKeysLoaded(Result<ProviderKeysResponse, String>),
+    /// Result of a settings mutation (energy edit/reset, provider key set/clear).
+    SettingsMutated {
+        id: u64,
+        result: Result<SettingsMutation, String>,
+    },
     HistoryLoaded {
         req_id: u64,
         result: Result<Vec<ChatMessage>, String>,
@@ -343,6 +359,10 @@ pub struct App {
 
     pub quota: Option<QuotaResponse>,
     pub system: Option<SystemMetricsResponse>,
+    pub provider_keys: Option<Vec<ProviderKeyInfo>>,
+    /// Id of the in-flight settings mutation, if any (one at a time).
+    settings_pending: Option<u64>,
+    settings_req_counter: u64,
     pub spinner_tick: usize,
     pub unread_notifications: Vec<NotificationItem>,
     pub terminal_focused: bool,
@@ -402,6 +422,9 @@ impl App {
             layout: LayoutAreas::default(),
             quota: None,
             system: None,
+            provider_keys: None,
+            settings_pending: None,
+            settings_req_counter: 0,
             spinner_tick: 0,
             unread_notifications: Vec::new(),
             terminal_focused: true,
@@ -1089,6 +1112,10 @@ impl App {
                 .push_str(&text.replace("\r\n", "\n").replace('\r', "\n"));
             return;
         }
+        if let Some(Modal::Input(m)) = self.modal.as_mut() {
+            m.push_str(&text);
+            return;
+        }
         if self.modal.is_some() {
             return;
         }
@@ -1339,6 +1366,8 @@ impl App {
             HelmCommand::Help => self.modal = Some(Modal::Help),
             HelmCommand::Cancel => self.cancel_active_turn(),
             HelmCommand::Quit => self.should_quit = true,
+            HelmCommand::Quota => self.open_quota_popup(),
+            HelmCommand::Settings => self.open_settings_popup(),
             HelmCommand::System => {
                 self.fetch_system();
                 self.modal = Some(Modal::SystemDetail);
@@ -1586,6 +1615,231 @@ impl App {
         });
     }
 
+    fn popup_kind_open(&self, kind: PopupKind) -> bool {
+        matches!(&self.modal, Some(Modal::Popup(st)) if st.kind == kind)
+    }
+
+    pub fn open_quota_popup(&mut self) {
+        self.modal = Some(Modal::Popup(PopupState {
+            kind: PopupKind::Quota,
+            popup: settings::quota_popup(self.quota.as_ref()),
+        }));
+        self.fetch_quota(false);
+    }
+
+    fn refresh_quota_popup(&mut self) {
+        let popup = settings::quota_popup(self.quota.as_ref());
+        self.replace_popup(PopupKind::Quota, popup);
+    }
+
+    /// Swaps the content of an open popup of `kind`, keeping its position.
+    fn replace_popup(&mut self, kind: PopupKind, mut popup: Popup) {
+        if let Some(Modal::Popup(st)) = &mut self.modal
+            && st.kind == kind
+        {
+            let (path, sel) = st.popup.position();
+            popup.restore(path, sel);
+            st.popup = popup;
+        }
+    }
+
+    fn build_settings_popup(&self) -> Popup {
+        settings::settings_popup(&SettingsData {
+            system: self.system.as_ref(),
+            online: self.daemon_online,
+            url: self.client.base_url(),
+            projects_root: self.projects_root.as_deref(),
+            unread: self.unread_notifications.len(),
+            keys: self.provider_keys.as_deref(),
+        })
+    }
+
+    pub fn open_settings_popup(&mut self) {
+        self.modal = Some(Modal::Popup(PopupState {
+            kind: PopupKind::Settings,
+            popup: self.build_settings_popup(),
+        }));
+        self.fetch_system();
+        self.fetch_health();
+        self.fetch_provider_keys();
+    }
+
+    fn refresh_settings_popup(&mut self) {
+        let popup = self.build_settings_popup();
+        self.replace_popup(PopupKind::Settings, popup);
+    }
+
+    fn fetch_provider_keys(&self) {
+        let client = self.client.clone();
+        let tx = self.action_tx.clone();
+        tokio::spawn(async move {
+            let res = client.get_provider_keys().await.map_err(|e| e.to_string());
+            let _ = tx.send(AppAction::ProviderKeysLoaded(res));
+        });
+    }
+
+    /// Reopens the settings popup at a saved position.
+    fn show_settings_at(&mut self, back: (Vec<usize>, usize)) {
+        let mut popup = self.build_settings_popup();
+        popup.restore(back.0, back.1);
+        self.modal = Some(Modal::Popup(PopupState {
+            kind: PopupKind::Settings,
+            popup,
+        }));
+    }
+
+    fn settings_position(&self) -> (Vec<usize>, usize) {
+        match &self.modal {
+            Some(Modal::Popup(st)) => st.popup.position(),
+            _ => (Vec::new(), 0),
+        }
+    }
+
+    fn run_settings_action(&mut self, id: &str) {
+        let back = self.settings_position();
+        match id {
+            "energy:price" | "energy:watts" => {
+                let Some(sys) = self.system.as_ref() else {
+                    return;
+                };
+                let (kind, initial) = if id == "energy:price" {
+                    (InputKind::Price, sys.energy.price_per_kwh.to_string())
+                } else {
+                    (InputKind::Watts, sys.power.overhead_watts.to_string())
+                };
+                self.modal = Some(Modal::Input(InputModal::new(kind, &initial, back)));
+            }
+            "conn:test" => {
+                self.status_banner = "Testing connection...".to_string();
+                self.fetch_health();
+            }
+            "notif:all" => {
+                self.mark_notifications_read(MarkNotificationsReadRequest {
+                    all: Some(true),
+                    ..Default::default()
+                });
+                self.status_banner = "All notifications marked read".to_string();
+                self.refresh_settings_popup();
+            }
+            _ => {
+                if let Some(scope) = id.strip_prefix("energy:reset:") {
+                    self.submit_energy(UpdateEnergySettingsRequest {
+                        reset: Some(scope.to_string()),
+                        ..Default::default()
+                    });
+                } else if let Some(agent) = id.strip_prefix("key:set:") {
+                    self.modal = Some(Modal::Input(InputModal::new(
+                        InputKind::ProviderKey(agent.to_string()),
+                        "",
+                        back,
+                    )));
+                } else if let Some(agent) = id.strip_prefix("key:clear:") {
+                    self.submit_key(agent.to_string(), None);
+                }
+            }
+        }
+    }
+
+    /// Reserves the single mutation slot; `None` (with a banner) when one is already running.
+    fn begin_settings_mutation(&mut self, banner: &str) -> Option<u64> {
+        if self.settings_pending.is_some() {
+            self.status_banner = "Wait for the previous settings change".to_string();
+            return None;
+        }
+        self.settings_req_counter += 1;
+        let id = self.settings_req_counter;
+        self.settings_pending = Some(id);
+        self.status_banner = banner.to_string();
+        Some(id)
+    }
+
+    fn submit_energy(&mut self, req: UpdateEnergySettingsRequest) -> Option<u64> {
+        let id = self.begin_settings_mutation("Updating energy settings...")?;
+        let client = self.client.clone();
+        let tx = self.action_tx.clone();
+        tokio::spawn(async move {
+            let result = client
+                .update_energy_settings(&req)
+                .await
+                .map(|m| SettingsMutation::Energy(Box::new(m)))
+                .map_err(|e| e.to_string());
+            let _ = tx.send(AppAction::SettingsMutated { id, result });
+        });
+        Some(id)
+    }
+
+    fn submit_key(&mut self, agent: String, key: Option<String>) -> Option<u64> {
+        let id = self.begin_settings_mutation("Updating provider key...")?;
+        let client = self.client.clone();
+        let tx = self.action_tx.clone();
+        tokio::spawn(async move {
+            let result = client
+                .set_provider_key(&agent, key)
+                .await
+                .map(SettingsMutation::Keys)
+                .map_err(|e| e.to_string());
+            let _ = tx.send(AppAction::SettingsMutated { id, result });
+        });
+        Some(id)
+    }
+
+    fn handle_input_key(&mut self, mut m: InputModal, key: KeyEvent) {
+        match m.handle_key(key) {
+            InputOutcome::Cancel => self.show_settings_at(m.back),
+            InputOutcome::Submit if m.req_id.is_some() || self.settings_pending.is_some() => {
+                self.status_banner = "Wait for the previous settings change".to_string();
+                self.modal = Some(Modal::Input(m));
+            }
+            InputOutcome::Submit => match m.validate() {
+                Ok(InputSubmit::Energy(req)) => {
+                    m.req_id = self.submit_energy(req);
+                    self.modal = Some(Modal::Input(m));
+                }
+                Ok(InputSubmit::Key { agent, key }) => {
+                    m.req_id = self.submit_key(agent, Some(key));
+                    self.modal = Some(Modal::Input(m));
+                }
+                Err(e) => {
+                    m.error = Some(e);
+                    self.modal = Some(Modal::Input(m));
+                }
+            },
+            InputOutcome::None => self.modal = Some(Modal::Input(m)),
+        }
+    }
+
+    fn finish_settings_mutation(&mut self, id: u64, result: Result<SettingsMutation, String>) {
+        if self.settings_pending != Some(id) {
+            return;
+        }
+        self.settings_pending = None;
+        // Only the input modal that issued this request may be closed or annotated by it.
+        let owns_modal = matches!(&self.modal, Some(Modal::Input(m)) if m.req_id == Some(id));
+        match result {
+            Ok(mutation) => {
+                match mutation {
+                    SettingsMutation::Energy(m) => self.system = Some(*m),
+                    SettingsMutation::Keys(k) => self.provider_keys = Some(k.keys),
+                }
+                self.status_banner = "Settings updated".to_string();
+                match self.modal.take() {
+                    Some(Modal::Input(m)) if owns_modal => self.show_settings_at(m.back),
+                    other => {
+                        self.modal = other;
+                        self.refresh_settings_popup();
+                    }
+                }
+            }
+            Err(err) => match &mut self.modal {
+                Some(Modal::Input(m)) if owns_modal => {
+                    m.req_id = None;
+                    m.error = Some(err);
+                }
+                _ => self.status_banner = format!("Settings error: {err}"),
+            },
+        }
+    }
+
     const CHATS_POPUP_LIMIT: usize = 50;
 
     fn run_popup_action(&mut self, kind: PopupKind, id: &str) {
@@ -1607,7 +1861,8 @@ impl App {
                 }
             }
             PopupKind::Options => self.run_options_action(id, true),
-            PopupKind::Extensions => {}
+            PopupKind::Extensions | PopupKind::Quota => {}
+            PopupKind::Settings => self.run_settings_action(id),
             PopupKind::Chats => {
                 if let Some(conv) = self.conversations.iter().find(|c| c.id == id).cloned() {
                     self.open_conversation(&conv);
@@ -1736,10 +1991,12 @@ impl App {
                 self.daemon_version = Some(h.version);
                 self.projects_root = Some(h.projects_root);
                 self.status_banner = format!("Connected to {}", self.client.base_url());
+                self.refresh_settings_popup();
             }
             AppAction::HealthLoaded(Err(err)) => {
                 self.daemon_online = false;
                 self.status_banner = format!("Daemon unreachable: {err}");
+                self.refresh_settings_popup();
             }
             AppAction::ProjectsLoaded(Ok(projects)) => {
                 self.projects = projects;
@@ -1759,12 +2016,31 @@ impl App {
             }
             AppAction::QuotaLoaded(Ok(q)) => {
                 self.quota = Some(q);
+                if self.status_banner == "Refreshing quota..." {
+                    self.status_banner = "Quota updated".to_string();
+                }
+                self.refresh_quota_popup();
             }
-            AppAction::QuotaLoaded(Err(_)) => {}
+            AppAction::QuotaLoaded(Err(err)) => {
+                if self.popup_kind_open(PopupKind::Quota) {
+                    self.status_banner = format!("Quota error: {err}");
+                }
+            }
             AppAction::SystemLoaded(Ok(sys)) => {
                 self.system = Some(sys);
+                self.refresh_settings_popup();
             }
             AppAction::SystemLoaded(Err(_)) => {}
+            AppAction::ProviderKeysLoaded(Ok(r)) => {
+                self.provider_keys = Some(r.keys);
+                self.refresh_settings_popup();
+            }
+            AppAction::ProviderKeysLoaded(Err(err)) => {
+                if self.popup_kind_open(PopupKind::Settings) {
+                    self.status_banner = format!("Provider keys error: {err}");
+                }
+            }
+            AppAction::SettingsMutated { id, result } => self.finish_settings_mutation(id, result),
             AppAction::HistoryLoaded { req_id, result } => {
                 if req_id != self.open_req_id {
                     return;
@@ -1996,28 +2272,34 @@ impl App {
                     }
                 }
             }
-            AppAction::NotificationEvent(ev) => match ev {
-                NotificationStreamEvent::Snapshot { notifications } => {
-                    self.unread_notifications =
-                        notifications.into_iter().filter(|n| !n.read).collect();
+            AppAction::NotificationEvent(ev) => {
+                self.apply_notification_event(ev);
+                self.refresh_settings_popup();
+            }
+        }
+    }
+
+    fn apply_notification_event(&mut self, ev: NotificationStreamEvent) {
+        match ev {
+            NotificationStreamEvent::Snapshot { notifications } => {
+                self.unread_notifications = notifications.into_iter().filter(|n| !n.read).collect();
+            }
+            NotificationStreamEvent::Read { ids } => {
+                self.unread_notifications.retain(|n| !ids.contains(&n.id));
+            }
+            NotificationStreamEvent::Created { notification } => {
+                if self.terminal_focused && self.is_viewing_notification(&notification) {
+                    self.mark_notifications_read(MarkNotificationsReadRequest {
+                        ids: Some(vec![notification.id]),
+                        ..Default::default()
+                    });
+                } else {
+                    self.unread_notifications
+                        .retain(|n| n.id != notification.id);
+                    self.unread_notifications.insert(0, notification.clone());
+                    fire_desktop_notification(&notification);
                 }
-                NotificationStreamEvent::Read { ids } => {
-                    self.unread_notifications.retain(|n| !ids.contains(&n.id));
-                }
-                NotificationStreamEvent::Created { notification } => {
-                    if self.terminal_focused && self.is_viewing_notification(&notification) {
-                        self.mark_notifications_read(MarkNotificationsReadRequest {
-                            ids: Some(vec![notification.id]),
-                            ..Default::default()
-                        });
-                    } else {
-                        self.unread_notifications
-                            .retain(|n| n.id != notification.id);
-                        self.unread_notifications.insert(0, notification.clone());
-                        fire_desktop_notification(&notification);
-                    }
-                }
-            },
+            }
         }
     }
 
@@ -2743,18 +3025,29 @@ impl App {
         if key.code == KeyCode::Esc
             && !matches!(
                 modal,
-                Modal::NewChat(_) | Modal::Popup(_) | Modal::Handoff(_)
+                Modal::NewChat(_) | Modal::Popup(_) | Modal::Handoff(_) | Modal::Input(_)
             )
         {
             return;
         }
 
         match modal {
+            Modal::Popup(st)
+                if st.kind == PopupKind::Quota && matches!(key.code, KeyCode::Char('r' | 'R')) =>
+            {
+                self.modal = Some(Modal::Popup(st));
+                self.status_banner = "Refreshing quota...".to_string();
+                self.fetch_quota(true);
+            }
+            Modal::Input(m) => self.handle_input_key(m, key),
             Modal::Popup(mut st) => match st.popup.handle_key(key) {
                 PopupOutcome::Close => {}
                 PopupOutcome::Run(id) => {
                     let kind = st.kind;
-                    if kind == PopupKind::Options {
+                    if matches!(
+                        kind,
+                        PopupKind::Options | PopupKind::Quota | PopupKind::Settings
+                    ) {
                         self.modal = Some(Modal::Popup(st));
                     }
                     self.run_popup_action(kind, &id);
@@ -3838,6 +4131,90 @@ mod tests {
         for c in text.chars() {
             app.handle_key(key(KeyCode::Char(c)));
         }
+    }
+
+    #[test]
+    fn settings_input_modal_cancels_to_popup_and_reports_validation_errors() {
+        let mut app = mk_app();
+        app.modal = Some(Modal::Input(InputModal::new(
+            InputKind::Price,
+            "",
+            (vec![0], 0),
+        )));
+        type_text(&mut app, "500");
+        app.handle_key(key(KeyCode::Enter));
+        let Some(Modal::Input(m)) = &app.modal else {
+            panic!("input stays open on invalid value");
+        };
+        assert!(m.error.is_some());
+        app.handle_key(key(KeyCode::Esc));
+        assert!(app.popup_kind_open(PopupKind::Settings));
+    }
+
+    fn pending_input(app: &mut App, id: u64) {
+        let mut m = InputModal::new(InputKind::Price, "", (vec![2], 0));
+        m.req_id = Some(id);
+        app.settings_pending = Some(id);
+        app.modal = Some(Modal::Input(m));
+    }
+
+    #[test]
+    fn finish_settings_mutation_ok_returns_to_settings_at_saved_position() {
+        let mut app = mk_app();
+        pending_input(&mut app, 1);
+        app.finish_settings_mutation(
+            1,
+            Ok(SettingsMutation::Keys(ProviderKeysResponse {
+                keys: vec![],
+            })),
+        );
+        assert!(app.settings_pending.is_none());
+        let Some(Modal::Popup(st)) = &app.modal else {
+            panic!("back to settings");
+        };
+        assert_eq!(st.kind, PopupKind::Settings);
+        assert_eq!(st.popup.position().1, 0);
+        assert!(app.provider_keys.is_some());
+    }
+
+    #[test]
+    fn finish_settings_mutation_err_shows_in_modal_and_unlocks() {
+        let mut app = mk_app();
+        pending_input(&mut app, 1);
+        app.finish_settings_mutation(1, Err("HTTP 400: bad".into()));
+        let Some(Modal::Input(m)) = &app.modal else {
+            panic!("input stays");
+        };
+        assert_eq!(m.error.as_deref(), Some("HTTP 400: bad"));
+        assert!(m.req_id.is_none());
+        assert!(app.settings_pending.is_none());
+    }
+
+    #[test]
+    fn stale_settings_completion_is_ignored_or_leaves_other_modal_alone() {
+        let mut app = mk_app();
+        pending_input(&mut app, 2);
+        // Unknown id: nothing changes.
+        app.finish_settings_mutation(1, Err("x".into()));
+        assert_eq!(app.settings_pending, Some(2));
+        assert!(matches!(&app.modal, Some(Modal::Input(m)) if m.error.is_none()));
+        // Completion of a request whose modal was replaced must not touch the new modal.
+        app.settings_pending = Some(3);
+        app.finish_settings_mutation(3, Err("late".into()));
+        let Some(Modal::Input(m)) = &app.modal else {
+            panic!("input stays");
+        };
+        assert!(m.error.is_none());
+        assert!(app.status_banner.contains("late"));
+        // Enter is ignored while a mutation is pending.
+        pending_input(&mut app, 4);
+        if let Some(Modal::Input(m)) = &mut app.modal {
+            m.req_id = None;
+            m.push_str("0.3");
+        }
+        app.handle_key(key(KeyCode::Enter));
+        assert!(matches!(&app.modal, Some(Modal::Input(m)) if m.req_id.is_none()));
+        assert_eq!(app.settings_pending, Some(4));
     }
 
     #[test]

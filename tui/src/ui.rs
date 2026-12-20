@@ -76,6 +76,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
             Modal::SystemDetail => draw_system_modal(frame, app),
             Modal::Help => draw_help_modal(frame),
             Modal::Handoff(ref m) => draw_handoff_modal(frame, m),
+            Modal::Input(ref m) => draw_input_modal(frame, m),
         };
         app.layout.modal = Some(modal_rect);
     }
@@ -1239,13 +1240,86 @@ fn draw_popup_modal(frame: &mut Frame, popup: &crate::popup::Popup) -> Rect {
     }
     lines.push(Line::from(""));
     lines.push(Line::from(Span::styled(
-        " ↑↓ move · Enter/→ open · Space toggle · Esc back",
+        popup
+            .hint
+            .clone()
+            .unwrap_or_else(|| " ↑↓ move · Enter/→ open · Space toggle · Esc back".to_string()),
         Style::default().fg(theme::TEXT_DIM),
     )));
     frame.render_widget(
         Paragraph::new(lines).block(
             Block::default()
                 .title(format!(" {} ", popup.current_title()))
+                .borders(Borders::ALL)
+                .border_style(Style::default().fg(theme::ACCENT))
+                .style(Style::default().bg(theme::BG_SURFACE).fg(theme::TEXT_BODY)),
+        ),
+        area,
+    );
+    area
+}
+
+fn truncate_one_line(s: &str, max: usize) -> String {
+    let flat: String = s
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    if flat.chars().count() <= max {
+        return flat;
+    }
+    let mut out: String = flat.chars().take(max.saturating_sub(1)).collect();
+    out.push('…');
+    out
+}
+
+/// Single-line input (energy price, extra watts, provider key).
+fn draw_input_modal(frame: &mut Frame, m: &crate::settings::InputModal) -> Rect {
+    let screen = frame.area();
+    let width = 60
+        .min(screen.width.saturating_sub(2))
+        .max(20)
+        .min(screen.width);
+    let height = 8.min(screen.height);
+    let area = Rect {
+        x: screen.x + screen.width.saturating_sub(width) / 2,
+        y: screen.y + screen.height.saturating_sub(height) / 2,
+        width,
+        height,
+    };
+    frame.render_widget(Clear, area);
+    // Keep the tail of long input visible, leaving room for "> " and the cursor.
+    let room = (width as usize).saturating_sub(6).max(1);
+    let shown = m.display();
+    let n = shown.chars().count();
+    let tail: String = shown.chars().skip(n.saturating_sub(room)).collect();
+    let mut lines = vec![
+        Line::from(Span::styled(
+            format!(" {}", m.prompt),
+            Style::default().fg(theme::TEXT_DIM),
+        )),
+        Line::from(""),
+        Line::from(vec![
+            Span::styled(" > ", Style::default().fg(theme::ACCENT)),
+            Span::styled(tail, Style::default().fg(theme::TEXT_BODY)),
+            Span::styled("▏", Style::default().fg(theme::ACCENT)),
+        ]),
+        Line::from(""),
+    ];
+    lines.push(match &m.error {
+        Some(e) => Line::from(Span::styled(
+            truncate_one_line(&format!(" ⚠ {e}"), (width as usize).saturating_sub(2)),
+            Style::default().fg(theme::RED),
+        )),
+        None => Line::from(""),
+    });
+    lines.push(Line::from(Span::styled(
+        " Enter save · Esc cancel",
+        Style::default().fg(theme::TEXT_DIM),
+    )));
+    frame.render_widget(
+        Paragraph::new(lines).wrap(Wrap { trim: false }).block(
+            Block::default()
+                .title(format!(" {} ", m.title))
                 .borders(Borders::ALL)
                 .border_style(Style::default().fg(theme::ACCENT))
                 .style(Style::default().bg(theme::BG_SURFACE).fg(theme::TEXT_BODY)),
