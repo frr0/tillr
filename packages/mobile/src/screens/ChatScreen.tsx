@@ -13,7 +13,7 @@ import type {
 import { ArrowLeft, ArrowRightLeft, Check, Copy, Plus, Terminal, WifiOff } from 'lucide-react';
 import type { ShellGuiClient, StreamConnectionStatus } from '../api/client';
 import { MessageBubble, copyText, isLocalMarkdownLink } from '../components/MessageBubble';
-import { Composer, type QueuedComposerMessage } from '../components/Composer';
+import { Composer, type ComposerDraft, type QueuedComposerMessage } from '../components/Composer';
 import { ChatSettingsBar } from '../components/ChatSettingsBar';
 import { ChatQuotaPill } from '../components/QuotaStrip';
 import { QuickTerminalSheet } from '../components/QuickTerminalSheet';
@@ -43,7 +43,9 @@ interface ChatScreenProps {
    * Called when the daemon no longer knows this session. Should reopen the conversation and
    * resolve true when the screen is being replaced; false shows the "go back" fallback.
    */
-  onSessionLost?: (conversationId?: string) => Promise<boolean>;
+  onSessionLost?: (conversationId?: string, draft?: ComposerDraft) => Promise<boolean>;
+  /** Unsent composer draft to restore, set only when this chat replaces its own lost session. */
+  initialDraft?: ComposerDraft;
   initialModel?: string;
   initialChrome?: boolean;
   initialEffort?: EffortLevel;
@@ -142,6 +144,7 @@ export function ChatScreen({
   initialInterrupted,
   conversationId,
   onSessionLost,
+  initialDraft,
   initialModel,
   initialChrome = false,
   initialEffort,
@@ -180,6 +183,7 @@ export function ChatScreen({
   const [resuming, setResuming] = useState(false);
   const resumingRef = useRef(false);
   const conversationIdRef = useRef(conversationId);
+  const draftRef = useRef<ComposerDraft>(initialDraft ?? { text: '', images: [] });
   const onSessionLostRef = useRef(onSessionLost);
   onSessionLostRef.current = onSessionLost;
   const listRef = useRef<HTMLDivElement>(null);
@@ -211,7 +215,7 @@ export function ChatScreen({
           showFallback();
           return;
         }
-        reopen(conversationIdRef.current).then(
+        reopen(conversationIdRef.current, draftRef.current).then(
           (reopened) => {
             if (!reopened) showFallback();
           },
@@ -886,6 +890,10 @@ export function ChatScreen({
         running={running}
         queuedMessages={queuedMessages}
         draftInsert={draftInsert}
+        initialDraft={initialDraft}
+        onDraftChange={(d) => {
+          draftRef.current = d;
+        }}
         onSend={handleSend}
         onInterruptSend={handleInterruptSend}
         onRemoveQueued={handleRemoveQueued}

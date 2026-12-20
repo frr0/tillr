@@ -4,8 +4,9 @@ import type { SequencedEvent, TurnInterruption } from '@shellgui/shared';
 import type { ShellGuiClient, StreamHandlers } from '../src/api/client';
 import { ChatScreen } from '../src/screens/ChatScreen';
 import { reopenConversation } from '../src/reopenChat';
+import type { ComposerDraft } from '../src/components/Composer';
 
-function setup(opts: { initial?: TurnInterruption; onSessionLost?: (id?: string) => Promise<boolean>; sendOk?: boolean } = {}) {
+function setup(opts: { initial?: TurnInterruption; onSessionLost?: (id?: string, draft?: ComposerDraft) => Promise<boolean>; sendOk?: boolean; initialDraft?: ComposerDraft } = {}) {
   let handlers: StreamHandlers | null = null;
   const sendMessage = vi.fn(async () => {
     if (opts.sendOk === false) throw new Error('offline');
@@ -28,6 +29,7 @@ function setup(opts: { initial?: TurnInterruption; onSessionLost?: (id?: string)
       title="t"
       initialMessages={[]}
       initialInterrupted={opts.initial}
+      initialDraft={opts.initialDraft}
       onSessionLost={opts.onSessionLost}
       onBack={() => {}}
     />,
@@ -98,7 +100,7 @@ describe('interrupted notice', () => {
     const m = setup({ onSessionLost: reopen });
     m.emit(1, { type: 'session_started', sessionId: 'x', conversationId: 'conv-7' });
     await m.lose();
-    expect(reopen).toHaveBeenCalledWith('conv-7');
+    expect(reopen).toHaveBeenCalledWith('conv-7', { text: '', images: [] });
     expect(screen.queryByText(/Daemon restarted/)).toBeNull();
   });
 
@@ -106,6 +108,27 @@ describe('interrupted notice', () => {
     const m = setup({ onSessionLost: vi.fn().mockResolvedValue(false) });
     await m.lose();
     await waitFor(() => expect(screen.getByText(/Daemon restarted/)).toBeInTheDocument());
+  });
+});
+
+describe('draft across a session reopen', () => {
+  it('hands the unsent text and images to the reopen callback', async () => {
+    const reopen = vi.fn().mockResolvedValue(true);
+    const m = setup({ onSessionLost: reopen });
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'half typed' } });
+    await m.lose();
+    expect(reopen).toHaveBeenCalledWith(undefined, { text: 'half typed', images: [] });
+  });
+
+  it('restores an initial draft, and starts empty without one', () => {
+    const img = { name: 'a.png', mimeType: 'image/png', dataBase64: 'AAAA' };
+    setup({ initialDraft: { text: 'kept', images: [img] } });
+    expect((screen.getByRole('textbox') as HTMLTextAreaElement).value).toBe('kept');
+  });
+
+  it('does not invent a draft for another chat', () => {
+    setup();
+    expect((screen.getByRole('textbox') as HTMLTextAreaElement).value).toBe('');
   });
 });
 

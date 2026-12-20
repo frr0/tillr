@@ -20,6 +20,7 @@ import { SetupScreen } from './screens/SetupScreen';
 import { NewChatPage } from './screens/NewChatPage';
 import { ChatScreen } from './screens/ChatScreen';
 import { reopenConversation } from './reopenChat';
+import type { ComposerDraft } from './components/Composer';
 import { ChatsDrawer } from './components/ChatsDrawer';
 import {
   dismissSyncedNotifications,
@@ -43,6 +44,8 @@ interface ActiveChat {
   initialQueuedMessages?: QueuedMessage[];
   initialSubagents?: SubagentInfo[];
   initialInterrupted?: TurnInterruption;
+  /** Unsent composer draft carried over when the same chat is reopened after a daemon restart. */
+  initialDraft?: ComposerDraft;
   model?: string;
   chrome?: boolean;
   effort?: EffortLevel;
@@ -446,7 +449,10 @@ export function App() {
   };
 
   /** The daemon forgot this chat's session (restart): open the conversation again and swap it in. */
-  const handleSessionLost = async (conversationId?: string): Promise<boolean> => {
+  const handleSessionLost = async (
+    conversationId?: string,
+    draft?: ComposerDraft,
+  ): Promise<boolean> => {
     const chat = stateRef.current.activeChat;
     const c = stateRef.current.client;
     const convId = conversationId ?? chat?.conversationId;
@@ -472,6 +478,7 @@ export function App() {
       initialQueuedMessages: session.queuedMessages,
       initialSubagents: session.subagents,
       initialInterrupted: session.interrupted,
+      initialDraft: draft && (draft.text || draft.images.length > 0) ? draft : undefined,
       model: session.model,
       chrome: session.chrome,
       effort: session.effort,
@@ -563,6 +570,7 @@ export function App() {
           initialQueuedMessages={activeChat.initialQueuedMessages}
           initialSubagents={activeChat.initialSubagents}
           initialInterrupted={activeChat.initialInterrupted}
+          initialDraft={activeChat.initialDraft}
           conversationId={activeChat.conversationId}
           onSessionLost={handleSessionLost}
           initialModel={activeChat.model}
