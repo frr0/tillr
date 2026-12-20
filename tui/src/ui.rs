@@ -1307,7 +1307,7 @@ fn draw_input_modal(frame: &mut Frame, m: &crate::settings::InputModal) -> Rect 
     ];
     lines.push(match &m.error {
         Some(e) => Line::from(Span::styled(
-            truncate_one_line(&format!(" ⚠ {e}"), width as usize - 2),
+            truncate_one_line(&format!(" ⚠ {e}"), (width as usize).saturating_sub(2)),
             Style::default().fg(theme::RED),
         )),
         None => Line::from(""),
