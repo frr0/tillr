@@ -1644,33 +1644,40 @@ fn agent_accent(agent: AgentType) -> Color32 {
     }
 }
 
-/// "Continue with another subscription" pill: opens the two-step handoff modal.
+/// "Continue with another subscription" icon button: opens the two-step handoff modal.
 fn draw_handoff_button(app: &mut HelmApp, ui: &mut Ui) {
-    let resp = egui::Frame::new()
-        .fill(theme::BG_ELEVATED)
-        .stroke(Stroke::new(1.0_f32, theme::BORDER))
-        .corner_radius(CornerRadius::same(theme::RADIUS_PILL))
-        .inner_margin(Margin::symmetric(10, 4))
-        .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 5.0;
-                icons::draw_icon(ui, 13.0, theme::TEXT_BODY, icons::paint_swap);
-                ui.label(
-                    RichText::new("Continue with another subscription")
-                        .size(11.5)
-                        .color(theme::TEXT_BODY),
-                );
-            });
-        })
-        .response
-        .interact(Sense::click())
-        .on_hover_text("Out of credits? Continue this chat with another subscription");
-    if resp.hovered() {
-        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-    }
-    if resp.clicked() {
+    if icons::icon_button(
+        ui,
+        30.0,
+        theme::BG_ELEVATED,
+        "Out of credits? Continue this chat with another subscription",
+        icons::paint_swap,
+        theme::TEXT_MUTED,
+        theme::TEXT_PRIMARY,
+    )
+    .clicked()
+    {
         app.open_handoff_modal();
     }
+}
+
+/// Strips a trailing ` ({project})` suffix (case-insensitive) when `project` is
+/// already displayed right before `/`, avoiding headers like `General / New (General)`.
+fn header_session_title<'a>(project: &str, title: &'a str) -> &'a str {
+    let project = project.trim();
+    if project.is_empty() {
+        return title;
+    }
+    if let Some(open_idx) = title.rfind(" (")
+        && let Some(inner) = title[open_idx + 2..].strip_suffix(')')
+        && inner.eq_ignore_ascii_case(project)
+    {
+        let stripped = &title[..open_idx];
+        if !stripped.trim().is_empty() {
+            return stripped;
+        }
+    }
+    title
 }
 
 fn draw_terminal_toggle_button(app: &mut HelmApp, ui: &mut Ui) {
@@ -1736,7 +1743,7 @@ fn draw_session_header(app: &mut HelmApp, ui: &mut Ui) {
             ui.label(RichText::new("/").size(12.5).color(theme::TEXT_DIM));
             ui.add(
                 egui::Label::new(
-                    RichText::new(&s.title)
+                    RichText::new(header_session_title(proj, &s.title))
                         .size(13.5)
                         .strong()
                         .color(theme::TEXT_PRIMARY),
@@ -1791,74 +1798,38 @@ fn draw_session_header(app: &mut HelmApp, ui: &mut Ui) {
 
                 if !app.messages.is_empty() {
                     let copied_all = app.was_recently_copied("__full_conversation__");
-                    let copy_all_id = ui.make_persistent_id("top_bar_copy_chat_btn");
-                    let copy_all_hovered = ui.rect_contains_pointer(
-                        ui.ctx()
-                            .data(|d| d.get_temp::<egui::Rect>(copy_all_id))
-                            .unwrap_or(egui::Rect::NOTHING),
-                    );
-                    let copy_all_resp = egui::Frame::new()
-                        .fill(if copied_all {
+                    let tooltip = if copied_all {
+                        "Copied chat"
+                    } else {
+                        "Copy entire conversation to clipboard"
+                    };
+                    if icons::icon_button(
+                        ui,
+                        30.0,
+                        if copied_all {
                             Color32::from_rgb(20, 42, 34)
-                        } else if copy_all_hovered {
-                            theme::BG_ELEVATED
                         } else {
-                            theme::BG_SURFACE
-                        })
-                        .stroke(Stroke::new(
-                            1.0_f32,
-                            if copied_all {
-                                theme::EMERALD
-                            } else if copy_all_hovered {
-                                theme::BORDER_STRONG
-                            } else {
-                                theme::BORDER
-                            },
-                        ))
-                        .corner_radius(CornerRadius::same(theme::RADIUS_MD))
-                        .inner_margin(Margin::symmetric(10, 4))
-                        .show(ui, |ui| {
-                            ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing.x = 5.0;
-                                icons::draw_icon(
-                                    ui,
-                                    12.0,
-                                    if copied_all {
-                                        theme::EMERALD_SOFT
-                                    } else {
-                                        theme::TEXT_MUTED
-                                    },
-                                    if copied_all {
-                                        icons::paint_check
-                                    } else {
-                                        icons::paint_copy
-                                    },
-                                );
-                                ui.label(
-                                    RichText::new(if copied_all {
-                                        "Copied chat"
-                                    } else {
-                                        "Copy chat"
-                                    })
-                                    .size(11.5)
-                                    .color(if copied_all {
-                                        theme::EMERALD_SOFT
-                                    } else {
-                                        theme::TEXT_BODY
-                                    }),
-                                );
-                            });
-                        })
-                        .response
-                        .interact(Sense::click())
-                        .on_hover_text("Copy entire conversation to clipboard");
-                    ui.ctx().data_mut(|d| {
-                        d.insert_temp(copy_all_id, copy_all_resp.rect);
-                    });
-                    if copy_all_resp.hovered() {
-                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                    }
-                    if copy_all_resp.clicked() {
+                            theme::BG_ELEVATED
+                        },
+                        tooltip,
+                        if copied_all {
+                            icons::paint_check
+                        } else {
+                            icons::paint_copy
+                        },
+                        if copied_all {
+                            theme::EMERALD_SOFT
+                        } else {
+                            theme::TEXT_MUTED
+                        },
+                        if copied_all {
+                            theme::EMERALD_SOFT
+                        } else {
+                            theme::TEXT_PRIMARY
+                        },
+                    )
+                    .clicked()
+                    {
                         app.copy_full_conversation();
                     }
                     if copied_all {
@@ -3570,7 +3541,7 @@ fn draw_composer_controls(app: &mut HelmApp, ui: &mut Ui, chat: bool) {
         *w = ui
             .ctx()
             .data(|d| d.get_temp::<f32>(id))
-            .unwrap_or([110.0, 190.0, 110.0, 90.0, 100.0, 28.0][i]);
+            .unwrap_or([110.0, 110.0, 110.0, 90.0, 100.0, 28.0][i]);
     }
     let mut rows: Vec<Vec<usize>> = vec![Vec::new()];
     let mut used = 0.0_f32;
@@ -3611,37 +3582,6 @@ fn draw_composer_controls(app: &mut HelmApp, ui: &mut Ui, chat: bool) {
         }
     };
 
-    let mut launch_empty_agent: Option<AgentType> = None;
-    let mut suppress_chip_clicks = false;
-    if !chat {
-        let anchor_id = egui::Id::new("home_agent_dblclick_anchor");
-        let anchor = ui
-            .ctx()
-            .data(|d| d.get_temp::<PendingAgentDblClick>(anchor_id));
-        let (now, pointer_pos, is_primary_dblclick) = ui.input(|i| {
-            (
-                i.time,
-                i.pointer.latest_pos(),
-                i.pointer
-                    .button_double_clicked(egui::PointerButton::Primary),
-            )
-        });
-        match check_home_agent_dblclick_anchor(anchor, now, pointer_pos, is_primary_dblclick) {
-            AnchorCheck::Matched(ag) => {
-                ui.ctx().data_mut(|d| {
-                    d.remove::<PendingAgentDblClick>(anchor_id);
-                });
-                launch_empty_agent = Some(ag);
-                suppress_chip_clicks = true;
-            }
-            AnchorCheck::Clear => {
-                ui.ctx().data_mut(|d| {
-                    d.remove::<PendingAgentDblClick>(anchor_id);
-                });
-            }
-            AnchorCheck::Keep => {}
-        }
-    }
     let mut open_model_picker = false;
     let mut clear_launch_model = false;
     let max_label_w = (avail_w - 60.0).clamp(40.0, 130.0);
@@ -3692,12 +3632,7 @@ fn draw_composer_controls(app: &mut HelmApp, ui: &mut Ui, chat: bool) {
                         .0
                         .rect
                     }
-                    (CHIP_AGENT, None) => draw_home_agent_toggle(
-                        app,
-                        ui,
-                        &mut launch_empty_agent,
-                        suppress_chip_clicks,
-                    ),
+                    (CHIP_AGENT, None) => draw_home_agent_chip(app, ui, max_label_w),
                     (CHIP_MODEL, Some(s)) => {
                         let (resp, _) = home_chip(
                             ui,
@@ -3717,7 +3652,7 @@ fn draw_composer_controls(app: &mut HelmApp, ui: &mut Ui, chat: bool) {
                                 "Switch model (m / Ctrl+M)"
                             },
                         );
-                        if !suppress_chip_clicks && kind == ChipKind::Menu && resp.clicked() {
+                        if kind == ChipKind::Menu && resp.clicked() {
                             open_model_picker = true;
                         }
                         resp.rect
@@ -3753,7 +3688,7 @@ fn draw_composer_controls(app: &mut HelmApp, ui: &mut Ui, chat: bool) {
                                 }
                             },
                         );
-                        if !suppress_chip_clicks && kind == ChipKind::Menu && resp.clicked() {
+                        if kind == ChipKind::Menu && resp.clicked() {
                             app.open_options_modal(!chat);
                         }
                         resp.rect
@@ -3774,7 +3709,7 @@ fn draw_composer_controls(app: &mut HelmApp, ui: &mut Ui, chat: bool) {
                             kind,
                             "Quick CLI commands",
                         );
-                        if !suppress_chip_clicks && resp.clicked() {
+                        if kind == ChipKind::Menu && resp.clicked() {
                             app.open_commands_modal(!chat);
                         }
                         resp.rect
@@ -3789,10 +3724,7 @@ fn draw_composer_controls(app: &mut HelmApp, ui: &mut Ui, chat: bool) {
                             theme::SKY.gamma_multiply(0.85),
                             theme::SKY,
                         );
-                        if !suppress_chip_clicks
-                            && resp.clicked()
-                            && !app.paste_image_from_clipboard()
-                        {
+                        if resp.clicked() && !app.paste_image_from_clipboard() {
                             app.status_text = "No image in clipboard".to_string();
                         }
                         resp.rect
@@ -3812,19 +3744,16 @@ fn draw_composer_controls(app: &mut HelmApp, ui: &mut Ui, chat: bool) {
         }
     }
 
-    if !suppress_chip_clicks && clear_launch_model {
+    if clear_launch_model {
         app.launch_opts
             .set_model_for(app.home_agent, None, None, None);
     }
-    if !suppress_chip_clicks && open_model_picker {
+    if open_model_picker {
         if chat {
             app.open_model_picker();
         } else {
             app.open_launch_model_picker(app.home_agent);
         }
-    }
-    if let Some(ag) = launch_empty_agent {
-        app.start_launch_session(ag);
     }
 }
 
@@ -4004,14 +3933,6 @@ fn home_chip(
     (resp, cleared)
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
-struct HomeAgentPillStyle {
-    fill: Color32,
-    stroke: Stroke,
-    icon_color: Color32,
-    show_label: bool,
-}
-
 fn home_agent_short_label(ag: AgentType) -> &'static str {
     match ag {
         AgentType::Agy => "Antigravity",
@@ -4021,190 +3942,28 @@ fn home_agent_short_label(ag: AgentType) -> &'static str {
     }
 }
 
-fn home_agent_pill_style(
-    accent: Color32,
-    bg: Color32,
-    selected: bool,
-    hovered: bool,
-) -> HomeAgentPillStyle {
-    if selected {
-        HomeAgentPillStyle {
-            fill: bg,
-            stroke: Stroke::new(1.0_f32, accent.gamma_multiply(0.75)),
-            icon_color: accent,
-            show_label: true,
-        }
-    } else if hovered {
-        HomeAgentPillStyle {
-            fill: theme::BG_ELEVATED,
-            stroke: Stroke::NONE,
-            icon_color: accent.gamma_multiply(0.85),
-            show_label: false,
-        }
-    } else {
-        HomeAgentPillStyle {
-            fill: Color32::TRANSPARENT,
-            stroke: Stroke::NONE,
-            icon_color: accent.gamma_multiply(0.45),
-            show_label: false,
-        }
+/// Agent dropdown chip of the home controls (opens `Modal::AgentPicker`).
+fn draw_home_agent_chip(app: &mut HelmApp, ui: &mut Ui, max_label_w: f32) -> egui::Rect {
+    let ag = app.home_agent;
+    let open = app.is_agent_picker_open();
+    let (resp, _) = home_chip(
+        ui,
+        ui.make_persistent_id("home_agent_trigger"),
+        Some(&move |p, r, c| icons::paint_agent_logo(ag, p, r, c)),
+        Some(agent_accent(ag)),
+        home_agent_short_label(ag),
+        max_label_w,
+        false,
+        open,
+        None,
+        false,
+        ChipKind::Menu,
+        "Select agent",
+    );
+    if resp.clicked() {
+        app.open_agent_picker();
     }
-}
-
-const HOME_AGENT_DBLCLICK_DELAY: f64 = 0.3;
-const HOME_AGENT_DBLCLICK_MAX_DIST: f32 = 6.0;
-
-#[derive(Debug, Clone, Copy, PartialEq)]
-struct PendingAgentDblClick {
-    agent: AgentType,
-    pos: egui::Pos2,
-    time: f64,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum AnchorCheck {
-    Matched(AgentType),
-    Clear,
-    Keep,
-}
-
-fn check_home_agent_dblclick_anchor(
-    anchor: Option<PendingAgentDblClick>,
-    now: f64,
-    pointer_pos: Option<egui::Pos2>,
-    is_primary_dblclick: bool,
-) -> AnchorCheck {
-    let Some(a) = anchor else {
-        return AnchorCheck::Keep;
-    };
-    if now - a.time > HOME_AGENT_DBLCLICK_DELAY {
-        return AnchorCheck::Clear;
-    }
-    if let Some(p) = pointer_pos {
-        if p.distance(a.pos) > HOME_AGENT_DBLCLICK_MAX_DIST {
-            return AnchorCheck::Clear;
-        }
-        if is_primary_dblclick {
-            return AnchorCheck::Matched(a.agent);
-        }
-    }
-    AnchorCheck::Keep
-}
-
-/// Agent segmented control of the home controls. Double-click launches an empty chat.
-fn draw_home_agent_toggle(
-    app: &mut HelmApp,
-    ui: &mut Ui,
-    launch_empty_agent: &mut Option<AgentType>,
-    suppress_clicks: bool,
-) -> egui::Rect {
-    let fmt_pct = |v: Option<f64>| v.map(|x| format!("{x:.0}%")).unwrap_or_else(|| "--".into());
-    let anchor_id = egui::Id::new("home_agent_dblclick_anchor");
-    egui::Frame::new()
-        .corner_radius(CornerRadius::same(theme::RADIUS_MD))
-        .show(ui, |ui| {
-            // Start the row as tall as a segment, otherwise it overflows downwards.
-            ui.spacing_mut().interact_size.y = 26.0;
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 3.0;
-                for (idx, ag) in AGENT_ORDER.into_iter().enumerate() {
-                    let (_, sub, accent, bg) = agent_meta(ag);
-                    let selected = app.home_agent == ag;
-                    let seg_id = ui.make_persistent_id(format!("launch_agent_seg_{idx}"));
-                    let hovered = ui.rect_contains_pointer(
-                        ui.ctx()
-                            .data(|d| d.get_temp::<egui::Rect>(seg_id))
-                            .unwrap_or(egui::Rect::NOTHING),
-                    );
-                    let quota_tip = app
-                        .quota
-                        .as_ref()
-                        .and_then(|q| {
-                            let (p5, p7) = match ag {
-                                AgentType::Agy => {
-                                    (q.agy.five_hour_remaining, q.agy.weekly_remaining)
-                                }
-                                AgentType::Claude => {
-                                    (q.claude.five_hour_remaining, q.claude.weekly_remaining)
-                                }
-                                // No quota is reported for OpenCode or Codex.
-                                AgentType::Opencode | AgentType::Codex => return None,
-                            };
-                            Some(format!("{sub} ({}/{})", fmt_pct(p5), fmt_pct(p7)))
-                        })
-                        .unwrap_or_else(|| sub.to_string());
-
-                    let style = home_agent_pill_style(accent, bg, selected, hovered);
-                    let margin = if style.show_label {
-                        Margin::symmetric(8, 3)
-                    } else {
-                        Margin::symmetric(7, 4)
-                    };
-                    let resp = egui::Frame::new()
-                        .fill(style.fill)
-                        .stroke(style.stroke)
-                        .corner_radius(CornerRadius::same(theme::RADIUS_PILL))
-                        .inner_margin(margin)
-                        .show(ui, |ui| {
-                            ui.spacing_mut().item_spacing.x = 5.0;
-                            icons::draw_icon(ui, 14.0, style.icon_color, |p, r, c| {
-                                icons::paint_agent_logo(ag, p, r, c);
-                            });
-                            if style.show_label {
-                                ui.add(
-                                    egui::Label::new(
-                                        RichText::new(home_agent_short_label(ag))
-                                            .size(11.5)
-                                            .strong()
-                                            .color(accent),
-                                    )
-                                    .extend()
-                                    .selectable(false),
-                                );
-                            }
-                        })
-                        .response
-                        .interact(Sense::click())
-                        .on_hover_text(quota_tip);
-                    ui.ctx().data_mut(|d| {
-                        d.insert_temp(seg_id, resp.rect);
-                    });
-                    if resp.hovered() {
-                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                    }
-                    if !suppress_clicks {
-                        if resp.double_clicked() {
-                            ui.ctx().data_mut(|d| {
-                                d.remove::<PendingAgentDblClick>(anchor_id);
-                            });
-                            *launch_empty_agent = Some(ag);
-                        } else if resp.clicked() {
-                            if app.home_agent != ag
-                                && let Some(pos) = resp
-                                    .interact_pointer_pos()
-                                    .or_else(|| ui.input(|i| i.pointer.latest_pos()))
-                            {
-                                let now = ui.input(|i| i.time);
-                                ui.ctx().data_mut(|d| {
-                                    d.insert_temp(
-                                        anchor_id,
-                                        PendingAgentDblClick {
-                                            agent: ag,
-                                            pos,
-                                            time: now,
-                                        },
-                                    );
-                                });
-                            }
-                            app.home_agent = ag;
-                            app.focus_composer = true;
-                        }
-                    }
-                }
-            });
-        })
-        .response
-        .rect
+    resp.rect
 }
 
 /// Model chip of the home controls (opens the launch model picker modal).
@@ -5972,6 +5731,130 @@ fn draw_modals(app: &mut HelmApp, ctx: &egui::Context) {
                 app.modal = None;
             } else {
                 app.modal = Some(Modal::CommandPalette(p));
+            }
+        }
+        Modal::AgentPicker => {
+            let mut close = backdrop_clicked || ctx.input(|i| i.key_pressed(Key::Escape));
+            let mut chosen: Option<AgentType> = None;
+            let modal_w = (ctx.screen_rect().width() - 32.0).clamp(280.0, 360.0);
+
+            egui::Window::new("agent_picker_modal")
+                .title_bar(false)
+                .collapsible(false)
+                .resizable(false)
+                .order(egui::Order::Foreground)
+                .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+                .default_width(modal_w)
+                .min_width(modal_w)
+                .max_width(modal_w)
+                .frame(modal_frame())
+                .show(ctx, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new("Select Agent")
+                                .size(16.0)
+                                .strong()
+                                .color(theme::TEXT_PRIMARY),
+                        );
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if icons::icon_button(
+                                ui,
+                                26.0,
+                                theme::BG_ELEVATED,
+                                "Close (Esc)",
+                                icons::paint_close,
+                                theme::TEXT_MUTED,
+                                theme::TEXT_PRIMARY,
+                            )
+                            .clicked()
+                            {
+                                close = true;
+                            }
+                        });
+                    });
+                    ui.add_space(10.0);
+
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = 6.0;
+                        for ag in AGENT_ORDER {
+                            let (_, _, accent, bg) = agent_meta(ag);
+                            let selected = app.home_agent == ag;
+                            let row_id = ui.make_persistent_id(("agent_picker_row", ag as u8));
+                            let hovered = ui.rect_contains_pointer(
+                                ui.ctx()
+                                    .data(|d| d.get_temp::<egui::Rect>(row_id))
+                                    .unwrap_or(egui::Rect::NOTHING),
+                            );
+                            let fill = if selected {
+                                bg
+                            } else if hovered {
+                                theme::BG_ELEVATED
+                            } else {
+                                theme::BG_SUBTLE
+                            };
+                            let stroke = if selected {
+                                Stroke::new(1.0_f32, accent.gamma_multiply(0.75))
+                            } else if hovered {
+                                Stroke::new(1.0_f32, theme::BORDER_STRONG)
+                            } else {
+                                Stroke::new(1.0_f32, theme::BORDER)
+                            };
+                            let resp = egui::Frame::new()
+                                .fill(fill)
+                                .stroke(stroke)
+                                .corner_radius(CornerRadius::same(theme::RADIUS_MD))
+                                .inner_margin(Margin::symmetric(12, 9))
+                                .show(ui, |ui| {
+                                    ui.set_width(ui.available_width());
+                                    ui.horizontal(|ui| {
+                                        ui.spacing_mut().item_spacing.x = 10.0;
+                                        icons::draw_icon(ui, 16.0, accent, |p, r, c| {
+                                            icons::paint_agent_logo(ag, p, r, c);
+                                        });
+                                        ui.label(
+                                            RichText::new(home_agent_short_label(ag))
+                                                .size(13.5)
+                                                .strong()
+                                                .color(if selected {
+                                                    theme::TEXT_PRIMARY
+                                                } else {
+                                                    theme::TEXT_BODY
+                                                }),
+                                        );
+                                        if selected {
+                                            ui.with_layout(
+                                                Layout::right_to_left(Align::Center),
+                                                |ui| {
+                                                    icons::draw_icon(
+                                                        ui,
+                                                        13.0,
+                                                        accent,
+                                                        icons::paint_check,
+                                                    );
+                                                },
+                                            );
+                                        }
+                                    });
+                                })
+                                .response
+                                .interact(Sense::click());
+                            ui.ctx().data_mut(|d| {
+                                d.insert_temp(row_id, resp.rect);
+                            });
+                            if resp.hovered() {
+                                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                            }
+                            if resp.clicked() {
+                                chosen = Some(ag);
+                            }
+                        }
+                    });
+                });
+
+            if let Some(ag) = chosen {
+                app.select_home_agent(ag);
+            } else if close {
+                app.modal = None;
             }
         }
         Modal::ModelPicker(mut picker) => {
@@ -11105,29 +10988,7 @@ mod tests {
     }
 
     #[test]
-    fn home_agent_pill_style_highlights_selected_and_dims_unselected() {
-        let sel = home_agent_pill_style(theme::AGY, theme::AGY_BG, true, false);
-        assert_eq!(sel.fill, theme::AGY_BG);
-        assert_eq!(sel.stroke.width, 1.0);
-        assert_eq!(sel.stroke.color, theme::AGY.gamma_multiply(0.75));
-        assert_eq!(sel.icon_color, theme::AGY);
-        assert!(sel.show_label);
-
-        let sel_hov = home_agent_pill_style(theme::AGY, theme::AGY_BG, true, true);
-        assert_eq!(sel_hov, sel);
-
-        let hov = home_agent_pill_style(theme::AGY, theme::AGY_BG, false, true);
-        assert_eq!(hov.fill, theme::BG_ELEVATED);
-        assert_eq!(hov.stroke, Stroke::NONE);
-        assert_eq!(hov.icon_color, theme::AGY.gamma_multiply(0.85));
-        assert!(!hov.show_label);
-
-        let idle = home_agent_pill_style(theme::AGY, theme::AGY_BG, false, false);
-        assert_eq!(idle.fill, Color32::TRANSPARENT);
-        assert_eq!(idle.stroke, Stroke::NONE);
-        assert_eq!(idle.icon_color, theme::AGY.gamma_multiply(0.45));
-        assert!(!idle.show_label);
-
+    fn home_agent_short_label_returns_expected_names() {
         assert_eq!(home_agent_short_label(AgentType::Agy), "Antigravity");
         assert_eq!(home_agent_short_label(AgentType::Claude), "Claude");
         assert_eq!(home_agent_short_label(AgentType::Opencode), "OpenCode");
@@ -11135,37 +10996,30 @@ mod tests {
     }
 
     #[test]
-    fn home_agent_dblclick_anchor_handles_match_expiry_and_movement() {
-        let anchor = Some(PendingAgentDblClick {
-            agent: AgentType::Claude,
-            pos: egui::pos2(100.0, 200.0),
-            time: 10.0,
-        });
-
-        // No anchor -> Keep.
+    fn header_session_title_strips_redundant_project_suffix() {
+        assert_eq!(header_session_title("general", "New (general)"), "New");
+        assert_eq!(header_session_title("general", "New (General)"), "New");
+        assert_eq!(header_session_title("General", "New (general)"), "New");
         assert_eq!(
-            check_home_agent_dblclick_anchor(None, 10.1, Some(egui::pos2(100.0, 200.0)), true),
-            AnchorCheck::Keep
+            header_session_title("shellgui", "Fix login (shellgui)"),
+            "Fix login"
         );
-        // Single click within delay and distance -> Keep.
         assert_eq!(
-            check_home_agent_dblclick_anchor(anchor, 10.1, Some(egui::pos2(103.0, 204.0)), false),
-            AnchorCheck::Keep
+            header_session_title("general", "New (other)"),
+            "New (other)"
         );
-        // Double-click within delay and distance -> Matched(Claude).
+        assert_eq!(header_session_title("general", "My chat"), "My chat");
         assert_eq!(
-            check_home_agent_dblclick_anchor(anchor, 10.2, Some(egui::pos2(103.0, 204.0)), true),
-            AnchorCheck::Matched(AgentType::Claude)
+            header_session_title("general", "Fix (general) typo"),
+            "Fix (general) typo"
         );
-        // Expired delay -> Clear.
         assert_eq!(
-            check_home_agent_dblclick_anchor(anchor, 10.4, Some(egui::pos2(100.0, 200.0)), true),
-            AnchorCheck::Clear
+            header_session_title("", "New (general)"),
+            "New (general)"
         );
-        // Pointer moved > 6px -> Clear.
         assert_eq!(
-            check_home_agent_dblclick_anchor(anchor, 10.1, Some(egui::pos2(107.0, 200.0)), true),
-            AnchorCheck::Clear
+            header_session_title("general", " (general)"),
+            " (general)"
         );
     }
 }
