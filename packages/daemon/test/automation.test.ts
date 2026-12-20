@@ -144,6 +144,28 @@ describe('HelmChatRegistry', () => {
     expect([...(await reg.snapshot()).ids]).toEqual(['a']);
   });
 
+  it('never overwrites the registry after an unreadable (non-ENOENT) read', async () => {
+    // A directory at the file path makes readFile fail with EISDIR.
+    await fs.mkdir(file, { recursive: true });
+    const reg = new HelmChatRegistry(file);
+    await expect(reg.add('a')).rejects.toThrow();
+    const snap = await reg.snapshot();
+    expect(snap.ids.size).toBe(0);
+    expect((await fs.stat(file)).isDirectory()).toBe(true);
+  });
+
+  it('refreshes the recency of an existing id and skips the write when already newest', async () => {
+    const reg = new HelmChatRegistry(file);
+    await reg.add('a');
+    await reg.add('b');
+    await reg.add('a');
+    expect(JSON.parse(await fs.readFile(file, 'utf8')).ids).toEqual(['b', 'a']);
+    const before = (await fs.stat(file)).mtimeMs;
+    await new Promise((r) => setTimeout(r, 20));
+    await reg.add('a');
+    expect((await fs.stat(file)).mtimeMs).toBe(before);
+  });
+
   it('degrades to an in-memory since when the path is unwritable', async () => {
     const reg = new HelmChatRegistry(path.join(file, 'x', 'y.json'));
     await fs.mkdir(path.dirname(file), { recursive: true });

@@ -1363,7 +1363,7 @@ fn draw_sidebar(app: &mut HelmApp, ui: &mut Ui) {
         app.show_all_history = true;
     }
     if toggle_automated {
-        app.show_automated = !app.show_automated;
+        app.toggle_automated_group();
     }
     if expand_automated {
         app.show_all_automated = true;

@@ -607,6 +607,7 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
   app.get('/api/conversations', async (request) => {
     const query = request.query as { agent?: AgentType; project?: string };
     const helm = await sessionManager.getHelmChats();
+    const activeIds = sessionManager.getActiveConversationIds();
     const list = await listAllConversations({
       agent: query.agent,
       project: query.project,
@@ -615,12 +616,12 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
       brainDir,
       claudeProjectsDir,
       opencodeDbPath,
-      activeIds: sessionManager.getActiveConversationIds(),
+      activeIds,
       // Computed per request, outside the transcript summary caches, so it cannot go stale.
       automation: {
         registered: helm.ids,
         since: helm.since,
-        live: sessionManager.getActiveConversationIds(),
+        live: activeIds,
         agyParents: readAgyParentIds(agySummariesDbPath),
         tmpDir: tmpDir ?? os.tmpdir(),
       },

@@ -70,8 +70,13 @@ export function ChatsDrawer({
   const [showAutomated, setShowAutomated] = useState(false);
   const [showAllAutomated, setShowAllAutomated] = useState(false);
 
+  // Projects that only have automated chats are not offered as filters.
   const availableProjects = Array.from(
-    new Set(conversations.map((c) => projectNameFromCwd(c.cwd)).filter(Boolean)),
+    new Set(
+      splitAutomated(conversations, activeConversationId).normal
+        .map((c) => projectNameFromCwd(c.cwd))
+        .filter(Boolean),
+    ),
   ).sort((a, b) => a.localeCompare(b));
 
   const q = query.trim().toLowerCase();
@@ -343,7 +348,10 @@ export function ChatsDrawer({
               <button
                 type="button"
                 aria-expanded={automatedOpen}
-                onClick={() => setShowAutomated((v) => !v)}
+                // While a search forces the group open, toggling would only change the state kept after it.
+                onClick={() => {
+                  if (!q) setShowAutomated((v) => !v);
+                }}
                 className="w-full flex items-center gap-1.5 rounded-lg px-2 py-1.5 text-[11px] font-medium text-zinc-500 hover:text-zinc-300 hover:bg-white/[0.05] transition-colors"
               >
                 {automatedOpen ? (

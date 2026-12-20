@@ -908,6 +908,13 @@ impl HelmApp {
         self.show_automated || !self.sidebar_search.trim().is_empty()
     }
 
+    /// Toggles the Automated group; a no-op while a search forces it open.
+    pub fn toggle_automated_group(&mut self) {
+        if self.sidebar_search.trim().is_empty() {
+            self.show_automated = !self.show_automated;
+        }
+    }
+
     pub fn automated_hidden_count(&self) -> usize {
         if !self.automated_open() || self.show_all_automated {
             0
@@ -4292,8 +4299,16 @@ mod tests {
         assert!(app.automated_open());
         assert_eq!(app.filtered_conversations().len(), 33);
 
-        // No automated chats: the group is hidden.
+        // The header does not toggle while the search forces the group open.
+        app.toggle_automated_group();
+        assert!(!app.show_automated);
         app.sidebar_search.clear();
+        app.toggle_automated_group();
+        assert!(app.show_automated);
+        app.toggle_automated_group();
+        assert!(!app.show_automated);
+
+        // No automated chats: the group is hidden.
         app.conversations.retain(|c| !c.automated);
         assert_eq!(app.automated_count(), 0);
     }

@@ -89,6 +89,23 @@ describe('ChatsDrawer automated group', () => {
     expect(screen.getByRole('button', { name: /Reply OK only/ })).toBeInTheDocument();
   });
 
+  it('does not toggle the header while a search forces the group open, and skips automated-only projects', () => {
+    drawer([
+      conv('a'),
+      conv('b', { automated: true, title: 'Probe b', cwd: '/tmp/cap' }),
+    ]);
+    fireEvent.change(screen.getByPlaceholderText('Search chats or projects...'), { target: { value: 'probe' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Automated (1)' }));
+    fireEvent.change(screen.getByPlaceholderText('Search chats or projects...'), { target: { value: '' } });
+    // The click during search must not have left the group expanded.
+    expect(screen.queryByRole('button', { name: /Probe b/ })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Automated (1)' })).toHaveAttribute('aria-expanded', 'false');
+    fireEvent.click(screen.getByRole('button', { name: 'Filter by project' }));
+    const picker = screen.getByRole('dialog', { name: 'Filter by project' });
+    expect(picker).toHaveTextContent('proj');
+    expect(picker).not.toHaveTextContent('cap');
+  });
+
   it('shows the group even when every chat is automated', () => {
     drawer([conv('b', { automated: true })]);
     expect(screen.queryByText('No chats found')).not.toBeInTheDocument();

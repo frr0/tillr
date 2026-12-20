@@ -28,8 +28,10 @@ export class HelmChatRegistry {
     let raw: string;
     try {
       raw = await fs.readFile(this.filePath, 'utf8');
-    } catch {
-      return { since: null, ids: [] };
+    } catch (err) {
+      // Only a missing file is an empty registry; any other error must not lead to an overwrite.
+      if ((err as NodeJS.ErrnoException).code === 'ENOENT') return { since: null, ids: [] };
+      throw err;
     }
     try {
       const data = JSON.parse(raw) as { since?: unknown; ids?: unknown } | null;
@@ -53,7 +55,13 @@ export class HelmChatRegistry {
   /** Creates the file on first use so that `since` is stable. Falls back to in-memory if unwritable. */
   snapshot(): Promise<HelmChatsSnapshot> {
     const run = this.queue.then(async () => {
-      const current = await this.read();
+      let current: { since: number | null; ids: string[] };
+      try {
+        current = await this.read();
+      } catch {
+        // Unreadable: degrade without touching the file.
+        return { since: this.fallbackSince, ids: new Set<string>() };
+      }
       if (current.since !== null) return { since: current.since, ids: new Set(current.ids) };
       // Missing or corrupt: start over, keeping any ids that could still be read.
       try {
@@ -71,8 +79,10 @@ export class HelmChatRegistry {
   add(conversationId: string): Promise<void> {
     const run = this.queue.then(async () => {
       const current = await this.read();
-      if (current.ids.includes(conversationId)) return;
-      const ids = [...current.ids, conversationId].slice(-MAX_ENTRIES);
+      if (current.ids[current.ids.length - 1] === conversationId) return;
+      const ids = [...current.ids.filter((c) => c !== conversationId), conversationId].slice(
+        -MAX_ENTRIES,
+      );
       await this.write(current.since ?? this.fallbackSince, ids);
     });
     this.queue = run.catch(() => {});
