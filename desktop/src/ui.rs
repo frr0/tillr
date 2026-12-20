@@ -3966,6 +3966,53 @@ fn home_chip(
     (resp, cleared)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct HomeAgentPillStyle {
+    fill: Color32,
+    stroke: Stroke,
+    icon_color: Color32,
+    show_label: bool,
+}
+
+fn home_agent_short_label(ag: AgentType) -> &'static str {
+    match ag {
+        AgentType::Agy => "Antigravity",
+        AgentType::Claude => "Claude",
+        AgentType::Opencode => "OpenCode",
+        AgentType::Codex => "Codex",
+    }
+}
+
+fn home_agent_pill_style(
+    accent: Color32,
+    bg: Color32,
+    selected: bool,
+    hovered: bool,
+) -> HomeAgentPillStyle {
+    if selected {
+        HomeAgentPillStyle {
+            fill: bg,
+            stroke: Stroke::new(1.0_f32, accent.gamma_multiply(0.75)),
+            icon_color: accent,
+            show_label: true,
+        }
+    } else if hovered {
+        HomeAgentPillStyle {
+            fill: theme::BG_ELEVATED,
+            stroke: Stroke::NONE,
+            icon_color: accent.gamma_multiply(0.85),
+            show_label: false,
+        }
+    } else {
+        HomeAgentPillStyle {
+            fill: Color32::TRANSPARENT,
+            stroke: Stroke::NONE,
+            icon_color: accent.gamma_multiply(0.45),
+            show_label: false,
+        }
+    }
+}
+
 /// Agent segmented control of the home controls. Double-click launches an empty chat.
 fn draw_home_agent_toggle(
     app: &mut HelmApp,
@@ -3979,16 +4026,17 @@ fn draw_home_agent_toggle(
             // Start the row as tall as a segment, otherwise it overflows downwards.
             ui.spacing_mut().interact_size.y = 24.0;
             ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 2.0;
-                for (idx, (ag, sub)) in [
-                    (AgentType::Agy, "Antigravity"),
-                    (AgentType::Claude, "Claude Code"),
-                    (AgentType::Opencode, "OpenCode"),
-                    (AgentType::Codex, "OpenAI Codex"),
+                ui.spacing_mut().item_spacing.x = 3.0;
+                for (idx, ag) in [
+                    AgentType::Agy,
+                    AgentType::Claude,
+                    AgentType::Opencode,
+                    AgentType::Codex,
                 ]
                 .into_iter()
                 .enumerate()
                 {
+                    let (_, sub, accent, bg) = agent_meta(ag);
                     let selected = app.home_agent == ag;
                     let seg_id = ui.make_persistent_id(format!("launch_agent_seg_{idx}"));
                     let hovered = ui.rect_contains_pointer(
@@ -4014,26 +4062,34 @@ fn draw_home_agent_toggle(
                         })
                         .unwrap_or_else(|| sub.to_string());
 
+                    let style = home_agent_pill_style(accent, bg, selected, hovered);
+                    let margin = if style.show_label {
+                        Margin::symmetric(8, 4)
+                    } else {
+                        Margin::symmetric(7, 4)
+                    };
                     let resp = egui::Frame::new()
-                        .fill(if hovered {
-                            theme::BG_ELEVATED
-                        } else {
-                            Color32::TRANSPARENT
-                        })
-                        .stroke(Stroke::NONE)
-                        .corner_radius(CornerRadius::same(theme::RADIUS_SM))
-                        .inner_margin(Margin::symmetric(7, 4))
+                        .fill(style.fill)
+                        .stroke(style.stroke)
+                        .corner_radius(CornerRadius::same(theme::RADIUS_PILL))
+                        .inner_margin(margin)
                         .show(ui, |ui| {
-                            let base = agent_accent(ag);
-                            let icon_col = if selected {
-                                base
-                            } else if hovered {
-                                base.gamma_multiply(0.80)
-                            } else {
-                                base.gamma_multiply(0.45)
-                            };
-                            icons::draw_icon(ui, 14.0, icon_col, |p, r, c| {
-                                icons::paint_agent_logo(ag, p, r, c);
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 5.0;
+                                icons::draw_icon(ui, 14.0, style.icon_color, |p, r, c| {
+                                    icons::paint_agent_logo(ag, p, r, c);
+                                });
+                                if style.show_label {
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(home_agent_short_label(ag))
+                                                .size(11.5)
+                                                .strong()
+                                                .color(accent),
+                                        )
+                                        .selectable(false),
+                                    );
+                                }
                             });
                         })
                         .response
@@ -4622,35 +4678,18 @@ fn draw_status_bar(app: &mut HelmApp, ui: &mut Ui) {
                     .data(|d| d.get_temp::<egui::Rect>(pal_id))
                     .unwrap_or(egui::Rect::NOTHING),
             );
-            let pal_resp =
-                egui::Frame::new()
-                    .fill(if pal_hovered {
-                        theme::BG_ELEVATED
-                    } else {
-                        theme::BG_SURFACE
-                    })
-                    .stroke(Stroke::new(
-                        1.0_f32,
+            let pal_resp = ui
+                .add(
+                    egui::Label::new(RichText::new("Ctrl+K Palette").size(10.8).color(
                         if pal_hovered {
-                            theme::BORDER_STRONG
+                            theme::TEXT_PRIMARY
                         } else {
-                            theme::BORDER
+                            theme::TEXT_MUTED
                         },
                     ))
-                    .corner_radius(CornerRadius::same(theme::RADIUS_PILL))
-                    .inner_margin(Margin::symmetric(8, 2))
-                    .show(ui, |ui| {
-                        ui.label(RichText::new("Ctrl+K Palette").size(10.8).color(
-                            if pal_hovered {
-                                theme::TEXT_PRIMARY
-                            } else {
-                                theme::TEXT_MUTED
-                            },
-                        ));
-                    })
-                    .response
-                    .interact(Sense::click())
-                    .on_hover_text("Open Command Palette (Ctrl+K / Ctrl+P)");
+                    .sense(Sense::click()),
+                )
+                .on_hover_text("Open Command Palette (Ctrl+K / Ctrl+P)");
             ui.ctx().data_mut(|d| d.insert_temp(pal_id, pal_resp.rect));
             if pal_resp.hovered() {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -10970,5 +11009,35 @@ mod tests {
             assert!(!name.is_empty());
             assert!(!desc.is_empty());
         }
+    }
+
+    #[test]
+    fn home_agent_pill_style_highlights_selected_and_dims_unselected() {
+        let sel = home_agent_pill_style(theme::AGY, theme::AGY_BG, true, false);
+        assert_eq!(sel.fill, theme::AGY_BG);
+        assert_eq!(sel.stroke.width, 1.0);
+        assert_eq!(sel.stroke.color, theme::AGY.gamma_multiply(0.75));
+        assert_eq!(sel.icon_color, theme::AGY);
+        assert!(sel.show_label);
+
+        let sel_hov = home_agent_pill_style(theme::AGY, theme::AGY_BG, true, true);
+        assert_eq!(sel_hov, sel);
+
+        let hov = home_agent_pill_style(theme::AGY, theme::AGY_BG, false, true);
+        assert_eq!(hov.fill, theme::BG_ELEVATED);
+        assert_eq!(hov.stroke, Stroke::NONE);
+        assert_eq!(hov.icon_color, theme::AGY.gamma_multiply(0.85));
+        assert!(!hov.show_label);
+
+        let idle = home_agent_pill_style(theme::AGY, theme::AGY_BG, false, false);
+        assert_eq!(idle.fill, Color32::TRANSPARENT);
+        assert_eq!(idle.stroke, Stroke::NONE);
+        assert_eq!(idle.icon_color, theme::AGY.gamma_multiply(0.45));
+        assert!(!idle.show_label);
+
+        assert_eq!(home_agent_short_label(AgentType::Agy), "Antigravity");
+        assert_eq!(home_agent_short_label(AgentType::Claude), "Claude");
+        assert_eq!(home_agent_short_label(AgentType::Opencode), "OpenCode");
+        assert_eq!(home_agent_short_label(AgentType::Codex), "Codex");
     }
 }
