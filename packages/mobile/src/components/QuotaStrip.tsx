@@ -282,8 +282,12 @@ export function ChatQuotaPill({
 }) {
   const [open, setOpen] = useState(false);
 
-  // QuotaResponse only covers agy and claude: never show another agent's quota on an opencode chat.
-  if (agent === 'opencode' || !quota || (quota.fiveHourRemaining === null && quota.weeklyRemaining === null)) {
+  // QuotaResponse only covers agy and claude: never show another agent's quota on an opencode/codex chat.
+  if (
+    (agent !== 'agy' && agent !== 'claude') ||
+    !quota ||
+    (quota.fiveHourRemaining === null && quota.weeklyRemaining === null)
+  ) {
     return null;
   }
 
@@ -305,7 +309,7 @@ export function ChatQuotaPill({
 /** True when the chat's agent has quota numbers worth showing (same rule as ChatQuotaPill). */
 export function hasChatQuota(agent: AgentType, quota: AgentQuota | null): quota is AgentQuota {
   return Boolean(
-    agent !== 'opencode' &&
+    (agent === 'agy' || agent === 'claude') &&
       quota &&
       (quota.fiveHourRemaining !== null || quota.weeklyRemaining !== null),
   );

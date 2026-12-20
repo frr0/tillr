@@ -16,6 +16,11 @@ import {
   listOpencodeConversations,
   readOpencodeConversation,
 } from './opencodeHistory.js';
+import {
+  defaultCodexSessionsDir,
+  listCodexConversations,
+  readCodexConversation,
+} from './codexHistory.js';
 
 export {
   classifyAutomated,
@@ -37,6 +42,9 @@ export {
   defaultOpencodeDbPath,
   listOpencodeConversations,
   readOpencodeConversation,
+  defaultCodexSessionsDir,
+  listCodexConversations,
+  readCodexConversation,
 };
 
 export interface ListAllConversationsOptions {
@@ -47,6 +55,7 @@ export interface ListAllConversationsOptions {
   brainDir?: string;
   claudeProjectsDir?: string;
   opencodeDbPath?: string;
+  codexSessionsDir?: string;
   activeIds?: Set<string>;
   /** When set, chats started by automation are flagged `automated`. */
   automation?: AutomationContext;
@@ -73,6 +82,9 @@ export async function listAllConversations(
   }
   if (!options.agent || options.agent === 'opencode') {
     tasks.push(listOpencodeConversations(options.opencodeDbPath, options.activeIds));
+  }
+  if (!options.agent || options.agent === 'codex') {
+    tasks.push(listCodexConversations(options.codexSessionsDir, options.activeIds));
   }
 
   const results = (await Promise.all(tasks)).flat();

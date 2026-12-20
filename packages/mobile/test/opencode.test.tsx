@@ -120,8 +120,9 @@ describe('opencode agent', () => {
       agent: 'opencode',
       cwd: '/repo',
     });
-    expect(handoffTargets('opencode')).toEqual(['agy', 'claude']);
-    expect(handoffTargets('claude')).toEqual(['agy', 'opencode']);
-    expect(handoffTargets('agy')).toEqual(['claude', 'opencode']);
+    expect(handoffTargets('opencode')).toEqual(['agy', 'claude', 'codex']);
+    expect(handoffTargets('claude')).toEqual(['agy', 'opencode', 'codex']);
+    expect(handoffTargets('agy')).toEqual(['claude', 'opencode', 'codex']);
+    expect(handoffTargets('codex')).toEqual(['agy', 'claude', 'opencode']);
   });
 });

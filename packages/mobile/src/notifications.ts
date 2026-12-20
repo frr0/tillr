@@ -95,7 +95,7 @@ export function extractTapTarget(raw: unknown): NotificationTapTarget | null {
   if (!raw || typeof raw !== 'object') return null;
   const obj = raw as Record<string, unknown>;
   const agent = obj.agent;
-  if (agent !== 'agy' && agent !== 'claude' && agent !== 'opencode') return null;
+  if (agent !== 'agy' && agent !== 'claude' && agent !== 'opencode' && agent !== 'codex') return null;
   const cwd = obj.cwd;
   if (typeof cwd !== 'string' || cwd.trim().length === 0) return null;
 

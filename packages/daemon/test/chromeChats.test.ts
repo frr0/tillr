@@ -73,7 +73,7 @@ describe('SessionManager chrome persistence', () => {
   let file: string;
   const make = (adapter: Adapter, withStore = true) =>
     new SessionManager(
-      { claude: adapter, agy: adapter, opencode: adapter },
+      { claude: adapter, agy: adapter, opencode: adapter, codex: adapter },
       withStore ? { chromeStore: new ChromeChatStore(file) } : {},
     );
   const flush = () => new Promise((r) => setTimeout(r, 50));
@@ -126,7 +126,7 @@ describe('SessionManager chrome persistence', () => {
 
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const bad = new SessionManager(
-      { claude: adapter, agy: adapter, opencode: adapter },
+      { claude: adapter, agy: adapter, opencode: adapter, codex: adapter },
       { chromeStore: { has: async () => false, set: async () => { throw new Error('disk'); } } },
     );
     await bad.createSession({ agent: 'claude', cwd: dir, chrome: true, conversationId: 'y' });

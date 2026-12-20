@@ -72,7 +72,7 @@ describe('SessionManager', () => {
 
   it('assigns monotonic seq numbers and replays only events > sinceSeq on reconnect', async () => {
     const adapter = new FakeAdapter();
-    const sm = new SessionManager({ claude: adapter, agy: adapter, opencode: adapter });
+    const sm = new SessionManager({ claude: adapter, agy: adapter, opencode: adapter, codex: adapter });
 
     const session = await sm.createSession({ agent: 'claude', cwd: tmpDir });
     const received: SequencedEvent[] = [];
@@ -106,7 +106,7 @@ describe('SessionManager', () => {
 
   it('cancels a running turn, escalates to kill if hung, and respawns with conversationId on next message', async () => {
     const adapter = new FakeAdapter();
-    const sm = new SessionManager({ claude: adapter, agy: adapter, opencode: adapter }, { cancelGraceMs: 20 });
+    const sm = new SessionManager({ claude: adapter, agy: adapter, opencode: adapter, codex: adapter }, { cancelGraceMs: 20 });
 
     const session = await sm.createSession({ agent: 'claude', cwd: tmpDir });
     sm.sendMessage(session.sessionId, 'long task');
@@ -133,7 +133,7 @@ describe('SessionManager', () => {
 
   it('force-kills every hung process when turns are cancelled in quick succession', async () => {
     const adapter = new FakeAdapter();
-    const sm = new SessionManager({ claude: adapter, agy: adapter, opencode: adapter }, { cancelGraceMs: 20 });
+    const sm = new SessionManager({ claude: adapter, agy: adapter, opencode: adapter, codex: adapter }, { cancelGraceMs: 20 });
     const { sessionId } = await sm.createSession({ agent: 'claude', cwd: tmpDir });
 
     sm.sendMessage(sessionId, 'first');
@@ -152,7 +152,7 @@ describe('SessionManager', () => {
 
   it('force-kills cancelled processes still pending at shutdown', async () => {
     const adapter = new FakeAdapter();
-    const sm = new SessionManager({ claude: adapter, agy: adapter, opencode: adapter }, { cancelGraceMs: 10_000 });
+    const sm = new SessionManager({ claude: adapter, agy: adapter, opencode: adapter, codex: adapter }, { cancelGraceMs: 10_000 });
     const { sessionId } = await sm.createSession({ agent: 'claude', cwd: tmpDir });
     sm.sendMessage(sessionId, 'task');
     sm.cancelTurn(sessionId);
@@ -163,7 +163,7 @@ describe('SessionManager', () => {
   it('prunes expired idle sessions and enforces maxRunningProcesses', async () => {
     const adapter = new FakeAdapter();
     const sm = new SessionManager(
-      { claude: adapter, agy: adapter, opencode: adapter },
+      { claude: adapter, agy: adapter, opencode: adapter, codex: adapter },
       { idleTtlMs: 1000, maxSessions: 2, maxRunningProcesses: 1 },
     );
 
@@ -188,7 +188,7 @@ describe('SessionManager', () => {
 
   it('applies model and Chrome changes by respawning with the same conversation', async () => {
     const adapter = new FakeAdapter();
-    const sm = new SessionManager({ claude: adapter, agy: adapter, opencode: adapter });
+    const sm = new SessionManager({ claude: adapter, agy: adapter, opencode: adapter, codex: adapter });
     const { sessionId } = await sm.createSession({ agent: 'claude', cwd: tmpDir });
     const received: SequencedEvent[] = [];
     sm.subscribe(sessionId, 0, (ev) => received.push(ev));
@@ -230,7 +230,7 @@ describe('SessionManager', () => {
   it('keeps the whole running turn in the replay buffer, up to the hard cap', async () => {
     const adapter = new FakeAdapter();
     const sm = new SessionManager(
-      { claude: adapter, agy: adapter, opencode: adapter },
+      { claude: adapter, agy: adapter, opencode: adapter, codex: adapter },
       { maxBufferSize: 10, maxTurnBufferSize: 100 },
     );
     const { sessionId } = await sm.createSession({ agent: 'claude', cwd: tmpDir });
@@ -259,7 +259,7 @@ describe('SessionManager', () => {
   it('coalesces consecutive text_delta and thinking_delta runs without replay gaps', async () => {
     const adapter = new FakeAdapter();
     const sm = new SessionManager(
-      { claude: adapter, agy: adapter, opencode: adapter },
+      { claude: adapter, agy: adapter, opencode: adapter, codex: adapter },
       { maxBufferSize: 20, maxTurnBufferSize: 20 },
     );
     const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
@@ -302,7 +302,7 @@ describe('SessionManager', () => {
 
   it('replays only the unseen suffix when reconnecting mid-run and nothing at latestSeq', async () => {
     const adapter = new FakeAdapter();
-    const sm = new SessionManager({ claude: adapter, agy: adapter, opencode: adapter });
+    const sm = new SessionManager({ claude: adapter, agy: adapter, opencode: adapter, codex: adapter });
     const { sessionId } = await sm.createSession({ agent: 'claude', cwd: tmpDir });
     const live: SequencedEvent[] = [];
     sm.subscribe(sessionId, 0, (ev) => live.push(ev));
@@ -344,7 +344,7 @@ describe('SessionManager', () => {
 
   it('does not coalesce across different delta types, tool_use, or turn boundaries', async () => {
     const adapter = new FakeAdapter();
-    const sm = new SessionManager({ claude: adapter, agy: adapter, opencode: adapter });
+    const sm = new SessionManager({ claude: adapter, agy: adapter, opencode: adapter, codex: adapter });
     const { sessionId } = await sm.createSession({ agent: 'claude', cwd: tmpDir });
 
     sm.sendMessage(sessionId, 'turn 1');
@@ -381,7 +381,7 @@ describe('SessionManager', () => {
 
   it('warns on unexpected turn_complete, idle content events, and sendMessage while running', async () => {
     const adapter = new FakeAdapter();
-    const sm = new SessionManager({ claude: adapter, agy: adapter, opencode: adapter });
+    const sm = new SessionManager({ claude: adapter, agy: adapter, opencode: adapter, codex: adapter });
     const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
     try {
       const { sessionId } = await sm.createSession({ agent: 'claude', cwd: tmpDir });
@@ -432,7 +432,7 @@ describe('SessionManager', () => {
 
   it('syncs queued messages across clients and auto-dispatches on turn_complete', async () => {
     const adapter = new FakeAdapter();
-    const sm = new SessionManager({ claude: adapter, agy: adapter, opencode: adapter });
+    const sm = new SessionManager({ claude: adapter, agy: adapter, opencode: adapter, codex: adapter });
     const { sessionId } = await sm.createSession({
       agent: 'claude',
       cwd: tmpDir,
@@ -479,7 +479,7 @@ describe('SessionManager', () => {
 
   it('interruptAndSendNow cancels the running turn and sends the next queued message immediately', async () => {
     const adapter = new FakeAdapter();
-    const sm = new SessionManager({ claude: adapter, agy: adapter, opencode: adapter });
+    const sm = new SessionManager({ claude: adapter, agy: adapter, opencode: adapter, codex: adapter });
     const { sessionId } = await sm.createSession({ agent: 'claude', cwd: tmpDir });
 
     sm.sendMessage(sessionId, 'slow turn');
@@ -497,7 +497,7 @@ describe('SessionManager', () => {
 
   it('dispatches queued messages instead of deadlocking when enqueueing after cancelTurn', async () => {
     const adapter = new FakeAdapter();
-    const sm = new SessionManager({ claude: adapter, agy: adapter, opencode: adapter });
+    const sm = new SessionManager({ claude: adapter, agy: adapter, opencode: adapter, codex: adapter });
     const { sessionId } = await sm.createSession({ agent: 'claude', cwd: tmpDir });
 
     sm.sendMessage(sessionId, 'initial turn');
@@ -523,7 +523,7 @@ describe('SessionManager', () => {
 
   it('restores dequeued item and broadcasts queue_updated if interruptAndSendNow fails', async () => {
     const adapter = new FakeAdapter();
-    const sm = new SessionManager({ claude: adapter, agy: adapter, opencode: adapter }, { maxRunningProcesses: 1 });
+    const sm = new SessionManager({ claude: adapter, agy: adapter, opencode: adapter, codex: adapter }, { maxRunningProcesses: 1 });
     const s1 = await sm.createSession({ agent: 'claude', cwd: tmpDir });
     const s2 = await sm.createSession({ agent: 'claude', cwd: tmpDir });
 
@@ -596,7 +596,7 @@ describe('SessionManager', () => {
 
     async function setup(opts: ConstructorParameters<typeof SessionManager>[1] = {}) {
       const adapter = new FakeAdapter();
-      const sm = new SessionManager({ claude: adapter, agy: adapter, opencode: adapter }, opts);
+      const sm = new SessionManager({ claude: adapter, agy: adapter, opencode: adapter, codex: adapter }, opts);
       const session = await sm.createSession({ agent: 'claude', cwd: tmpDir });
       sm.sendMessage(session.sessionId, 'go');
       const proc = adapter.lastProcess!;

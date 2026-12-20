@@ -20,6 +20,7 @@ mod theme {
     pub const ACCENT: Color = Color::Rgb(217, 119, 87); // #d97757 Helm terracotta
     pub const AGY: Color = Color::Rgb(125, 211, 252); // sky-300 #7dd3fc
     pub const OPENCODE: Color = Color::Rgb(110, 231, 183); // emerald-300 #6ee7b7
+    pub const CODEX: Color = Color::Rgb(16, 163, 127); // #10a37f
     pub const CLAUDE: Color = Color::Rgb(232, 150, 122); // #e8967a
     pub const TEXT_PRIMARY: Color = Color::Rgb(244, 243, 238); // #f4f3ee
     pub const TEXT_BODY: Color = Color::Rgb(236, 235, 230); // #ecebe6
@@ -145,6 +146,7 @@ fn draw_top_bar(frame: &mut Frame, app: &App, area: Rect) {
             AgentType::Agy => theme::AGY,
             AgentType::Claude => theme::CLAUDE,
             AgentType::Opencode => theme::OPENCODE,
+            AgentType::Codex => theme::CODEX,
         };
         let model = s.model.as_deref().unwrap_or("default");
         spans.push(Span::styled(
@@ -241,6 +243,7 @@ fn draw_sidebar(frame: &mut Frame, app: &mut App, area: Rect) {
                 AgentType::Agy => theme::AGY,
                 AgentType::Claude => theme::CLAUDE,
                 AgentType::Opencode => theme::OPENCODE,
+                AgentType::Codex => theme::CODEX,
             };
             let run_dot = if conv.running {
                 Span::styled("● ", Style::default().fg(theme::EMERALD))
@@ -360,6 +363,7 @@ fn draw_messages(frame: &mut Frame, app: &mut App, area: Rect) {
             AgentType::Agy => theme::AGY,
             AgentType::Claude => theme::CLAUDE,
             AgentType::Opencode => theme::OPENCODE,
+            AgentType::Codex => theme::CODEX,
         })
         .unwrap_or(theme::CLAUDE);
 
@@ -908,6 +912,14 @@ fn draw_new_chat_modal(frame: &mut Frame, app: &App, m: &crate::app::NewChatModa
     } else {
         Style::default().fg(theme::TEXT_DIM)
     };
+    let codex_style = if m.agent == AgentType::Codex {
+        Style::default()
+            .fg(theme::BG_BASE)
+            .bg(theme::CODEX)
+            .add_modifier(Modifier::BOLD)
+    } else {
+        Style::default().fg(theme::TEXT_DIM)
+    };
 
     frame.render_widget(
         Paragraph::new(Line::from(vec![
@@ -917,6 +929,8 @@ fn draw_new_chat_modal(frame: &mut Frame, app: &App, m: &crate::app::NewChatModa
             Span::styled(" claude ", claude_style),
             Span::raw("  "),
             Span::styled(" opencode ", opencode_style),
+            Span::raw("  "),
+            Span::styled(" codex ", codex_style),
         ])),
         chunks[0],
     );

@@ -207,7 +207,7 @@ describe('SessionManager registers Helm chats', () => {
       const reg = new HelmChatRegistry(path.join(dir, 'helm.json'));
       const adapter = new Adapter();
       const sm = new SessionManager(
-        { claude: adapter, agy: adapter, opencode: adapter } as never,
+        { claude: adapter, agy: adapter, opencode: adapter, codex: adapter } as never,
         { helmChats: reg },
       );
       const s = await sm.createSession({ agent: 'claude', cwd: dir, conversationId: 'resumed' });
@@ -231,7 +231,7 @@ describe('SessionManager registers Helm chats', () => {
       const reg = new HelmChatRegistry(path.join(dir, 'helm.json'));
       const adapter = new Adapter();
       const sm = new SessionManager(
-        { claude: adapter, agy: adapter, opencode: adapter } as never,
+        { claude: adapter, agy: adapter, opencode: adapter, codex: adapter } as never,
         { helmChats: reg },
       );
       const s2 = await sm.createSession({ agent: 'claude', cwd: dir });

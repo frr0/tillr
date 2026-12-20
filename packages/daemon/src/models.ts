@@ -88,12 +88,54 @@ export function pickOpencodeDefaultModel(models: ModelOption[]): string {
   return (own.find((m) => m.value.endsWith('-free')) ?? own[0])?.value ?? OPENCODE_FALLBACK_MODEL;
 }
 
-async function fetchOpencodeModels(): Promise<ModelsResponse> {
+export const CODEX_CURATED_MODELS: ModelOption[] = [
+  {
+    value: 'gpt-5.3-codex',
+    label: 'GPT-5.3 Codex',
+    group: 'Codex',
+    efforts: ['low', 'medium', 'high', 'xhigh'],
+  },
+  {
+    value: 'gpt-5.2-codex',
+    label: 'GPT-5.2 Codex',
+    group: 'Codex',
+    efforts: ['low', 'medium', 'high', 'xhigh'],
+  },
+  {
+    value: 'gpt-5.4',
+    label: 'GPT-5.4',
+    group: 'OpenAI',
+    efforts: ['low', 'medium', 'high', 'xhigh'],
+  },
+  {
+    value: 'o4-mini',
+    label: 'o4-mini',
+    group: 'Reasoning',
+    efforts: ['low', 'medium', 'high'],
+  },
+  {
+    value: 'o3',
+    label: 'o3',
+    group: 'Reasoning',
+    efforts: ['low', 'medium', 'high'],
+  },
+];
+
+type EnvForAgent = (agent: AgentType) => Record<string, string | undefined>;
+const defaultEnvForAgent: EnvForAgent = () => ({ ...process.env, FORCE_COLOR: '0' });
+
+async function fetchOpencodeModels(
+  getEnv: EnvForAgent = defaultEnvForAgent,
+): Promise<ModelsResponse> {
   const { stdout } = await execFileAsync(resolveOpencodeBinary(), ['models'], {
     timeout: 20_000,
-    env: { ...process.env, FORCE_COLOR: '0' },
+    env: getEnv('opencode'),
   });
   return { agent: 'opencode', models: parseOpencodeModels(stdout) };
+}
+
+async function fetchCodexModels(): Promise<ModelsResponse> {
+  return { agent: 'codex', models: CODEX_CURATED_MODELS };
 }
 
 /** Parses the reply to an `initialize` control request; returns null for any other line. */
@@ -122,16 +164,20 @@ export function parseClaudeModels(line: string): Omit<ModelsResponse, 'agent'> |
   return { models, ...(typeof plan === 'string' ? { plan } : {}) };
 }
 
-async function fetchAgyModels(): Promise<ModelsResponse> {
+async function fetchAgyModels(
+  getEnv: EnvForAgent = defaultEnvForAgent,
+): Promise<ModelsResponse> {
   const { stdout } = await execFileAsync('agy', ['models'], {
     timeout: 20_000,
-    env: { ...process.env, FORCE_COLOR: '0' },
+    env: getEnv('agy'),
   });
   return { agent: 'agy', models: parseAgyModels(stdout) };
 }
 
 /** Asks the CLI which models the signed-in account offers, without running a turn. */
-function fetchClaudeModels(): Promise<ModelsResponse> {
+function fetchClaudeModels(
+  getEnv: EnvForAgent = defaultEnvForAgent,
+): Promise<ModelsResponse> {
   return new Promise((resolve, reject) => {
     const child = spawn(
       'claude',
@@ -145,7 +191,7 @@ function fetchClaudeModels(): Promise<ModelsResponse> {
         '--no-session-persistence',
         '--strict-mcp-config',
       ],
-      { cwd: os.homedir(), stdio: ['pipe', 'pipe', 'ignore'] },
+      { cwd: os.homedir(), stdio: ['pipe', 'pipe', 'ignore'], env: getEnv('claude') },
     );
     const splitter = new NdjsonLineSplitter();
     const timer = setTimeout(() => finish(new Error('timed out')), 20_000);
@@ -180,14 +226,33 @@ function fetchClaudeModels(): Promise<ModelsResponse> {
 
 export type ModelFetchers = Record<AgentType, () => Promise<ModelsResponse>>;
 
+export function createDefaultModelFetchers(
+  getEnv: EnvForAgent = defaultEnvForAgent,
+): ModelFetchers {
+  return {
+    agy: () => fetchAgyModels(getEnv),
+    claude: () => fetchClaudeModels(getEnv),
+    opencode: () => fetchOpencodeModels(getEnv),
+    codex: fetchCodexModels,
+  };
+}
+
 export class ModelService {
   private readonly cache = new Map<AgentType, { value: ModelsResponse; expiresAt: number }>();
   private readonly inflight = new Map<AgentType, Promise<ModelsResponse>>();
 
   constructor(
-    private readonly fetchers: ModelFetchers = { agy: fetchAgyModels, claude: fetchClaudeModels, opencode: fetchOpencodeModels },
+    private readonly fetchers: ModelFetchers = createDefaultModelFetchers(),
     private readonly ttlMs: number = 10 * 60_000,
   ) {}
+
+  invalidate(agent?: AgentType): void {
+    if (agent) {
+      this.cache.delete(agent);
+    } else {
+      this.cache.clear();
+    }
+  }
 
   async getModels(agent: AgentType): Promise<ModelsResponse> {
     const cached = this.cache.get(agent);

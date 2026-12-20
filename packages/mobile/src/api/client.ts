@@ -19,9 +19,11 @@ import type {
   OpenObsidianRequest,
   OpenObsidianResponse,
   ProjectInfo,
+  ProviderKeysResponse,
   QuotaResponse,
   RemoveQueuedResponse,
   SequencedEvent,
+  SetProviderKeyRequest,
   SystemMetricsResponse,
   TerminalClientMessage,
   TerminalInfoResponse,
@@ -306,6 +308,18 @@ export class ShellGuiClient {
 
   listModels(agent: AgentType): Promise<ModelsResponse> {
     return this.request<ModelsResponse>(`/api/models?agent=${agent}`);
+  }
+
+  getProviderKeys(): Promise<ProviderKeysResponse> {
+    return this.request<ProviderKeysResponse>('/api/providers/keys');
+  }
+
+  setProviderKey(agent: AgentType, apiKey: string | null): Promise<ProviderKeysResponse> {
+    const body: SetProviderKeyRequest = { apiKey };
+    return this.request<ProviderKeysResponse>(`/api/providers/keys/${agent}`, {
+      method: 'PUT',
+      body: JSON.stringify(body),
+    });
   }
 
   getExtensions(agent: AgentType): Promise<ExtensionsResponse> {

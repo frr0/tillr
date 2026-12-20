@@ -7,7 +7,8 @@ interface AgentIconProps {
 }
 
 /**
- * Brand icons for Antigravity (4-point curved sparkle) and Claude (8-ray starburst).
+ * Brand icons for Antigravity (4-point sparkle), OpenCode (brackets),
+ * Codex (geometric hexagonal knot), and Claude (8-ray starburst).
  */
 export function AgentIcon({ agent, className = 'w-3.5 h-3.5' }: AgentIconProps) {
   if (agent === 'agy') {
@@ -37,6 +38,27 @@ export function AgentIcon({ agent, className = 'w-3.5 h-3.5' }: AgentIconProps) 
       >
         <polyline points="8,7 3,12 8,17" />
         <polyline points="16,7 21,12 16,17" />
+      </svg>
+    );
+  }
+
+  if (agent === 'codex') {
+    return (
+      <svg
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="2"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        aria-hidden="true"
+        className={className}
+      >
+        <polygon points="12,2.5 20.2,7.25 20.2,16.75 12,21.5 3.8,16.75 3.8,7.25" />
+        <polygon points="12,7.5 15.9,9.75 15.9,14.25 12,16.5 8.1,14.25 8.1,9.75" />
+        <line x1="12" y1="2.5" x2="12" y2="7.5" />
+        <line x1="20.2" y1="16.75" x2="15.9" y2="14.25" />
+        <line x1="3.8" y1="16.75" x2="8.1" y2="14.25" />
       </svg>
     );
   }

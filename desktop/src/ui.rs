@@ -1031,6 +1031,7 @@ fn draw_sidebar(app: &mut HelmApp, ui: &mut Ui) {
             (AgentFilter::Agy, "agy", "Filter: Antigravity (agy)"),
             (AgentFilter::Claude, "claude", "Filter: Claude Code"),
             (AgentFilter::Opencode, "opencode", "Filter: OpenCode"),
+            (AgentFilter::Codex, "codex", "Filter: OpenAI Codex"),
         ] {
             let selected = app.agent_filter == filter;
             let chip_id = ui.make_persistent_id(("agent_chip", label));
@@ -1087,6 +1088,14 @@ fn draw_sidebar(app: &mut HelmApp, ui: &mut Ui) {
                             theme::OPENCODE
                         };
                         icons::draw_icon(ui, 14.0, col, icons::paint_opencode_logo);
+                    }
+                    AgentFilter::Codex => {
+                        let col = if selected {
+                            Color32::WHITE
+                        } else {
+                            theme::CODEX
+                        };
+                        icons::draw_icon(ui, 14.0, col, icons::paint_codex_logo);
                     }
                 })
                 .response
@@ -1631,6 +1640,7 @@ fn agent_accent(agent: AgentType) -> Color32 {
         AgentType::Agy => theme::AGY,
         AgentType::Claude => theme::CLAUDE,
         AgentType::Opencode => theme::OPENCODE,
+        AgentType::Codex => theme::CODEX,
     }
 }
 
@@ -1712,6 +1722,7 @@ fn draw_session_header(app: &mut HelmApp, ui: &mut Ui) {
                 AgentType::Agy => theme::AGY,
                 AgentType::Claude => theme::CLAUDE,
                 AgentType::Opencode => theme::OPENCODE,
+                AgentType::Codex => theme::CODEX,
             };
             icons::draw_icon(ui, 16.0, badge_fg, |p, r, c| {
                 icons::paint_agent_logo(s.agent, p, r, c);
@@ -3986,6 +3997,13 @@ fn draw_home_agent_toggle(
                         theme::OPENCODE_BG,
                         theme::OPENCODE_RING,
                     ),
+                    (
+                        AgentType::Codex,
+                        "OpenAI Codex",
+                        theme::CODEX,
+                        theme::CODEX_BG,
+                        theme::CODEX_RING,
+                    ),
                 ]
                 .into_iter()
                 .enumerate()
@@ -4008,8 +4026,8 @@ fn draw_home_agent_toggle(
                                 AgentType::Claude => {
                                     (q.claude.five_hour_remaining, q.claude.weekly_remaining)
                                 }
-                                // No quota is reported for OpenCode.
-                                AgentType::Opencode => return None,
+                                // No quota is reported for OpenCode or Codex.
+                                AgentType::Opencode | AgentType::Codex => return None,
                             };
                             Some(format!("{sub} ({}/{})", fmt_pct(p5), fmt_pct(p7)))
                         })
@@ -4833,7 +4851,7 @@ fn draw_modals(app: &mut HelmApp, ctx: &egui::Context) {
                                     ui.set_width(ui.available_width());
 
                                     // Agent Segmented Cards
-                                    ui.columns(3, |cols| {
+                                    ui.columns(AGENT_ORDER.len(), |cols| {
                                         for (idx, (ag, name, desc, accent, bg)) in [
                                             (
                                                 AgentType::Agy,
@@ -4855,6 +4873,13 @@ fn draw_modals(app: &mut HelmApp, ctx: &egui::Context) {
                                                 "OpenCode",
                                                 theme::OPENCODE,
                                                 theme::OPENCODE_BG,
+                                            ),
+                                            (
+                                                AgentType::Codex,
+                                                "codex",
+                                                "OpenAI Codex",
+                                                theme::CODEX,
+                                                theme::CODEX_BG,
                                             ),
                                         ]
                                         .into_iter()
@@ -4968,8 +4993,9 @@ fn draw_modals(app: &mut HelmApp, ctx: &egui::Context) {
                                                                     );
                                                                 });
                                                             }
-                                                            // No quota is reported for OpenCode.
-                                                            AgentType::Opencode => {}
+                                                            // No quota is reported for OpenCode or Codex.
+                                                            AgentType::Opencode
+                                                            | AgentType::Codex => {}
                                                         }
                                                     }
                                                 })
@@ -5001,6 +5027,10 @@ fn draw_modals(app: &mut HelmApp, ctx: &egui::Context) {
                                             app.extensions_error_claude.as_deref(),
                                         ),
                                         AgentType::Opencode => (None, None),
+                                        AgentType::Codex => (
+                                            app.codex_extensions.as_ref(),
+                                            app.extensions_error_codex.as_deref(),
+                                        ),
                                     };
                                     let global_open_id = ui.id().with("new_chat_global_defaults_open");
                                     let mut global_defaults_open = ui
@@ -5121,10 +5151,20 @@ fn draw_modals(app: &mut HelmApp, ctx: &egui::Context) {
                                             }
                                         }
                                         if i.key_pressed(Key::Tab) {
-                                            m.agent = match m.agent {
-                                                AgentType::Agy => AgentType::Claude,
-                                                AgentType::Claude => AgentType::Opencode,
-                                                AgentType::Opencode => AgentType::Agy,
+                                            m.agent = if i.modifiers.shift {
+                                                match m.agent {
+                                                    AgentType::Agy => AgentType::Codex,
+                                                    AgentType::Claude => AgentType::Agy,
+                                                    AgentType::Opencode => AgentType::Claude,
+                                                    AgentType::Codex => AgentType::Opencode,
+                                                }
+                                            } else {
+                                                match m.agent {
+                                                    AgentType::Agy => AgentType::Claude,
+                                                    AgentType::Claude => AgentType::Opencode,
+                                                    AgentType::Opencode => AgentType::Codex,
+                                                    AgentType::Codex => AgentType::Agy,
+                                                }
                                             };
                                         }
                                         if (i.key_pressed(Key::ArrowDown)
@@ -5158,16 +5198,18 @@ fn draw_modals(app: &mut HelmApp, ctx: &egui::Context) {
                                             m.agent = match m.agent {
                                                 AgentType::Agy => AgentType::Claude,
                                                 AgentType::Claude => AgentType::Opencode,
-                                                AgentType::Opencode => AgentType::Agy,
+                                                AgentType::Opencode => AgentType::Codex,
+                                                AgentType::Codex => AgentType::Agy,
                                             };
                                         }
                                         if !search_focused
                                             && i.key_pressed(Key::H)
                                         {
                                             m.agent = match m.agent {
-                                                AgentType::Agy => AgentType::Opencode,
+                                                AgentType::Agy => AgentType::Codex,
                                                 AgentType::Claude => AgentType::Agy,
                                                 AgentType::Opencode => AgentType::Claude,
+                                                AgentType::Codex => AgentType::Opencode,
                                             };
                                         }
                                         if i.key_pressed(Key::Enter)
@@ -5549,6 +5591,7 @@ fn draw_modals(app: &mut HelmApp, ctx: &egui::Context) {
                                                         AgentType::Agy => theme::AGY,
                                                         AgentType::Claude => theme::CLAUDE,
                                                         AgentType::Opencode => theme::OPENCODE,
+                                                        AgentType::Codex => theme::CODEX,
                                                     }),
                                             );
                                             ui.add(
@@ -5920,6 +5963,7 @@ fn draw_modals(app: &mut HelmApp, ctx: &egui::Context) {
                 AgentType::Agy => app.extensions_error_agy.as_deref(),
                 AgentType::Claude => app.extensions_error_claude.as_deref(),
                 AgentType::Opencode => app.extensions_error_opencode.as_deref(),
+                AgentType::Codex => app.extensions_error_codex.as_deref(),
             };
 
             let mut pending_session_action: Option<SessionOptionsAction> = None;
@@ -6315,6 +6359,7 @@ fn draw_modals(app: &mut HelmApp, ctx: &egui::Context) {
                         AgentType::Agy => app.extensions_error_agy.as_deref(),
                         AgentType::Claude => app.extensions_error_claude.as_deref(),
                         AgentType::Opencode => app.extensions_error_opencode.as_deref(),
+                        AgentType::Codex => app.extensions_error_codex.as_deref(),
                     });
                     let active_toggling = ext
                         .toggling_id
@@ -8715,6 +8760,7 @@ fn provider_display_name(agent: AgentType) -> &'static str {
         AgentType::Agy => "Antigravity",
         AgentType::Claude => "Claude",
         AgentType::Opencode => "OpenCode",
+        AgentType::Codex => "Codex",
     }
 }
 
@@ -8723,7 +8769,14 @@ fn provider_accent_colors(agent: AgentType) -> (Color32, Color32, Color32) {
         AgentType::Agy => (theme::AGY, theme::AGY_BG, theme::AGY_RING),
         AgentType::Claude => (theme::CLAUDE, theme::CLAUDE_BG, theme::CLAUDE_RING),
         AgentType::Opencode => (theme::OPENCODE, theme::OPENCODE_BG, theme::OPENCODE_RING),
+        AgentType::Codex => (theme::CODEX, theme::CODEX_BG, theme::CODEX_RING),
     }
+}
+
+enum ProviderKeyUiAction {
+    StartEdit(AgentType),
+    CancelEdit,
+    Save(AgentType, Option<String>),
 }
 
 fn draw_settings_menu_card(ui: &mut Ui, section: SettingsSection) -> bool {
@@ -8787,7 +8840,12 @@ fn draw_settings_menu_card(ui: &mut Ui, section: SettingsSection) -> bool {
     resp.clicked()
 }
 
-fn draw_settings_models_section(app: &HelmApp, ui: &mut Ui, do_refresh_models: &mut bool) {
+fn draw_settings_models_section(
+    app: &mut HelmApp,
+    ui: &mut Ui,
+    do_refresh_models: &mut bool,
+    key_action: &mut Option<ProviderKeyUiAction>,
+) {
     ui.horizontal(|ui| {
         ui.label(
             RichText::new("Modelli & Abbonamenti")
@@ -8811,13 +8869,37 @@ fn draw_settings_models_section(app: &HelmApp, ui: &mut Ui, do_refresh_models: &
             }
         });
     });
+    if let Some(ref err) = app.right_sidebar.provider_keys_error {
+        ui.add_space(4.0);
+        ui.label(RichText::new(err).size(10.5).color(theme::RED));
+    }
     ui.add_space(8.0);
+
+    let editing_agent = app.right_sidebar.editing_key_agent;
+    let keys_loading = app.right_sidebar.provider_keys_loading;
 
     for (idx, agent) in AGENT_ORDER.iter().copied().enumerate() {
         if idx > 0 {
             ui.add_space(8.0);
         }
         let (accent, bg, ring) = provider_accent_colors(agent);
+        let plan_opt = app
+            .settings_models_for(agent)
+            .and_then(|m| m.plan.as_deref())
+            .filter(|p| !p.trim().is_empty())
+            .map(str::to_string);
+        let quota_clone = match (&app.quota, agent) {
+            (Some(q), AgentType::Agy) => Some(q.agy.clone()),
+            (Some(q), AgentType::Claude) => Some(q.claude.clone()),
+            _ => None,
+        };
+        let key_info = app.provider_key_for(agent).cloned();
+        let key_saving = app.key_saving_for(agent);
+        let key_error = app.key_error_for(agent).map(str::to_string);
+        let models_loading = app.settings_models_loading(agent);
+        let models_error = app.settings_models_error(agent).map(str::to_string);
+        let models_list = app.settings_models_for(agent).map(|r| r.models.clone());
+
         egui::Frame::new()
             .fill(theme::BG_SURFACE)
             .stroke(Stroke::new(1.0_f32, theme::BORDER))
@@ -8848,11 +8930,7 @@ fn draw_settings_models_section(app: &HelmApp, ui: &mut Ui, do_refresh_models: &
                                     .strong()
                                     .color(theme::TEXT_PRIMARY),
                             );
-                            if let Some(plan) = app
-                                .settings_models_for(agent)
-                                .and_then(|m| m.plan.as_deref())
-                                .filter(|p| !p.trim().is_empty())
-                            {
+                            if let Some(ref plan) = plan_opt {
                                 egui::Frame::new()
                                     .fill(bg)
                                     .corner_radius(CornerRadius::same(6))
@@ -8874,12 +8952,7 @@ fn draw_settings_models_section(app: &HelmApp, ui: &mut Ui, do_refresh_models: &
 
                 // Quota / usage summary
                 ui.add_space(8.0);
-                let agent_quota = match (&app.quota, agent) {
-                    (Some(q), AgentType::Agy) => Some(&q.agy),
-                    (Some(q), AgentType::Claude) => Some(&q.claude),
-                    _ => None,
-                };
-                if let Some(q) = agent_quota {
+                if let Some(ref q) = quota_clone {
                     if let Some(ref err) = q.error {
                         ui.label(RichText::new(err).size(10.5).color(theme::RED));
                     } else {
@@ -8928,7 +9001,7 @@ fn draw_settings_models_section(app: &HelmApp, ui: &mut Ui, do_refresh_models: &
                                 }
                             });
                     }
-                } else if agent == AgentType::Opencode {
+                } else if matches!(agent, AgentType::Opencode | AgentType::Codex) {
                     ui.label(
                         RichText::new("No subscription quota limit.")
                             .size(10.5)
@@ -8942,6 +9015,173 @@ fn draw_settings_models_section(app: &HelmApp, ui: &mut Ui, do_refresh_models: &
                     );
                 }
 
+                // API Key management
+                ui.add_space(8.0);
+                egui::Frame::new()
+                    .fill(theme::BG_BASE)
+                    .stroke(Stroke::new(1.0_f32, theme::BORDER))
+                    .corner_radius(CornerRadius::same(8))
+                    .inner_margin(Margin::same(8))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new("API Key")
+                                    .size(10.5)
+                                    .strong()
+                                    .color(theme::TEXT_MUTED),
+                            );
+                            if let Some(ref info) = key_info {
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    ui.label(
+                                        RichText::new(&info.env_var)
+                                            .size(9.5)
+                                            .monospace()
+                                            .color(theme::TEXT_DIM),
+                                    );
+                                });
+                            }
+                        });
+                        ui.add_space(4.0);
+
+                        if editing_agent == Some(agent) {
+                            let hint = key_info
+                                .as_ref()
+                                .map(|k| k.env_var.as_str())
+                                .unwrap_or("API key");
+                            let resp = ui.add_enabled(
+                                !key_saving,
+                                egui::TextEdit::singleline(&mut app.right_sidebar.key_draft)
+                                    .password(true)
+                                    .hint_text(hint)
+                                    .desired_width(f32::INFINITY)
+                                    .margin(Margin::symmetric(6, 4)),
+                            );
+                            let enter_pressed =
+                                resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                            ui.add_space(4.0);
+                            let trimmed = app.right_sidebar.key_draft.trim().to_string();
+                            let can_save = !key_saving && !trimmed.is_empty();
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 6.0;
+                                if ui
+                                    .add_enabled(
+                                        can_save,
+                                        egui::Button::new(
+                                            RichText::new(if key_saving {
+                                                "Salvataggio..."
+                                            } else {
+                                                "Salva"
+                                            })
+                                            .size(10.5)
+                                            .strong(),
+                                        ),
+                                    )
+                                    .clicked()
+                                    || (enter_pressed && can_save)
+                                {
+                                    *key_action =
+                                        Some(ProviderKeyUiAction::Save(agent, Some(trimmed)));
+                                }
+                                if ui
+                                    .add_enabled(
+                                        !key_saving,
+                                        egui::Button::new(RichText::new("Annulla").size(10.5)),
+                                    )
+                                    .clicked()
+                                {
+                                    *key_action = Some(ProviderKeyUiAction::CancelEdit);
+                                }
+                            });
+                        } else if let Some(ref info) = key_info {
+                            let (status_text, status_color) = match info.source.as_str() {
+                                "config" => (
+                                    format!(
+                                        "API Key: {}",
+                                        info.masked_key.as_deref().unwrap_or("configured")
+                                    ),
+                                    theme::EMERALD_SOFT,
+                                ),
+                                "env" => (
+                                    format!(
+                                        "Env: {}",
+                                        info.masked_key.as_deref().unwrap_or("configured")
+                                    ),
+                                    theme::AMBER_SOFT,
+                                ),
+                                _ => ("Abbonamento / CLI".to_string(), theme::TEXT_DIM),
+                            };
+                            ui.label(RichText::new(status_text).size(10.5).color(status_color));
+                            ui.add_space(4.0);
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 6.0;
+                                let edit_label = if info.configured {
+                                    "Modifica"
+                                } else {
+                                    "Aggiungi API key"
+                                };
+                                if ui
+                                    .add_enabled(
+                                        !key_saving,
+                                        egui::Button::new(RichText::new(edit_label).size(10.5)),
+                                    )
+                                    .clicked()
+                                {
+                                    *key_action = Some(ProviderKeyUiAction::StartEdit(agent));
+                                }
+                                if info.source == "config"
+                                    && ui
+                                        .add_enabled(
+                                            !key_saving,
+                                            egui::Button::new(
+                                                RichText::new(if key_saving {
+                                                    "Rimozione..."
+                                                } else {
+                                                    "Rimuovi"
+                                                })
+                                                .size(10.5)
+                                                .color(theme::RED),
+                                            ),
+                                        )
+                                        .clicked()
+                                {
+                                    *key_action = Some(ProviderKeyUiAction::Save(agent, None));
+                                }
+                            });
+                        } else if keys_loading {
+                            ui.label(
+                                RichText::new("Loading...")
+                                    .size(10.5)
+                                    .monospace()
+                                    .color(theme::TEXT_DIM),
+                            );
+                        } else {
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    RichText::new("Abbonamento / CLI")
+                                        .size(10.5)
+                                        .color(theme::TEXT_DIM),
+                                );
+                                if ui
+                                    .add_enabled(
+                                        !key_saving,
+                                        egui::Button::new(
+                                            RichText::new("Aggiungi API key").size(10.5),
+                                        ),
+                                    )
+                                    .clicked()
+                                {
+                                    *key_action = Some(ProviderKeyUiAction::StartEdit(agent));
+                                }
+                            });
+                        }
+
+                        if let Some(ref err) = key_error {
+                            ui.add_space(4.0);
+                            ui.label(RichText::new(err).size(10.0).color(theme::RED));
+                        }
+                    });
+
                 // Available models
                 ui.add_space(8.0);
                 ui.label(
@@ -8951,17 +9191,17 @@ fn draw_settings_models_section(app: &HelmApp, ui: &mut Ui, do_refresh_models: &
                         .color(theme::TEXT_MUTED),
                 );
                 ui.add_space(4.0);
-                if app.settings_models_loading(agent) {
+                if models_loading {
                     ui.label(
                         RichText::new("Loading models...")
                             .size(10.5)
                             .monospace()
                             .color(theme::TEXT_DIM),
                     );
-                } else if let Some(err) = app.settings_models_error(agent) {
+                } else if let Some(ref err) = models_error {
                     ui.label(RichText::new(err).size(10.5).color(theme::RED));
-                } else if let Some(resp) = app.settings_models_for(agent) {
-                    if resp.models.is_empty() {
+                } else if let Some(ref models) = models_list {
+                    if models.is_empty() {
                         ui.label(
                             RichText::new("No models reported.")
                                 .size(10.5)
@@ -8970,7 +9210,7 @@ fn draw_settings_models_section(app: &HelmApp, ui: &mut Ui, do_refresh_models: &
                     } else {
                         ui.horizontal_wrapped(|ui| {
                             ui.spacing_mut().item_spacing = vec2(5.0, 5.0);
-                            for m in &resp.models {
+                            for m in models {
                                 egui::Frame::new()
                                     .fill(theme::BG_BASE)
                                     .stroke(Stroke::new(1.0_f32, theme::BORDER))
@@ -9002,6 +9242,7 @@ fn draw_right_sidebar(app: &mut HelmApp, ui: &mut Ui) {
     let mut close = false;
     let mut do_refresh = false;
     let mut do_refresh_models = false;
+    let mut key_action: Option<ProviderKeyUiAction> = None;
     let mut do_test_conn = false;
     let mut do_test_notif = false;
     let mut do_mark_all_read = false;
@@ -9148,7 +9389,7 @@ fn draw_right_sidebar(app: &mut HelmApp, ui: &mut Ui) {
                     }
                 }
                 Some(SettingsSection::Models) => {
-                    draw_settings_models_section(app, ui, &mut do_refresh_models);
+                    draw_settings_models_section(app, ui, &mut do_refresh_models, &mut key_action);
                 }
                 Some(SettingsSection::System) => {
                     // 1. PC Status & Power card (matching Helm APK SystemStatusCard)
@@ -10173,6 +10414,14 @@ fn draw_right_sidebar(app: &mut HelmApp, ui: &mut Ui) {
     if do_refresh_models {
         app.fetch_settings_models(true);
         app.fetch_quota(true);
+        app.fetch_provider_keys();
+    }
+    if let Some(action) = key_action {
+        match action {
+            ProviderKeyUiAction::StartEdit(agent) => app.start_edit_provider_key(agent),
+            ProviderKeyUiAction::CancelEdit => app.cancel_edit_provider_key(),
+            ProviderKeyUiAction::Save(agent, key) => app.save_provider_key(agent, key),
+        }
     }
     if do_test_conn {
         app.test_daemon_connection();

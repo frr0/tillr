@@ -231,6 +231,8 @@ export const QUICK_COMMANDS: Record<AgentType, QuickCommand[]> = {
   ],
   // OpenCode runs headless per turn: no interactive slash commands are known to work.
   opencode: [],
+  // Codex runs headless per turn: no interactive slash commands are known to work.
+  codex: [],
 };
 
 interface CommandsSheetProps {

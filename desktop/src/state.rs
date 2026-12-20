@@ -23,6 +23,7 @@ pub enum AgentFilter {
     Agy,
     Claude,
     Opencode,
+    Codex,
 }
 
 impl AgentFilter {
@@ -31,7 +32,8 @@ impl AgentFilter {
             AgentFilter::All => AgentFilter::Agy,
             AgentFilter::Agy => AgentFilter::Claude,
             AgentFilter::Claude => AgentFilter::Opencode,
-            AgentFilter::Opencode => AgentFilter::All,
+            AgentFilter::Opencode => AgentFilter::Codex,
+            AgentFilter::Codex => AgentFilter::All,
         }
     }
 
@@ -41,6 +43,7 @@ impl AgentFilter {
             AgentFilter::Agy => agent == AgentType::Agy,
             AgentFilter::Claude => agent == AgentType::Claude,
             AgentFilter::Opencode => agent == AgentType::Opencode,
+            AgentFilter::Codex => agent == AgentType::Codex,
         }
     }
 }
@@ -85,8 +88,11 @@ pub struct LaunchOptions {
     pub claude_model_label: Option<String>,
     pub opencode_model: Option<String>,
     pub opencode_model_label: Option<String>,
+    pub codex_model: Option<String>,
+    pub codex_model_label: Option<String>,
     pub agy_efforts: Option<Vec<EffortLevel>>,
     pub claude_efforts: Option<Vec<EffortLevel>>,
+    pub codex_efforts: Option<Vec<EffortLevel>>,
 }
 
 impl Default for LaunchOptions {
@@ -105,8 +111,11 @@ impl Default for LaunchOptions {
             claude_model_label: None,
             opencode_model: None,
             opencode_model_label: None,
+            codex_model: None,
+            codex_model_label: None,
             agy_efforts: None,
             claude_efforts: None,
+            codex_efforts: None,
         }
     }
 }
@@ -117,6 +126,7 @@ impl LaunchOptions {
             AgentType::Agy => self.agy_model.as_deref(),
             AgentType::Claude => self.claude_model.as_deref(),
             AgentType::Opencode => self.opencode_model.as_deref(),
+            AgentType::Codex => self.codex_model.as_deref(),
         }
     }
 
@@ -134,6 +144,10 @@ impl LaunchOptions {
                 .opencode_model_label
                 .as_deref()
                 .or(self.opencode_model.as_deref()),
+            AgentType::Codex => self
+                .codex_model_label
+                .as_deref()
+                .or(self.codex_model.as_deref()),
         }
     }
 
@@ -143,6 +157,7 @@ impl LaunchOptions {
             AgentType::Claude => self.claude_efforts.as_deref(),
             // OpenCode models take no effort level.
             AgentType::Opencode => Some(&[][..]),
+            AgentType::Codex => self.codex_efforts.as_deref(),
         }
         .unwrap_or(EffortLevel::DEFAULTS)
     }
@@ -173,6 +188,11 @@ impl LaunchOptions {
             AgentType::Opencode => {
                 self.opencode_model = value;
                 self.opencode_model_label = label;
+            }
+            AgentType::Codex => {
+                self.codex_model = value;
+                self.codex_model_label = label;
+                self.codex_efforts = efforts;
             }
         }
     }
@@ -511,6 +531,7 @@ fn settings_agent_slot(agent: AgentType) -> usize {
         AgentType::Agy => 0,
         AgentType::Claude => 1,
         AgentType::Opencode => 2,
+        AgentType::Codex => 3,
     }
 }
 
@@ -524,10 +545,18 @@ pub struct SettingsSidebarState {
     pub testing_connection: bool,
     pub connection_status: Option<(bool, String)>,
     pub notif_status: Option<(bool, String)>,
-    pub models_cache: [Option<ModelsResponse>; 3],
-    pub models_loading: [bool; 3],
-    pub models_error: [Option<String>; 3],
-    pub models_req_id: [u64; 3],
+    pub models_cache: [Option<ModelsResponse>; AGENT_ORDER.len()],
+    pub models_loading: [bool; AGENT_ORDER.len()],
+    pub models_error: [Option<String>; AGENT_ORDER.len()],
+    pub models_req_id: [u64; AGENT_ORDER.len()],
+    pub provider_keys: [Option<ProviderKeyInfo>; AGENT_ORDER.len()],
+    pub provider_keys_loading: bool,
+    pub provider_keys_error: Option<String>,
+    pub provider_keys_req_id: u64,
+    pub editing_key_agent: Option<AgentType>,
+    pub key_draft: String,
+    pub key_saving: [bool; AGENT_ORDER.len()],
+    pub key_error: [Option<String>; AGENT_ORDER.len()],
 }
 
 impl Default for SettingsSidebarState {
@@ -541,10 +570,18 @@ impl Default for SettingsSidebarState {
             testing_connection: false,
             connection_status: None,
             notif_status: None,
-            models_cache: [None, None, None],
-            models_loading: [false, false, false],
-            models_error: [None, None, None],
-            models_req_id: [0, 0, 0],
+            models_cache: std::array::from_fn(|_| None),
+            models_loading: [false; AGENT_ORDER.len()],
+            models_error: std::array::from_fn(|_| None),
+            models_req_id: [0; AGENT_ORDER.len()],
+            provider_keys: std::array::from_fn(|_| None),
+            provider_keys_loading: false,
+            provider_keys_error: None,
+            provider_keys_req_id: 0,
+            editing_key_agent: None,
+            key_draft: String::new(),
+            key_saving: [false; AGENT_ORDER.len()],
+            key_error: std::array::from_fn(|_| None),
         }
     }
 }
@@ -598,6 +635,14 @@ pub enum AppAction {
         agent: AgentType,
         req_id: u64,
         result: Result<ModelsResponse, String>,
+    },
+    ProviderKeysLoaded {
+        req_id: u64,
+        result: Result<ProviderKeysResponse, String>,
+    },
+    ProviderKeySaved {
+        agent: AgentType,
+        result: Result<ProviderKeysResponse, String>,
     },
     NotificationEvent(NotificationStreamEvent),
     ObsidianOpened {
@@ -724,10 +769,12 @@ pub struct HelmApp {
     pub extensions_loading_agy: bool,
     pub extensions_loading_claude: bool,
     pub extensions_loading_opencode: bool,
+    pub extensions_loading_codex: bool,
     pub extensions_toggling_id: Option<String>,
     pub extensions_error_agy: Option<String>,
     pub extensions_error_claude: Option<String>,
     pub extensions_error_opencode: Option<String>,
+    pub extensions_error_codex: Option<String>,
     pub saw_v_press: bool,
     pub pasted_image_on_press: bool,
 
@@ -736,6 +783,7 @@ pub struct HelmApp {
     pub agy_extensions: Option<ExtensionsResponse>,
     pub claude_extensions: Option<ExtensionsResponse>,
     pub opencode_extensions: Option<ExtensionsResponse>,
+    pub codex_extensions: Option<ExtensionsResponse>,
     pub quota: Option<QuotaResponse>,
     pub system: Option<SystemMetricsResponse>,
     pub unread_notifications: Vec<NotificationItem>,
@@ -826,10 +874,12 @@ impl HelmApp {
             extensions_loading_agy: false,
             extensions_loading_claude: false,
             extensions_loading_opencode: false,
+            extensions_loading_codex: false,
             extensions_toggling_id: None,
             extensions_error_agy: None,
             extensions_error_claude: None,
             extensions_error_opencode: None,
+            extensions_error_codex: None,
             saw_v_press: false,
             pasted_image_on_press: false,
             modal: None,
@@ -837,6 +887,7 @@ impl HelmApp {
             agy_extensions: None,
             claude_extensions: None,
             opencode_extensions: None,
+            codex_extensions: None,
             quota: None,
             system: None,
             unread_notifications: Vec::new(),
@@ -865,6 +916,7 @@ impl HelmApp {
         self.fetch_extensions(AgentType::Agy);
         self.fetch_extensions(AgentType::Claude);
         self.fetch_extensions(AgentType::Opencode);
+        self.fetch_extensions(AgentType::Codex);
 
         // Global synced notifications stream
         let (notif_tx, mut notif_rx) = mpsc::unbounded_channel();
@@ -1299,6 +1351,7 @@ impl HelmApp {
         match section {
             SettingsSection::Models => {
                 self.fetch_settings_models(false);
+                self.fetch_provider_keys();
                 if self.quota.is_none() {
                     self.fetch_quota(false);
                 }
@@ -1317,32 +1370,114 @@ impl HelmApp {
 
     pub fn fetch_settings_models(&mut self, force: bool) {
         for agent in crate::protocol::AGENT_ORDER {
+            self.fetch_settings_models_for(agent, force);
+        }
+    }
+
+    pub fn fetch_settings_models_for(&mut self, agent: AgentType, force: bool) {
+        let slot = settings_agent_slot(agent);
+        if !force
+            && (self.right_sidebar.models_cache[slot].is_some()
+                || self.right_sidebar.models_loading[slot])
+        {
+            return;
+        }
+        let req_id = self.right_sidebar.models_req_id[slot].wrapping_add(1);
+        self.right_sidebar.models_req_id[slot] = req_id;
+        self.right_sidebar.models_loading[slot] = true;
+        self.right_sidebar.models_error[slot] = None;
+        let client = self.client.clone();
+        let tx = self.action_tx.clone();
+        let repaint = self.repaint_ctx.clone();
+        self.rt.spawn(async move {
+            let result = client.get_models(agent).await.map_err(|e| e.to_string());
+            Self::send_action(
+                &tx,
+                &repaint,
+                AppAction::SettingsModelsLoaded {
+                    agent,
+                    req_id,
+                    result,
+                },
+            );
+        });
+    }
+
+    pub fn fetch_provider_keys(&mut self) {
+        if self.right_sidebar.provider_keys_loading {
+            return;
+        }
+        let req_id = self.right_sidebar.provider_keys_req_id.wrapping_add(1);
+        self.right_sidebar.provider_keys_req_id = req_id;
+        self.right_sidebar.provider_keys_loading = true;
+        self.right_sidebar.provider_keys_error = None;
+        let client = self.client.clone();
+        let tx = self.action_tx.clone();
+        let repaint = self.repaint_ctx.clone();
+        self.rt.spawn(async move {
+            let result = client.get_provider_keys().await.map_err(|e| e.to_string());
+            Self::send_action(
+                &tx,
+                &repaint,
+                AppAction::ProviderKeysLoaded { req_id, result },
+            );
+        });
+    }
+
+    pub fn save_provider_key(&mut self, agent: AgentType, api_key: Option<String>) {
+        let slot = settings_agent_slot(agent);
+        if self.right_sidebar.key_saving[slot] {
+            return;
+        }
+        // Invalidate any in-flight GET so a pre-save snapshot cannot overwrite the saved state.
+        self.right_sidebar.provider_keys_req_id =
+            self.right_sidebar.provider_keys_req_id.wrapping_add(1);
+        self.right_sidebar.provider_keys_loading = false;
+        self.right_sidebar.key_saving[slot] = true;
+        self.right_sidebar.key_error[slot] = None;
+        let client = self.client.clone();
+        let tx = self.action_tx.clone();
+        let repaint = self.repaint_ctx.clone();
+        self.rt.spawn(async move {
+            let result = client
+                .set_provider_key(agent, api_key.as_deref())
+                .await
+                .map_err(|e| e.to_string());
+            Self::send_action(&tx, &repaint, AppAction::ProviderKeySaved { agent, result });
+        });
+    }
+
+    pub fn provider_key_for(&self, agent: AgentType) -> Option<&ProviderKeyInfo> {
+        self.right_sidebar.provider_keys[settings_agent_slot(agent)].as_ref()
+    }
+
+    pub fn key_saving_for(&self, agent: AgentType) -> bool {
+        self.right_sidebar.key_saving[settings_agent_slot(agent)]
+    }
+
+    pub fn key_error_for(&self, agent: AgentType) -> Option<&str> {
+        self.right_sidebar.key_error[settings_agent_slot(agent)].as_deref()
+    }
+
+    pub fn start_edit_provider_key(&mut self, agent: AgentType) {
+        let slot = settings_agent_slot(agent);
+        self.right_sidebar.editing_key_agent = Some(agent);
+        self.right_sidebar.key_draft.clear();
+        self.right_sidebar.key_error[slot] = None;
+    }
+
+    pub fn cancel_edit_provider_key(&mut self) {
+        if let Some(agent) = self.right_sidebar.editing_key_agent.take() {
             let slot = settings_agent_slot(agent);
-            if !force
-                && (self.right_sidebar.models_cache[slot].is_some()
-                    || self.right_sidebar.models_loading[slot])
-            {
-                continue;
-            }
-            let req_id = self.right_sidebar.models_req_id[slot].wrapping_add(1);
-            self.right_sidebar.models_req_id[slot] = req_id;
-            self.right_sidebar.models_loading[slot] = true;
-            self.right_sidebar.models_error[slot] = None;
-            let client = self.client.clone();
-            let tx = self.action_tx.clone();
-            let repaint = self.repaint_ctx.clone();
-            self.rt.spawn(async move {
-                let result = client.get_models(agent).await.map_err(|e| e.to_string());
-                Self::send_action(
-                    &tx,
-                    &repaint,
-                    AppAction::SettingsModelsLoaded {
-                        agent,
-                        req_id,
-                        result,
-                    },
-                );
-            });
+            self.right_sidebar.key_error[slot] = None;
+        }
+        self.right_sidebar.key_draft.clear();
+    }
+
+    fn apply_provider_keys(&mut self, resp: ProviderKeysResponse) {
+        for key in resp.keys {
+            let slot = settings_agent_slot(key.agent);
+            self.right_sidebar.provider_keys[slot] = Some(key);
         }
     }
 
@@ -1771,6 +1906,7 @@ impl HelmApp {
             AgentType::Agy => self.agy_extensions.as_ref(),
             AgentType::Claude => self.claude_extensions.as_ref(),
             AgentType::Opencode => self.opencode_extensions.as_ref(),
+            AgentType::Codex => self.codex_extensions.as_ref(),
         }
     }
 
@@ -1779,6 +1915,7 @@ impl HelmApp {
             AgentType::Agy => self.extensions_loading_agy,
             AgentType::Claude => self.extensions_loading_claude,
             AgentType::Opencode => self.extensions_loading_opencode,
+            AgentType::Codex => self.extensions_loading_codex,
         }
     }
 
@@ -1787,6 +1924,7 @@ impl HelmApp {
             AgentType::Agy => self.extensions_loading_agy = loading,
             AgentType::Claude => self.extensions_loading_claude = loading,
             AgentType::Opencode => self.extensions_loading_opencode = loading,
+            AgentType::Codex => self.extensions_loading_codex = loading,
         }
     }
 
@@ -1795,6 +1933,7 @@ impl HelmApp {
             AgentType::Agy => self.extensions_error_agy.as_deref(),
             AgentType::Claude => self.extensions_error_claude.as_deref(),
             AgentType::Opencode => self.extensions_error_opencode.as_deref(),
+            AgentType::Codex => self.extensions_error_codex.as_deref(),
         }
     }
 
@@ -1803,6 +1942,7 @@ impl HelmApp {
             AgentType::Agy => self.extensions_error_agy = err,
             AgentType::Claude => self.extensions_error_claude = err,
             AgentType::Opencode => self.extensions_error_opencode = err,
+            AgentType::Codex => self.extensions_error_codex = err,
         }
     }
 
@@ -2732,6 +2872,7 @@ impl HelmApp {
                             AgentType::Agy => self.agy_extensions = Some(ext),
                             AgentType::Claude => self.claude_extensions = Some(ext),
                             AgentType::Opencode => self.opencode_extensions = Some(ext),
+                            AgentType::Codex => self.codex_extensions = Some(ext),
                         }
                         if let Some(Modal::Extensions(ref mut m)) = self.modal
                             && m.agent == agent
@@ -2761,6 +2902,7 @@ impl HelmApp {
                             AgentType::Agy => self.agy_extensions = Some(ext),
                             AgentType::Claude => self.claude_extensions = Some(ext),
                             AgentType::Opencode => self.opencode_extensions = Some(ext),
+                            AgentType::Codex => self.codex_extensions = Some(ext),
                         }
                         if let Some(Modal::Extensions(ref mut m)) = self.modal
                             && m.agent == agent
@@ -3044,6 +3186,40 @@ impl HelmApp {
                     }
                     Err(err) => {
                         self.right_sidebar.models_error[slot] = Some(err);
+                    }
+                }
+            }
+            AppAction::ProviderKeysLoaded { req_id, result } => {
+                if req_id != self.right_sidebar.provider_keys_req_id {
+                    return;
+                }
+                self.right_sidebar.provider_keys_loading = false;
+                match result {
+                    Ok(resp) => {
+                        self.right_sidebar.provider_keys_error = None;
+                        self.apply_provider_keys(resp);
+                    }
+                    Err(err) => {
+                        self.right_sidebar.provider_keys_error = Some(err);
+                    }
+                }
+            }
+            AppAction::ProviderKeySaved { agent, result } => {
+                let slot = settings_agent_slot(agent);
+                self.right_sidebar.key_saving[slot] = false;
+                match result {
+                    Ok(resp) => {
+                        self.right_sidebar.key_error[slot] = None;
+                        self.apply_provider_keys(resp);
+                        if self.right_sidebar.editing_key_agent == Some(agent) {
+                            self.right_sidebar.editing_key_agent = None;
+                            self.right_sidebar.key_draft.clear();
+                        }
+                        self.status_text = format!("API key updated for {}", agent.as_str());
+                        self.fetch_settings_models_for(agent, true);
+                    }
+                    Err(err) => {
+                        self.right_sidebar.key_error[slot] = Some(err);
                     }
                 }
             }
@@ -3931,10 +4107,10 @@ fn open_external_uri(uri: &str) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn agent_filter_cycles_through_opencode() {
+    fn agent_filter_cycles_through_opencode_and_codex() {
         let mut f = AgentFilter::All;
         let mut seen = Vec::new();
-        for _ in 0..4 {
+        for _ in 0..5 {
             f = f.next();
             seen.push(f);
         }
@@ -3944,12 +4120,16 @@ mod tests {
                 AgentFilter::Agy,
                 AgentFilter::Claude,
                 AgentFilter::Opencode,
+                AgentFilter::Codex,
                 AgentFilter::All
             ]
         );
         assert!(AgentFilter::Opencode.matches(AgentType::Opencode));
         assert!(!AgentFilter::Opencode.matches(AgentType::Claude));
+        assert!(AgentFilter::Codex.matches(AgentType::Codex));
+        assert!(!AgentFilter::Codex.matches(AgentType::Claude));
         assert!(AgentFilter::All.matches(AgentType::Opencode));
+        assert!(AgentFilter::All.matches(AgentType::Codex));
     }
 
     #[test]
@@ -6323,6 +6503,183 @@ mod tests {
         assert_eq!(
             app.settings_models_error(AgentType::Claude),
             Some("daemon unreachable")
+        );
+    }
+
+    #[tokio::test]
+    async fn provider_key_state_transitions_update_status_and_clear_draft() {
+        let cfg = crate::config::AppConfig {
+            base_url: "http://127.0.0.1:7890".into(),
+            auth_token: "test".into(),
+            projects_root: None,
+        };
+        let client = DaemonClient::new(&cfg).unwrap();
+        let mut app = HelmApp::new(
+            tokio::runtime::Handle::current(),
+            client,
+            "/tmp".into(),
+            None,
+            None,
+        );
+
+        let codex_slot = settings_agent_slot(AgentType::Codex);
+        app.right_sidebar.provider_keys_req_id = 1;
+        app.right_sidebar.provider_keys_loading = true;
+        app.handle_action(AppAction::ProviderKeysLoaded {
+            req_id: 1,
+            result: Ok(ProviderKeysResponse {
+                keys: vec![ProviderKeyInfo {
+                    agent: AgentType::Codex,
+                    env_var: "OPENAI_API_KEY".into(),
+                    configured: false,
+                    source: "none".into(),
+                    masked_key: None,
+                }],
+            }),
+        });
+        assert!(!app.right_sidebar.provider_keys_loading);
+        assert_eq!(
+            app.provider_key_for(AgentType::Codex).unwrap().source,
+            "none"
+        );
+
+        // Start editing and enter a secret draft.
+        app.start_edit_provider_key(AgentType::Codex);
+        app.right_sidebar.key_draft = "sk-secret-1234".into();
+        assert_eq!(app.right_sidebar.editing_key_agent, Some(AgentType::Codex));
+
+        // Failure keeps editor open and records inline error.
+        app.right_sidebar.key_saving[codex_slot] = true;
+        app.handle_action(AppAction::ProviderKeySaved {
+            agent: AgentType::Codex,
+            result: Err("invalid key".into()),
+        });
+        assert!(!app.right_sidebar.key_saving[codex_slot]);
+        assert_eq!(
+            app.right_sidebar.key_error[codex_slot].as_deref(),
+            Some("invalid key")
+        );
+        assert_eq!(app.right_sidebar.editing_key_agent, Some(AgentType::Codex));
+
+        // Success clears draft, closes editor, clears error, updates key info, and triggers models refresh.
+        app.right_sidebar.key_saving[codex_slot] = true;
+        let prev_req = app.right_sidebar.models_req_id[codex_slot];
+        app.handle_action(AppAction::ProviderKeySaved {
+            agent: AgentType::Codex,
+            result: Ok(ProviderKeysResponse {
+                keys: vec![ProviderKeyInfo {
+                    agent: AgentType::Codex,
+                    env_var: "OPENAI_API_KEY".into(),
+                    configured: true,
+                    source: "config".into(),
+                    masked_key: Some("sk-…1234".into()),
+                }],
+            }),
+        });
+        assert!(!app.right_sidebar.key_saving[codex_slot]);
+        assert!(app.right_sidebar.key_error[codex_slot].is_none());
+        assert_eq!(app.right_sidebar.editing_key_agent, None);
+        assert!(app.right_sidebar.key_draft.is_empty());
+        let saved = app.provider_key_for(AgentType::Codex).unwrap();
+        assert_eq!(saved.source, "config");
+        assert_eq!(saved.masked_key.as_deref(), Some("sk-…1234"));
+        assert!(app.right_sidebar.models_req_id[codex_slot] > prev_req);
+
+        // Cancel clears draft and error.
+        app.start_edit_provider_key(AgentType::Codex);
+        app.right_sidebar.key_draft = "sk-temp".into();
+        app.right_sidebar.key_error[codex_slot] = Some("err".into());
+        app.cancel_edit_provider_key();
+        assert_eq!(app.right_sidebar.editing_key_agent, None);
+        assert!(app.right_sidebar.key_draft.is_empty());
+        assert!(app.right_sidebar.key_error[codex_slot].is_none());
+    }
+
+    #[tokio::test]
+    async fn stale_provider_keys_loaded_is_ignored_after_newer_fetch_or_save() {
+        let cfg = crate::config::AppConfig {
+            base_url: "http://127.0.0.1:7890".into(),
+            auth_token: "test".into(),
+            projects_root: None,
+        };
+        let client = DaemonClient::new(&cfg).unwrap();
+        let mut app = HelmApp::new(
+            tokio::runtime::Handle::current(),
+            client,
+            "/tmp".into(),
+            None,
+            None,
+        );
+
+        // Start a GET (req_id = 1)
+        app.fetch_provider_keys();
+        let stale_req_id = app.right_sidebar.provider_keys_req_id;
+        assert_eq!(stale_req_id, 1);
+        assert!(app.right_sidebar.provider_keys_loading);
+
+        // A save starts before the GET resolves, bumping req_id and clearing loading flag.
+        app.save_provider_key(AgentType::Codex, Some("sk-new-9999".into()));
+        assert!(app.right_sidebar.provider_keys_req_id > stale_req_id);
+        assert!(!app.right_sidebar.provider_keys_loading);
+
+        // Save completes with the fresh key.
+        app.handle_action(AppAction::ProviderKeySaved {
+            agent: AgentType::Codex,
+            result: Ok(ProviderKeysResponse {
+                keys: vec![ProviderKeyInfo {
+                    agent: AgentType::Codex,
+                    env_var: "OPENAI_API_KEY".into(),
+                    configured: true,
+                    source: "config".into(),
+                    masked_key: Some("sk-…9999".into()),
+                }],
+            }),
+        });
+
+        // Stale GET (req_id = 1) arrives later with pre-save state and must be ignored.
+        app.handle_action(AppAction::ProviderKeysLoaded {
+            req_id: stale_req_id,
+            result: Ok(ProviderKeysResponse {
+                keys: vec![ProviderKeyInfo {
+                    agent: AgentType::Codex,
+                    env_var: "OPENAI_API_KEY".into(),
+                    configured: false,
+                    source: "none".into(),
+                    masked_key: None,
+                }],
+            }),
+        });
+        let current = app.provider_key_for(AgentType::Codex).unwrap();
+        assert!(current.configured);
+        assert_eq!(current.source, "config");
+        assert_eq!(current.masked_key.as_deref(), Some("sk-…9999"));
+
+        // A stale error response must also be ignored.
+        app.handle_action(AppAction::ProviderKeysLoaded {
+            req_id: stale_req_id,
+            result: Err("stale network error".into()),
+        });
+        assert!(app.right_sidebar.provider_keys_error.is_none());
+
+        // Matching req_id updates state normally.
+        let fresh_req_id = app.right_sidebar.provider_keys_req_id;
+        app.right_sidebar.provider_keys_loading = true;
+        app.handle_action(AppAction::ProviderKeysLoaded {
+            req_id: fresh_req_id,
+            result: Ok(ProviderKeysResponse {
+                keys: vec![ProviderKeyInfo {
+                    agent: AgentType::Codex,
+                    env_var: "OPENAI_API_KEY".into(),
+                    configured: false,
+                    source: "none".into(),
+                    masked_key: None,
+                }],
+            }),
+        });
+        assert!(!app.right_sidebar.provider_keys_loading);
+        assert_eq!(
+            app.provider_key_for(AgentType::Codex).unwrap().source,
+            "none"
         );
     }
 }

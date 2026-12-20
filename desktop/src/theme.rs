@@ -28,6 +28,9 @@ pub const CLAUDE_RING: Color32 = Color32::from_rgb(108, 62, 46);
 pub const OPENCODE: Color32 = Color32::from_rgb(110, 231, 183); // emerald-300 #6ee7b7
 pub const OPENCODE_BG: Color32 = Color32::from_rgb(16, 44, 34);
 pub const OPENCODE_RING: Color32 = Color32::from_rgb(34, 94, 72);
+pub const CODEX: Color32 = Color32::from_rgb(16, 163, 127); // #10a37f
+pub const CODEX_BG: Color32 = Color32::from_rgb(14, 42, 34);
+pub const CODEX_RING: Color32 = Color32::from_rgb(28, 92, 74);
 pub const RING_SUBTLE: Color32 = Color32::from_rgba_premultiplied(26, 26, 26, 26);
 
 pub const TEXT_PRIMARY: Color32 = Color32::from_rgb(245, 244, 239); // #f5f4ef

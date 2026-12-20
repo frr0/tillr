@@ -334,6 +334,26 @@ impl DaemonClient {
         Self::parse_response(resp).await
     }
 
+    pub async fn get_provider_keys(&self) -> Result<ProviderKeysResponse> {
+        let resp = self
+            .http
+            .get(self.url("/api/providers/keys"))
+            .send()
+            .await?;
+        Self::parse_response(resp).await
+    }
+
+    pub async fn set_provider_key(
+        &self,
+        agent: AgentType,
+        api_key: Option<&str>,
+    ) -> Result<ProviderKeysResponse> {
+        let path = format!("/api/providers/keys/{}", agent.as_str());
+        let body = serde_json::json!({ "apiKey": api_key });
+        let resp = self.http.put(self.url(&path)).json(&body).send().await?;
+        Self::parse_response(resp).await
+    }
+
     pub async fn get_extensions(&self, agent: AgentType) -> Result<ExtensionsResponse> {
         let resp = self
             .http
