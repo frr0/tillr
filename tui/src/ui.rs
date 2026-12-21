@@ -80,7 +80,13 @@ fn draw_chat_area(frame: &mut Frame, app: &mut App, area: Rect) {
     let max_composer = (area.height.saturating_sub(6) as usize).clamp(1, 8);
     let visible_composer_lines = composer_lines.clamp(1, max_composer);
     let composer_height = (visible_composer_lines + 2) as u16; // +2 for top and bottom rules
-    let composer_scroll = composer_lines.saturating_sub(visible_composer_lines);
+    let composer_scroll = if app.focus == Focus::Composer {
+        let inner_w = (area.width as usize).saturating_sub(2).max(1);
+        let (cursor_row, _) = composer_cursor_row_col(app, inner_w);
+        composer_scroll_for(cursor_row, composer_lines, visible_composer_lines)
+    } else {
+        composer_lines.saturating_sub(visible_composer_lines)
+    };
 
     // Queued / interrupted banners sit between the messages and the composer; the
     // messages always keep at least 4 rows.
@@ -1130,7 +1136,7 @@ fn build_composer_paragraph(app: &App, width: u16) -> (Paragraph<'static>, usize
         content.push(Line::from(chip_spans));
     }
 
-    const QUEUE_HINT: &str = "Enter queue · Alt+Enter send now · /queue manage";
+    const QUEUE_HINT: &str = "Enter queue · Alt+S send now · /queue manage";
     if app.composer.is_empty() && is_focused && app.can_queue() && app.pending_images.is_empty() {
         let inner = (width as usize).saturating_sub(2);
         let gap = inner.saturating_sub(QUEUE_HINT.chars().count());
@@ -1154,11 +1160,9 @@ fn build_composer_paragraph(app: &App, width: u16) -> (Paragraph<'static>, usize
         } else {
             theme::TEXT_BODY
         };
-        for l in app.composer.split('\n') {
-            content.push(Line::from(Span::styled(
-                l.to_string(),
-                Style::default().fg(text_color),
-            )));
+        let inner_w = (width as usize).saturating_sub(2).max(1);
+        for l in composer_layout(&app.composer, inner_w).rows {
+            content.push(Line::from(Span::styled(l, Style::default().fg(text_color))));
         }
     }
 
@@ -1169,39 +1173,78 @@ fn build_composer_paragraph(app: &App, width: u16) -> (Paragraph<'static>, usize
     } else {
         theme::AMBER
     };
-    let para = Paragraph::new(content)
-        .block(
-            Block::default()
-                .borders(Borders::TOP | Borders::BOTTOM)
-                .border_style(Style::default().fg(border_color))
-                .padding(Padding::horizontal(1))
-                .style(Style::default().bg(theme::BG_BASE)),
-        )
-        .wrap(Wrap { trim: false });
-    // `line_count` includes the top and bottom border rows of `Block`
-    let content_lines = para.line_count(width.max(3)).saturating_sub(2).max(1);
+    // Rows are pre-wrapped by `composer_layout`, so one `Line` is one screen row.
+    let content_lines = content.len().max(1);
+    let para = Paragraph::new(content).block(
+        Block::default()
+            .borders(Borders::TOP | Borders::BOTTOM)
+            .border_style(Style::default().fg(border_color))
+            .padding(Padding::horizontal(1))
+            .style(Style::default().bg(theme::BG_BASE)),
+    );
     (para, content_lines)
+}
+
+/// Char-wrapped composer text: one entry per visual row plus the (row, col) of
+/// every char index (and of the end-of-text position, last).
+struct ComposerLayout {
+    rows: Vec<String>,
+    positions: Vec<(usize, usize)>,
+}
+
+fn composer_layout(text: &str, inner_w: usize) -> ComposerLayout {
+    use unicode_width::UnicodeWidthChar;
+    let inner_w = inner_w.max(1);
+    let mut rows: Vec<String> = vec![String::new()];
+    let mut positions = Vec::with_capacity(text.len() + 1);
+    let mut row = 0usize;
+    let mut col = 0usize;
+    for ch in text.chars() {
+        if ch == '\n' {
+            positions.push((row, col));
+            rows.push(String::new());
+            row += 1;
+            col = 0;
+            continue;
+        }
+        let w = ch.width().unwrap_or(0);
+        if col > 0 && col + w > inner_w {
+            rows.push(String::new());
+            row += 1;
+            col = 0;
+        }
+        positions.push((row, col));
+        rows[row].push(ch);
+        col += w;
+    }
+    // The end-of-text cursor needs a free cell; open a new row if the line is full.
+    if col >= inner_w {
+        rows.push(String::new());
+        row += 1;
+        col = 0;
+    }
+    positions.push((row, col));
+    ComposerLayout { rows, positions }
+}
+
+/// Cursor (row, col) inside the composer content, counting the image-chip row.
+fn composer_cursor_row_col(app: &App, inner_w: usize) -> (usize, usize) {
+    let img_rows = usize::from(!app.pending_images.is_empty());
+    let layout = composer_layout(&app.composer, inner_w);
+    let cursor = app.composer_cursor.min(layout.positions.len() - 1);
+    let (r, c) = layout.positions[cursor];
+    (r + img_rows, c)
+}
+
+/// First visible composer row so the cursor row stays on screen.
+fn composer_scroll_for(cursor_row: usize, total: usize, visible: usize) -> usize {
+    let max_scroll = total.saturating_sub(visible);
+    (cursor_row + 1).saturating_sub(visible).min(max_scroll)
 }
 
 fn compute_composer_cursor_pos(app: &App, area: Rect, scroll_y: usize) -> (u16, u16) {
     let inner_w = area.width.saturating_sub(2).max(1) as usize;
-    let img_rows = usize::from(!app.pending_images.is_empty());
-    let cursor = app.composer_cursor.min(app.composer.chars().count());
-
-    let mut row = img_rows;
-    let mut col = 0usize;
-    for ch in app.composer.chars().take(cursor) {
-        if ch == '\n' {
-            row += 1;
-            col = 0;
-        } else {
-            col += 1;
-            if col >= inner_w {
-                row += 1;
-                col = 0;
-            }
-        }
-    }
+    let (row, col) = composer_cursor_row_col(app, inner_w);
 
     let max_x = area.x.saturating_add(area.width.saturating_sub(2));
     // Last row above the bottom rule.
@@ -1232,11 +1275,7 @@ fn draw_new_chat_modal(frame: &mut Frame, app: &App, m: &crate::app::NewChatModa
         .title(title)
         .borders(Borders::ALL)
         .border_style(Style::default().fg(theme::ACCENT))
-        .style(
-            Style::default()
-                .bg(theme::BG_SURFACE)
-                .fg(theme::TEXT_PRIMARY),
-        );
+        .style(Style::default().bg(theme::BG_POPUP).fg(theme::TEXT_PRIMARY));
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
@@ -1406,7 +1445,7 @@ fn draw_new_chat_modal(frame: &mut Frame, app: &App, m: &crate::app::NewChatModa
         )
         .highlight_style(
             Style::default()
-                .bg(theme::BG_ELEVATED)
+                .bg(theme::BG_SURFACE)
                 .add_modifier(Modifier::BOLD),
         );
     frame.render_stateful_widget(list, chunks[3], &mut state);
@@ -1421,11 +1460,7 @@ fn draw_model_picker_modal(frame: &mut Frame, m: &crate::app::ModelPickerModal) 
         .title(" Select Model (j/k · Enter Apply · Esc Cancel) ")
         .borders(Borders::ALL)
         .border_style(Style::default().fg(theme::ACCENT))
-        .style(
-            Style::default()
-                .bg(theme::BG_SURFACE)
-                .fg(theme::TEXT_PRIMARY),
-        );
+        .style(Style::default().bg(theme::BG_POPUP).fg(theme::TEXT_PRIMARY));
 
     if m.loading {
         frame.render_widget(Paragraph::new(" Loading models...").block(block), area);
@@ -1467,7 +1502,7 @@ fn draw_model_picker_modal(frame: &mut Frame, m: &crate::app::ModelPickerModal) 
     }
     let list = List::new(items)
         .block(block)
-        .highlight_style(Style::default().bg(theme::BG_ELEVATED));
+        .highlight_style(Style::default().bg(theme::BG_SURFACE));
     frame.render_stateful_widget(list, area, &mut state);
     area
 }
@@ -1503,7 +1538,7 @@ fn draw_slash_autocomplete(frame: &mut Frame, app: &App, chat: Rect, composer: R
             let style = if is_sel {
                 Style::default()
                     .fg(theme::TEXT_BODY)
-                    .bg(theme::BG_BASE)
+                    .bg(theme::BG_SURFACE)
                     .add_modifier(Modifier::BOLD)
             } else {
                 Style::default().fg(theme::TEXT_BODY)
@@ -1534,7 +1569,7 @@ fn draw_slash_autocomplete(frame: &mut Frame, app: &App, chat: Rect, composer: R
             Block::default()
                 .borders(Borders::ALL)
                 .border_style(Style::default().fg(theme::ACCENT))
-                .style(Style::default().bg(theme::BG_SURFACE).fg(theme::TEXT_BODY)),
+                .style(Style::default().bg(theme::BG_POPUP).fg(theme::TEXT_BODY)),
         ),
         area,
     );
@@ -1590,7 +1625,7 @@ fn draw_popup_modal(frame: &mut Frame, popup: &crate::popup::Popup) -> Rect {
         let style = if is_sel {
             Style::default()
                 .fg(theme::TEXT_BODY)
-                .bg(theme::BG_BASE)
+                .bg(theme::BG_SURFACE)
                 .add_modifier(Modifier::BOLD)
         } else {
             Style::default().fg(theme::TEXT_BODY)
@@ -1631,7 +1666,7 @@ fn draw_popup_modal(frame: &mut Frame, popup: &crate::popup::Popup) -> Rect {
                 .title(format!(" {} ", popup.current_title()))
                 .borders(Borders::ALL)
                 .border_style(Style::default().fg(theme::ACCENT))
-                .style(Style::default().bg(theme::BG_SURFACE).fg(theme::TEXT_BODY)),
+                .style(Style::default().bg(theme::BG_POPUP).fg(theme::TEXT_BODY)),
         ),
         area,
     );
@@ -1701,7 +1736,7 @@ fn draw_input_modal(frame: &mut Frame, m: &crate::settings::InputModal) -> Rect 
                 .title(format!(" {} ", m.title))
                 .borders(Borders::ALL)
                 .border_style(Style::default().fg(theme::ACCENT))
-                .style(Style::default().bg(theme::BG_SURFACE).fg(theme::TEXT_BODY)),
+                .style(Style::default().bg(theme::BG_POPUP).fg(theme::TEXT_BODY)),
         ),
         area,
     );
@@ -1721,7 +1756,7 @@ fn draw_handoff_modal(frame: &mut Frame, m: &crate::handoff::HandoffModal) -> Re
         ))
         .borders(Borders::ALL)
         .border_style(Style::default().fg(theme::ACCENT))
-        .style(Style::default().bg(theme::BG_SURFACE).fg(theme::TEXT_BODY));
+        .style(Style::default().bg(theme::BG_POPUP).fg(theme::TEXT_BODY));
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
@@ -1785,7 +1820,7 @@ fn draw_handoff_modal(frame: &mut Frame, m: &crate::handoff::HandoffModal) -> Re
     );
     frame.render_widget(
         Paragraph::new(Span::styled(
-            "Enter send · Alt+Enter newline · PgUp/PgDn scroll · Esc back",
+            "Enter send · Shift/Alt+Enter newline · PgUp/PgDn scroll · Esc back",
             Style::default().fg(theme::TEXT_DIM),
         )),
         chunks[3],
@@ -1857,7 +1892,7 @@ fn draw_rewind_modal(frame: &mut Frame, m: &crate::app::RewindModal) -> Rect {
         .title(format!(" Rewind to this turn? (#{}) ", m.seq))
         .borders(Borders::ALL)
         .border_style(Style::default().fg(theme::ACCENT))
-        .style(Style::default().bg(theme::BG_SURFACE).fg(theme::TEXT_BODY));
+        .style(Style::default().bg(theme::BG_POPUP).fg(theme::TEXT_BODY));
     let inner = block.inner(area);
     frame.render_widget(block, area);
     frame.render_widget(Paragraph::new(lines), inner);
@@ -1872,11 +1907,7 @@ fn draw_system_modal(frame: &mut Frame, app: &App) -> Rect {
         .title(" System & Energy Monitor (r Refresh · Esc Close) ")
         .borders(Borders::ALL)
         .border_style(Style::default().fg(theme::ACCENT))
-        .style(
-            Style::default()
-                .bg(theme::BG_SURFACE)
-                .fg(theme::TEXT_PRIMARY),
-        );
+        .style(Style::default().bg(theme::BG_POPUP).fg(theme::TEXT_PRIMARY));
 
     let Some(ref s) = app.system else {
         frame.render_widget(Paragraph::new(" Loading metrics...").block(block), area);
@@ -2013,8 +2044,9 @@ fn draw_help_modal(frame: &mut Frame) -> Rect {
         Line::from("   Ctrl+w / Ctrl+u         Delete word / clear to start (INSERT)"),
         Line::from("   Ctrl+v / Ctrl+x         Paste image from clipboard / remove last image"),
         Line::from("   Enter                   Send (queue while the agent is running)"),
-        Line::from("   Alt+Enter               Send now, interrupting (else newline)"),
-        Line::from("   Shift+Enter / Ctrl+j    Insert newline"),
+        Line::from("   Alt+s                   Send now, interrupting the running turn"),
+        Line::from("   Shift/Alt+Enter, Ctrl+j Insert newline"),
+        Line::from("   Up / Down (INSERT)      Move between composer lines"),
         Line::from("   /queue  /resume         Manage queued messages / continue"),
         Line::from(""),
         Line::from(Span::styled(
@@ -2046,7 +2078,7 @@ fn draw_help_modal(frame: &mut Frame) -> Rect {
             .title(" LazyHelm Keybindings (Esc / q to close) ")
             .borders(Borders::ALL)
             .border_style(Style::default().fg(theme::ACCENT))
-            .style(Style::default().bg(theme::BG_SURFACE).fg(theme::TEXT_BODY)),
+            .style(Style::default().bg(theme::BG_POPUP).fg(theme::TEXT_BODY)),
     );
     frame.render_widget(p, area);
     area
@@ -3025,5 +3057,39 @@ mod tests {
         app.composer_cursor = 5;
         let (_, y) = compute_composer_cursor_pos(&app, Rect::new(0, 10, 40, 3), 5);
         assert_eq!(y, 11);
+    }
+
+    #[test]
+    fn composer_cursor_follows_char_wrap_and_wide_chars() {
+        let mut app = test_app();
+        // inner width 6: "abcdef" fills a row, the cursor wraps to the next one.
+        app.composer = "abcdefgh".into();
+        app.composer_cursor = 8;
+        assert_eq!(composer_cursor_row_col(&app, 6), (1, 2));
+        app.composer_cursor = 6;
+        assert_eq!(composer_cursor_row_col(&app, 6), (1, 0));
+        app.composer_cursor = 3;
+        assert_eq!(composer_cursor_row_col(&app, 6), (0, 3));
+        // End of a full row opens a fresh row so the cursor has a cell.
+        app.composer = "abcdef".into();
+        app.composer_cursor = 6;
+        assert_eq!(composer_cursor_row_col(&app, 6), (1, 0));
+        // Wide chars take two cells.
+        app.composer = "你好吗".into();
+        app.composer_cursor = 3;
+        assert_eq!(composer_layout(&app.composer, 4).rows, vec!["你好", "吗"]);
+        assert_eq!(composer_cursor_row_col(&app, 4), (1, 2));
+        assert_eq!(composer_scroll_for(9, 12, 8), 2);
+        assert_eq!(composer_scroll_for(1, 12, 8), 0);
+    }
+
+    #[test]
+    fn popups_use_the_darker_popup_background() {
+        use crate::popup::{Popup, PopupItem};
+        let popup = Popup::new("Chats", vec![PopupItem::action("A", "a")]);
+        let (area, buf) = render_popup(&popup);
+        // Selected row is lighter than the popup body.
+        assert_eq!(buf[(area.x + 2, area.y + 1)].bg, theme::BG_SURFACE);
+        assert_eq!(buf[(area.x + 30, area.y + 2)].bg, theme::BG_POPUP);
     }
 }

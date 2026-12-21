@@ -4,6 +4,7 @@
 use ratatui::style::Color;
 
 pub const BG_BASE: Color = Color::Rgb(20, 21, 23); // #141517 main chat canvas
+pub const BG_POPUP: Color = Color::Rgb(11, 12, 13); // #0b0c0d popups / modals, darker than the canvas
 pub const BG_SURFACE: Color = Color::Rgb(43, 44, 48); // #2b2c30 cards / composer / modals
 pub const BG_ELEVATED: Color = Color::Rgb(53, 54, 59); // #35363b hover / user bubble
 pub const BG_CODE: Color = Color::Rgb(26, 27, 30); // #1a1b1e code blocks
