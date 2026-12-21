@@ -235,7 +235,7 @@ describe('Composer slash commands', () => {
 });
 
 describe('ChatsDrawer compact rows', () => {
-  it('shows the project letter badge with running and unread indicators', () => {
+  it('shows the agent icon with running and unread indicators', () => {
     const conv = (id: string, running: boolean, cwd: string): ConversationSummary =>
       ({
         id,
@@ -259,13 +259,15 @@ describe('ChatsDrawer compact rows', () => {
       />,
     );
     const rowA = screen.getByRole('button', { name: /Title a/ });
-    expect(rowA).toHaveTextContent('Z');
-    expect(rowA.firstElementChild?.className).toContain('text-[#e8967a]');
+    const iconA = rowA.querySelector('[data-testid="chat-row-agent-icon"]');
+    expect(iconA).toHaveAttribute('data-agent', 'claude');
+    expect(iconA?.className).toContain('text-[#e8967a]');
+    expect(iconA?.querySelector('svg')).not.toBeNull();
+    expect(rowA).not.toHaveTextContent('Z');
     expect(rowA.title).toContain('zeta');
     expect(screen.getByRole('img', { name: 'Running' })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /Title c/ })).toHaveTextContent('C');
     const rowB = screen.getByRole('button', { name: /Title b/ });
-    expect(rowB).toHaveTextContent('?');
+    expect(rowB.querySelector('[data-testid="chat-row-agent-icon"] svg')).not.toBeNull();
     expect(screen.getByRole('img', { name: 'Unread response' })).toBeInTheDocument();
   });
 });
