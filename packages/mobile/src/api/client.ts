@@ -19,6 +19,9 @@ import type {
   OpenObsidianRequest,
   OpenObsidianResponse,
   ProjectInfo,
+  ProjectVerifySettings,
+  SessionSupervisorSettings,
+  VerifyCheck,
   ProviderKeysResponse,
   QuotaResponse,
   RemoveQueuedResponse,
@@ -409,6 +412,41 @@ export class ShellGuiClient {
       `/api/sessions/${encodeURIComponent(sessionId)}/rewind`,
       { method: 'POST', body: JSON.stringify(body) },
     );
+  }
+
+  getProjectVerify(path: string): Promise<ProjectVerifySettings> {
+    return this.request<ProjectVerifySettings>(`/api/projects/verify?path=${encodeURIComponent(path)}`);
+  }
+
+  putProjectVerify(
+    path: string,
+    settings: { checks: VerifyCheck[]; defaultEnabled: boolean },
+  ): Promise<ProjectVerifySettings> {
+    return this.request<ProjectVerifySettings>(`/api/projects/verify?path=${encodeURIComponent(path)}`, {
+      method: 'PUT',
+      body: JSON.stringify(settings),
+    });
+  }
+
+  getSupervisor(sessionId: string): Promise<SessionSupervisorSettings> {
+    return this.request<SessionSupervisorSettings>(`/api/sessions/${encodeURIComponent(sessionId)}/supervisor`);
+  }
+
+  patchSupervisor(sessionId: string, changes: Partial<SessionSupervisorSettings>): Promise<SessionSupervisorSettings> {
+    return this.request<SessionSupervisorSettings>(`/api/sessions/${encodeURIComponent(sessionId)}/supervisor`, {
+      method: 'PATCH',
+      body: JSON.stringify(changes),
+    });
+  }
+
+  /** Runs the project's checks now as a fresh cycle (409 if busy or nothing configured). */
+  runSupervisor(sessionId: string): Promise<{ started: boolean }> {
+    return this.request<{ started: boolean }>(`/api/sessions/${encodeURIComponent(sessionId)}/supervisor/run`, { method: 'POST' });
+  }
+
+  /** Cancels pending/running checks only; the agent turn is not interrupted. */
+  cancelSupervisor(sessionId: string): Promise<{ cancelled: boolean }> {
+    return this.request<{ cancelled: boolean }>(`/api/sessions/${encodeURIComponent(sessionId)}/supervisor/cancel`, { method: 'POST' });
   }
 
   resolveMcpRequest(

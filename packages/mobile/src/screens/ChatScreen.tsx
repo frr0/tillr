@@ -37,6 +37,15 @@ import { HelmMark } from '../components/HelmLogo';
 import { SubagentsPanel } from '../components/SubagentsPanel';
 import { InterruptedNotice, RESUME_PROMPT } from '../components/InterruptedNotice';
 import { ApprovalCard, type ApprovalRequest } from '../components/ApprovalCard';
+import {
+  VerificationCard,
+  applyVerificationEvent,
+  deriveLiveVerification,
+  markSupervisorFollowUp,
+  type VerificationEntry,
+} from '../components/VerificationCard';
+
+export type { LiveVerification } from '../components/VerificationCard';
 
 interface ChatScreenProps {
   client: ShellGuiClient;
@@ -237,6 +246,9 @@ export function ChatScreen({
   const [rewindNotices, setRewindNotices] = useState<Record<number, { conversationRewound: boolean; restoredFiles: string[] }>>({});
   const [pendingApprovals, setPendingApprovals] = useState<ApprovalRequest[]>([]);
   const [approvalSummaries, setApprovalSummaries] = useState<ApprovalSummary[]>([]);
+  const [verifications, setVerifications] = useState<VerificationEntry[]>([]);
+  /** Latest supervisor state; the settings-bar chip reads this. */
+  const liveVerification = deriveLiveVerification(verifications);
   const pendingApprovalsRef = useRef(new Map<string, ApprovalRequest>());
   const resolvedApprovalIdsRef = useRef(new Set<string>());
   const closedApprovalIdsRef = useRef(new Set<string>());
@@ -330,6 +342,7 @@ export function ChatScreen({
           return index >= 0 ? prev.slice(0, index) : prev;
         });
         setApprovalSummaries((previous) => previous.filter((summary) => summary.afterMessageCount <= truncatedLength));
+        setVerifications((previous) => previous.filter((entry) => entry.afterMessageCount <= truncatedLength));
       }
       setDraftInsert((previous) => ({ text: prompt ?? message.text, seq: (previous?.seq ?? 0) + 1 }));
     }
@@ -481,6 +494,11 @@ export function ChatScreen({
           return;
         }
         if (ev.type === 'user_question') return;
+        if (ev.type === 'verification') {
+          const afterMessageCount = messagesRef.current.length;
+          setVerifications((previous) => applyVerificationEvent(previous, ev, seqEv.seq, afterMessageCount));
+          return;
+        }
         if (ev.type === 'rewound') {
           if (pendingRewindSeqsRef.current.has(ev.seq)) {
             pendingRewindEventsRef.current.set(ev.seq, ev.conversationRewound);
@@ -502,8 +520,10 @@ export function ChatScreen({
             role: 'user',
             text: ev.text,
             images: ev.images,
+            ...(ev.source ? { source: ev.source } : {}),
             createdAt: seqEv.timestamp,
           };
+          if (ev.source === 'supervisor') setVerifications((previous) => markSupervisorFollowUp(previous));
           // The kept message always gets the deterministic ID `user-ev-${seq}`, so seq maps stay
           // correct however the dedup resolves. The updater is pure (safe to re-run).
           const keptId = userMessage.id;
@@ -1054,11 +1074,12 @@ export function ChatScreen({
 
       <div
         ref={listRef}
+        data-verification-phase={liveVerification?.phase}
         tabIndex={-1}
         onScroll={handleScroll}
         className="flex-1 overflow-y-auto px-4 py-4 space-y-5 outline-none"
       >
-        {messages.length === 0 && approvalSummaries.length === 0 && Object.keys(rewindNotices).length === 0 && !running ? (
+        {messages.length === 0 && approvalSummaries.length === 0 && verifications.length === 0 && Object.keys(rewindNotices).length === 0 && !running ? (
           <div className="text-center py-16 text-zinc-500 text-sm">
             Send a prompt to start working with <span className="text-zinc-300">{agent}</span> in{' '}
             <span className="text-zinc-300">{projectName}</span>.
@@ -1068,6 +1089,9 @@ export function ChatScreen({
             {approvalSummaries
               .filter((summary) => summary.afterMessageCount === 0)
               .map((summary) => <ApprovalSummaryRow key={summary.requestId} summary={summary} />)}
+            {verifications
+                  .filter((entry) => entry.afterMessageCount === 0)
+                  .map((entry) => <VerificationCard key={entry.id} entry={entry} sessionId={sessionId} client={client} />)}
             {messages.map((msg, index) => (
               <Fragment key={msg.id}>
                 <MessageBubble
@@ -1084,6 +1108,9 @@ export function ChatScreen({
                 {approvalSummaries
                   .filter((summary) => summary.afterMessageCount === index + 1)
                   .map((summary) => <ApprovalSummaryRow key={summary.requestId} summary={summary} />)}
+                {verifications
+                  .filter((entry) => entry.afterMessageCount === index + 1)
+                  .map((entry) => <VerificationCard key={entry.id} entry={entry} sessionId={sessionId} client={client} />)}
               </Fragment>
             ))}
             {Object.entries(rewindNotices).map(([seq, notice]) => (
@@ -1099,6 +1126,9 @@ export function ChatScreen({
             {approvalSummaries
               .filter((summary) => summary.afterMessageCount > messages.length)
               .map((summary) => <ApprovalSummaryRow key={summary.requestId} summary={summary} />)}
+            {verifications
+                  .filter((entry) => entry.afterMessageCount > messages.length)
+                  .map((entry) => <VerificationCard key={entry.id} entry={entry} sessionId={sessionId} client={client} />)}
             {hasRunningSubagents ? (
               <SubagentsPanel subagents={subagents} />
             ) : running && (

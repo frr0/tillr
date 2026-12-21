@@ -7,6 +7,42 @@ import type { ChatMessage, CheckpointListItem, ToolCallBlock } from '@shellgui/s
 import { Check, Copy, ChevronDown, ChevronRight, Brain, MoreHorizontal } from 'lucide-react';
 import { ToolCallCard } from './ToolCallCard';
 
+const SUPERVISOR_PREFIX = 'Verification failed (attempt ';
+
+/** Automatic verification follow-up (marked by the daemon, or detected by prefix in older history). */
+export function isSupervisorMessage(message: ChatMessage): boolean {
+  return message.role === 'user' && (message.source === 'supervisor' || (message.source === undefined && message.text.startsWith(SUPERVISOR_PREFIX)));
+}
+
+function SupervisorMessage({ message }: { message: ChatMessage }) {
+  const [expanded, setExpanded] = useState(false);
+  const [firstLine, ...rest] = message.text.split('\n');
+  const hasMore = rest.some((line) => line.trim());
+  return (
+    <div className="flex justify-start" data-testid="supervisor-message">
+      <div className="max-w-[92%] w-full rounded-2xl border border-white/[0.06] bg-[#111113] px-3.5 py-2.5 text-xs text-zinc-400">
+        <div className="flex items-start gap-2">
+          <span className="shrink-0 font-medium text-zinc-300">🛡 Supervisor</span>
+          <span className={`min-w-0 flex-1 ${expanded ? 'whitespace-pre-wrap break-words' : 'truncate'}`}>
+            {expanded ? message.text : firstLine}
+          </span>
+          {hasMore && (
+            <button
+              type="button"
+              aria-expanded={expanded}
+              aria-label={expanded ? 'Collapse supervisor message' : 'Expand supervisor message'}
+              onClick={() => setExpanded((open) => !open)}
+              className="shrink-0 text-zinc-500 hover:text-zinc-200"
+            >
+              {expanded ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
+            </button>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
 interface MessageBubbleProps {
   message: ChatMessage;
   onSelectOption?: (value: string) => void;
@@ -267,6 +303,8 @@ export function MessageBubble({
     setCopiedReply(true);
     setTimeout(() => setCopiedReply(false), 1500);
   };
+
+  if (isSupervisorMessage(message)) return <SupervisorMessage message={message} />;
 
   if (message.role === 'user') {
     return (
