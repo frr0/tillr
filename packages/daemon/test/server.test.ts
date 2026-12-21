@@ -3,10 +3,12 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import type { FastifyInstance } from 'fastify';
+import { execFileSync } from 'node:child_process';
 import type { StreamEventPayload } from '@shellgui/shared';
 import type { AgentAdapter, AgentProcess } from '../src/adapters/types.js';
 import { ProjectPinStore } from '../src/projectPins.js';
 import { SessionManager } from '../src/sessions/sessionManager.js';
+import { CheckpointStore } from '../src/checkpoints.js';
 import { SystemMonitor } from '../src/systemMonitor.js';
 import { ModelService } from '../src/models.js';
 import { HarnessEventLog } from '../src/harnessLog.js';
@@ -42,13 +44,14 @@ class EchoAdapter implements AgentAdapter {
 describe('daemon HTTP/WS server', () => {
   let tmpDir: string;
   let app: FastifyInstance;
+  let sessionManager: SessionManager;
   const token = 'test-secret-token-1234';
 
   beforeEach(async () => {
     tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'shellgui-srv-'));
     await fs.mkdir(path.join(tmpDir, 'projA'));
     const adapter = new EchoAdapter();
-    const sessionManager = new SessionManager({ claude: adapter, agy: adapter, opencode: adapter, codex: adapter });
+    sessionManager = new SessionManager({ claude: adapter, agy: adapter, opencode: adapter, codex: adapter });
     app = buildServer({
       config: {
         host: '127.0.0.1',
@@ -97,6 +100,7 @@ describe('daemon HTTP/WS server', () => {
 
   afterEach(async () => {
     await app.close();
+    sessionManager.shutdownAll();
     await fs.rm(tmpDir, { recursive: true, force: true });
   });
 
@@ -531,6 +535,62 @@ describe('daemon HTTP/WS server', () => {
       payload: { pricePerKwh: -1 },
     });
     expect(badPatch.statusCode).toBe(400);
+  });
+
+  it('lists checkpoints and rewinds workspace files, with 404 and 409 error paths', async () => {
+    const cwd = path.join(tmpDir, 'projA');
+    const git = (...args: string[]) => execFileSync('git', args, { cwd, stdio: 'ignore' });
+    git('init', '-q');
+    git('config', 'user.name', 'Test User');
+    git('config', 'user.email', 'test@example.com');
+    await fs.writeFile(path.join(cwd, 'file.txt'), 'before\n');
+    git('add', '.');
+    git('commit', '-qm', 'initial');
+
+    const session = await sessionManager.createSession({ agent: 'codex', cwd });
+    const store = new CheckpointStore();
+    await store.snapshot(cwd, `codex:${session.sessionId}`, 1);
+    await fs.writeFile(path.join(cwd, 'file.txt'), 'after\n');
+
+    const busySession = await sessionManager.createSession({ agent: 'codex', cwd });
+    const busySend = await app.inject({
+      method: 'POST', url: `/api/sessions/${busySession.sessionId}/messages`,
+      headers: { authorization: `Bearer ${token}` }, payload: { text: 'still working' },
+    });
+    expect(busySend.statusCode).toBe(202);
+    const busy = await app.inject({
+      method: 'POST', url: `/api/sessions/${busySession.sessionId}/rewind`,
+      headers: { authorization: `Bearer ${token}` }, payload: { seq: 1 },
+    });
+    expect(busy.statusCode).toBe(409);
+
+    const send = await app.inject({
+      method: 'POST', url: `/api/sessions/${session.sessionId}/messages`,
+      headers: { authorization: `Bearer ${token}` }, payload: { text: 'repeat this prompt' },
+    });
+    expect(send.statusCode).toBe(202);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    const listed = await app.inject({
+      method: 'GET', url: `/api/sessions/${session.sessionId}/checkpoints`,
+      headers: { authorization: `Bearer ${token}` },
+    });
+    expect(listed.statusCode).toBe(200);
+    expect(listed.json().checkpoints).toMatchObject([{ seq: 1 }]);
+    const missing = await app.inject({
+      method: 'POST', url: `/api/sessions/${session.sessionId}/rewind`,
+      headers: { authorization: `Bearer ${token}` }, payload: { seq: 404 },
+    });
+    expect(missing.statusCode).toBe(404);
+    const rewind = await app.inject({
+      method: 'POST', url: `/api/sessions/${session.sessionId}/rewind`,
+      headers: { authorization: `Bearer ${token}` }, payload: { seq: 1 },
+    });
+    expect(rewind.statusCode).toBe(200);
+    expect(rewind.json()).toMatchObject({ conversationRewound: false, prompt: 'repeat this prompt' });
+    expect(rewind.json().restoredFiles).toContain('file.txt');
+    expect(await fs.readFile(path.join(cwd, 'file.txt'), 'utf8')).toBe('before\n');
+    expect(rewind.json().safetyRef).toContain('/safety-');
   });
 
   it('serves opencode models, empty extensions and rejects its extension toggles', async () => {

@@ -61,6 +61,18 @@ describe('AgentAdapter argument building', () => {
     ]);
   });
 
+  it('adds Claude resume-at and fork flags when rewinding a conversation', () => {
+    const args = new ClaudeAdapter().buildArgs({
+      cwd: '/tmp',
+      conversationId: 'conv-42',
+      resumeAtMessageId: 'message-7',
+      forkSession: true,
+    });
+    expect(args).toContain('--resume-session-at');
+    expect(args).toContain('message-7');
+    expect(args).toContain('--fork-session');
+  });
+
   it('adds --chrome to claude args only when enabled', () => {
     const adapter = new ClaudeAdapter();
     expect(adapter.buildArgs({ cwd: '/tmp' })).not.toContain('--chrome');

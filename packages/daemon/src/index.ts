@@ -10,6 +10,7 @@ import { buildProviderEnv } from './providerKeys.js';
 import { ChromeChatStore } from './chromeChats.js';
 import { TurnStore } from './turnStore.js';
 import { HarnessEventLog } from './harnessLog.js';
+import { CheckpointStore } from './checkpoints.js';
 import { HelmChatRegistry } from './helmChats.js';
 import { SessionManager } from './sessions/sessionManager.js';
 import { HelmMcpHost } from './helmMcp/host.js';
@@ -28,8 +29,11 @@ async function main() {
     createDefaultModelFetchers((agent) => buildProviderEnv(agent, config)),
   );
   const harnessLog = new HarnessEventLog();
+  const checkpoints = new CheckpointStore();
+  let sessionManager: SessionManager;
   let helmMcp: HelmMcpHost | undefined = new HelmMcpHost({
     emit: (sessionId, event) => sessionManager.emitSessionEvent(sessionId, event),
+    checkpoint: (sessionId, label) => sessionManager.createCheckpoint(sessionId, label),
     interactiveApprovals: true,
   });
   try {
@@ -39,7 +43,7 @@ async function main() {
     console.warn('Helm MCP server unavailable, continuing without it:', (err as Error).message);
     helmMcp = undefined;
   }
-  const sessionManager = new SessionManager(
+  sessionManager = new SessionManager(
     {
       agy: new AgyAdapter(() => buildProviderEnv('agy', config)),
       claude: new ClaudeAdapter(() => buildProviderEnv('claude', config)),
@@ -55,6 +59,7 @@ async function main() {
       chromeStore: new ChromeChatStore(),
       turnStore: new TurnStore(),
       harnessLog,
+      checkpoints,
       helmChats: new HelmChatRegistry(),
       helmMcp,
       permissions: config.permissions,

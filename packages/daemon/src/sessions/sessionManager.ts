@@ -1,8 +1,12 @@
 import crypto from 'node:crypto';
+import os from 'node:os';
+import path from 'node:path';
 import type {
   AgentType,
+  CheckpointListItem,
   ClaudePermissionMode,
   CreateSessionRequest,
+  RewindSessionResponse,
   CreateSessionResponse,
   EffortLevel,
   EnqueueMessageResponse,
@@ -25,6 +29,8 @@ import { validateProjectCwd } from '../projects.js';
 import type { TurnStore } from '../turnStore.js';
 import type { HarnessEventLog } from '../harnessLog.js';
 import type { DaemonConfig } from '../config.js';
+import { CheckpointStore, createSessionWorktree } from '../checkpoints.js';
+import { findClaudeResumeMessageId } from '../history/claudeHistory.js';
 import { DEFAULT_PERMISSION_POLICY } from '@shellgui/shared';
 
 const MAX_PENDING_LOG_EVENTS = 5000;
@@ -51,6 +57,9 @@ interface ManagedSession {
   agent: AgentType;
   cwd: string;
   conversationId?: string;
+  /** Event-log branch remains stable across Claude's generated fork id. */
+  harnessConversationId?: string;
+  resumeConversationId?: string;
   permissionMode?: ClaudePermissionMode;
   model?: string;
   chrome: boolean;
@@ -77,6 +86,14 @@ interface ManagedSession {
   turnErrors: number;
   /** Conversation id the open turn is recorded under in the turn store. */
   turnRecordedId?: string;
+  /** Stable checkpoint namespace: remains the same when Claude forks to a new conversation id. */
+  checkpointKey: string;
+  checkpointPrompts: Map<number, string>;
+  turnCheckpoint?: { seq: number; tree: string };
+  resumeAtMessageId?: string;
+  forkSession?: boolean;
+  worktreePath?: string;
+  worktreeBranch?: string;
 }
 
 export interface SessionManagerOptions {
@@ -95,7 +112,10 @@ export interface SessionManagerOptions {
   /** Optional: remembers turns in flight, so a daemon restart can report them as interrupted. */
   turnStore?: Pick<TurnStore, 'list' | 'update'>;
   /** Optional: canonical append-only event log, one file per conversation. */
-  harnessLog?: Pick<HarnessEventLog, 'append'>;
+  harnessLog?: Pick<HarnessEventLog, 'append' | 'read' | 'fork' | 'flush'>;
+  checkpoints?: CheckpointStore;
+  worktreesRoot?: string;
+  claudeProjectsDir?: string;
   /** Optional: remembers the conversations Helm started or resumed, to tell them from automated ones. */
   helmChats?: Pick<HelmChatRegistry, 'add' | 'snapshot'>;
   /** Optional: daemon-hosted `helm` MCP server, injected into Claude sessions. */
@@ -142,7 +162,11 @@ export class SessionManager {
   private readonly eventHooks = new Set<SessionEventHook>();
   private readonly chromeStore?: Pick<ChromeChatStore, 'has' | 'set'>;
   private readonly turnStore?: Pick<TurnStore, 'list' | 'update'>;
-  private readonly harnessLog?: Pick<HarnessEventLog, 'append'>;
+  private readonly harnessLog?: Pick<HarnessEventLog, 'append' | 'read' | 'fork' | 'flush'>;
+  private readonly checkpoints: CheckpointStore;
+  private readonly checkpointTurnsEnabled: boolean;
+  private readonly worktreesRoot?: string;
+  private readonly claudeProjectsDir?: string;
   private readonly helmMcp?: Pick<HelmMcpHost, 'registerSession' | 'unregisterSession' | 'cancelPending' | 'hookUrl'>;
   private readonly permissions: DaemonConfig['permissions'];
   /** Events seen before the conversation id is known, per session, logged once it is. */
@@ -168,6 +192,10 @@ export class SessionManager {
     this.chromeStore = options.chromeStore;
     this.turnStore = options.turnStore;
     this.harnessLog = options.harnessLog;
+    this.checkpoints = options.checkpoints ?? new CheckpointStore();
+    this.checkpointTurnsEnabled = options.checkpoints !== undefined;
+    this.worktreesRoot = options.worktreesRoot;
+    this.claudeProjectsDir = options.claudeProjectsDir;
     this.helmMcp = options.helmMcp;
     this.permissions = options.permissions ?? DEFAULT_PERMISSION_POLICY;
     this.storeReady = this.loadTurnStore();
@@ -231,6 +259,7 @@ export class SessionManager {
 
   /** The turn finished, failed with an agent error or was cancelled on purpose: nothing to report. */
   private endTurn(session: ManagedSession): void {
+    this.finishCheckpointTurn(session);
     const wasOpen = session.turnOpen;
     session.turnOpen = false;
     const id = session.turnRecordedId;
@@ -321,6 +350,8 @@ export class SessionManager {
             disableSkills: existing.disableSkills,
             safeMode: existing.safeMode,
             enabledMcps: existing.enabledMcps,
+            worktreePath: existing.worktreePath,
+            worktreeBranch: existing.worktreeBranch,
             queuedMessages: this.cloneQueue(existing),
             subagents: existing.subagents.map((a) => ({ ...a })),
             ...this.interruptedFor(existing.agent, existing.conversationId, existing.status),
@@ -331,11 +362,20 @@ export class SessionManager {
 
     this.evictIfFull();
     const sessionId = crypto.randomUUID();
+    const worktreeBranch = req.worktree ? `helm/${sessionId}` : undefined;
+    const worktreePath = req.worktree
+      ? await createSessionWorktree(
+          validCwd,
+          path.join(this.worktreesRoot ?? path.join(os.homedir(), '.config', 'shellgui', 'worktrees'), sessionId),
+          worktreeBranch!,
+        )
+      : null;
+    const sessionCwd = worktreePath ?? validCwd;
 
     const session: ManagedSession = {
       sessionId,
       agent: req.agent,
-      cwd: validCwd,
+      cwd: sessionCwd,
       conversationId: req.conversationId,
       permissionMode: req.permissionMode,
       model: req.model,
@@ -357,6 +397,9 @@ export class SessionManager {
       lastActivityAt: Date.now(),
       turnOpen: false,
       turnErrors: 0,
+      checkpointKey: `${req.agent}:${sessionId}`,
+      checkpointPrompts: new Map(),
+      ...(worktreePath ? { worktreePath, worktreeBranch } : {}),
     };
 
     this.sessions.set(sessionId, session);
@@ -377,6 +420,8 @@ export class SessionManager {
       disableSkills: session.disableSkills,
       safeMode: session.safeMode,
       enabledMcps: session.enabledMcps,
+      worktreePath: session.worktreePath,
+      worktreeBranch: session.worktreeBranch,
       queuedMessages: [],
       subagents: [],
       ...this.interruptedFor(session.agent, session.conversationId, session.status),
@@ -417,7 +462,9 @@ export class SessionManager {
       : session.permissionMode;
     const proc = adapter.spawn({
       cwd: session.cwd,
-      conversationId: session.conversationId,
+      conversationId: session.resumeConversationId ?? session.conversationId,
+      resumeAtMessageId: session.resumeAtMessageId,
+      forkSession: session.forkSession,
       permissionMode,
       model: session.model,
       chrome: session.chrome,
@@ -443,6 +490,9 @@ export class SessionManager {
           : undefined,
     });
     session.process = proc;
+    session.resumeConversationId = undefined;
+    session.resumeAtMessageId = undefined;
+    session.forkSession = undefined;
 
     proc.onEvent((ev) => {
       if (this.retired.has(proc)) return;
@@ -562,7 +612,7 @@ export class SessionManager {
 
   private logHarnessEvent(session: ManagedSession, event: StreamEventPayload): void {
     if (!this.harnessLog) return;
-    const id = session.conversationId;
+    const id = session.harnessConversationId ?? session.conversationId;
     let pending = this.pendingLog.get(session);
     if (!id) {
       if (!pending) {
@@ -768,6 +818,99 @@ export class SessionManager {
     return { sent: true, queue: this.cloneQueue(session) };
   }
 
+  private async snapshotBeforeTurn(session: ManagedSession, seq: number): Promise<void> {
+    if (!this.checkpointTurnsEnabled) return;
+    try {
+      const checkpoint = await this.checkpoints.snapshot(session.cwd, session.checkpointKey, seq);
+      if (checkpoint) session.turnCheckpoint = { seq, tree: checkpoint.tree };
+    } catch (err) {
+      console.warn(`[checkpoints] ${session.sessionId}: snapshot failed; continuing turn:`, (err as Error).message);
+    }
+  }
+
+  private finishCheckpointTurn(session: ManagedSession): void {
+    const checkpoint = session.turnCheckpoint;
+    session.turnCheckpoint = undefined;
+    if (!checkpoint) return;
+    void this.checkpoints.dropIfUnchanged(session.cwd, session.checkpointKey, checkpoint.seq, checkpoint.tree).catch((err) => {
+      console.warn(`[checkpoints] ${session.sessionId}: could not finalize checkpoint:`, (err as Error).message);
+    });
+  }
+
+  listCheckpoints(sessionId: string): Promise<CheckpointListItem[]> {
+    const session = this.sessions.get(sessionId);
+    if (!session) throw new SessionNotFoundError(sessionId);
+    return this.checkpoints.list(session.cwd, session.checkpointKey).then((items) => items.map(({ seq, createdAt, label, filesChanged }) => ({ seq, createdAt, label, filesChanged })));
+  }
+
+  async createCheckpoint(sessionId: string, label?: string) {
+    const session = this.sessions.get(sessionId);
+    if (!session) throw new SessionNotFoundError(sessionId);
+    const seq = Math.max(0, session.nextSeq - 1);
+    const checkpoint = await this.checkpoints.snapshot(
+      session.cwd,
+      session.checkpointKey,
+      seq,
+      label,
+      `manual-${seq}-${crypto.randomUUID()}`,
+    );
+    if (!checkpoint) throw new Error('Checkpoint requires a Git repository');
+    return { ref: checkpoint.ref, seq: checkpoint.seq };
+  }
+
+  async rewindSession(sessionId: string, seq: number): Promise<RewindSessionResponse | null> {
+    const session = this.sessions.get(sessionId);
+    if (!session) throw new SessionNotFoundError(sessionId);
+    if (session.status === 'running' || session.turnOpen) throw new SessionBusyError();
+    const targetEvent = session.events.find((entry) => entry.firstSeq === seq)?.event.event;
+    const prompt = session.checkpointPrompts.get(seq) ?? (targetEvent?.type === 'user_message' ? targetEvent.text : '');
+    const checkpoint = (await this.checkpoints.list(session.cwd, session.checkpointKey)).find((item) => item.seq === seq);
+    if (!checkpoint) return null;
+
+    const restored = await this.checkpoints.restore(session.cwd, session.checkpointKey, seq);
+    if (!restored) return null;
+
+    const previousConversationId = session.conversationId;
+    if (previousConversationId && this.harnessLog?.fork) {
+      try {
+        await this.harnessLog.flush?.();
+        const forkId = crypto.randomUUID();
+        await this.harnessLog.fork(session.agent, previousConversationId, Math.max(0, seq - 1), forkId);
+        session.harnessConversationId = forkId;
+      } catch (err) {
+        console.warn(`[harness-log] ${session.sessionId}: could not fork event log:`, (err as Error).message);
+      }
+    }
+
+    let conversationRewound = false;
+    if (session.agent === 'claude') {
+      const priorUserTurns = [...session.checkpointPrompts.keys()].filter((turnSeq) => turnSeq < seq).length;
+      const resumeId = session.conversationId
+        ? await findClaudeResumeMessageId(session.conversationId, priorUserTurns, this.claudeProjectsDir)
+        : null;
+      session.resumeAtMessageId = resumeId ?? undefined;
+      session.forkSession = Boolean(resumeId);
+      session.resumeConversationId = resumeId ? previousConversationId : undefined;
+      if (!resumeId) session.conversationId = undefined;
+      conversationRewound = true;
+    }
+
+    if (session.process) {
+      this.retired.add(session.process);
+      session.process.kill();
+      session.process = null;
+    }
+    session.events = [];
+    session.queue = [];
+    this.pushEvent(session, { type: 'rewound', seq, conversationRewound });
+    return {
+      restoredFiles: restored.restoredFiles,
+      conversationRewound,
+      prompt,
+      safetyRef: restored.safetyRef,
+    };
+  }
+
   sendMessage(sessionId: string, text: string, images?: ImageAttachment[]): void {
     const session = this.sessions.get(sessionId);
     if (!session) throw new SessionNotFoundError(sessionId);
@@ -786,8 +929,17 @@ export class SessionManager {
       text,
       ...(images && images.length > 0 ? { images } : {}),
     });
+    session.checkpointPrompts.set(session.currentTurnStartSeq, text);
     this.pushEvent(session, { type: 'status_change', status: 'running' });
-    proc.sendUserMessage(text, images);
+    const userMessageSeq = session.currentTurnStartSeq;
+    if (this.checkpointTurnsEnabled) {
+      void this.snapshotBeforeTurn(session, userMessageSeq).then(() => {
+        if (session.process === proc && session.status === 'running') proc.sendUserMessage(text, images);
+        else this.finishCheckpointTurn(session);
+      });
+    } else {
+      proc.sendUserMessage(text, images);
+    }
   }
 
   getLaunchSettings(sessionId: string): Pick<ManagedSession, 'agent' | 'model' | 'effort'> {

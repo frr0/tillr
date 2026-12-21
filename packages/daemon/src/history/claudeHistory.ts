@@ -242,6 +242,28 @@ async function findClaudeTranscript(
   return null;
 }
 
+/** Finds the UUID immediately preceding a Helm user turn in Claude's transcript. */
+export async function findClaudeResumeMessageId(
+  id: string,
+  userTurnIndex: number,
+  claudeProjectsDir: string = defaultClaudeProjectsDir(),
+): Promise<string | null> {
+  const filePath = await findClaudeTranscript(id, claudeProjectsDir);
+  if (!filePath || userTurnIndex <= 0) return null;
+  const lines = parseJsonLines(await fs.readFile(filePath, 'utf8'));
+  const userTurns = lines.filter((item) => item.type === 'user' && !item.isMeta && !item.isSidechain && !isTaskNotification(item));
+  const target = userTurns[userTurnIndex];
+  if (!target) return null;
+  const targetIndex = lines.indexOf(target);
+  for (let i = targetIndex - 1; i >= 0; i--) {
+    const item = lines[i];
+    const message = item.message as Record<string, unknown> | undefined;
+    const idValue = message?.id ?? item.uuid;
+    if (typeof idValue === 'string') return idValue;
+  }
+  return null;
+}
+
 /** Background-task reports are stored as user messages, but the user never wrote them. */
 function isTaskNotification(item: Record<string, unknown>): boolean {
   const origin = item.origin as { kind?: unknown } | null | undefined;

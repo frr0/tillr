@@ -37,6 +37,7 @@ export interface HelmMcpHostOptions {
   emit: (sessionId: string, event: StreamEventPayload) => void;
   requestTimeoutMs?: number;
   interactiveApprovals?: boolean;
+  checkpoint?: (sessionId: string, label?: string) => Promise<{ ref: string; seq: number }>;
 }
 
 export interface HelmMcpRegistration {
@@ -367,7 +368,17 @@ export class HelmMcpHost {
     server.registerTool(
       'checkpoint',
       { description: 'Create a checkpoint of the workspace.', inputSchema: { label: z.string().optional() } },
-      async () => notImplemented(3),
+      async ({ label }) => {
+        if (!this.opts.checkpoint) {
+          return { isError: true, content: [{ type: 'text', text: 'Checkpointing is unavailable.' }] };
+        }
+        try {
+          const checkpoint = await this.opts.checkpoint(sessionId, label);
+          return { content: [{ type: 'text', text: `Created checkpoint ${checkpoint.ref} at seq ${checkpoint.seq}.` }] };
+        } catch (err) {
+          return { isError: true, content: [{ type: 'text', text: (err as Error).message }] };
+        }
+      },
     );
 
     server.registerTool(
