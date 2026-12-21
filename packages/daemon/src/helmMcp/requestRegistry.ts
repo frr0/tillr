@@ -64,6 +64,11 @@ export class PendingRequestRegistry {
     return this.bySession.get(sessionId)?.get(requestId)?.kind;
   }
 
+  /** Cancels one request without touching the others of the same session. */
+  cancelRequest(sessionId: string, requestId: string): void {
+    this.bySession.get(sessionId)?.get(requestId)?.settle({ outcome: 'cancelled' });
+  }
+
   cancelSession(sessionId: string): void {
     const map = this.bySession.get(sessionId);
     if (!map) return;

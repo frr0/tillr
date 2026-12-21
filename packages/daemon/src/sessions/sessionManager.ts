@@ -30,7 +30,7 @@ import type { HarnessEventLog } from '../harnessLog.js';
 import type { DaemonConfig } from '../config.js';
 import { CheckpointStore, createSessionWorktree, defaultWorktreesRoot, MAX_CHECKPOINT_LABEL_LENGTH } from '../checkpoints.js';
 import { findClaudeResumeMessageId } from '../history/claudeHistory.js';
-import { DEFAULT_PERMISSION_POLICY } from '@shellgui/shared';
+import { DEFAULT_PERMISSION_POLICY, type PermissionPolicy } from '@shellgui/shared';
 
 const MAX_PENDING_LOG_EVENTS = 5000;
 
@@ -169,6 +169,8 @@ export class SessionManager {
   private readonly maxSessions: number;
   private readonly idleTtlMs: number;
   private readonly maxRunningProcesses: number;
+  private externalProcessCount = 0;
+  private readonly externalSubagentIds = new Set<string>();
   private readonly pruneTimer: ReturnType<typeof setInterval>;
   private readonly eventHooks = new Set<SessionEventHook>();
   private readonly sessionRemovedHooks = new Set<(sessionId: string) => void>();
@@ -504,7 +506,7 @@ export class SessionManager {
 
   private ensureProcess(session: ManagedSession): AgentProcess {
     if (session.process) return session.process;
-    let activeCount = 0;
+    let activeCount = this.externalProcessCount;
     for (const s of this.sessions.values()) {
       if (s.process !== null) activeCount++;
     }
@@ -514,14 +516,7 @@ export class SessionManager {
       );
     }
     const adapter = this.adapters[session.agent];
-    const configuredPolicy = this.permissions ?? DEFAULT_PERMISSION_POLICY;
-    const permissionPolicy = {
-      ...configuredPolicy,
-      ...(session.permissionMode === 'bypassPermissions' ? { preset: 'bypass' as const } : {}),
-    };
-    const permissionMode = session.agent === 'claude' && session.permissionMode !== 'plan' && permissionPolicy.preset === 'bypass'
-      ? 'bypassPermissions'
-      : session.permissionMode;
+    const { permissionPolicy, permissionMode } = this.effectivePermissions(session);
     const proc = adapter.spawn({
       cwd: session.cwd,
       conversationId: session.resumeConversationId ?? session.conversationId,
@@ -568,7 +563,13 @@ export class SessionManager {
       }
       if (ev.type === 'error') session.turnErrors++;
       if (ev.type === 'subagents_updated') {
-        session.subagents = ev.subagents.map((a) => ({ ...a }));
+        // Keep running delegation entries: they are owned by the DelegationManager, not the agent.
+        const external = session.subagents.filter((a) => this.externalSubagentIds.has(a.id));
+        const reported = new Set(ev.subagents.map((a) => a.id));
+        session.subagents = [
+          ...ev.subagents.map((a) => ({ ...a })),
+          ...external.filter((a) => !reported.has(a.id)),
+        ];
       }
       if (ev.type === 'session_started' && ev.conversationId) {
         if (
@@ -609,7 +610,12 @@ export class SessionManager {
           );
         }
       }
-      this.pushEvent(session, ev);
+      this.pushEvent(
+        session,
+        ev.type === 'subagents_updated'
+          ? { type: 'subagents_updated', subagents: session.subagents.map((a) => ({ ...a })) }
+          : ev,
+      );
       if (ev.type === 'turn_complete') {
         this.dispatchNextQueued(session);
       }
@@ -762,6 +768,68 @@ export class SessionManager {
   emitSessionEvent(sessionId: string, event: StreamEventPayload): void {
     const session = this.sessions.get(sessionId);
     if (session) this.pushEvent(session, event);
+  }
+
+  onSessionRemoved(hook: (sessionId: string) => void): void {
+    this.addSessionRemovedHook(hook);
+  }
+
+  /** Permission settings of a session, inherited by delegated children. */
+  /** Effective permissions a child of `forAgent` inherits from this session (same rules as spawnProcess). */
+  getSessionPermissions(
+    sessionId: string,
+    forAgent: AgentType,
+  ): { permissionMode?: ClaudePermissionMode; safeMode: boolean; permissionPolicy: PermissionPolicy } | null {
+    const session = this.sessions.get(sessionId);
+    if (!session) return null;
+    return { ...this.effectivePermissions({ agent: forAgent, permissionMode: session.permissionMode }), safeMode: session.safeMode };
+  }
+
+  /** The single place computing the policy and permission mode a session's agent runs with. */
+  private effectivePermissions(
+    session: Pick<ManagedSession, 'agent' | 'permissionMode'>,
+  ): { permissionPolicy: PermissionPolicy; permissionMode: ClaudePermissionMode | undefined } {
+    const configuredPolicy = this.permissions ?? DEFAULT_PERMISSION_POLICY;
+    const permissionPolicy: PermissionPolicy = {
+      ...configuredPolicy,
+      ...(session.permissionMode === 'bypassPermissions' ? { preset: 'bypass' as const } : {}),
+    };
+    const permissionMode = session.agent === 'claude' && session.permissionMode !== 'plan' && permissionPolicy.preset === 'bypass'
+      ? 'bypassPermissions'
+      : session.permissionMode;
+    return { permissionPolicy, permissionMode };
+  }
+
+  getSessionCwd(sessionId: string): string | null {
+    return this.sessions.get(sessionId)?.cwd ?? null;
+  }
+
+  reserveExternalProcess(): (() => void) | null {
+    let activeCount = this.externalProcessCount;
+    for (const session of this.sessions.values()) if (session.process) activeCount++;
+    if (activeCount >= this.maxRunningProcesses) return null;
+    this.externalProcessCount++;
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      this.externalProcessCount = Math.max(0, this.externalProcessCount - 1);
+    };
+  }
+
+  /** Adds/updates a running external (delegation) subagent; `null` or a non-running state removes it. */
+  updateExternalSubagent(sessionId: string, id: string, subagent: SubagentInfo | null): void {
+    const session = this.sessions.get(sessionId);
+    if (!session) return;
+    // Finished state is carried by delegation_finished: drop the entry instead of keeping it.
+    session.subagents = session.subagents.filter((item) => item.id !== id);
+    if (subagent && subagent.status === 'running') {
+      this.externalSubagentIds.add(id);
+      session.subagents.push({ ...subagent });
+    } else {
+      this.externalSubagentIds.delete(id);
+    }
+    this.pushEvent(session, { type: 'subagents_updated', subagents: session.subagents.map((item) => ({ ...item })) });
   }
 
   private pushEvent(session: ManagedSession, event: StreamEventPayload): void {

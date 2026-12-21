@@ -68,6 +68,12 @@ describe('daemon HTTP/WS server', () => {
       configPath: path.join(tmpDir, 'config.json'),
       sessionManager,
       worktreesRoot,
+      delegationManager: {
+        cancel: async (_parentId, delegationId) => delegationId === '0123456789ab',
+        log: async (_parentId, delegationId) => delegationId === '0123456789ab' ? [] : null,
+        diff: async (_parentId, delegationId) => delegationId === '0123456789ab' ? 'diff --git a/a b/a' : null,
+        discard: async (_parentId, delegationId) => delegationId === '0123456789ab',
+      },
       systemMonitor: new SystemMonitor({ statePath: path.join(tmpDir, 'energy.json') }),
       modelService: new ModelService({
         claude: async () => ({
@@ -249,6 +255,22 @@ describe('daemon HTTP/WS server', () => {
       exitCode: 0,
       stdout: expect.stringContaining('projA'),
     });
+  });
+
+  it('exposes authenticated delegation cancel, log, diff and discard routes', async () => {
+    const created = await app.inject({
+      method: 'POST', url: '/api/sessions', headers: { authorization: `Bearer ${token}` },
+      payload: { agent: 'claude', cwd: path.join(tmpDir, 'projA') },
+    });
+    const { sessionId } = created.json();
+    const headers = { authorization: `Bearer ${token}` };
+    const base = `/api/sessions/${sessionId}/delegations/0123456789ab`;
+    expect((await app.inject({ method: 'POST', url: `${base}/cancel`, headers })).json()).toEqual({ cancelled: true });
+    expect((await app.inject({ method: 'GET', url: `${base}/log`, headers })).json()).toEqual({ events: [] });
+    expect((await app.inject({ method: 'GET', url: `${base}/diff`, headers })).json()).toEqual({ diff: 'diff --git a/a b/a' });
+    expect((await app.inject({ method: 'DELETE', url: `${base}/worktree`, headers })).json()).toEqual({ discarded: true });
+    expect((await app.inject({ method: 'GET', url: `/api/sessions/${sessionId}/delegations/bad/diff`, headers })).statusCode).toBe(400);
+    expect((await app.inject({ method: 'GET', url: `/api/sessions/missing/delegations/0123456789ab/log`, headers })).statusCode).toBe(404);
   });
 
   it('creates a session, sends a message, and streams events via WebSocket with sinceSeq replay', async () => {

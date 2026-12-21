@@ -48,6 +48,10 @@ describe('HelmMcpHost', () => {
     const host = new HelmMcpHost({
       emit: (sessionId, event) => events.push({ sessionId, event }),
       checkpoint: async (sessionId, label) => ({ ref: `refs/helm/checkpoints/${sessionId}/manual`, seq: label ? 8 : 7 }),
+      delegate: async (_sessionId, agent, task) => ({
+        delegationId: '0123456789ab', status: 'done', summary: `Completed: ${task}`, branch: `helm/delegate-0123456789ab`,
+        worktreePath: '/tmp/worktree', changedFiles: [],
+      }),
       requestTimeoutMs: timeoutMs,
     });
     await host.start();
@@ -90,8 +94,11 @@ describe('HelmMcpHost', () => {
     expect(text(cp)).toContain('seq 8');
     const oversized = await client.callTool({ name: 'checkpoint', arguments: { label: 'x'.repeat(201) } });
     expect(oversized.isError).toBe(true);
-    const dg = await client.callTool({ name: 'delegate', arguments: { agent: 'a', task: 't' } });
-    expect(text(dg)).toContain('phase 6');
+    const dg = await client.callTool({ name: 'delegate', arguments: { agent: 'claude', task: 't' } });
+    expect(JSON.parse(text(dg))).toMatchObject({ status: 'done', summary: 'Completed: t' });
+    expect(text(dg)).not.toContain('delegationId');
+    const invalidAgent = await client.callTool({ name: 'delegate', arguments: { agent: 'opencode', task: 't' } });
+    expect(invalidAgent.isError).toBe(true);
     await client.close();
   });
 
@@ -174,6 +181,33 @@ describe('HelmMcpHost', () => {
       const invalid = await post(`Bearer ${token}`, body);
       expect(invalid.status).toBe(400);
     }
+  });
+
+  it('child registrations omit delegate and route requests to the parent session', async () => {
+    c.host.registerSession('parent');
+    const { url, token } = c.host.registerSession('child', { allowDelegate: false, parentSessionId: 'parent' });
+    const client = await connect(url, token);
+    const tools = (await client.listTools()).tools.map((t) => t.name);
+    expect(tools).not.toContain('delegate');
+    const call = await client.callTool({ name: 'delegate', arguments: { agent: 'claude', task: 't' } });
+    expect(call.isError).toBe(true);
+    const pending = client.callTool({ name: 'request_approval', arguments: { action: 'rm x' } });
+    const req = await waitFor(() => find('approval_requested'));
+    expect(c.events.find((e) => e.event.type === 'approval_requested')?.sessionId).toBe('parent');
+    expect(c.host.registry.resolve('parent', req.requestId as string, { outcome: 'approved' })).toBe('ok');
+    expect(text(await pending)).toBe('approved');
+    expect(c.events.find((e) => e.event.type === 'mcp_request_resolved')?.sessionId).toBe('parent');
+    // Parent cancellation also cancels the child's pending request.
+    const second = client.callTool({ name: 'ask_user', arguments: { question: 'q' } });
+    await waitFor(() => c.events.find((e) => e.event.type === 'user_question'));
+    c.host.cancelPending('parent');
+    expect((await second).isError).toBe(true);
+    // Unregistering the child cancels only its own requests.
+    const third = client.callTool({ name: 'ask_user', arguments: { question: 'q2' } });
+    await waitFor(() => c.events.filter((e) => e.event.type === 'user_question')[1]);
+    c.host.unregisterSession('child');
+    expect((await third).isError).toBe(true);
+    await client.close();
   });
 
   it('round-trips request_approval through the registry', async () => {

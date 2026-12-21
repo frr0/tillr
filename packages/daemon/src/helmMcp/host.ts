@@ -38,17 +38,21 @@ export interface HelmMcpHostOptions {
   requestTimeoutMs?: number;
   interactiveApprovals?: boolean;
   checkpoint?: (sessionId: string, label?: string) => Promise<{ ref: string; seq: number }>;
+  delegate?: (sessionId: string, agent: 'claude' | 'codex' | 'agy', task: string, signal: AbortSignal) => Promise<{
+    delegationId: string;
+    status: 'done' | 'failed' | 'cancelled';
+    summary?: string;
+    error?: string;
+    branch: string;
+    worktreePath: string;
+    changedFiles: string[];
+  }>;
 }
 
 export interface HelmMcpRegistration {
   url: string;
   token: string;
 }
-
-const notImplemented = (phase: number): CallToolResult => ({
-  isError: true,
-  content: [{ type: 'text', text: `not implemented yet (harness phase ${phase})` }],
-});
 
 /**
  * Loopback-only MCP server (`helm`) injected into Claude sessions. Each session gets its own
@@ -63,6 +67,11 @@ export class HelmMcpHost {
   private readonly policies = new Map<string, PermissionPolicy>();
   private readonly workspaces = new Map<string, string>();
   private readonly grants = new SessionGrants();
+  /** Sessions whose MCP server must not expose `delegate` (delegated children: no nesting). */
+  private readonly noDelegate = new Set<string>();
+  /** child session id -> parent session id: requests of a child surface on its parent. */
+  private readonly parents = new Map<string, string>();
+  private readonly childRequests = new Map<string, Set<string>>();
   private server: http.Server | null = null;
   private port = 0;
 
@@ -112,9 +121,11 @@ export class HelmMcpHost {
   /** Idempotent: a session keeps its token across respawns. */
   registerSession(
     sessionId: string,
-    options?: { policy?: PermissionPolicy; workspace?: string },
+    options?: { policy?: PermissionPolicy; workspace?: string; allowDelegate?: boolean; parentSessionId?: string },
   ): HelmMcpRegistration {
     if (!this.port) throw new Error('HelmMcpHost is not started');
+    if (options?.allowDelegate === false) this.noDelegate.add(sessionId);
+    if (options?.parentSessionId) this.parents.set(sessionId, options.parentSessionId);
     if (options?.policy) this.policies.set(sessionId, options.policy);
     if (options?.workspace) this.workspaces.set(sessionId, options.workspace);
     let token = this.tokens.get(sessionId);
@@ -140,12 +151,26 @@ export class HelmMcpHost {
     this.policies.delete(sessionId);
     this.workspaces.delete(sessionId);
     this.grants.clear(sessionId);
-    this.registry.cancelSession(sessionId);
+    const owner = this.owner(sessionId);
+    if (owner === sessionId) {
+      this.registry.cancelSession(sessionId);
+    } else {
+      // A child shares its parent's registry key: cancel only the child's own requests.
+      for (const requestId of this.childRequests.get(sessionId) ?? []) this.registry.cancelRequest(owner, requestId);
+    }
+    this.childRequests.delete(sessionId);
+    this.noDelegate.delete(sessionId);
+    this.parents.delete(sessionId);
     try {
       removeHelmMcpConfig(sessionId);
     } catch {
       // best effort
     }
+  }
+
+  /** Session whose UI and request registry serve this session: itself, or the parent of a delegated child. */
+  private owner(sessionId: string): string {
+    return this.parents.get(sessionId) ?? sessionId;
   }
 
   private digest(token: string): string {
@@ -202,7 +227,7 @@ export class HelmMcpHost {
   }
 
   private emitPermissionDecision(sessionId: string, tool: string, effect: 'ask' | 'deny', reason: string, source: 'policy' | 'user' | 'fallback') {
-    this.opts.emit(sessionId, { type: 'permission_decided', tool, effect, reason, source });
+    this.opts.emit(this.owner(sessionId), { type: 'permission_decided', tool, effect, reason, source });
   }
 
   private async handlePreToolUse(sessionId: string, req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
@@ -246,12 +271,23 @@ export class HelmMcpHost {
     event: StreamEventPayload & { requestId: string },
     signal: AbortSignal,
   ): Promise<McpResolution> {
-    const pending = this.registry.create(sessionId, event.requestId, kind, this.timeoutMs, signal);
-    this.opts.emit(sessionId, event);
-    const r = await pending;
+    const owner = this.owner(sessionId);
+    const pending = this.registry.create(owner, event.requestId, kind, this.timeoutMs, signal);
+    if (owner !== sessionId) {
+      const ids = this.childRequests.get(sessionId) ?? new Set<string>();
+      ids.add(event.requestId);
+      this.childRequests.set(sessionId, ids);
+    }
+    this.opts.emit(owner, event);
+    let r: McpResolution;
+    try {
+      r = await pending;
+    } finally {
+      this.childRequests.get(sessionId)?.delete(event.requestId);
+    }
     const scope =
       event.type === 'approval_requested' && event.sessionGrantable && r.scope === 'session' ? 'session' : 'once';
-    this.opts.emit(sessionId, {
+    this.opts.emit(owner, {
       type: 'mcp_request_resolved',
       requestId: event.requestId,
       outcome: r.outcome,
@@ -381,13 +417,31 @@ export class HelmMcpHost {
       },
     );
 
-    server.registerTool(
+    if (!this.noDelegate.has(sessionId)) server.registerTool(
       'delegate',
       {
         description: 'Delegate a task to another agent.',
-        inputSchema: { agent: z.string(), task: z.string() },
+        inputSchema: { agent: z.enum(['claude', 'codex', 'agy']), task: z.string().min(1) },
       },
-      async () => notImplemented(6),
+      async ({ agent, task }, extra): Promise<CallToolResult> => {
+        if (!this.opts.delegate) {
+          return { isError: true, content: [{ type: 'text', text: 'Delegation is unavailable.' }] };
+        }
+        try {
+          const result = await this.opts.delegate(sessionId, agent, task, extra.signal);
+          const toolResult = {
+            status: result.status,
+            ...(result.summary ? { summary: result.summary } : {}),
+            ...(result.error ? { error: result.error } : {}),
+            branch: result.branch,
+            worktreePath: result.worktreePath,
+            changedFiles: result.changedFiles,
+          };
+          return { content: [{ type: 'text', text: JSON.stringify(toolResult) }] };
+        } catch (error) {
+          return { isError: true, content: [{ type: 'text', text: (error as Error).message }] };
+        }
+      },
     );
 
     return server;

@@ -14,6 +14,8 @@ import { CheckpointStore } from './checkpoints.js';
 import { HelmChatRegistry } from './helmChats.js';
 import { SessionManager } from './sessions/sessionManager.js';
 import { HelmMcpHost } from './helmMcp/host.js';
+import { createDefaultQuotaFetchers, QuotaService } from './quota.js';
+import { DelegationManager } from './delegation/delegationManager.js';
 import { SystemMonitor } from './systemMonitor.js';
 import { buildServer } from './server.js';
 
@@ -30,10 +32,16 @@ async function main() {
   );
   const harnessLog = new HarnessEventLog();
   const checkpoints = new CheckpointStore();
+  const quotaService = new QuotaService(60_000, createDefaultQuotaFetchers((agent) => buildProviderEnv(agent, config)));
   let sessionManager: SessionManager;
+  let delegationManager: DelegationManager | undefined;
   let helmMcp: HelmMcpHost | undefined = new HelmMcpHost({
     emit: (sessionId, event) => sessionManager.emitSessionEvent(sessionId, event),
     checkpoint: (sessionId, label) => sessionManager.createCheckpoint(sessionId, label),
+    delegate: (sessionId, agent, task, signal) =>
+      delegationManager
+        ? delegationManager.delegate(sessionId, agent, task, signal)
+        : Promise.reject(new Error('Delegation is unavailable.')),
     interactiveApprovals: true,
   });
   try {
@@ -43,33 +51,42 @@ async function main() {
     console.warn('Helm MCP server unavailable, continuing without it:', (err as Error).message);
     helmMcp = undefined;
   }
-  sessionManager = new SessionManager(
-    {
-      agy: new AgyAdapter(() => buildProviderEnv('agy', config)),
-      claude: new ClaudeAdapter(() => buildProviderEnv('claude', config)),
-      opencode: new OpencodeAdapter(
-        () => modelService.opencodeDefaultModel(),
-        () => buildProviderEnv('opencode', config),
-      ),
-      codex: new CodexAdapter(() => buildProviderEnv('codex', config)),
-    },
-    {
-      projectsRoot: config.projectsRoot,
-      generalDir: config.generalDir,
-      chromeStore: new ChromeChatStore(),
-      turnStore: new TurnStore(),
-      harnessLog,
-      checkpoints,
-      helmChats: new HelmChatRegistry(),
-      helmMcp,
-      permissions: config.permissions,
-    },
-  );
+  const adapters = {
+    agy: new AgyAdapter(() => buildProviderEnv('agy', config)),
+    claude: new ClaudeAdapter(() => buildProviderEnv('claude', config)),
+    opencode: new OpencodeAdapter(
+      () => modelService.opencodeDefaultModel(),
+      () => buildProviderEnv('opencode', config),
+    ),
+    codex: new CodexAdapter(() => buildProviderEnv('codex', config)),
+  };
+  sessionManager = new SessionManager(adapters, {
+    projectsRoot: config.projectsRoot,
+    generalDir: config.generalDir,
+    chromeStore: new ChromeChatStore(),
+    turnStore: new TurnStore(),
+    harnessLog,
+    checkpoints,
+    helmChats: new HelmChatRegistry(),
+    helmMcp,
+    permissions: config.permissions,
+  });
+  delegationManager = new DelegationManager({
+    adapters,
+    quota: quotaService,
+    getParentCwd: (sessionId) => sessionManager.getSessionCwd(sessionId),
+    getParentPermissions: (sessionId, agent) => sessionManager.getSessionPermissions(sessionId, agent),
+    helmMcp,
+    reserveProcess: () => sessionManager.reserveExternalProcess(),
+    emit: (sessionId, event) => sessionManager.emitSessionEvent(sessionId, event),
+    updateSubagent: (sessionId, id, subagent) => sessionManager.updateExternalSubagent(sessionId, id, subagent),
+  });
+  sessionManager.onSessionRemoved((sessionId) => delegationManager?.forgetSession(sessionId));
 
   const systemMonitor = new SystemMonitor();
   systemMonitor.start();
 
-  const server = buildServer({ config, configPath, sessionManager, systemMonitor, modelService, harnessLog, helmMcp });
+  const server = buildServer({ config, configPath, sessionManager, systemMonitor, modelService, harnessLog, helmMcp, quotaService, delegationManager });
   await server.listen({ host: config.host, port: config.port });
 
   console.log(`ShellGUI daemon listening on http://${config.host}:${config.port}`);
@@ -86,6 +103,7 @@ async function main() {
   }
 
   const shutdown = async () => {
+    delegationManager?.cancelAll();
     await server.close();
     await helmMcp?.close();
     await harnessLog.flush();

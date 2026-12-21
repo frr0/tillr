@@ -57,6 +57,59 @@ export async function createSessionWorktree(cwd: string, worktreePath: string, b
   return worktreePath;
 }
 
+export async function worktreeHeadSha(worktreePath: string): Promise<string> {
+  const { stdout } = await execFile('git', ['rev-parse', 'HEAD'], { cwd: worktreePath, encoding: 'utf8' });
+  return stdout.trim();
+}
+
+export async function removeDelegationWorktree(worktreePath: string, branch: string): Promise<void> {
+  const { stdout } = await execFile('git', ['rev-parse', '--git-common-dir'], { cwd: worktreePath, encoding: 'utf8' });
+  const gitCommonDir = path.resolve(worktreePath, stdout.trim());
+  const repoRoot = path.dirname(gitCommonDir);
+  await execFile('git', ['worktree', 'remove', '--force', worktreePath], { cwd: repoRoot, encoding: 'utf8' });
+  try {
+    await execFile('git', ['branch', '-D', '--', branch], { cwd: repoRoot, encoding: 'utf8' });
+  } catch (error) {
+    if (!String((error as Error).message).includes('not found')) throw error;
+  }
+}
+
+async function untrackedFiles(worktreePath: string): Promise<string[]> {
+  const { stdout } = await execFile('git', ['ls-files', '-z', '--others', '--exclude-standard'], {
+    cwd: worktreePath, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024,
+  });
+  return splitNullDelimited(stdout);
+}
+
+/** Files changed relative to `baseSha`: committed, uncommitted and untracked. */
+export async function delegationChangedFiles(worktreePath: string, baseSha: string): Promise<string[]> {
+  const { stdout } = await execFile('git', ['diff', '--name-only', '-z', baseSha, '--'], {
+    cwd: worktreePath, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024,
+  });
+  return [...new Set([...splitNullDelimited(stdout), ...(await untrackedFiles(worktreePath))])];
+}
+
+/** Diff of the worktree (committed, uncommitted and untracked changes) against `baseSha`. */
+export async function delegationDiff(worktreePath: string, baseSha: string): Promise<string> {
+  const { stdout } = await execFile('git', ['diff', '--binary', baseSha, '--'], {
+    cwd: worktreePath, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024,
+  });
+  const untrackedDiffs: string[] = [];
+  for (const file of await untrackedFiles(worktreePath)) {
+    try {
+      const { stdout: diff } = await execFile('git', ['diff', '--no-index', '--binary', '--', '/dev/null', file], {
+        cwd: worktreePath, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024,
+      });
+      untrackedDiffs.push(diff);
+    } catch (error) {
+      // `git diff --no-index` exits 1 when the files differ; the diff is still on stdout.
+      const diff = (error as { stdout?: string }).stdout;
+      if (typeof diff === 'string') untrackedDiffs.push(diff);
+    }
+  }
+  return [stdout, ...untrackedDiffs].filter(Boolean).join('\n');
+}
+
 function checkpointNamespace(key: string): { agent: string; conversationKey: string } {
   const [agent, conversationKey] = key.includes(':') ? key.split(':', 2) : ['claude', key];
   if (

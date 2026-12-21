@@ -3832,9 +3832,9 @@ pub fn apply_stream_event(
             *start_new_assistant = true;
             false
         }
-        StreamEventPayload::QueueUpdated { .. } | StreamEventPayload::SubagentsUpdated { .. } => {
-            false
-        }
+        StreamEventPayload::QueueUpdated { .. }
+        | StreamEventPayload::SubagentsUpdated { .. }
+        | StreamEventPayload::Unknown => false,
     }
 }
 
