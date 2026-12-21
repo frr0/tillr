@@ -631,6 +631,12 @@ pub enum AppAction {
     MessageSent(Result<(), String>),
     SessionUpdated(Result<SessionSettingsResponse, String>),
     TurnCancelled(Result<bool, String>),
+    /// Result of cancelling a cross-agent delegation.
+    DelegationCancelled {
+        session_id: String,
+        delegation_id: String,
+        result: Result<bool, String>,
+    },
     /// Retry opening a chat the daemon forgot (restart), once the daemon may be back.
     RetryReopen {
         req_id: u64,
@@ -773,6 +779,12 @@ pub struct HelmApp {
     replace_history: bool,
     /// Background subagents of the active chat (replaced wholesale by `subagents_updated`).
     pub subagents: Vec<SubagentInfo>,
+    /// Cross-agent delegations of the active chat, built from `delegation_*` events.
+    pub delegations: Vec<crate::delegation::DelegationEntry>,
+    /// Delegation whose cancel request is currently in flight.
+    pub delegation_cancel_pending: Option<String>,
+    /// Inline cancel error keyed by delegation id.
+    pub delegation_cancel_error: Option<(String, String)>,
     pub queued_by_conv: HashMap<String, Vec<QueuedMessage>>,
     pub last_dispatched_queued: Option<QueuedMessage>,
     pub pending_interrupt_send: bool,
@@ -879,6 +891,9 @@ impl HelmApp {
             lost_reopen: None,
             replace_history: false,
             subagents: Vec::new(),
+            delegations: Vec::new(),
+            delegation_cancel_pending: None,
+            delegation_cancel_error: None,
             queued_by_conv: HashMap::new(),
             last_dispatched_queued: None,
             pending_interrupt_send: false,
@@ -1631,6 +1646,7 @@ impl HelmApp {
             self.lost_reopen = None;
             self.queued_messages = self.queued_by_conv.remove(&conv.id).unwrap_or_default();
             self.subagents.clear();
+            self.clear_delegations();
             self.last_dispatched_queued = None;
             self.pending_interrupt_send = false;
             self.messages.clear();
@@ -2014,6 +2030,7 @@ impl HelmApp {
         self.opening_session = true;
         self.queued_messages.clear();
         self.subagents.clear();
+        self.clear_delegations();
         self.last_dispatched_queued = None;
         self.pending_interrupt_send = false;
         self.messages.clear();
@@ -2090,6 +2107,7 @@ impl HelmApp {
         self.pending_initial_message = None;
         self.queued_messages.clear();
         self.subagents.clear();
+        self.clear_delegations();
         self.last_dispatched_queued = None;
         self.pending_interrupt_send = false;
         self.messages.clear();
@@ -2803,6 +2821,44 @@ impl HelmApp {
         });
     }
 
+    pub fn cancel_delegation(&mut self, delegation_id: &str) {
+        let Some(ref session) = self.active_session else {
+            return;
+        };
+        let session_id = session.session_id.clone();
+        let delegation_id = delegation_id.to_string();
+        if self.delegation_cancel_pending.as_deref() == Some(delegation_id.as_str()) {
+            return;
+        }
+        self.delegation_cancel_pending = Some(delegation_id.clone());
+        self.delegation_cancel_error = None;
+        self.status_text = "Cancelling delegation...".to_string();
+        let client = self.client.clone();
+        let tx = self.action_tx.clone();
+        let repaint = self.repaint_ctx.clone();
+        self.rt.spawn(async move {
+            let res = client
+                .cancel_delegation(&session_id, &delegation_id)
+                .await
+                .map_err(|e| e.to_string());
+            Self::send_action(
+                &tx,
+                &repaint,
+                AppAction::DelegationCancelled {
+                    session_id,
+                    delegation_id,
+                    result: res,
+                },
+            );
+        });
+    }
+
+    fn clear_delegations(&mut self) {
+        self.delegations.clear();
+        self.delegation_cancel_pending = None;
+        self.delegation_cancel_error = None;
+    }
+
     pub fn toggle_sidebar(&mut self) {
         self.show_sidebar = !self.show_sidebar;
         if self.show_sidebar {
@@ -3446,6 +3502,40 @@ impl HelmApp {
                 self.pending_interrupt_send = false;
                 self.status_text = format!("Cancel failed: {err}");
             }
+            AppAction::DelegationCancelled {
+                session_id,
+                delegation_id,
+                result,
+            } => {
+                // A late response for a session the user already left must not touch the new chat.
+                if !self.is_active_session(&session_id) {
+                    return;
+                }
+                if self.delegation_cancel_pending.as_deref() == Some(delegation_id.as_str()) {
+                    self.delegation_cancel_pending = None;
+                }
+                match result {
+                    Ok(true) => {
+                        if self
+                            .delegation_cancel_error
+                            .as_ref()
+                            .is_some_and(|(id, _)| id == &delegation_id)
+                        {
+                            self.delegation_cancel_error = None;
+                        }
+                        self.status_text = "Delegation cancelled".to_string();
+                    }
+                    Ok(false) => {
+                        self.status_text = "Delegation is no longer running".to_string();
+                        self.delegation_cancel_error =
+                            Some((delegation_id, "Delegation is no longer running".to_string()));
+                    }
+                    Err(err) => {
+                        self.status_text = format!("Cancel delegation failed: {err}");
+                        self.delegation_cancel_error = Some((delegation_id, err));
+                    }
+                }
+            }
             AppAction::ModelsLoaded(res) => {
                 if let Some(Modal::ModelPicker(ref mut picker)) = self.modal {
                     let current_model = if picker.for_launch {
@@ -3668,6 +3758,33 @@ impl HelmApp {
                 if let StreamEventPayload::SubagentsUpdated { ref subagents } = event.event {
                     self.subagents = subagents.clone();
                 }
+                if matches!(
+                    &event.event,
+                    StreamEventPayload::DelegationStarted { .. }
+                        | StreamEventPayload::DelegationProgress { .. }
+                        | StreamEventPayload::DelegationFinished { .. }
+                ) {
+                    crate::delegation::apply_delegation_event(
+                        &mut self.delegations,
+                        &event.event,
+                        event.seq,
+                    );
+                    if let StreamEventPayload::DelegationFinished { delegation_id, .. } =
+                        &event.event
+                    {
+                        if self.delegation_cancel_pending.as_deref() == Some(delegation_id.as_str())
+                        {
+                            self.delegation_cancel_pending = None;
+                        }
+                        if self
+                            .delegation_cancel_error
+                            .as_ref()
+                            .is_some_and(|(id, _)| id == delegation_id)
+                        {
+                            self.delegation_cancel_error = None;
+                        }
+                    }
+                }
                 // Events replay in order, so a later turn always clears an older notice.
                 match event.event {
                     StreamEventPayload::TurnInterrupted { reason, ref at } => {
@@ -3697,7 +3814,10 @@ impl HelmApp {
                     StreamEventPayload::Rewound {
                         seq,
                         conversation_rewound,
-                    } => self.handle_rewound_event(*seq, *conversation_rewound),
+                    } => {
+                        self.clear_delegations();
+                        self.handle_rewound_event(*seq, *conversation_rewound);
+                    }
                     _ => {}
                 }
                 if let StreamEventPayload::Error { ref message } = event.event {
@@ -3731,6 +3851,7 @@ impl HelmApp {
                     }
                     settle_running_tool_calls(&mut self.messages, ToolStatus::Done);
                     self.subagents.clear();
+                    self.clear_delegations();
                 }
             }
             StreamSignal::SessionLost { session_id, reason } => {
@@ -3742,6 +3863,7 @@ impl HelmApp {
                     }
                     settle_running_tool_calls(&mut self.messages, ToolStatus::Done);
                     self.subagents.clear();
+                    self.clear_delegations();
                     self.reopen_lost_session();
                 }
             }
@@ -4151,6 +4273,9 @@ pub fn apply_stream_event(
         StreamEventPayload::QueueUpdated { .. }
         | StreamEventPayload::SubagentsUpdated { .. }
         | StreamEventPayload::Rewound { .. }
+        | StreamEventPayload::DelegationStarted { .. }
+        | StreamEventPayload::DelegationProgress { .. }
+        | StreamEventPayload::DelegationFinished { .. }
         | StreamEventPayload::Unknown => false,
     }
 }
@@ -5786,6 +5911,147 @@ mod tests {
         send(&mut app, 6, vec![sub("e", SubagentStatus::Running)]);
         app.new_chat_here();
         assert!(app.subagents.is_empty());
+    }
+
+    #[tokio::test]
+    async fn delegation_events_reduce_and_clear_like_subagents() {
+        let cfg = crate::config::AppConfig {
+            base_url: "http://127.0.0.1:1".into(),
+            auth_token: "test".into(),
+            projects_root: None,
+        };
+        let client = DaemonClient::new(&cfg).unwrap();
+        let mut app = HelmApp::new(
+            tokio::runtime::Handle::current(),
+            client,
+            "/tmp".into(),
+            None,
+            None,
+        );
+        app.active_session = Some(ActiveSession {
+            session_id: "s1".into(),
+            agent: AgentType::Claude,
+            cwd: "/tmp".into(),
+            conversation_id: None,
+            title: "Test".into(),
+            status: SessionStatus::Running,
+            model: None,
+            chrome: false,
+            effort: None,
+            disable_skills: false,
+            safe_mode: false,
+            enabled_mcps: None,
+            last_seq: 0,
+            resume_user_seq: None,
+        });
+        let send = |app: &mut HelmApp, seq, event| {
+            app.handle_stream_signal(StreamSignal::Event {
+                session_id: "s1".into(),
+                event: SequencedEvent {
+                    seq,
+                    timestamp: String::new(),
+                    event,
+                },
+            });
+        };
+        let started = StreamEventPayload::DelegationStarted {
+            delegation_id: "d1".into(),
+            agent: AgentType::Codex,
+            task: "Add tests".into(),
+            branch: "helm/delegate-d1".into(),
+            worktree_path: "/wt/d1".into(),
+            started_at: "2026-12-21T10:00:00.000Z".into(),
+        };
+        send(&mut app, 1, started.clone());
+        send(&mut app, 2, started);
+        assert_eq!(app.delegations.len(), 1);
+        assert_eq!(
+            app.delegations[0].phase,
+            crate::delegation::DelegationPhase::Running
+        );
+        send(
+            &mut app,
+            3,
+            StreamEventPayload::DelegationProgress {
+                delegation_id: "d1".into(),
+                activity: "running vitest".into(),
+            },
+        );
+        assert_eq!(
+            app.delegations[0].activity.as_deref(),
+            Some("running vitest")
+        );
+        send(
+            &mut app,
+            4,
+            StreamEventPayload::DelegationFinished {
+                delegation_id: "d1".into(),
+                status: DelegationStatus::Done,
+                summary: Some("added tests".into()),
+                error: None,
+                changed_files: vec!["a.ts".into()],
+                ended_at: "2026-12-21T10:03:10.000Z".into(),
+            },
+        );
+        assert_eq!(
+            app.delegations[0].phase,
+            crate::delegation::DelegationPhase::Done
+        );
+        assert_eq!(app.delegations[0].summary.as_deref(), Some("added tests"));
+
+        // Cancel result is surfaced inline on the card.
+        app.handle_action(AppAction::DelegationCancelled {
+            session_id: "s1".into(),
+            delegation_id: "d1".into(),
+            result: Err("network down".into()),
+        });
+        assert_eq!(
+            app.delegation_cancel_error,
+            Some(("d1".into(), "network down".into()))
+        );
+        app.handle_action(AppAction::DelegationCancelled {
+            session_id: "s1".into(),
+            delegation_id: "d1".into(),
+            result: Ok(true),
+        });
+        assert!(app.delegation_cancel_pending.is_none());
+
+        // A late cancel response for another session is ignored.
+        app.handle_action(AppAction::DelegationCancelled {
+            session_id: "other".into(),
+            delegation_id: "d1".into(),
+            result: Err("stale".into()),
+        });
+        assert!(app.delegation_cancel_error.is_none());
+
+        app.handle_stream_signal(StreamSignal::Disconnected {
+            session_id: "s1".into(),
+            reason: "daemon restarted".into(),
+        });
+        assert!(app.delegations.is_empty());
+        assert!(app.delegation_cancel_error.is_none());
+
+        send(
+            &mut app,
+            5,
+            StreamEventPayload::DelegationStarted {
+                delegation_id: "d2".into(),
+                agent: AgentType::Claude,
+                task: "Review".into(),
+                branch: "helm/delegate-d2".into(),
+                worktree_path: "/wt/d2".into(),
+                started_at: "2026-12-21T10:01:00.000Z".into(),
+            },
+        );
+        send(
+            &mut app,
+            6,
+            StreamEventPayload::Rewound {
+                seq: 4,
+                conversation_rewound: true,
+            },
+        );
+        assert!(app.delegations.is_empty());
     }
 
     fn interrupted_test_app(conversation_id: Option<&str>) -> HelmApp {
