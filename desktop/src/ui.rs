@@ -3959,7 +3959,10 @@ fn slash_prepare(ctx: &egui::Context, app: &mut HelmApp, has_focus: bool) -> Sla
     let mut selected = ctx.data(|d| d.get_temp::<usize>(id.with("sel")).unwrap_or(0));
     if last_text.as_deref() != Some(app.composer.as_str()) {
         selected = 0;
-        ctx.data_mut(|d| d.insert_temp(id.with("last_text"), app.composer.clone()));
+        ctx.data_mut(|d| {
+            d.insert_temp(id.with("last_text"), app.composer.clone());
+            d.insert_temp(id.with("moved"), false);
+        });
     }
     let agent = app
         .active_session
@@ -3981,23 +3984,26 @@ fn slash_prepare(ctx: &egui::Context, app: &mut HelmApp, has_focus: bool) -> Sla
     }
     let last = entries.len() - 1;
     selected = selected.min(last);
+    let mut moved = ctx.data(|d| d.get_temp::<bool>(id.with("moved")).unwrap_or(false));
     let (mut run, mut complete, mut dismiss) = (false, false, false);
     // Only plain keys: Shift/Alt+Enter stay newline, Shift+Tab never completes.
     ctx.input_mut(|i| {
         if !i.modifiers.is_none() {
             return;
         }
-        dismiss = i.consume_key(egui::Modifiers::NONE, Key::Escape);
         if has_focus {
+            dismiss = i.consume_key(egui::Modifiers::NONE, Key::Escape);
             if i.consume_key(egui::Modifiers::NONE, Key::ArrowDown) {
                 selected = (selected + 1).min(last);
+                moved = true;
             }
             if i.consume_key(egui::Modifiers::NONE, Key::ArrowUp) {
                 selected = selected.saturating_sub(1);
+                moved = true;
             }
             complete = i.consume_key(egui::Modifiers::NONE, Key::Tab);
             // Enter is only taken over for exact/prefix matches; otherwise it sends the text.
-            if crate::slash::enter_takes_over(&entries[selected], &app.composer) {
+            if crate::slash::enter_takes_over(&entries[selected], &app.composer, moved) {
                 run = i.consume_key(egui::Modifiers::NONE, Key::Enter);
             }
         }
@@ -4027,7 +4033,10 @@ fn slash_prepare(ctx: &egui::Context, app: &mut HelmApp, has_focus: bool) -> Sla
             selected: 0,
         };
     }
-    ctx.data_mut(|d| d.insert_temp(id.with("sel"), selected));
+    ctx.data_mut(|d| {
+        d.insert_temp(id.with("sel"), selected);
+        d.insert_temp(id.with("moved"), moved);
+    });
     SlashFrame {
         open,
         entries,

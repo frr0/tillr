@@ -181,10 +181,11 @@ pub fn visible_entries(
     filter(agent, text)
 }
 
-/// Whether Enter should run the selected entry. Only exact or prefix matches take over
-/// Enter; fuzzy/substring hits (and unknown custom commands) are sent literally.
-pub fn enter_takes_over(entry: &SlashEntry, text: &str) -> bool {
-    entry.label.to_lowercase().starts_with(&text.to_lowercase())
+/// Whether Enter should run the selected entry. Exact or prefix matches take over Enter,
+/// and so does any entry the user explicitly selected (arrow keys); otherwise the text is
+/// sent literally (fuzzy hits, unknown custom commands).
+pub fn enter_takes_over(entry: &SlashEntry, text: &str, selection_moved: bool) -> bool {
+    selection_moved || entry.label.to_lowercase().starts_with(&text.to_lowercase())
 }
 
 #[cfg(test)]
@@ -243,14 +244,15 @@ mod tests {
     fn enter_only_takes_over_prefix_matches() {
         let r = filter(Some(AgentType::Claude), "/cpt");
         assert!(!r.is_empty());
-        assert!(!enter_takes_over(&r[0], "/cpt"));
+        assert!(!enter_takes_over(&r[0], "/cpt", false));
+        assert!(enter_takes_over(&r[0], "/cpt", true));
         let r = filter(Some(AgentType::Claude), "/compact");
-        assert!(enter_takes_over(&r[0], "/compact"));
+        assert!(enter_takes_over(&r[0], "/compact", false));
         let r = filter(Some(AgentType::Claude), "/mod");
-        assert!(enter_takes_over(&r[0], "/mod"));
+        assert!(enter_takes_over(&r[0], "/mod", false));
         // custom skill that only fuzzy-matches something must be sent literally
         let r = filter(Some(AgentType::Claude), "/my-skill");
-        assert!(r.is_empty() || !enter_takes_over(&r[0], "/my-skill"));
+        assert!(r.is_empty() || !enter_takes_over(&r[0], "/my-skill", false));
     }
 
     #[test]
