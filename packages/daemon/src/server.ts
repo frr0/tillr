@@ -1021,16 +1021,23 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
     let payload: McpResolution;
     if (typeof body.answer === 'string') {
       payload = { outcome: 'answered', answer: body.answer };
-    } else if (body.decision === 'approve' || body.decision === 'deny') {
+    } else if (
+      body.decision === 'approve' ||
+      body.decision === 'approve_session' ||
+      body.decision === 'deny'
+    ) {
       if (body.reason !== undefined && typeof body.reason !== 'string') {
         return reply.code(400).send({ error: 'reason must be a string' });
       }
       payload = {
-        outcome: body.decision === 'approve' ? 'approved' : 'denied',
+        outcome: body.decision === 'deny' ? 'denied' : 'approved',
+        ...(body.decision !== 'deny' ? { scope: body.decision === 'approve_session' ? 'session' : 'once' } : {}),
         ...(body.reason !== undefined ? { reason: body.reason as string } : {}),
       };
     } else {
-      return reply.code(400).send({ error: 'Expected { decision: "approve" | "deny" } or { answer: string }' });
+      return reply.code(400).send({
+        error: 'Expected { decision: "approve" | "approve_session" | "deny" } or { answer: string }',
+      });
     }
     const result = deps.helmMcp?.registry.resolve(id, requestId, payload) ?? 'unknown';
     if (result === 'unknown') return reply.code(404).send({ error: 'Unknown or already resolved request' });

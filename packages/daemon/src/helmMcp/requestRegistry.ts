@@ -4,6 +4,7 @@ export interface McpResolution {
   outcome: McpRequestOutcome;
   answer?: string;
   reason?: string;
+  scope?: 'once' | 'session';
 }
 
 interface Pending {

@@ -230,12 +230,15 @@ export class HelmMcpHost {
     const pending = this.registry.create(sessionId, event.requestId, kind, this.timeoutMs, signal);
     this.opts.emit(sessionId, event);
     const r = await pending;
+    const scope =
+      event.type === 'approval_requested' && event.sessionGrantable && r.scope === 'session' ? 'session' : 'once';
     this.opts.emit(sessionId, {
       type: 'mcp_request_resolved',
       requestId: event.requestId,
       outcome: r.outcome,
       ...(r.answer !== undefined ? { answer: r.answer } : {}),
       ...(r.reason !== undefined ? { reason: r.reason } : {}),
+      ...(r.outcome === 'approved' ? { scope } : {}),
     });
     return r;
   }
@@ -275,11 +278,13 @@ export class HelmMcpHost {
             requestId: crypto.randomUUID(),
             action: `Approve ${tool_name}`,
             details: decision.reason,
+            tool: tool_name,
+            sessionGrantable: !!decision.sessionGrantKey,
           },
           extra.signal,
         );
         if (r.outcome === 'approved') {
-          if (decision.sessionGrantKey) {
+          if (r.scope === 'session' && decision.sessionGrantKey) {
             this.grants.add(sessionId, decision.sessionGrantKey);
           }
           return { content: [{ type: 'text', text: JSON.stringify({ behavior: 'allow', updatedInput: input }) }] };
@@ -305,6 +310,7 @@ export class HelmMcpHost {
             type: 'approval_requested',
             requestId: crypto.randomUUID(),
             action,
+            sessionGrantable: false,
             ...(details !== undefined ? { details } : {}),
           },
           extra.signal,

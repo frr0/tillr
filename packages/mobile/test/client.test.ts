@@ -39,6 +39,21 @@ describe('ShellGuiClient', () => {
     );
   });
 
+  it('posts an MCP request resolution to the session request endpoint', async () => {
+    const fetchMock = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ ok: true }) });
+    const client = new ShellGuiClient(
+      { host: '100.64.0.12', port: 7890, token: 'tok-xyz' },
+      { fetchImpl: fetchMock as unknown as typeof fetch },
+    );
+
+    await client.resolveMcpRequest('session / one', 'request?1', { decision: 'approve_session' });
+
+    expect(fetchMock).toHaveBeenCalledWith(
+      'http://100.64.0.12:7890/api/sessions/session%20%2F%20one/mcp-requests/request%3F1',
+      expect.objectContaining({ method: 'POST', body: JSON.stringify({ decision: 'approve_session' }) }),
+    );
+  });
+
   it('reconnects WebSocket with updated sinceSeq and deduplicates repeated seq events', async () => {
     const sockets: FakeWs[] = [];
     class FakeWs {

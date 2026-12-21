@@ -22,6 +22,7 @@ import type {
   ProviderKeysResponse,
   QuotaResponse,
   RemoveQueuedResponse,
+  ResolveMcpRequestBody,
   SequencedEvent,
   SetProviderKeyRequest,
   SystemMetricsResponse,
@@ -134,7 +135,7 @@ export class ShellGuiClient {
       } catch {
         // Ignore non-JSON error body.
       }
-      throw new Error(msg);
+      throw Object.assign(new Error(msg), { status: res.status });
     }
     return (await res.json()) as T;
   }
@@ -391,6 +392,17 @@ export class ShellGuiClient {
     return this.request<{ cancelled: boolean }>(`/api/sessions/${encodeURIComponent(sessionId)}/cancel`, {
       method: 'POST',
     });
+  }
+
+  resolveMcpRequest(
+    sessionId: string,
+    requestId: string,
+    body: ResolveMcpRequestBody,
+  ): Promise<{ ok: true }> {
+    return this.request<{ ok: true }>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/mcp-requests/${encodeURIComponent(requestId)}`,
+      { method: 'POST', body: JSON.stringify(body) },
+    );
   }
 
   createTicket(purpose: AuthTicketPurpose, sessionId?: string): Promise<AuthTicketResponse> {
