@@ -102,6 +102,9 @@ function summarizeClaudeTranscript(
   }
 
   if (!firstTitle) return null;
+  // OpenCode's claude-agent provider writes a Claude transcript for each of its sessions. The same
+  // chat is already listed as an OpenCode conversation, so the mirror would only be a duplicate.
+  if (entrypoint === 'opencode') return null;
   // Skip utility /usage polling sessions saved by older claude --print /usage calls
   if (
     firstTitle.startsWith('<command-name>/usage</command-name>') ||
