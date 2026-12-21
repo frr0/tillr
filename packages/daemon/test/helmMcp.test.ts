@@ -48,6 +48,10 @@ describe('HelmMcpHost', () => {
     const host = new HelmMcpHost({
       emit: (sessionId, event) => events.push({ sessionId, event }),
       checkpoint: async (sessionId, label) => ({ ref: `refs/helm/checkpoints/${sessionId}/manual`, seq: label ? 8 : 7 }),
+      delegate: async (_sessionId, agent, task) => ({
+        delegationId: '0123456789ab', status: 'done', summary: `Completed: ${task}`, branch: `helm/delegate-0123456789ab`,
+        worktreePath: '/tmp/worktree', changedFiles: [],
+      }),
       requestTimeoutMs: timeoutMs,
     });
     await host.start();
@@ -90,8 +94,11 @@ describe('HelmMcpHost', () => {
     expect(text(cp)).toContain('seq 8');
     const oversized = await client.callTool({ name: 'checkpoint', arguments: { label: 'x'.repeat(201) } });
     expect(oversized.isError).toBe(true);
-    const dg = await client.callTool({ name: 'delegate', arguments: { agent: 'a', task: 't' } });
-    expect(text(dg)).toContain('phase 6');
+    const dg = await client.callTool({ name: 'delegate', arguments: { agent: 'claude', task: 't' } });
+    expect(JSON.parse(text(dg))).toMatchObject({ status: 'done', summary: 'Completed: t' });
+    expect(text(dg)).not.toContain('delegationId');
+    const invalidAgent = await client.callTool({ name: 'delegate', arguments: { agent: 'opencode', task: 't' } });
+    expect(invalidAgent.isError).toBe(true);
     await client.close();
   });
 

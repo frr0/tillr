@@ -187,6 +187,9 @@ export type StreamEventPayload =
   | { type: 'queue_updated'; queue: QueuedMessage[] }
   /** Full list, replacing the previous one. An empty list clears it. */
   | { type: 'subagents_updated'; subagents: SubagentInfo[] }
+  | { type: 'delegation_started'; delegationId: string; agent: 'claude' | 'codex' | 'agy'; task: string; branch: string; worktreePath: string; startedAt: string }
+  | { type: 'delegation_progress'; delegationId: string; activity: string }
+  | { type: 'delegation_finished'; delegationId: string; status: 'done' | 'failed' | 'cancelled'; summary?: string; error?: string; changedFiles: string[]; endedAt: string }
   | { type: 'permission_decided'; tool: string; effect: 'allow' | 'ask' | 'deny'; reason: string; source: 'policy' | 'user' | 'fallback' }
   /** The agent asked Helm (via the `helm` MCP server) for approval before an action. */
   | {

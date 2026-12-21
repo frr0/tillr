@@ -169,6 +169,7 @@ export class SessionManager {
   private readonly maxSessions: number;
   private readonly idleTtlMs: number;
   private readonly maxRunningProcesses: number;
+  private externalProcessCount = 0;
   private readonly pruneTimer: ReturnType<typeof setInterval>;
   private readonly eventHooks = new Set<SessionEventHook>();
   private readonly sessionRemovedHooks = new Set<(sessionId: string) => void>();
@@ -504,7 +505,7 @@ export class SessionManager {
 
   private ensureProcess(session: ManagedSession): AgentProcess {
     if (session.process) return session.process;
-    let activeCount = 0;
+    let activeCount = this.externalProcessCount;
     for (const s of this.sessions.values()) {
       if (s.process !== null) activeCount++;
     }
@@ -762,6 +763,32 @@ export class SessionManager {
   emitSessionEvent(sessionId: string, event: StreamEventPayload): void {
     const session = this.sessions.get(sessionId);
     if (session) this.pushEvent(session, event);
+  }
+
+  getSessionCwd(sessionId: string): string | null {
+    return this.sessions.get(sessionId)?.cwd ?? null;
+  }
+
+  reserveExternalProcess(): (() => void) | null {
+    let activeCount = this.externalProcessCount;
+    for (const session of this.sessions.values()) if (session.process) activeCount++;
+    if (activeCount >= this.maxRunningProcesses) return null;
+    this.externalProcessCount++;
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      this.externalProcessCount = Math.max(0, this.externalProcessCount - 1);
+    };
+  }
+
+  updateExternalSubagent(sessionId: string, subagent: SubagentInfo | null): void {
+    const session = this.sessions.get(sessionId);
+    if (!session) return;
+    session.subagents = subagent
+      ? [...session.subagents.filter((item) => item.id !== subagent.id), { ...subagent }]
+      : session.subagents;
+    this.pushEvent(session, { type: 'subagents_updated', subagents: session.subagents.map((item) => ({ ...item })) });
   }
 
   private pushEvent(session: ManagedSession, event: StreamEventPayload): void {

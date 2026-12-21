@@ -38,17 +38,21 @@ export interface HelmMcpHostOptions {
   requestTimeoutMs?: number;
   interactiveApprovals?: boolean;
   checkpoint?: (sessionId: string, label?: string) => Promise<{ ref: string; seq: number }>;
+  delegate?: (sessionId: string, agent: 'claude' | 'codex' | 'agy', task: string, signal: AbortSignal) => Promise<{
+    delegationId: string;
+    status: 'done' | 'failed' | 'cancelled';
+    summary?: string;
+    error?: string;
+    branch: string;
+    worktreePath: string;
+    changedFiles: string[];
+  }>;
 }
 
 export interface HelmMcpRegistration {
   url: string;
   token: string;
 }
-
-const notImplemented = (phase: number): CallToolResult => ({
-  isError: true,
-  content: [{ type: 'text', text: `not implemented yet (harness phase ${phase})` }],
-});
 
 /**
  * Loopback-only MCP server (`helm`) injected into Claude sessions. Each session gets its own
@@ -385,9 +389,27 @@ export class HelmMcpHost {
       'delegate',
       {
         description: 'Delegate a task to another agent.',
-        inputSchema: { agent: z.string(), task: z.string() },
+        inputSchema: { agent: z.enum(['claude', 'codex', 'agy']), task: z.string().min(1) },
       },
-      async () => notImplemented(6),
+      async ({ agent, task }, extra): Promise<CallToolResult> => {
+        if (!this.opts.delegate) {
+          return { isError: true, content: [{ type: 'text', text: 'Delegation is unavailable.' }] };
+        }
+        try {
+          const result = await this.opts.delegate(sessionId, agent, task, extra.signal);
+          const toolResult = {
+            status: result.status,
+            ...(result.summary ? { summary: result.summary } : {}),
+            ...(result.error ? { error: result.error } : {}),
+            branch: result.branch,
+            worktreePath: result.worktreePath,
+            changedFiles: result.changedFiles,
+          };
+          return { content: [{ type: 'text', text: JSON.stringify(toolResult) }] };
+        } catch (error) {
+          return { isError: true, content: [{ type: 'text', text: (error as Error).message }] };
+        }
+      },
     );
 
     return server;

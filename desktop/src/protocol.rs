@@ -369,6 +369,8 @@ pub enum StreamEventPayload {
         reason: InterruptionReason,
         at: String,
     },
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -803,6 +805,14 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn unknown_stream_events_are_ignored_compatibly() {
+        let event: SequencedEvent = serde_json::from_str(
+            r#"{"seq":1,"timestamp":"t","event":{"type":"delegation_progress","delegationId":"abc","activity":"Working"}}"#,
+        ).unwrap();
+        assert!(matches!(event.event, StreamEventPayload::Unknown));
+    }
 
     #[test]
     fn effort_cycle_follows_the_levels_of_the_model() {

@@ -57,6 +57,48 @@ export async function createSessionWorktree(cwd: string, worktreePath: string, b
   return worktreePath;
 }
 
+export async function removeDelegationWorktree(worktreePath: string, branch: string): Promise<void> {
+  const { stdout } = await execFile('git', ['rev-parse', '--git-common-dir'], { cwd: worktreePath, encoding: 'utf8' });
+  const gitCommonDir = path.resolve(worktreePath, stdout.trim());
+  const repoRoot = path.dirname(gitCommonDir);
+  await execFile('git', ['worktree', 'remove', '--force', worktreePath], { cwd: repoRoot, encoding: 'utf8' });
+  try {
+    await execFile('git', ['branch', '-D', '--', branch], { cwd: repoRoot, encoding: 'utf8' });
+  } catch (error) {
+    if (!String((error as Error).message).includes('not found')) throw error;
+  }
+}
+
+export async function delegationChangedFiles(worktreePath: string): Promise<string[]> {
+  const { stdout } = await execFile('git', ['status', '--porcelain', '--untracked-files=all'], {
+    cwd: worktreePath, encoding: 'utf8',
+  });
+  return stdout.split('\n').filter(Boolean).map((line) => line.slice(3).split(' -> ').at(-1)!).filter(Boolean);
+}
+
+export async function delegationDiff(worktreePath: string): Promise<string> {
+  const { stdout } = await execFile('git', ['diff', 'HEAD', '--'], {
+    cwd: worktreePath, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024,
+  });
+  const { stdout: status } = await execFile('git', ['status', '--porcelain', '--untracked-files=all'], {
+    cwd: worktreePath, encoding: 'utf8',
+  });
+  const untrackedFiles = status.split('\n').filter((line) => line.startsWith('?? ')).map((line) => line.slice(3));
+  const untrackedDiffs: string[] = [];
+  for (const file of untrackedFiles) {
+    try {
+      const { stdout: diff } = await execFile('git', ['diff', '--no-index', '--binary', '--', '/dev/null', file], {
+        cwd: worktreePath, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024,
+      });
+      untrackedDiffs.push(diff);
+    } catch (error) {
+      const diff = (error as { stdout?: string }).stdout;
+      if (typeof diff === 'string') untrackedDiffs.push(diff);
+    }
+  }
+  return [stdout, ...untrackedDiffs].filter(Boolean).join('\n');
+}
+
 function checkpointNamespace(key: string): { agent: string; conversationKey: string } {
   const [agent, conversationKey] = key.includes(':') ? key.split(':', 2) : ['claude', key];
   if (

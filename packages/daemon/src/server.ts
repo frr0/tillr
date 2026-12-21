@@ -75,6 +75,7 @@ import { SystemMonitor } from './systemMonitor.js';
 import type { HarnessEventLog } from './harnessLog.js';
 import { defaultWorktreesRoot, UnbornGitRepositoryError } from './checkpoints.js';
 import type { HelmMcpHost } from './helmMcp/host.js';
+import type { DelegationManager } from './delegation/delegationManager.js';
 import type { McpResolution } from './helmMcp/requestRegistry.js';
 
 export interface ServerDeps {
@@ -105,6 +106,8 @@ export interface ServerDeps {
   harnessLog?: Pick<HarnessEventLog, 'read'>;
   /** Daemon-hosted `helm` MCP server; its pending requests are resolved through the REST API. */
   helmMcp?: Pick<HelmMcpHost, 'registry'>;
+  quotaService?: QuotaService;
+  delegationManager?: Pick<DelegationManager, 'cancel' | 'log' | 'diff' | 'discard'>;
 }
 
 /**
@@ -134,7 +137,7 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
     validateProjectCwd(cwd, config.projectsRoot, config.generalDir, worktreesRoot);
   const maxAuthFailures = deps.maxAuthFailuresPerMin ?? 20;
   const maxConcurrentExec = deps.maxConcurrentExec ?? 4;
-  const quotaService = new QuotaService(
+  const quotaService = deps.quotaService ?? new QuotaService(
     60_000,
     createDefaultQuotaFetchers((agent) => buildProviderEnv(agent, config)),
   );
@@ -1146,6 +1149,42 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
       if (err instanceof SessionBusyError) return reply.code(409).send({ error: err.message });
       throw err;
     }
+  });
+
+  const validRouteId = (id: string) => /^[A-Za-z0-9._-]{1,128}$/.test(id);
+  const validDelegationId = (id: string) => /^[a-f0-9]{12}$/.test(id);
+
+  app.post('/api/sessions/:id/delegations/:delegationId/cancel', async (request, reply) => {
+    const { id, delegationId } = request.params as { id: string; delegationId: string };
+    if (!validRouteId(id) || !validDelegationId(delegationId)) return reply.code(400).send({ error: 'Invalid session or delegation id' });
+    if (!sessionManager.getSessionCwd(id)) return reply.code(404).send({ error: 'Session not found' });
+    if (!deps.delegationManager) return reply.code(503).send({ error: 'Delegation is unavailable' });
+    return { cancelled: await deps.delegationManager.cancel(id, delegationId) };
+  });
+
+  app.get('/api/sessions/:id/delegations/:delegationId/log', async (request, reply) => {
+    const { id, delegationId } = request.params as { id: string; delegationId: string };
+    if (!validRouteId(id) || !validDelegationId(delegationId)) return reply.code(400).send({ error: 'Invalid session or delegation id' });
+    if (!sessionManager.getSessionCwd(id)) return reply.code(404).send({ error: 'Session not found' });
+    const events = await deps.delegationManager?.log(id, delegationId);
+    return events ? { events } : reply.code(404).send({ error: 'Delegation not found' });
+  });
+
+  app.get('/api/sessions/:id/delegations/:delegationId/diff', async (request, reply) => {
+    const { id, delegationId } = request.params as { id: string; delegationId: string };
+    if (!validRouteId(id) || !validDelegationId(delegationId)) return reply.code(400).send({ error: 'Invalid session or delegation id' });
+    if (!sessionManager.getSessionCwd(id)) return reply.code(404).send({ error: 'Session not found' });
+    const diff = await deps.delegationManager?.diff(id, delegationId);
+    return diff !== null && diff !== undefined ? { diff } : reply.code(404).send({ error: 'Delegation not found' });
+  });
+
+  app.delete('/api/sessions/:id/delegations/:delegationId/worktree', async (request, reply) => {
+    const { id, delegationId } = request.params as { id: string; delegationId: string };
+    if (!validRouteId(id) || !validDelegationId(delegationId)) return reply.code(400).send({ error: 'Invalid session or delegation id' });
+    if (!sessionManager.getSessionCwd(id)) return reply.code(404).send({ error: 'Session not found' });
+    if (!deps.delegationManager) return reply.code(503).send({ error: 'Delegation is unavailable' });
+    const discarded = await deps.delegationManager.discard(id, delegationId);
+    return discarded ? { discarded: true } : reply.code(404).send({ error: 'Finished delegation not found' });
   });
 
   app.post('/api/sessions/:id/mcp-requests/:requestId', async (request, reply) => {
