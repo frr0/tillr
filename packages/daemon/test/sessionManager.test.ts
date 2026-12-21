@@ -70,6 +70,33 @@ describe('SessionManager', () => {
     await fs.rm(tmpDir, { recursive: true, force: true });
   });
 
+  it('passes helm MCP to Claude and Codex sessions but not OpenCode or agy', async () => {
+    const adapter = new FakeAdapter();
+    const registerSession = vi.fn((sessionId: string) => ({
+      url: `http://127.0.0.1/${sessionId}`,
+      token: `token-${sessionId}`,
+    }));
+    const sm = new SessionManager(
+      { claude: adapter, codex: adapter, opencode: adapter, agy: adapter },
+      { helmMcp: { registerSession, unregisterSession: vi.fn(), cancelPending: vi.fn() } },
+    );
+    const sessions = [];
+    for (const agent of ['claude', 'codex', 'opencode', 'agy'] as const) {
+      const session = await sm.createSession({ agent, cwd: tmpDir });
+      sessions.push(session);
+      sm.sendMessage(session.sessionId, 'hello');
+    }
+
+    expect(adapter.spawnCalls.map((opts) => opts.helmMcp)).toEqual([
+      { sessionId: sessions[0].sessionId, url: `http://127.0.0.1/${sessions[0].sessionId}`, token: `token-${sessions[0].sessionId}` },
+      { sessionId: sessions[1].sessionId, url: `http://127.0.0.1/${sessions[1].sessionId}`, token: `token-${sessions[1].sessionId}` },
+      undefined,
+      undefined,
+    ]);
+    expect(registerSession).toHaveBeenCalledTimes(2);
+    sm.shutdownAll();
+  });
+
   it('assigns monotonic seq numbers and replays only events > sinceSeq on reconnect', async () => {
     const adapter = new FakeAdapter();
     const sm = new SessionManager({ claude: adapter, agy: adapter, opencode: adapter, codex: adapter });

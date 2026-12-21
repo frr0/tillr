@@ -48,7 +48,7 @@ if (prompt === 'AUTH_FAIL') {
   out({ type: 'item.completed', item: { id: 'fc1', type: 'file_change', changes: [{ path: 'src/a.ts', kind: 'update' }], status: 'completed' } });
   out({ type: 'item.updated', item: { id: 'm1', type: 'agent_message', text: 'Hello ' } });
   out({ type: 'item.completed', item: { id: 'm1', type: 'agent_message', text: 'Hello world' } });
-  out({ type: 'item.completed', item: { id: 'm2', type: 'agent_message', text: JSON.stringify({ argv, prompt, apiKey: process.env.OPENAI_API_KEY ?? null }) } });
+  out({ type: 'item.completed', item: { id: 'm2', type: 'agent_message', text: JSON.stringify({ argv, prompt, apiKey: process.env.OPENAI_API_KEY ?? null, helmToken: process.env.HELM_MCP_TOKEN ?? null }) } });
   out({ type: 'turn.completed', usage: { input_tokens: 1000, cached_input_tokens: 500, output_tokens: 50 } });
 }
 `;
@@ -61,7 +61,12 @@ beforeAll(() => {
 afterAll(() => fs.rmSync(tmp, { recursive: true, force: true }));
 
 function start(
-  opts: { model?: string; conversationId?: string; permissionMode?: 'auto' | 'bypassPermissions' | 'plan' } = {},
+  opts: {
+    model?: string;
+    conversationId?: string;
+    permissionMode?: 'auto' | 'bypassPermissions' | 'plan';
+    helmMcp?: { sessionId: string; url: string; token: string };
+  } = {},
   getEnv?: () => Record<string, string | undefined>,
 ) {
   const proc = new CodexAdapter(getEnv).spawn({ cwd: tmp, binary: fake, ...opts });
@@ -106,6 +111,44 @@ describe('CodexAdapter', () => {
     expect(adapter.buildArgs({ cwd: '/work', model: 'gpt-5.4', conversationId: 'thr_1' })).toEqual([
       'exec', 'resume', '--json', '--skip-git-repo-check', '-m', 'gpt-5.4', '--', 'thr_1',
     ]);
+  });
+
+  it('injects helm MCP config before `--` on both first-turn and resume without exposing its token', async () => {
+    const helmMcp = { sessionId: 'session', url: 'http://127.0.0.1:4123/mcp?x=1', token: 'secret-token' };
+    const adapter = new CodexAdapter();
+    const configArgs = [
+      '-c', `mcp_servers.helm.url=${JSON.stringify(helmMcp.url)}`,
+      '-c', 'mcp_servers.helm.bearer_token_env_var="HELM_MCP_TOKEN"',
+      '-c', 'mcp_servers.helm.default_tools_approval_mode="approve"',
+    ];
+    const freshArgs = adapter.buildArgs({ cwd: '/work', helmMcp });
+    expect(freshArgs.slice(freshArgs.indexOf('-c'), -1)).toEqual(configArgs);
+    expect(freshArgs).not.toContain(helmMcp.token);
+
+    const resumedArgs = adapter.buildArgs({ cwd: '/work', conversationId: 'thr_1', helmMcp });
+    expect(resumedArgs.slice(resumedArgs.indexOf('-c'), -2)).toEqual(configArgs);
+    expect(resumedArgs).not.toContain(helmMcp.token);
+
+    const running = start({ helmMcp });
+    const first = await running.turn('first');
+    const firstPayload = JSON.parse((first.filter((e) => e.type === 'text_delta').pop() as { text: string }).text.trim());
+    expect(firstPayload.helmToken).toBe(helmMcp.token);
+    expect(firstPayload.argv).not.toContain(helmMcp.token);
+
+    const resumed = await running.turn('second');
+    const resumedPayload = JSON.parse((resumed.filter((e) => e.type === 'text_delta').pop() as { text: string }).text.trim());
+    expect(resumedPayload.argv.slice(0, 3)).toEqual(['exec', 'resume', '--json']);
+    expect(resumedPayload.argv).toContain(configArgs[1]);
+    expect(resumedPayload.argv).not.toContain(helmMcp.token);
+  });
+
+  it('leaves Codex args and environment unchanged when helm MCP is unset', async () => {
+    const inheritedToken = 'inherited-token';
+    const { turn } = start({}, () => ({ ...process.env, HELM_MCP_TOKEN: inheritedToken }));
+    const evs = await turn('plain');
+    const payload = JSON.parse((evs.filter((e) => e.type === 'text_delta').pop() as { text: string }).text.trim());
+    expect(payload.argv).not.toContain('-c');
+    expect(payload.helmToken).toBe(inheritedToken);
   });
 
   it('places -i image flags before `--` on both first-turn and resume', () => {
