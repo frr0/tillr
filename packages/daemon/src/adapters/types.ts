@@ -3,6 +3,7 @@ import type {
   ClaudePermissionMode,
   EffortLevel,
   ImageAttachment,
+  PermissionPolicy,
   StreamEventPayload,
 } from '@shellgui/shared';
 
@@ -14,6 +15,12 @@ export interface SpawnOptions {
   /** Claude only: fork the resumed conversation so the original history remains untouched. */
   forkSession?: boolean;
   permissionMode?: ClaudePermissionMode;
+  /**
+   * Effective Helm permission policy for this session (preset already forced to `bypass` when
+   * `permissionMode` is `bypassPermissions`). Claude enforces it via helm-mcp; Codex, OpenCode
+   * and agy translate it to their native sandbox/permission mechanisms.
+   */
+  permissionPolicy?: PermissionPolicy;
   model?: string;
   chrome?: boolean;
   effort?: EffortLevel;

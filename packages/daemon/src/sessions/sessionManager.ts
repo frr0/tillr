@@ -489,12 +489,10 @@ export class SessionManager {
     }
     const adapter = this.adapters[session.agent];
     const configuredPolicy = this.permissions ?? DEFAULT_PERMISSION_POLICY;
-    const permissionPolicy = session.agent === 'claude'
-      ? {
-          ...configuredPolicy,
-          ...(session.permissionMode === 'bypassPermissions' ? { preset: 'bypass' as const } : {}),
-        }
-      : undefined;
+    const permissionPolicy = {
+      ...configuredPolicy,
+      ...(session.permissionMode === 'bypassPermissions' ? { preset: 'bypass' as const } : {}),
+    };
     const permissionMode = session.agent === 'claude' && session.permissionMode !== 'plan' && permissionPolicy?.preset === 'bypass'
       ? 'bypassPermissions'
       : session.permissionMode;
@@ -504,6 +502,7 @@ export class SessionManager {
       resumeAtMessageId: session.resumeAtMessageId,
       forkSession: session.forkSession,
       permissionMode,
+      permissionPolicy,
       model: session.model,
       chrome: session.chrome,
       effort: session.effort,
