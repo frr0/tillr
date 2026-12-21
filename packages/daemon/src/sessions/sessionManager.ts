@@ -20,6 +20,7 @@ import type {
 import type { AgentAdapter, AgentProcess } from '../adapters/types.js';
 import type { ChromeChatStore } from '../chromeChats.js';
 import type { HelmChatRegistry } from '../helmChats.js';
+import type { HelmMcpHost } from '../helmMcp/host.js';
 import { validateProjectCwd } from '../projects.js';
 import type { TurnStore } from '../turnStore.js';
 import type { HarnessEventLog } from '../harnessLog.js';
@@ -95,6 +96,8 @@ export interface SessionManagerOptions {
   harnessLog?: Pick<HarnessEventLog, 'append'>;
   /** Optional: remembers the conversations Helm started or resumed, to tell them from automated ones. */
   helmChats?: Pick<HelmChatRegistry, 'add' | 'snapshot'>;
+  /** Optional: daemon-hosted `helm` MCP server, injected into Claude sessions. */
+  helmMcp?: Pick<HelmMcpHost, 'registerSession' | 'unregisterSession' | 'cancelPending'>;
 }
 
 export class SessionNotFoundError extends Error {
@@ -137,6 +140,7 @@ export class SessionManager {
   private readonly chromeStore?: Pick<ChromeChatStore, 'has' | 'set'>;
   private readonly turnStore?: Pick<TurnStore, 'list' | 'update'>;
   private readonly harnessLog?: Pick<HarnessEventLog, 'append'>;
+  private readonly helmMcp?: Pick<HelmMcpHost, 'registerSession' | 'unregisterSession' | 'cancelPending'>;
   /** Events seen before the conversation id is known, per session, logged once it is. */
   private readonly pendingLog = new WeakMap<ManagedSession, { event: StreamEventPayload; ts: number }[]>();
   /** Interrupted turns by agent + conversation id, until a new turn starts. */
@@ -160,6 +164,7 @@ export class SessionManager {
     this.chromeStore = options.chromeStore;
     this.turnStore = options.turnStore;
     this.harnessLog = options.harnessLog;
+    this.helmMcp = options.helmMcp;
     this.storeReady = this.loadTurnStore();
     this.helmChats = options.helmChats;
     this.pruneTimer = setInterval(() => this.pruneIdleSessions(), 10 * 60 * 1000);
@@ -246,6 +251,7 @@ export class SessionManager {
         now - s.lastActivityAt >= this.idleTtlMs
       ) {
         this.sessions.delete(id);
+        this.helmMcp?.unregisterSession(id);
         removed++;
       }
     }
@@ -261,6 +267,7 @@ export class SessionManager {
     while (this.sessions.size >= this.maxSessions && evictable.length > 0) {
       const oldest = evictable.shift()!;
       this.sessions.delete(oldest.sessionId);
+      this.helmMcp?.unregisterSession(oldest.sessionId);
     }
   }
 
@@ -403,6 +410,10 @@ export class SessionManager {
       disableSkills: session.disableSkills,
       safeMode: session.safeMode,
       enabledMcps: session.enabledMcps,
+      helmMcp:
+        session.agent === 'claude' && this.helmMcp
+          ? { sessionId: session.sessionId, ...this.helmMcp.registerSession(session.sessionId) }
+          : undefined,
     });
     session.process = proc;
 
@@ -465,6 +476,7 @@ export class SessionManager {
       }
       if (session.process === proc) {
         session.process = null;
+        this.helmMcp?.cancelPending(session.sessionId);
         this.clearSubagents(session);
         // A replaced process may exit late; it must not end the new process's turn.
         if (session.status === 'running') {
@@ -544,6 +556,12 @@ export class SessionManager {
       }
     }
     this.harnessLog.append(session.agent, id, session.sessionId, event);
+  }
+
+  /** Pushes an event from outside the agent process (e.g. the helm MCP server). Ignored if the session is gone. */
+  emitSessionEvent(sessionId: string, event: StreamEventPayload): void {
+    const session = this.sessions.get(sessionId);
+    if (session) this.pushEvent(session, event);
   }
 
   private pushEvent(session: ManagedSession, event: StreamEventPayload): void {
@@ -793,6 +811,7 @@ export class SessionManager {
         this.retired.add(session.process);
         session.process.kill();
         session.process = null;
+        this.helmMcp?.cancelPending(session.sessionId);
         this.clearSubagents(session);
       }
     }
@@ -846,6 +865,7 @@ export class SessionManager {
     this.retired.add(targetProc);
     session.process = null;
     targetProc.cancel();
+    this.helmMcp?.cancelPending(sessionId);
     this.clearSubagents(session);
     session.status = 'idle';
     this.endTurn(session);
@@ -937,5 +957,6 @@ export class SessionManager {
       proc.kill();
     }
     this.killTimers.clear();
+    for (const id of this.sessions.keys()) this.helmMcp?.unregisterSession(id);
   }
 }

@@ -1,0 +1,241 @@
+import crypto from 'node:crypto';
+import http from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
+import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
+import { z } from 'zod';
+import type { StreamEventPayload } from '@shellgui/shared';
+import { PendingRequestRegistry, type McpResolution } from './requestRegistry.js';
+import { removeHelmMcpConfig } from './config.js';
+
+export const HELM_MCP_TIMEOUT_MS = 10 * 60 * 1000;
+
+export interface HelmMcpHostOptions {
+  /** Pushes an event into a session (logged and broadcast). */
+  emit: (sessionId: string, event: StreamEventPayload) => void;
+  requestTimeoutMs?: number;
+}
+
+export interface HelmMcpRegistration {
+  url: string;
+  token: string;
+}
+
+const notImplemented = (phase: number): CallToolResult => ({
+  isError: true,
+  content: [{ type: 'text', text: `not implemented yet (harness phase ${phase})` }],
+});
+
+/**
+ * Loopback-only MCP server (`helm`) injected into Claude sessions. Each session gets its own
+ * bearer token; the token identifies the session the tools act on.
+ */
+export class HelmMcpHost {
+  readonly registry = new PendingRequestRegistry();
+  private readonly tokens = new Map<string, string>(); // sessionId -> token
+  private readonly bySessionToken = new Map<string, string>(); // sha256(token) hex -> sessionId
+  private readonly timeoutMs: number;
+  private server: http.Server | null = null;
+  private port = 0;
+
+  constructor(private readonly opts: HelmMcpHostOptions) {
+    this.timeoutMs = opts.requestTimeoutMs ?? HELM_MCP_TIMEOUT_MS;
+  }
+
+  async start(): Promise<void> {
+    const server = http.createServer((req, res) => {
+      this.handle(req, res).catch((err) => {
+        console.warn('[helm-mcp] request failed:', (err as Error).message);
+        if (!res.headersSent) res.writeHead(500).end();
+        else res.end();
+      });
+    });
+    await new Promise<void>((resolve, reject) => {
+      server.once('error', reject);
+      server.listen(0, '127.0.0.1', () => {
+        server.off('error', reject);
+        resolve();
+      });
+    });
+    this.server = server;
+    this.port = (server.address() as AddressInfo).port;
+  }
+
+  async close(): Promise<void> {
+    this.registry.cancelAll();
+    const server = this.server;
+    this.server = null;
+    if (!server) return;
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+
+  get url(): string {
+    if (!this.port) throw new Error('HelmMcpHost is not started');
+    return `http://127.0.0.1:${this.port}/mcp`;
+  }
+
+  /** Idempotent: a session keeps its token across respawns. */
+  registerSession(sessionId: string): HelmMcpRegistration {
+    if (!this.port) throw new Error('HelmMcpHost is not started');
+    let token = this.tokens.get(sessionId);
+    if (!token) {
+      token = crypto.randomBytes(32).toString('hex');
+      this.tokens.set(sessionId, token);
+      this.bySessionToken.set(this.digest(token), sessionId);
+    }
+    return { url: this.url, token };
+  }
+
+  /** Cancels pending requests for a session without dropping its token or config. */
+  cancelPending(sessionId: string): void {
+    this.registry.cancelSession(sessionId);
+  }
+
+  unregisterSession(sessionId: string): void {
+    const token = this.tokens.get(sessionId);
+    if (token) {
+      this.tokens.delete(sessionId);
+      this.bySessionToken.delete(this.digest(token));
+    }
+    this.registry.cancelSession(sessionId);
+    try {
+      removeHelmMcpConfig(sessionId);
+    } catch {
+      // best effort
+    }
+  }
+
+  private digest(token: string): string {
+    return crypto.createHash('sha256').update(token).digest('hex');
+  }
+
+  /** Constant-time lookup: compares digests, never the raw tokens, against every registered one. */
+  private authenticate(header: string | undefined): string | null {
+    const m = /^Bearer (.+)$/.exec(header ?? '');
+    if (!m) return null;
+    const given = Buffer.from(this.digest(m[1]), 'hex');
+    let found: string | null = null;
+    for (const [digest, sessionId] of this.bySessionToken) {
+      if (crypto.timingSafeEqual(given, Buffer.from(digest, 'hex'))) found = sessionId;
+    }
+    return found;
+  }
+
+  private async handle(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
+    const pathname = (req.url ?? '').split('?')[0];
+    if (pathname !== '/mcp') {
+      res.writeHead(404).end();
+      return;
+    }
+    const sessionId = this.authenticate(req.headers.authorization);
+    if (!sessionId) {
+      res.writeHead(401, { 'WWW-Authenticate': 'Bearer' }).end();
+      return;
+    }
+    if (req.method !== 'POST') {
+      // Stateless server: no standalone SSE stream or session teardown.
+      res.writeHead(405, { Allow: 'POST' }).end();
+      return;
+    }
+    const server = this.createMcpServer(sessionId);
+    const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
+    res.on('close', () => {
+      void transport.close();
+      void server.close();
+    });
+    await server.connect(transport);
+    await transport.handleRequest(req, res);
+  }
+
+  private async ask(
+    sessionId: string,
+    kind: 'approval' | 'question',
+    event: StreamEventPayload & { requestId: string },
+    signal: AbortSignal,
+  ): Promise<McpResolution> {
+    const pending = this.registry.create(sessionId, event.requestId, kind, this.timeoutMs, signal);
+    this.opts.emit(sessionId, event);
+    const r = await pending;
+    this.opts.emit(sessionId, {
+      type: 'mcp_request_resolved',
+      requestId: event.requestId,
+      outcome: r.outcome,
+      ...(r.answer !== undefined ? { answer: r.answer } : {}),
+      ...(r.reason !== undefined ? { reason: r.reason } : {}),
+    });
+    return r;
+  }
+
+  private createMcpServer(sessionId: string): McpServer {
+    const server = new McpServer({ name: 'helm', version: '0.1.0' });
+
+    server.registerTool(
+      'request_approval',
+      {
+        description:
+          'Ask the user to approve an action before performing it. Blocks until the user decides.',
+        inputSchema: { action: z.string(), details: z.string().optional() },
+      },
+      async ({ action, details }, extra): Promise<CallToolResult> => {
+        const r = await this.ask(
+          sessionId,
+          'approval',
+          {
+            type: 'approval_requested',
+            requestId: crypto.randomUUID(),
+            action,
+            ...(details !== undefined ? { details } : {}),
+          },
+          extra.signal,
+        );
+        if (r.outcome === 'approved') return { content: [{ type: 'text', text: 'approved' }] };
+        const reason = r.reason ?? (r.outcome === 'cancelled' ? 'cancelled' : undefined);
+        return {
+          content: [{ type: 'text', text: reason ? `denied: ${reason}` : 'denied' }],
+        };
+      },
+    );
+
+    server.registerTool(
+      'ask_user',
+      {
+        description: 'Ask the user a question and wait for the answer.',
+        inputSchema: { question: z.string(), options: z.array(z.string()).optional() },
+      },
+      async ({ question, options }, extra): Promise<CallToolResult> => {
+        const r = await this.ask(
+          sessionId,
+          'question',
+          {
+            type: 'user_question',
+            requestId: crypto.randomUUID(),
+            question,
+            ...(options !== undefined ? { options } : {}),
+          },
+          extra.signal,
+        );
+        if (r.outcome === 'answered') return { content: [{ type: 'text', text: r.answer ?? '' }] };
+        return { isError: true, content: [{ type: 'text', text: `no answer (${r.outcome})` }] };
+      },
+    );
+
+    server.registerTool(
+      'checkpoint',
+      { description: 'Create a checkpoint of the workspace.', inputSchema: { label: z.string().optional() } },
+      async () => notImplemented(3),
+    );
+
+    server.registerTool(
+      'delegate',
+      {
+        description: 'Delegate a task to another agent.',
+        inputSchema: { agent: z.string(), task: z.string() },
+      },
+      async () => notImplemented(6),
+    );
+
+    return server;
+  }
+}

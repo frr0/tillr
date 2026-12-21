@@ -70,6 +70,8 @@ import {
 import { createDefaultQuotaFetchers, QuotaService } from './quota.js';
 import { SystemMonitor } from './systemMonitor.js';
 import type { HarnessEventLog } from './harnessLog.js';
+import type { HelmMcpHost } from './helmMcp/host.js';
+import type { McpResolution } from './helmMcp/requestRegistry.js';
 
 export interface ServerDeps {
   config: DaemonConfig;
@@ -93,6 +95,8 @@ export interface ServerDeps {
   terminalManager?: TerminalManager;
   /** Canonical event log served by `/api/conversations/:agent/:id/events`. */
   harnessLog?: Pick<HarnessEventLog, 'read'>;
+  /** Daemon-hosted `helm` MCP server; its pending requests are resolved through the REST API. */
+  helmMcp?: Pick<HelmMcpHost, 'registry'>;
 }
 
 /**
@@ -1005,6 +1009,36 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
       }
       throw err;
     }
+  });
+
+  app.post('/api/sessions/:id/mcp-requests/:requestId', async (request, reply) => {
+    const { id, requestId } = request.params as { id: string; requestId: string };
+    const body = (request.body ?? {}) as {
+      decision?: unknown;
+      reason?: unknown;
+      answer?: unknown;
+    };
+    let payload: McpResolution;
+    if (typeof body.answer === 'string') {
+      payload = { outcome: 'answered', answer: body.answer };
+    } else if (body.decision === 'approve' || body.decision === 'deny') {
+      if (body.reason !== undefined && typeof body.reason !== 'string') {
+        return reply.code(400).send({ error: 'reason must be a string' });
+      }
+      payload = {
+        outcome: body.decision === 'approve' ? 'approved' : 'denied',
+        ...(body.reason !== undefined ? { reason: body.reason as string } : {}),
+      };
+    } else {
+      return reply.code(400).send({ error: 'Expected { decision: "approve" | "deny" } or { answer: string }' });
+    }
+    const result = deps.helmMcp?.registry.resolve(id, requestId, payload) ?? 'unknown';
+    if (result === 'unknown') return reply.code(404).send({ error: 'Unknown or already resolved request' });
+    if (result === 'wrong_kind') {
+      const kind = deps.helmMcp!.registry.kindOf(id, requestId);
+      return reply.code(400).send({ error: `Request expects ${kind === 'approval' ? 'a decision' : 'an answer'}` });
+    }
+    return reply.code(200).send({ ok: true });
   });
 
   app.post('/api/obsidian/open', async (request, reply) => {
