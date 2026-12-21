@@ -452,6 +452,16 @@ pub struct HandoffModal {
     pub next_request: String,
     /// Focus the next-request field on the next frame.
     pub focus_request: bool,
+    /// Models of the chosen target, loaded when the target is picked.
+    pub models: Vec<ModelOption>,
+    pub models_loading: bool,
+    pub models_error: Option<String>,
+    /// Inline model list is expanded.
+    pub model_open: bool,
+    pub model_filter: String,
+    /// Explicit model choice: `None` = untouched (keep current default),
+    /// `Some(None)` = "Default (auto)", `Some(Some(opt))` = that model.
+    pub model_choice: Option<Option<ModelOption>>,
 }
 
 impl HandoffModal {
@@ -467,12 +477,38 @@ impl HandoffModal {
     pub fn choose(&mut self, target: AgentType) {
         self.target = Some(target);
         self.focus_request = true;
+        self.models.clear();
+        self.models_loading = false;
+        self.models_error = None;
+        self.model_open = false;
+        self.model_filter.clear();
+        self.model_choice = None;
     }
 
     /// Returns to step 1, keeping the typed next request.
     pub fn back(&mut self) {
         self.target = None;
         self.focus_request = false;
+        self.model_open = false;
+    }
+
+    /// Records the model picked in the compose step (`None` = default).
+    pub fn pick_model(&mut self, choice: Option<ModelOption>) {
+        self.model_choice = Some(choice);
+        self.model_open = false;
+        self.model_filter.clear();
+    }
+
+    /// Label of the model that will be used for `target`.
+    pub fn model_label(&self, launch_opts: &LaunchOptions, target: AgentType) -> String {
+        match &self.model_choice {
+            Some(Some(opt)) => opt.label.clone(),
+            Some(None) => "Default (auto)".to_string(),
+            None => launch_opts
+                .model_label_for(target)
+                .unwrap_or("Default (auto)")
+                .to_string(),
+        }
     }
 
     /// First message the handoff will send: summary + next request (default if empty).
@@ -697,6 +733,11 @@ pub enum AppAction {
         req_id: u64,
     },
     ModelsLoaded(Result<ModelsResponse, String>),
+    /// Model list for the handoff dialog's target (separate from the model picker modal).
+    HandoffModelsLoaded {
+        agent: AgentType,
+        res: Result<ModelsResponse, String>,
+    },
     SettingsModelsLoaded {
         agent: AgentType,
         req_id: u64,
@@ -3398,7 +3439,34 @@ impl HelmApp {
             target: None,
             next_request: self.composer.trim().to_string(),
             focus_request: false,
+            models: Vec::new(),
+            models_loading: false,
+            models_error: None,
+            model_open: false,
+            model_filter: String::new(),
+            model_choice: None,
         }));
+    }
+
+    /// Picks the handoff target and starts loading its model list asynchronously.
+    pub fn handoff_choose(&mut self, handoff: &mut HandoffModal, target: AgentType) {
+        handoff.choose(target);
+        handoff.models_loading = true;
+        let billing_mode = (target == AgentType::Native).then(|| self.native_billing_mode());
+        let client = self.client.clone();
+        let tx = self.action_tx.clone();
+        let repaint = self.repaint_ctx.clone();
+        self.rt.spawn(async move {
+            let res = client
+                .get_models(target, billing_mode)
+                .await
+                .map_err(|e| e.to_string());
+            Self::send_action(
+                &tx,
+                &repaint,
+                AppAction::HandoffModelsLoaded { agent: target, res },
+            );
+        });
     }
 
     /// Confirms the handoff modal: opens a new session with the chosen harness in the same
@@ -3410,6 +3478,17 @@ impl HelmApp {
         if self.pending_initial_message.is_some() || self.opening_session {
             self.status_text = "Starting session, please wait...".to_string();
             return;
+        }
+        // Remember the model picked in the dialog as the default for this subscription.
+        match &handoff.model_choice {
+            Some(Some(opt)) => self.launch_opts.set_model_for(
+                target,
+                Some(opt.value.clone()),
+                Some(opt.label.clone()),
+                opt.efforts.clone(),
+            ),
+            Some(None) => self.launch_opts.set_model_for(target, None, None, None),
+            None => {}
         }
         let raw_images: Vec<(ImageAttachment, usize)> = std::mem::take(&mut self.pending_images);
         self.composer.clear();
@@ -3895,6 +3974,17 @@ impl HelmApp {
                                 .unwrap_or(0);
                         }
                         Err(err) => picker.error = Some(err),
+                    }
+                }
+            }
+            AppAction::HandoffModelsLoaded { agent, res } => {
+                if let Some(Modal::Handoff(ref mut h)) = self.modal
+                    && h.target == Some(agent)
+                {
+                    h.models_loading = false;
+                    match res {
+                        Ok(data) => h.models = data.models,
+                        Err(err) => h.models_error = Some(err),
                     }
                 }
             }
@@ -5522,6 +5612,101 @@ mod tests {
         assert!(prompt.contains("Briefly confirm what was being done"));
         assert!(prompt.ends_with("wait for my next request."));
         assert!(!prompt.contains("My next request:"));
+    }
+
+    fn handoff_models(agent: AgentType) -> ModelsResponse {
+        ModelsResponse {
+            agent,
+            plan: None,
+            models: vec![ModelOption {
+                value: "m-cheap".into(),
+                label: "Cheap".into(),
+                description: None,
+                group: String::new(),
+                efforts: Some(vec![EffortLevel::Low]),
+            }],
+        }
+    }
+
+    #[tokio::test]
+    async fn handoff_model_choice_is_used_and_remembered_on_confirm() {
+        let mut app = handoff_app(AgentType::Agy).await;
+        app.open_handoff_modal();
+        let Some(Modal::Handoff(mut m)) = app.modal.clone() else {
+            panic!("expected handoff modal");
+        };
+        app.handoff_choose(&mut m, AgentType::Claude);
+        assert!(m.models_loading);
+        app.modal = Some(Modal::Handoff(m));
+        app.handle_action(AppAction::HandoffModelsLoaded {
+            agent: AgentType::Claude,
+            res: Ok(handoff_models(AgentType::Claude)),
+        });
+        let Some(Modal::Handoff(mut m)) = app.modal.clone() else {
+            panic!("expected handoff modal");
+        };
+        assert!(!m.models_loading);
+        assert_eq!(m.models.len(), 1);
+        let opt = m.models[0].clone();
+        m.pick_model(Some(opt));
+        assert_eq!(m.model_label(&app.launch_opts, AgentType::Claude), "Cheap");
+        app.confirm_handoff(&m);
+
+        assert_eq!(
+            app.launch_opts.model_for(AgentType::Claude),
+            Some("m-cheap")
+        );
+        assert_eq!(
+            app.launch_opts.model_label_for(AgentType::Claude),
+            Some("Cheap")
+        );
+        let req = app.build_create_session_request(AgentType::Claude, "/x".into(), None);
+        assert_eq!(req.model.as_deref(), Some("m-cheap"));
+    }
+
+    #[tokio::test]
+    async fn handoff_models_load_error_keeps_default() {
+        let mut app = handoff_app(AgentType::Agy).await;
+        app.open_handoff_modal();
+        let Some(Modal::Handoff(mut m)) = app.modal.clone() else {
+            panic!("expected handoff modal");
+        };
+        app.handoff_choose(&mut m, AgentType::Claude);
+        app.modal = Some(Modal::Handoff(m));
+        app.handle_action(AppAction::HandoffModelsLoaded {
+            agent: AgentType::Claude,
+            res: Err("boom".into()),
+        });
+        let Some(Modal::Handoff(m)) = app.modal.clone() else {
+            panic!("expected handoff modal");
+        };
+        assert!(!m.models_loading);
+        assert_eq!(m.models_error.as_deref(), Some("boom"));
+        assert_eq!(
+            m.model_label(&app.launch_opts, AgentType::Claude),
+            "Default (auto)"
+        );
+        app.confirm_handoff(&m);
+        assert_eq!(app.launch_opts.model_for(AgentType::Claude), None);
+    }
+
+    #[tokio::test]
+    async fn handoff_models_for_other_target_are_ignored() {
+        let mut app = handoff_app(AgentType::Agy).await;
+        app.open_handoff_modal();
+        let Some(Modal::Handoff(mut m)) = app.modal.clone() else {
+            panic!("expected handoff modal");
+        };
+        m.choose(AgentType::Claude);
+        app.modal = Some(Modal::Handoff(m));
+        app.handle_action(AppAction::HandoffModelsLoaded {
+            agent: AgentType::Opencode,
+            res: Ok(handoff_models(AgentType::Opencode)),
+        });
+        let Some(Modal::Handoff(m)) = app.modal.clone() else {
+            panic!("expected handoff modal");
+        };
+        assert!(m.models.is_empty());
     }
 
     #[tokio::test]
