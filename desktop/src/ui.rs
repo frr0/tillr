@@ -5373,7 +5373,7 @@ fn draw_modals(app: &mut HelmApp, ctx: &egui::Context) {
                                                                         );
                                                                     });
                                                                 }
-                                                                // No quota is reported for OpenCode or Codex.
+                                                                // No quota is reported for OpenCode, Codex or Native.
                                                                 AgentType::Opencode
                                                                 | AgentType::Codex
                                                                 | AgentType::Native => {}
@@ -9786,7 +9786,10 @@ fn draw_settings_models_section(
                                 }
                             });
                     }
-                } else if matches!(agent, AgentType::Opencode | AgentType::Codex) {
+                } else if matches!(
+                    agent,
+                    AgentType::Opencode | AgentType::Codex | AgentType::Native
+                ) {
                     ui.label(
                         RichText::new("No subscription quota limit.")
                             .size(10.5)

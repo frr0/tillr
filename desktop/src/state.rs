@@ -4591,7 +4591,7 @@ fn open_external_uri(uri: &str) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn agent_filter_cycles_through_opencode_and_codex() {
+    fn agent_filter_cycles_through_all_agents() {
         let mut f = AgentFilter::All;
         let mut seen = Vec::new();
         for _ in 0..6 {
