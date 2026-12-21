@@ -171,6 +171,7 @@ export class SessionManager {
   private readonly maxRunningProcesses: number;
   private readonly pruneTimer: ReturnType<typeof setInterval>;
   private readonly eventHooks = new Set<SessionEventHook>();
+  private readonly sessionRemovedHooks = new Set<(sessionId: string) => void>();
   private readonly chromeStore?: Pick<ChromeChatStore, 'has' | 'set'>;
   private readonly turnStore?: Pick<TurnStore, 'list' | 'update'>;
   private readonly harnessLog?: Pick<HarnessEventLog, 'append' | 'read' | 'fork' | 'flush'>;
@@ -288,6 +289,23 @@ export class SessionManager {
     };
   }
 
+  addSessionRemovedHook(hook: (sessionId: string) => void): () => void {
+    this.sessionRemovedHooks.add(hook);
+    return () => {
+      this.sessionRemovedHooks.delete(hook);
+    };
+  }
+
+  private notifySessionRemoved(sessionId: string): void {
+    for (const hook of this.sessionRemovedHooks) {
+      try {
+        hook(sessionId);
+      } catch {
+        // Cleanup hooks must not break pruning.
+      }
+    }
+  }
+
   pruneIdleSessions(now: number = Date.now()): number {
     let removed = 0;
     for (const [id, s] of this.sessions) {
@@ -301,6 +319,7 @@ export class SessionManager {
       ) {
         this.sessions.delete(id);
         this.helmMcp?.unregisterSession(id);
+        this.notifySessionRemoved(id);
         removed++;
       }
     }
@@ -317,6 +336,7 @@ export class SessionManager {
       const oldest = evictable.shift()!;
       this.sessions.delete(oldest.sessionId);
       this.helmMcp?.unregisterSession(oldest.sessionId);
+      this.notifySessionRemoved(oldest.sessionId);
     }
   }
 
@@ -1174,7 +1194,8 @@ export class SessionManager {
     const session = this.sessions.get(sessionId);
     if (!session) throw new SessionNotFoundError(sessionId);
     if (!this.checkpointTurnsEnabled) return undefined;
-    if (!session.lastCompletedCheckpoint) return [];
+    // No snapshot for this turn (non-git cwd or failed snapshot): change tracking is unavailable.
+    if (!session.lastCompletedCheckpoint) return undefined;
     return this.checkpoints.changedFilesSinceTree(session.cwd, session.lastCompletedCheckpoint.tree);
   }
 

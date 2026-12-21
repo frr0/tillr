@@ -32,4 +32,18 @@ describe('VerifyStore', () => {
       await fs.rm(root, { recursive: true, force: true });
     }
   });
+
+  it('rethrows non-ENOENT read errors instead of overwriting the file', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'shellgui-verify-'));
+    try {
+      const file = path.join(root, 'verify.json');
+      await fs.mkdir(file);
+      const store = new VerifyStore(file);
+      await expect(store.get(root)).rejects.toThrow();
+      await expect(store.set(root, { checks: [], defaultEnabled: false })).rejects.toThrow();
+      expect((await fs.stat(file)).isDirectory()).toBe(true);
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
 });

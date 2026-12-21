@@ -317,6 +317,20 @@ describe('SessionManager', () => {
     expect(adapter.lastProcess!.killed).toBe(true);
   });
 
+  it('notifies session-removed hooks on prune and reports unavailable change tracking', async () => {
+    const adapter = new FakeAdapter();
+    const sm = new SessionManager(
+      { claude: adapter, agy: adapter, opencode: adapter, codex: adapter },
+      { idleTtlMs: 1000 },
+    );
+    const removed: string[] = [];
+    sm.addSessionRemovedHook((id) => removed.push(id));
+    const s1 = await sm.createSession({ agent: 'claude', cwd: tmpDir });
+    expect(await sm.getCompletedTurnChanges(s1.sessionId)).toBeUndefined();
+    sm.pruneIdleSessions(Date.now() + 2000);
+    expect(removed).toEqual([s1.sessionId]);
+  });
+
   it('prunes expired idle sessions and enforces maxRunningProcesses', async () => {
     const adapter = new FakeAdapter();
     const sm = new SessionManager(

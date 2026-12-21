@@ -26,7 +26,7 @@ export class VerifyStore {
       return parsed as Record<string, PersistedVerifySettings>;
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code === 'ENOENT') return {};
-      return {};
+      throw err;
     }
   }
 

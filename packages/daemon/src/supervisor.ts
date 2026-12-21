@@ -1,3 +1,4 @@
+import { StringDecoder } from 'node:string_decoder';
 import { spawn } from 'node:child_process';
 import type { AgentType, ProjectVerifySettings, SessionSupervisorSettings, StreamEventPayload, VerificationResult } from '@shellgui/shared';
 import type { SessionEventContext, SessionManager } from './sessions/sessionManager.js';
@@ -19,6 +20,7 @@ export type CheckRunner = (command: string, cwd: string, signal: AbortSignal) =>
 
 export interface SupervisorManager {
   addEventHook(hook: (ctx: SessionEventContext, event: StreamEventPayload) => void): () => void;
+  addSessionRemovedHook?(hook: (sessionId: string) => void): () => void;
   emitSessionEvent(sessionId: string, event: StreamEventPayload): void;
   enqueueMessage(sessionId: string, text: string, images?: undefined, source?: 'user' | 'supervisor'): unknown;
   getSupervisorContext(sessionId: string): { cwd: string; projectCwd: string; agent: AgentType; rewinding: boolean; lastActivityAt: number };
@@ -39,8 +41,8 @@ function normalizeSettings(settings: Partial<SessionSupervisorSettings>): Sessio
   return {
     enabled: settings.enabled ?? DEFAULT_SETTINGS.enabled,
     maxRetries: Number.isInteger(settings.maxRetries) ? Math.min(10, Math.max(1, settings.maxRetries!)) : DEFAULT_SETTINGS.maxRetries,
-    quotaThresholdPct: typeof settings.quotaThresholdPct === 'number'
-      ? Math.min(100, Math.max(0, settings.quotaThresholdPct))
+    quotaThresholdPct: Number.isFinite(settings.quotaThresholdPct)
+      ? Math.min(100, Math.max(0, settings.quotaThresholdPct as number))
       : DEFAULT_SETTINGS.quotaThresholdPct,
   };
 }
@@ -51,6 +53,10 @@ function stripAnsi(value: string): string {
 
 export const runVerificationCommand: CheckRunner = (command, cwd, signal) => new Promise((resolve) => {
   const started = Date.now();
+  if (signal.aborted) {
+    resolve({ exitCode: 130, durationMs: 0, outputTail: '' });
+    return;
+  }
   const child = spawn('bash', ['-lc', command], {
     cwd,
     detached: process.platform !== 'win32',
@@ -59,11 +65,12 @@ export const runVerificationCommand: CheckRunner = (command, cwd, signal) => new
   });
   let output = '';
   let settled = false;
-  const append = (chunk: Buffer) => {
-    output = (output + chunk.toString()).slice(-OUTPUT_TAIL_LENGTH * 2);
+  const decoders = { stdout: new StringDecoder('utf8'), stderr: new StringDecoder('utf8') };
+  const appendText = (text: string) => {
+    output = (output + text).slice(-OUTPUT_TAIL_LENGTH * 2);
   };
-  child.stdout.on('data', append);
-  child.stderr.on('data', append);
+  child.stdout.on('data', (chunk: Buffer) => appendText(decoders.stdout.write(chunk)));
+  child.stderr.on('data', (chunk: Buffer) => appendText(decoders.stderr.write(chunk)));
   const finish = (exitCode: number) => {
     if (settled) return;
     settled = true;
@@ -89,12 +96,14 @@ export const runVerificationCommand: CheckRunner = (command, cwd, signal) => new
     finish(124);
   }, CHECK_TIMEOUT_MS);
   signal.addEventListener('abort', abort, { once: true });
-  if (signal.aborted) abort();
   child.on('error', (err) => {
-    append(Buffer.from(err.message));
+    appendText(err.message);
     finish(1);
   });
-  child.on('close', (code) => finish(code ?? 1));
+  child.on('close', (code) => {
+    appendText(decoders.stdout.end() + decoders.stderr.end());
+    finish(code ?? 1);
+  });
 });
 
 export interface SupervisorOptions {
@@ -111,11 +120,13 @@ export class Supervisor {
   private readonly runCheck: CheckRunner;
   private readonly watchdogMs: number;
   private readonly removeHook: () => void;
+  private readonly removeSessionHook?: () => void;
 
   constructor(private readonly options: SupervisorOptions) {
     this.runCheck = options.runCheck ?? runVerificationCommand;
     this.watchdogMs = options.watchdogMs ?? WATCHDOG_MS;
     this.removeHook = options.manager.addEventHook((ctx, event) => this.onEvent(ctx, event));
+    this.removeSessionHook = options.manager.addSessionRemovedHook?.((sessionId) => this.forget(sessionId));
   }
 
   private state(sessionId: string): CycleState {
@@ -146,7 +157,13 @@ export class Supervisor {
 
   dispose(): void {
     this.removeHook();
-    for (const id of this.states.keys()) this.reset(id);
+    this.removeSessionHook?.();
+    for (const id of [...this.states.keys()]) this.forget(id);
+  }
+
+  private forget(sessionId: string): void {
+    this.reset(sessionId);
+    this.states.delete(sessionId);
   }
 
   cancel(sessionId: string): void {
@@ -176,8 +193,20 @@ export class Supervisor {
       this.reset(ctx.sessionId);
       return;
     }
+    if (event.type === 'turn_interrupted') {
+      if (state.awaitingFix) this.giveUp(ctx, state, 'interrupted', []);
+      return;
+    }
+    if (event.type === 'turn_complete') {
+      // Capture and clear the fix-turn state now: no watchdog while checks run.
+      const fixTurn = state.awaitingFix;
+      state.awaitingFix = false;
+      if (state.watchdog) clearTimeout(state.watchdog);
+      state.watchdog = undefined;
+      void this.handleTurn(ctx, state, fixTurn);
+      return;
+    }
     if (state.awaitingFix && event.type !== 'verification') this.armWatchdog(ctx, state);
-    if (event.type === 'turn_complete') void this.handleTurn(ctx, state);
   }
 
   private armWatchdog(ctx: SessionEventContext, state: CycleState): void {
@@ -195,14 +224,14 @@ export class Supervisor {
   }
 
   private giveUp(ctx: SessionEventContext, state: CycleState, reason: string, results: VerificationResult[]): void {
-    const attempt = Math.max(1, state.attempts);
+    const attempt = state.attempts;
     const maxRetries = state.settings?.maxRetries ?? DEFAULT_SETTINGS.maxRetries;
     this.emit(ctx, 'gave_up', attempt, maxRetries, results, reason);
     this.options.notify?.(ctx, `Verification stopped: ${reason}`);
     this.reset(ctx.sessionId);
   }
 
-  private async handleTurn(ctx: SessionEventContext, state: CycleState): Promise<void> {
+  private async handleTurn(ctx: SessionEventContext, state: CycleState, fixTurn: boolean): Promise<void> {
     const generation = state.generation;
     let settings: SessionSupervisorSettings;
     let projectPath = ctx.cwd;
@@ -219,9 +248,11 @@ export class Supervisor {
     } catch {
       checks = [];
     }
-    if (!checks.length) return;
+    if (!checks.length) {
+      if (fixTurn) this.reset(ctx.sessionId);
+      return;
+    }
 
-    const fixTurn = state.awaitingFix;
     if (ctx.rewinding) {
       this.reset(ctx.sessionId);
       return;
@@ -230,7 +261,7 @@ export class Supervisor {
     try {
       filesChanged = await this.options.manager.getCompletedTurnChanges(ctx.sessionId);
     } catch {
-      filesChanged = [];
+      filesChanged = undefined;
     }
     if (state.generation !== generation) return;
     if (fixTurn && filesChanged !== undefined && filesChanged.length === 0) {
@@ -238,12 +269,13 @@ export class Supervisor {
       return;
     }
     if (!fixTurn && filesChanged !== undefined && filesChanged.length === 0) {
-      this.emit(ctx, 'skipped', Math.max(1, state.attempts + 1), settings.maxRetries, []);
+      this.emit(ctx, 'skipped', state.attempts, settings.maxRetries, []);
       return;
     }
 
     if (!fixTurn) state.attempts = 0;
-    const attempt = state.attempts + 1;
+    // `attempt` counts follow-up retries already sent (0 on the initial verification).
+    const attempt = state.attempts;
     state.controller?.abort();
     const controller = new AbortController();
     state.controller = controller;
@@ -264,12 +296,11 @@ export class Supervisor {
     state.controller = undefined;
     if (!failure) {
       this.emit(ctx, 'passed', attempt, settings.maxRetries, results);
-      if (state.attempts > 0) this.options.notify?.(ctx, 'Verification passed after retry');
+      if (attempt > 0) this.options.notify?.(ctx, 'Verification passed after retry');
       this.reset(ctx.sessionId);
       return;
     }
 
-    state.attempts = attempt;
     this.emit(ctx, 'failed', attempt, settings.maxRetries, results);
     const normalizedTail = failure.outputTail.replace(/\s+/g, ' ').trim().toLowerCase();
     const repeated = state.lastFailure?.command === failure.command && state.lastFailure.normalizedTail === normalizedTail;
@@ -295,9 +326,11 @@ export class Supervisor {
       }
     }
     if (state.generation !== generation) return;
+    const retry = attempt + 1;
+    state.attempts = retry;
     state.awaitingFix = true;
     this.armWatchdog(ctx, state);
-    const followup = `Verification failed (attempt ${attempt}/${settings.maxRetries}):\n$ ${failure.command} (exit ${failure.exitCode})\n${failure.outputTail}\nFix the errors and keep the change minimal.`;
+    const followup = `Verification failed (attempt ${retry}/${settings.maxRetries}):\n$ ${failure.command} (exit ${failure.exitCode})\n${failure.outputTail}\nFix the errors and keep the change minimal.`;
     try {
       this.options.manager.enqueueMessage(ctx.sessionId, followup, undefined, 'supervisor');
     } catch {

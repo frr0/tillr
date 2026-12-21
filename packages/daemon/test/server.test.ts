@@ -763,6 +763,16 @@ describe('daemon HTTP/WS server', () => {
     });
     expect(saved.statusCode).toBe(200);
     expect(saved.json().checks).toEqual([{ command: 'npm test', enabled: true }]);
+    const tooMany = await app.inject({
+      method: 'PUT', url: `/api/projects/verify?path=${queryPath}`, headers,
+      payload: { checks: Array.from({ length: 21 }, (_, i) => ({ command: `c${i}`, enabled: true })), defaultEnabled: true },
+    });
+    expect(tooMany.statusCode).toBe(400);
+    const tooLong = await app.inject({
+      method: 'PUT', url: `/api/projects/verify?path=${queryPath}`, headers,
+      payload: { checks: [{ command: 'x'.repeat(1001), enabled: true }], defaultEnabled: true },
+    });
+    expect(tooLong.statusCode).toBe(400);
 
     const created = await app.inject({ method: 'POST', url: '/api/sessions', headers, payload: { agent: 'claude', cwd } });
     const sessionId = created.json().sessionId as string;

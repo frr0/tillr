@@ -339,10 +339,11 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
     }
     if (
       !body || typeof body.defaultEnabled !== 'boolean' || !Array.isArray(body.checks) ||
+      body.checks.length > 20 ||
       body.checks.some((check) => !check || typeof check !== 'object' ||
         typeof (check as { command?: unknown }).command !== 'string' ||
         !(check as { command: string }).command.trim() ||
-        (check as { command: string }).command.length > 2000 ||
+        (check as { command: string }).command.length > 1000 ||
         typeof (check as { enabled?: unknown }).enabled !== 'boolean')
     ) {
       return reply.code(400).send({ error: 'checks and defaultEnabled are required' });
@@ -874,7 +875,7 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
         ...(dropEffort ? { effort: undefined } : {}),
         cwd: validCwd,
       });
-      const supervisorSettings = await supervisor.getSettings(session.sessionId, validCwd);
+      const supervisorSettings = await supervisor.getSettings(session.sessionId, sessionManager.getSupervisorContext(session.sessionId).projectCwd);
       return reply.code(201).send({ ...session, supervisor: supervisorSettings });
     } catch (err) {
       if (err instanceof ModelsUnavailableError) {
@@ -985,7 +986,7 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
     if (!body || typeof body !== 'object' || Array.isArray(body) ||
       (body.enabled !== undefined && typeof body.enabled !== 'boolean') ||
       (body.maxRetries !== undefined && (!Number.isInteger(body.maxRetries) || body.maxRetries < 1 || body.maxRetries > 10)) ||
-      (body.quotaThresholdPct !== undefined && (typeof body.quotaThresholdPct !== 'number' || body.quotaThresholdPct < 0 || body.quotaThresholdPct > 100))) {
+      (body.quotaThresholdPct !== undefined && (!Number.isFinite(body.quotaThresholdPct) || body.quotaThresholdPct < 0 || body.quotaThresholdPct > 100))) {
       return reply.code(400).send({ error: 'Invalid supervisor settings' });
     }
     try {
