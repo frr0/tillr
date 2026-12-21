@@ -1116,7 +1116,7 @@ fn draw_sidebar(app: &mut HelmApp, ui: &mut Ui) {
                         pos2(rect.left() + 18.0, rect.center().y),
                         Vec2::splat(15.0),
                     );
-                    icons::paint_agent_logo(conv.agent, p, icon_rect, agent_color(conv.agent));
+                    icons::paint_agent_logo(conv.agent, p, icon_rect, agent_accent(conv.agent));
                     let running = conv.running || conv.running_subagents > 0;
                     let has_dot = running || unread;
                     let text_left = rect.left() + 34.0;
@@ -1514,17 +1514,6 @@ fn elide_to_width(
     p.layout_no_wrap(cand, font.clone(), color)
 }
 
-/// Brand color for an agent's logo.
-fn agent_color(agent: AgentType) -> Color32 {
-    match agent {
-        AgentType::Agy => theme::AGY,
-        AgentType::Claude => theme::CLAUDE,
-        AgentType::Opencode => theme::OPENCODE,
-        AgentType::Codex => theme::CODEX,
-        AgentType::Native => theme::NATIVE,
-    }
-}
-
 /// Compact "5m ago" style age of an RFC 3339 timestamp.
 fn relative_time(ts: &str) -> Option<String> {
     let t = chrono::DateTime::parse_from_rfc3339(ts).ok()?;
@@ -1628,7 +1617,7 @@ fn draw_session_header(app: &mut HelmApp, ui: &mut Ui) {
         }
 
         if let Some(ref s) = app.active_session.clone() {
-            let badge_fg = agent_color(s.agent);
+            let badge_fg = agent_accent(s.agent);
             icons::draw_icon(ui, 16.0, badge_fg, |p, r, c| {
                 icons::paint_agent_logo(s.agent, p, r, c);
             });
@@ -6044,13 +6033,7 @@ fn draw_modals(app: &mut HelmApp, ctx: &egui::Context) {
                                                 RichText::new(c.agent.label())
                                                     .size(11.0)
                                                     .strong()
-                                                    .color(match c.agent {
-                                                        AgentType::Agy => theme::AGY,
-                                                        AgentType::Claude => theme::CLAUDE,
-                                                        AgentType::Opencode => theme::OPENCODE,
-                                                        AgentType::Codex => theme::CODEX,
-                                                        AgentType::Native => theme::NATIVE,
-                                                    }),
+                                                    .color(agent_accent(c.agent)),
                                             );
                                             ui.add(
                                                 egui::Label::new(
