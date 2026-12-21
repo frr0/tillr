@@ -1741,7 +1741,7 @@ impl App {
                 item
             })
             .collect();
-        if items.is_empty() {
+        if items.iter().all(|i| i.hidden_unfiltered) {
             self.status_banner = "No chats yet".to_string();
             return;
         }
