@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach, vi } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -382,6 +382,12 @@ describe('opencode permission rules', () => {
     expect(buildOpencodeRules({ enabledMcps: ['a.b'], serverNames: ['a.b', 'a_b'] })).toEqual([rule('a_b_*')]);
   });
 
+  it('never denies or cleans up the injected helm server', () => {
+    expect(buildOpencodeRules({ enabledMcps: [], serverNames: ['helm', 'other'] })).toEqual([rule('other_*')]);
+    const helm = rule('helm_*');
+    expect(stripOwnedRules([helm, rule('other_*')], ['helm', 'other'])).toEqual([helm]);
+  });
+
   it('strips only the rules it owns', () => {
     const foreign = { action: 'bash', resource: 'rm *', effect: 'deny' as const };
     const other = rule('other_*');
@@ -401,7 +407,7 @@ const read = (n, d) => { try { return JSON.parse(fs.readFileSync(path.join(dir, 
 const write = (n, v) => fs.writeFileSync(path.join(dir, n), JSON.stringify(v));
 if (argv[0] === 'api') {
   const [, method, p, flag, body] = argv;
-  fs.appendFileSync(path.join(dir, 'calls.log'), JSON.stringify({ method, p, body: flag === '-d' ? JSON.parse(body) : undefined }) + '\\n');
+  fs.appendFileSync(path.join(dir, 'calls.log'), JSON.stringify({ method, p, body: flag === '-d' ? JSON.parse(body) : undefined, config: process.env.OPENCODE_CONFIG_CONTENT, helmToken: process.env.HELM_MCP_TOKEN }) + '\\n');
   if (read('fail.json', false)) { console.error('server down'); process.exit(1); }
   const delay = read('delay.json', 0);
   setTimeout(() => {
@@ -413,7 +419,7 @@ if (argv[0] === 'api') {
   }, delay);
 } else {
   const si = argv.indexOf('-s');
-  fs.appendFileSync(path.join(dir, 'calls.log'), JSON.stringify({ run: argv }) + '\\n');
+  fs.appendFileSync(path.join(dir, 'calls.log'), JSON.stringify({ run: argv, config: process.env.OPENCODE_CONFIG_CONTENT, helmToken: process.env.HELM_MCP_TOKEN }) + '\\n');
   console.log(JSON.stringify({ timestamp: 1, sessionID: si >= 0 ? argv[si + 1] : 'ses_run', type: 'text', part: { id: 'x', text: 'ok' } }));
 }
 `;
@@ -438,8 +444,12 @@ describe('OpencodeAdapter session restrictions', () => {
     delete process.env.OC_STATE;
   });
 
-  function go(opts: Record<string, unknown>, defaultModel: () => Promise<string> = async () => 'opencode/free') {
-    const proc = new OpencodeAdapter(defaultModel).spawn({ cwd: tmp, binary: bin, ...opts });
+  function go(
+    opts: Record<string, unknown>,
+    defaultModel: () => Promise<string> = async () => 'opencode/free',
+    getEnv: () => Record<string, string | undefined> = () => ({ ...process.env, FORCE_COLOR: '0' }),
+  ) {
+    const proc = new OpencodeAdapter(defaultModel, getEnv).spawn({ cwd: tmp, binary: bin, ...opts });
     const events: StreamEventPayload[] = [];
     const exits: unknown[] = [];
     proc.onEvent((e) => events.push(e));
@@ -459,6 +469,77 @@ describe('OpencodeAdapter session restrictions', () => {
     expect(calls().filter((c) => c.method)).toEqual([]);
     expect(runs()[0]).toContain('-m');
     expect(evs.map((e) => e.type)).toEqual(['session_started', 'text_delta', 'turn_complete']);
+  });
+
+  it('injects and merges helm MCP config into setup and turn environments', async () => {
+    put('mcp.json', ['helm', 'other']);
+    const token = 'opencode-helm-secret';
+    const originalConfig = {
+      model: 'opencode/free',
+      mcp: { existing: { type: 'local', command: ['existing'] }, helm: { custom: true, headers: { 'X-Existing': 'yes' } } },
+    };
+    const helmMcp = { sessionId: 'session', url: 'http://127.0.0.1:4123/mcp', token };
+    const { turn } = go(
+      { enabledMcps: [], helmMcp },
+      undefined,
+      () => ({ ...process.env, FORCE_COLOR: '0', OPENCODE_CONFIG_CONTENT: JSON.stringify(originalConfig) }),
+    );
+    await turn();
+
+    const configFrom = (call: { config: string; helmToken?: string }) => {
+      expect(call.helmToken).toBe(token);
+      expect(call.config).not.toContain(token);
+      return JSON.parse(call.config);
+    };
+    const apiCall = calls().find((call) => call.method === 'GET');
+    const runCall = calls().find((call) => call.run);
+    expect(configFrom(apiCall)).toEqual({
+      ...originalConfig,
+      mcp: {
+        ...originalConfig.mcp,
+        helm: {
+          custom: true,
+          type: 'remote',
+          url: helmMcp.url,
+          oauth: false,
+          headers: {
+            'X-Existing': 'yes',
+            Authorization: 'Bearer {env:HELM_MCP_TOKEN}',
+          },
+        },
+      },
+    });
+    expect(configFrom(runCall).mcp.helm.url).toBe(helmMcp.url);
+    const post = calls().find((call) => call.method === 'POST');
+    expect(post.body.permissions).toEqual([{ action: 'other_*', resource: '*', effect: 'deny' }]);
+  });
+
+  it('keeps the original config and warns if inherited opencode config is invalid JSON', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const original = '{invalid';
+    try {
+      const { turn } = go(
+        { helmMcp: { sessionId: 'session', url: 'http://127.0.0.1:4123/mcp', token: 'secret' } },
+        undefined,
+        () => ({ ...process.env, FORCE_COLOR: '0', OPENCODE_CONFIG_CONTENT: original }),
+      );
+      await turn();
+      expect(warn).toHaveBeenCalled();
+      expect(calls().find((call) => call.run).config).toBe(original);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('does not alter inherited environment config when helm MCP is unset', async () => {
+    const config = '{"mcp":{"existing":{"enabled":true}}}';
+    const { turn } = go(
+      {},
+      undefined,
+      () => ({ ...process.env, FORCE_COLOR: '0', OPENCODE_CONFIG_CONTENT: config, HELM_MCP_TOKEN: 'inherited' }),
+    );
+    await turn();
+    expect(calls().find((call) => call.run)).toMatchObject({ config, helmToken: 'inherited' });
   });
 
   it('creates the session with rules for a restricted new chat and keeps the default model', async () => {

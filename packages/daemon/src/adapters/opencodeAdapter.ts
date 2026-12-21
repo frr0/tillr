@@ -20,6 +20,64 @@ export function resolveOpencodeBinary(): string {
 
 type Json = Record<string, any>;
 
+function isConfigObject(value: unknown): value is Json {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function envWithHelmMcp(
+  env: Record<string, string | undefined>,
+  helmMcp: SpawnOptions['helmMcp'],
+): Record<string, string | undefined> {
+  if (!helmMcp) return env;
+
+  let config: Json = {};
+  const content = env.OPENCODE_CONFIG_CONTENT;
+  if (content !== undefined) {
+    try {
+      const parsed: unknown = JSON.parse(content);
+      if (!isConfigObject(parsed)) throw new Error('expected a JSON object');
+      config = parsed;
+    } catch (err) {
+      console.warn('[opencode] could not merge helm MCP config:', (err as Error).message);
+      return env;
+    }
+  }
+
+  const mcp = config.mcp === undefined ? {} : config.mcp;
+  const helm = isConfigObject(mcp) ? (mcp.helm === undefined ? {} : mcp.helm) : undefined;
+  if (!isConfigObject(mcp) || !isConfigObject(helm)) {
+    console.warn('[opencode] could not merge helm MCP config: expected mcp and mcp.helm objects');
+    return env;
+  }
+
+  const headers = helm.headers === undefined ? {} : helm.headers;
+  if (!isConfigObject(headers)) {
+    console.warn('[opencode] could not merge helm MCP config: expected mcp.helm.headers object');
+    return env;
+  }
+
+  return {
+    ...env,
+    HELM_MCP_TOKEN: helmMcp.token,
+    OPENCODE_CONFIG_CONTENT: JSON.stringify({
+      ...config,
+      mcp: {
+        ...mcp,
+        helm: {
+          ...helm,
+          type: 'remote',
+          url: helmMcp.url,
+          oauth: false,
+          headers: {
+            ...headers,
+            Authorization: 'Bearer {env:HELM_MCP_TOKEN}',
+          },
+        },
+      },
+    }),
+  };
+}
+
 function saveImagesToTmp(images: ImageAttachment[]): { dir: string; paths: string[] } {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'shellgui-opencode-'));
   const paths = images.map((img, idx) => {
@@ -257,7 +315,7 @@ export function spawnOpencodeProcess(
             disableSkills: opts.disableSkills,
             enabledMcps: opts.enabledMcps,
             signal: abort.signal,
-            env: getEnv(),
+            env: envWithHelmMcp(getEnv(), opts.helmMcp),
           });
           if (created) {
             sessionId = created;
@@ -289,7 +347,7 @@ export function spawnOpencodeProcess(
       child = spawn(binary, args, {
         cwd: opts.cwd,
         stdio: ['ignore', 'pipe', 'pipe'],
-        env: getEnv(),
+        env: envWithHelmMcp(getEnv(), opts.helmMcp),
       });
     } catch (err) {
       return finish(null, null, err as Error);

@@ -83,10 +83,20 @@ export class CodexAdapter implements AgentAdapter {
     if (opts.model !== undefined) assertSafeArg('model', opts.model);
     if (opts.conversationId !== undefined) assertSafeArg('conversationId', opts.conversationId);
     const imgFlags = imagePaths.flatMap((p) => ['-i', p]);
+    const helmConfigArgs = opts.helmMcp
+      ? [
+          '-c',
+          `mcp_servers.helm.url=${JSON.stringify(opts.helmMcp.url)}`,
+          '-c',
+          `mcp_servers.helm.bearer_token_env_var=${JSON.stringify('HELM_MCP_TOKEN')}`,
+          '-c',
+          `mcp_servers.helm.default_tools_approval_mode=${JSON.stringify('approve')}`,
+        ]
+      : [];
     if (opts.conversationId) {
       const args = ['exec', 'resume', '--json', '--skip-git-repo-check'];
       if (opts.model) args.push('-m', opts.model);
-      args.push(...imgFlags, '--', opts.conversationId);
+      args.push(...imgFlags, ...helmConfigArgs, '--', opts.conversationId);
       return args;
     }
     const sandbox =
@@ -97,7 +107,7 @@ export class CodexAdapter implements AgentAdapter {
           : 'workspace-write';
     const args = ['exec', '--json', '--skip-git-repo-check', '--color', 'never'];
     if (opts.model) args.push('-m', opts.model);
-    args.push('-C', opts.cwd, '-s', sandbox, ...imgFlags, '--');
+    args.push('-C', opts.cwd, '-s', sandbox, ...imgFlags, ...helmConfigArgs, '--');
     return args;
   }
 
@@ -432,7 +442,7 @@ export function spawnCodexProcess(
       child = spawn(binary, args, {
         cwd: opts.cwd,
         stdio: ['pipe', 'pipe', 'pipe'],
-        env: getEnv(),
+        env: opts.helmMcp ? { ...getEnv(), HELM_MCP_TOKEN: opts.helmMcp.token } : getEnv(),
       });
     } catch (err) {
       return finish(null, null, err as Error);

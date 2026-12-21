@@ -42,6 +42,7 @@ export function buildOpencodeRules(input: OpencodeRuleInput): OpencodeRule[] {
   // namespace -> denied. Two servers can share a namespace; the restrictive choice wins.
   const byNs = new Map<string, boolean>();
   for (const name of input.serverNames) {
+    if (name === 'helm') continue;
     const ns = mcpNamespace(name);
     const denied = !enabledNames.has(name);
     byNs.set(ns, (byNs.get(ns) ?? false) || denied);
@@ -65,7 +66,7 @@ export function buildOpencodeRules(input: OpencodeRuleInput): OpencodeRule[] {
 
 /** Removes the rules this module owns from the rules of an existing session, keeping foreign ones. */
 export function stripOwnedRules(existing: OpencodeRule[], serverNames: string[]): OpencodeRule[] {
-  const owned = new Set(serverNames.map((n) => mcpAction(mcpNamespace(n))));
+  const owned = new Set(serverNames.filter((name) => name !== 'helm').map((n) => mcpAction(mcpNamespace(n))));
   return existing.filter((r) => !isSkillRule(r) && !(r.resource === '*' && owned.has(r.action)));
 }
 
