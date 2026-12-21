@@ -4,7 +4,8 @@ import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import type { AgentType } from '@shellgui/shared';
+import type { AgentType, PermissionPolicy } from '@shellgui/shared';
+import { DEFAULT_PERMISSION_POLICY } from '@shellgui/shared';
 import { isAgentType } from './agents.js';
 
 export interface DaemonConfig {
@@ -20,6 +21,7 @@ export interface DaemonConfig {
   obsidianVaultName?: string;
   /** Optional per-provider API keys injected into spawned agent processes. */
   providerKeys?: Partial<Record<AgentType, string>>;
+  permissions?: PermissionPolicy;
 }
 
 export interface LoadConfigOptions {
@@ -71,6 +73,23 @@ function readObsidianConfigOverrides(
     ...(obsidianVaultPath ? { obsidianVaultPath } : {}),
     ...(obsidianVaultName ? { obsidianVaultName } : {}),
   };
+}
+
+function readPermissions(raw: unknown): PermissionPolicy {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return DEFAULT_PERMISSION_POLICY;
+  const preset = (raw as Record<string, unknown>).preset;
+  if (preset !== 'standard' && preset !== 'strict' && preset !== 'bypass') return DEFAULT_PERMISSION_POLICY;
+  const rulesRaw = (raw as Record<string, unknown>).rules;
+  if (rulesRaw === undefined) return { preset };
+  if (!Array.isArray(rulesRaw)) return DEFAULT_PERMISSION_POLICY;
+  const effects = new Set(['allow', 'ask', 'deny', 'allow_session']);
+  const valid = rulesRaw.every((rule) => {
+    if (!rule || typeof rule !== 'object' || Array.isArray(rule)) return false;
+    const r = rule as Record<string, unknown>;
+    if (typeof r.effect !== 'string' || !effects.has(r.effect)) return false;
+    return ['tool', 'path', 'command', 'network', 'reason'].every((key) => r[key] === undefined || typeof r[key] === 'string');
+  });
+  return valid ? { preset, rules: rulesRaw as PermissionPolicy['rules'] } : DEFAULT_PERMISSION_POLICY;
 }
 
 function readProviderKeys(raw: unknown): Partial<Record<AgentType, string>> | undefined {
@@ -132,6 +151,7 @@ export async function loadOrCreateConfigWithStatus(
             : {}),
           ...readObsidianConfigOverrides(parsed),
           ...(providerKeys ? { providerKeys } : {}),
+          permissions: readPermissions(parsed.permissions),
         },
         created: false,
         configPath,

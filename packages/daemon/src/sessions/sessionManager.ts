@@ -24,6 +24,8 @@ import type { HelmMcpHost } from '../helmMcp/host.js';
 import { validateProjectCwd } from '../projects.js';
 import type { TurnStore } from '../turnStore.js';
 import type { HarnessEventLog } from '../harnessLog.js';
+import type { DaemonConfig } from '../config.js';
+import { DEFAULT_PERMISSION_POLICY } from '@shellgui/shared';
 
 const MAX_PENDING_LOG_EVENTS = 5000;
 
@@ -97,7 +99,8 @@ export interface SessionManagerOptions {
   /** Optional: remembers the conversations Helm started or resumed, to tell them from automated ones. */
   helmChats?: Pick<HelmChatRegistry, 'add' | 'snapshot'>;
   /** Optional: daemon-hosted `helm` MCP server, injected into Claude sessions. */
-  helmMcp?: Pick<HelmMcpHost, 'registerSession' | 'unregisterSession' | 'cancelPending'>;
+  helmMcp?: Pick<HelmMcpHost, 'registerSession' | 'unregisterSession' | 'cancelPending' | 'hookUrl'>;
+  permissions?: DaemonConfig['permissions'];
 }
 
 export class SessionNotFoundError extends Error {
@@ -140,7 +143,8 @@ export class SessionManager {
   private readonly chromeStore?: Pick<ChromeChatStore, 'has' | 'set'>;
   private readonly turnStore?: Pick<TurnStore, 'list' | 'update'>;
   private readonly harnessLog?: Pick<HarnessEventLog, 'append'>;
-  private readonly helmMcp?: Pick<HelmMcpHost, 'registerSession' | 'unregisterSession' | 'cancelPending'>;
+  private readonly helmMcp?: Pick<HelmMcpHost, 'registerSession' | 'unregisterSession' | 'cancelPending' | 'hookUrl'>;
+  private readonly permissions: DaemonConfig['permissions'];
   /** Events seen before the conversation id is known, per session, logged once it is. */
   private readonly pendingLog = new WeakMap<ManagedSession, { event: StreamEventPayload; ts: number }[]>();
   /** Interrupted turns by agent + conversation id, until a new turn starts. */
@@ -165,6 +169,7 @@ export class SessionManager {
     this.turnStore = options.turnStore;
     this.harnessLog = options.harnessLog;
     this.helmMcp = options.helmMcp;
+    this.permissions = options.permissions ?? DEFAULT_PERMISSION_POLICY;
     this.storeReady = this.loadTurnStore();
     this.helmChats = options.helmChats;
     this.pruneTimer = setInterval(() => this.pruneIdleSessions(), 10 * 60 * 1000);
@@ -412,7 +417,24 @@ export class SessionManager {
       enabledMcps: session.enabledMcps,
       helmMcp:
         ['claude', 'codex', 'opencode', 'agy'].includes(session.agent) && this.helmMcp
-          ? { sessionId: session.sessionId, ...this.helmMcp.registerSession(session.sessionId) }
+          ? (() => {
+              const policy = session.agent === 'claude'
+                ? session.permissionMode === 'bypassPermissions'
+                  ? { preset: 'bypass' as const }
+                  : this.permissions ?? DEFAULT_PERMISSION_POLICY
+                : undefined;
+              const registration = this.helmMcp.registerSession(
+                session.sessionId,
+                session.agent === 'claude' ? { policy, workspace: session.cwd } : undefined,
+              );
+              return {
+                sessionId: session.sessionId,
+                ...registration,
+                ...(session.agent === 'claude'
+                  ? { hookUrl: this.helmMcp.hookUrl }
+                  : {}),
+              };
+            })()
           : undefined,
     });
     session.process = proc;

@@ -18,6 +18,11 @@ export class ClaudeAdapter implements AgentAdapter {
   ) {}
 
   buildArgs(opts: SpawnOptions): string[] {
+    const permissionMode = opts.permissionMode === 'bypassPermissions'
+      ? 'bypassPermissions'
+      : opts.permissionMode === 'plan'
+        ? 'plan'
+        : 'default';
     const args = [
       '--print',
       '--input-format',
@@ -27,7 +32,7 @@ export class ClaudeAdapter implements AgentAdapter {
       '--include-partial-messages',
       '--verbose',
       '--permission-mode',
-      opts.permissionMode ?? 'auto',
+      permissionMode,
     ];
     if (opts.conversationId) {
       args.push('--resume', opts.conversationId);
@@ -44,11 +49,14 @@ export class ClaudeAdapter implements AgentAdapter {
     }
     if (opts.safeMode) {
       args.push('--safe-mode');
+      if (opts.helmMcp?.hookUrl) {
+        args.push('--settings', buildClaudeSessionSettings(undefined, undefined, opts.helmMcp.hookUrl));
+      }
     } else {
       if (opts.disableSkills) {
         args.push('--disable-slash-commands');
       }
-      args.push('--settings', buildClaudeSessionSettings(opts.enabledMcps));
+      args.push('--settings', buildClaudeSessionSettings(opts.enabledMcps, undefined, opts.helmMcp?.hookUrl));
       if (opts.enabledMcps && !opts.enabledMcps.includes(CLAUDE_AI_CONNECTORS_ID)) {
         args.push('--strict-mcp-config');
         if (opts.enabledMcps.length > 0) {
@@ -60,9 +68,10 @@ export class ClaudeAdapter implements AgentAdapter {
       }
     }
     if (opts.helmMcp) {
-      // Injected regardless of safeMode/enabledMcps; --allowedTools keeps -p mode from denying the tools.
+      // Injected regardless of safeMode/enabledMcps; keep Claude on Helm's approval tool.
       args.push('--mcp-config', helmMcpConfigPath(opts.helmMcp.sessionId));
       args.push('--allowedTools', 'mcp__helm');
+      args.push('--permission-prompt-tool', 'mcp__helm__approve');
     }
     return args;
   }
@@ -76,7 +85,10 @@ export class ClaudeAdapter implements AgentAdapter {
       this.buildArgs(opts),
       opts.cwd,
       'claude',
-      this.getEnv,
+      () => ({
+        ...this.getEnv(),
+        ...(opts.helmMcp ? { HELM_HOOK_TOKEN: opts.helmMcp.token } : {}),
+      }),
     );
   }
 }

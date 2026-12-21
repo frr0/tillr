@@ -146,6 +146,7 @@ export type StreamEventPayload =
   | { type: 'queue_updated'; queue: QueuedMessage[] }
   /** Full list, replacing the previous one. An empty list clears it. */
   | { type: 'subagents_updated'; subagents: SubagentInfo[] }
+  | { type: 'permission_decided'; tool: string; effect: 'allow' | 'ask' | 'deny'; reason: string; source: 'policy' | 'user' | 'fallback' }
   /** The agent asked Helm (via the `helm` MCP server) for approval before an action. */
   | { type: 'approval_requested'; requestId: string; action: string; details?: string }
   /** The agent asked the user a question via the `helm` MCP server. */

@@ -64,6 +64,7 @@ function connectorsEnabled(settings: Record<string, unknown>): boolean {
 export function buildClaudeSessionSettings(
   enabledMcps?: string[],
   homeDir: string = os.homedir(),
+  helmHookUrl?: string,
 ): string {
   const settings = readJsonSync(claudeSettingsPath(homeDir));
   const connectors = enabledMcps
@@ -78,6 +79,22 @@ export function buildClaudeSessionSettings(
     out.deniedMcpServers = listClaudeMcpsSync(homeDir)
       .filter((mcp) => !enabledMcps.includes(mcp.id))
       .map((mcp) => ({ serverName: mcp.id }));
+  }
+  if (helmHookUrl) {
+    out.hooks = {
+      PreToolUse: [{
+        matcher: '*',
+        hooks: [{
+          type: 'http',
+          url: helmHookUrl,
+          timeout: 30,
+          onFailure: 'block',
+          headers: { Authorization: 'Bearer $HELM_HOOK_TOKEN' },
+          allowedEnvVars: ['HELM_HOOK_TOKEN'],
+        }],
+      }],
+    };
+    out.httpHookAllowedEnvVars = ['HELM_HOOK_TOKEN'];
   }
   return JSON.stringify(out);
 }

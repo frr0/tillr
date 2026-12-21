@@ -78,7 +78,7 @@ describe('AgentAdapter argument building', () => {
       '--include-partial-messages',
       '--verbose',
       '--permission-mode',
-      'auto',
+      'default',
       '--settings',
       expect.any(String),
     ]);

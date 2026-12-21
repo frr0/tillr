@@ -82,13 +82,78 @@ describe('HelmMcpHost', () => {
     const { url, token } = c.host.registerSession('s1');
     const client = await connect(url, token);
     const tools = (await client.listTools()).tools.map((t) => t.name).sort();
-    expect(tools).toEqual(['ask_user', 'checkpoint', 'delegate', 'request_approval']);
+    expect(tools).toEqual(['approve', 'ask_user', 'checkpoint', 'delegate', 'request_approval']);
     const cp = await client.callTool({ name: 'checkpoint', arguments: {} });
     expect(cp.isError).toBe(true);
     expect(text(cp)).toContain('phase 3');
     const dg = await client.callTool({ name: 'delegate', arguments: { agent: 'a', task: 't' } });
     expect(text(dg)).toContain('phase 6');
     await client.close();
+  });
+
+  it('approve returns text-only allow/deny JSON and fallback-denies ask', async () => {
+    const { url, token } = c.host.registerSession('s1', {
+      policy: { preset: 'standard' },
+      workspace: '/tmp/workspace',
+    });
+    const client = await connect(url, token);
+
+    const allow = await client.callTool({
+      name: 'approve',
+      arguments: { tool_name: 'Read', input: { file_path: '/tmp/workspace/read.txt' } },
+    });
+    expect(text(allow)).toBe('{"behavior":"allow","updatedInput":{"file_path":"/tmp/workspace/read.txt"}}');
+    expect('structuredContent' in allow).toBe(false);
+
+    const deny = await client.callTool({
+      name: 'approve',
+      arguments: { tool_name: 'Read', input: { file_path: '/tmp/workspace/.env' } },
+    });
+    expect(JSON.parse(text(deny))).toMatchObject({ behavior: 'deny', message: expect.any(String) });
+
+    const ask = await client.callTool({
+      name: 'approve',
+      arguments: { tool_name: 'Bash', input: { command: 'git push origin main' } },
+    });
+    const askJson = JSON.parse(text(ask));
+    expect(askJson.behavior).toBe('deny');
+    expect(askJson.message).toContain('Interactive approvals are not available yet');
+    expect(c.events).toContainEqual(expect.objectContaining({
+      sessionId: 's1',
+      event: expect.objectContaining({ type: 'permission_decided', effect: 'deny', source: 'fallback' }),
+    }));
+    await client.close();
+  });
+
+  it('authenticates hook route and returns allow, deny, and ask decisions', async () => {
+    const { token } = c.host.registerSession('s1', {
+      policy: { preset: 'standard' },
+      workspace: '/tmp/workspace',
+    });
+    const post = (auth: string | undefined, body: unknown) =>
+      fetch(c.host.hookUrl, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', ...(auth ? { authorization: auth } : {}) },
+        body: JSON.stringify(body),
+      });
+    expect((await post(undefined, {})).status).toBe(401);
+    expect((await post('Bearer nope', {})).status).toBe(401);
+
+    const allow = await post(`Bearer ${token}`, {
+      tool_name: 'Read', tool_input: { file_path: '/tmp/workspace/read.txt' }, cwd: '/tmp/workspace',
+    });
+    expect(allow.status).toBe(200);
+    expect((await allow.json()).hookSpecificOutput.permissionDecision).toBe('allow');
+
+    const deny = await post(`Bearer ${token}`, {
+      tool_name: 'Read', tool_input: { file_path: '/tmp/workspace/.env' }, cwd: '/tmp/workspace',
+    });
+    expect((await deny.json()).hookSpecificOutput.permissionDecision).toBe('deny');
+
+    const ask = await post(`Bearer ${token}`, {
+      tool_name: 'Bash', tool_input: { command: 'git push origin main' }, cwd: '/tmp/workspace',
+    });
+    expect((await ask.json()).hookSpecificOutput.permissionDecision).toBe('ask');
   });
 
   it('round-trips request_approval through the registry', async () => {
@@ -172,6 +237,20 @@ describe('HelmMcpHost', () => {
     expect(() => idle.url).toThrow(/not started/);
   });
 
+  it('clears policy and grants on unregister', async () => {
+    c.host.registerSession('s1', { policy: { preset: 'bypass' }, workspace: '/tmp/workspace' });
+    c.host.unregisterSession('s1');
+    c.host.registerSession('s1', { policy: { preset: 'standard' }, workspace: '/tmp/workspace' });
+    const { url, token } = c.host.registerSession('s1');
+    const client = await connect(url, token);
+    const deny = await client.callTool({
+      name: 'approve',
+      arguments: { tool_name: 'Read', input: { file_path: '/tmp/workspace/.env' } },
+    });
+    expect(JSON.parse(text(deny)).behavior).toBe('deny');
+    await client.close();
+  });
+
   it('cancels pending requests on unregister', async () => {
     const { url, token } = c.host.registerSession('s1');
     const client = await connect(url, token);
@@ -243,6 +322,8 @@ describe('ClaudeAdapter helm MCP injection', () => {
       helmMcpConfigPath('sess-1'),
       '--allowedTools',
       'mcp__helm',
+      '--permission-prompt-tool',
+      'mcp__helm__approve',
     ]);
   });
 
