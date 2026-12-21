@@ -130,6 +130,91 @@ describe('native agent over HTTP', () => {
     unsub();
   });
 
+  describe('native config endpoint', () => {
+    const put = (payload: unknown) =>
+      app.inject({ method: 'PUT', url: '/api/native/config', headers: auth, payload: payload as object });
+
+    it('returns defaults without any key', async () => {
+      const res = await app.inject({ method: 'GET', url: '/api/native/config', headers: auth });
+      expect(res.statusCode).toBe(200);
+      expect(res.json()).toEqual({ billingMode: 'api-key' });
+      expect(res.body).not.toContain('sk-native-test-123456');
+    });
+
+    it('requires auth', async () => {
+      expect((await app.inject({ method: 'GET', url: '/api/native/config' })).statusCode).toBe(401);
+    });
+
+    it('persists updates atomically, updates live config, clears with null, and leaks no key', async () => {
+      const res = await put({
+        billingMode: 'local',
+        baseUrl: 'https://api.example.com/v1',
+        model: 'gpt-x',
+        localBaseUrl: 'http://localhost:11434/v1',
+        localModel: 'llama3:8b',
+      });
+      expect(res.statusCode).toBe(200);
+      expect(res.json()).toEqual({
+        billingMode: 'local',
+        baseUrl: 'https://api.example.com/v1',
+        model: 'gpt-x',
+        localBaseUrl: 'http://localhost:11434/v1',
+        localModel: 'llama3:8b',
+      });
+      expect(res.body).not.toContain('sk-native-test-123456');
+      expect(config.native?.localModel).toBe('llama3:8b');
+      const onDisk = JSON.parse(await fs.readFile(path.join(tmpDir, 'config.json'), 'utf8'));
+      expect(onDisk.native).toMatchObject({ billingMode: 'local', model: 'gpt-x' });
+
+      const cleared = await put({ model: null, localModel: '' });
+      expect(cleared.statusCode).toBe(200);
+      expect(cleared.json()).toEqual({
+        billingMode: 'local',
+        baseUrl: 'https://api.example.com/v1',
+        localBaseUrl: 'http://localhost:11434/v1',
+      });
+      expect(config.native?.model).toBeUndefined();
+    });
+
+    it('rejects invalid input with 400 and leaves config untouched', async () => {
+      for (const payload of [
+        { baseUrl: 'ftp://x.example/v1' },
+        { localBaseUrl: 'not a url' },
+        { model: '--flag' },
+        { localModel: 'bad model' },
+        { billingMode: 'oauth' },
+        { apiKey: 'sk-leak' },
+        [],
+      ]) {
+        expect((await put(payload)).statusCode).toBe(400);
+      }
+      expect(config.native).toBeUndefined();
+    });
+
+    it('forwards billingMode to model listing, validates it, and caches per mode', async () => {
+      const seen: Array<string | undefined> = [];
+      const native2 = new NativeAdapter(() => config, () => undefined, (r) => ({
+        ...fakeProvider(),
+        listModels: async () => {
+          seen.push(r.billingMode);
+          return [`m-${r.billingMode}`];
+        },
+      }));
+      const svc = new ModelService(createDefaultModelFetchers(undefined, (m) => native2.listModels(m)));
+      expect((await svc.getModels('native', { billingMode: 'local' })).models[0]?.value).toBe('m-local');
+      expect((await svc.getModels('native', { billingMode: 'api-key' })).models[0]?.value).toBe('m-api-key');
+      await svc.getModels('native', { billingMode: 'local' });
+      expect(seen).toEqual(['local', 'api-key']);
+
+      const ok = await app.inject({ method: 'GET', url: '/api/models?agent=native&billingMode=local', headers: auth });
+      expect(ok.statusCode).toBe(200);
+      const bad = await app.inject({ method: 'GET', url: '/api/models?agent=native&billingMode=oauth', headers: auth });
+      expect(bad.statusCode).toBe(400);
+      const wrongAgent = await app.inject({ method: 'GET', url: '/api/models?agent=claude&billingMode=local', headers: auth });
+      expect(wrongAgent.statusCode).toBe(400);
+    });
+  });
+
   it('returns no extensions for native and refuses to toggle them', async () => {
     const list = await app.inject({ method: 'GET', url: '/api/extensions?agent=native', headers: auth });
     expect(list.statusCode).toBe(200);

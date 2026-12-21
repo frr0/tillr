@@ -8,6 +8,24 @@ export type NativeBillingMode = 'api-key' | 'local';
 
 export const NATIVE_BILLING_MODES: readonly NativeBillingMode[] = ['api-key', 'local'];
 
+/** Effective native agent settings. Never carries the API key. */
+export interface NativeConfigInfo {
+  billingMode: NativeBillingMode;
+  baseUrl?: string;
+  model?: string;
+  localBaseUrl?: string;
+  localModel?: string;
+}
+
+/** Partial update; `null` clears an optional field back to its default. */
+export interface UpdateNativeConfigRequest {
+  billingMode?: NativeBillingMode;
+  baseUrl?: string | null;
+  model?: string | null;
+  localBaseUrl?: string | null;
+  localModel?: string | null;
+}
+
 export type ProviderKeySource = 'config' | 'env' | 'none';
 
 export interface ProviderKeyInfo {

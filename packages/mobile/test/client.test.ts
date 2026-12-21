@@ -89,6 +89,26 @@ describe('ShellGuiClient', () => {
     expect(fetchMock.mock.calls[3][1].body).toBe(JSON.stringify({ enabled: true }));
   });
 
+  it('calls the native config and billing-mode model endpoints', async () => {
+    const fetchMock = vi.fn().mockResolvedValue({ ok: true, json: async () => ({}) });
+    const client = new ShellGuiClient(
+      { host: '100.64.0.12', port: 7890, token: 'tok-xyz' },
+      { fetchImpl: fetchMock as unknown as typeof fetch },
+    );
+    await client.getNativeConfig();
+    await client.updateNativeConfig({ billingMode: 'local', localModel: null });
+    await client.listModels('native', { billingMode: 'local' });
+    await client.listModels('claude');
+    const base = 'http://100.64.0.12:7890';
+    expect(fetchMock.mock.calls.map((c) => [c[0], c[1].method])).toEqual([
+      [`${base}/api/native/config`, undefined],
+      [`${base}/api/native/config`, 'PUT'],
+      [`${base}/api/models?agent=native&billingMode=local`, undefined],
+      [`${base}/api/models?agent=claude`, undefined],
+    ]);
+    expect(fetchMock.mock.calls[1][1].body).toBe(JSON.stringify({ billingMode: 'local', localModel: null }));
+  });
+
   it('posts an MCP request resolution to the session request endpoint', async () => {
     const fetchMock = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ ok: true }) });
     const client = new ShellGuiClient(
