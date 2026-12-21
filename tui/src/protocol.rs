@@ -222,6 +222,48 @@ pub enum StreamEventPayload {
         reason: InterruptionReason,
         at: String,
     },
+    /// A checkpoint rewind happened (possibly started by another client).
+    #[serde(rename = "rewound", rename_all = "camelCase")]
+    Rewound {
+        seq: u64,
+        #[serde(default)]
+        conversation_rewound: bool,
+    },
+}
+
+/// One restorable turn, as listed by `GET /api/sessions/:id/checkpoints`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Checkpoint {
+    pub seq: u64,
+    #[serde(default)]
+    pub created_at: String,
+    #[serde(default)]
+    pub label: Option<String>,
+    #[serde(default)]
+    pub files_changed: Option<Vec<String>>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct CheckpointsResponse {
+    #[serde(default)]
+    pub checkpoints: Vec<Checkpoint>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct RewindRequest {
+    pub seq: u64,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RewindResponse {
+    #[serde(default)]
+    pub restored_files: Vec<String>,
+    #[serde(default)]
+    pub conversation_rewound: bool,
+    #[serde(default)]
+    pub prompt: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -368,6 +410,9 @@ pub struct CreateSessionRequest {
     pub chrome: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub enabled_mcps: Option<Vec<String>>,
+    /// Run the session in an isolated git worktree (new chats only).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub worktree: Option<bool>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -395,6 +440,10 @@ pub struct CreateSessionResponse {
     pub safe_mode: Option<bool>,
     #[serde(default)]
     pub enabled_mcps: Option<Vec<String>>,
+    #[serde(default)]
+    pub worktree_path: Option<String>,
+    #[serde(default)]
+    pub worktree_branch: Option<String>,
     #[serde(default)]
     pub queued_messages: Vec<QueuedMessageItem>,
     #[serde(default)]

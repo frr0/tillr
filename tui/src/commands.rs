@@ -23,9 +23,10 @@ pub enum HelmCommand {
     Settings,
     Queue,
     Resume,
+    Rewind,
 }
 
-pub const HELM_COMMANDS: [(&str, &str, HelmCommand); 17] = [
+pub const HELM_COMMANDS: [(&str, &str, HelmCommand); 18] = [
     ("model", "Change model", HelmCommand::Model),
     (
         "sub",
@@ -74,6 +75,11 @@ pub const HELM_COMMANDS: [(&str, &str, HelmCommand); 17] = [
         "resume",
         "Continue an interrupted turn",
         HelmCommand::Resume,
+    ),
+    (
+        "rewind",
+        "Rewind files (and chat) to an earlier turn",
+        HelmCommand::Rewind,
     ),
 ];
 

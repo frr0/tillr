@@ -62,6 +62,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
             Modal::Help => draw_help_modal(frame),
             Modal::Handoff(ref m) => draw_handoff_modal(frame, m),
             Modal::Input(ref m) => draw_input_modal(frame, m),
+            Modal::Rewind(ref m) => draw_rewind_modal(frame, m),
         };
         app.layout.modal = Some(modal_rect);
     }
@@ -95,6 +96,8 @@ struct HeaderInfo {
     agent: Option<AgentType>,
     model: String,
     chrome: bool,
+    /// Branch of the session's isolated worktree.
+    branch: Option<String>,
 }
 
 /// Fits folder and title into `avail` columns: the title is cut first,
@@ -125,6 +128,13 @@ fn header_line(info: &HeaderInfo, width: usize) -> Line<'static> {
         right.push(Span::styled(
             "● offline",
             Style::default().fg(theme::RED).add_modifier(Modifier::BOLD),
+        ));
+    }
+    if let Some(branch) = &info.branch {
+        right.push(Span::raw(" "));
+        right.push(Span::styled(
+            format!("⎇ {branch}"),
+            Style::default().fg(theme::EMERALD_SOFT),
         ));
     }
     if let Some(agent) = info.agent {
@@ -203,6 +213,10 @@ fn draw_top_bar(frame: &mut Frame, app: &App, area: Rect) {
         agent,
         model,
         chrome,
+        branch: app
+            .active_session
+            .as_ref()
+            .and_then(|s| s.worktree_branch.clone()),
     };
     let p = Paragraph::new(header_line(&info, area.width as usize)).block(
         Block::default()
@@ -443,6 +457,8 @@ struct ChatView<'a> {
     cursor: Option<&'a ItemKey>,
     running: bool,
     spinner: usize,
+    /// Message id -> checkpoint seq of the user turns that can be rewound.
+    checkpoints: &'a std::collections::HashMap<String, u64>,
 }
 
 /// Splits a trailing `[Error: ...]` marker off a reply text.
@@ -516,6 +532,14 @@ fn build_chat_lines(v: &ChatView) -> (Vec<Line<'static>>, Option<usize>) {
                         Style::default()
                             .fg(theme::ACCENT)
                             .add_modifier(Modifier::BOLD),
+                    ),
+                    Span::styled(
+                        if v.checkpoints.contains_key(&msg.id) {
+                            " ↺"
+                        } else {
+                            ""
+                        },
+                        Style::default().fg(theme::TEXT_DIM),
                     ),
                 ]));
                 if let Some(ref imgs) = msg.images
@@ -870,6 +894,7 @@ fn draw_messages(frame: &mut Frame, app: &mut App, area: Rect) {
             .as_ref()
             .is_some_and(|s| s.status == SessionStatus::Running),
         spinner: app.spinner_tick,
+        checkpoints: &app.msg_checkpoint,
     };
     let (lines, selected_line) = build_chat_lines(&view);
     let reveal = std::mem::take(&mut app.reveal_item_cursor);
@@ -1826,6 +1851,77 @@ fn draw_handoff_modal(frame: &mut Frame, m: &crate::handoff::HandoffModal) -> Re
     area
 }
 
+fn draw_rewind_modal(frame: &mut Frame, m: &crate::app::RewindModal) -> Rect {
+    let screen = frame.area();
+    let width = 64
+        .min(screen.width.saturating_sub(2))
+        .max(20)
+        .min(screen.width);
+    let inner_w = width.saturating_sub(4) as usize;
+    let muted = Style::default().fg(theme::TEXT_MUTED);
+    let mut lines: Vec<Line> = vec![Line::from(Span::styled(
+        "Files to restore",
+        Style::default()
+            .fg(theme::ACCENT)
+            .add_modifier(Modifier::BOLD),
+    ))];
+    if m.files.is_empty() {
+        lines.push(Line::from(Span::styled(
+            "No changed files reported.",
+            muted,
+        )));
+    } else {
+        for f in m.files.iter().take(6) {
+            lines.push(Line::from(Span::styled(
+                format!("  {}", cut_start(f, inner_w.saturating_sub(2))),
+                muted,
+            )));
+        }
+        if m.files.len() > 6 {
+            lines.push(Line::from(Span::styled(
+                format!("  … and {} more", m.files.len() - 6),
+                muted,
+            )));
+        }
+    }
+    lines.push(Line::from(Span::styled(
+        if m.conversation_rewound {
+            "Conversation: rewound too"
+        } else {
+            "Files only — the conversation continues"
+        },
+        Style::default().fg(theme::TEXT_BODY),
+    )));
+    lines.push(Line::from(Span::styled(
+        "A safety snapshot is taken first.",
+        Style::default().fg(theme::TEXT_DIM),
+    )));
+    lines.push(Line::from(Span::styled(
+        "y/Enter Rewind · n/Esc Cancel",
+        Style::default().fg(theme::TEXT_DIM),
+    )));
+    let height = ((lines.len() + 2) as u16)
+        .min(screen.height.saturating_sub(2))
+        .max(5)
+        .min(screen.height);
+    let area = Rect {
+        x: screen.x + screen.width.saturating_sub(width) / 2,
+        y: screen.y + screen.height.saturating_sub(height) / 2,
+        width,
+        height,
+    };
+    frame.render_widget(Clear, area);
+    let block = Block::default()
+        .title(format!(" Rewind to this turn? (#{}) ", m.seq))
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(theme::ACCENT))
+        .style(Style::default().bg(theme::BG_SURFACE).fg(theme::TEXT_BODY));
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    frame.render_widget(Paragraph::new(lines), inner);
+    area
+}
+
 fn draw_system_modal(frame: &mut Frame, app: &App) -> Rect {
     let area = centered_rect(65, 65, frame.area());
     frame.render_widget(Clear, area);
@@ -2154,6 +2250,7 @@ mod tests {
             agent: Some(AgentType::Claude),
             model: "Opus 5.5".into(),
             chrome: false,
+            branch: None,
         }
     }
 
@@ -2484,6 +2581,7 @@ mod tests {
             cursor: None,
             running: false,
             spinner: 0,
+            checkpoints: &std::collections::HashMap::new(),
         };
         let rows = render_chat(&view, 78, 12);
         assert_eq!(rows[0], "  ◆ Claude");
@@ -2514,6 +2612,7 @@ mod tests {
             cursor: Some(&key),
             running: false,
             spinner: 0,
+            checkpoints: &std::collections::HashMap::new(),
         };
         let (lines, selected) = build_chat_lines(&view);
         assert_eq!(selected, Some(3));
@@ -2545,6 +2644,7 @@ mod tests {
             cursor: None,
             running: true,
             spinner: 2,
+            checkpoints: &std::collections::HashMap::new(),
         };
         let rows = render_chat(&view, 78, 12);
         assert!(
@@ -2573,6 +2673,7 @@ mod tests {
             cursor: None,
             running: false,
             spinner: 0,
+            checkpoints: &std::collections::HashMap::new(),
         };
         let rows = render_chat(&view, 78, 6);
         assert_eq!(rows[1], "    ✗ Error");
@@ -2594,6 +2695,7 @@ mod tests {
             cursor: None,
             running: false,
             spinner: 0,
+            checkpoints: &std::collections::HashMap::new(),
         };
         let (lines, _) = build_chat_lines(&view);
         assert!(
@@ -2601,5 +2703,49 @@ mod tests {
                 .iter()
                 .any(|l| l.spans.iter().any(|s| s.content.contains('─')))
         );
+    }
+    #[test]
+    fn user_turn_with_checkpoint_gets_rewind_marker_and_header_shows_branch() {
+        let user = |id: &str| ChatMessage {
+            id: id.into(),
+            role: MessageRole::User,
+            text: "hello".into(),
+            images: None,
+            thinking: None,
+            tool_calls: None,
+            question_options: None,
+            usage: None,
+            created_at: String::new(),
+        };
+        let msgs = vec![user("u1"), user("u2")];
+        let toggled = HashSet::new();
+        let cps = std::collections::HashMap::from([("u1".to_string(), 4u64)]);
+        let view = ChatView {
+            messages: &msgs,
+            agent: AgentType::Claude,
+            width: 78,
+            show_all: false,
+            toggled: &toggled,
+            cursor: None,
+            running: false,
+            spinner: 0,
+            checkpoints: &cps,
+        };
+        let (lines, _) = build_chat_lines(&view);
+        let text: Vec<String> = lines
+            .iter()
+            .map(|l| l.spans.iter().map(|s| s.content.as_ref()).collect())
+            .collect();
+        assert_eq!(text.iter().filter(|l| l.ends_with("You ↺")).count(), 1);
+        assert_eq!(text.iter().filter(|l| l.ends_with("You")).count(), 1);
+
+        let mut info = header(true, "t");
+        info.branch = Some("helm/ab12cd".into());
+        let line: String = header_line(&info, 100)
+            .spans
+            .iter()
+            .map(|s| s.content.as_ref())
+            .collect();
+        assert!(line.contains("⎇ helm/ab12cd"));
     }
 }
