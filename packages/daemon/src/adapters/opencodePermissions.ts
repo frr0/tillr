@@ -383,7 +383,13 @@ export async function prepareOpencodeSession(input: PrepareSessionInput): Promis
   ];
   const metadataSame = Array.isArray(stored) ? sameRules(stored, policyRules) : policyRules.length === 0;
   if (!sameRules(existing, next) || !metadataSame) {
-    await opencodeApi(binary, cwd, 'PATCH', sessionPath, { permissions: next, ...(input.permissionPolicy || Array.isArray(stored) ? { metadata } : {}) }, signal, env, server);
+    // Preserve unrelated metadata keys in case PATCH replaces the whole object instead of merging.
+    const currentMetadata = session?.data?.metadata;
+    const mergedMetadata = {
+      ...(currentMetadata && typeof currentMetadata === 'object' && !Array.isArray(currentMetadata) ? currentMetadata : {}),
+      ...metadata,
+    };
+    await opencodeApi(binary, cwd, 'PATCH', sessionPath, { permissions: next, ...(input.permissionPolicy || Array.isArray(stored) ? { metadata: mergedMetadata } : {}) }, signal, env, server);
   }
   return undefined;
 }
