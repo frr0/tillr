@@ -16,6 +16,8 @@ fn info(label: impl Into<String>, value: impl Into<String>) -> PopupItem {
 fn submenu(label: &str, value: Option<String>, children: Vec<PopupItem>) -> PopupItem {
     PopupItem {
         label: label.to_string(),
+        search: None,
+        hidden_unfiltered: false,
         value,
         kind: ItemKind::Submenu(children),
     }

@@ -1717,22 +1717,28 @@ impl App {
     /// Recent conversations, those in the current folder first.
     pub fn open_chats_popup(&mut self) {
         let cwd = self.active_cwd();
-        let visible: Vec<&ConversationSummary> = self
+        let (here, other): (Vec<&ConversationSummary>, Vec<&ConversationSummary>) = self
             .conversations
             .iter()
-            .filter(|c| !self.is_hidden_automated(c))
-            .collect();
-        let (here, other): (Vec<_>, Vec<_>) = visible
-            .into_iter()
             .partition(|c| is_same_or_subpath(&c.cwd, &cwd));
+        // All chats stay searchable; only the rendered rows are capped by the popup.
         let items: Vec<PopupItem> = here
             .into_iter()
             .chain(other)
-            .take(Self::CHATS_POPUP_LIMIT)
             .map(|c| {
                 let folder = c.cwd.rsplit('/').find(|p| !p.is_empty()).unwrap_or("");
-                PopupItem::action(c.title.clone(), c.id.clone())
+                let label = if c.running {
+                    format!("● {}", c.title)
+                } else {
+                    c.title.clone()
+                };
+                let mut item = PopupItem::action(label, c.id.clone())
                     .with_value(format!("{} · {folder}", c.agent.label()))
+                    .with_search(c.cwd.clone());
+                if self.is_hidden_automated(c) {
+                    item = item.hidden_unless_filtered();
+                }
+                item
             })
             .collect();
         if items.is_empty() {
@@ -2180,8 +2186,6 @@ impl App {
             },
         }
     }
-
-    const CHATS_POPUP_LIMIT: usize = 50;
 
     fn run_popup_action(&mut self, kind: PopupKind, id: &str) {
         match kind {
@@ -3965,6 +3969,8 @@ fn toggle_mcp_id(
 fn toggle_item(label: &str, id: &str, on: bool) -> PopupItem {
     PopupItem {
         label: label.to_string(),
+        search: None,
+        hidden_unfiltered: false,
         value: None,
         kind: ItemKind::Toggle {
             id: id.to_string(),
@@ -3985,6 +3991,8 @@ fn current_marker(item: PopupItem, active: bool) -> PopupItem {
 fn submenu_item(label: &str, value: String, children: Vec<PopupItem>) -> PopupItem {
     PopupItem {
         label: label.to_string(),
+        search: None,
+        hidden_unfiltered: false,
         value: Some(value),
         kind: ItemKind::Submenu(children),
     }
@@ -6243,7 +6251,21 @@ mod tests {
             .iter()
             .map(|i| i.label.clone())
             .collect();
-        assert_eq!(labels, ["Probe a", "Probe c"]);
+        assert_eq!(labels, ["Probe a", "● Probe c"]);
+    }
+
+    #[test]
+    fn filter_reaches_automated_chats_and_matches_the_full_cwd() {
+        let mut app = mk_app_with_cwd("", None);
+        let mut b = sample_conv("b", "Probe b", "/tmp/cap");
+        b.automated = true;
+        app.conversations = vec![sample_conv("a", "Other", "/srv/x"), b];
+        app.open_chats_popup();
+        assert_eq!(chats_popup(&app).visible_items().len(), 1);
+        type_text(&mut app, "probe");
+        assert_eq!(chats_popup(&app).visible_items().len(), 1);
+        type_text(&mut app, "x");
+        assert_eq!(chats_popup(&app).visible_items().len(), 0);
     }
 
     #[test]

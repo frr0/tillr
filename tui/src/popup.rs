@@ -19,6 +19,10 @@ pub struct PopupItem {
     /// Optional right-hand value.
     pub value: Option<String>,
     pub kind: ItemKind,
+    /// Extra text matched by the filter but not displayed.
+    pub search: Option<String>,
+    /// Only listed once a filter is typed (reachable by search, not by scrolling).
+    pub hidden_unfiltered: bool,
 }
 
 impl PopupItem {
@@ -27,7 +31,19 @@ impl PopupItem {
             label: label.into(),
             value: None,
             kind: ItemKind::Action(id.into()),
+            search: None,
+            hidden_unfiltered: false,
         }
+    }
+
+    pub fn with_search(mut self, search: impl Into<String>) -> Self {
+        self.search = Some(search.into());
+        self
+    }
+
+    pub fn hidden_unless_filtered(mut self) -> Self {
+        self.hidden_unfiltered = true;
+        self
     }
 
     pub fn with_value(mut self, value: impl Into<String>) -> Self {
@@ -89,7 +105,9 @@ impl Popup {
             .map(str::to_lowercase)
             .filter(|q| !q.is_empty());
         let Some(q) = q else {
-            return (0..items.len()).collect();
+            return (0..items.len())
+                .filter(|&i| !items[i].hidden_unfiltered)
+                .collect();
         };
         items
             .iter()
@@ -98,6 +116,10 @@ impl Popup {
                 it.label.to_lowercase().contains(&q)
                     || it
                         .value
+                        .as_deref()
+                        .is_some_and(|v| v.to_lowercase().contains(&q))
+                    || it
+                        .search
                         .as_deref()
                         .is_some_and(|v| v.to_lowercase().contains(&q))
             })
@@ -303,6 +325,8 @@ mod tests {
             vec![
                 PopupItem {
                     label: "Effort".into(),
+                    search: None,
+                    hidden_unfiltered: false,
                     value: Some("high".into()),
                     kind: ItemKind::Submenu(vec![
                         PopupItem::action("low", "effort:low"),
@@ -311,6 +335,8 @@ mod tests {
                 },
                 PopupItem {
                     label: "Skills".into(),
+                    search: None,
+                    hidden_unfiltered: false,
                     value: None,
                     kind: ItemKind::Toggle {
                         id: "skills".into(),
@@ -385,6 +411,8 @@ mod tests {
                     PopupItem::action("a", "a"),
                     PopupItem {
                         label: "S".into(),
+                        search: None,
+                        hidden_unfiltered: false,
                         value: None,
                         kind: ItemKind::Submenu(
                             (0..sub_len)

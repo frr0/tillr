@@ -2032,7 +2032,7 @@ fn draw_help_modal(frame: &mut Frame) -> Rect {
         Line::from("   Up/Down · Tab · Enter   Autocomplete: move / complete / run (Esc closes)"),
         Line::from("   y / Y                   Copy last reply / last code block to clipboard"),
         Line::from("   M · Shift+Drag          Toggle mouse capture / select text directly"),
-        Line::from("   Click / Scroll          Select chats, focus panes, scroll, close modals"),
+        Line::from("   Click / Scroll          Focus panes, scroll chat, close modals"),
         Line::from(
             "   n  New chat · N  New chat in folder · m  Model · c  Chrome · t  Expand/collapse all",
         ),
