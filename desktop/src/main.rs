@@ -6,6 +6,7 @@ mod config;
 mod delegation;
 mod icons;
 mod markdown;
+mod notify_claim;
 mod protocol;
 mod rewind;
 mod state;

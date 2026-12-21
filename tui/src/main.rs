@@ -6,6 +6,7 @@ mod config;
 mod handoff;
 mod items;
 mod markdown;
+mod notify_claim;
 mod popup;
 mod protocol;
 mod settings;

@@ -4082,6 +4082,8 @@ impl HelmApp {
                 }
                 NotificationStreamEvent::Created { notification } => {
                     if self.window_focused && self.is_viewing_notification(&notification) {
+                        // Claim without firing so other clients stay silent too.
+                        crate::notify_claim::claim_notification(&notification.id);
                         self.mark_notifications_read(MarkNotificationsReadRequest {
                             ids: Some(vec![notification.id]),
                             ..Default::default()
@@ -4090,7 +4092,9 @@ impl HelmApp {
                         self.unread_notifications
                             .retain(|n| n.id != notification.id);
                         self.unread_notifications.insert(0, notification.clone());
-                        fire_desktop_notification(&notification);
+                        if crate::notify_claim::claim_notification(&notification.id) {
+                            fire_desktop_notification(&notification);
+                        }
                     }
                 }
             },
