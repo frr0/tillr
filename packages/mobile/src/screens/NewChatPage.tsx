@@ -24,6 +24,7 @@ import {
   MoreVertical,
   RefreshCw,
   Settings,
+  SlidersHorizontal,
 } from 'lucide-react';
 import { cycleEffort, effortsFor } from '../effort';
 import { BottomSheet } from '../components/BottomSheet';
@@ -57,19 +58,6 @@ import {
   hasChatQuota,
   QuotaDetailsSheet,
 } from '../components/QuotaStrip';
-
-const NEW_CHAT_SLASH: HelmAction[] = [
-  'model',
-  'sub',
-  'options',
-  'extensions',
-  'new',
-  'new-in',
-  'chats',
-  'quota',
-  'settings',
-  'system',
-];
 
 const CHIP =
   'rounded-full h-9 inline-flex items-center gap-1 px-2 text-xs font-medium transition-colors';
@@ -399,7 +387,14 @@ export function NewChatPage({
       },
       'new-in': openFolderSheet,
       chats: onOpenDrawer,
-      quota: () => setActiveSheet('menu'),
+      quota: () =>
+        setActiveSheet(
+          quotaEntries.length === 1
+            ? quotaEntries[0].agent === 'agy'
+              ? 'usage-agy'
+              : 'usage-claude'
+            : 'menu',
+        ),
       settings: onOpenSettings,
       system: onOpenSettings,
     };
@@ -437,6 +432,21 @@ export function NewChatPage({
     .filter((entry): entry is { agent: 'agy' | 'claude'; data: NonNullable<QuotaResponse['agy']> } =>
       hasChatQuota(entry.agent, entry.data),
     );
+
+  // Only offer commands whose handler exists on this screen.
+  const slashAvailable: HelmAction[] = [
+    ...(onListModels ? (['model'] as const) : []),
+    'sub',
+    'options',
+    'extensions',
+    'new',
+    'new-in',
+    'chats',
+    ...(quotaEntries.length > 0 ? (['quota'] as const) : []),
+    'settings',
+    'system',
+  ];
+
   const usageAgent: 'agy' | 'claude' | null =
     activeSheet === 'usage-agy'
       ? 'agy'
@@ -516,8 +526,9 @@ export function NewChatPage({
         sendDisabled={nativeBlocked}
         draftInsert={draftInsert}
         resetSeq={composerResetSeq}
-        getSlashEntries={(q) => filterSlashCommands(agent, q, NEW_CHAT_SLASH)}
+        getSlashEntries={(q) => filterSlashCommands(agent, q, slashAvailable)}
         onSlashSelect={handleSlashSelect}
+        canRunSlash={() => !creating}
         onSend={handleSend}
         onStop={() => {}}
         footer={(() => {
@@ -569,7 +580,13 @@ export function NewChatPage({
               </div>
               {nativeBlocked && (
                 <p role="alert" className="px-1 text-[11px] text-amber-300">
-                  ⚠ {NATIVE_NO_KEY_WARNING}
+                  <button
+                    type="button"
+                    onClick={() => setActiveSheet('options')}
+                    className="text-left underline decoration-dotted underline-offset-2"
+                  >
+                    ⚠ {NATIVE_NO_KEY_WARNING}
+                  </button>
                 </p>
               )}
             </div>
@@ -844,6 +861,14 @@ export function NewChatPage({
         onClose={() => setActiveSheet(null)}
         title="Usage"
       >
+        <button
+          type="button"
+          onClick={() => setActiveSheet('options')}
+          className="mb-2 w-full min-h-[52px] flex items-center gap-3.5 rounded-xl px-3 py-3 text-left text-[15px] text-zinc-100 hover:bg-white/[0.04] active:bg-white/[0.07] transition-colors"
+        >
+          <SlidersHorizontal className="w-5 h-5 text-zinc-400 shrink-0" />
+          <span>Options</span>
+        </button>
         {quotaEntries.length > 0 ? (
           <div className="-mx-5 -my-4 divide-y divide-white/[0.04]">
             {quotaEntries.map((entry) => (

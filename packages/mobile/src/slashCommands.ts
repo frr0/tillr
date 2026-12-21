@@ -310,23 +310,21 @@ export function filterSlashCommands(
   query: string,
   available: readonly HelmAction[],
 ): SlashEntry[] {
-  const helm = ranked(
-    HELM_COMMANDS.filter((c) => available.includes(c.name)).flatMap((c) => {
-      const r = matchRank(c.name, query);
-      return r === null
-        ? []
-        : [[r, { kind: 'helm', id: c.name, label: `/${c.name}`, description: c.description, action: c.name } as SlashEntry] as [number, SlashEntry]];
-    }),
-  );
-  const agentEntries = ranked(
-    QUICK_COMMANDS[agent]
-      .filter((c) => !HELM_COMMANDS.some((h) => h.name === c.id))
-      .flatMap((c) => {
-        const r = matchRank(c.id, query);
-        return r === null
-          ? []
-          : [[r, { kind: 'agent', id: c.id, label: c.label, description: c.description, command: c.command, mode: c.mode } as SlashEntry] as [number, SlashEntry]];
-      }),
-  );
-  return [...helm, ...agentEntries];
+  const scored: [number, SlashEntry][] = [];
+  for (const c of HELM_COMMANDS) {
+    if (!available.includes(c.name)) continue;
+    const r = matchRank(c.name, query);
+    if (r !== null) {
+      scored.push([r, { kind: 'helm', id: c.name, label: `/${c.name}`, description: c.description, action: c.name }]);
+    }
+  }
+  for (const c of QUICK_COMMANDS[agent]) {
+    if (HELM_COMMANDS.some((h) => h.name === c.id)) continue;
+    const r = matchRank(c.id, query);
+    if (r !== null) {
+      scored.push([r, { kind: 'agent', id: c.id, label: c.label, description: c.description, command: c.command, mode: c.mode }]);
+    }
+  }
+  // Prefix matches first across both groups; registry order (Helm first) within a rank.
+  return ranked(scored);
 }

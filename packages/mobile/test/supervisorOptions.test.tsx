@@ -99,8 +99,9 @@ describe('supervisor options (active chat)', () => {
     expect(screen.getByText('Only for Claude and agy')).toBeInTheDocument();
   });
 
-  it('shows the live Verify chip inside Options, not below the composer', async () => {
-    bar({ open: false, live: { phase: 'running', attempt: 1, maxRetries: 3 } });
+  it('shows a compact live status next to the model chip while a turn runs', () => {
+    bar({ open: false, disabled: true, live: { phase: 'running', attempt: 1, maxRetries: 3 } });
+    expect(screen.getByRole('img', { name: 'Verification: running 2/3' })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /^Verification/ })).toBeNull();
   });
 });
@@ -228,7 +229,11 @@ describe('verify chip', () => {
 
   it('shows a plain chip in Options when idle', async () => {
     bar();
-    expect(await screen.findByRole('button', { name: 'Verification on' })).toHaveTextContent('Verify');
+    // Footer status plus the copy inside Options; both are non-interactive.
+    const chips = await screen.findAllByRole('img', { name: 'Verification on' });
+    expect(chips.length).toBeGreaterThan(0);
+    expect(chips[0]).toHaveTextContent('Verify');
+    expect(screen.queryByRole('button', { name: 'Verification on' })).toBeNull();
   });
 
   it.each([
@@ -245,7 +250,8 @@ describe('verify chip', () => {
 
   it('shows the live phase in the Options sheet', async () => {
     bar({ live: { phase: 'failed', attempt: 0, maxRetries: 3 } });
-    expect(await screen.findByRole('button', { name: 'Verification: failed 1/3' })).toBeInTheDocument();
+    expect((await screen.findAllByRole('img', { name: 'Verification: failed 1/3' })).length).toBeGreaterThan(0);
+    expect(screen.queryByRole('button', { name: /^Verification/ })).toBeNull();
     expect(await screen.findByTestId('supervisor-section')).toBeInTheDocument();
   });
 });

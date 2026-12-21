@@ -249,8 +249,8 @@ export function ChatsDrawer({
             </div>
             <button
               type="button"
-              aria-label="New Chat"
-              title="New Chat"
+              aria-label="New chat"
+              title="New chat"
               onClick={() => {
                 onNewChat();
                 onClose();

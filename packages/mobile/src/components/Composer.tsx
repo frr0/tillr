@@ -37,6 +37,8 @@ interface ComposerProps {
   getSlashEntries?: (query: string) => SlashEntry[];
   /** Runs a selected slash entry; the composer clears its draft for Helm and send entries. */
   onSlashSelect?: (entry: SlashEntry) => void;
+  /** Return false to ignore an entry (the draft is then left untouched). */
+  canRunSlash?: (entry: SlashEntry) => boolean;
 }
 
 async function fileToAttachment(file: File): Promise<ImageAttachment> {
@@ -97,6 +99,7 @@ export function Composer({
   resetSeq = 0,
   getSlashEntries,
   onSlashSelect,
+  canRunSlash,
 }: ComposerProps) {
   const [text, setText] = useState(initialDraft?.text ?? '');
   const [images, setImages] = useState<ImageAttachment[]>(initialDraft?.images ?? []);
@@ -108,6 +111,7 @@ export function Composer({
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [slashIndex, setSlashIndex] = useState(0);
+  const [slashNavigated, setSlashNavigated] = useState(false);
   const [dismissedText, setDismissedText] = useState<string | null>(null);
   const pendingFocusRef = useRef(false);
   const textRef = useRef(text);
@@ -164,11 +168,13 @@ export function Composer({
 
   const completeSlash = (entry: SlashEntry) => {
     pendingFocusRef.current = true;
-    setText(`/${entry.id}`);
+    setText(entry.kind === 'agent' ? entry.command : `/${entry.id}`);
   };
 
   const runSlash = (entry: SlashEntry) => {
+    if (canRunSlash && !canRunSlash(entry)) return;
     setSlashIndex(0);
+    setSlashNavigated(false);
     if (entry.kind === 'agent' && entry.mode === 'insert') {
       pendingFocusRef.current = true;
       setText(entry.command);
@@ -212,6 +218,7 @@ export function Composer({
   const handleInput = (value: string) => {
     setText(value);
     setSlashIndex(0);
+    setSlashNavigated(false);
     resizeTextarea();
   };
 
@@ -340,16 +347,26 @@ export function Composer({
             rows={1}
             value={text}
             onChange={(e) => handleInput(e.target.value)}
+            enterKeyHint={slashOpen ? 'go' : 'enter'}
             onKeyDown={(e) => {
+              if (e.nativeEvent.isComposing) return;
               if (slashOpen) {
                 const entry = slashEntries[activeSlash];
                 if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
                   e.preventDefault();
                   const n = slashEntries.length;
                   setSlashIndex((activeSlash + (e.key === 'ArrowDown' ? 1 : n - 1)) % n);
+                  setSlashNavigated(true);
                   return;
                 }
-                if (e.key === 'Enter' && !e.shiftKey && !e.ctrlKey && !e.metaKey) {
+                if (
+                  e.key === 'Enter' &&
+                  !e.shiftKey &&
+                  !e.ctrlKey &&
+                  !e.metaKey &&
+                  (slashNavigated || entry.id.toLowerCase().startsWith((query ?? '').toLowerCase()))
+                ) {
+                  // Only a prefix match (or an explicit selection) runs; otherwise Enter behaves normally.
                   e.preventDefault();
                   runSlash(entry);
                   return;

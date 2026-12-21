@@ -21,6 +21,7 @@ import {
   Copy,
   MoreVertical,
   Plus,
+  SlidersHorizontal,
   Terminal,
   WifiOff,
 } from 'lucide-react';
@@ -1364,6 +1365,15 @@ export function ChatScreen({
               <span>Continue with…</span>
             </button>
           )}
+          <button
+            type="button"
+            onClick={fromMenu(() => requestSheet('options'))}
+            disabled={running}
+            className={menuRowClass}
+          >
+            <SlidersHorizontal className="w-5 h-5 text-zinc-400 shrink-0" />
+            <span>Options</span>
+          </button>
           {onNewChatHere && (
             <button
               type="button"

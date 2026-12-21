@@ -378,6 +378,8 @@ export function ChatSettingsBar({
         <ChevronDown className="w-3 h-3 shrink-0 text-zinc-500" />
       </button>
 
+      {supervisor?.enabled && <VerifyChip live={liveVerification} />}
+
       {/* Sheets are portaled: the Composer has a backdrop-filter that would trap position: fixed. */}
       {createPortal(
         <>
@@ -488,7 +490,7 @@ export function ChatSettingsBar({
                   {nativeBillingLabel(initialBillingMode)}
                 </span>
               )}
-              {supervisor?.enabled && <VerifyChip live={liveVerification} onClick={() => {}} />}
+              {supervisor?.enabled && <VerifyChip live={liveVerification} />}
             </div>
           ) : undefined
         }

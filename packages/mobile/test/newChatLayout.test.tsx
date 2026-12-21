@@ -233,3 +233,139 @@ describe('Composer slash commands', () => {
     expect(onSlashSelect).toHaveBeenCalledTimes(1);
   });
 });
+
+describe('ChatsDrawer compact rows', () => {
+  it('shows the project letter badge with running and unread indicators', () => {
+    const conv = (id: string, running: boolean, cwd: string): ConversationSummary =>
+      ({
+        id,
+        agent: 'claude',
+        cwd,
+        title: `Title ${id}`,
+        updatedAt: new Date().toISOString(),
+        running,
+      }) as ConversationSummary;
+    render(
+      <ChatsDrawer
+        open
+        conversations={[conv('a', true, '/home/u/zeta'), conv('b', false, ''), conv('c', false, '/home/u/.config')]}
+        unreadConversationIds={new Set(['b'])}
+        loading={false}
+        onClose={() => {}}
+        onNewChat={() => {}}
+        onOpenConversation={() => {}}
+        onRefresh={() => {}}
+        onOpenSettings={() => {}}
+      />,
+    );
+    const rowA = screen.getByRole('button', { name: /Title a/ });
+    expect(rowA).toHaveTextContent('Z');
+    expect(rowA.firstElementChild?.className).toContain('text-[#e8967a]');
+    expect(rowA.title).toContain('zeta');
+    expect(screen.getByRole('img', { name: 'Running' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Title c/ })).toHaveTextContent('C');
+    const rowB = screen.getByRole('button', { name: /Title b/ });
+    expect(rowB).toHaveTextContent('?');
+    expect(screen.getByRole('img', { name: 'Unread response' })).toBeInTheDocument();
+  });
+});
+
+describe('Composer slash edge cases', () => {
+  const entries = (q: string) => filterSlashCommands('claude', q, ['model', 'new', 'options']);
+
+  it('Enter only runs a prefix match or an explicit selection; otherwise it is a normal key', () => {
+    const onSlashSelect = vi.fn();
+    render(
+      <Composer running={false} onSend={() => {}} onStop={() => {}} getSlashEntries={entries} onSlashSelect={onSlashSelect} />,
+    );
+    const input = screen.getByPlaceholderText('Message agent...') as HTMLTextAreaElement;
+    // "ew" only fuzzy/substring matches /new: Enter must not run it.
+    fireEvent.change(input, { target: { value: '/ew' } });
+    expect(screen.getByRole('listbox')).toBeInTheDocument();
+    const notPrevented = fireEvent.keyDown(input, { key: 'Enter' });
+    expect(notPrevented).toBe(true);
+    expect(onSlashSelect).not.toHaveBeenCalled();
+    // After moving the selection with the arrows it runs.
+    fireEvent.keyDown(input, { key: 'ArrowDown' });
+    fireEvent.keyDown(input, { key: 'ArrowUp' });
+    fireEvent.keyDown(input, { key: 'Enter' });
+    expect(onSlashSelect).toHaveBeenCalledTimes(1);
+  });
+
+  it('ignores Enter while an IME composition is active', () => {
+    const onSlashSelect = vi.fn();
+    render(
+      <Composer running={false} onSend={() => {}} onStop={() => {}} getSlashEntries={entries} onSlashSelect={onSlashSelect} />,
+    );
+    const input = screen.getByPlaceholderText('Message agent...');
+    fireEvent.change(input, { target: { value: '/new' } });
+    fireEvent.keyDown(input, { key: 'Enter', isComposing: true });
+    expect(onSlashSelect).not.toHaveBeenCalled();
+  });
+
+  it('Tab completes agent insert entries with their command text', () => {
+    render(
+      <Composer
+        running={false}
+        onSend={() => {}}
+        onStop={() => {}}
+        getSlashEntries={(q) => filterSlashCommands('claude', q, [])}
+        onSlashSelect={() => {}}
+      />,
+    );
+    const input = screen.getByPlaceholderText('Message agent...') as HTMLTextAreaElement;
+    fireEvent.change(input, { target: { value: '/subag' } });
+    fireEvent.keyDown(input, { key: 'Tab' });
+    expect(input.value).toBe('Use a subagent to ');
+  });
+
+  it('keeps the draft when the action is ignored by canRunSlash', () => {
+    const onSlashSelect = vi.fn();
+    render(
+      <Composer
+        running={false}
+        onSend={() => {}}
+        onStop={() => {}}
+        getSlashEntries={entries}
+        onSlashSelect={onSlashSelect}
+        canRunSlash={() => false}
+      />,
+    );
+    const input = screen.getByPlaceholderText('Message agent...') as HTMLTextAreaElement;
+    fireEvent.change(input, { target: { value: '/options' } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+    expect(onSlashSelect).not.toHaveBeenCalled();
+    expect(input.value).toBe('/options');
+  });
+});
+
+describe('NewChatPage options entry points', () => {
+  const props = {
+    projects: [{ name: 'app1', path: '/home/u/app1' }],
+    loading: false,
+    onOpenDrawer: () => {},
+    onRefresh: () => {},
+    onOpenSettings: () => {},
+    onStartChat: () => {},
+  };
+
+  it('opens Launch options from the more menu', () => {
+    render(<NewChatPage {...props} />);
+    fireEvent.click(screen.getByRole('button', { name: 'More options' }));
+    fireEvent.click(within(screen.getByRole('dialog', { name: 'Usage' })).getByRole('button', { name: 'Options' }));
+    expect(screen.getByRole('dialog', { name: 'Launch options' })).toBeInTheDocument();
+  });
+
+  it('only offers /model when models can be listed and /quota when quota exists', () => {
+    const { unmount } = render(<NewChatPage {...props} />);
+    const input = screen.getByPlaceholderText('Message agent...');
+    fireEvent.change(input, { target: { value: '/' } });
+    const list = screen.getByRole('listbox');
+    expect(within(list).queryByText('/model')).not.toBeInTheDocument();
+    expect(within(list).queryByText('/quota')).not.toBeInTheDocument();
+    unmount();
+    render(<NewChatPage {...props} onListModels={async () => ({ agent: 'agy', models: [] }) as never} />);
+    fireEvent.change(screen.getByPlaceholderText('Message agent...'), { target: { value: '/' } });
+    expect(within(screen.getByRole('listbox')).getByText('/model')).toBeInTheDocument();
+  });
+});

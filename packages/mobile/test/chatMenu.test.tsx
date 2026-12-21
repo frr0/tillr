@@ -66,18 +66,18 @@ describe('ChatScreen overflow menu', () => {
     expect(screen.queryByRole('button', { name: 'New chat here' })).not.toBeInTheDocument();
   });
 
-  it('lists Usage, Copy chat, Continue with, New chat here, Terminal in order', () => {
+  it('lists Usage, Copy chat, Continue with, Options, New chat here, Terminal in order', () => {
     renderChat({ onHandoff: vi.fn(), onNewChatHere: vi.fn(), quota });
     openMenu();
     const names = rowNames();
     expect(names[0]).toMatch(/^Usage/);
-    expect(names.slice(1)).toEqual(['Copy chat', 'Continue with…', 'New chat here', 'Terminal']);
+    expect(names.slice(1)).toEqual(['Copy chat', 'Continue with…', 'Options', 'New chat here', 'Terminal']);
   });
 
   it('hides rows whose conditions are not met', () => {
     renderChat({ initialMessages: [], agent: 'opencode', quota });
     openMenu();
-    expect(rowNames()).toEqual(['Terminal']);
+    expect(rowNames()).toEqual(['Options', 'Terminal']);
   });
 
   it('shows the usage percentages and opens the details sheet', () => {
@@ -128,6 +128,14 @@ describe('ChatScreen overflow menu', () => {
     renderChat({ onOpenDrawer });
     runSlash('chats');
     expect(onOpenDrawer).toHaveBeenCalledTimes(1);
+  });
+
+  it('opens Options from the menu', async () => {
+    renderChat();
+    openMenu();
+    fireEvent.click(screen.getByRole('button', { name: 'Options' }));
+    expect(screen.queryByRole('dialog', { name: 'Chat options' })).not.toBeInTheDocument();
+    expect(await screen.findByRole('dialog', { name: 'Options' })).toBeInTheDocument();
   });
 
   it('copies the chat and shows Copied feedback in the menu', async () => {
@@ -190,6 +198,9 @@ describe('ChatScreen composer footer', () => {
     );
     expect(screen.getByRole('button', { name: /^Model:/ })).toBeDisabled();
     expect(screen.getByRole('button', { name: 'Stop' })).toBeInTheDocument();
+    openMenu();
+    expect(screen.getByRole('button', { name: 'Options' })).toBeDisabled();
+    fireEvent.keyDown(window, { key: 'Escape' });
     // /model and /options are not offered while a turn runs; /cancel is.
     fireEvent.change(screen.getByPlaceholderText(/queue message/i), { target: { value: '/' } });
     const list = screen.getByRole('listbox', { name: 'Slash commands' });
