@@ -32,7 +32,7 @@ async function main() {
   const modelService = new ModelService(
     createDefaultModelFetchers(
       (agent) => buildProviderEnv(agent, config),
-      async () => (nativeAdapter ? nativeAdapter.listModels() : []),
+      async (billingMode) => (nativeAdapter ? nativeAdapter.listModels(billingMode) : []),
     ),
   );
   const harnessLog = new HarnessEventLog();

@@ -30,7 +30,10 @@ import type {
   RewindSessionRequest,
   RewindSessionResponse,
   SequencedEvent,
+  NativeBillingMode,
+  NativeConfigInfo,
   SetProviderKeyRequest,
+  UpdateNativeConfigRequest,
   SystemMetricsResponse,
   TerminalClientMessage,
   TerminalInfoResponse,
@@ -313,8 +316,20 @@ export class ShellGuiClient {
     });
   }
 
-  listModels(agent: AgentType): Promise<ModelsResponse> {
-    return this.request<ModelsResponse>(`/api/models?agent=${agent}`);
+  listModels(agent: AgentType, opts?: { billingMode?: NativeBillingMode }): Promise<ModelsResponse> {
+    const qs = opts?.billingMode ? `&billingMode=${encodeURIComponent(opts.billingMode)}` : '';
+    return this.request<ModelsResponse>(`/api/models?agent=${agent}${qs}`);
+  }
+
+  getNativeConfig(): Promise<NativeConfigInfo> {
+    return this.request<NativeConfigInfo>('/api/native/config');
+  }
+
+  updateNativeConfig(req: UpdateNativeConfigRequest): Promise<NativeConfigInfo> {
+    return this.request<NativeConfigInfo>('/api/native/config', {
+      method: 'PUT',
+      body: JSON.stringify(req),
+    });
   }
 
   getProviderKeys(): Promise<ProviderKeysResponse> {

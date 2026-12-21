@@ -1,7 +1,7 @@
 import { execFile, spawn } from 'node:child_process';
 import os from 'node:os';
 import { promisify } from 'node:util';
-import type { AgentType, EffortLevel, ModelOption, ModelsResponse } from '@shellgui/shared';
+import type { AgentType, EffortLevel, ModelOption, ModelsResponse, NativeBillingMode } from '@shellgui/shared';
 import { NdjsonLineSplitter } from './adapters/ndjsonLineSplitter.js';
 import { OPENCODE_FALLBACK_MODEL, resolveOpencodeBinary } from './adapters/opencodeAdapter.js';
 
@@ -224,30 +224,36 @@ function fetchClaudeModels(
   });
 }
 
-const NATIVE_MODEL_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,199}$/;
+export const NATIVE_MODEL_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,199}$/;
 
-export type ModelFetchers = Record<AgentType, () => Promise<ModelsResponse>>;
+export interface ModelFetchOptions {
+  /** Native agent only: which billing mode's endpoint to list. */
+  billingMode?: NativeBillingMode;
+}
+
+export type ModelFetchers = Record<AgentType, (opts?: ModelFetchOptions) => Promise<ModelsResponse>>;
 
 export function createDefaultModelFetchers(
   getEnv: EnvForAgent = defaultEnvForAgent,
   /** Model ids of the native agent's provider (provider listing, else the configured model). */
-  nativeModels: () => Promise<string[]> = async () => [],
+  nativeModels: (billingMode?: NativeBillingMode) => Promise<string[]> = async () => [],
 ): ModelFetchers {
   return {
     agy: () => fetchAgyModels(getEnv),
     claude: () => fetchClaudeModels(getEnv),
     opencode: () => fetchOpencodeModels(getEnv),
     codex: fetchCodexModels,
-    native: async () => ({
+    native: async (opts) => ({
       agent: 'native',
-      models: (await nativeModels()).map((id) => ({ value: id, label: id, group: 'Native' })),
+      models: (await nativeModels(opts?.billingMode)).map((id) => ({ value: id, label: id, group: 'Native' })),
     }),
   };
 }
 
 export class ModelService {
-  private readonly cache = new Map<AgentType, { value: ModelsResponse; expiresAt: number }>();
-  private readonly inflight = new Map<AgentType, Promise<ModelsResponse>>();
+  // Keyed by `agent` or `agent:billingMode` (native) so each mode's list is cached separately.
+  private readonly cache = new Map<string, { value: ModelsResponse; expiresAt: number }>();
+  private readonly inflight = new Map<string, Promise<ModelsResponse>>();
 
   constructor(
     private readonly fetchers: ModelFetchers = createDefaultModelFetchers(),
@@ -256,31 +262,34 @@ export class ModelService {
 
   invalidate(agent?: AgentType): void {
     if (agent) {
-      this.cache.delete(agent);
+      for (const key of [...this.cache.keys()]) {
+        if (key === agent || key.startsWith(`${agent}:`)) this.cache.delete(key);
+      }
     } else {
       this.cache.clear();
     }
   }
 
-  async getModels(agent: AgentType): Promise<ModelsResponse> {
-    const cached = this.cache.get(agent);
+  async getModels(agent: AgentType, opts?: ModelFetchOptions): Promise<ModelsResponse> {
+    const key = opts?.billingMode ? `${agent}:${opts.billingMode}` : agent;
+    const cached = this.cache.get(key);
     if (cached && Date.now() < cached.expiresAt) return cached.value;
-    const pending = this.inflight.get(agent);
+    const pending = this.inflight.get(key);
     if (pending) return pending;
 
-    const request = this.fetchers[agent]()
+    const request = this.fetchers[agent](opts)
       .then((value) => {
         if (value.models.length === 0) throw new Error('empty model list');
-        this.cache.set(agent, { value, expiresAt: Date.now() + this.ttlMs });
+        this.cache.set(key, { value, expiresAt: Date.now() + this.ttlMs });
         return value;
       })
       .catch((err) => {
         throw new ModelsUnavailableError(agent, (err as Error).message);
       })
       .finally(() => {
-        this.inflight.delete(agent);
+        this.inflight.delete(key);
       });
-    this.inflight.set(agent, request);
+    this.inflight.set(key, request);
     return request;
   }
 

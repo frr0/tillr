@@ -24,17 +24,20 @@ import type {
   SetProjectPinnedRequest,
   ImageAttachment,
   MarkNotificationsReadRequest,
+  NativeBillingMode,
+  NativeConfigInfo,
   NotificationsResponse,
   OpenObsidianRequest,
   SendMessageRequest,
   SetProviderKeyRequest,
   ToggleExtensionRequest,
   UpdateEnergySettingsRequest,
+  UpdateNativeConfigRequest,
   UpdateSessionRequest,
   SessionSupervisorSettings,
 } from '@shellgui/shared';
 import { NATIVE_BILLING_MODES } from '@shellgui/shared';
-import { defaultConfigPath, saveConfigAtomic, type DaemonConfig } from './config.js';
+import { defaultConfigPath, saveConfigAtomic, type DaemonConfig, type NativeConfig } from './config.js';
 import { isAllowedOrigin, TicketStore, verifyBearerToken } from './auth.js';
 import { isValidExtensionId, listExtensions, toggleExtension } from './extensions.js';
 import { InvalidCwdError, createProject, listProjects, validateProjectCwd } from './projects.js';
@@ -59,7 +62,7 @@ import { VerifyStore } from './verifyStore.js';
 import { Supervisor, SupervisorConflictError } from './supervisor.js';
 import { isAgentType } from './agents.js';
 import { NativeConfigError, resolveNativeConfig } from './native/nativeAdapter.js';
-import { createDefaultModelFetchers, ModelService, ModelsUnavailableError } from './models.js';
+import { createDefaultModelFetchers, ModelService, ModelsUnavailableError, NATIVE_MODEL_ID_RE } from './models.js';
 import { NotificationStore } from './notifications.js';
 import {
   ObsidianFileNotFoundError,
@@ -442,18 +445,99 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
   });
 
   app.get('/api/models', async (request, reply) => {
-    const { agent } = request.query as { agent?: string };
+    const { agent, billingMode } = request.query as { agent?: string; billingMode?: string };
     if (!isAgentType(agent)) {
       return reply.code(400).send({ error: 'Invalid agent' });
     }
+    let mode: NativeBillingMode | undefined;
+    if (billingMode !== undefined) {
+      if (agent !== 'native' || !NATIVE_BILLING_MODES.includes(billingMode as NativeBillingMode)) {
+        return reply.code(400).send({ error: 'Invalid billingMode (native agent only: api-key | local)' });
+      }
+      mode = billingMode as NativeBillingMode;
+    }
     try {
-      return await modelService.getModels(agent);
+      return await modelService.getModels(agent, mode ? { billingMode: mode } : undefined);
     } catch (err) {
       if (err instanceof ModelsUnavailableError) {
         return reply.code(503).send({ error: err.message });
       }
       throw err;
     }
+  });
+
+  const nativeConfigInfo = (): NativeConfigInfo => {
+    const cfg = config.native ?? {};
+    return {
+      billingMode: cfg.billingMode ?? 'api-key',
+      ...(cfg.baseUrl ? { baseUrl: cfg.baseUrl } : {}),
+      ...(cfg.model ? { model: cfg.model } : {}),
+      ...(cfg.localBaseUrl ? { localBaseUrl: cfg.localBaseUrl } : {}),
+      ...(cfg.localModel ? { localModel: cfg.localModel } : {}),
+    };
+  };
+
+  app.get('/api/native/config', async () => nativeConfigInfo());
+
+  app.put('/api/native/config', async (request, reply) => {
+    const body = request.body as Partial<UpdateNativeConfigRequest> | undefined;
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+      return reply.code(400).send({ error: 'Body must be an object' });
+    }
+    const allowed = ['billingMode', 'baseUrl', 'model', 'localBaseUrl', 'localModel'];
+    const unknown = Object.keys(body).filter((k) => !allowed.includes(k));
+    if (unknown.length > 0) {
+      return reply.code(400).send({ error: `Unknown field: ${unknown[0]}` });
+    }
+    const next: NativeConfig = { ...(config.native ?? {}) };
+    if (body.billingMode !== undefined) {
+      if (!NATIVE_BILLING_MODES.includes(body.billingMode)) {
+        return reply.code(400).send({ error: 'Invalid billingMode (api-key | local)' });
+      }
+      next.billingMode = body.billingMode;
+    }
+    for (const key of ['baseUrl', 'localBaseUrl'] as const) {
+      const value = body[key];
+      if (value === undefined) continue;
+      if (value === null || (typeof value === 'string' && value.trim() === '')) {
+        delete next[key];
+        continue;
+      }
+      let parsed: URL | undefined;
+      try {
+        // WHATWG URL silently strips control characters, but the config loader rejects them.
+        parsed = typeof value === 'string' && !/[\r\n\0]/.test(value) ? new URL(value.trim()) : undefined;
+      } catch {
+        parsed = undefined;
+      }
+      if (!parsed || (parsed.protocol !== 'http:' && parsed.protocol !== 'https:')) {
+        return reply.code(400).send({ error: `Invalid ${key} (must be an http or https URL)` });
+      }
+      if (parsed.username || parsed.password) {
+        return reply.code(400).send({ error: `Invalid ${key} (credentials in URL are not allowed)` });
+      }
+      next[key] = value.trim();
+    }
+    for (const key of ['model', 'localModel'] as const) {
+      const value = body[key];
+      if (value === undefined) continue;
+      if (value === null || (typeof value === 'string' && value.trim() === '')) {
+        delete next[key];
+        continue;
+      }
+      if (typeof value !== 'string' || !NATIVE_MODEL_ID_RE.test(value.trim())) {
+        return reply.code(400).send({ error: `Invalid ${key}` });
+      }
+      next[key] = value.trim();
+    }
+    const nextConfig: DaemonConfig = { ...config };
+    if (Object.keys(next).length > 0) nextConfig.native = next;
+    else delete nextConfig.native;
+    saveConfigAtomic(configPath, nextConfig);
+    if (nextConfig.native) config.native = nextConfig.native;
+    else delete config.native;
+    modelService.invalidate('native');
+    return nativeConfigInfo();
   });
 
   app.get('/api/providers/keys', async () => {
