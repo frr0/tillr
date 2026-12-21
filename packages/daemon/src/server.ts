@@ -24,12 +24,15 @@ import type {
   SetProjectPinnedRequest,
   ImageAttachment,
   MarkNotificationsReadRequest,
+  NativeBillingMode,
+  NativeConfigInfo,
   NotificationsResponse,
   OpenObsidianRequest,
   SendMessageRequest,
   SetProviderKeyRequest,
   ToggleExtensionRequest,
   UpdateEnergySettingsRequest,
+  UpdateNativeConfigRequest,
   UpdateSessionRequest,
   SessionSupervisorSettings,
 } from '@shellgui/shared';
@@ -59,7 +62,6 @@ import { VerifyStore } from './verifyStore.js';
 import { Supervisor, SupervisorConflictError } from './supervisor.js';
 import { isAgentType } from './agents.js';
 import { NativeConfigError, resolveNativeConfig } from './native/nativeAdapter.js';
-import type { NativeBillingMode, NativeConfigInfo, UpdateNativeConfigRequest } from '@shellgui/shared';
 import { createDefaultModelFetchers, ModelService, ModelsUnavailableError, NATIVE_MODEL_ID_RE } from './models.js';
 import { NotificationStore } from './notifications.js';
 import {
@@ -503,12 +505,16 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
       }
       let parsed: URL | undefined;
       try {
-        parsed = typeof value === 'string' ? new URL(value.trim()) : undefined;
+        // WHATWG URL silently strips control characters, but the config loader rejects them.
+        parsed = typeof value === 'string' && !/[\r\n\0]/.test(value) ? new URL(value.trim()) : undefined;
       } catch {
         parsed = undefined;
       }
       if (!parsed || (parsed.protocol !== 'http:' && parsed.protocol !== 'https:')) {
         return reply.code(400).send({ error: `Invalid ${key} (must be an http or https URL)` });
+      }
+      if (parsed.username || parsed.password) {
+        return reply.code(400).send({ error: `Invalid ${key} (credentials in URL are not allowed)` });
       }
       next[key] = value.trim();
     }
@@ -524,9 +530,12 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
       }
       next[key] = value.trim();
     }
-    const nextConfig: DaemonConfig = { ...config, native: next };
+    const nextConfig: DaemonConfig = { ...config };
+    if (Object.keys(next).length > 0) nextConfig.native = next;
+    else delete nextConfig.native;
     saveConfigAtomic(configPath, nextConfig);
-    config.native = next;
+    if (nextConfig.native) config.native = nextConfig.native;
+    else delete config.native;
     modelService.invalidate('native');
     return nativeConfigInfo();
   });

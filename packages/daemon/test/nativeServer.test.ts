@@ -29,9 +29,11 @@ describe('native agent over HTTP', () => {
   let sm: SessionManager;
   let config: DaemonConfig;
   const savedEnv: Record<string, string | undefined> = {};
+  let listCalls: Array<string | undefined>;
   const auth = { authorization: `Bearer ${token}` };
 
   beforeEach(async () => {
+    listCalls = [];
     for (const k of ENV_KEYS) {
       savedEnv[k] = process.env[k];
       delete process.env[k];
@@ -45,14 +47,20 @@ describe('native agent over HTTP', () => {
       projectsRoot: tmpDir,
       providerKeys: { native: 'sk-native-test-123456' },
     };
-    const native = new NativeAdapter(() => config, () => undefined, fakeProvider);
+    const native = new NativeAdapter(() => config, () => undefined, (r) => ({
+      ...fakeProvider(),
+      listModels: async () => {
+        listCalls.push(r.billingMode);
+        return [`served-${r.billingMode}`];
+      },
+    }));
     const stub = {} as AgentAdapter;
     sm = new SessionManager({ agy: stub, claude: stub, opencode: stub, codex: stub, native });
     app = buildServer({
       config,
       configPath: path.join(tmpDir, 'config.json'),
       sessionManager: sm,
-      modelService: new ModelService(createDefaultModelFetchers(undefined, () => native.listModels())),
+      modelService: new ModelService(createDefaultModelFetchers(undefined, (m) => native.listModels(m))),
       extensionsHomeDir: path.join(tmpDir, 'home'),
     });
     await app.ready();
@@ -191,6 +199,36 @@ describe('native agent over HTTP', () => {
       expect(config.native).toBeUndefined();
     });
 
+    it('rejects control characters and credentials in URLs', async () => {
+      for (const payload of [
+        { baseUrl: 'https://api.example.com/v1\n' },
+        { localBaseUrl: 'http://local\nhost:11434/v1' },
+        { baseUrl: 'https://user:pass@api.example.com/v1' },
+        { localBaseUrl: 'http://user@localhost:11434/v1' },
+      ]) {
+        expect((await put(payload)).statusCode).toBe(400);
+      }
+      expect(config.native).toBeUndefined();
+    });
+
+    it('drops config.native entirely when every field is cleared', async () => {
+      expect((await put({ model: 'gpt-x' })).statusCode).toBe(200);
+      expect((await put({ model: null })).statusCode).toBe(200);
+      expect(config.native).toBeUndefined();
+      const onDisk = JSON.parse(await fs.readFile(path.join(tmpDir, 'config.json'), 'utf8'));
+      expect(onDisk.native).toBeUndefined();
+    });
+
+    it('invalidates the native model cache on update', async () => {
+      const list = () => app.inject({ method: 'GET', url: '/api/models?agent=native&billingMode=local', headers: auth });
+      await list();
+      await list();
+      expect(listCalls).toEqual(['local']);
+      expect((await put({ localModel: 'llama3' })).statusCode).toBe(200);
+      await list();
+      expect(listCalls).toEqual(['local', 'local']);
+    });
+
     it('forwards billingMode to model listing, validates it, and caches per mode', async () => {
       const seen: Array<string | undefined> = [];
       const native2 = new NativeAdapter(() => config, () => undefined, (r) => ({
@@ -208,6 +246,7 @@ describe('native agent over HTTP', () => {
 
       const ok = await app.inject({ method: 'GET', url: '/api/models?agent=native&billingMode=local', headers: auth });
       expect(ok.statusCode).toBe(200);
+      expect(ok.json().models.map((m: { value: string }) => m.value)).toEqual(['served-local']);
       const bad = await app.inject({ method: 'GET', url: '/api/models?agent=native&billingMode=oauth', headers: auth });
       expect(bad.statusCode).toBe(400);
       const wrongAgent = await app.inject({ method: 'GET', url: '/api/models?agent=claude&billingMode=local', headers: auth });
