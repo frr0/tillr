@@ -30,6 +30,7 @@ async function main() {
   const harnessLog = new HarnessEventLog();
   let helmMcp: HelmMcpHost | undefined = new HelmMcpHost({
     emit: (sessionId, event) => sessionManager.emitSessionEvent(sessionId, event),
+    interactiveApprovals: true,
   });
   try {
     await helmMcp.start();

@@ -253,6 +253,66 @@ describe('HelmMcpHost', () => {
     expect(() => idle.url).toThrow(/not started/);
   });
 
+  it('distinguishes one-time approval from session grants', async () => {
+    await c.host.close();
+    const events = c.events;
+    const host = new HelmMcpHost({
+      emit: (sessionId, event) => events.push({ sessionId, event }),
+      interactiveApprovals: true,
+    });
+    await host.start();
+    c = { host, events };
+    const { url, token } = host.registerSession('s1', {
+      policy: {
+        preset: 'bypass',
+        rules: [{ effect: 'allow_session', tool: 'Bash', command: 'npm test*' }],
+      },
+      workspace: '/tmp/workspace',
+    });
+    const client = await connect(url, token);
+    const args = { tool_name: 'Bash', input: { command: 'npm test -- --run' } };
+
+    const onceCall = client.callTool({ name: 'approve', arguments: args });
+    const firstRequest = await waitFor(() => events.find(
+      (entry) => entry.event.type === 'approval_requested',
+    )?.event as Record<string, unknown> | undefined);
+    expect(firstRequest).toMatchObject({ tool: 'Bash', sessionGrantable: true });
+    host.registry.resolve('s1', firstRequest.requestId as string, { outcome: 'approved', scope: 'once' });
+    expect(JSON.parse(text(await onceCall)).behavior).toBe('allow');
+    expect(events.find((entry) => entry.event.type === 'mcp_request_resolved')?.event).toMatchObject({
+      outcome: 'approved',
+      scope: 'once',
+    });
+
+    const sessionCall = client.callTool({ name: 'approve', arguments: args });
+    const secondRequest = await waitFor(() => events.filter(
+      (entry) => entry.event.type === 'approval_requested',
+    )[1]?.event as Record<string, unknown> | undefined);
+    host.registry.resolve('s1', secondRequest.requestId as string, { outcome: 'approved', scope: 'session' });
+    expect(JSON.parse(text(await sessionCall)).behavior).toBe('allow');
+    expect(events.filter((entry) => entry.event.type === 'mcp_request_resolved')[1].event).toMatchObject({
+      outcome: 'approved',
+      scope: 'session',
+    });
+
+    const granted = await client.callTool({ name: 'approve', arguments: args });
+    expect(JSON.parse(text(granted)).behavior).toBe('allow');
+    expect(events.filter((entry) => entry.event.type === 'approval_requested')).toHaveLength(2);
+    await client.close();
+  });
+
+  it('treats approve_session as one-time for request_approval', async () => {
+    const { url, token } = c.host.registerSession('s1');
+    const client = await connect(url, token);
+    const call = client.callTool({ name: 'request_approval', arguments: { action: 'x' } });
+    const req = await waitFor(() => find('approval_requested'));
+    expect(req.sessionGrantable).toBe(false);
+    c.host.registry.resolve('s1', req.requestId as string, { outcome: 'approved', scope: 'session' });
+    expect(text(await call)).toBe('approved');
+    expect(find('mcp_request_resolved')).toMatchObject({ outcome: 'approved', scope: 'once' });
+    await client.close();
+  });
+
   it('clears policy and grants on unregister', async () => {
     await c.host.close();
     const events = c.events;
@@ -276,7 +336,7 @@ describe('HelmMcpHost', () => {
       arguments: { tool_name: 'Bash', input: { command: 'npm test -- --run' } },
     });
     const approval = await waitFor(() => find('approval_requested'));
-    host.registry.resolve('s1', approval.requestId as string, { outcome: 'approved' });
+    host.registry.resolve('s1', approval.requestId as string, { outcome: 'approved', scope: 'session' });
     expect(JSON.parse(text(await approvalCall)).behavior).toBe('allow');
     const granted = await client.callTool({
       name: 'approve',
@@ -344,6 +404,7 @@ describe('REST /api/sessions/:id/mcp-requests/:requestId', () => {
 
   it('resolves approvals and answers, with 400/404 handling', async () => {
     const approval = host.registry.create('s1', 'r1', 'approval', 60_000);
+    const sessionApproval = host.registry.create('s1', 'r3', 'approval', 60_000);
     const question = host.registry.create('s1', 'r2', 'question', 60_000);
     expect((await post('s1', 'r1', { bogus: 1 })).statusCode).toBe(400);
     expect((await post('s1', 'r1', { decision: 'maybe' })).statusCode).toBe(400);
@@ -355,6 +416,8 @@ describe('REST /api/sessions/:id/mcp-requests/:requestId', () => {
     expect(ok.json()).toEqual({ ok: true });
     expect(await approval).toEqual({ outcome: 'denied', reason: 'no' });
     expect((await post('s1', 'r1', { decision: 'approve' })).statusCode).toBe(404);
+    expect((await post('s1', 'r3', { decision: 'approve_session' })).statusCode).toBe(200);
+    expect(await sessionApproval).toEqual({ outcome: 'approved', scope: 'session' });
     expect((await post('s1', 'r2', { answer: 'yes' })).statusCode).toBe(200);
     expect(await question).toEqual({ outcome: 'answered', answer: 'yes' });
   });
