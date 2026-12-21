@@ -502,7 +502,13 @@ export function ChatSettingsBar({
             api={verifyApi}
             verify={verify}
             verifyError={verifyError}
-            onVerifyChange={setVerify}
+            onVerifyChange={(next) => {
+              setVerify(next);
+              // Without enabled checks the supervisor cannot run: keep the daemon flag in sync.
+              if (supervisor?.enabled && !next.checks.some((c) => c.enabled)) {
+                void changeSupervisor({ enabled: false });
+              }
+            }}
             value={supervisor ?? DEFAULT_SUPERVISOR}
             onChange={(changes) => void changeSupervisor(changes)}
             busy={supervisorBusy || !supervisor}

@@ -55,6 +55,7 @@ interface ActiveChat {
   enabledMcps?: string[];
   supervisor?: SessionSupervisorSettings;
   worktreeBranch?: string;
+  projectCwd?: string;
   /** First message to send automatically (handoff or first prompt from NewChatPage). */
   initialPrompt?: string;
   initialImages?: ImageAttachment[];
@@ -397,6 +398,7 @@ export function App() {
         enabledMcps: created.enabledMcps,
         supervisor: created.supervisor,
         worktreeBranch: created.worktreeBranch,
+        projectCwd: created.projectCwd,
         initialPrompt: trimmedPrompt || undefined,
         initialImages,
       });
@@ -428,6 +430,7 @@ export function App() {
       enabledMcps: created.enabledMcps,
       supervisor: created.supervisor,
       worktreeBranch: created.worktreeBranch,
+      projectCwd: created.projectCwd,
     };
     // Ignore the result if the user moved to another chat meanwhile.
     setActiveChat((cur) => (cur?.sessionId === from.sessionId ? next : cur));
@@ -454,6 +457,7 @@ export function App() {
         enabledMcps: created.enabledMcps,
         supervisor: created.supervisor,
         worktreeBranch: created.worktreeBranch,
+        projectCwd: created.projectCwd,
       initialPrompt: prompt,
     });
   };
@@ -534,6 +538,7 @@ export function App() {
         enabledMcps: session.enabledMcps,
         supervisor: session.supervisor,
         worktreeBranch: session.worktreeBranch,
+        projectCwd: session.projectCwd,
       });
       client
         .markNotificationsRead({ conversationId: conv.id, sessionId: session.sessionId })
@@ -597,6 +602,7 @@ export function App() {
           initialEnabledMcps={activeChat.enabledMcps}
           initialSupervisor={activeChat.supervisor}
           worktreeBranch={activeChat.worktreeBranch}
+          projectCwd={activeChat.projectCwd}
           quota={quota && (activeChat.agent === 'agy' || activeChat.agent === 'claude') ? quota[activeChat.agent] : null}
           unreadCount={unreadConversationIds.size}
           onTurnComplete={() => refreshQuota(client, true)}

@@ -32,6 +32,7 @@ function bar(opts: {
   agent?: 'claude' | 'codex';
   live?: React.ComponentProps<typeof ChatSettingsBar>['liveVerification'];
   disabled?: boolean;
+  projectCwd?: string;
 } = {}) {
   const client = {
     listModels: vi.fn().mockResolvedValue({ agent: 'claude', models: [] }),
@@ -52,7 +53,7 @@ function bar(opts: {
       agent={opts.agent ?? 'claude'}
       initialChrome={false}
       initialSupervisor={opts.supervisor ?? SUP}
-      projectPath={PATH}
+      projectPath={opts.projectCwd ?? PATH}
       liveVerification={opts.live ?? null}
       disabled={opts.disabled ?? false}
       onError={() => {}}
@@ -99,6 +100,17 @@ describe('supervisor options (active chat)', () => {
   it('keeps the chip usable while a turn runs', () => {
     bar({ disabled: true, live: { phase: 'running', attempt: 1, maxRetries: 3 } });
     expect(screen.getByRole('button', { name: 'Verification: running 2/3' })).toBeEnabled();
+  });
+});
+
+describe('worktree sessions', () => {
+  it('loads checks for the main project path passed as projectPath', async () => {
+    const client = bar({ projectCwd: '/home/francesco/Progetti/main-app' });
+    fireEvent.click(screen.getByRole('button', { name: /^Options/ }));
+    await waitFor(() =>
+      expect(client.getProjectVerify).toHaveBeenCalledWith('/home/francesco/Progetti/main-app'),
+    );
+    expect(await screen.findByText('Checks (project: main-app)')).toBeInTheDocument();
   });
 });
 
@@ -169,6 +181,27 @@ describe('checks editor', () => {
     );
     await waitFor(() => expect(screen.queryByRole('dialog', { name: /Verification checks/ })).toBeNull());
     expect(screen.getByTestId('supervisor-commands')).toHaveTextContent('npm run lint · npm run build');
+  });
+
+  it('disables the supervisor when saving leaves no enabled checks', async () => {
+    const { client, dialog } = await openEditor();
+    for (const name of ['npm test', 'npm run lint', 'npm run build']) {
+      fireEvent.click(within(dialog).getByRole('button', { name: `Remove ${name}` }));
+    }
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(client.patchSupervisor).toHaveBeenCalledWith('s1', { enabled: false }));
+    await waitFor(() =>
+      expect(screen.getByRole('switch', { name: 'Verification after each turn' })).toBeDisabled(),
+    );
+    expect(screen.queryByRole('button', { name: /^Verification/ })).toBeNull();
+  });
+
+  it('keeps the supervisor enabled when enabled checks remain', async () => {
+    const { client, dialog } = await openEditor();
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(client.putProjectVerify).toHaveBeenCalled());
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: /Verification checks/ })).toBeNull());
+    expect(client.patchSupervisor).not.toHaveBeenCalled();
   });
 
   it('shows save errors inline and keeps the sheet open', async () => {

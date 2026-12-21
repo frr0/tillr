@@ -77,6 +77,8 @@ interface ChatScreenProps {
   initialEnabledMcps?: string[];
   initialSupervisor?: SessionSupervisorSettings;
   worktreeBranch?: string;
+  /** Main project folder for worktree sessions. */
+  projectCwd?: string;
   quota?: AgentQuota | null;
   unreadCount?: number;
   onTurnComplete?: () => void;
@@ -221,6 +223,7 @@ export function ChatScreen({
   initialEnabledMcps,
   initialSupervisor,
   worktreeBranch,
+  projectCwd,
   quota = null,
   unreadCount = 0,
   onTurnComplete,
@@ -1242,7 +1245,7 @@ export function ChatScreen({
             initialSafeMode={initialSafeMode}
             initialEnabledMcps={initialEnabledMcps}
             initialSupervisor={initialSupervisor}
-            projectPath={cwd}
+            projectPath={projectCwd ?? cwd}
             liveVerification={liveVerification}
             disabled={running}
             onError={setErrorBanner}
