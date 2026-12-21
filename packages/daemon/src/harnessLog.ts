@@ -12,7 +12,7 @@ export function defaultHarnessLogDir(): string {
 const SAFE_ID = /^[A-Za-z0-9._-]+$/;
 
 function isSafeId(id: string): boolean {
-  return SAFE_ID.test(id) && id !== '.' && id !== '..';
+  return SAFE_ID.test(id) && id !== '.' && id !== '..' && !id.startsWith('-');
 }
 
 function parseLine(line: string): HarnessEvent | null {
@@ -22,6 +22,24 @@ function parseLine(line: string): HarnessEvent | null {
     return r as HarnessEvent;
   } catch {
     return null;
+  }
+}
+
+async function endsMidLine(file: string): Promise<boolean> {
+  let fh: fs.FileHandle;
+  try {
+    fh = await fs.open(file, 'r');
+  } catch {
+    return false;
+  }
+  try {
+    const { size } = await fh.stat();
+    if (size === 0) return false;
+    const buf = Buffer.alloc(1);
+    await fh.read(buf, 0, 1, size - 1);
+    return buf[0] !== 0x0a;
+  } finally {
+    await fh.close();
   }
 }
 
@@ -43,7 +61,11 @@ export class HarnessEventLog {
 
   private enqueue<T>(file: string, task: () => Promise<T>): Promise<T> {
     const run = (this.queues.get(file) ?? Promise.resolve()).then(task);
-    this.queues.set(file, run.catch(() => {}));
+    const tail = run.catch(() => {});
+    this.queues.set(file, tail);
+    void tail.then(() => {
+      if (this.queues.get(file) === tail) this.queues.delete(file);
+    });
     return run;
   }
 
@@ -68,6 +90,7 @@ export class HarnessEventLog {
     conversationId: string,
     sessionId: string,
     event: HarnessEventPayload,
+    ts: number = Date.now(),
   ): void {
     let file: string;
     try {
@@ -76,17 +99,19 @@ export class HarnessEventLog {
       console.warn(`[harness-log] skipped event: ${(err as Error).message}`);
       return;
     }
-    const ts = Date.now();
     const id = randomUUID();
     void this.enqueue(file, async () => {
       let seq = this.nextSeq.get(file);
+      let prefix = '';
       if (seq === undefined) {
         const events = await this.readFile(file);
         seq = (events.length ? events[events.length - 1].seq : 0) + 1;
+        // A crash can leave a truncated last line; start the next record on a fresh line.
+        if (await endsMidLine(file)) prefix = '\n';
       }
       const record: HarnessEvent = { v: 1, id, seq, ts, agent, conversationId, sessionId, event };
       await fs.mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
-      await fs.appendFile(file, JSON.stringify(record) + '\n', { mode: 0o600 });
+      await fs.appendFile(file, prefix + JSON.stringify(record) + '\n', { mode: 0o600 });
       this.nextSeq.set(file, seq + 1);
     }).catch((err) => {
       this.nextSeq.delete(file);
@@ -95,11 +120,7 @@ export class HarnessEventLog {
   }
 
   async flush(): Promise<void> {
-    while (this.queues.size) {
-      const pending = [...this.queues.values()];
-      await Promise.all(pending);
-      for (const [k, v] of this.queues) if (pending.includes(v)) this.queues.delete(k);
-    }
+    while (this.queues.size) await Promise.all([...this.queues.values()]);
   }
 
   async read(

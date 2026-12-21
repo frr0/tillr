@@ -138,7 +138,7 @@ export class SessionManager {
   private readonly turnStore?: Pick<TurnStore, 'list' | 'update'>;
   private readonly harnessLog?: Pick<HarnessEventLog, 'append'>;
   /** Events seen before the conversation id is known, per session, logged once it is. */
-  private readonly pendingLog = new WeakMap<ManagedSession, StreamEventPayload[]>();
+  private readonly pendingLog = new WeakMap<ManagedSession, { event: StreamEventPayload; ts: number }[]>();
   /** Interrupted turns by agent + conversation id, until a new turn starts. */
   private readonly interruptions = new Map<string, TurnInterruption>();
   private readonly storeReady: Promise<void>;
@@ -530,7 +530,7 @@ export class SessionManager {
         pending = [];
         this.pendingLog.set(session, pending);
       }
-      pending.push(event);
+      pending.push({ event, ts: Date.now() });
       if (pending.length > MAX_PENDING_LOG_EVENTS) {
         pending.shift();
         console.warn(`[harness-log] ${session.sessionId}: pending buffer full, dropping oldest event`);
@@ -539,7 +539,9 @@ export class SessionManager {
     }
     if (pending) {
       this.pendingLog.delete(session);
-      for (const ev of pending) this.harnessLog.append(session.agent, id, session.sessionId, ev);
+      for (const p of pending) {
+        this.harnessLog.append(session.agent, id, session.sessionId, p.event, p.ts);
+      }
     }
     this.harnessLog.append(session.agent, id, session.sessionId, event);
   }

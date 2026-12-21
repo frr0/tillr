@@ -728,7 +728,7 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
     const sinceSeq = num(query.sinceSeq);
     const limit = num(query.limit);
     if (sinceSeq === null || limit === null || limit === 0) {
-      return reply.code(400).send({ error: 'sinceSeq and limit must be positive integers' });
+      return reply.code(400).send({ error: 'sinceSeq must be a non-negative integer and limit a positive integer' });
     }
     if (!harnessLog) return { events: [] };
     return { events: await harnessLog.read(params.agent, params.id, { sinceSeq, limit }) };

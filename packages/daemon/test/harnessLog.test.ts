@@ -47,10 +47,13 @@ describe('HarnessEventLog', () => {
     await fs.appendFile(file, '{"v":1,"seq":2,"ev');
     const fresh = new HarnessEventLog(dir);
     expect((await fresh.read('claude', 'c1')).map((e) => e.seq)).toEqual([1]);
+    fresh.append('claude', 'c1', 's', text('b'));
+    await fresh.flush();
+    expect((await fresh.read('claude', 'c1')).map((e) => e.seq)).toEqual([1, 2]);
   });
 
   it('rejects path traversal and unknown agents without throwing on append', async () => {
-    for (const id of ['..', '.', '', '../x', 'a/b']) {
+    for (const id of ['..', '.', '', '../x', 'a/b', '-rf']) {
       log.append('claude', id, 's', text('x'));
       await expect(log.read('claude', id)).rejects.toThrow();
     }
