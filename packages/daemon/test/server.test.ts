@@ -9,6 +9,7 @@ import { ProjectPinStore } from '../src/projectPins.js';
 import { SessionManager } from '../src/sessions/sessionManager.js';
 import { SystemMonitor } from '../src/systemMonitor.js';
 import { ModelService } from '../src/models.js';
+import { HarnessEventLog } from '../src/harnessLog.js';
 import { buildServer } from '../src/server.js';
 import { TerminalManager } from '../src/terminals.js';
 
@@ -118,6 +119,30 @@ describe('daemon HTTP/WS server', () => {
     const byId = new Map((res.json() as Array<{ id: string; automated?: boolean }>).map((c) => [c.id, c.automated]));
     expect(byId.get('mine')).toBeUndefined();
     expect(byId.get('rev')).toBe(true);
+  });
+
+  it('serves the harness event log with validation', async () => {
+    const log = new HarnessEventLog(path.join(tmpDir, 'events'));
+    for (const t of ['a', 'b', 'c']) log.append('claude', 'conv-1', 's', { type: 'text_delta', text: t });
+    await log.flush();
+    const evApp = buildServer({
+      config: { host: '127.0.0.1', port: 0, authToken: token, projectsRoot: tmpDir },
+      configPath: path.join(tmpDir, 'config.json'),
+      sessionManager: new SessionManager({} as never),
+      harnessLog: log,
+      systemMonitor: new SystemMonitor({ statePath: path.join(tmpDir, 'energy2.json') }),
+    });
+    const headers = { authorization: `Bearer ${token}` };
+    const get = (url: string, h: Record<string, string> = headers) =>
+      evApp.inject({ method: 'GET', url, headers: h });
+    const ok = await get('/api/conversations/claude/conv-1/events?sinceSeq=1&limit=1');
+    expect(ok.statusCode).toBe(200);
+    expect(ok.json().events.map((e: { seq: number }) => e.seq)).toEqual([2]);
+    expect((await get('/api/conversations/claude/conv-1/events', {})).statusCode).toBe(401);
+    expect((await get('/api/conversations/bogus/conv-1/events')).statusCode).toBe(400);
+    expect((await get('/api/conversations/claude/..%2Fx/events')).statusCode).toBe(400);
+    expect((await get('/api/conversations/claude/conv-1/events?limit=abc')).statusCode).toBe(400);
+    await evApp.close();
   });
 
   it('rejects unauthenticated requests with 401 and accepts valid Bearer token', async () => {

@@ -5,6 +5,7 @@ import path from 'node:path';
 import type { SequencedEvent, StreamEventPayload } from '@shellgui/shared';
 import type { AgentAdapter, AgentProcess, SpawnOptions } from '../src/adapters/types.js';
 import { SessionManager } from '../src/sessions/sessionManager.js';
+import { HarnessEventLog } from '../src/harnessLog.js';
 import { TurnStore } from '../src/turnStore.js';
 
 type ExitCb = (code: number | null, signal: NodeJS.Signals | null, synthetic?: boolean) => void;
@@ -216,5 +217,37 @@ describe('interrupted turns', () => {
     expect((await open(sm)).interrupted).toBeUndefined();
     await fs.writeFile(file, JSON.stringify({ turns: [null, 3, { agent: 'x' }] }));
     expect((await open(make().sm)).interrupted).toBeUndefined();
+  });
+});
+
+describe('harness log wiring', () => {
+  it('logs events in order under the conversation id, including pre-session_started ones', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'shellgui-hl-'));
+    try {
+      const log = new HarnessEventLog(dir);
+      const adapter = new Adapter();
+      const sm = new SessionManager(
+        { claude: adapter, agy: adapter, opencode: adapter, codex: adapter },
+        { harnessLog: log },
+      );
+      const s = await sm.createSession({ agent: 'claude', cwd: dir });
+      sm.sendMessage(s.sessionId, 'hi');
+      adapter.last!.emit({ type: 'session_started', sessionId: 'x', conversationId: 'conv-h' });
+      adapter.last!.emit({ type: 'text_delta', text: 'a' });
+      adapter.last!.emit({ type: 'text_delta', text: 'b' });
+      await log.flush();
+      const events = await log.read('claude', 'conv-h');
+      expect(events.map((e) => e.event.type)).toEqual([
+        'user_message',
+        'status_change',
+        'session_started',
+        'text_delta',
+        'text_delta',
+      ]);
+      expect(events.map((e) => e.seq)).toEqual([1, 2, 3, 4, 5]);
+      expect(events.every((e) => e.sessionId === s.sessionId)).toBe(true);
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true, maxRetries: 5 });
+    }
   });
 });

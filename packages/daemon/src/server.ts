@@ -69,6 +69,7 @@ import {
 } from './providerKeys.js';
 import { createDefaultQuotaFetchers, QuotaService } from './quota.js';
 import { SystemMonitor } from './systemMonitor.js';
+import type { HarnessEventLog } from './harnessLog.js';
 
 export interface ServerDeps {
   config: DaemonConfig;
@@ -90,6 +91,8 @@ export interface ServerDeps {
   maxAuthFailuresPerMin?: number;
   maxConcurrentExec?: number;
   terminalManager?: TerminalManager;
+  /** Canonical event log served by `/api/conversations/:agent/:id/events`. */
+  harnessLog?: Pick<HarnessEventLog, 'read'>;
 }
 
 /**
@@ -110,7 +113,7 @@ export function buildInteractiveShellScript(shellPath: string): string {
 }
 
 export function buildServer(deps: ServerDeps): FastifyInstance {
-  const { config, sessionManager, brainDir, claudeProjectsDir, opencodeDbPath, codexSessionsDir } = deps;
+  const { config, sessionManager, harnessLog, brainDir, claudeProjectsDir, opencodeDbPath, codexSessionsDir } = deps;
   const configPath = deps.configPath ?? defaultConfigPath();
   const { agySummariesDbPath, tmpDir } = deps;
   const validateCwd = (cwd: string) =>
@@ -709,6 +712,26 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
       return readCodexConversation(params.id, codexSessionsDir);
     }
     return reply.code(400).send({ error: 'Invalid agent' });
+  });
+
+  app.get('/api/conversations/:agent/:id/events', async (request, reply) => {
+    const params = request.params as { agent: string; id: string };
+    const query = request.query as { sinceSeq?: string; limit?: string };
+    if (!isAgentType(params.agent)) return reply.code(400).send({ error: 'Invalid agent' });
+    if (!isValidConversationId(params.id)) {
+      return reply.code(400).send({ error: 'Invalid conversation ID' });
+    }
+    const num = (v: string | undefined): number | null | undefined => {
+      if (v === undefined) return undefined;
+      return /^\d+$/.test(v) ? Number(v) : null;
+    };
+    const sinceSeq = num(query.sinceSeq);
+    const limit = num(query.limit);
+    if (sinceSeq === null || limit === null || limit === 0) {
+      return reply.code(400).send({ error: 'sinceSeq must be a non-negative integer and limit a positive integer' });
+    }
+    if (!harnessLog) return { events: [] };
+    return { events: await harnessLog.read(params.agent, params.id, { sinceSeq, limit }) };
   });
 
   app.post('/api/sessions', async (request, reply) => {
