@@ -4,6 +4,7 @@ import { AgentLoop, type ToolExecutor } from '../src/native/agentLoop.js';
 import { NativeAgentProcess, helmToolExecutor } from '../src/native/nativeProcess.js';
 import {
   ModelProviderError,
+  type ChatMessage,
   type ChatRequest,
   type ModelProvider,
   type ModelStreamEvent,
@@ -278,5 +279,45 @@ describe('NativeAgentProcess', () => {
     const ex = helmToolExecutor(host, 's1');
     expect(ex.specs().length).toBe(3);
     expect((await ex.call('checkpoint', {}, new AbortController().signal)).output).toContain('r at seq 1');
+  });
+});
+
+describe('AgentLoop history budget', () => {
+  it('trims the request copy but keeps in-memory messages', async () => {
+    const provider = scripted([
+      [{ type: 'text_delta', text: 'a1' }, done()],
+      [{ type: 'text_delta', text: 'a2' }, done()],
+      [{ type: 'text_delta', text: 'a3' }, done()],
+    ]);
+    const loop = new AgentLoop({
+      provider,
+      model: 'm',
+      systemPrompt: 'sys',
+      historyBudgetTokens: 120,
+      onEvent: () => {},
+    });
+    const ac = new AbortController();
+    const filler = 'y'.repeat(200);
+    await loop.runTurn(`one ${filler}`, ac.signal);
+    await loop.runTurn(`two ${filler}`, ac.signal);
+    await loop.runTurn('three', ac.signal);
+    const last = provider.requests[2].messages;
+    expect(last[0].role).toBe('system');
+    expect(JSON.stringify(last)).toContain('omitted to fit the context budget');
+    expect(JSON.stringify(last)).not.toContain('one yyy');
+    expect(loop.getMessages()).toHaveLength(7);
+    expect(JSON.stringify(loop.getMessages())).toContain('one yyy');
+  });
+
+  it('trims a long resumed history on load', () => {
+    const history: ChatMessage[] = [];
+    for (let i = 0; i < 10; i++) {
+      history.push({ role: 'user', content: `q${i} ${'z'.repeat(400)}` }, { role: 'assistant', content: 'a' });
+    }
+    const loop = new AgentLoop({ provider: scripted([]), model: 'm', historyBudgetTokens: 300, onEvent: () => {}, history });
+    const msgs = loop.getMessages();
+    expect(msgs.length).toBeLessThan(history.length);
+    expect(msgs[0].role).toBe('user');
+    expect(JSON.stringify(msgs[0])).toContain('omitted');
   });
 });
