@@ -174,7 +174,7 @@ describe('checkpoint rewind UI', () => {
     fireEvent.click(screen.getByRole('menuitem', { name: /rewind to here/i }));
     fireEvent.click(screen.getByRole('button', { name: 'Rewind' }));
     await waitFor(() => expect(mock.rewindImpl).toHaveBeenCalledWith('session-1', 20));
-    expect(screen.queryByText('✓ Write allowed for session')).not.toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByText('✓ Write allowed for session')).not.toBeInTheDocument());
   });
 
   it('only offers checkpoints and confirms rewind, truncating conversation and restoring the prompt', async () => {
