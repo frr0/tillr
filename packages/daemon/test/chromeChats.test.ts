@@ -76,7 +76,11 @@ describe('SessionManager chrome persistence', () => {
       { claude: adapter, agy: adapter, opencode: adapter, codex: adapter },
       withStore ? { chromeStore: new ChromeChatStore(file) } : {},
     );
-  const flush = () => new Promise((r) => setTimeout(r, 50));
+  // Store writes are fire-and-forget: poll instead of relying on a fixed delay (flaky on slow CI).
+  const chatsOnDisk = () =>
+    fs.readFile(file, 'utf8').then((raw) => JSON.parse(raw).chats as string[], () => null);
+  const expectChats = (chats: string[]) =>
+    vi.waitFor(async () => expect(await chatsOnDisk()).toEqual(chats), { timeout: 5000, interval: 20 });
 
   beforeEach(async () => {
     dir = await fs.mkdtemp(path.join(os.tmpdir(), 'shellgui-chrome-sm-'));
@@ -101,8 +105,7 @@ describe('SessionManager chrome persistence', () => {
     const s = await sm1.createSession({ agent: 'claude', cwd: dir, chrome: true });
     sm1.sendMessage(s.sessionId, 'hi');
     for (let i = 0; i < 3; i++) adapter.last!.emit({ type: 'session_started', conversationId: 'conv-1' } as StreamEventPayload);
-    await flush();
-    expect(JSON.parse(await fs.readFile(file, 'utf8')).chats).toEqual(['conv-1']);
+    await expectChats(['conv-1']);
 
     const sm2 = make(new Adapter());
     const resumed = await sm2.createSession({ agent: 'claude', cwd: dir, conversationId: 'conv-1' });
@@ -111,8 +114,7 @@ describe('SessionManager chrome persistence', () => {
     expect((await sm2.createSession({ agent: 'claude', cwd: dir, conversationId: 'conv-1' })).chrome).toBe(true);
 
     sm2.updateSession(resumed.sessionId, { chrome: false });
-    await flush();
-    expect(JSON.parse(await fs.readFile(file, 'utf8')).chats).toEqual([]);
+    await expectChats([]);
     const sm3 = make(new Adapter());
     expect((await sm3.createSession({ agent: 'claude', cwd: dir, conversationId: 'conv-1' })).chrome).toBe(false);
   });
@@ -130,8 +132,7 @@ describe('SessionManager chrome persistence', () => {
       { chromeStore: { has: async () => false, set: async () => { throw new Error('disk'); } } },
     );
     await bad.createSession({ agent: 'claude', cwd: dir, chrome: true, conversationId: 'y' });
-    await flush();
-    expect(warn).toHaveBeenCalled();
+    await vi.waitFor(() => expect(warn).toHaveBeenCalled(), { timeout: 5000, interval: 20 });
     warn.mockRestore();
   });
 });
