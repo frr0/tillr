@@ -131,8 +131,10 @@ export function spawnAcpProcess(
     child = spawnChild(binary, args, { cwd: opts.cwd, stdio: ['pipe', 'pipe', 'pipe'], env: getEnv() });
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    emit({ type: 'error', message: `Failed to start agy ACP: ${message}` });
-    notifyExit(null, null, true);
+    queueMicrotask(() => {
+      emit({ type: 'error', message: `Failed to start agy ACP: ${message}` });
+      notifyExit(null, null, true);
+    });
     return {
       sendUserMessage() {},
       cancel() {},
@@ -146,10 +148,13 @@ export function spawnAcpProcess(
   const childStdout = child.stdout!;
   const childStderr = child.stderr!;
   const write = (message: RpcMessage) => {
-    if (closed || childStdin.destroyed || childStdin.writableEnded) return;
+    if (closed || killed || childStdin.destroyed || childStdin.writableEnded) return;
     childStdin.write(`${JSON.stringify({ jsonrpc: '2.0', ...message })}\n`);
   };
   const request = (method: string, params: Record<string, unknown>): Promise<unknown> => {
+    if (closed || killed || childStdin.destroyed || childStdin.writableEnded) {
+      return Promise.reject(new Error('agy ACP process is not available'));
+    }
     const id = ++requestId;
     return new Promise((resolve, reject) => {
       pending.set(id, { resolve, reject });
@@ -249,7 +254,7 @@ export function spawnAcpProcess(
     lineReader.close();
     rejectPending(new Error('agy ACP process exited'));
     let syntheticError = false;
-    if (!killed && code !== 0 && !sawError) {
+    if (!killed && code !== null && code !== 0 && !sawError) {
       syntheticError = true;
       emit({ type: 'error', message: stderr.trim() || `agy ACP exited with code ${code}` });
     }
@@ -306,6 +311,8 @@ export function spawnAcpProcess(
     await startup;
     if (killed || closed || !sessionId) return;
     activeTurn = true;
+    emittedTools.clear();
+    emittedToolResults.clear();
     emit({ type: 'status_change', status: 'running' });
     const prompt = [...(images ?? []).map((image) => ({
       type: 'image',

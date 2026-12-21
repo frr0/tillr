@@ -48,7 +48,7 @@ export class AgyAdapter implements AgentAdapter {
       return spawnAcpProcess(
         opts.binary ?? 'agy',
         opts,
-        ['--sandbox', '--dangerously-skip-permissions'],
+        ['acp', '--sandbox', '--dangerously-skip-permissions'],
         this.getEnv,
         this.spawnChild,
       );

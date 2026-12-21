@@ -21,7 +21,13 @@ class FakeChild extends EventEmitter {
   readonly kill = vi.fn(() => true);
   private promptId: number | string | undefined;
 
-  constructor(private readonly holdPrompt = false, private readonly omitXhigh = false) {
+  cancelNotifications = 0;
+
+  constructor(
+    private readonly holdPrompt = false,
+    private readonly omitXhigh = false,
+    private readonly failMethod?: string,
+  ) {
     super();
     let input = '';
     this.stdin.on('data', (chunk: Buffer) => {
@@ -44,7 +50,16 @@ class FakeChild extends EventEmitter {
       }
       return;
     }
+    if (message.method === 'session/cancel' && message.id === undefined) {
+      this.cancelNotifications++;
+      if (this.promptId !== undefined) this.reply(this.promptId, { stopReason: 'cancelled' });
+      return;
+    }
     if (message.id === undefined || !message.method) return;
+    if (message.method === this.failMethod) {
+      this.replyError(message.id, `${message.method} failed`);
+      return;
+    }
     if (message.method === 'initialize') {
       this.reply(message.id, { protocolVersion: 1, agentCapabilities: { loadSession: true } });
     } else if (message.method === 'session/new') {
@@ -75,21 +90,31 @@ class FakeChild extends EventEmitter {
       this.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'acp_new', update: { sessionUpdate: 'tool_call', toolCallId: 'tool-1', name: 'helm_status', args: { namespace: 'dev' }, status: 'in_progress' } } })}\n`);
       this.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'acp_new', update: { sessionUpdate: 'tool_call_update', toolCallId: 'tool-1', name: 'helm_status', args: { namespace: 'dev' }, status: 'completed', rawOutput: 'ready' } } })}\n`);
       this.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', id: 501, method: 'session/request_permission', params: { sessionId: 'acp_new', toolCall: { toolCallId: 'tool-1' }, options: [{ optionId: 'deny', name: 'Deny', kind: 'reject_once' }, { optionId: 'allow', name: 'Allow', kind: 'allow_once' }] } })}\n`);
-    } else if (message.method === 'session/cancel') {
-      this.reply(message.id, {});
-      if (this.promptId !== undefined) this.reply(this.promptId, { stopReason: 'cancelled' });
     }
   }
 
   reply(id: number | string, result: unknown) {
     this.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', id, result })}\n`);
   }
+
+  replyError(id: number | string, message: string) {
+    this.stdout.write(JSON.stringify({ jsonrpc: '2.0', id, error: { code: -1, message } }) + '\n');
+  }
+
+  exit(code: number | null, signal: NodeJS.Signals | null) {
+    this.emit('close', code, signal);
+  }
 }
 
 const helmMcp = { sessionId: 'shell-session', url: 'http://127.0.0.1:4123/mcp', token: 'secret' };
 
-function start(opts: Partial<SpawnOptions> = {}, holdPrompt = false, omitXhigh = false) {
-  const child = new FakeChild(holdPrompt, omitXhigh);
+function start(
+  opts: Partial<SpawnOptions> = {},
+  holdPrompt = false,
+  omitXhigh = false,
+  failMethod?: string,
+) {
+  const child = new FakeChild(holdPrompt, omitXhigh, failMethod);
   const spawnChild = vi.fn((_binary: string, _args: string[], _options: NodeSpawnOptions) => child);
   const adapter = new AgyAdapter(
     () => ({ PATH: '/bin' }),
@@ -101,13 +126,28 @@ function start(opts: Partial<SpawnOptions> = {}, holdPrompt = false, omitXhigh =
   return { child, events, proc, spawnChild };
 }
 
-function waitForTurn(events: StreamEventPayload[]) {
+function waitForTurn(events: StreamEventPayload[], startIndex = 0) {
   return new Promise<StreamEventPayload[]>((resolve) => {
     const timer = setInterval(() => {
-      const completeIndex = events.findIndex((event) => event.type === 'turn_complete');
+      const completeIndex = events.findIndex((event, index) => index >= startIndex && event.type === 'turn_complete');
       if (completeIndex >= 0) {
         clearInterval(timer);
         resolve(events.slice(0, completeIndex + 1));
+      }
+    }, 1);
+  });
+}
+
+function waitForCondition(predicate: () => boolean) {
+  return new Promise<void>((resolve, reject) => {
+    const started = Date.now();
+    const timer = setInterval(() => {
+      if (predicate()) {
+        clearInterval(timer);
+        resolve();
+      } else if (Date.now() - started > 1500) {
+        clearInterval(timer);
+        reject(new Error('Timed out waiting for condition'));
       }
     }, 1);
   });
@@ -125,7 +165,7 @@ describe('agy ACP process', () => {
     const { child, events, proc, spawnChild } = start({ helmMcp, model: 'gemini-2.5-pro', effort: 'high' });
     expect(spawnChild).toHaveBeenCalledWith(
       '/usr/bin/agy',
-      ['--sandbox', '--dangerously-skip-permissions'],
+      ['acp', '--sandbox', '--dangerously-skip-permissions'],
       expect.objectContaining({ cwd: '/workspace', stdio: ['pipe', 'pipe', 'pipe'] }),
     );
 
@@ -204,6 +244,82 @@ describe('agy ACP process', () => {
     expect(unsupported.child.sent.some((message) => message.method === 'session/set_config_option')).toBe(false);
   });
 
+  it('delivers synchronous spawn failures to listeners attached after spawn returns', async () => {
+    const spawnChild = vi.fn(() => {
+      throw new Error('spawn denied');
+    });
+    const proc = new AgyAdapter(
+      () => ({ PATH: '/bin' }),
+      spawnChild as unknown as typeof import('node:child_process').spawn,
+    ).spawn({ cwd: '/workspace', helmMcp });
+    const events: StreamEventPayload[] = [];
+    const exits: Array<[number | null, NodeJS.Signals | null, boolean | undefined]> = [];
+    proc.onEvent((event) => events.push(event));
+    proc.onExit((...args) => exits.push(args));
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(events).toContainEqual({ type: 'error', message: 'Failed to start agy ACP: spawn denied' });
+    expect(exits).toEqual([[null, null, true]]);
+  });
+
+  it('reports startup RPC failures and terminates the child', async () => {
+    const { child, events } = start({ helmMcp }, false, false, 'session/new');
+    await waitForCondition(() => events.some((event) => event.type === 'error'));
+    expect(events).toContainEqual({ type: 'error', message: 'session/new failed' });
+    expect(child.kill).toHaveBeenCalledWith('SIGTERM');
+  });
+
+  it('completes a turn with an error when the prompt RPC fails', async () => {
+    const { events, proc } = start({ helmMcp }, false, false, 'session/prompt');
+    const turn = waitForTurn(events);
+    proc.sendUserMessage('fail this prompt');
+    const emitted = await turn;
+    expect(emitted).toContainEqual({ type: 'error', message: 'session/prompt failed' });
+    expect(emitted.some((event) => event.type === 'turn_complete')).toBe(true);
+  });
+
+  it('rejects a prompt immediately after ACP stdin has closed', async () => {
+    const { child, events, proc } = start({ helmMcp });
+    await waitForCondition(() => events.some((event) => event.type === 'session_started'));
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    child.stdin.end();
+    const turn = waitForTurn(events);
+    proc.sendUserMessage('stdin is closed');
+    const emitted = await turn;
+    expect(emitted.some((event) => event.type === 'error')).toBe(true);
+  });
+
+  it('reports unexpected non-zero exits but not signal-only exits as synthetic errors', async () => {
+    const failed = start({ helmMcp });
+    const failedExit = new Promise<[number | null, NodeJS.Signals | null, boolean | undefined]>((resolve) => {
+      failed.proc.onExit((...args) => resolve(args));
+    });
+    failed.child.exit(2, null);
+    expect(await failedExit).toEqual([2, null, true]);
+    expect(failed.events).toContainEqual({ type: 'error', message: 'agy ACP exited with code 2' });
+
+    const signalled = start({ helmMcp });
+    const signalExit = new Promise<[number | null, NodeJS.Signals | null, boolean | undefined]>((resolve) => {
+      signalled.proc.onExit((...args) => resolve(args));
+    });
+    signalled.child.exit(null, 'SIGTERM');
+    expect(await signalExit).toEqual([null, 'SIGTERM', false]);
+    expect(signalled.events.some((event) => event.type === 'error')).toBe(false);
+  });
+
+  it('emits reused tool call IDs again on later turns', async () => {
+    const { events, proc } = start({ helmMcp });
+    const firstTurn = waitForTurn(events);
+    proc.sendUserMessage('first turn');
+    await firstTurn;
+    const secondTurnStart = events.length;
+    const secondTurn = waitForTurn(events, secondTurnStart);
+    proc.sendUserMessage('second turn');
+    const emitted = await secondTurn;
+    expect(events.filter((event) => event.type === 'tool_use' && event.id === 'tool-1')).toHaveLength(2);
+    expect(events.filter((event) => event.type === 'tool_result' && event.id === 'tool-1')).toHaveLength(2);
+    expect(emitted.some((event) => event.type === 'tool_use' && event.id === 'tool-1')).toBe(true);
+  });
+
   it('cancels the active ACP turn and kills its child process', async () => {
     const { child, events, proc } = start({ helmMcp }, true);
     proc.sendUserMessage('wait');
@@ -211,12 +327,13 @@ describe('agy ACP process', () => {
       await new Promise((resolve) => setTimeout(resolve, 1));
     }
     proc.cancel();
-    while (!child.sent.some((message) => message.method === 'session/cancel')) {
+    while (child.cancelNotifications === 0) {
       await new Promise((resolve) => setTimeout(resolve, 1));
     }
     const cancel = child.sent.find((message) => message.method === 'session/cancel');
     expect(cancel).toBeDefined();
     expect(cancel).not.toHaveProperty('id');
+    expect(child.cancelNotifications).toBe(1);
     proc.kill();
     expect(child.kill).toHaveBeenCalledWith('SIGTERM');
   });
