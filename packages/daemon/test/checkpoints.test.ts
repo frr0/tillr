@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { execFile as execFileCallback } from 'node:child_process';
 import { promisify } from 'node:util';
 import fs from 'node:fs/promises';
@@ -275,10 +275,10 @@ describe('CheckpointStore', () => {
       spawn: (opts) => {
         spawnOpts.push(opts);
         let emit: (event: StreamEventPayload) => void = () => {};
-        let markSent!: () => void;
-        sent.push(new Promise<void>((resolve) => { markSent = resolve; }));
         return {
           sendUserMessage(text: string) {
+            let markSent!: () => void;
+            sent.push(new Promise<void>((resolve) => { markSent = resolve; }));
             void fs.writeFile(path.join(cwd, `turn-${text}`), `${text}\n`).then(() => {
               emit({ type: 'session_started', conversationId: 'native-conv' });
               emit({ type: 'text_delta', text: `answer ${text}` });
@@ -296,10 +296,12 @@ describe('CheckpointStore', () => {
     );
     const manager = make();
     const turn = async (m: SessionManager, id: string, text: string) => {
+      const before = sent.length;
       m.sendMessage(id, text);
-      await sent[sent.length - 1];
+      await vi.waitFor(() => expect(sent.length).toBe(before + 1));
+      await sent[before];
+      await vi.waitFor(() => expect(m.getSupervisorContext(id).running).toBe(false));
       await log.flush();
-      await new Promise((resolve) => setTimeout(resolve, 100));
     };
     try {
       const session = await manager.createSession({ agent: 'native', cwd, conversationId: 'native-conv' });
@@ -329,8 +331,7 @@ describe('CheckpointStore', () => {
         expect((await restarted.listCheckpoints(resumed.sessionId)).map((c) => c.seq)).toEqual(
           (await store.list(cwd, `native:${chainId}`)).map((c) => c.seq),
         );
-        restarted.sendMessage(resumed.sessionId, 'fifth');
-        await sent[sent.length - 1];
+        await turn(restarted, resumed.sessionId, 'fifth');
         expect(spawnOpts[spawnOpts.length - 1].historyConversationId).toBe(forkId);
         await log.flush();
         const after = await log.read('native', forkId);
