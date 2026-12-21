@@ -100,6 +100,8 @@ export function evaluate(
 
   const preset = presetFor(policy.preset);
   const rules = [...preset.rules, ...(policy.rules ?? [])];
+  // Bash hosts are evaluated via `segments` (one unit per segment/host pair);
+  // `call.hosts` is only used directly for non-command tools (WebFetch, ...).
   const units: NormalizedCall[] = [
     ...call.paths.map((candidate) => ({ ...call, paths: [candidate], commands: [], hosts: [], segments: [] })),
     ...call.segments.flatMap((segment) => segment.hosts.length > 0
