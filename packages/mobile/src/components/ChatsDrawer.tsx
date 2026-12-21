@@ -1,10 +1,8 @@
 import { useState } from 'react';
 import type { ConversationSummary } from '@shellgui/shared';
 import {
-  Check,
   ChevronDown,
   ChevronRight,
-  Folder,
   Plus,
   RefreshCw,
   Search,
@@ -61,27 +59,14 @@ export function ChatsDrawer({
   onRefresh,
   onOpenSettings,
 }: ChatsDrawerProps) {
-  const [projectFilter, setProjectFilter] = useState('');
-  const [showProjectPicker, setShowProjectPicker] = useState(false);
-  const [projectSearch, setProjectSearch] = useState('');
   const [query, setQuery] = useState('');
   const [showAllHistory, setShowAllHistory] = useState(false);
   const [showAutomated, setShowAutomated] = useState(false);
   const [showAllAutomated, setShowAllAutomated] = useState(false);
 
-  // Projects that only have automated chats are not offered as filters.
-  const availableProjects = Array.from(
-    new Set(
-      splitAutomated(conversations, activeConversationId).normal
-        .map((c) => projectNameFromCwd(c.cwd))
-        .filter(Boolean),
-    ),
-  ).sort((a, b) => a.localeCompare(b));
-
   const q = query.trim().toLowerCase();
-  const isFiltering = Boolean(q || projectFilter);
+  const isFiltering = Boolean(q);
   const matched = conversations.filter((c) => {
-    if (projectFilter && projectNameFromCwd(c.cwd) !== projectFilter) return false;
     if (!q) return true;
     return c.title.toLowerCase().includes(q) || c.cwd.toLowerCase().includes(q);
   });
@@ -258,26 +243,6 @@ export function ChatsDrawer({
               <Plus className="w-4 h-4 stroke-[2.5]" />
             </button>
           </div>
-
-          <div className="flex items-center gap-1.5">
-            <button
-              type="button"
-              aria-label="Filter by project"
-              onClick={() => {
-                setProjectSearch('');
-                setShowProjectPicker(true);
-              }}
-              className={`ml-auto inline-flex items-center gap-1 min-w-0 max-w-[135px] rounded-full px-2.5 py-1 text-[11px] font-medium border transition-colors ${
-                projectFilter
-                  ? 'bg-white/[0.1] border-white/[0.2] text-zinc-100'
-                  : 'bg-[#17171a] border-white/[0.06] text-zinc-300 hover:text-zinc-100'
-              }`}
-            >
-              <Folder className="w-3 h-3 shrink-0 opacity-80" />
-              <span className="truncate">{projectFilter || 'All projects'}</span>
-              <ChevronDown className="w-3 h-3 shrink-0 opacity-70" />
-            </button>
-          </div>
         </div>
 
         {error && (
@@ -342,90 +307,6 @@ export function ChatsDrawer({
           )}
         </div>
       </aside>
-
-      {showProjectPicker && (
-        <div
-          role="dialog"
-          aria-label="Filter by project"
-          className="fixed inset-0 z-[60] flex items-end bg-black/60 backdrop-blur-xs"
-        >
-          <div className="w-full max-w-lg mx-auto rounded-t-[28px] bg-[#17171a] border-t border-white/[0.08] px-5 pt-3 pb-6 safe-bottom space-y-3.5 shadow-2xl">
-            <div className="w-10 h-1 rounded-full bg-zinc-700 mx-auto" />
-            <div className="flex items-center justify-between">
-              <h2 className="text-base font-semibold text-[#f4f4f5]">Filter by Project</h2>
-              <button
-                type="button"
-                aria-label="Close project filter"
-                onClick={() => setShowProjectPicker(false)}
-                className="w-8 h-8 flex items-center justify-center rounded-full text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.06]"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <div className="relative">
-              <Search className="w-4 h-4 text-zinc-500 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-              <input
-                type="text"
-                value={projectSearch}
-                onChange={(e) => setProjectSearch(e.target.value)}
-                placeholder="Search project..."
-                className="w-full rounded-full bg-[#0a0a0b] border border-white/[0.08] pl-10 pr-3.5 py-2.5 text-sm text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-white/[0.2]"
-              />
-            </div>
-
-            <div className="max-h-64 overflow-y-auto rounded-[24px] bg-[#0a0a0b] border border-white/[0.06] divide-y divide-white/[0.04]">
-              <button
-                type="button"
-                onClick={() => {
-                  setProjectFilter('');
-                  setShowProjectPicker(false);
-                }}
-                className={`w-full flex items-center gap-2.5 px-3.5 py-3 text-left text-sm transition-colors ${
-                  projectFilter === ''
-                    ? 'bg-white/[0.1] text-[#f4f4f5] font-medium'
-                    : 'text-zinc-300 hover:bg-white/[0.03]'
-                }`}
-              >
-                <Folder
-                  className={`w-4 h-4 shrink-0 ${
-                    projectFilter === '' ? 'text-zinc-300' : 'text-zinc-500'
-                  }`}
-                />
-                <span className="flex-1">All projects</span>
-                {projectFilter === '' && <Check className="w-4 h-4 text-zinc-300 shrink-0" />}
-              </button>
-
-              {availableProjects
-                .filter((name) => name.toLowerCase().includes(projectSearch.trim().toLowerCase()))
-                .map((name) => {
-                  const selected = projectFilter === name;
-                  return (
-                    <button
-                      key={name}
-                      type="button"
-                      onClick={() => {
-                        setProjectFilter(name);
-                        setShowProjectPicker(false);
-                      }}
-                      className={`w-full flex items-center gap-2.5 px-3.5 py-3 text-left text-sm transition-colors ${
-                        selected
-                          ? 'bg-white/[0.1] text-[#f4f4f5] font-medium'
-                          : 'text-zinc-300 hover:bg-white/[0.03]'
-                      }`}
-                    >
-                      <Folder
-                        className={`w-4 h-4 shrink-0 ${selected ? 'text-zinc-300' : 'text-zinc-500'}`}
-                      />
-                      <span className="truncate flex-1">{name}</span>
-                      {selected && <Check className="w-4 h-4 text-zinc-300 shrink-0" />}
-                    </button>
-                  );
-                })}
-            </div>
-          </div>
-        </div>
-      )}
     </>
   );
 }
