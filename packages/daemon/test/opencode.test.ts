@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach, vi } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -359,6 +359,8 @@ describe('opencode permission rules', () => {
       rule('a_*'), rule('b_*'),
     ]);
     expect(buildOpencodeRules({ enabledMcps: ['a', 'ghost'], serverNames: ['a', 'b'] })).toEqual([rule('b_*')]);
+    expect(buildOpencodeRules({ enabledMcps: [], serverNames: ['helm'] })).toEqual([rule('helm_*')]);
+    expect(buildOpencodeRules({ enabledMcps: [], serverNames: ['helm', 'helm_x'], helmEnabled: true })).toEqual([rule('helm_x_*')]);
   });
 
   it('normalises server names', () => {
@@ -388,6 +390,7 @@ describe('opencode permission rules', () => {
     expect(stripOwnedRules([rule('skill'), foreign, rule('a_*'), rule('a_*', 'allow'), other], ['a'])).toEqual([
       foreign, other,
     ]);
+    expect(stripOwnedRules([rule('helm_*'), rule('helm_x_*')], ['helm_x'])).toEqual([rule('helm_*')]);
   });
 });
 
@@ -399,21 +402,56 @@ const argv = process.argv.slice(2);
 const dir = process.env.OC_STATE;
 const read = (n, d) => { try { return JSON.parse(fs.readFileSync(path.join(dir, n), 'utf8')); } catch { return d; } };
 const write = (n, v) => fs.writeFileSync(path.join(dir, n), JSON.stringify(v));
-if (argv[0] === 'api') {
-  const [, method, p, flag, body] = argv;
-  fs.appendFileSync(path.join(dir, 'calls.log'), JSON.stringify({ method, p, body: flag === '-d' ? JSON.parse(body) : undefined }) + '\\n');
+if (argv[0] === 'serve') {
+  fs.appendFileSync(path.join(dir, 'serve-starts.log'), 'start\\n');
+  fs.writeFileSync(path.join(dir, 'serve.json'), JSON.stringify({ args: argv, config: process.env.OPENCODE_CONFIG_CONTENT, token: process.env.HELM_MCP_TOKEN, password: process.env.OPENCODE_PASSWORD, pid: process.pid }));
+  if (process.env.OC_FAIL_SERVE === '1') process.exit(1);
+  const spamOutput = () => {
+    if (process.env.OC_SPAM_SERVE_STDOUT === '1') {
+      process.stdout.write(Buffer.alloc(1024 * 1024, 'x'), () => fs.writeFileSync(path.join(dir, 'stdout-drained.log'), 'drained'));
+    }
+  };
+  if (process.env.OC_SPLIT_SERVER_URL === '1') {
+    process.stdout.write('server listening on http://127.0.0.1:123');
+    setTimeout(() => process.stdout.write('45\\n', spamOutput), 10);
+  } else {
+    console.log('server listening on http://127.0.0.1:12345');
+    spamOutput();
+  }
+  const stop = () => { fs.writeFileSync(path.join(dir, 'serve-exit.log'), 'stopped'); process.exit(0); };
+  process.on('SIGTERM', stop);
+  process.on('SIGINT', stop);
+  setInterval(() => {}, 1000);
+  if (process.env.OC_DIE_SERVER_AFTER_START === '1') setTimeout(() => process.exit(0), 250);
+} else if (argv[0] === 'api') {
+  const serverIndex = argv.indexOf('--server');
+  const methodIndex = serverIndex >= 0 ? serverIndex + 2 : 1;
+  const method = argv[methodIndex];
+  const p = argv[methodIndex + 1];
+  const dataIndex = argv.indexOf('-d');
+  const body = dataIndex >= 0 ? JSON.parse(argv[dataIndex + 1]) : undefined;
+  fs.appendFileSync(path.join(dir, 'calls.log'), JSON.stringify({ method, p, body, args: argv, password: process.env.OPENCODE_PASSWORD, config: process.env.OPENCODE_CONFIG_CONTENT, token: process.env.HELM_MCP_TOKEN }) + '\\n');
   if (read('fail.json', false)) { console.error('server down'); process.exit(1); }
   const delay = read('delay.json', 0);
   setTimeout(() => {
-    if (method === 'GET' && p.startsWith('/api/mcp')) return console.log(JSON.stringify({ data: read('mcp.json', []).map((name) => ({ name, status: { status: 'connected' } })) }));
-    if (method === 'POST' && p === '/api/session') { write('session.json', { id: 'ses_new', permissions: JSON.parse(body).permissions }); return console.log(JSON.stringify({ data: { id: 'ses_new' } })); }
+    if (method === 'GET' && p.startsWith('/api/mcp')) {
+      const sequence = read('mcp-sequence.json', null);
+      let names = read('mcp.json', []);
+      if (Array.isArray(sequence)) {
+        const index = read('mcp-index.json', 0);
+        names = sequence[Math.min(index, sequence.length - 1)];
+        write('mcp-index.json', index + 1);
+      }
+      return console.log(JSON.stringify({ data: names.map((name) => ({ name, status: { status: 'connected' } })) }));
+    }
+    if (method === 'POST' && p === '/api/session') { write('session.json', { id: 'ses_new', permissions: body.permissions }); return console.log(JSON.stringify({ data: { id: 'ses_new' } })); }
     if (method === 'GET') return console.log(JSON.stringify({ data: read('session.json', { id: 'x' }) }));
-    if (method === 'PATCH') { const s = read('session.json', {}); s.permissions = JSON.parse(body).permissions; write('session.json', s); return; }
+    if (method === 'PATCH') { const s = read('session.json', {}); s.permissions = body.permissions; write('session.json', s); return; }
     process.exit(1);
   }, delay);
 } else {
   const si = argv.indexOf('-s');
-  fs.appendFileSync(path.join(dir, 'calls.log'), JSON.stringify({ run: argv }) + '\\n');
+  fs.appendFileSync(path.join(dir, 'calls.log'), JSON.stringify({ run: argv, password: process.env.OPENCODE_PASSWORD, config: process.env.OPENCODE_CONFIG_CONTENT, token: process.env.HELM_MCP_TOKEN }) + '\\n');
   console.log(JSON.stringify({ timestamp: 1, sessionID: si >= 0 ? argv[si + 1] : 'ses_run', type: 'text', part: { id: 'x', text: 'ok' } }));
 }
 `;
@@ -421,6 +459,7 @@ if (argv[0] === 'api') {
 describe('OpencodeAdapter session restrictions', () => {
   let state: string;
   let bin: string;
+  const processes: Array<{ kill(): void }> = [];
   const calls = () =>
     fs.existsSync(path.join(state, 'calls.log'))
       ? fs.readFileSync(path.join(state, 'calls.log'), 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l))
@@ -435,11 +474,19 @@ describe('OpencodeAdapter session restrictions', () => {
     process.env.OC_STATE = state;
   });
   afterEach(() => {
+    for (const proc of processes.splice(0)) proc.kill();
+    vi.restoreAllMocks();
     delete process.env.OC_STATE;
+    delete process.env.OC_FAIL_SERVE;
   });
 
-  function go(opts: Record<string, unknown>, defaultModel: () => Promise<string> = async () => 'opencode/free') {
-    const proc = new OpencodeAdapter(defaultModel).spawn({ cwd: tmp, binary: bin, ...opts });
+  function go(
+    opts: Record<string, unknown>,
+    defaultModel: () => Promise<string> = async () => 'opencode/free',
+    getEnv?: () => Record<string, string | undefined>,
+  ) {
+    const proc = new OpencodeAdapter(defaultModel, getEnv).spawn({ cwd: tmp, binary: bin, ...opts });
+    processes.push(proc);
     const events: StreamEventPayload[] = [];
     const exits: unknown[] = [];
     proc.onEvent((e) => events.push(e));
@@ -458,7 +505,134 @@ describe('OpencodeAdapter session restrictions', () => {
     const evs = await turn();
     expect(calls().filter((c) => c.method)).toEqual([]);
     expect(runs()[0]).toContain('-m');
+    expect(runs()[0]).not.toContain('--server');
+    expect(fs.existsSync(path.join(state, 'serve.json'))).toBe(false);
     expect(evs.map((e) => e.type)).toEqual(['session_started', 'text_delta', 'turn_complete']);
+  });
+
+  it('runs helm sessions through one dedicated server with merged config and shared password', async () => {
+    put('mcp-sequence.json', [[], ['helm', 'foo']]);
+    const getEnv = () => ({
+      ...process.env,
+      OC_STATE: state,
+      HELM_MCP_TOKEN: 'stale-env-token',
+      OPENCODE_CONFIG_CONTENT: JSON.stringify({ theme: 'dark', mcp: { existing: { type: 'local' } } }),
+    });
+    const { turn } = go({ helmMcp: { sessionId: 'ses_helm', url: 'http://127.0.0.1/helm', token: 'session-token' }, enabledMcps: [] }, undefined, getEnv);
+    await turn();
+    await turn();
+
+    const server = JSON.parse(fs.readFileSync(path.join(state, 'serve.json'), 'utf8'));
+    const config = JSON.parse(server.config);
+    expect(server.args).toEqual(['serve', '--hostname', '127.0.0.1', '--port', '0']);
+    expect(config.theme).toBe('dark');
+    expect(config.mcp.existing).toEqual({ type: 'local' });
+    expect(config.mcp.helm).toEqual({
+      type: 'remote',
+      url: 'http://127.0.0.1/helm',
+      headers: { Authorization: 'Bearer {env:HELM_MCP_TOKEN}' },
+    });
+    expect(server.token).toBe('session-token');
+    expect(server.password).toBeTruthy();
+    expect(fs.readFileSync(path.join(state, 'serve-starts.log'), 'utf8').trim().split('\n')).toHaveLength(1);
+    expect(runs()).toHaveLength(2);
+    expect(runs().every((args) => args.includes('--server') && args[args.indexOf('--server') + 1] === 'http://127.0.0.1:12345')).toBe(true);
+    expect(runs().every((args) => args.includes('-s') && args[args.indexOf('-s') + 1] === 'ses_new')).toBe(true);
+    const apiCalls = calls().filter((call) => call.method);
+    expect(apiCalls.length).toBeGreaterThanOrEqual(3);
+    expect(apiCalls.filter((call) => call.method === 'GET' && call.p.startsWith('/api/mcp'))).toHaveLength(2);
+    expect(apiCalls.every((call) => call.args.includes('--server') && call.args[call.args.indexOf('--server') + 1] === 'http://127.0.0.1:12345')).toBe(true);
+    expect(apiCalls.every((call) => call.password === server.password)).toBe(true);
+    expect(apiCalls.every((call) => call.config === undefined && call.token === undefined)).toBe(true);
+    expect(runs().every((args) => calls().find((call) => call.run?.join(' ') === args.join(' '))?.password === server.password)).toBe(true);
+    expect(runs().every((args) => {
+      const call = calls().find((entry) => entry.run?.join(' ') === args.join(' '));
+      return call?.config === undefined && call?.token === undefined;
+    })).toBe(true);
+    expect(calls().find((call) => call.method === 'POST').body.permissions).toEqual([
+      { action: 'foo_*', resource: '*', effect: 'deny' },
+    ]);
+  });
+
+  it('waits for helm before an unrestricted first turn', async () => {
+    put('mcp.json', ['helm']);
+    const { turn } = go({ helmMcp: { sessionId: 'ses_helm', url: 'http://127.0.0.1/helm', token: 'token' } });
+    await turn();
+    const entries = calls();
+    const readiness = entries.findIndex((call) => call.method === 'GET' && call.p.startsWith('/api/mcp'));
+    const firstRun = entries.findIndex((call) => call.run);
+    expect(readiness).toBeGreaterThanOrEqual(0);
+    expect(readiness).toBeLessThan(firstRun);
+    expect(entries.filter((call) => call.method === 'GET' && call.p.startsWith('/api/mcp'))).toHaveLength(1);
+  });
+
+  it('latches shared fallback after a dedicated server exits', async () => {
+    put('mcp.json', ['helm']);
+    const getEnv = () => ({ ...process.env, OC_STATE: state, OC_DIE_SERVER_AFTER_START: '1' });
+    const { turn } = go({ helmMcp: { sessionId: 'ses_helm', url: 'http://127.0.0.1/helm', token: 'token' } }, undefined, getEnv);
+    await turn();
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    await turn();
+    expect(runs()).toHaveLength(2);
+    expect(runs()[0]).toContain('--server');
+    expect(runs()[1]).not.toContain('--server');
+    expect(fs.readFileSync(path.join(state, 'serve-starts.log'), 'utf8').trim().split('\n')).toHaveLength(1);
+  });
+
+  it('does not run unrestricted when dedicated helm readiness fails', async () => {
+    put('fail.json', true);
+    const { turn, events } = go({ helmMcp: { sessionId: 'ses_helm', url: 'http://127.0.0.1/helm', token: 'token' } });
+    await turn();
+    expect(runs()).toEqual([]);
+    expect(events.some((event) => event.type === 'error')).toBe(true);
+  });
+
+  it('buffers split listen URLs and drains serve stdout after startup', async () => {
+    put('mcp.json', ['helm']);
+    const getEnv = () => ({ ...process.env, OC_STATE: state, OC_SPLIT_SERVER_URL: '1', OC_SPAM_SERVE_STDOUT: '1' });
+    const { proc, turn } = go({ helmMcp: { sessionId: 'ses_helm', url: 'http://127.0.0.1/helm', token: 'token' } }, undefined, getEnv);
+    try {
+      await turn();
+      for (let i = 0; i < 100 && !fs.existsSync(path.join(state, 'stdout-drained.log')); i++) {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      expect(fs.existsSync(path.join(state, 'stdout-drained.log'))).toBe(true);
+      expect(runs()[0][runs()[0].indexOf('--server') + 1]).toBe('http://127.0.0.1:12345');
+    } finally {
+      proc.kill();
+    }
+  });
+
+  it('falls back to the shared service when the dedicated server fails to start', async () => {
+    process.env.OC_FAIL_SERVE = '1';
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const { turn } = go({ helmMcp: { sessionId: 'ses_helm', url: 'http://127.0.0.1/helm', token: 'token' } });
+    await turn();
+    await turn();
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(runs()).toHaveLength(2);
+    expect(runs().every((args) => !args.includes('--server'))).toBe(true);
+    expect(fs.readFileSync(path.join(state, 'serve-starts.log'), 'utf8').trim().split('\n')).toHaveLength(1);
+    warn.mockRestore();
+  });
+
+  it('kills the dedicated server when the agent process is killed', async () => {
+    put('mcp.json', ['helm']);
+    const { proc, turn } = go({ helmMcp: { sessionId: 'ses_helm', url: 'http://127.0.0.1/helm', token: 'token' } });
+    await turn();
+    const serverPid = JSON.parse(fs.readFileSync(path.join(state, 'serve.json'), 'utf8')).pid as number;
+    proc.kill();
+    let alive = true;
+    for (let i = 0; i < 100 && alive; i++) {
+      try {
+        process.kill(serverPid, 0);
+      } catch {
+        alive = false;
+      }
+      if (alive) await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    expect(alive).toBe(false);
+    expect(fs.readFileSync(path.join(state, 'serve-exit.log'), 'utf8')).toBe('stopped');
   });
 
   it('creates the session with rules for a restricted new chat and keeps the default model', async () => {

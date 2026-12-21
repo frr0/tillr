@@ -411,7 +411,7 @@ export class SessionManager {
       safeMode: session.safeMode,
       enabledMcps: session.enabledMcps,
       helmMcp:
-        ['claude', 'codex'].includes(session.agent) && this.helmMcp
+        ['claude', 'codex', 'opencode'].includes(session.agent) && this.helmMcp
           ? { sessionId: session.sessionId, ...this.helmMcp.registerSession(session.sessionId) }
           : undefined,
     });
