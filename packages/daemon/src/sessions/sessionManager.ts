@@ -1,5 +1,4 @@
 import crypto from 'node:crypto';
-import os from 'node:os';
 import path from 'node:path';
 import type {
   AgentType,
@@ -29,7 +28,7 @@ import { validateProjectCwd } from '../projects.js';
 import type { TurnStore } from '../turnStore.js';
 import type { HarnessEventLog } from '../harnessLog.js';
 import type { DaemonConfig } from '../config.js';
-import { CheckpointStore, createSessionWorktree } from '../checkpoints.js';
+import { CheckpointStore, createSessionWorktree, defaultWorktreesRoot, MAX_CHECKPOINT_LABEL_LENGTH } from '../checkpoints.js';
 import { findClaudeResumeMessageId } from '../history/claudeHistory.js';
 import { DEFAULT_PERMISSION_POLICY } from '@shellgui/shared';
 
@@ -70,6 +69,7 @@ interface ManagedSession {
   safeMode: boolean;
   enabledMcps?: string[];
   status: 'running' | 'idle';
+  rewinding: boolean;
   process: AgentProcess | null;
   events: BufferedEvent[];
   queue: QueuedMessage[];
@@ -89,7 +89,9 @@ interface ManagedSession {
   /** Stable checkpoint namespace: remains the same when Claude forks to a new conversation id. */
   checkpointKey: string;
   checkpointPrompts: Map<number, string>;
-  turnCheckpoint?: { seq: number; tree: string };
+  checkpointHarnessSeq: Map<number, { conversationId: string; seq: number }>;
+  turnCheckpoint?: { seq: number; tree: string; token: number };
+  turnToken: number;
   resumeAtMessageId?: string;
   forkSession?: boolean;
   worktreePath?: string;
@@ -170,12 +172,13 @@ export class SessionManager {
   private readonly helmMcp?: Pick<HelmMcpHost, 'registerSession' | 'unregisterSession' | 'cancelPending' | 'hookUrl'>;
   private readonly permissions: DaemonConfig['permissions'];
   /** Events seen before the conversation id is known, per session, logged once it is. */
-  private readonly pendingLog = new WeakMap<ManagedSession, { event: StreamEventPayload; ts: number }[]>();
+  private readonly pendingLog = new WeakMap<ManagedSession, { event: StreamEventPayload; ts: number; sessionSeq: number }[]>();
   /** Interrupted turns by agent + conversation id, until a new turn starts. */
   private readonly interruptions = new Map<string, TurnInterruption>();
   private readonly storeReady: Promise<void>;
   private shuttingDown = false;
   private readonly helmChats?: Pick<HelmChatRegistry, 'add' | 'snapshot'>;
+  private sessionCreateTail: Promise<void> = Promise.resolve();
 
   constructor(
     private readonly adapters: Record<AgentType, AgentAdapter>,
@@ -278,6 +281,7 @@ export class SessionManager {
     let removed = 0;
     for (const [id, s] of this.sessions) {
       if (
+        !s.rewinding &&
         s.status === 'idle' &&
         s.process === null &&
         s.listeners.size === 0 &&
@@ -296,7 +300,7 @@ export class SessionManager {
     this.pruneIdleSessions();
     if (this.sessions.size < this.maxSessions) return;
     const evictable = [...this.sessions.values()]
-      .filter((s) => s.status === 'idle' && s.process === null && s.listeners.size === 0 && s.queue.length === 0)
+      .filter((s) => !s.rewinding && s.status === 'idle' && s.process === null && s.listeners.size === 0 && s.queue.length === 0)
       .sort((a, b) => a.lastActivityAt - b.lastActivityAt);
     while (this.sessions.size >= this.maxSessions && evictable.length > 0) {
       const oldest = evictable.shift()!;
@@ -310,9 +314,21 @@ export class SessionManager {
   }
 
   async createSession(req: CreateSessionRequest): Promise<CreateSessionResponse> {
-    const validCwd = await validateProjectCwd(req.cwd, this.projectsRoot, this.generalDir);
+    const previous = this.sessionCreateTail;
+    let release!: () => void;
+    this.sessionCreateTail = new Promise<void>((resolve) => { release = resolve; });
+    await previous;
+    try {
+      return await this.createSessionUnlocked(req);
+    } finally {
+      release();
+    }
+  }
+
+  private async createSessionUnlocked(req: CreateSessionRequest): Promise<CreateSessionResponse> {
+    const validCwd = await validateProjectCwd(req.cwd, this.projectsRoot, this.generalDir, this.worktreesRoot ?? defaultWorktreesRoot());
     await this.storeReady;
-    // Loaded before the re-attach lookup: no await may sit between that lookup and sessions.set.
+    // createSession calls are serialized, including worktree creation, so the re-attach lookup and sessions.set remain atomic.
     let storedChrome = false;
     if (
       req.chrome === undefined &&
@@ -362,11 +378,24 @@ export class SessionManager {
 
     this.evictIfFull();
     const sessionId = crypto.randomUUID();
+    let checkpointChainId = req.conversationId ?? sessionId;
+    let initialSeq = 1;
+    if (req.conversationId && this.harnessLog?.read) {
+      try {
+        const priorEvents = await this.harnessLog.read(req.agent, req.conversationId);
+        if (priorEvents.length > 0) {
+          checkpointChainId = priorEvents[0].sessionId;
+          initialSeq = priorEvents.reduce((max, event) => Math.max(max, event.sessionSeq ?? 0), 0) + 1;
+        }
+      } catch (err) {
+        console.warn(`[harness-log] ${sessionId}: could not resolve checkpoint chain:`, (err as Error).message);
+      }
+    }
     const worktreeBranch = req.worktree ? `helm/${sessionId}` : undefined;
     const worktreePath = req.worktree
       ? await createSessionWorktree(
           validCwd,
-          path.join(this.worktreesRoot ?? path.join(os.homedir(), '.config', 'shellgui', 'worktrees'), sessionId),
+          path.join(this.worktreesRoot ?? defaultWorktreesRoot(), sessionId),
           worktreeBranch!,
         )
       : null;
@@ -385,20 +414,23 @@ export class SessionManager {
       safeMode: Boolean(req.safeMode),
       enabledMcps: req.enabledMcps ? [...req.enabledMcps] : undefined,
       status: 'idle',
+      rewinding: false,
       process: null,
       events: [],
       queue: [],
       subagents: [],
-      nextSeq: 1,
-      currentTurnStartSeq: 1,
+      nextSeq: initialSeq,
+      currentTurnStartSeq: initialSeq,
       lastAssistantText: '',
       listeners: new Set(),
       warnedIdleEventTypes: new Set(),
       lastActivityAt: Date.now(),
       turnOpen: false,
       turnErrors: 0,
-      checkpointKey: `${req.agent}:${sessionId}`,
+      checkpointKey: `${req.agent}:${checkpointChainId}`,
       checkpointPrompts: new Map(),
+      checkpointHarnessSeq: new Map(),
+      turnToken: 0,
       ...(worktreePath ? { worktreePath, worktreeBranch } : {}),
     };
 
@@ -412,8 +444,8 @@ export class SessionManager {
       cwd: session.cwd,
       conversationId: session.conversationId,
       status: session.status,
-      latestSeq: 0,
-      resumeFromSeq: 0,
+      latestSeq: initialSeq - 1,
+      resumeFromSeq: initialSeq - 1,
       model: session.model,
       chrome: session.chrome,
       effort: session.effort,
@@ -508,6 +540,9 @@ export class SessionManager {
         session.subagents = ev.subagents.map((a) => ({ ...a }));
       }
       if (ev.type === 'session_started' && ev.conversationId) {
+        if (session.harnessConversationId && session.harnessConversationId !== ev.conversationId) {
+          this.rehomeHarnessLog(session, session.harnessConversationId, ev.conversationId);
+        }
         session.conversationId = ev.conversationId;
         this.registerHelmChat(ev.conversationId);
         this.syncChrome(session);
@@ -610,7 +645,21 @@ export class SessionManager {
     if (drop > 0) events.splice(0, drop);
   }
 
-  private logHarnessEvent(session: ManagedSession, event: StreamEventPayload): void {
+  private rehomeHarnessLog(session: ManagedSession, source: string, destination: string): void {
+    if (!this.harnessLog?.read || !this.harnessLog.fork) return;
+    void (async () => {
+      await this.harnessLog!.flush?.();
+      const records = await this.harnessLog!.read!(session.agent, source);
+      if (records.length > 0) {
+        await this.harnessLog!.fork!(session.agent, source, records[records.length - 1].seq, destination);
+      }
+      if (session.harnessConversationId === source) session.harnessConversationId = destination;
+    })().catch((err) => {
+      console.warn(`[harness-log] ${session.sessionId}: could not rehome forked log:`, (err as Error).message);
+    });
+  }
+
+  private logHarnessEvent(session: ManagedSession, event: StreamEventPayload, sessionSeq: number): void {
     if (!this.harnessLog) return;
     const id = session.harnessConversationId ?? session.conversationId;
     let pending = this.pendingLog.get(session);
@@ -619,20 +668,23 @@ export class SessionManager {
         pending = [];
         this.pendingLog.set(session, pending);
       }
-      pending.push({ event, ts: Date.now() });
+      pending.push({ event, ts: Date.now(), sessionSeq });
       if (pending.length > MAX_PENDING_LOG_EVENTS) {
         pending.shift();
         console.warn(`[harness-log] ${session.sessionId}: pending buffer full, dropping oldest event`);
       }
       return;
     }
+    const append = (payload: StreamEventPayload, ts: number, seq: number) => {
+      void this.harnessLog!.append(session.agent, id, session.sessionId, payload, ts, seq).then((logSeq) => {
+        if (logSeq !== undefined) session.checkpointHarnessSeq.set(seq, { conversationId: id, seq: logSeq });
+      });
+    };
     if (pending) {
       this.pendingLog.delete(session);
-      for (const p of pending) {
-        this.harnessLog.append(session.agent, id, session.sessionId, p.event, p.ts);
-      }
+      for (const p of pending) append(p.event, p.ts, p.sessionSeq);
     }
-    this.harnessLog.append(session.agent, id, session.sessionId, event);
+    append(event, Date.now(), sessionSeq);
   }
 
   /** Pushes an event from outside the agent process (e.g. the helm MCP server). Ignored if the session is gone. */
@@ -642,7 +694,6 @@ export class SessionManager {
   }
 
   private pushEvent(session: ManagedSession, event: StreamEventPayload): void {
-    this.logHarnessEvent(session, event);
     session.lastActivityAt = Date.now();
     if (event.type === 'text_delta') {
       session.lastAssistantText += event.text;
@@ -654,6 +705,7 @@ export class SessionManager {
       timestamp: new Date().toISOString(),
       event,
     };
+    this.logHarnessEvent(session, event, seqEvent.seq);
     if (event.type === 'text_delta' || event.type === 'thinking_delta') {
       const prev = session.events[session.events.length - 1];
       if (
@@ -721,7 +773,7 @@ export class SessionManager {
   }
 
   private dispatchNextQueued(session: ManagedSession): void {
-    if (session.status !== 'idle' || session.queue.length === 0) return;
+    if (session.rewinding || session.status !== 'idle' || session.queue.length === 0) return;
     const next = session.queue.shift()!;
     this.pushEvent(session, { type: 'queue_updated', queue: this.cloneQueue(session) });
     try {
@@ -743,6 +795,7 @@ export class SessionManager {
   ): EnqueueMessageResponse {
     const session = this.sessions.get(sessionId);
     if (!session) throw new SessionNotFoundError(sessionId);
+    if (session.rewinding) throw new SessionBusyError();
     if (session.status === 'idle' && session.queue.length === 0) {
       this.sendMessage(sessionId, text, images);
       return { queued: false, queue: [] };
@@ -766,6 +819,7 @@ export class SessionManager {
   removeQueuedMessage(sessionId: string, queueId: string): RemoveQueuedResponse {
     const session = this.sessions.get(sessionId);
     if (!session) throw new SessionNotFoundError(sessionId);
+    if (session.rewinding) throw new SessionBusyError();
     const idx = session.queue.findIndex((item) => item.id === queueId);
     if (idx === -1) {
       return { removed: false, queue: this.cloneQueue(session) };
@@ -783,6 +837,7 @@ export class SessionManager {
   ): InterruptSendResponse {
     const session = this.sessions.get(sessionId);
     if (!session) throw new SessionNotFoundError(sessionId);
+    if (session.rewinding) throw new SessionBusyError();
 
     const hasDraftText = typeof text === 'string' && text.trim().length > 0;
     const hasDraftImages = Array.isArray(images) && images.length > 0;
@@ -818,20 +873,25 @@ export class SessionManager {
     return { sent: true, queue: this.cloneQueue(session) };
   }
 
-  private async snapshotBeforeTurn(session: ManagedSession, seq: number): Promise<void> {
+  private async snapshotBeforeTurn(session: ManagedSession, seq: number, token: number): Promise<void> {
     if (!this.checkpointTurnsEnabled) return;
     try {
       const checkpoint = await this.checkpoints.snapshot(session.cwd, session.checkpointKey, seq);
-      if (checkpoint) session.turnCheckpoint = { seq, tree: checkpoint.tree };
+      if (!checkpoint) return;
+      if (session.turnToken !== token || session.status !== 'running') {
+        await this.checkpoints.remove(session.cwd, session.checkpointKey, seq);
+        return;
+      }
+      session.turnCheckpoint = { seq, tree: checkpoint.tree, token };
     } catch (err) {
       console.warn(`[checkpoints] ${session.sessionId}: snapshot failed; continuing turn:`, (err as Error).message);
     }
   }
 
-  private finishCheckpointTurn(session: ManagedSession): void {
+  private finishCheckpointTurn(session: ManagedSession, token?: number): void {
     const checkpoint = session.turnCheckpoint;
+    if (!checkpoint || (token !== undefined && checkpoint.token !== token)) return;
     session.turnCheckpoint = undefined;
-    if (!checkpoint) return;
     void this.checkpoints.dropIfUnchanged(session.cwd, session.checkpointKey, checkpoint.seq, checkpoint.tree).catch((err) => {
       console.warn(`[checkpoints] ${session.sessionId}: could not finalize checkpoint:`, (err as Error).message);
     });
@@ -846,6 +906,9 @@ export class SessionManager {
   async createCheckpoint(sessionId: string, label?: string) {
     const session = this.sessions.get(sessionId);
     if (!session) throw new SessionNotFoundError(sessionId);
+    if (label !== undefined && [...label].length > MAX_CHECKPOINT_LABEL_LENGTH) {
+      throw new Error(`Checkpoint label must be ${MAX_CHECKPOINT_LABEL_LENGTH} characters or fewer`);
+    }
     const seq = Math.max(0, session.nextSeq - 1);
     const checkpoint = await this.checkpoints.snapshot(
       session.cwd,
@@ -861,9 +924,71 @@ export class SessionManager {
   async rewindSession(sessionId: string, seq: number): Promise<RewindSessionResponse | null> {
     const session = this.sessions.get(sessionId);
     if (!session) throw new SessionNotFoundError(sessionId);
-    if (session.status === 'running' || session.turnOpen) throw new SessionBusyError();
-    const targetEvent = session.events.find((entry) => entry.firstSeq === seq)?.event.event;
-    const prompt = session.checkpointPrompts.get(seq) ?? (targetEvent?.type === 'user_message' ? targetEvent.text : '');
+    if (session.rewinding || session.status === 'running' || session.turnOpen) throw new SessionBusyError();
+    session.rewinding = true;
+    try {
+      return await this.performRewind(session, seq);
+    } finally {
+      session.rewinding = false;
+    }
+  }
+
+  private async resolveCheckpointLogContext(
+    session: ManagedSession,
+    seq: number,
+  ): Promise<{
+    sourceConversationId?: string;
+    harnessSeq?: number;
+    prompt: string;
+    prompts: string[];
+    targetPromptIndex: number;
+  }> {
+    const sourceConversationId = session.harnessConversationId ?? session.conversationId;
+    if (sourceConversationId && this.harnessLog?.read) {
+      await this.harnessLog.flush?.();
+      const records = await this.harnessLog.read(session.agent, sourceConversationId);
+      const userRecords = records.filter((record) => record.event.type === 'user_message');
+      const expectedPrompt = session.checkpointPrompts.get(seq);
+      const chainId = session.checkpointKey.slice(session.checkpointKey.indexOf(':') + 1);
+      const mapped = session.checkpointHarnessSeq.get(seq);
+      const target = (mapped?.conversationId === sourceConversationId
+        ? userRecords.find((record) => record.seq === mapped.seq)
+        : undefined) ?? userRecords
+        .filter((record) => {
+          if (record.sessionSeq !== undefined) return record.sessionSeq === seq;
+          return record.sessionId === chainId && (expectedPrompt === undefined || record.event.type === 'user_message' && record.event.text === expectedPrompt);
+        })
+        .sort((a, b) => b.seq - a.seq)[0] ?? userRecords
+        .filter((record) => record.sessionSeq !== undefined && record.sessionSeq <= seq)
+        .sort((a, b) => (b.sessionSeq ?? 0) - (a.sessionSeq ?? 0) || b.seq - a.seq)[0];
+      if (target?.event.type === 'user_message') {
+        const prompts = userRecords.map((record) => record.event.type === 'user_message' ? record.event.text : '');
+        return {
+          sourceConversationId,
+          harnessSeq: target.seq,
+          prompt: target.event.text,
+          prompts,
+          targetPromptIndex: userRecords.indexOf(target),
+        };
+      }
+    }
+
+    const localUsers = session.events
+      .filter((entry) => entry.firstSeq <= seq && entry.event.event.type === 'user_message')
+      .map((entry) => ({ seq: entry.firstSeq, text: (entry.event.event as Extract<StreamEventPayload, { type: 'user_message' }>).text }));
+    const targetIndex = localUsers.findIndex((entry) => entry.seq === seq);
+    const target = targetIndex >= 0 ? localUsers[targetIndex] : [...localUsers].reverse().find((entry) => entry.seq <= seq);
+    return {
+      sourceConversationId,
+      prompt: target?.text ?? session.checkpointPrompts.get(seq) ?? '',
+      prompts: localUsers.map((entry) => entry.text),
+      targetPromptIndex: target ? localUsers.indexOf(target) : -1,
+    };
+  }
+
+  private async performRewind(session: ManagedSession, seq: number): Promise<RewindSessionResponse | null> {
+    const logContext = await this.resolveCheckpointLogContext(session, seq);
+    const prompt = logContext.prompt;
     const checkpoint = (await this.checkpoints.list(session.cwd, session.checkpointKey)).find((item) => item.seq === seq);
     if (!checkpoint) return null;
 
@@ -871,11 +996,16 @@ export class SessionManager {
     if (!restored) return null;
 
     const previousConversationId = session.conversationId;
-    if (previousConversationId && this.harnessLog?.fork) {
+    if (logContext.sourceConversationId && logContext.harnessSeq !== undefined && this.harnessLog?.fork) {
       try {
         await this.harnessLog.flush?.();
         const forkId = crypto.randomUUID();
-        await this.harnessLog.fork(session.agent, previousConversationId, Math.max(0, seq - 1), forkId);
+        await this.harnessLog.fork(
+          session.agent,
+          logContext.sourceConversationId,
+          Math.max(0, logContext.harnessSeq - 1),
+          forkId,
+        );
         session.harnessConversationId = forkId;
       } catch (err) {
         console.warn(`[harness-log] ${session.sessionId}: could not fork event log:`, (err as Error).message);
@@ -883,16 +1013,25 @@ export class SessionManager {
     }
 
     let conversationRewound = false;
-    if (session.agent === 'claude') {
-      const priorUserTurns = [...session.checkpointPrompts.keys()].filter((turnSeq) => turnSeq < seq).length;
-      const resumeId = session.conversationId
-        ? await findClaudeResumeMessageId(session.conversationId, priorUserTurns, this.claudeProjectsDir)
-        : null;
-      session.resumeAtMessageId = resumeId ?? undefined;
-      session.forkSession = Boolean(resumeId);
-      session.resumeConversationId = resumeId ? previousConversationId : undefined;
-      if (!resumeId) session.conversationId = undefined;
-      conversationRewound = true;
+    session.resumeAtMessageId = undefined;
+    session.forkSession = undefined;
+    session.resumeConversationId = undefined;
+    if (session.agent === 'claude' && previousConversationId && logContext.targetPromptIndex >= 0) {
+      const resumePoint = await findClaudeResumeMessageId(
+        previousConversationId,
+        logContext.prompts,
+        logContext.targetPromptIndex,
+        this.claudeProjectsDir,
+      );
+      if (resumePoint?.firstPrompt) {
+        session.conversationId = undefined;
+        conversationRewound = true;
+      } else if (resumePoint?.messageId) {
+        session.resumeAtMessageId = resumePoint.messageId;
+        session.forkSession = true;
+        session.resumeConversationId = previousConversationId;
+        conversationRewound = true;
+      }
     }
 
     if (session.process) {
@@ -900,8 +1039,16 @@ export class SessionManager {
       session.process.kill();
       session.process = null;
     }
+    session.status = 'idle';
+    session.turnOpen = false;
     session.events = [];
     session.queue = [];
+    for (const turnSeq of session.checkpointPrompts.keys()) {
+      if (turnSeq > seq) session.checkpointPrompts.delete(turnSeq);
+    }
+    for (const turnSeq of session.checkpointHarnessSeq.keys()) {
+      if (turnSeq > seq) session.checkpointHarnessSeq.delete(turnSeq);
+    }
     this.pushEvent(session, { type: 'rewound', seq, conversationRewound });
     return {
       restoredFiles: restored.restoredFiles,
@@ -914,6 +1061,7 @@ export class SessionManager {
   sendMessage(sessionId: string, text: string, images?: ImageAttachment[]): void {
     const session = this.sessions.get(sessionId);
     if (!session) throw new SessionNotFoundError(sessionId);
+    if (session.rewinding) throw new SessionBusyError();
     // Opening a chat does not make it Helm's; sending a message in it does.
     this.registerHelmChat(session.conversationId);
     const proc = this.ensureProcess(session);
@@ -922,6 +1070,7 @@ export class SessionManager {
     }
     session.currentTurnStartSeq = session.nextSeq;
     session.status = 'running';
+    const turnToken = ++session.turnToken;
     this.beginTurn(session);
     session.warnedIdleEventTypes.clear();
     this.pushEvent(session, {
@@ -933,9 +1082,12 @@ export class SessionManager {
     this.pushEvent(session, { type: 'status_change', status: 'running' });
     const userMessageSeq = session.currentTurnStartSeq;
     if (this.checkpointTurnsEnabled) {
-      void this.snapshotBeforeTurn(session, userMessageSeq).then(() => {
-        if (session.process === proc && session.status === 'running') proc.sendUserMessage(text, images);
-        else this.finishCheckpointTurn(session);
+      void this.snapshotBeforeTurn(session, userMessageSeq, turnToken).then(() => {
+        if (session.process === proc && session.status === 'running' && session.turnToken === turnToken) {
+          proc.sendUserMessage(text, images);
+        } else {
+          this.finishCheckpointTurn(session, turnToken);
+        }
       });
     } else {
       proc.sendUserMessage(text, images);
@@ -951,7 +1103,7 @@ export class SessionManager {
   updateSession(sessionId: string, changes: UpdateSessionRequest): SessionSettingsResponse {
     const session = this.sessions.get(sessionId);
     if (!session) throw new SessionNotFoundError(sessionId);
-    if (session.status === 'running') throw new SessionBusyError();
+    if (session.rewinding || session.status === 'running') throw new SessionBusyError();
 
     const model = changes.model === undefined ? session.model : changes.model ?? undefined;
     const chrome = changes.chrome ?? session.chrome;
@@ -1036,6 +1188,7 @@ export class SessionManager {
   cancelTurn(sessionId: string): boolean {
     const session = this.sessions.get(sessionId);
     if (!session) throw new SessionNotFoundError(sessionId);
+    if (session.rewinding) throw new SessionBusyError();
     if (!session.process) return false;
 
     const targetProc = session.process;

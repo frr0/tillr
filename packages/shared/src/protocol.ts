@@ -193,6 +193,8 @@ export interface HarnessEvent {
   id: string;
   /** Per-conversation, monotonic across daemon restarts, starting at 1. */
   seq: number;
+  /** Session-local stream sequence that produced this record, when available. */
+  sessionSeq?: number;
   /** Epoch milliseconds. */
   ts: number;
   agent: AgentType;

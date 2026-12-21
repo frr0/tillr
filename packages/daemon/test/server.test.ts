@@ -45,13 +45,18 @@ describe('daemon HTTP/WS server', () => {
   let tmpDir: string;
   let app: FastifyInstance;
   let sessionManager: SessionManager;
+  let worktreesRoot: string;
   const token = 'test-secret-token-1234';
 
   beforeEach(async () => {
     tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'shellgui-srv-'));
     await fs.mkdir(path.join(tmpDir, 'projA'));
     const adapter = new EchoAdapter();
-    sessionManager = new SessionManager({ claude: adapter, agy: adapter, opencode: adapter, codex: adapter });
+    worktreesRoot = path.join(tmpDir, 'worktrees');
+    sessionManager = new SessionManager(
+      { claude: adapter, agy: adapter, opencode: adapter, codex: adapter },
+      { worktreesRoot },
+    );
     app = buildServer({
       config: {
         host: '127.0.0.1',
@@ -61,6 +66,7 @@ describe('daemon HTTP/WS server', () => {
       },
       configPath: path.join(tmpDir, 'config.json'),
       sessionManager,
+      worktreesRoot,
       systemMonitor: new SystemMonitor({ statePath: path.join(tmpDir, 'energy.json') }),
       modelService: new ModelService({
         claude: async () => ({
@@ -535,6 +541,91 @@ describe('daemon HTTP/WS server', () => {
       payload: { pricePerKwh: -1 },
     });
     expect(badPatch.statusCode).toBe(400);
+  });
+
+  it('returns 409 to concurrent message and rewind requests during an active rewind', async () => {
+    const cwd = path.join(tmpDir, 'projA');
+    const git = (...args: string[]) => execFileSync('git', args, { cwd, stdio: 'ignore' });
+    git('init', '-q');
+    git('config', 'user.name', 'Test User');
+    git('config', 'user.email', 'test@example.com');
+    await fs.writeFile(path.join(cwd, 'file.txt'), 'saved\n');
+    git('add', '.');
+    git('commit', '-qm', 'initial');
+    const session = await sessionManager.createSession({ agent: 'codex', cwd });
+    const store = (sessionManager as unknown as { checkpoints: CheckpointStore }).checkpoints;
+    await store.snapshot(cwd, `codex:${session.sessionId}`, 1);
+    let markRestoreStarted!: () => void;
+    let releaseRestore!: () => void;
+    const restoreStarted = new Promise<void>((resolve) => { markRestoreStarted = resolve; });
+    const restoreGate = new Promise<void>((resolve) => { releaseRestore = resolve; });
+    const originalRestore = store.restore.bind(store);
+    store.restore = async (...args) => {
+      markRestoreStarted();
+      await restoreGate;
+      return originalRestore(...args);
+    };
+    const headers = { authorization: `Bearer ${token}` };
+    const rewind = app.inject({
+      method: 'POST', url: `/api/sessions/${session.sessionId}/rewind`, headers, payload: { seq: 1 },
+    });
+    try {
+      await restoreStarted;
+      const message = await app.inject({
+        method: 'POST', url: `/api/sessions/${session.sessionId}/messages`, headers, payload: { text: 'during rewind' },
+      });
+      expect(message.statusCode).toBe(409);
+      const queue = await app.inject({
+        method: 'POST', url: `/api/sessions/${session.sessionId}/queue`, headers, payload: { text: 'queue during rewind' },
+      });
+      expect(queue.statusCode).toBe(409);
+      const secondRewind = await app.inject({
+        method: 'POST', url: `/api/sessions/${session.sessionId}/rewind`, headers, payload: { seq: 1 },
+      });
+      expect(secondRewind.statusCode).toBe(409);
+    } finally {
+      releaseRestore();
+    }
+    expect((await rewind).statusCode).toBe(200);
+  });
+
+  it('creates worktrees through the session API and validates worktree cwd and failures', async () => {
+    const cwd = path.join(tmpDir, 'projA');
+    const git = (...args: string[]) => execFileSync('git', args, { cwd, stdio: 'ignore' });
+    git('init', '-q');
+    git('config', 'user.name', 'Test User');
+    git('config', 'user.email', 'test@example.com');
+    await fs.writeFile(path.join(cwd, 'file.txt'), 'tracked\n');
+    git('add', '.');
+    git('commit', '-qm', 'initial');
+    const headers = { authorization: `Bearer ${token}` };
+    const created = await app.inject({
+      method: 'POST', url: '/api/sessions', headers,
+      payload: { agent: 'claude', cwd, worktree: true },
+    });
+    expect(created.statusCode).toBe(201);
+    expect(created.json()).toMatchObject({ worktreePath: created.json().cwd, worktreeBranch: `helm/${created.json().sessionId}` });
+    const revalidated = await app.inject({
+      method: 'POST', url: '/api/sessions', headers,
+      payload: { agent: 'claude', cwd: created.json().cwd },
+    });
+    expect(revalidated.statusCode).toBe(201);
+
+    const invalid = await app.inject({
+      method: 'POST', url: '/api/sessions', headers,
+      payload: { agent: 'claude', cwd, worktree: 'yes' },
+    });
+    expect(invalid.statusCode).toBe(400);
+
+    const unbornCwd = path.join(tmpDir, 'unborn');
+    await fs.mkdir(unbornCwd);
+    execFileSync('git', ['init', '-q'], { cwd: unbornCwd, stdio: 'ignore' });
+    const unborn = await app.inject({
+      method: 'POST', url: '/api/sessions', headers,
+      payload: { agent: 'claude', cwd: unbornCwd, worktree: true },
+    });
+    expect(unborn.statusCode).toBe(400);
+    expect(unborn.json().error).toContain('without a commit');
   });
 
   it('lists checkpoints and rewinds workspace files, with 404 and 409 error paths', async () => {

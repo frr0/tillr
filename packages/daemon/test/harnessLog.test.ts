@@ -33,6 +33,14 @@ describe('HarnessEventLog', () => {
     expect(new Set(events.map((e) => e.id)).size).toBe(3);
   });
 
+  it('persists the originating session sequence separately from the conversation sequence', async () => {
+    log.append('claude', 'c1', 's1', { type: 'user_message', text: 'hello' }, Date.now(), 42);
+    await log.flush();
+    const [record] = await log.read('claude', 'c1');
+    expect(record.seq).toBe(1);
+    expect(record.sessionSeq).toBe(42);
+  });
+
   it('supports sinceSeq and limit, and returns [] for a missing file', async () => {
     for (const t of ['a', 'b', 'c', 'd']) log.append('codex', 'c1', 's', text(t));
     await log.flush();

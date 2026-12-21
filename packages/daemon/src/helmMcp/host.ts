@@ -367,7 +367,7 @@ export class HelmMcpHost {
 
     server.registerTool(
       'checkpoint',
-      { description: 'Create a checkpoint of the workspace.', inputSchema: { label: z.string().optional() } },
+      { description: 'Create a checkpoint of the workspace.', inputSchema: { label: z.string().max(200).optional() } },
       async ({ label }) => {
         if (!this.opts.checkpoint) {
           return { isError: true, content: [{ type: 'text', text: 'Checkpointing is unavailable.' }] };

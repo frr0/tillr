@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 const execFile = promisify(execFileCallback);
+export const MAX_CHECKPOINT_LABEL_LENGTH = 200;
 const AUTHOR_ENV = {
   GIT_AUTHOR_NAME: 'Helm',
   GIT_AUTHOR_EMAIL: 'helm@localhost',
@@ -16,7 +17,7 @@ export interface Checkpoint {
   seq: number;
   createdAt: string;
   label?: string;
-  filesChanged: string[];
+  filesChanged?: string[];
   ref: string;
   tree: string;
   commit: string;
@@ -27,6 +28,17 @@ export interface RestoreResult {
   safetyRef: string;
 }
 
+export function defaultWorktreesRoot(): string {
+  return path.join(os.homedir(), '.config', 'shellgui', 'worktrees');
+}
+
+export class UnbornGitRepositoryError extends Error {
+  constructor() {
+    super('Cannot create a worktree from a Git repository without a commit');
+    this.name = 'UnbornGitRepositoryError';
+  }
+}
+
 export async function createSessionWorktree(cwd: string, worktreePath: string, branch: string): Promise<string | null> {
   let root: string;
   try {
@@ -34,6 +46,11 @@ export async function createSessionWorktree(cwd: string, worktreePath: string, b
     root = stdout.trim();
   } catch {
     return null;
+  }
+  try {
+    await execFile('git', ['rev-parse', '--verify', 'HEAD'], { cwd: root, encoding: 'utf8' });
+  } catch {
+    throw new UnbornGitRepositoryError();
   }
   await fs.mkdir(path.dirname(worktreePath), { recursive: true });
   await execFile('git', ['worktree', 'add', '-b', branch, worktreePath, 'HEAD'], { cwd: root, encoding: 'utf8' });
@@ -53,6 +70,10 @@ function checkpointNamespace(key: string): { agent: string; conversationKey: str
   return { agent, conversationKey };
 }
 
+function splitNullDelimited(output: string): string[] {
+  return output.split('\0').filter(Boolean);
+}
+
 export class CheckpointStore {
   private ref(key: string, suffix: string | number): string {
     const { agent, conversationKey } = checkpointNamespace(key);
@@ -70,7 +91,7 @@ export class CheckpointStore {
     }
   }
 
-  private async withIndex<T>(cwd: string, task: (index: string) => Promise<T>): Promise<T> {
+  private async withIndex<T>(task: (index: string) => Promise<T>): Promise<T> {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'shellgui-checkpoint-index-'));
     const index = path.join(dir, 'index');
     try {
@@ -80,17 +101,28 @@ export class CheckpointStore {
     }
   }
 
-  private async git(cwd: string, index: string | undefined, args: string[], input?: string): Promise<string> {
+  private async git(
+    cwd: string,
+    index: string | undefined,
+    args: string[],
+    input?: string,
+    trimOutput = true,
+  ): Promise<string> {
     const env: NodeJS.ProcessEnv = { ...process.env, ...AUTHOR_ENV };
     if (index) env.GIT_INDEX_FILE = index;
-    const { stdout } = await execFile('git', args, { cwd, env, encoding: 'utf8', ...(input !== undefined ? { input } : {}) });
-    return stdout.trim();
+    const { stdout } = await execFile('git', args, {
+      cwd,
+      env,
+      encoding: 'utf8',
+      maxBuffer: 64 * 1024 * 1024,
+      ...(input !== undefined ? { input } : {}),
+    });
+    return trimOutput ? stdout.trim() : stdout;
   }
 
   private async stageTree(cwd: string, index: string): Promise<string> {
-    let head: string | null = null;
     try {
-      head = await this.git(cwd, index, ['rev-parse', '--verify', 'HEAD']);
+      const head = await this.git(cwd, index, ['rev-parse', '--verify', 'HEAD']);
       await this.git(cwd, index, ['read-tree', head]);
     } catch {
       await this.git(cwd, index, ['read-tree', '--empty']);
@@ -129,7 +161,7 @@ export class CheckpointStore {
     if (!Number.isSafeInteger(seq) || seq < 0) throw new Error('Invalid checkpoint sequence');
     const root = await this.repoRoot(cwd);
     if (!root) return null;
-    const tree = await this.withIndex(root, (index) => this.stageTree(root, index));
+    const tree = await this.withIndex((index) => this.stageTree(root, index));
     const { commit, ref } = await this.commitSnapshot(root, key, refSuffix ?? seq, tree, label, seq);
     const createdAt = await this.git(root, undefined, ['show', '-s', '--format=%cI', commit]);
     return { seq, createdAt, ...(label ? { label } : {}), filesChanged: await this.changedFromParent(root, commit), ref, tree, commit };
@@ -143,16 +175,22 @@ export class CheckpointStore {
       parent = '';
     }
     const args = parent
-      ? ['diff-tree', '--no-commit-id', '--name-only', '-r', parent, commit]
-      : ['ls-tree', '-r', '--name-only', commit];
-    const output = await this.git(cwd, undefined, args);
-    return output ? output.split('\n').filter(Boolean) : [];
+      ? ['diff-tree', '--no-commit-id', '--name-only', '-z', '-r', parent, commit]
+      : ['ls-tree', '-r', '--name-only', '-z', commit];
+    const output = await this.git(cwd, undefined, args, undefined, false);
+    return splitNullDelimited(output);
+  }
+
+  async remove(cwd: string, key: string, seq: number): Promise<void> {
+    const root = await this.repoRoot(cwd);
+    if (!root) return;
+    await this.git(root, undefined, ['update-ref', '-d', this.ref(key, seq)]).catch(() => undefined);
   }
 
   async dropIfUnchanged(cwd: string, key: string, seq: number, originalTree: string): Promise<void> {
     const root = await this.repoRoot(cwd);
     if (!root) return;
-    const tree = await this.withIndex(root, (index) => this.stageTree(root, index));
+    const tree = await this.withIndex((index) => this.stageTree(root, index));
     if (tree === originalTree) {
       const ref = this.ref(key, seq);
       await this.git(root, undefined, ['update-ref', '-d', ref]).catch(() => undefined);
@@ -164,33 +202,45 @@ export class CheckpointStore {
     if (!root) return [];
     const { agent, conversationKey } = checkpointNamespace(key);
     const prefix = `refs/helm/checkpoints/${agent}/${conversationKey}/`;
-    const output = await this.git(root, undefined, [
-      'for-each-ref', '--format=%(refname)%00%(objectname)', `${prefix}`,
-    ]);
+    const format = '%(refname)%00%(objectname)%00%(tree)%00%(committerdate:iso-strict)%00%(contents)%00';
+    const output = await this.git(
+      root,
+      undefined,
+      ['for-each-ref', `--format=${format}`, prefix],
+      undefined,
+      false,
+    );
+    const fields = output.split('\0');
     const items: Checkpoint[] = [];
-    for (const line of output.split('\n')) {
-      if (!line) continue;
-      const [ref, commit] = line.split('\0');
+    for (let i = 0; i + 4 < fields.length; i += 5) {
+      const ref = fields[i].replace(/^\n/, '');
+      if (!ref || ref === '\n') continue;
+      const commit = fields[i + 1];
+      const tree = fields[i + 2];
+      const createdAt = fields[i + 3];
+      const body = fields[i + 4].replace(/\n$/, '');
       const suffix = ref.slice(prefix.length);
-      const format = await this.git(root, undefined, ['show', '-s', '--format=%cI%n%B', commit]);
-      const [createdAt, ...messageLines] = format.split('\n');
+      const messageLines = body.split('\n');
       const seqLine = messageLines.find((entry) => entry.startsWith('seq: '));
       const seq = seqLine ? Number(seqLine.slice('seq: '.length)) : Number(suffix);
       if (!Number.isSafeInteger(seq) || seq < 0) continue;
       const labelLine = messageLines.find((entry) => entry.startsWith('label-base64: '));
       const label = labelLine ? Buffer.from(labelLine.slice('label-base64: '.length), 'base64url').toString() : undefined;
-      const tree = await this.git(root, undefined, ['show', '-s', '--format=%T', commit]);
-      items.push({
-        seq,
-        createdAt,
-        ...(label ? { label } : {}),
-        filesChanged: await this.changedFromParent(root, commit),
-        ref,
-        tree,
-        commit,
-      });
+      items.push({ seq, createdAt: createdAt.trim(), ...(label ? { label } : {}), ref, tree, commit });
     }
     return items.sort((a, b) => a.seq - b.seq);
+  }
+
+  private async pruneEmptyParents(root: string, filename: string): Promise<void> {
+    let directory = path.dirname(path.join(root, filename));
+    while (directory !== root && directory.startsWith(`${root}${path.sep}`)) {
+      try {
+        await fs.rmdir(directory);
+      } catch {
+        break;
+      }
+      directory = path.dirname(directory);
+    }
   }
 
   async restore(cwd: string, key: string, seq: number): Promise<RestoreResult | null> {
@@ -202,20 +252,26 @@ export class CheckpointStore {
     if (!target) return null;
 
     const safetyName = `safety-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-    const currentTree = await this.withIndex(root, (index) => this.stageTree(root, index));
+    const currentTree = await this.withIndex((index) => this.stageTree(root, index));
     const safety = await this.commitSnapshot(root, key, safetyName, currentTree, 'Safety snapshot before rewind');
-    const changed = await this.git(root, undefined, ['diff', '--name-only', currentTree, target.tree]);
-    const stagedIndex = await this.withIndex(root, async (index) => {
+    const changed = await this.git(root, undefined, ['diff', '--name-only', '-z', currentTree, target.tree], undefined, false);
+    const restoredFiles = await this.withIndex(async (index) => {
       await this.git(root, index, ['read-tree', target.commit]);
-      const targetFiles = new Set((await this.git(root, index, ['ls-files', '-z'])).split('\0').filter(Boolean));
-      const presentFiles = (await this.git(root, undefined, ['ls-files', '-z', '--cached', '--others', '--exclude-standard']))
-        .split('\0').filter(Boolean);
+      const targetFiles = new Set(splitNullDelimited(await this.git(root, index, ['ls-files', '-z'], undefined, false)));
+      const presentFiles = splitNullDelimited(
+        await this.git(root, undefined, ['ls-files', '-z', '--cached', '--others', '--exclude-standard'], undefined, false),
+      );
       for (const file of presentFiles) {
-        if (!targetFiles.has(file)) await fs.rm(path.join(root, file), { force: true, recursive: true });
+        if (targetFiles.has(file)) continue;
+        await fs.rm(path.join(root, file), { force: true, recursive: true });
+        await this.pruneEmptyParents(root, file);
+      }
+      for (const file of targetFiles) {
+        await fs.mkdir(path.dirname(path.join(root, file)), { recursive: true });
       }
       await this.git(root, index, ['checkout-index', '--all', '--force']);
-      return changed ? changed.split('\n').filter(Boolean) : [];
+      return splitNullDelimited(changed);
     });
-    return { restoredFiles: stagedIndex, safetyRef: safety.ref };
+    return { restoredFiles, safetyRef: safety.ref };
   }
 }

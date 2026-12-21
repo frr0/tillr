@@ -88,6 +88,8 @@ describe('HelmMcpHost', () => {
     expect(cp.isError).toBeUndefined();
     expect(text(cp)).toContain('refs/helm/checkpoints/s1/manual');
     expect(text(cp)).toContain('seq 8');
+    const oversized = await client.callTool({ name: 'checkpoint', arguments: { label: 'x'.repeat(201) } });
+    expect(oversized.isError).toBe(true);
     const dg = await client.callTool({ name: 'delegate', arguments: { agent: 'a', task: 't' } });
     expect(text(dg)).toContain('phase 6');
     await client.close();

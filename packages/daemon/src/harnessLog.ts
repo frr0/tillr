@@ -84,23 +84,24 @@ export class HarnessEventLog {
       .filter((e): e is HarnessEvent => e !== null);
   }
 
-  /** Fire-and-forget: never throws, failures are logged. Use `flush()` to wait for the write. */
+  /** Resolves to the conversation sequence when written; failures are logged and resolve undefined. */
   append(
     agent: AgentType,
     conversationId: string,
     sessionId: string,
     event: HarnessEventPayload,
     ts: number = Date.now(),
-  ): void {
+    sessionSeq?: number,
+  ): Promise<number | undefined> {
     let file: string;
     try {
       file = this.filePath(agent, conversationId);
     } catch (err) {
       console.warn(`[harness-log] skipped event: ${(err as Error).message}`);
-      return;
+      return Promise.resolve(undefined);
     }
     const id = randomUUID();
-    void this.enqueue(file, async () => {
+    return this.enqueue(file, async () => {
       let seq = this.nextSeq.get(file);
       let prefix = '';
       if (seq === undefined) {
@@ -109,13 +110,25 @@ export class HarnessEventLog {
         // A crash can leave a truncated last line; start the next record on a fresh line.
         if (await endsMidLine(file)) prefix = '\n';
       }
-      const record: HarnessEvent = { v: 1, id, seq, ts, agent, conversationId, sessionId, event };
+      const record: HarnessEvent = {
+        v: 1,
+        id,
+        seq,
+        ...(sessionSeq !== undefined ? { sessionSeq } : {}),
+        ts,
+        agent,
+        conversationId,
+        sessionId,
+        event,
+      };
       await fs.mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
       await fs.appendFile(file, prefix + JSON.stringify(record) + '\n', { mode: 0o600 });
       this.nextSeq.set(file, seq + 1);
+      return seq;
     }).catch((err) => {
       this.nextSeq.delete(file);
       console.warn(`[harness-log] append failed for ${agent}/${conversationId}:`, err);
+      return undefined;
     });
   }
 
