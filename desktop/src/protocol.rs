@@ -199,6 +199,14 @@ pub enum SubagentStatus {
     Error,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DelegationStatus {
+    Done,
+    Failed,
+    Cancelled,
+}
+
 /// A background agent started by the main agent of a session.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -374,6 +382,35 @@ pub enum StreamEventPayload {
     Rewound {
         seq: u64,
         conversation_rewound: bool,
+    },
+    /// Cross-agent delegation started on this session.
+    #[serde(rename = "delegation_started", rename_all = "camelCase")]
+    DelegationStarted {
+        delegation_id: String,
+        agent: AgentType,
+        task: String,
+        branch: String,
+        worktree_path: String,
+        started_at: String,
+    },
+    /// Last-activity line of a running delegation (throttled).
+    #[serde(rename = "delegation_progress", rename_all = "camelCase")]
+    DelegationProgress {
+        delegation_id: String,
+        activity: String,
+    },
+    /// A delegation finished; only the returned summary is exposed, never the transcript.
+    #[serde(rename = "delegation_finished", rename_all = "camelCase")]
+    DelegationFinished {
+        delegation_id: String,
+        status: DelegationStatus,
+        #[serde(default)]
+        summary: Option<String>,
+        #[serde(default)]
+        error: Option<String>,
+        #[serde(default)]
+        changed_files: Vec<String>,
+        ended_at: String,
     },
     #[serde(other)]
     Unknown,
@@ -887,9 +924,94 @@ mod tests {
     #[test]
     fn unknown_stream_events_are_ignored_compatibly() {
         let event: SequencedEvent = serde_json::from_str(
-            r#"{"seq":1,"timestamp":"t","event":{"type":"delegation_progress","delegationId":"abc","activity":"Working"}}"#,
-        ).unwrap();
+            r#"{"seq":1,"timestamp":"t","event":{"type":"future_event","payload":42}}"#,
+        )
+        .unwrap();
         assert!(matches!(event.event, StreamEventPayload::Unknown));
+    }
+
+    #[test]
+    fn deserializes_delegation_stream_events() {
+        let started: SequencedEvent = serde_json::from_str(
+            r#"{"seq":2,"timestamp":"t","event":{"type":"delegation_started","delegationId":"d1","agent":"codex","task":"Add tests","branch":"helm/delegate-d1","worktreePath":"/wt/d1","startedAt":"2026-12-21T10:00:00.000Z"}}"#,
+        )
+        .unwrap();
+        match started.event {
+            StreamEventPayload::DelegationStarted {
+                delegation_id,
+                agent,
+                task,
+                branch,
+                worktree_path,
+                started_at,
+            } => {
+                assert_eq!(delegation_id, "d1");
+                assert_eq!(agent, AgentType::Codex);
+                assert_eq!(task, "Add tests");
+                assert_eq!(branch, "helm/delegate-d1");
+                assert_eq!(worktree_path, "/wt/d1");
+                assert_eq!(started_at, "2026-12-21T10:00:00.000Z");
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+
+        let progress: SequencedEvent = serde_json::from_str(
+            r#"{"seq":3,"timestamp":"t","event":{"type":"delegation_progress","delegationId":"d1","activity":"running vitest"}}"#,
+        )
+        .unwrap();
+        match progress.event {
+            StreamEventPayload::DelegationProgress {
+                delegation_id,
+                activity,
+            } => {
+                assert_eq!(delegation_id, "d1");
+                assert_eq!(activity, "running vitest");
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+
+        let done: SequencedEvent = serde_json::from_str(
+            r#"{"seq":4,"timestamp":"t","event":{"type":"delegation_finished","delegationId":"d1","status":"done","summary":"added tests","changedFiles":["a.ts","b.ts"],"endedAt":"2026-12-21T10:03:10.000Z"}}"#,
+        )
+        .unwrap();
+        match done.event {
+            StreamEventPayload::DelegationFinished {
+                delegation_id,
+                status,
+                summary,
+                error,
+                changed_files,
+                ended_at,
+            } => {
+                assert_eq!(delegation_id, "d1");
+                assert_eq!(status, DelegationStatus::Done);
+                assert_eq!(summary.as_deref(), Some("added tests"));
+                assert!(error.is_none());
+                assert_eq!(changed_files, vec!["a.ts", "b.ts"]);
+                assert_eq!(ended_at, "2026-12-21T10:03:10.000Z");
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+
+        let failed: SequencedEvent = serde_json::from_str(
+            r#"{"seq":5,"timestamp":"t","event":{"type":"delegation_finished","delegationId":"d2","status":"failed","error":"quota below 10%","changedFiles":[],"endedAt":"2026-12-21T10:04:00.000Z"}}"#,
+        )
+        .unwrap();
+        match failed.event {
+            StreamEventPayload::DelegationFinished {
+                status,
+                summary,
+                error,
+                changed_files,
+                ..
+            } => {
+                assert_eq!(status, DelegationStatus::Failed);
+                assert!(summary.is_none());
+                assert_eq!(error.as_deref(), Some("quota below 10%"));
+                assert!(changed_files.is_empty());
+            }
+            other => panic!("unexpected {other:?}"),
+        }
     }
 
     #[test]

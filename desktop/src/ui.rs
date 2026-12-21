@@ -1,4 +1,8 @@
 use crate::commands::{CommandGroup, CommandMode, QuickCommand, quick_commands_for_agent};
+use crate::delegation::{
+    DelegationEntry, DelegationPhase, delegation_elapsed_ms, format_elapsed_ms,
+    is_delegate_tool_covered,
+};
 use crate::icons;
 use crate::markdown::{MarkdownAction, render_markdown};
 use crate::protocol::{
@@ -1977,6 +1981,7 @@ fn draw_chat_messages(app: &mut HelmApp, ui: &mut Ui) {
     let mut clicked_link: Option<String> = None;
     let mut copied_msg: Option<(String, String)> = None;
     let mut rewind_request: Option<u64> = None;
+    let mut cancel_delegation_request: Option<String> = None;
     let can_rewind = app.can_rewind();
     let active_sid = app.active_session.as_ref().map(|s| s.session_id.clone());
     let last_copied_snapshot = app.last_copied.clone();
@@ -2456,6 +2461,10 @@ fn draw_chat_messages(app: &mut HelmApp, ui: &mut Ui) {
                                                     && let Some(tool) =
                                                         tools.iter().find(|t| t.id == *tool_id)
                                                     && rendered_tools.insert(tool.id.as_str())
+                                                    && !is_delegate_tool_covered(
+                                                        tool,
+                                                        &app.delegations,
+                                                    )
                                                 {
                                                     draw_tool_call_card(
                                                         ui,
@@ -2470,7 +2479,12 @@ fn draw_chat_messages(app: &mut HelmApp, ui: &mut Ui) {
                                     }
                                     if let Some(ref tools) = msg.tool_calls {
                                         for tool in tools {
-                                            if !rendered_tools.contains(tool.id.as_str()) {
+                                            if !rendered_tools.contains(tool.id.as_str())
+                                                && !is_delegate_tool_covered(
+                                                    tool,
+                                                    &app.delegations,
+                                                )
+                                            {
                                                 draw_tool_call_card(
                                                     ui,
                                                     tool,
@@ -2484,6 +2498,9 @@ fn draw_chat_messages(app: &mut HelmApp, ui: &mut Ui) {
                                 } else {
                                     if let Some(ref tools) = msg.tool_calls {
                                         for tool in tools {
+                                            if is_delegate_tool_covered(tool, &app.delegations) {
+                                                continue;
+                                            }
                                             draw_tool_call_card(
                                                 ui,
                                                 tool,
@@ -2637,6 +2654,29 @@ fn draw_chat_messages(app: &mut HelmApp, ui: &mut Ui) {
                 }
                 draw_rewind_notices(ui, &app.rewind, active_sid.as_deref(), app.messages.len());
 
+                if !app.delegations.is_empty() {
+                    ui.add_space(4.0);
+                    for entry in &app.delegations {
+                        let cancel_pending = app.delegation_cancel_pending.as_deref()
+                            == Some(entry.id.as_str());
+                        let cancel_error = app
+                            .delegation_cancel_error
+                            .as_ref()
+                            .filter(|(id, _)| id == &entry.id)
+                            .map(|(_, message)| message.as_str());
+                        if let Some(id) = draw_delegation_card(
+                            ui,
+                            entry,
+                            time_secs,
+                            cancel_pending,
+                            cancel_error,
+                        ) {
+                            cancel_delegation_request = Some(id);
+                        }
+                        ui.add_space(6.0);
+                    }
+                }
+
                 let running_subagents = app
                     .subagents
                     .iter()
@@ -2727,6 +2767,9 @@ fn draw_chat_messages(app: &mut HelmApp, ui: &mut Ui) {
     if let Some(seq) = rewind_request {
         app.open_rewind_modal(seq);
     }
+    if let Some(id) = cancel_delegation_request {
+        app.cancel_delegation(&id);
+    }
 }
 
 /// Inline "↺ Rewound to turn N · …" separators drawn before message `pos`.
@@ -2802,6 +2845,167 @@ fn draw_rewind_hover_action(
     });
     ui.ctx().data_mut(|d| d.insert_temp(id, row.response.rect));
     clicked
+}
+
+/// Inline row for one cross-agent delegation. Returns the delegation id when Cancel is clicked.
+fn draw_delegation_card(
+    ui: &mut Ui,
+    entry: &DelegationEntry,
+    time_secs: f64,
+    cancel_pending: bool,
+    cancel_error: Option<&str>,
+) -> Option<String> {
+    let running = entry.phase == DelegationPhase::Running;
+    if running {
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_secs(1));
+    }
+    let elapsed = format_elapsed_ms(delegation_elapsed_ms(entry, chrono::Utc::now()));
+    let (border, status_color, status_word) = match entry.phase {
+        DelegationPhase::Running => (theme::BORDER, theme::TEXT_MUTED, "running"),
+        DelegationPhase::Done => (theme::EMERALD, theme::EMERALD_SOFT, "done"),
+        DelegationPhase::Failed => (theme::RED, theme::RED, "failed"),
+        DelegationPhase::Cancelled => (theme::RED, theme::RED, "cancelled"),
+    };
+    let mut cancel_clicked = None;
+
+    egui::Frame::new()
+        .fill(theme::BG_SUBTLE)
+        .stroke(Stroke::new(1.0_f32, border))
+        .corner_radius(CornerRadius::same(theme::RADIUS_LG))
+        .inner_margin(Margin::symmetric(12, 8))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 7.0;
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(format!("⇄ Delegate → {}", entry.agent.label()))
+                            .size(12.5)
+                            .color(theme::TEXT_BODY),
+                    )
+                    .truncate(),
+                );
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.label(
+                        RichText::new(format!("{status_word} {elapsed}"))
+                            .size(11.5)
+                            .color(status_color),
+                    );
+                    match entry.phase {
+                        DelegationPhase::Running => {
+                            icons::draw_icon(ui, 12.0, status_color, |p, r, c| {
+                                icons::paint_spinner_arc(p, r, c, time_secs)
+                            });
+                        }
+                        DelegationPhase::Done => {
+                            icons::draw_icon(ui, 12.0, status_color, icons::paint_check);
+                        }
+                        DelegationPhase::Failed | DelegationPhase::Cancelled => {
+                            icons::draw_icon(ui, 12.0, status_color, icons::paint_close);
+                        }
+                    }
+                });
+            });
+
+            ui.add_space(2.0);
+            ui.add(
+                egui::Label::new(
+                    RichText::new(format!("“{}”", entry.task))
+                        .size(11.5)
+                        .color(theme::TEXT_MUTED),
+                )
+                .wrap(),
+            );
+
+            if running {
+                ui.label(
+                    RichText::new(format!("worktree: {}", entry.branch))
+                        .monospace()
+                        .size(11.0)
+                        .color(theme::TEXT_DIM),
+                );
+                if let Some(activity) = entry.activity.as_deref().filter(|a| !a.trim().is_empty()) {
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(format!("▸ last activity: {activity}"))
+                                .size(11.5)
+                                .color(theme::TEXT_MUTED),
+                        )
+                        .truncate(),
+                    );
+                }
+                ui.add_space(3.0);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let btn = ui.add_enabled(
+                        !cancel_pending,
+                        egui::Button::new(
+                            RichText::new("Cancel")
+                                .size(11.5)
+                                .color(theme::TEXT_PRIMARY),
+                        )
+                        .fill(theme::BG_ELEVATED)
+                        .stroke(Stroke::new(1.0_f32, theme::BORDER))
+                        .corner_radius(CornerRadius::same(theme::RADIUS_PILL)),
+                    );
+                    if btn.hovered() && !cancel_pending {
+                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                    }
+                    if btn.clicked() {
+                        cancel_clicked = Some(entry.id.clone());
+                    }
+                });
+            } else {
+                if entry.phase == DelegationPhase::Done {
+                    if let Some(summary) = entry.summary.as_deref().filter(|s| !s.trim().is_empty())
+                    {
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(format!("Summary: {summary}"))
+                                    .size(11.5)
+                                    .color(theme::TEXT_MUTED),
+                            )
+                            .wrap(),
+                        );
+                    }
+                } else {
+                    let reason = entry
+                        .error
+                        .as_deref()
+                        .filter(|e| !e.trim().is_empty())
+                        .unwrap_or(if entry.phase == DelegationPhase::Cancelled {
+                            "Cancelled"
+                        } else {
+                            "Delegation failed"
+                        });
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(format!("✕ {reason}"))
+                                .size(11.5)
+                                .color(theme::RED),
+                        )
+                        .wrap(),
+                    );
+                }
+                let n = entry.changed_files.len();
+                ui.label(
+                    RichText::new(format!(
+                        "{n} {} changed · {}",
+                        if n == 1 { "file" } else { "files" },
+                        entry.branch
+                    ))
+                    .monospace()
+                    .size(11.0)
+                    .color(theme::TEXT_DIM),
+                );
+            }
+
+            if let Some(err) = cancel_error {
+                ui.add_space(2.0);
+                ui.add(egui::Label::new(RichText::new(err).size(11.5).color(theme::RED)).wrap());
+            }
+        });
+    cancel_clicked
 }
 
 fn draw_tool_call_card(

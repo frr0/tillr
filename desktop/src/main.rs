@@ -2,6 +2,7 @@ mod client;
 mod clipboard;
 mod commands;
 mod config;
+mod delegation;
 mod icons;
 mod markdown;
 mod protocol;

@@ -275,6 +275,16 @@ impl DaemonClient {
             .unwrap_or(false))
     }
 
+    pub async fn cancel_delegation(&self, session_id: &str, delegation_id: &str) -> Result<bool> {
+        let path = format!("/api/sessions/{session_id}/delegations/{delegation_id}/cancel");
+        let resp = self.http.post(self.url(&path)).send().await?;
+        let val: serde_json::Value = Self::parse_response(resp).await?;
+        Ok(val
+            .get("cancelled")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false))
+    }
+
     pub async fn enqueue_message(
         &self,
         session_id: &str,
