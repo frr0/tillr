@@ -2797,7 +2797,9 @@ fn draw_rewind_notices(
         ui.add_space(4.0);
         ui.vertical_centered(|ui| {
             ui.label(
-                RichText::new(format!("── {} ──", n.text))
+                // Em dashes, not `──`: the bundled font has no box-drawing glyphs (they render
+                // as tofu squares).
+                RichText::new(format!("— {} —", n.text))
                     .size(11.5)
                     .color(theme::TEXT_DIM),
             );

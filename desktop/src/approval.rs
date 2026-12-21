@@ -158,7 +158,9 @@ impl ApprovalState {
                     McpOutcome::Approved if scope.as_deref() == Some("session") => {
                         "allowed for session"
                     }
-                    McpOutcome::Approved => "allowed once",
+                    // A one-off approval is what the user just clicked: a separator per call
+                    // only floods the transcript, so it leaves no trace.
+                    McpOutcome::Approved => return None,
                     McpOutcome::Denied => "denied",
                     McpOutcome::Answered => "answered",
                     McpOutcome::Timeout => "timed out",
@@ -288,8 +290,14 @@ mod tests {
 
     #[test]
     fn outcome_words() {
+        let mut st = ApprovalState::default();
+        st.apply(&requested("r", None), 1);
+        assert!(
+            st.apply(&resolved("r", McpOutcome::Approved, None), 2)
+                .is_none()
+        );
+        assert!(st.pending.is_empty());
         for (o, text) in [
-            (McpOutcome::Approved, "Bash · allowed once"),
             (McpOutcome::Denied, "Bash · denied"),
             (McpOutcome::Cancelled, "Bash · cancelled"),
             (McpOutcome::Timeout, "Bash · timed out"),
@@ -328,10 +336,10 @@ mod tests {
         // Replay must not bring it back.
         st.apply(&requested("r1", None), 1);
         assert!(st.pending.is_empty());
-        let line = st.apply(&resolved("r1", McpOutcome::Approved, None), 2);
-        assert_eq!(line.as_deref(), Some("Bash · allowed once"));
+        let line = st.apply(&resolved("r1", McpOutcome::Denied, None), 2);
+        assert_eq!(line.as_deref(), Some("Bash · denied"));
         assert!(
-            st.apply(&resolved("r1", McpOutcome::Approved, None), 2)
+            st.apply(&resolved("r1", McpOutcome::Denied, None), 2)
                 .is_none()
         );
     }
