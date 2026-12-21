@@ -6,12 +6,13 @@ import type { AddressInfo } from 'node:net';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
-import { z } from 'zod';
 import type { PermissionPolicy, StreamEventPayload } from '@shellgui/shared';
 import { DEFAULT_PERMISSION_POLICY } from '@shellgui/shared';
 import { normalizeClaudeCall, evaluate, SessionGrants } from '../permissions/index.js';
 import { PendingRequestRegistry, type McpResolution } from './requestRegistry.js';
 import { removeHelmMcpConfig } from './config.js';
+import { HELM_TOOLS, listNativeToolSpecs, runHelmTool, type DelegateAgent, type HelmToolDeps } from './tools.js';
+import type { ToolSpec } from '../native/modelProvider.js';
 
 export const HELM_MCP_TIMEOUT_MS = 10 * 60 * 1000;
 
@@ -298,152 +299,59 @@ export class HelmMcpHost {
     return r;
   }
 
+  /** Dependencies the shared helm tools need for one session. */
+  private toolDeps(sessionId: string): HelmToolDeps {
+    return {
+      sessionId,
+      interactiveApprovals: this.interactiveApprovals,
+      evaluate: (tool, input) => this.evaluateSession(sessionId, tool, input),
+      addGrant: (key) => this.grants.add(sessionId, key),
+      emitPermissionDecision: (tool, effect, reason, source) =>
+        this.emitPermissionDecision(sessionId, tool, effect, reason, source),
+      ask: (kind, event, signal) => this.ask(sessionId, kind, event, signal),
+      ...(this.opts.checkpoint
+        ? { checkpoint: (label?: string) => this.opts.checkpoint!(sessionId, label) }
+        : {}),
+      ...(this.opts.delegate
+        ? { delegate: (agent: DelegateAgent, task: string, signal: AbortSignal) => this.opts.delegate!(sessionId, agent, task, signal) }
+        : {}),
+    };
+  }
+
+  /** JSON Schema specs of the tools available to in-process (native) agents. */
+  listToolSpecs(): ToolSpec[] {
+    return listNativeToolSpecs();
+  }
+
+  /** In-process tool call for native agents; same code path as the MCP tools. Never throws. */
+  async callTool(
+    sessionId: string,
+    name: string,
+    args: unknown,
+    signal: AbortSignal,
+  ): Promise<{ output: string; isError: boolean }> {
+    try {
+      const r = await runHelmTool(this.toolDeps(sessionId), name, args, signal, { nativeOnly: true });
+      return { output: r.text, isError: r.isError };
+    } catch (err) {
+      return { output: (err as Error).message, isError: true };
+    }
+  }
+
   private createMcpServer(sessionId: string): McpServer {
     const server = new McpServer({ name: 'helm', version: '0.1.0' });
-
-    server.registerTool(
-      'approve',
-      {
-        description: 'Resolve a Claude tool permission decision through Helm policy.',
-        inputSchema: {
-          tool_name: z.string(),
-          input: z.record(z.string(), z.unknown()),
-          tool_use_id: z.string().optional(),
+    const deps = this.toolDeps(sessionId);
+    for (const def of HELM_TOOLS) {
+      if (def.name === 'delegate' && this.noDelegate.has(sessionId)) continue;
+      server.registerTool(
+        def.name,
+        { description: def.description, inputSchema: def.shape },
+        async (args, extra): Promise<CallToolResult> => {
+          const r = await def.run(deps, args as Record<string, unknown>, extra.signal);
+          return { ...(r.isError ? { isError: true } : {}), content: [{ type: 'text', text: r.text }] };
         },
-      },
-      async ({ tool_name, input }, extra): Promise<CallToolResult> => {
-        const decision = this.evaluateSession(sessionId, tool_name, input);
-        if (decision.effect === 'allow') {
-          return { content: [{ type: 'text', text: JSON.stringify({ behavior: 'allow', updatedInput: input }) }] };
-        }
-        if (decision.effect === 'deny') {
-          this.emitPermissionDecision(sessionId, tool_name, 'deny', decision.reason, 'policy');
-          return { content: [{ type: 'text', text: JSON.stringify({ behavior: 'deny', message: decision.reason }) }] };
-        }
-        if (!this.interactiveApprovals) {
-          const reason = `Helm policy requires approval for ${tool_name}: ${decision.reason}. Interactive approvals are not available yet.`;
-          this.emitPermissionDecision(sessionId, tool_name, 'deny', reason, 'fallback');
-          return { content: [{ type: 'text', text: JSON.stringify({ behavior: 'deny', message: reason }) }] };
-        }
-        const r = await this.ask(
-          sessionId,
-          'approval',
-          {
-            type: 'approval_requested',
-            requestId: crypto.randomUUID(),
-            action: `Approve ${tool_name}`,
-            details: decision.reason,
-            tool: tool_name,
-            sessionGrantable: !!decision.sessionGrantKey,
-          },
-          extra.signal,
-        );
-        if (r.outcome === 'approved') {
-          if (r.scope === 'session' && decision.sessionGrantKey) {
-            this.grants.add(sessionId, decision.sessionGrantKey);
-          }
-          return { content: [{ type: 'text', text: JSON.stringify({ behavior: 'allow', updatedInput: input }) }] };
-        }
-        const reason = r.reason ?? (r.outcome === 'cancelled' ? 'cancelled' : 'Denied by the user');
-        this.emitPermissionDecision(sessionId, tool_name, 'deny', reason, 'user');
-        return { content: [{ type: 'text', text: JSON.stringify({ behavior: 'deny', message: reason }) }] };
-      },
-    );
-
-    server.registerTool(
-      'request_approval',
-      {
-        description:
-          'Ask the user to approve an action before performing it. Blocks until the user decides.',
-        inputSchema: { action: z.string(), details: z.string().optional() },
-      },
-      async ({ action, details }, extra): Promise<CallToolResult> => {
-        const r = await this.ask(
-          sessionId,
-          'approval',
-          {
-            type: 'approval_requested',
-            requestId: crypto.randomUUID(),
-            action,
-            sessionGrantable: false,
-            ...(details !== undefined ? { details } : {}),
-          },
-          extra.signal,
-        );
-        if (r.outcome === 'approved') return { content: [{ type: 'text', text: 'approved' }] };
-        const reason = r.reason ?? (r.outcome === 'cancelled' ? 'cancelled' : undefined);
-        return {
-          content: [{ type: 'text', text: reason ? `denied: ${reason}` : 'denied' }],
-        };
-      },
-    );
-
-    server.registerTool(
-      'ask_user',
-      {
-        description: 'Ask the user a question and wait for the answer.',
-        inputSchema: { question: z.string(), options: z.array(z.string()).optional() },
-      },
-      async ({ question, options }, extra): Promise<CallToolResult> => {
-        const r = await this.ask(
-          sessionId,
-          'question',
-          {
-            type: 'user_question',
-            requestId: crypto.randomUUID(),
-            question,
-            ...(options !== undefined ? { options } : {}),
-          },
-          extra.signal,
-        );
-        if (r.outcome === 'answered') return { content: [{ type: 'text', text: r.answer ?? '' }] };
-        return { isError: true, content: [{ type: 'text', text: `no answer (${r.outcome})` }] };
-      },
-    );
-
-    server.registerTool(
-      'checkpoint',
-      { description: 'Create a checkpoint of the workspace.', inputSchema: { label: z.string().max(200).optional() } },
-      async ({ label }) => {
-        if (!this.opts.checkpoint) {
-          return { isError: true, content: [{ type: 'text', text: 'Checkpointing is unavailable.' }] };
-        }
-        try {
-          const checkpoint = await this.opts.checkpoint(sessionId, label);
-          return { content: [{ type: 'text', text: `Created checkpoint ${checkpoint.ref} at seq ${checkpoint.seq}.` }] };
-        } catch (err) {
-          return { isError: true, content: [{ type: 'text', text: (err as Error).message }] };
-        }
-      },
-    );
-
-    if (!this.noDelegate.has(sessionId)) server.registerTool(
-      'delegate',
-      {
-        description: 'Delegate a task to another agent.',
-        inputSchema: { agent: z.enum(['claude', 'codex', 'agy']), task: z.string().min(1) },
-      },
-      async ({ agent, task }, extra): Promise<CallToolResult> => {
-        if (!this.opts.delegate) {
-          return { isError: true, content: [{ type: 'text', text: 'Delegation is unavailable.' }] };
-        }
-        try {
-          const result = await this.opts.delegate(sessionId, agent, task, extra.signal);
-          const toolResult = {
-            status: result.status,
-            ...(result.summary ? { summary: result.summary } : {}),
-            ...(result.error ? { error: result.error } : {}),
-            branch: result.branch,
-            worktreePath: result.worktreePath,
-            changedFiles: result.changedFiles,
-          };
-          return { content: [{ type: 'text', text: JSON.stringify(toolResult) }] };
-        } catch (error) {
-          return { isError: true, content: [{ type: 'text', text: (error as Error).message }] };
-        }
-      },
-    );
-
+      );
+    }
     return server;
   }
 }

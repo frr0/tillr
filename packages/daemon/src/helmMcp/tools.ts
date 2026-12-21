@@ -1,0 +1,220 @@
+import crypto from 'node:crypto';
+import { z } from 'zod';
+import type { StreamEventPayload } from '@shellgui/shared';
+import type { ToolSpec } from '../native/modelProvider.js';
+import type { McpResolution } from './requestRegistry.js';
+
+/** Result of a helm tool call, independent of the transport (MCP or in-process). */
+export interface HelmToolResult {
+  text: string;
+  isError: boolean;
+}
+
+/** Host capabilities the tools need for one session. */
+export interface HelmToolDeps {
+  sessionId: string;
+  interactiveApprovals: boolean;
+  evaluate(toolName: string, input: unknown): {
+    effect: 'allow' | 'ask' | 'deny';
+    reason: string;
+    sessionGrantKey?: string;
+  };
+  addGrant(key: string): void;
+  emitPermissionDecision(tool: string, effect: 'ask' | 'deny', reason: string, source: 'policy' | 'user' | 'fallback'): void;
+  ask(
+    kind: 'approval' | 'question',
+    event: StreamEventPayload & { requestId: string },
+    signal: AbortSignal,
+  ): Promise<McpResolution>;
+  checkpoint?: (label?: string) => Promise<{ ref: string; seq: number }>;
+  delegate?: (agent: DelegateAgent, task: string, signal: AbortSignal) => Promise<DelegateResult>;
+}
+
+export type DelegateAgent = 'claude' | 'codex' | 'agy';
+
+export interface DelegateResult {
+  delegationId: string;
+  status: 'done' | 'failed' | 'cancelled';
+  summary?: string;
+  error?: string;
+  branch: string;
+  worktreePath: string;
+  changedFiles: string[];
+}
+
+export interface HelmToolDef {
+  name: string;
+  description: string;
+  /** Zod raw shape; used for MCP registration, validation and JSON Schema generation. */
+  shape: z.ZodRawShape;
+  /**
+   * Only meaningful for Claude's permission-prompt hook. The native loop has no external
+   * permission prompt to answer, so `approve` is excluded from its toolbox.
+   */
+  native: boolean;
+  run(deps: HelmToolDeps, args: Record<string, unknown>, signal: AbortSignal): Promise<HelmToolResult>;
+}
+
+const ok = (text: string): HelmToolResult => ({ text, isError: false });
+const fail = (text: string): HelmToolResult => ({ text, isError: true });
+
+export const HELM_TOOLS: HelmToolDef[] = [
+  {
+    name: 'approve',
+    description: 'Resolve a Claude tool permission decision through Helm policy.',
+    native: false,
+    shape: {
+      tool_name: z.string(),
+      input: z.record(z.string(), z.unknown()),
+      tool_use_id: z.string().optional(),
+    },
+    async run(deps, args, signal) {
+      const tool_name = args.tool_name as string;
+      const input = args.input as Record<string, unknown>;
+      const decision = deps.evaluate(tool_name, input);
+      if (decision.effect === 'allow') {
+        return ok(JSON.stringify({ behavior: 'allow', updatedInput: input }));
+      }
+      if (decision.effect === 'deny') {
+        deps.emitPermissionDecision(tool_name, 'deny', decision.reason, 'policy');
+        return ok(JSON.stringify({ behavior: 'deny', message: decision.reason }));
+      }
+      if (!deps.interactiveApprovals) {
+        const reason = `Helm policy requires approval for ${tool_name}: ${decision.reason}. Interactive approvals are not available yet.`;
+        deps.emitPermissionDecision(tool_name, 'deny', reason, 'fallback');
+        return ok(JSON.stringify({ behavior: 'deny', message: reason }));
+      }
+      const r = await deps.ask(
+        'approval',
+        {
+          type: 'approval_requested',
+          requestId: crypto.randomUUID(),
+          action: `Approve ${tool_name}`,
+          details: decision.reason,
+          tool: tool_name,
+          sessionGrantable: !!decision.sessionGrantKey,
+        },
+        signal,
+      );
+      if (r.outcome === 'approved') {
+        if (r.scope === 'session' && decision.sessionGrantKey) deps.addGrant(decision.sessionGrantKey);
+        return ok(JSON.stringify({ behavior: 'allow', updatedInput: input }));
+      }
+      const reason = r.reason ?? (r.outcome === 'cancelled' ? 'cancelled' : 'Denied by the user');
+      deps.emitPermissionDecision(tool_name, 'deny', reason, 'user');
+      return ok(JSON.stringify({ behavior: 'deny', message: reason }));
+    },
+  },
+  {
+    name: 'request_approval',
+    description: 'Ask the user to approve an action before performing it. Blocks until the user decides.',
+    native: true,
+    shape: { action: z.string(), details: z.string().optional() },
+    async run(deps, args, signal) {
+      const action = args.action as string;
+      const details = args.details as string | undefined;
+      const r = await deps.ask(
+        'approval',
+        {
+          type: 'approval_requested',
+          requestId: crypto.randomUUID(),
+          action,
+          sessionGrantable: false,
+          ...(details !== undefined ? { details } : {}),
+        },
+        signal,
+      );
+      if (r.outcome === 'approved') return ok('approved');
+      const reason = r.reason ?? (r.outcome === 'cancelled' ? 'cancelled' : undefined);
+      return ok(reason ? `denied: ${reason}` : 'denied');
+    },
+  },
+  {
+    name: 'ask_user',
+    description: 'Ask the user a question and wait for the answer.',
+    native: true,
+    shape: { question: z.string(), options: z.array(z.string()).optional() },
+    async run(deps, args, signal) {
+      const question = args.question as string;
+      const options = args.options as string[] | undefined;
+      const r = await deps.ask(
+        'question',
+        {
+          type: 'user_question',
+          requestId: crypto.randomUUID(),
+          question,
+          ...(options !== undefined ? { options } : {}),
+        },
+        signal,
+      );
+      if (r.outcome === 'answered') return ok(r.answer ?? '');
+      return fail(`no answer (${r.outcome})`);
+    },
+  },
+  {
+    name: 'checkpoint',
+    description: 'Create a checkpoint of the workspace.',
+    native: true,
+    shape: { label: z.string().max(200).optional() },
+    async run(deps, args) {
+      if (!deps.checkpoint) return fail('Checkpointing is unavailable.');
+      try {
+        const cp = await deps.checkpoint(args.label as string | undefined);
+        return ok(`Created checkpoint ${cp.ref} at seq ${cp.seq}.`);
+      } catch (err) {
+        return fail((err as Error).message);
+      }
+    },
+  },
+  {
+    name: 'delegate',
+    description: 'Delegate a task to another agent.',
+    // Not exposed to the native loop yet: delegation from native sessions is out of scope for now.
+    native: false,
+    shape: { agent: z.enum(['claude', 'codex', 'agy']), task: z.string().min(1) },
+    async run(deps, args, signal) {
+      if (!deps.delegate) return fail('Delegation is unavailable.');
+      try {
+        const result = await deps.delegate(args.agent as DelegateAgent, args.task as string, signal);
+        return ok(
+          JSON.stringify({
+            status: result.status,
+            ...(result.summary ? { summary: result.summary } : {}),
+            ...(result.error ? { error: result.error } : {}),
+            branch: result.branch,
+            worktreePath: result.worktreePath,
+            changedFiles: result.changedFiles,
+          }),
+        );
+      } catch (error) {
+        return fail((error as Error).message);
+      }
+    },
+  },
+];
+
+/** JSON Schema (derived from the zod shape) of the tools exposed to the native loop. */
+let nativeSpecsCache: ToolSpec[] | undefined;
+
+export function listNativeToolSpecs(): ToolSpec[] {
+  return (nativeSpecsCache ??= HELM_TOOLS.filter((t) => t.native).map((t) => {
+    const schema = z.toJSONSchema(z.object(t.shape)) as Record<string, unknown>;
+    delete schema.$schema;
+    return { name: t.name, description: t.description, parameters: schema };
+  }));
+}
+
+/** Validates args against the tool's schema and runs it. Never throws for bad input. */
+export async function runHelmTool(
+  deps: HelmToolDeps,
+  name: string,
+  args: unknown,
+  signal: AbortSignal,
+  opts: { nativeOnly?: boolean } = {},
+): Promise<HelmToolResult> {
+  const def = HELM_TOOLS.find((t) => t.name === name && (!opts.nativeOnly || t.native));
+  if (!def) return fail(`Unknown tool: ${name}`);
+  const parsed = z.object(def.shape).safeParse(args ?? {});
+  if (!parsed.success) return fail(`Invalid arguments for ${name}: ${parsed.error.message}`);
+  return def.run(deps, parsed.data as Record<string, unknown>, signal);
+}
