@@ -372,11 +372,35 @@ impl DaemonClient {
         Ok(queue)
     }
 
-    pub async fn get_models(&self, agent: AgentType) -> Result<ModelsResponse> {
-        let resp = self
+    pub async fn get_models(
+        &self,
+        agent: AgentType,
+        billing_mode: Option<NativeBillingMode>,
+    ) -> Result<ModelsResponse> {
+        let mut req = self
             .http
             .get(self.url("/api/models"))
-            .query(&[("agent", agent.as_str())])
+            .query(&[("agent", agent.as_str())]);
+        // The daemon rejects billingMode for non-native agents.
+        if let (AgentType::Native, Some(mode)) = (agent, billing_mode) {
+            req = req.query(&[("billingMode", mode.as_str())]);
+        }
+        Self::parse_response(req.send().await?).await
+    }
+
+    pub async fn get_native_config(&self) -> Result<NativeConfigInfo> {
+        let resp = self.http.get(self.url("/api/native/config")).send().await?;
+        Self::parse_response(resp).await
+    }
+
+    pub async fn update_native_config(
+        &self,
+        req: &UpdateNativeConfigRequest,
+    ) -> Result<NativeConfigInfo> {
+        let resp = self
+            .http
+            .put(self.url("/api/native/config"))
+            .json(req)
             .send()
             .await?;
         Self::parse_response(resp).await

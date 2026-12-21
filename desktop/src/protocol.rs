@@ -495,6 +495,69 @@ pub struct SequencedEvent {
     pub event: StreamEventPayload,
 }
 
+/// How the native agent loop is paid for: an OpenAI-compatible API with the user's key,
+/// or a local endpoint (Ollama/vLLM) with no key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum NativeBillingMode {
+    ApiKey,
+    Local,
+}
+
+impl NativeBillingMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            NativeBillingMode::ApiKey => "api-key",
+            NativeBillingMode::Local => "local",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            NativeBillingMode::ApiKey => "API key",
+            NativeBillingMode::Local => "Local",
+        }
+    }
+
+    pub fn other(self) -> Self {
+        match self {
+            NativeBillingMode::ApiKey => NativeBillingMode::Local,
+            NativeBillingMode::Local => NativeBillingMode::ApiKey,
+        }
+    }
+}
+
+/// Effective native agent settings (`GET /api/native/config`). Never carries the API key.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NativeConfigInfo {
+    pub billing_mode: NativeBillingMode,
+    #[serde(default)]
+    pub base_url: Option<String>,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub local_base_url: Option<String>,
+    #[serde(default)]
+    pub local_model: Option<String>,
+}
+
+/// Partial native config update. `None` omits the field; `Some(None)` sends `null` (reset).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateNativeConfigRequest {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub billing_mode: Option<NativeBillingMode>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub base_url: Option<Option<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<Option<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub local_base_url: Option<Option<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub local_model: Option<Option<String>>,
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CreateSessionRequest {
@@ -519,6 +582,9 @@ pub struct CreateSessionRequest {
     /// Run the session in an isolated Git worktree (new chats only).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub worktree: Option<bool>,
+    /// Native agent only: billing mode for this session (`None` = daemon default).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub billing_mode: Option<NativeBillingMode>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -557,6 +623,9 @@ pub struct CreateSessionResponse {
     pub queued_messages: Option<Vec<QueuedMessageItem>>,
     #[serde(default)]
     pub subagents: Option<Vec<SubagentInfo>>,
+    /// Native agent only: billing mode the session runs with.
+    #[serde(default)]
+    pub billing_mode: Option<NativeBillingMode>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -1302,5 +1371,61 @@ mod tests {
                 status: SessionStatus::Running
             }
         ));
+    }
+
+    #[test]
+    fn native_billing_mode_serde_is_kebab_case() {
+        assert_eq!(
+            serde_json::to_string(&NativeBillingMode::ApiKey).unwrap(),
+            "\"api-key\""
+        );
+        assert_eq!(
+            serde_json::from_str::<NativeBillingMode>("\"local\"").unwrap(),
+            NativeBillingMode::Local
+        );
+        assert_eq!(NativeBillingMode::ApiKey.other(), NativeBillingMode::Local);
+    }
+
+    #[test]
+    fn native_config_info_deserializes_with_optional_fields() {
+        let cfg: NativeConfigInfo = serde_json::from_str(
+            r#"{"billingMode":"local","localBaseUrl":"http://localhost:11434/v1"}"#,
+        )
+        .unwrap();
+        assert_eq!(cfg.billing_mode, NativeBillingMode::Local);
+        assert_eq!(
+            cfg.local_base_url.as_deref(),
+            Some("http://localhost:11434/v1")
+        );
+        assert_eq!(cfg.base_url, None);
+        assert_eq!(cfg.model, None);
+    }
+
+    #[test]
+    fn update_native_config_request_distinguishes_null_from_omitted() {
+        let req = UpdateNativeConfigRequest {
+            billing_mode: Some(NativeBillingMode::ApiKey),
+            base_url: Some(None),
+            model: Some(Some("gpt-4o".into())),
+            ..Default::default()
+        };
+        let v = serde_json::to_value(&req).unwrap();
+        assert_eq!(
+            v,
+            serde_json::json!({"billingMode":"api-key","baseUrl":null,"model":"gpt-4o"})
+        );
+        assert_eq!(
+            serde_json::to_value(UpdateNativeConfigRequest::default()).unwrap(),
+            serde_json::json!({})
+        );
+    }
+
+    #[test]
+    fn create_session_response_reads_billing_mode() {
+        let r: CreateSessionResponse = serde_json::from_str(
+            r#"{"sessionId":"s","agent":"native","cwd":"/t","status":"idle","billingMode":"local"}"#,
+        )
+        .unwrap();
+        assert_eq!(r.billing_mode, Some(NativeBillingMode::Local));
     }
 }

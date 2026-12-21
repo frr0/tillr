@@ -7,14 +7,14 @@ use crate::icons;
 use crate::markdown::{MarkdownAction, render_markdown};
 use crate::protocol::{
     AGENT_ORDER, AgentType, ClaudePermissionMode, EffortLevel, ExtensionItem, ExtensionsResponse,
-    MarkNotificationsReadRequest, MessagePart, MessageRole, ModelOption, SessionStatus,
-    SubagentInfo, SubagentStatus, ToolCallBlock, ToolStatus, UpdateEnergySettingsRequest,
-    UpdateSessionRequest,
+    MarkNotificationsReadRequest, MessagePart, MessageRole, ModelOption, NativeBillingMode,
+    SessionStatus, SubagentInfo, SubagentStatus, ToolCallBlock, ToolStatus,
+    UpdateEnergySettingsRequest, UpdateSessionRequest,
 };
 use crate::state::{
     ActiveSession, AgentFilter, Focus, HandoffStep, HelmApp, LaunchOptions, LaunchPreset,
-    McpSelectionMode, Modal, SettingsSection, detect_launch_preset_for, parse_handoff_context,
-    toggle_mcp_id,
+    McpSelectionMode, Modal, NATIVE_NO_KEY_WARNING, SettingsSection, detect_launch_preset_for,
+    parse_handoff_context, toggle_mcp_id,
 };
 use crate::theme;
 use egui::{
@@ -3900,14 +3900,15 @@ fn home_chip_w_id(ui: &Ui, chat: bool, idx: usize) -> egui::Id {
     ui.make_persistent_id(("home_chip_w", chat, idx))
 }
 
-/// Chip indices of the composer controls row (commands is index 4, attach is last).
+/// Chip indices of the composer controls row (billing is native-only, attach is last).
 const CHIP_FOLDER: usize = 0;
 const CHIP_AGENT: usize = 1;
 const CHIP_MODEL: usize = 2;
-const CHIP_OPTIONS: usize = 3;
-const CHIP_COMMANDS: usize = 4;
-const CHIP_ATTACH: usize = 5;
-const CHIP_COUNT: usize = 6;
+const CHIP_BILLING: usize = 3;
+const CHIP_OPTIONS: usize = 4;
+const CHIP_COMMANDS: usize = 5;
+const CHIP_ATTACH: usize = 6;
+const CHIP_COUNT: usize = 7;
 
 /// Behaviour of chip `idx` in the composer controls. On the home screen every
 /// chip is a menu; in an open chat the project folder and the agent are plain
@@ -3918,7 +3919,7 @@ fn composer_chip_kind(chat: bool, running: bool, idx: usize) -> ChipKind {
         return ChipKind::Menu;
     }
     match idx {
-        CHIP_FOLDER | CHIP_AGENT => ChipKind::Info,
+        CHIP_FOLDER | CHIP_AGENT | CHIP_BILLING => ChipKind::Info,
         CHIP_MODEL | CHIP_OPTIONS if running => ChipKind::Locked,
         _ => ChipKind::Menu,
     }
@@ -3970,11 +3971,19 @@ fn draw_composer_controls(app: &mut HelmApp, ui: &mut Ui, chat: bool) {
         *w = ui
             .ctx()
             .data(|d| d.get_temp::<f32>(id))
-            .unwrap_or([110.0, 110.0, 110.0, 90.0, 100.0, 28.0][i]);
+            .unwrap_or([110.0, 110.0, 110.0, 80.0, 90.0, 100.0, 28.0][i]);
     }
     let mut rows: Vec<Vec<usize>> = vec![Vec::new()];
     let mut used = 0.0_f32;
+    // The billing chip only exists for native chats.
+    let chip_agent = session.as_ref().map_or(app.home_agent, |s| s.agent);
+    if !chat && chip_agent == AgentType::Native {
+        app.ensure_native_billing_data();
+    }
     for (i, w) in widths.iter().enumerate() {
+        if i == CHIP_BILLING && chip_agent != AgentType::Native {
+            continue;
+        }
         let cur = rows.last_mut().expect("rows is never empty");
         if !cur.is_empty() && used + GAP + w > avail_w {
             rows.push(vec![i]);
@@ -4094,6 +4103,47 @@ fn draw_composer_controls(app: &mut HelmApp, ui: &mut Ui, chat: bool) {
                         &mut open_model_picker,
                         &mut clear_launch_model,
                     ),
+                    (CHIP_BILLING, Some(s)) => {
+                        let label = format!("Billing: {}", native_billing_label(s.billing_mode));
+                        home_chip(
+                            ui,
+                            ui.make_persistent_id("chat_billing_chip"),
+                            None,
+                            None,
+                            &label,
+                            max_label_w,
+                            false,
+                            false,
+                            None,
+                            false,
+                            kind,
+                            "Billing mode of this chat",
+                        )
+                        .0
+                        .rect
+                    }
+                    (CHIP_BILLING, None) => {
+                        let mode = app.native_billing_mode();
+                        let label = format!("Billing: {}", mode.label());
+                        let (resp, _) = home_chip(
+                            ui,
+                            ui.make_persistent_id("home_billing_trigger"),
+                            None,
+                            None,
+                            &label,
+                            max_label_w,
+                            false,
+                            false,
+                            None,
+                            false,
+                            kind,
+                            "Switch billing mode (API key / Local)",
+                        );
+                        if resp.clicked() {
+                            app.select_native_billing(mode.other());
+                        }
+                        resp.rect
+                    }
                     (CHIP_OPTIONS, _) => {
                         let open = app.is_options_modal_open(!chat);
                         let (resp, _) = home_chip(
@@ -4179,6 +4229,15 @@ fn draw_composer_controls(app: &mut HelmApp, ui: &mut Ui, chat: bool) {
         }
     }
 
+    if !chat && app.native_launch_blocked() {
+        ui.add_space(2.0);
+        ui.label(
+            RichText::new(format!("⚠ {NATIVE_NO_KEY_WARNING}"))
+                .size(11.0)
+                .color(theme::AMBER),
+        );
+    }
+
     if clear_launch_model {
         app.launch_opts
             .set_model_for(app.home_agent, None, None, None);
@@ -4190,6 +4249,11 @@ fn draw_composer_controls(app: &mut HelmApp, ui: &mut Ui, chat: bool) {
             app.open_launch_model_picker(app.home_agent);
         }
     }
+}
+
+/// Label of a session's billing mode (the daemon default is API key).
+fn native_billing_label(mode: Option<NativeBillingMode>) -> &'static str {
+    mode.unwrap_or(NativeBillingMode::ApiKey).label()
 }
 
 /// Last path component of `cwd` (the whole string if there is none).
@@ -9725,6 +9789,115 @@ fn draw_model_chips(ui: &mut Ui, models: &[ModelOption]) {
     });
 }
 
+fn native_text_field(ui: &mut Ui, label: &str, value: &mut String, hint: &str, enabled: bool) {
+    ui.horizontal(|ui| {
+        ui.add_sized(
+            [64.0, 18.0],
+            egui::Label::new(RichText::new(label).size(10.5).color(theme::TEXT_MUTED)),
+        );
+        ui.add_enabled(
+            enabled,
+            egui::TextEdit::singleline(value)
+                .hint_text(hint)
+                .desired_width(f32::INFINITY)
+                .margin(Margin::symmetric(6, 4)),
+        );
+    });
+}
+
+/// Default billing toggle and the API-mode endpoint fields of the native card.
+fn draw_native_api_fields(app: &mut HelmApp, ui: &mut Ui) {
+    let saving = app.right_sidebar.native_saving;
+    ui.horizontal(|ui| {
+        ui.label(
+            RichText::new("Default billing")
+                .size(10.5)
+                .strong()
+                .color(theme::TEXT_MUTED),
+        );
+        let current = app
+            .right_sidebar
+            .native_draft
+            .billing_mode
+            .unwrap_or(NativeBillingMode::ApiKey);
+        for mode in [NativeBillingMode::ApiKey, NativeBillingMode::Local] {
+            if ui
+                .add_enabled(
+                    !saving,
+                    egui::SelectableLabel::new(current == mode, mode.label()),
+                )
+                .clicked()
+            {
+                app.right_sidebar.native_draft.billing_mode = Some(mode);
+            }
+        }
+    });
+    ui.add_space(6.0);
+    ui.label(
+        RichText::new("API")
+            .size(10.5)
+            .strong()
+            .color(theme::TEXT_MUTED),
+    );
+    ui.add_space(2.0);
+    let draft = &mut app.right_sidebar.native_draft;
+    native_text_field(
+        ui,
+        "Base URL",
+        &mut draft.base_url,
+        "https://api.openai.com/v1",
+        !saving,
+    );
+    native_text_field(ui, "Model", &mut draft.model, "gpt-4o", !saving);
+}
+
+/// Local-mode endpoint fields and the Save button of the native card.
+fn draw_native_local_fields(app: &mut HelmApp, ui: &mut Ui) {
+    let saving = app.right_sidebar.native_saving;
+    ui.label(
+        RichText::new("Local mode")
+            .size(10.5)
+            .strong()
+            .color(theme::TEXT_MUTED),
+    );
+    ui.add_space(2.0);
+    let draft = &mut app.right_sidebar.native_draft;
+    native_text_field(
+        ui,
+        "Base URL",
+        &mut draft.local_base_url,
+        "http://localhost:11434/v1",
+        !saving,
+    );
+    native_text_field(
+        ui,
+        "Model",
+        &mut draft.local_model,
+        "qwen2.5-coder",
+        !saving,
+    );
+    ui.add_space(4.0);
+    // Saving before the daemon config loaded would reset every field.
+    let can_save = !saving && app.native_config.is_some();
+    if ui
+        .add_enabled(
+            can_save,
+            egui::Button::new(
+                RichText::new(if saving { "Saving..." } else { "Save" })
+                    .size(10.5)
+                    .strong(),
+            ),
+        )
+        .clicked()
+    {
+        app.save_native_config();
+    }
+    if let Some(ref err) = app.right_sidebar.native_error {
+        ui.add_space(4.0);
+        ui.label(RichText::new(err).size(10.0).color(theme::RED));
+    }
+}
+
 fn draw_settings_models_section(
     app: &mut HelmApp,
     ui: &mut Ui,
@@ -9906,6 +10079,11 @@ fn draw_settings_models_section(
                     );
                 }
 
+                if agent == AgentType::Native {
+                    ui.add_space(8.0);
+                    draw_native_api_fields(app, ui);
+                }
+
                 // API Key management
                 ui.add_space(8.0);
                 egui::Frame::new()
@@ -10072,6 +10250,11 @@ fn draw_settings_models_section(
                             ui.label(RichText::new(err).size(10.0).color(theme::RED));
                         }
                     });
+
+                if agent == AgentType::Native {
+                    ui.add_space(8.0);
+                    draw_native_local_fields(app, ui);
+                }
 
                 // Available models
                 ui.add_space(8.0);
@@ -11381,6 +11564,7 @@ mod tests {
             disable_skills: false,
             safe_mode: false,
             enabled_mcps: None,
+            billing_mode: None,
             last_seq: 0,
             resume_user_seq: None,
         }
