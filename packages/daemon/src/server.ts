@@ -109,7 +109,7 @@ export interface ServerDeps {
   worktreesRoot?: string;
   terminalManager?: TerminalManager;
   /** Canonical event log served by `/api/conversations/:agent/:id/events`. */
-  harnessLog?: Pick<HarnessEventLog, 'read'>;
+  harnessLog?: Pick<HarnessEventLog, 'read'> & Partial<Pick<HarnessEventLog, 'resolveHead'>>;
   /** Daemon-hosted `helm` MCP server; its pending requests are resolved through the REST API. */
   helmMcp?: Pick<HelmMcpHost, 'registry'>;
   quotaService?: QuotaService;
@@ -893,7 +893,11 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
       return reply.code(400).send({ error: 'sinceSeq must be a non-negative integer and limit a positive integer' });
     }
     if (!harnessLog) return { events: [] };
-    return { events: await harnessLog.read(params.agent, params.id, { sinceSeq, limit }) };
+    // A rewound native chat continues in a forked log; serve the current branch, not the abandoned one.
+    const logId = params.agent === 'native' && harnessLog.resolveHead
+      ? await harnessLog.resolveHead(params.agent, params.id)
+      : params.id;
+    return { events: await harnessLog.read(params.agent, logId, { sinceSeq, limit }) };
   });
 
   const isValidSupervisorSettings = (body: unknown): body is Partial<SessionSupervisorSettings> => {

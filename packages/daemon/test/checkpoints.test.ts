@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { execFile as execFileCallback } from 'node:child_process';
 import { promisify } from 'node:util';
 import fs from 'node:fs/promises';
@@ -259,6 +259,126 @@ describe('CheckpointStore', () => {
     } finally {
       manager.shutdownAll();
       await log.flush();
+    }
+  });
+
+  function nativeHarness(eventsDir: string) {
+    const log = new HarnessEventLog(path.join(root, eventsDir));
+    const forkIds: string[] = [];
+    const fork = log.fork.bind(log);
+    log.fork = async (...args) => { forkIds.push(args[3]); await fork(...args); };
+    const spawnOpts: SpawnOptions[] = [];
+    const sent: Array<Promise<void>> = [];
+    const adapter: AgentAdapter = {
+      agent: 'native',
+      buildArgs: () => [],
+      spawn: (opts) => {
+        spawnOpts.push(opts);
+        let emit: (event: StreamEventPayload) => void = () => {};
+        return {
+          sendUserMessage(text: string) {
+            let markSent!: () => void;
+            sent.push(new Promise<void>((resolve) => { markSent = resolve; }));
+            void fs.writeFile(path.join(cwd, `turn-${text}`), `${text}\n`).then(() => {
+              emit({ type: 'session_started', conversationId: 'native-conv' });
+              emit({ type: 'text_delta', text: `answer ${text}` });
+              emit({ type: 'turn_complete', conversationId: 'native-conv' });
+              markSent();
+            });
+          },
+          cancel() {}, kill() {}, onEvent(cb: (event: StreamEventPayload) => void) { emit = cb; }, onExit() {},
+        } as AgentProcess;
+      },
+    };
+    const managers: SessionManager[] = [];
+    const make = () => {
+      const m = new SessionManager(
+        { claude: adapter, codex: adapter, agy: adapter, opencode: adapter, native: adapter },
+        { checkpoints: store, harnessLog: log },
+      );
+      managers.push(m);
+      return m;
+    };
+    const turn = async (m: SessionManager, id: string, text: string) => {
+      const before = sent.length;
+      m.sendMessage(id, text);
+      await vi.waitFor(() => expect(sent.length).toBe(before + 1));
+      await sent[before];
+      await vi.waitFor(() => expect(m.getSupervisorContext(id).running).toBe(false));
+      await log.flush();
+    };
+    const userSeq = async (logId: string, text: string) =>
+      (await log.read('native', logId)).find((e) => e.event.type === 'user_message' && e.event.text === text)!.sessionSeq!;
+    const dispose = async () => {
+      for (const m of managers) m.shutdownAll();
+      await log.flush();
+    };
+    return { log, forkIds, spawnOpts, make, turn, userSeq, dispose };
+  }
+
+  it('keeps a native rewind fork and its checkpoints after a daemon restart', async () => {
+    const { log, forkIds, spawnOpts, make, turn, userSeq, dispose } = nativeHarness('native-events');
+    const manager = make();
+    try {
+      const session = await manager.createSession({ agent: 'native', cwd, conversationId: 'native-conv' });
+      await turn(manager, session.sessionId, 'first');
+      await turn(manager, session.sessionId, 'second');
+      expect(await manager.rewindSession(session.sessionId, 1)).toMatchObject({ conversationRewound: true });
+      await log.flush();
+      await turn(manager, session.sessionId, 'third');
+      await turn(manager, session.sessionId, 'third-b');
+      await manager.rewindSession(session.sessionId, await userSeq(forkIds[0], 'third-b'));
+      await log.flush();
+      await turn(manager, session.sessionId, 'fourth');
+      expect(forkIds).toHaveLength(2);
+      const forkId = forkIds[1];
+      expect(spawnOpts[spawnOpts.length - 1].historyConversationId).toBe(forkId);
+      const forkEvents = await log.read('native', forkId);
+      const maxSeq = forkEvents.reduce((max, e) => Math.max(max, e.sessionSeq ?? 0), 0);
+      const chainKey = `native:${(await log.read('native', 'native-conv'))[0].sessionId}`;
+      expect(chainKey).toBe(`native:${session.sessionId}`);
+      const seqsBefore = (await manager.listCheckpoints(session.sessionId)).map((c) => c.seq);
+      expect(seqsBefore.length).toBeGreaterThan(0);
+      expect(seqsBefore).toEqual((await store.list(cwd, chainKey)).map((c) => c.seq));
+
+      const restarted = make();
+      const resumed = await restarted.createSession({ agent: 'native', cwd, conversationId: 'native-conv' });
+      expect(resumed.latestSeq).toBeGreaterThanOrEqual(maxSeq);
+      expect((await restarted.listCheckpoints(resumed.sessionId)).map((c) => c.seq)).toEqual(seqsBefore);
+      await turn(restarted, resumed.sessionId, 'fifth');
+      expect(spawnOpts[spawnOpts.length - 1].historyConversationId).toBe(forkId);
+      const after = await log.read('native', forkId);
+      expect(after.some((e) => e.event.type === 'user_message' && e.event.text === 'fifth')).toBe(true);
+      expect((await log.read('native', 'native-conv')).some((e) => e.event.type === 'user_message' && e.event.text === 'fifth')).toBe(false);
+    } finally {
+      await dispose();
+    }
+  });
+
+  it('keeps the original checkpoint chain when a resumed native session rewinds to turn 1', async () => {
+    const { log, forkIds, make, turn, dispose } = nativeHarness('native-events-chain');
+    const first = make();
+    try {
+      const s1 = await first.createSession({ agent: 'native', cwd });
+      await turn(first, s1.sessionId, 'a');
+      await turn(first, s1.sessionId, 'b');
+      const chainKey = `native:${s1.sessionId}`;
+
+      const second = make();
+      const s2 = await second.createSession({ agent: 'native', cwd, conversationId: 'native-conv' });
+      expect((await second.listCheckpoints(s2.sessionId)).length).toBeGreaterThan(0);
+      expect(await second.rewindSession(s2.sessionId, 1)).toMatchObject({ conversationRewound: true });
+      expect(await log.read('native', forkIds[0])).toMatchObject([{ event: { type: 'rewound' }, sessionId: s2.sessionId }]);
+      await turn(second, s2.sessionId, 'c');
+
+      const third = make();
+      const s3 = await third.createSession({ agent: 'native', cwd, conversationId: 'native-conv' });
+      const stored = (await store.list(cwd, chainKey)).map((c) => c.seq);
+      expect(stored.length).toBeGreaterThan(0);
+      expect((await third.listCheckpoints(s3.sessionId)).map((c) => c.seq)).toEqual(stored);
+      expect(await store.list(cwd, `native:${s2.sessionId}`)).toEqual([]);
+    } finally {
+      await dispose();
     }
   });
 

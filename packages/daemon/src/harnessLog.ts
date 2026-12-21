@@ -149,6 +149,72 @@ export class HarnessEventLog {
     return events;
   }
 
+  private headPath(agent: string, conversationId: string): string {
+    return this.filePath(agent, conversationId).replace(/\.jsonl$/, '.head');
+  }
+
+  /**
+   * Persists that `conversationId` currently continues in the forked log `headId` (atomic write).
+   * `chainId` pins the checkpoint chain, which cannot be derived from an empty fork.
+   */
+  async setHead(agent: AgentType, conversationId: string, headId: string, chainId?: string): Promise<void> {
+    if (!isSafeId(headId)) throw new Error(`Invalid conversation id: ${headId}`);
+    if (chainId !== undefined && !isSafeId(chainId)) throw new Error(`Invalid chain id: ${chainId}`);
+    const file = this.headPath(agent, conversationId);
+    await this.enqueue(file, async () => {
+      await fs.mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
+      const tmp = `${file}.${randomUUID()}.tmp`;
+      try {
+        await fs.writeFile(tmp, JSON.stringify({ head: headId, ...(chainId ? { chainId } : {}) }) + '\n', { mode: 0o600 });
+        await fs.rename(tmp, file);
+      } catch (err) {
+        await fs.unlink(tmp).catch(() => {});
+        throw err;
+      }
+    });
+  }
+
+  /**
+   * Follows persisted fork pointers from `conversationId` to the latest log. Returns the id unchanged
+   * when there is no (valid) pointer; `chainId` is the pinned checkpoint chain, if any.
+   */
+  async resolveHeadInfo(agent: AgentType, conversationId: string): Promise<{ headId: string; chainId?: string }> {
+    let current = conversationId;
+    let chainId: string | undefined;
+    const seen = new Set<string>();
+    while (!seen.has(current)) {
+      seen.add(current);
+      const file = this.headPath(agent, current);
+      await this.queues.get(file);
+      let raw: string;
+      try {
+        raw = (await fs.readFile(file, 'utf8')).trim();
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code === 'ENOENT') break;
+        throw err;
+      }
+      let next: unknown = raw;
+      let pinned: unknown;
+      if (raw.startsWith('{')) {
+        try {
+          const parsed = JSON.parse(raw) as { head?: unknown; chainId?: unknown };
+          next = parsed.head;
+          pinned = parsed.chainId;
+        } catch {
+          break;
+        }
+      }
+      if (typeof next !== 'string' || !isSafeId(next)) break;
+      if (typeof pinned === 'string' && isSafeId(pinned)) chainId = pinned;
+      current = next;
+    }
+    return { headId: current, ...(chainId ? { chainId } : {}) };
+  }
+
+  async resolveHead(agent: AgentType, conversationId: string): Promise<string> {
+    return (await this.resolveHeadInfo(agent, conversationId)).headId;
+  }
+
   /** Copies events with seq <= upToSeq into a new conversation log. Fails if the target exists. */
   async fork(
     agent: AgentType,

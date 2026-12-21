@@ -165,6 +165,28 @@ describe('daemon HTTP/WS server', () => {
     await evApp.close();
   });
 
+  it('serves the current fork of a rewound native conversation', async () => {
+    const log = new HarnessEventLog(path.join(tmpDir, 'events-native'));
+    log.append('native', 'conv-n', 's', { type: 'text_delta', text: 'abandoned' });
+    log.append('native', 'fork-n', 's', { type: 'text_delta', text: 'current' });
+    await log.flush();
+    await log.setHead('native', 'conv-n', 'fork-n', 's');
+    const evApp = buildServer({
+      config: { host: '127.0.0.1', port: 0, authToken: token, projectsRoot: tmpDir },
+      configPath: path.join(tmpDir, 'config.json'),
+      sessionManager: new SessionManager({} as never),
+      harnessLog: log,
+      systemMonitor: new SystemMonitor({ statePath: path.join(tmpDir, 'energy3.json') }),
+    });
+    const res = await evApp.inject({
+      method: 'GET',
+      url: '/api/conversations/native/conv-n/events',
+      headers: { authorization: `Bearer ${token}` },
+    });
+    expect(res.json().events.map((e: { event: { text: string } }) => e.event.text)).toEqual(['current']);
+    await evApp.close();
+  });
+
   it('rejects unauthenticated requests with 401 and accepts valid Bearer token', async () => {
     const unauth = await app.inject({ method: 'GET', url: '/api/health' });
     expect(unauth.statusCode).toBe(401);
