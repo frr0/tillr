@@ -6632,7 +6632,7 @@ mod tests {
                 timestamp: String::new(),
                 event: StreamEventPayload::McpRequestResolved {
                     request_id: "r1".into(),
-                    outcome: crate::protocol::McpOutcome::Approved,
+                    outcome: crate::protocol::McpOutcome::Denied,
                     answer: None,
                     reason: None,
                     scope: None,
@@ -6641,7 +6641,7 @@ mod tests {
         });
         assert_eq!(
             app.rewind.notices.last().map(|n| n.text.as_str()),
-            Some("Bash · allowed once")
+            Some("Bash · denied")
         );
     }
 
