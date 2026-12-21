@@ -58,6 +58,12 @@ interface ManagedSession {
   conversationId?: string;
   /** Event-log branch remains stable across Claude's generated fork id. */
   harnessConversationId?: string;
+  harnessRehome?: {
+    source: string;
+    destination: string;
+    events: Array<{ event: StreamEventPayload; ts: number; sessionSeq: number }>;
+    done: Promise<void>;
+  };
   resumeConversationId?: string;
   permissionMode?: ClaudePermissionMode;
   model?: string;
@@ -540,7 +546,11 @@ export class SessionManager {
         session.subagents = ev.subagents.map((a) => ({ ...a }));
       }
       if (ev.type === 'session_started' && ev.conversationId) {
-        if (session.harnessConversationId && session.harnessConversationId !== ev.conversationId) {
+        if (
+          session.harnessConversationId &&
+          session.harnessConversationId !== ev.conversationId &&
+          session.conversationId !== ev.conversationId
+        ) {
           this.rehomeHarnessLog(session, session.harnessConversationId, ev.conversationId);
         }
         session.conversationId = ev.conversationId;
@@ -646,21 +656,59 @@ export class SessionManager {
   }
 
   private rehomeHarnessLog(session: ManagedSession, source: string, destination: string): void {
-    if (!this.harnessLog?.read || !this.harnessLog.fork) return;
+    const log = this.harnessLog;
+    if (!log?.read || !log.fork || source === destination || session.harnessRehome) return;
+    let complete!: () => void;
+    const rehome = {
+      source,
+      destination,
+      events: [] as Array<{ event: StreamEventPayload; ts: number; sessionSeq: number }>,
+      done: new Promise<void>((resolve) => { complete = resolve; }),
+    };
+    session.harnessRehome = rehome;
     void (async () => {
-      await this.harnessLog!.flush?.();
-      const records = await this.harnessLog!.read!(session.agent, source);
-      if (records.length > 0) {
-        await this.harnessLog!.fork!(session.agent, source, records[records.length - 1].seq, destination);
+      try {
+        await log.flush?.();
+        const records = await log.read!(session.agent, source);
+        if (records.length > 0) {
+          await log.fork!(session.agent, source, records[records.length - 1].seq, destination);
+        }
+        if (session.harnessRehome !== rehome) return;
+        session.harnessConversationId = destination;
+      } catch (err) {
+        console.warn(`[harness-log] ${session.sessionId}: could not rehome forked log:`, (err as Error).message);
+      } finally {
+        if (session.harnessRehome === rehome) {
+          session.harnessRehome = undefined;
+          const target = session.harnessConversationId === destination ? destination : source;
+          for (const pending of rehome.events) {
+            this.appendHarnessEvent(session, target, pending.event, pending.ts, pending.sessionSeq);
+          }
+        }
+        complete();
       }
-      if (session.harnessConversationId === source) session.harnessConversationId = destination;
-    })().catch((err) => {
-      console.warn(`[harness-log] ${session.sessionId}: could not rehome forked log:`, (err as Error).message);
+    })();
+  }
+
+  private appendHarnessEvent(
+    session: ManagedSession,
+    conversationId: string,
+    event: StreamEventPayload,
+    ts: number,
+    sessionSeq: number,
+  ): void {
+    void this.harnessLog!.append(session.agent, conversationId, session.sessionId, event, ts, sessionSeq).then((logSeq) => {
+      if (logSeq !== undefined) session.checkpointHarnessSeq.set(sessionSeq, { conversationId, seq: logSeq });
     });
   }
 
   private logHarnessEvent(session: ManagedSession, event: StreamEventPayload, sessionSeq: number): void {
     if (!this.harnessLog) return;
+    const rehome = session.harnessRehome;
+    if (rehome) {
+      rehome.events.push({ event, ts: Date.now(), sessionSeq });
+      return;
+    }
     const id = session.harnessConversationId ?? session.conversationId;
     let pending = this.pendingLog.get(session);
     if (!id) {
@@ -676,9 +724,7 @@ export class SessionManager {
       return;
     }
     const append = (payload: StreamEventPayload, ts: number, seq: number) => {
-      void this.harnessLog!.append(session.agent, id, session.sessionId, payload, ts, seq).then((logSeq) => {
-        if (logSeq !== undefined) session.checkpointHarnessSeq.set(seq, { conversationId: id, seq: logSeq });
-      });
+      this.appendHarnessEvent(session, id, payload, ts, seq);
     };
     if (pending) {
       this.pendingLog.delete(session);
@@ -906,6 +952,7 @@ export class SessionManager {
   async createCheckpoint(sessionId: string, label?: string) {
     const session = this.sessions.get(sessionId);
     if (!session) throw new SessionNotFoundError(sessionId);
+    if (session.rewinding) throw new SessionBusyError();
     if (label !== undefined && [...label].length > MAX_CHECKPOINT_LABEL_LENGTH) {
       throw new Error(`Checkpoint label must be ${MAX_CHECKPOINT_LABEL_LENGTH} characters or fewer`);
     }
@@ -943,6 +990,7 @@ export class SessionManager {
     prompts: string[];
     targetPromptIndex: number;
   }> {
+    if (session.harnessRehome) await session.harnessRehome.done;
     const sourceConversationId = session.harnessConversationId ?? session.conversationId;
     if (sourceConversationId && this.harnessLog?.read) {
       await this.harnessLog.flush?.();
@@ -987,23 +1035,35 @@ export class SessionManager {
   }
 
   private async performRewind(session: ManagedSession, seq: number): Promise<RewindSessionResponse | null> {
-    const logContext = await this.resolveCheckpointLogContext(session, seq);
-    const prompt = logContext.prompt;
-    const checkpoint = (await this.checkpoints.list(session.cwd, session.checkpointKey)).find((item) => item.seq === seq);
+    const checkpoint = (await this.checkpoints.list(session.cwd, session.checkpointKey))
+      .filter((item) => item.seq === seq)
+      .sort((a, b) => Number(b.ref.includes('/manual-')) - Number(a.ref.includes('/manual-')) || b.createdAt.localeCompare(a.createdAt))[0];
     if (!checkpoint) return null;
+    const isManualCheckpoint = checkpoint.ref.includes('/manual-');
+    const logContext = isManualCheckpoint ? undefined : await this.resolveCheckpointLogContext(session, seq);
+    const prompt = logContext?.prompt ?? '';
 
     const restored = await this.checkpoints.restore(session.cwd, session.checkpointKey, seq);
     if (!restored) return null;
+    if (isManualCheckpoint) {
+      return {
+        restoredFiles: restored.restoredFiles,
+        conversationRewound: false,
+        prompt: '',
+        safetyRef: restored.safetyRef,
+      };
+    }
 
+    const turnLogContext = logContext!;
     const previousConversationId = session.conversationId;
-    if (logContext.sourceConversationId && logContext.harnessSeq !== undefined && this.harnessLog?.fork) {
+    if (turnLogContext.sourceConversationId && turnLogContext.harnessSeq !== undefined && this.harnessLog?.fork) {
       try {
         await this.harnessLog.flush?.();
         const forkId = crypto.randomUUID();
         await this.harnessLog.fork(
           session.agent,
-          logContext.sourceConversationId,
-          Math.max(0, logContext.harnessSeq - 1),
+          turnLogContext.sourceConversationId,
+          Math.max(0, turnLogContext.harnessSeq - 1),
           forkId,
         );
         session.harnessConversationId = forkId;
@@ -1016,11 +1076,11 @@ export class SessionManager {
     session.resumeAtMessageId = undefined;
     session.forkSession = undefined;
     session.resumeConversationId = undefined;
-    if (session.agent === 'claude' && previousConversationId && logContext.targetPromptIndex >= 0) {
+    if (session.agent === 'claude' && previousConversationId && turnLogContext.targetPromptIndex >= 0) {
       const resumePoint = await findClaudeResumeMessageId(
         previousConversationId,
-        logContext.prompts,
-        logContext.targetPromptIndex,
+        turnLogContext.prompts,
+        turnLogContext.targetPromptIndex,
         this.claudeProjectsDir,
       );
       if (resumePoint?.firstPrompt) {

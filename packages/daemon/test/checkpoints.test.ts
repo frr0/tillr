@@ -259,6 +259,150 @@ describe('CheckpointStore', () => {
     }
   });
 
+  it('preserves events emitted while moving a forked harness log', async () => {
+    const log = new HarnessEventLog(path.join(root, 'rehome-events'));
+    log.append('claude', 'rewind-source', 'rehome-chain', { type: 'text_delta', text: 'source' });
+    await log.flush();
+    const forkCalls: Parameters<HarnessEventLog['fork']>[] = [];
+    const originalFork = log.fork.bind(log);
+    log.fork = async (...args) => { forkCalls.push(args); await originalFork(...args); };
+    const processes: Array<{ emit(event: StreamEventPayload): void }> = [];
+    const adapter: AgentAdapter = {
+      agent: 'claude', buildArgs: () => [],
+      spawn: () => {
+        let emit: (event: StreamEventPayload) => void = () => {};
+        const process = { sendUserMessage() {}, cancel() {}, kill() {}, onEvent(cb: (event: StreamEventPayload) => void) { emit = cb; }, onExit() {} } as AgentProcess;
+        processes.push({ emit: (event) => emit(event) });
+        return process;
+      },
+    };
+    const manager = new SessionManager(
+      { claude: adapter, codex: adapter, agy: adapter, opencode: adapter },
+      { harnessLog: log },
+    );
+    let releaseRehome!: () => void;
+    let markRehomeStarted!: () => void;
+    const rehomeGate = new Promise<void>((resolve) => { releaseRehome = resolve; });
+    const rehomeStarted = new Promise<void>((resolve) => { markRehomeStarted = resolve; });
+    try {
+      const session = await manager.createSession({ agent: 'claude', cwd, conversationId: 'rewind-source' });
+      await store.snapshot(cwd, 'claude:rehome-chain', 1);
+      manager.sendMessage(session.sessionId, 'initial');
+      processes[0].emit({ type: 'turn_complete', conversationId: 'rewind-source' });
+      await log.flush();
+      await manager.rewindSession(session.sessionId, 1);
+      expect(forkCalls).toHaveLength(1);
+
+      const realForkAfterRewind = log.fork.bind(log);
+      log.fork = async (...args) => {
+        await realForkAfterRewind(...args);
+        if (args[3] === 'new-conversation') {
+          markRehomeStarted();
+          await rehomeGate;
+        }
+      };
+      manager.sendMessage(session.sessionId, 'next');
+      processes[1].emit({ type: 'session_started', sessionId: 'new-conversation', conversationId: 'new-conversation' });
+      await rehomeStarted;
+      processes[1].emit({ type: 'text_delta', text: 'while rehoming' });
+      releaseRehome();
+
+      let destinationEvents: Awaited<ReturnType<typeof log.read>> = [];
+      for (let i = 0; i < 50; i++) {
+        await log.flush();
+        destinationEvents = await log.read('claude', 'new-conversation');
+        if (destinationEvents.some((record) => record.event.type === 'text_delta' && record.event.text === 'while rehoming')) break;
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      expect(destinationEvents.some((record) => record.event.type === 'text_delta' && record.event.text === 'while rehoming')).toBe(true);
+    } finally {
+      releaseRehome();
+      manager.shutdownAll();
+      await log.flush();
+    }
+  });
+
+  it('does not rehome a Codex event log when session_started repeats its current id', async () => {
+    const log = new HarnessEventLog(path.join(root, 'same-id-events'));
+    log.append('codex', 'same-conv', 'same-chain', { type: 'text_delta', text: 'history' });
+    await log.flush();
+    const forkCalls: Parameters<HarnessEventLog['fork']>[] = [];
+    const originalFork = log.fork.bind(log);
+    log.fork = async (...args) => { forkCalls.push(args); await originalFork(...args); };
+    const processes: Array<{ emit(event: StreamEventPayload): void }> = [];
+    const adapter: AgentAdapter = {
+      agent: 'codex', buildArgs: () => [],
+      spawn: () => {
+        let emit: (event: StreamEventPayload) => void = () => {};
+        const process = { sendUserMessage() {}, cancel() {}, kill() {}, onEvent(cb: (event: StreamEventPayload) => void) { emit = cb; }, onExit() {} } as AgentProcess;
+        processes.push({ emit: (event) => emit(event) });
+        return process;
+      },
+    };
+    const manager = new SessionManager(
+      { claude: adapter, codex: adapter, agy: adapter, opencode: adapter },
+      { harnessLog: log },
+    );
+    try {
+      const session = await manager.createSession({ agent: 'codex', cwd, conversationId: 'same-conv' });
+      await store.snapshot(cwd, 'codex:same-chain', 1);
+      manager.sendMessage(session.sessionId, 'initial');
+      processes[0].emit({ type: 'turn_complete', conversationId: 'same-conv' });
+      await log.flush();
+      await manager.rewindSession(session.sessionId, 1);
+      expect(forkCalls).toHaveLength(1);
+      manager.sendMessage(session.sessionId, 'resume');
+      processes[1].emit({ type: 'session_started', sessionId: 'same-conv', conversationId: 'same-conv' });
+      for (let i = 0; i < 20; i++) {
+        await log.flush();
+        if (forkCalls.length > 1) break;
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      expect(forkCalls).toHaveLength(1);
+    } finally {
+      manager.shutdownAll();
+      await log.flush();
+    }
+  });
+
+  it('restores manual checkpoints without rewinding a completed turn or its event log', async () => {
+    const log = new HarnessEventLog(path.join(root, 'manual-events'));
+    log.append('codex', 'manual-conv', 'manual-chain', { type: 'text_delta', text: 'history' });
+    await log.flush();
+    const forkCalls: Parameters<HarnessEventLog['fork']>[] = [];
+    const originalFork = log.fork.bind(log);
+    log.fork = async (...args) => { forkCalls.push(args); await originalFork(...args); };
+    let emit: (event: StreamEventPayload) => void = () => {};
+    const process = {
+      sendUserMessage() {}, cancel() {}, kill() {}, onEvent(cb: (event: StreamEventPayload) => void) { emit = cb; }, onExit() {},
+    } as AgentProcess;
+    const adapter: AgentAdapter = { agent: 'codex', buildArgs: () => [], spawn: () => process };
+    const manager = new SessionManager(
+      { claude: adapter, codex: adapter, agy: adapter, opencode: adapter },
+      { harnessLog: log },
+    );
+    try {
+      const session = await manager.createSession({ agent: 'codex', cwd, conversationId: 'manual-conv' });
+      manager.sendMessage(session.sessionId, 'completed turn');
+      emit({ type: 'turn_complete', conversationId: 'manual-conv' });
+      await fs.writeFile(path.join(cwd, 'turn-output.txt'), 'post-turn state\n');
+      const manual = await manager.createCheckpoint(session.sessionId, 'post-turn');
+      expect(manual.seq).toBe(3);
+      await fs.writeFile(path.join(cwd, 'turn-output.txt'), 'later state\n');
+      const eventsBefore = await log.read('codex', 'manual-conv');
+
+      const result = await manager.rewindSession(session.sessionId, manual.seq);
+
+      expect(result).toMatchObject({ conversationRewound: false, prompt: '' });
+      expect(await fs.readFile(path.join(cwd, 'turn-output.txt'), 'utf8')).toBe('post-turn state\n');
+      expect(forkCalls).toEqual([]);
+      expect(await log.read('codex', 'manual-conv')).toEqual(eventsBefore);
+    } finally {
+      manager.shutdownAll();
+      await log.flush();
+    }
+  });
+
   it('rewinds Claude from transcript UUIDs, supports repeated rewinds, and preserves unknown conversations', async () => {
     const claudeProjectsDir = path.join(root, 'claude-projects');
     const projectDir = path.join(claudeProjectsDir, 'project');

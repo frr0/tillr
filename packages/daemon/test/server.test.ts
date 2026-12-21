@@ -7,7 +7,7 @@ import { execFileSync } from 'node:child_process';
 import type { StreamEventPayload } from '@shellgui/shared';
 import type { AgentAdapter, AgentProcess } from '../src/adapters/types.js';
 import { ProjectPinStore } from '../src/projectPins.js';
-import { SessionManager } from '../src/sessions/sessionManager.js';
+import { SessionBusyError, SessionManager } from '../src/sessions/sessionManager.js';
 import { CheckpointStore } from '../src/checkpoints.js';
 import { SystemMonitor } from '../src/systemMonitor.js';
 import { ModelService } from '../src/models.js';
@@ -571,6 +571,7 @@ describe('daemon HTTP/WS server', () => {
     });
     try {
       await restoreStarted;
+      await expect(sessionManager.createCheckpoint(session.sessionId)).rejects.toThrow(SessionBusyError);
       const message = await app.inject({
         method: 'POST', url: `/api/sessions/${session.sessionId}/messages`, headers, payload: { text: 'during rewind' },
       });
