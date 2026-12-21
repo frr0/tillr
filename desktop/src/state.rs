@@ -641,6 +641,7 @@ pub enum Modal {
     AgentPicker,
     ModelPicker(ModelPickerModal),
     Options(OptionsModal),
+    #[allow(dead_code)]
     Commands(CommandsModal),
     CommandPalette(CommandPaletteModal),
     Extensions(ExtensionsModal),
@@ -677,6 +678,8 @@ pub enum AppAction {
     MessageSent(Result<(), String>),
     SessionUpdated(Result<SessionSettingsResponse, String>),
     TurnCancelled(Result<bool, String>),
+    /// Image files chosen in the native attach dialog.
+    ImagesPicked(Vec<std::path::PathBuf>),
     /// Result of answering a permission request (`false` = daemon no longer knows it).
     ApprovalAnswered {
         session_id: String,
@@ -2544,6 +2547,7 @@ impl HelmApp {
         self.ensure_extensions_loaded(agent);
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn open_commands_modal(&mut self, for_launch: bool) {
         let actual_for_launch = for_launch || self.active_session.is_none();
         self.modal = Some(Modal::Commands(CommandsModal {
@@ -2551,10 +2555,12 @@ impl HelmApp {
         }));
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn is_options_modal_open(&self, for_launch: bool) -> bool {
         matches!(self.modal, Some(Modal::Options(ref m)) if m.for_launch == for_launch)
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn is_commands_modal_open(&self, for_launch: bool) -> bool {
         matches!(self.modal, Some(Modal::Commands(ref m)) if m.for_launch == for_launch)
     }
@@ -3200,6 +3206,35 @@ impl HelmApp {
         }
     }
 
+    /// Opens a native file picker for images and attaches the chosen files.
+    pub fn pick_images_dialog(&mut self) {
+        static DIALOG_OPEN: std::sync::atomic::AtomicBool =
+            std::sync::atomic::AtomicBool::new(false);
+        use std::sync::atomic::Ordering;
+        if DIALOG_OPEN.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let tx = self.action_tx.clone();
+        let repaint = self.repaint_ctx.clone();
+        self.rt.spawn(async move {
+            let files = rfd::AsyncFileDialog::new()
+                .set_title("Attach image")
+                .add_filter(
+                    "Images",
+                    &[
+                        "png", "jpg", "jpeg", "gif", "webp", "PNG", "JPG", "JPEG", "GIF", "WEBP",
+                    ],
+                )
+                .pick_files()
+                .await;
+            DIALOG_OPEN.store(false, Ordering::SeqCst);
+            if let Some(files) = files {
+                let paths = files.iter().map(|f| f.path().to_path_buf()).collect();
+                Self::send_action(&tx, &repaint, AppAction::ImagesPicked(paths));
+            }
+        });
+    }
+
     pub fn try_attach_file_path(&mut self, path: &std::path::Path) {
         if let Some((att, len)) = try_load_image_from_text(&path.to_string_lossy()) {
             self.attach_image(att, len);
@@ -3767,6 +3802,11 @@ impl HelmApp {
                     } else {
                         "No active turn".to_string()
                     };
+                }
+            }
+            AppAction::ImagesPicked(paths) => {
+                for path in paths {
+                    self.try_attach_file_path(&path);
                 }
             }
             AppAction::TurnCancelled(Err(err)) => {
