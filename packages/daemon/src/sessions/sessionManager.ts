@@ -40,6 +40,7 @@ export interface SessionEventContext {
   cwd: string;
   conversationId?: string;
   lastAssistantText: string;
+  rewinding: boolean;
 }
 
 export type SessionEventHook = (ctx: SessionEventContext, event: StreamEventPayload) => void;
@@ -55,6 +56,7 @@ interface ManagedSession {
   sessionId: string;
   agent: AgentType;
   cwd: string;
+  projectCwd: string;
   conversationId?: string;
   /** Event-log branch remains stable across Claude's generated fork id. */
   harnessConversationId?: string;
@@ -86,6 +88,7 @@ interface ManagedSession {
   listeners: Set<(ev: SequencedEvent) => void>;
   warnedIdleEventTypes: Set<string>;
   lastActivityAt: number;
+  lastCompletedCheckpoint?: { tree: string };
   /** A turn is running and has not completed, been cancelled or been reported as failed. */
   turnOpen: boolean;
   /** Error events seen since the turn started. */
@@ -257,6 +260,7 @@ export class SessionManager {
   }
 
   private beginTurn(session: ManagedSession): void {
+    session.lastCompletedCheckpoint = undefined;
     session.turnOpen = true;
     session.turnErrors = 0;
     session.turnRecordedId = undefined;
@@ -268,6 +272,7 @@ export class SessionManager {
 
   /** The turn finished, failed with an agent error or was cancelled on purpose: nothing to report. */
   private endTurn(session: ManagedSession): void {
+    if (session.turnCheckpoint) session.lastCompletedCheckpoint = { tree: session.turnCheckpoint.tree };
     this.finishCheckpointTurn(session);
     const wasOpen = session.turnOpen;
     session.turnOpen = false;
@@ -411,6 +416,7 @@ export class SessionManager {
       sessionId,
       agent: req.agent,
       cwd: sessionCwd,
+      projectCwd: validCwd,
       conversationId: req.conversationId,
       permissionMode: req.permissionMode,
       model: req.model,
@@ -793,6 +799,7 @@ export class SessionManager {
         cwd: session.cwd,
         conversationId: session.conversationId,
         lastAssistantText: session.lastAssistantText,
+        rewinding: session.rewinding,
       };
       for (const hook of this.eventHooks) {
         try {
@@ -823,7 +830,7 @@ export class SessionManager {
     const next = session.queue.shift()!;
     this.pushEvent(session, { type: 'queue_updated', queue: this.cloneQueue(session) });
     try {
-      this.sendMessage(session.sessionId, next.text, next.images);
+      this.sendMessage(session.sessionId, next.text, next.images, next.source);
     } catch (err) {
       session.queue.unshift(next);
       this.pushEvent(session, { type: 'queue_updated', queue: this.cloneQueue(session) });
@@ -838,18 +845,20 @@ export class SessionManager {
     sessionId: string,
     text: string,
     images?: ImageAttachment[],
+    source: 'user' | 'supervisor' = 'user',
   ): EnqueueMessageResponse {
     const session = this.sessions.get(sessionId);
     if (!session) throw new SessionNotFoundError(sessionId);
     if (session.rewinding) throw new SessionBusyError();
     if (session.status === 'idle' && session.queue.length === 0) {
-      this.sendMessage(sessionId, text, images);
+      this.sendMessage(sessionId, text, images, source);
       return { queued: false, queue: [] };
     }
     const item: QueuedMessage = {
       id: crypto.randomUUID(),
       text,
       ...(images && images.length > 0 ? { images } : {}),
+      ...(source !== 'user' ? { source } : {}),
       createdAt: new Date().toISOString(),
     };
     session.queue.push(item);
@@ -1118,7 +1127,7 @@ export class SessionManager {
     };
   }
 
-  sendMessage(sessionId: string, text: string, images?: ImageAttachment[]): void {
+  sendMessage(sessionId: string, text: string, images?: ImageAttachment[], source: 'user' | 'supervisor' = 'user'): void {
     const session = this.sessions.get(sessionId);
     if (!session) throw new SessionNotFoundError(sessionId);
     if (session.rewinding) throw new SessionBusyError();
@@ -1137,6 +1146,7 @@ export class SessionManager {
       type: 'user_message',
       text,
       ...(images && images.length > 0 ? { images } : {}),
+      ...(source === 'supervisor' ? { source } : {}),
     });
     session.checkpointPrompts.set(session.currentTurnStartSeq, text);
     this.pushEvent(session, { type: 'status_change', status: 'running' });
@@ -1152,6 +1162,20 @@ export class SessionManager {
     } else {
       proc.sendUserMessage(text, images);
     }
+  }
+
+  getSupervisorContext(sessionId: string): { cwd: string; projectCwd: string; agent: AgentType; rewinding: boolean; lastActivityAt: number } {
+    const session = this.sessions.get(sessionId);
+    if (!session) throw new SessionNotFoundError(sessionId);
+    return { cwd: session.cwd, projectCwd: session.projectCwd, agent: session.agent, rewinding: session.rewinding, lastActivityAt: session.lastActivityAt };
+  }
+
+  async getCompletedTurnChanges(sessionId: string): Promise<string[] | undefined> {
+    const session = this.sessions.get(sessionId);
+    if (!session) throw new SessionNotFoundError(sessionId);
+    if (!this.checkpointTurnsEnabled) return undefined;
+    if (!session.lastCompletedCheckpoint) return [];
+    return this.checkpoints.changedFilesSinceTree(session.cwd, session.lastCompletedCheckpoint.tree);
   }
 
   getLaunchSettings(sessionId: string): Pick<ManagedSession, 'agent' | 'model' | 'effort'> {

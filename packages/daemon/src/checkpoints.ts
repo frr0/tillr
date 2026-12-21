@@ -187,6 +187,14 @@ export class CheckpointStore {
     await this.git(root, undefined, ['update-ref', '-d', this.ref(key, seq)]).catch(() => undefined);
   }
 
+  async changedFilesSinceTree(cwd: string, originalTree: string): Promise<string[]> {
+    const root = await this.repoRoot(cwd);
+    if (!root) return [];
+    const currentTree = await this.withIndex((index) => this.stageTree(root, index));
+    const output = await this.git(root, undefined, ['diff', '--name-only', '-z', originalTree, currentTree], undefined, false);
+    return splitNullDelimited(output);
+  }
+
   async dropIfUnchanged(cwd: string, key: string, seq: number, originalTree: string): Promise<void> {
     const root = await this.repoRoot(cwd);
     if (!root) return;

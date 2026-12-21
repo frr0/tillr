@@ -7,6 +7,7 @@ import { execFileSync } from 'node:child_process';
 import type { StreamEventPayload } from '@shellgui/shared';
 import type { AgentAdapter, AgentProcess } from '../src/adapters/types.js';
 import { ProjectPinStore } from '../src/projectPins.js';
+import { VerifyStore } from '../src/verifyStore.js';
 import { SessionBusyError, SessionManager } from '../src/sessions/sessionManager.js';
 import { CheckpointStore } from '../src/checkpoints.js';
 import { SystemMonitor } from '../src/systemMonitor.js';
@@ -91,6 +92,7 @@ describe('daemon HTTP/WS server', () => {
         }),
       }),
       projectPinStore: new ProjectPinStore(path.join(tmpDir, 'pins.json')),
+      verifyStore: new VerifyStore(path.join(tmpDir, 'verify.json')),
       brainDir: path.join(tmpDir, 'brain'),
       claudeProjectsDir: path.join(tmpDir, 'claude'),
       opencodeDbPath: path.join(tmpDir, 'opencode.db'),
@@ -745,6 +747,42 @@ describe('daemon HTTP/WS server', () => {
     const lite = await create({ agent: 'agy', cwd, model: 'orchestrator', effort: 'low' });
     expect(lite.statusCode).toBe(201);
     expect(lite.json().effort).toBeUndefined();
+  });
+
+  it('persists verify checks and changes supervisor settings without restarting a running session', async () => {
+    const headers = { authorization: `Bearer ${token}` };
+    const cwd = path.join(tmpDir, 'projA');
+    await fs.writeFile(path.join(cwd, 'package.json'), JSON.stringify({ scripts: { test: 'vitest', lint: 'eslint .' } }));
+    const queryPath = encodeURIComponent(cwd);
+    const initial = await app.inject({ method: 'GET', url: `/api/projects/verify?path=${queryPath}`, headers });
+    expect(initial.statusCode).toBe(200);
+    expect(initial.json().suggestions.map((item: { command: string }) => item.command)).toEqual(['npm test', 'npm run lint']);
+    const saved = await app.inject({
+      method: 'PUT', url: `/api/projects/verify?path=${queryPath}`, headers,
+      payload: { checks: [{ command: 'npm test', enabled: true }], defaultEnabled: true },
+    });
+    expect(saved.statusCode).toBe(200);
+    expect(saved.json().checks).toEqual([{ command: 'npm test', enabled: true }]);
+
+    const created = await app.inject({ method: 'POST', url: '/api/sessions', headers, payload: { agent: 'claude', cwd } });
+    const sessionId = created.json().sessionId as string;
+    expect(created.json().supervisor).toMatchObject({ enabled: true, maxRetries: 3, quotaThresholdPct: 15 });
+    sessionManager.sendMessage(sessionId, 'keep running');
+    expect(sessionManager.getSupervisorContext(sessionId)).toBeDefined();
+    const changed = await app.inject({
+      method: 'PATCH', url: `/api/sessions/${sessionId}/supervisor`, headers,
+      payload: { enabled: true, maxRetries: 5 },
+    });
+    expect(changed.statusCode).toBe(200);
+    expect(changed.json()).toMatchObject({ enabled: true, maxRetries: 5 });
+    const launchSettingDuringTurn = await app.inject({
+      method: 'PATCH', url: `/api/sessions/${sessionId}`, headers, payload: { safeMode: true },
+    });
+    expect(launchSettingDuringTurn.statusCode).toBe(409);
+    expect(sessionManager.getSupervisorContext(sessionId)).toBeDefined();
+    expect((await app.inject({ method: 'GET', url: `/api/sessions/${sessionId}/supervisor`, headers })).json())
+      .toMatchObject({ enabled: true, maxRetries: 5 });
+    await new Promise((resolve) => setTimeout(resolve, 10));
   });
 
   it('serves real PTY terminals over an authenticated websocket', async () => {
