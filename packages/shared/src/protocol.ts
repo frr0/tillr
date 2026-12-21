@@ -229,6 +229,8 @@ export type StreamEventPayload =
       tool?: string;
       /** True when the user may grant this tool for the rest of the session. */
       sessionGrantable?: boolean;
+      /** Short, human-readable preview of the tool input (command, file path, URL, query). */
+      preview?: string;
     }
   /** The agent asked the user a question via the `helm` MCP server. */
   | { type: 'user_question'; requestId: string; question: string; options?: string[] }

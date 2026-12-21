@@ -1,6 +1,5 @@
 use crate::protocol::{McpOutcome, StreamEventPayload};
-use serde_json::Value;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 const PREVIEW_MAX_LINES: usize = 2;
 const PREVIEW_MAX_CHARS: usize = 200;
@@ -14,7 +13,7 @@ pub struct PendingApproval {
     pub details: Option<String>,
     pub tool: Option<String>,
     pub session_grantable: bool,
-    /// Command / file path of the tool call that triggered the request, if known.
+    /// Daemon-provided preview of the tool input, already limited for display.
     pub preview: Option<String>,
 }
 
@@ -32,10 +31,11 @@ impl PendingApproval {
 #[derive(Debug, Default)]
 pub struct ApprovalState {
     pub pending: Vec<PendingApproval>,
-    /// Request ids already answered/closed; replays must not resurrect them.
+    /// Request ids already closed; replays must not resurrect them.
     closed: HashSet<String>,
-    /// Latest `(tool name, preview)` seen, newest last.
-    recent_tools: Vec<(String, String)>,
+    /// Requests answered from this client whose `mcp_request_resolved` has not arrived yet
+    /// (request id -> subject), kept so the summary row can still be produced.
+    answered: HashMap<String, String>,
     /// Request id whose answer is currently in flight.
     pub submitting: Option<String>,
     /// Inline error keyed by request id.
@@ -65,7 +65,7 @@ impl ApprovalState {
         *self = Self::default();
     }
 
-    /// Pending requests, oldest first (by seq).
+    /// The pending request to show: the oldest one (lowest seq).
     pub fn current(&self) -> Option<&PendingApproval> {
         self.pending.iter().min_by_key(|p| p.seq)
     }
@@ -73,6 +73,7 @@ impl ApprovalState {
     pub fn close(&mut self, request_id: &str) {
         self.closed.insert(request_id.to_string());
         self.pending.retain(|p| p.request_id != request_id);
+        self.answered.remove(request_id);
         if self.submitting.as_deref() == Some(request_id) {
             self.submitting = None;
         }
@@ -81,14 +82,29 @@ impl ApprovalState {
         }
     }
 
-    /// Records tool calls so a later request can show what it is about.
-    pub fn note_tool_use(&mut self, name: &str, input: &Value) {
-        if let Some(preview) = tool_preview(name, input) {
-            self.recent_tools.push((name.to_string(), preview));
-            if self.recent_tools.len() > 32 {
-                self.recent_tools.remove(0);
-            }
+    /// The daemon accepted our answer: drop the card now, remember the request for its summary.
+    pub fn mark_answered(&mut self, request_id: &str) {
+        if let Some(p) = self.pending.iter().find(|p| p.request_id == request_id) {
+            self.answered
+                .insert(request_id.to_string(), p.title_subject().to_string());
         }
+        self.pending.retain(|p| p.request_id != request_id);
+        if self.submitting.as_deref() == Some(request_id) {
+            self.submitting = None;
+        }
+        self.error = None;
+    }
+
+    /// The daemon no longer knows the request (404): close it and return a notice line.
+    pub fn close_unknown(&mut self, request_id: &str) -> Option<String> {
+        let subject = self
+            .pending
+            .iter()
+            .find(|p| p.request_id == request_id)
+            .map(|p| p.title_subject().to_string())
+            .or_else(|| self.answered.get(request_id).cloned());
+        self.close(request_id);
+        subject.map(|s| format!("{s} · already resolved"))
     }
 
     /// Applies one event. Returns a summary line when a request was resolved.
@@ -100,19 +116,14 @@ impl ApprovalState {
                 details,
                 tool,
                 session_grantable,
+                preview,
             } => {
                 if self.closed.contains(request_id)
+                    || self.answered.contains_key(request_id)
                     || self.pending.iter().any(|p| &p.request_id == request_id)
                 {
                     return None;
                 }
-                let preview = tool.as_deref().and_then(|t| {
-                    self.recent_tools
-                        .iter()
-                        .rev()
-                        .find(|(name, _)| name == t)
-                        .map(|(_, p)| p.clone())
-                });
                 self.pending.push(PendingApproval {
                     request_id: request_id.clone(),
                     seq,
@@ -120,7 +131,7 @@ impl ApprovalState {
                     details: details.clone().filter(|d| !d.trim().is_empty()),
                     tool: tool.clone(),
                     session_grantable: session_grantable.unwrap_or(false),
-                    preview,
+                    preview: preview.as_deref().and_then(display_preview),
                 });
                 None
             }
@@ -128,6 +139,7 @@ impl ApprovalState {
                 request_id,
                 outcome,
                 scope,
+                reason,
                 ..
             } => {
                 if self.closed.contains(request_id) {
@@ -137,7 +149,8 @@ impl ApprovalState {
                     .pending
                     .iter()
                     .find(|p| &p.request_id == request_id)
-                    .map(|p| p.title_subject().to_string());
+                    .map(|p| p.title_subject().to_string())
+                    .or_else(|| self.answered.get(request_id).cloned());
                 self.close(request_id);
                 // Only requests this client knew about get a summary line.
                 let subject = subject?;
@@ -152,53 +165,67 @@ impl ApprovalState {
                     McpOutcome::Cancelled => "cancelled",
                     McpOutcome::Other => "closed",
                 };
-                Some(format!("{subject} · {what}"))
+                let reason = reason
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|r| !r.is_empty() && *outcome == McpOutcome::Denied);
+                Some(match reason {
+                    Some(r) => format!("{subject} · {what} ({})", truncate_chars(r, 80)),
+                    None => format!("{subject} · {what}"),
+                })
             }
             _ => None,
         }
     }
 }
 
-/// Command / file path of a tool call, truncated to a short preview.
-pub fn tool_preview(name: &str, input: &Value) -> Option<String> {
-    let key = match name {
-        "Bash" => "command",
-        "Edit" | "Write" | "MultiEdit" => "file_path",
-        _ => return None,
-    };
-    let raw = input.get(key)?.as_str()?.trim();
+fn truncate_chars(text: &str, max: usize) -> String {
+    if text.chars().count() <= max {
+        return text.to_string();
+    }
+    let mut out: String = text.chars().take(max).collect();
+    out.push('…');
+    out
+}
+
+/// Limits the daemon's preview for display: at most 2 lines / ~200 chars, char-boundary safe.
+pub fn display_preview(raw: &str) -> Option<String> {
+    let raw = raw.trim();
     if raw.is_empty() {
         return None;
     }
-    let mut out = raw
+    let out = raw
         .lines()
         .take(PREVIEW_MAX_LINES)
         .collect::<Vec<_>>()
         .join("\n");
-    let truncated_lines = raw.lines().count() > PREVIEW_MAX_LINES;
-    let mut cut = truncated_lines;
+    let lines_cut = raw.lines().count() > PREVIEW_MAX_LINES;
     if out.chars().count() > PREVIEW_MAX_CHARS {
-        out = out.chars().take(PREVIEW_MAX_CHARS).collect();
-        cut = true;
+        return Some(truncate_chars(&out, PREVIEW_MAX_CHARS));
     }
-    if cut {
-        out.push('…');
-    }
-    Some(out)
+    Some(if lines_cut { format!("{out}…") } else { out })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
 
     fn requested(id: &str, grantable: Option<bool>) -> StreamEventPayload {
+        requested_with(id, grantable, None)
+    }
+
+    fn requested_with(
+        id: &str,
+        grantable: Option<bool>,
+        preview: Option<&str>,
+    ) -> StreamEventPayload {
         StreamEventPayload::ApprovalRequested {
             request_id: id.into(),
             action: "run".into(),
             details: Some("This operation requires approval.".into()),
             tool: Some("Bash".into()),
             session_grantable: grantable,
+            preview: preview.map(str::to_string),
         }
     }
 
@@ -215,8 +242,10 @@ mod tests {
     #[test]
     fn request_becomes_pending_with_command_preview() {
         let mut st = ApprovalState::default();
-        st.note_tool_use("Bash", &json!({"command": "ls -la"}));
-        assert!(st.apply(&requested("r1", None), 5).is_none());
+        assert!(
+            st.apply(&requested_with("r1", None, Some("ls -la")), 5)
+                .is_none()
+        );
         let p = st.current().unwrap();
         assert_eq!(p.preview.as_deref(), Some("ls -la"));
         assert!(!p.session_grantable);
@@ -272,24 +301,65 @@ mod tests {
     }
 
     #[test]
-    fn preview_truncates_and_handles_files() {
-        let long = "x".repeat(300);
-        let p = tool_preview("Bash", &json!({ "command": long })).unwrap();
+    fn display_preview_limits_lines_and_chars() {
+        let long = "é".repeat(300);
+        let p = display_preview(&long).unwrap();
         assert_eq!(p.chars().count(), PREVIEW_MAX_CHARS + 1);
-        let p = tool_preview("Bash", &json!({"command": "a\nb\nc"})).unwrap();
-        assert_eq!(p, "a\nb…");
-        assert_eq!(
-            tool_preview("Edit", &json!({"file_path": "/a/b.rs"})).as_deref(),
-            Some("/a/b.rs")
-        );
-        assert!(tool_preview("Read", &json!({"file_path": "/a"})).is_none());
-        assert!(tool_preview("Bash", &json!({})).is_none());
+        assert_eq!(display_preview("a\nb\nc").as_deref(), Some("a\nb…"));
+        assert_eq!(display_preview("  /a/b.rs ").as_deref(), Some("/a/b.rs"));
+        assert!(display_preview("   ").is_none());
     }
 
     #[test]
-    fn unknown_tool_has_no_preview() {
+    fn no_preview_means_none() {
         let mut st = ApprovalState::default();
         st.apply(&requested("r1", None), 1);
         assert!(st.current().unwrap().preview.is_none());
+    }
+
+    #[test]
+    fn answered_card_closes_but_resolution_still_summarises() {
+        let mut st = ApprovalState::default();
+        st.apply(&requested("r1", None), 1);
+        st.submitting = Some("r1".into());
+        st.mark_answered("r1");
+        assert!(st.pending.is_empty());
+        assert!(st.submitting.is_none());
+        // Replay must not bring it back.
+        st.apply(&requested("r1", None), 1);
+        assert!(st.pending.is_empty());
+        let line = st.apply(&resolved("r1", McpOutcome::Approved, None), 2);
+        assert_eq!(line.as_deref(), Some("Bash · allowed once"));
+        assert!(
+            st.apply(&resolved("r1", McpOutcome::Approved, None), 2)
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn unknown_request_closes_with_notice() {
+        let mut st = ApprovalState::default();
+        st.apply(&requested("r1", None), 1);
+        assert_eq!(
+            st.close_unknown("r1").as_deref(),
+            Some("Bash · already resolved")
+        );
+        assert!(st.pending.is_empty());
+        assert!(st.close_unknown("r1").is_none());
+    }
+
+    #[test]
+    fn denial_reason_is_appended_and_truncated() {
+        let mut st = ApprovalState::default();
+        st.apply(&requested("r1", None), 1);
+        let ev = StreamEventPayload::McpRequestResolved {
+            request_id: "r1".into(),
+            outcome: McpOutcome::Denied,
+            answer: None,
+            reason: Some("x".repeat(100)),
+            scope: None,
+        };
+        let line = st.apply(&ev, 2).unwrap();
+        assert_eq!(line, format!("Bash · denied ({}…)", "x".repeat(80)));
     }
 }

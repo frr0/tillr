@@ -50,9 +50,10 @@ const approval = (requestId = 'approval-1', sessionGrantable = true) => ({
 describe('approval requests', () => {
   it('shows an approval card and hides session approval when it is not grantable', () => {
     const { emit } = setup();
-    emit(1, approval('approval-1', false));
+    emit(1, { ...approval('approval-1', false), preview: 'rm -rf build' });
 
     expect(screen.getByTestId('approval-card')).toBeInTheDocument();
+    expect(screen.getByText('rm -rf build')).toBeInTheDocument();
     expect(screen.getByText('🔐 Permission request · Write')).toBeInTheDocument();
     expect(screen.getByText('Policy requires approval')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Deny' })).toBeInTheDocument();

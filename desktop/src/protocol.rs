@@ -424,6 +424,9 @@ pub enum StreamEventPayload {
         tool: Option<String>,
         #[serde(default)]
         session_grantable: Option<bool>,
+        /// Short preview of the tool input (command, file path, URL, query) from the daemon.
+        #[serde(default)]
+        preview: Option<String>,
     },
     /// A pending request was closed (answered anywhere, timed out or cancelled).
     #[serde(rename = "mcp_request_resolved", rename_all = "camelCase")]
@@ -973,7 +976,7 @@ mod tests {
     #[test]
     fn deserializes_approval_events() {
         let ev: SequencedEvent = serde_json::from_str(
-            r#"{"seq":7,"timestamp":"t","event":{"type":"approval_requested","requestId":"r1","action":"run","details":"needs approval","tool":"Bash","sessionGrantable":true}}"#,
+            r#"{"seq":7,"timestamp":"t","event":{"type":"approval_requested","requestId":"r1","action":"run","details":"needs approval","tool":"Bash","sessionGrantable":true,"preview":"ls"}}"#,
         )
         .unwrap();
         match ev.event {
@@ -982,8 +985,10 @@ mod tests {
                 tool,
                 details,
                 session_grantable,
+                preview,
                 ..
             } => {
+                assert_eq!(preview.as_deref(), Some("ls"));
                 assert_eq!(request_id, "r1");
                 assert_eq!(tool.as_deref(), Some("Bash"));
                 assert_eq!(details.as_deref(), Some("needs approval"));

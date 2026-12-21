@@ -3558,9 +3558,17 @@ impl HelmApp {
                     return;
                 }
                 match result {
-                    // Stay disabled until `mcp_request_resolved` closes the card.
-                    Ok(true) => {}
-                    Ok(false) => self.approvals.close(&request_id),
+                    // Close right away; the later `mcp_request_resolved` still yields the summary.
+                    Ok(true) => self.approvals.mark_answered(&request_id),
+                    Ok(false) => {
+                        if let Some(line) = self.approvals.close_unknown(&request_id) {
+                            self.rewind.notices.push(crate::rewind::RewindNotice {
+                                session_id,
+                                pos: self.messages.len(),
+                                text: line,
+                            });
+                        }
+                    }
                     Err(err) => {
                         if self.approvals.submitting.as_deref() == Some(request_id.as_str()) {
                             self.approvals.submitting = None;
@@ -3852,10 +3860,10 @@ impl HelmApp {
                         }
                     }
                 }
-                if let StreamEventPayload::ToolUse { name, input, .. } = &event.event {
-                    self.approvals.note_tool_use(name, input);
-                }
                 if let Some(line) = self.approvals.apply(&event.event, event.seq) {
+                    // Summary rows reuse the rewind notices: they are the existing per-session
+                    // inline separators, already anchored to a message position and reset on chat
+                    // switch and truncated on rewind.
                     self.rewind.notices.push(crate::rewind::RewindNotice {
                         session_id: session_id.clone(),
                         pos: self.messages.len(),
@@ -6155,16 +6163,8 @@ mod tests {
             details: None,
             tool: Some("Bash".into()),
             session_grantable: None,
+            preview: Some("rm -rf build".into()),
         };
-        send(
-            &mut app,
-            11,
-            StreamEventPayload::ToolUse {
-                id: "t1".into(),
-                name: "Bash".into(),
-                input: serde_json::json!({"command": "rm -rf build"}),
-            },
-        );
         send(&mut app, 12, requested("r1"));
         assert_eq!(app.approvals.pending.len(), 1);
         assert_eq!(
@@ -6238,6 +6238,7 @@ mod tests {
                 details: None,
                 tool: Some("Bash".into()),
                 session_grantable: None,
+                preview: None,
             },
             1,
         );
@@ -6263,6 +6264,98 @@ mod tests {
         });
         assert!(app.approvals.pending.is_empty());
         assert!(app.approvals.error.is_none());
+        assert_eq!(
+            app.rewind.notices.last().map(|n| n.text.as_str()),
+            Some("Bash · already resolved")
+        );
+    }
+
+    fn pending_request(app: &mut HelmApp, id: &str, seq: u64) {
+        app.approvals.apply(
+            &StreamEventPayload::ApprovalRequested {
+                request_id: id.into(),
+                action: "run".into(),
+                details: None,
+                tool: Some("Bash".into()),
+                session_grantable: None,
+                preview: None,
+            },
+            seq,
+        );
+    }
+
+    #[tokio::test]
+    async fn answer_approval_sets_submitting_and_guards_double_submit() {
+        let mut app = interrupted_test_app(None);
+        pending_request(&mut app, "r1", 1);
+        pending_request(&mut app, "r2", 2);
+        app.answer_approval(crate::approval::Decision::Approve);
+        assert_eq!(app.approvals.submitting.as_deref(), Some("r1"));
+        // A second click while in flight must not switch to another request.
+        app.answer_approval(crate::approval::Decision::Deny);
+        assert_eq!(app.approvals.submitting.as_deref(), Some("r1"));
+    }
+
+    #[tokio::test]
+    async fn answer_approval_returns_early_without_session_or_request() {
+        let mut app = interrupted_test_app(None);
+        pending_request(&mut app, "r1", 1);
+        app.active_session = None;
+        app.answer_approval(crate::approval::Decision::Approve);
+        assert!(app.approvals.submitting.is_none());
+        let mut app = interrupted_test_app(None);
+        app.answer_approval(crate::approval::Decision::Approve);
+        assert!(app.approvals.submitting.is_none());
+    }
+
+    #[tokio::test]
+    async fn answer_approval_closes_locally_on_success_and_keeps_summary() {
+        let mut app = interrupted_test_app(None);
+        pending_request(&mut app, "r1", 1);
+        app.answer_approval(crate::approval::Decision::Approve);
+        app.handle_action(AppAction::ApprovalAnswered {
+            session_id: "s1".into(),
+            request_id: "r1".into(),
+            result: Ok(true),
+        });
+        assert!(app.approvals.pending.is_empty());
+        assert!(app.approvals.submitting.is_none());
+        app.handle_stream_signal(StreamSignal::Event {
+            session_id: "s1".into(),
+            event: SequencedEvent {
+                seq: 50,
+                timestamp: String::new(),
+                event: StreamEventPayload::McpRequestResolved {
+                    request_id: "r1".into(),
+                    outcome: crate::protocol::McpOutcome::Approved,
+                    answer: None,
+                    reason: None,
+                    scope: None,
+                },
+            },
+        });
+        assert_eq!(
+            app.rewind.notices.last().map(|n| n.text.as_str()),
+            Some("Bash · allowed once")
+        );
+    }
+
+    #[tokio::test]
+    async fn answer_approval_failure_sets_error_and_reenables() {
+        let mut app = interrupted_test_app(None);
+        pending_request(&mut app, "r1", 1);
+        app.answer_approval(crate::approval::Decision::Deny);
+        app.handle_action(AppAction::ApprovalAnswered {
+            session_id: "s1".into(),
+            request_id: "r1".into(),
+            result: Err("HTTP 500: boom".into()),
+        });
+        assert!(app.approvals.submitting.is_none());
+        assert_eq!(app.approvals.pending.len(), 1);
+        assert_eq!(
+            app.approvals.error.as_ref().map(|(_, e)| e.as_str()),
+            Some("HTTP 500: boom")
+        );
     }
 
     fn interrupted_test_app(conversation_id: Option<&str>) -> HelmApp {

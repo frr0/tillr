@@ -2855,12 +2855,6 @@ fn draw_approval_card(
     use crate::approval::Decision;
     let current = approvals.current()?;
     let total = approvals.pending.len();
-    let position = approvals
-        .pending
-        .iter()
-        .filter(|p| p.seq < current.seq)
-        .count()
-        + 1;
     let submitting = approvals.submitting.is_some();
     let error = approvals
         .error
@@ -2889,7 +2883,7 @@ fn draw_approval_card(
                 if total > 1 {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         ui.label(
-                            RichText::new(format!("{position} of {total}"))
+                            RichText::new(format!("1 of {total}"))
                                 .size(11.5)
                                 .color(theme::TEXT_MUTED),
                         );
