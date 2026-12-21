@@ -1,6 +1,6 @@
 //! Collapsible chat items (thinking blocks and tool calls) and tool input previews.
 
-use crate::protocol::{ChatMessage, MessageRole, ToolCallBlock};
+use crate::protocol::{ChatMessage, MessagePart, MessageRole, ToolCallBlock};
 use serde_json::Value;
 use std::collections::HashSet;
 
@@ -85,6 +85,50 @@ pub fn has_thinking(msg: &ChatMessage) -> bool {
             .is_some_and(|t| !t.trim().is_empty())
 }
 
+/// One block of an assistant reply body, in display order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Segment<'a> {
+    Text(&'a str),
+    /// Index into `msg.tool_calls`.
+    Tool(usize),
+}
+
+/// Display order of an assistant reply body. With `parts`, text and tool calls
+/// interleave chronologically (tools not referenced by any part go last);
+/// without, all tool calls come first, then the text.
+pub fn segments(msg: &ChatMessage) -> Vec<Segment<'_>> {
+    let tools = msg.tool_calls.as_deref().unwrap_or(&[]);
+    let mut out = Vec::new();
+    match msg.parts.as_deref() {
+        Some(parts) if !parts.is_empty() => {
+            let mut used = vec![false; tools.len()];
+            for p in parts {
+                match p {
+                    MessagePart::Text { text } => out.push(Segment::Text(text)),
+                    MessagePart::Tool { tool_id } => {
+                        if let Some(i) = tools.iter().position(|t| t.id == *tool_id)
+                            && !used[i]
+                        {
+                            used[i] = true;
+                            out.push(Segment::Tool(i));
+                        }
+                    }
+                }
+            }
+            for (i, u) in used.iter().enumerate() {
+                if !u {
+                    out.push(Segment::Tool(i));
+                }
+            }
+        }
+        _ => {
+            out.extend((0..tools.len()).map(Segment::Tool));
+            out.push(Segment::Text(&msg.text));
+        }
+    }
+    out
+}
+
 /// All collapsible items of the conversation, in display order.
 pub fn collapsible_items(messages: &[ChatMessage]) -> Vec<ItemKey> {
     let mut out = Vec::new();
@@ -96,8 +140,10 @@ pub fn collapsible_items(messages: &[ChatMessage]) -> Vec<ItemKey> {
             out.push(ItemKey::thinking(&m.id));
         }
         if let Some(tools) = &m.tool_calls {
-            for (i, t) in tools.iter().enumerate() {
-                if !tool_body(t).is_empty() {
+            for seg in segments(m) {
+                if let Segment::Tool(i) = seg
+                    && !tool_body(&tools[i]).is_empty()
+                {
                     out.push(ItemKey::tool(&m.id, i));
                 }
             }

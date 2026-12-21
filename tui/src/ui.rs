@@ -1,11 +1,12 @@
 use crate::app::{App, ComposerMode, Focus, Modal};
 use crate::items::{
-    BodyLine, ItemKey, cut_end, cut_start, has_thinking, is_expanded, shorten_home,
-    summarize_tool_input, tool_body,
+    BodyLine, ItemKey, Segment, cut_end, cut_start, has_thinking, is_expanded, segments,
+    shorten_home, summarize_tool_input, tool_body,
 };
 use crate::markdown::render_markdown;
 use crate::protocol::{
-    AgentType, ChatMessage, ClaudePermissionMode, MessageRole, SessionStatus, ToolStatus,
+    AgentType, ChatMessage, ClaudePermissionMode, MessageRole, SessionStatus, ToolCallBlock,
+    ToolStatus,
 };
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Direction, Layout, Position, Rect};
@@ -319,6 +320,98 @@ struct ChatView<'a> {
     checkpoints: &'a std::collections::HashMap<String, u64>,
 }
 
+/// Renders one tool-call row (plus its expanded body) for tool `i` of message `msg_id`.
+fn render_tool_item(
+    lines: &mut Vec<Line<'static>>,
+    selected_line: &mut Option<usize>,
+    msg_id: &str,
+    i: usize,
+    tool: &ToolCallBlock,
+    v: &ChatView,
+    width: usize,
+) {
+    let key = ItemKey::tool(msg_id, i);
+    let body = tool_body(tool);
+    let collapsible = !body.is_empty();
+    let expanded = collapsible && is_expanded(v.show_all, v.toggled, &key);
+    let selected = collapsible && v.cursor == Some(&key);
+    let (icon, color) = match tool.status {
+        ToolStatus::Running => (spinner_frame(v.spinner), theme::ACCENT),
+        ToolStatus::Done => ("✓", theme::EMERALD),
+        ToolStatus::Error => ("✗", theme::RED),
+    };
+    let mut spans = vec![
+        Span::raw(" "),
+        Span::styled(format!("{icon} "), Style::default().fg(color)),
+        Span::styled(
+            tool.name.clone(),
+            Style::default()
+                .fg(theme::TEXT_PRIMARY)
+                .add_modifier(Modifier::BOLD),
+        ),
+    ];
+    let used = text_width(&spans) + 2;
+    if let Some(preview) = summarize_tool_input(&tool.input, width.saturating_sub(used))
+        && width.saturating_sub(used) >= 6
+    {
+        spans.push(Span::styled(
+            format!("  {preview}"),
+            Style::default().fg(theme::TEXT_DIM),
+        ));
+    }
+    if collapsible && !expanded {
+        spans.push(Span::styled(" …", Style::default().fg(theme::TEXT_DIM)));
+    }
+    push_item_line(lines, selected_line, spans, selected, width);
+    if expanded {
+        let max = width.saturating_sub(5).max(10);
+        for b in body {
+            match b {
+                BodyLine::Removed(t) => push_body_gutter(
+                    lines,
+                    format!("- {}", cut_end(&t, max.saturating_sub(2))),
+                    theme::RED,
+                ),
+                BodyLine::Added(t) => push_body_gutter(
+                    lines,
+                    format!("+ {}", cut_end(&t, max.saturating_sub(2))),
+                    theme::EMERALD,
+                ),
+                BodyLine::Plain(t) => push_body_gutter(lines, cut_end(&t, max), theme::TEXT_DIM),
+                BodyLine::More(n) => {
+                    push_body_gutter(lines, format!("… {n} more lines"), theme::TEXT_DIM)
+                }
+            }
+        }
+    }
+}
+
+/// Renders the red error block of a failed turn.
+fn render_error(lines: &mut Vec<Line<'static>>, err: &str, width: usize) {
+    {
+        push_block_gap(lines);
+        let red = Style::default().fg(theme::RED);
+        let wrap_w = width.saturating_sub(4).max(10);
+        let mut first = true;
+        for l in err.lines() {
+            // The first row also carries the " Error: " lead.
+            let w_here = if first {
+                width.saturating_sub(9).max(10)
+            } else {
+                wrap_w
+            };
+            for w in wrap_line(l, w_here) {
+                let lead = if first { " Error: " } else { "   " };
+                first = false;
+                lines.push(Line::from(Span::styled(format!("{lead}{w}"), red)));
+            }
+        }
+        if first {
+            lines.push(Line::from(Span::styled(" Error", red)));
+        }
+    }
+}
+
 /// Splits a trailing `[Error: ...]` marker off a reply text.
 fn split_error(text: &str) -> (&str, Option<&str>) {
     let trimmed = text.trim_end();
@@ -507,102 +600,45 @@ fn build_chat_lines(v: &ChatView) -> (Vec<Line<'static>>, Option<usize>) {
                     }
                 }
 
-                if let Some(ref tools) = msg.tool_calls
-                    && !tools.is_empty()
-                {
-                    push_block_gap(&mut lines);
-                    for (i, tool) in tools.iter().enumerate() {
-                        let key = ItemKey::tool(&msg.id, i);
-                        let body = tool_body(tool);
-                        let collapsible = !body.is_empty();
-                        let expanded = collapsible && is_expanded(v.show_all, v.toggled, &key);
-                        let selected = collapsible && v.cursor == Some(&key);
-                        let (icon, color) = match tool.status {
-                            ToolStatus::Running => (spinner_frame(v.spinner), theme::ACCENT),
-                            ToolStatus::Done => ("✓", theme::EMERALD),
-                            ToolStatus::Error => ("✗", theme::RED),
-                        };
-                        let mut spans = vec![
-                            Span::raw(" "),
-                            Span::styled(format!("{icon} "), Style::default().fg(color)),
-                            Span::styled(
-                                tool.name.clone(),
-                                Style::default()
-                                    .fg(theme::TEXT_PRIMARY)
-                                    .add_modifier(Modifier::BOLD),
-                            ),
-                        ];
-                        let used = text_width(&spans) + 2;
-                        if let Some(preview) =
-                            summarize_tool_input(&tool.input, width.saturating_sub(used))
-                            && width.saturating_sub(used) >= 6
-                        {
-                            spans.push(Span::styled(
-                                format!("  {preview}"),
-                                Style::default().fg(theme::TEXT_DIM),
-                            ));
+                let mut error: Option<&str> = None;
+                let mut prev_tool = false;
+                for seg in segments(msg) {
+                    match seg {
+                        Segment::Tool(i) => {
+                            if !prev_tool {
+                                push_block_gap(&mut lines);
+                            }
+                            prev_tool = true;
+                            render_tool_item(
+                                &mut lines,
+                                &mut selected_line,
+                                &msg.id,
+                                i,
+                                &msg.tool_calls.as_deref().unwrap_or(&[])[i],
+                                v,
+                                width,
+                            );
                         }
-                        if collapsible && !expanded {
-                            spans.push(Span::styled(" …", Style::default().fg(theme::TEXT_DIM)));
-                        }
-                        push_item_line(&mut lines, &mut selected_line, spans, selected, width);
-                        if expanded {
-                            let max = width.saturating_sub(5).max(10);
-                            for b in body {
-                                match b {
-                                    BodyLine::Removed(t) => push_body_gutter(
-                                        &mut lines,
-                                        format!("- {}", cut_end(&t, max.saturating_sub(2))),
-                                        theme::RED,
-                                    ),
-                                    BodyLine::Added(t) => push_body_gutter(
-                                        &mut lines,
-                                        format!("+ {}", cut_end(&t, max.saturating_sub(2))),
-                                        theme::EMERALD,
-                                    ),
-                                    BodyLine::Plain(t) => push_body_gutter(
-                                        &mut lines,
-                                        cut_end(&t, max),
-                                        theme::TEXT_DIM,
-                                    ),
-                                    BodyLine::More(n) => push_body_gutter(
-                                        &mut lines,
-                                        format!("… {n} more lines"),
-                                        theme::TEXT_DIM,
-                                    ),
-                                }
+                        Segment::Text(t) => {
+                            prev_tool = false;
+                            let (body_text, err) = split_error(t);
+                            if err.is_some() {
+                                error = err;
+                            }
+                            if !body_text.trim().is_empty() {
+                                push_block_gap(&mut lines);
+                                lines.extend(render_markdown(body_text, " ", width));
                             }
                         }
                     }
                 }
-
-                let (body_text, error) = split_error(&msg.text);
-                if !body_text.trim().is_empty() {
-                    push_block_gap(&mut lines);
-                    lines.extend(render_markdown(body_text, " ", width));
+                // Streamed parts may not carry the error suffix of the flat text.
+                if error.is_none() {
+                    error = split_error(&msg.text).1;
                 }
 
                 if let Some(err) = error {
-                    push_block_gap(&mut lines);
-                    let red = Style::default().fg(theme::RED);
-                    let wrap_w = width.saturating_sub(4).max(10);
-                    let mut first = true;
-                    for l in err.lines() {
-                        // The first row also carries the " Error: " lead.
-                        let w_here = if first {
-                            width.saturating_sub(9).max(10)
-                        } else {
-                            wrap_w
-                        };
-                        for w in wrap_line(l, w_here) {
-                            let lead = if first { " Error: " } else { "   " };
-                            first = false;
-                            lines.push(Line::from(Span::styled(format!("{lead}{w}"), red)));
-                        }
-                    }
-                    if first {
-                        lines.push(Line::from(Span::styled(" Error", red)));
-                    }
+                    render_error(&mut lines, err, width);
                 }
 
                 if let Some(ref usage) = msg.usage {
@@ -2249,7 +2285,7 @@ mod tests {
         assert_eq!(parse_attached_image_marker("normal text"), None);
     }
 
-    use crate::protocol::ToolCallBlock;
+    use crate::protocol::MessagePart;
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
     use ratatui::buffer::Buffer;
@@ -2326,6 +2362,7 @@ mod tests {
             images: None,
             thinking: None,
             tool_calls: None,
+            parts: None,
             question_options: None,
             usage: None,
             context_tokens: Some(1000),
@@ -2353,6 +2390,7 @@ mod tests {
             images: None,
             thinking: None,
             tool_calls: None,
+            parts: None,
             question_options: None,
             usage: None,
             context_tokens: Some(50_000),
@@ -2709,6 +2747,7 @@ mod tests {
                     ToolStatus::Error,
                 ),
             ]),
+            parts: None,
             question_options: None,
             usage: Some("1.2k in · 340 out · 12s".into()),
             context_tokens: None,
@@ -2787,6 +2826,91 @@ mod tests {
             lines[4].spans.last().unwrap().style.bg,
             Some(theme::BG_ELEVATED)
         );
+    }
+
+    fn rows_of(m: ChatMessage) -> Vec<String> {
+        let msgs = vec![m];
+        let toggled = HashSet::new();
+        let view = ChatView {
+            messages: &msgs,
+            width: 78,
+            show_all: false,
+            toggled: &toggled,
+            cursor: None,
+            running: false,
+            spinner: 0,
+            checkpoints: &std::collections::HashMap::new(),
+        };
+        render_chat(&view, 78, 20)
+    }
+
+    fn pos(rows: &[String], needle: &str) -> usize {
+        rows.iter()
+            .position(|r| r.contains(needle))
+            .unwrap_or_else(|| panic!("{needle} missing in {rows:#?}"))
+    }
+
+    #[test]
+    fn parts_render_text_before_tool_chronologically() {
+        let mut m = assistant_with_tools();
+        m.thinking = None;
+        m.usage = None;
+        m.text = "Before tools. After tools.".into();
+        m.parts = Some(vec![
+            MessagePart::Text {
+                text: "Before tools.".into(),
+            },
+            MessagePart::Tool {
+                tool_id: "a".into(),
+            },
+            MessagePart::Text {
+                text: "Middle text.".into(),
+            },
+            MessagePart::Tool {
+                tool_id: "b".into(),
+            },
+        ]);
+        let rows = rows_of(m);
+        let (before, read, middle, edit, bash) = (
+            pos(&rows, "Before tools."),
+            pos(&rows, "Read"),
+            pos(&rows, "Middle text."),
+            pos(&rows, "Edit"),
+            pos(&rows, "Bash"),
+        );
+        assert!(before < read && read < middle && middle < edit && edit < bash);
+    }
+
+    #[test]
+    fn without_parts_tools_render_before_text() {
+        let mut m = assistant_with_tools();
+        m.thinking = None;
+        m.usage = None;
+        assert!(m.parts.is_none());
+        let rows = rows_of(m);
+        assert!(pos(&rows, "Bash") < pos(&rows, "I fixed"));
+    }
+
+    #[test]
+    fn parts_order_drives_cursor_navigation_and_error_stays_last() {
+        let mut m = assistant_with_tools();
+        m.text = "hi\n[Error: boom]".into();
+        m.parts = Some(vec![
+            MessagePart::Tool {
+                tool_id: "c".into(),
+            },
+            MessagePart::Text { text: "hi".into() },
+            MessagePart::Tool {
+                tool_id: "a".into(),
+            },
+        ]);
+        let items = crate::items::collapsible_items(std::slice::from_ref(&m));
+        // thinking, tool c (2), then unreferenced b (1) appended last; `a` has no body.
+        assert_eq!(items.len(), 3);
+        assert_eq!(items[1], ItemKey::tool("m1", 2));
+        assert_eq!(items[2], ItemKey::tool("m1", 1));
+        let rows = rows_of(m);
+        assert!(pos(&rows, "Edit") < pos(&rows, "Error: boom"));
     }
 
     #[test]
@@ -2871,6 +2995,7 @@ mod tests {
             images: None,
             thinking: None,
             tool_calls: None,
+            parts: None,
             question_options: None,
             usage: None,
             context_tokens: None,
@@ -2925,6 +3050,7 @@ mod tests {
             thinking: None,
             images: None,
             tool_calls: None,
+            parts: None,
             question_options: None,
             usage: None,
             context_tokens: None,
