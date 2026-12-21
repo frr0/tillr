@@ -494,8 +494,8 @@ pub struct App {
     rewind_pending: Option<u64>,
     /// Seq of the last rewind completed over HTTP, to swallow its WS echo once.
     rewind_done: Option<u64>,
-    /// Text of the user turn just truncated by a rewind (fallback prompt for the composer).
-    pending_rewind_text: Option<String>,
+    /// The WS `rewound` echo of our in-flight rewind arrived before the HTTP response.
+    rewind_echo_seen: bool,
 }
 
 impl App {
@@ -568,7 +568,7 @@ impl App {
             checkpoints_req: 0,
             rewind_pending: None,
             rewind_done: None,
-            pending_rewind_text: None,
+            rewind_echo_seen: false,
         }
     }
 
@@ -1985,7 +1985,11 @@ impl App {
                 self.status_banner = LOCKED_MSG.to_string();
             } else if let Some(s) = self.active_session.as_mut() {
                 s.worktree = on;
-                self.status_banner = "Worktree applied when the chat starts".to_string();
+                self.status_banner = if on {
+                    "Worktree applied when the chat starts".to_string()
+                } else {
+                    "Worktree off for this chat".to_string()
+                };
             }
             self.refresh_options_popup();
             return;
@@ -2776,16 +2780,21 @@ impl App {
                     return;
                 }
                 self.rewind_pending = None;
+                let echo_seen = std::mem::take(&mut self.rewind_echo_seen);
                 match result {
                     Ok(resp) => {
-                        self.rewind_done = Some(seq);
-                        self.apply_rewind(
+                        // Swallow the WS echo once, unless it already arrived.
+                        self.rewind_done = (!echo_seen).then_some(seq);
+                        let text = self.apply_rewind(
                             seq,
                             resp.conversation_rewound,
                             resp.restored_files.len(),
                         );
                         if resp.conversation_rewound {
-                            self.put_prompt_in_composer(&resp.prompt);
+                            if text.is_none() {
+                                self.reload_history();
+                            }
+                            self.put_prompt_in_composer(&resp.prompt, text);
                         }
                     }
                     Err(err) => {
@@ -2813,6 +2822,7 @@ impl App {
         self.checkpoints_req = self.checkpoints_req.wrapping_add(1);
         self.rewind_pending = None;
         self.rewind_done = None;
+        self.rewind_echo_seen = false;
     }
 
     /// Loads the checkpoint list of the active session (silently empty on failure).
@@ -2911,6 +2921,7 @@ impl App {
             return;
         };
         self.rewind_pending = Some(seq);
+        self.rewind_echo_seen = false;
         self.status_banner = "Rewinding…".to_string();
         let client = self.client.clone();
         let tx = self.action_tx.clone();
@@ -2929,12 +2940,26 @@ impl App {
 
     /// Shared tail of a rewind (own HTTP result or a foreign `rewound` event): truncates
     /// the chat when the conversation was rewound, shows the notice, reloads checkpoints.
-    fn apply_rewind(&mut self, seq: u64, conversation_rewound: bool, files: usize) {
-        if conversation_rewound && let Some(text) = self.truncate_from_seq(seq) {
-            self.pending_rewind_text = Some(text);
+    /// Returns the text of the truncated user turn, if the chat was truncated.
+    fn apply_rewind(
+        &mut self,
+        seq: u64,
+        conversation_rewound: bool,
+        files: usize,
+    ) -> Option<String> {
+        let text = if conversation_rewound {
+            self.truncate_from_seq(seq)
+        } else {
+            None
+        };
+        // The daemon drops queued messages and the interruption marker on rewind.
+        if let Some(s) = self.active_session.as_mut() {
+            s.queue.clear();
+            s.interrupted = None;
         }
         self.status_banner = rewind_notice(seq, conversation_rewound, files);
         self.fetch_checkpoints();
+        text
     }
 
     /// Drops the user message of checkpoint `seq` and everything after it; returns its text.
@@ -2957,8 +2982,7 @@ impl App {
     }
 
     /// Puts the rewound prompt back in the composer (kept in front of any typed draft).
-    fn put_prompt_in_composer(&mut self, prompt: &str) {
-        let fallback = self.pending_rewind_text.take();
+    fn put_prompt_in_composer(&mut self, prompt: &str, fallback: Option<String>) {
         let text = if prompt.is_empty() {
             fallback.unwrap_or_default()
         } else {
@@ -2978,6 +3002,7 @@ impl App {
     /// A `rewound` stream event. Our own rewind is handled via the HTTP response.
     fn on_rewound_event(&mut self, seq: u64, conversation_rewound: bool) {
         if self.rewind_pending == Some(seq) {
+            self.rewind_echo_seen = true;
             return;
         }
         if self.rewind_done == Some(seq) {
@@ -2990,14 +3015,12 @@ impl App {
             .find(|c| c.seq == seq)
             .and_then(|c| c.files_changed.as_ref())
             .map_or(0, Vec::len);
-        let found = self.msg_checkpoint.values().any(|s| *s == seq);
-        self.apply_rewind(seq, conversation_rewound, files);
+        let text = self.apply_rewind(seq, conversation_rewound, files);
         if conversation_rewound {
-            if found {
-                self.put_prompt_in_composer("");
-            } else {
+            if text.is_none() {
                 self.reload_history();
             }
+            self.put_prompt_in_composer("", text);
         }
     }
 
@@ -7318,5 +7341,91 @@ mod tests {
         // A second rewind is refused while one is pending.
         app.open_rewind_popup();
         assert!(app.modal.is_none());
+    }
+    #[tokio::test]
+    async fn echo_before_http_response_does_not_leave_stale_swallow() {
+        let mut app = rewind_app(AgentType::Claude);
+        app.rewind_pending = Some(9);
+        app.on_rewound_event(9, true); // WS first
+        assert_eq!(app.messages.len(), 4);
+        app.handle_action(AppAction::RewindDone {
+            session_id: "s1".into(),
+            seq: 9,
+            result: Ok(RewindResponse {
+                restored_files: vec![],
+                conversation_rewound: true,
+                prompt: "second".into(),
+            }),
+        });
+        assert_eq!(app.messages.len(), 2);
+        assert!(app.rewind_done.is_none() && !app.rewind_echo_seen);
+        // A later foreign rewind of the same seq is applied, not swallowed.
+        app.messages.push(umsg("u2", "second", T0));
+        app.msg_seq.insert("u2".into(), 9);
+        app.checkpoints = vec![cp(9, Some("second"), T0, &[])];
+        app.remap_checkpoints();
+        app.on_rewound_event(9, true);
+        assert_eq!(app.messages.len(), 2);
+        assert!(app.status_banner.starts_with("↺ Rewound to turn 9"));
+    }
+
+    #[tokio::test]
+    async fn http_before_echo_swallows_exactly_one_echo() {
+        let mut app = rewind_app(AgentType::Claude);
+        app.rewind_pending = Some(9);
+        app.handle_action(AppAction::RewindDone {
+            session_id: "s1".into(),
+            seq: 9,
+            result: Ok(RewindResponse {
+                restored_files: vec![],
+                conversation_rewound: true,
+                prompt: "second".into(),
+            }),
+        });
+        assert_eq!(app.rewind_done, Some(9));
+        app.on_rewound_event(9, true);
+        assert!(app.rewind_done.is_none());
+    }
+
+    #[tokio::test]
+    async fn rewind_result_clears_queue_and_fills_composer() {
+        let mut app = rewind_app(AgentType::Claude);
+        app.active_session.as_mut().unwrap().queue = vec![QueuedMessageItem {
+            id: "q".into(),
+            text: "x".into(),
+            images: None,
+            created_at: String::new(),
+        }];
+        app.rewind_pending = Some(77);
+        app.handle_action(AppAction::RewindDone {
+            session_id: "s1".into(),
+            seq: 77,
+            result: Ok(RewindResponse {
+                restored_files: vec![],
+                conversation_rewound: true,
+                prompt: "p".into(),
+            }),
+        });
+        assert_eq!(app.composer, "p");
+        assert!(app.active_session.as_ref().unwrap().queue.is_empty());
+    }
+
+    #[tokio::test]
+    async fn unmapped_rewind_clears_chat_for_history_reload() {
+        let mut app = rewind_app(AgentType::Claude);
+        app.active_session.as_mut().unwrap().conversation_id = Some("c1".into());
+        app.rewind_pending = Some(77);
+        let before = app.open_req_id;
+        app.handle_action(AppAction::RewindDone {
+            session_id: "s1".into(),
+            seq: 77,
+            result: Ok(RewindResponse {
+                restored_files: vec![],
+                conversation_rewound: true,
+                prompt: "p".into(),
+            }),
+        });
+        assert_eq!(app.open_req_id, before.wrapping_add(1));
+        assert!(app.messages.is_empty());
     }
 }
