@@ -1,3 +1,5 @@
+import { spawn } from 'node:child_process';
+import { spawnAcpProcess } from './acpProcess.js';
 import { spawnStreamJsonProcess } from './streamJsonProcess.js';
 import type { AgentAdapter, AgentProcess, SpawnOptions } from './types.js';
 
@@ -9,6 +11,7 @@ export class AgyAdapter implements AgentAdapter {
       ...process.env,
       FORCE_COLOR: '0',
     }),
+    private readonly spawnChild: typeof spawn = spawn,
   ) {}
 
   buildArgs(opts: SpawnOptions): string[] {
@@ -33,13 +36,23 @@ export class AgyAdapter implements AgentAdapter {
     if (opts.disableSkills || opts.safeMode) {
       args.push('--disable-slash-commands');
     }
-    // Note: `agy --settings` only accepts settings.json keys and rejects `mcpServers`
-    // ("--settings: unknown setting \"mcpServers\""). AGY MCP servers are managed
-    // globally via mcp_config.json / `agy mcp`, not per-session CLI flags.
+    // `--print` rejects per-session MCP settings; helm-backed sessions use the ACP path below.
     return args;
   }
 
   spawn(opts: SpawnOptions): AgentProcess {
+    if (opts.helmMcp) {
+      // ACP is the only supported per-session MCP injection path; --print stays unchanged otherwise.
+      // `agy acp --help` exposes sandbox and permission flags, but no model/effort flags. Slash-command
+      // disabling is also unavailable in ACP, so model and effort are set through ACP session options.
+      return spawnAcpProcess(
+        opts.binary ?? 'agy',
+        opts,
+        ['--sandbox', '--dangerously-skip-permissions'],
+        this.getEnv,
+        this.spawnChild,
+      );
+    }
     return spawnStreamJsonProcess(
       opts.binary ?? 'agy',
       this.buildArgs(opts),

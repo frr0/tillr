@@ -1,0 +1,334 @@
+import { spawn, type ChildProcess } from 'node:child_process';
+import readline from 'node:readline';
+import type { ImageAttachment, StreamEventPayload } from '@shellgui/shared';
+import type { AgentProcess, SpawnOptions } from './types.js';
+
+interface RpcMessage {
+  id?: number | string;
+  method?: string;
+  params?: Record<string, unknown>;
+  result?: unknown;
+  error?: { code?: number; message?: string; data?: unknown };
+}
+
+interface PendingRequest {
+  resolve: (value: unknown) => void;
+  reject: (error: Error) => void;
+}
+
+function compact(n: number): string {
+  return n >= 1000 ? `${(n / 1000).toFixed(1).replace(/\.0$/, '')}K` : String(n);
+}
+
+function stringifyOutput(value: unknown): string {
+  if (typeof value === 'string') return value;
+  if (Array.isArray(value)) {
+    return value
+      .map((item) =>
+        item && typeof item === 'object' && 'text' in item
+          ? String((item as { text: unknown }).text)
+          : JSON.stringify(item),
+      )
+      .join('\n');
+  }
+  return value == null ? '' : JSON.stringify(value);
+}
+
+function permissionReply(params: Record<string, unknown>): { outcome: Record<string, unknown> } {
+  const options = Array.isArray(params.options) ? params.options : [];
+  const selected = options.find(
+    (option) => option && typeof option === 'object' &&
+      typeof (option as Record<string, unknown>).kind === 'string' &&
+      ((option as Record<string, unknown>).kind as string).startsWith('allow'),
+  ) as Record<string, unknown> | undefined;
+  if (selected && typeof selected.optionId === 'string') {
+    return { outcome: { outcome: 'selected', optionId: selected.optionId } };
+  }
+  // Permission-engine seam: this adapter currently mirrors agy's skip-permissions mode.
+  const deny = options.find(
+    (option) => option && typeof option === 'object' &&
+      ((option as Record<string, unknown>).kind === 'reject_once' ||
+        (option as Record<string, unknown>).kind === 'reject_always'),
+  ) as Record<string, unknown> | undefined;
+  if (deny && typeof deny.optionId === 'string') {
+    return { outcome: { outcome: 'selected', optionId: deny.optionId } };
+  }
+  return { outcome: { outcome: 'cancelled' } };
+}
+
+const thoughtLevels = {
+  low: 'Low',
+  medium: 'Medium',
+  high: 'High',
+  xhigh: 'Extra',
+  max: 'Max',
+} as const;
+
+export function spawnAcpProcess(
+  binary: string,
+  opts: SpawnOptions,
+  args: string[],
+  getEnv: () => Record<string, string | undefined>,
+  spawnChild: typeof spawn = spawn,
+): AgentProcess {
+  const events = new Set<(ev: StreamEventPayload) => void>();
+  const exits = new Set<
+    (code: number | null, signal: NodeJS.Signals | null, syntheticError?: boolean) => void
+  >();
+  const pending = new Map<number | string, PendingRequest>();
+  const emittedTools = new Set<string>();
+  const emittedToolResults = new Set<string>();
+  let requestId = 0;
+  let sessionId = opts.conversationId;
+  let closed = false;
+  let killed = false;
+  let activeTurn = false;
+  let sawError = false;
+  let stderr = '';
+  let exitNotified = false;
+
+  const emit = (event: StreamEventPayload) => {
+    if (event.type === 'error') sawError = true;
+    for (const listener of events) listener(event);
+  };
+  const notifyExit = (code: number | null, signal: NodeJS.Signals | null, syntheticError = false) => {
+    if (exitNotified) return;
+    exitNotified = true;
+    for (const listener of exits) listener(code, signal, syntheticError);
+  };
+
+  let child: ChildProcess;
+  try {
+    child = spawnChild(binary, args, { cwd: opts.cwd, stdio: ['pipe', 'pipe', 'pipe'], env: getEnv() });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    emit({ type: 'error', message: `Failed to start agy ACP: ${message}` });
+    notifyExit(null, null, true);
+    return {
+      sendUserMessage() {},
+      cancel() {},
+      kill() {},
+      onEvent(listener) { events.add(listener); },
+      onExit(listener) { exits.add(listener); },
+    };
+  }
+
+  const childStdin = child.stdin!;
+  const childStdout = child.stdout!;
+  const childStderr = child.stderr!;
+  const write = (message: RpcMessage) => {
+    if (closed || childStdin.destroyed || childStdin.writableEnded) return;
+    childStdin.write(`${JSON.stringify({ jsonrpc: '2.0', ...message })}\n`);
+  };
+  const request = (method: string, params: Record<string, unknown>): Promise<unknown> => {
+    const id = ++requestId;
+    return new Promise((resolve, reject) => {
+      pending.set(id, { resolve, reject });
+      write({ id, method, params });
+    });
+  };
+
+  const respond = (message: RpcMessage, result: unknown) => {
+    if (message.id !== undefined) write({ id: message.id, result: result as Record<string, unknown> });
+  };
+  const rejectPending = (error: Error) => {
+    for (const item of pending.values()) item.reject(error);
+    pending.clear();
+  };
+
+  const handleToolUpdate = (update: Record<string, unknown>) => {
+    const id = String(update.toolCallId ?? update.id ?? `agy-acp-tool-${Date.now()}`);
+    const name = String(update.name ?? update.title ?? 'tool');
+    if (!emittedTools.has(id)) {
+      emittedTools.add(id);
+      emit({ type: 'tool_use', id, name, input: update.args ?? update.rawInput ?? {} });
+    }
+
+    const status = String(update.status ?? '').toLowerCase();
+    if (!['completed', 'failed', 'error', 'cancelled'].includes(status) || emittedToolResults.has(id)) return;
+    emittedToolResults.add(id);
+    const isError = status === 'failed' || status === 'error' || status === 'cancelled';
+    const output = update.rawOutput ?? update.output ?? update.result ?? update.content ?? '';
+    emit({ type: 'tool_result', id, output: stringifyOutput(output), ...(isError ? { isError: true } : {}) });
+  };
+
+  const handleMessage = (message: RpcMessage) => {
+    if (message.method === 'session/request_permission') {
+      respond(message, permissionReply(message.params ?? {}));
+      return;
+    }
+    if (message.method === 'session/update') {
+      const update = message.params?.update;
+      if (!update || typeof update !== 'object') return;
+      const item = update as Record<string, unknown>;
+      switch (item.sessionUpdate) {
+        case 'agent_message_chunk': {
+          const content = item.content;
+          if (content && typeof content === 'object' && (content as Record<string, unknown>).type === 'text') {
+            const text = (content as Record<string, unknown>).text;
+            if (typeof text === 'string' && text) emit({ type: 'text_delta', text });
+          }
+          break;
+        }
+        case 'agent_thought_chunk': {
+          const content = item.content;
+          if (content && typeof content === 'object') {
+            const text = (content as Record<string, unknown>).text;
+            if (typeof text === 'string' && text) emit({ type: 'thinking_delta', text });
+          }
+          break;
+        }
+        case 'tool_call':
+        case 'tool_call_update':
+          handleToolUpdate(item);
+          break;
+        default:
+          break;
+      }
+      return;
+    }
+    if (message.id !== undefined) {
+      const item = pending.get(message.id);
+      if (!item) return;
+      pending.delete(message.id);
+      if (message.error) item.reject(new Error(message.error.message ?? 'ACP request failed'));
+      else item.resolve(message.result);
+    }
+  };
+
+  const lineReader = readline.createInterface({ input: childStdout });
+  lineReader.on('line', (line) => {
+    try {
+      const parsed = JSON.parse(line) as RpcMessage;
+      if (parsed && typeof parsed === 'object') handleMessage(parsed);
+    } catch {
+      // Ignore non-JSON stdout noise; ACP uses newline-delimited JSON-RPC.
+    }
+  });
+  childStdin.on('error', () => {
+    // The close handler reports process failures without an unhandled EPIPE.
+  });
+  childStderr.on('data', (chunk: Buffer) => {
+    stderr = (stderr + chunk.toString('utf8')).slice(-2048);
+  });
+  child.on('error', (error) => {
+    if (!killed) emit({ type: 'error', message: `Failed to start agy ACP: ${error.message}` });
+  });
+  child.on('close', (code, signal) => {
+    closed = true;
+    lineReader.close();
+    rejectPending(new Error('agy ACP process exited'));
+    let syntheticError = false;
+    if (!killed && code !== 0 && !sawError) {
+      syntheticError = true;
+      emit({ type: 'error', message: stderr.trim() || `agy ACP exited with code ${code}` });
+    }
+    notifyExit(code, signal, syntheticError);
+  });
+
+  const mcpServers = opts.helmMcp
+    ? [{
+        type: 'http',
+        name: 'helm',
+        url: opts.helmMcp.url,
+        headers: [{ name: 'Authorization', value: `Bearer ${opts.helmMcp.token}` }],
+      }]
+    : [];
+
+  const startup = (async () => {
+    await request('initialize', {
+      protocolVersion: 1,
+      clientCapabilities: { fs: { readTextFile: false, writeTextFile: false } },
+    });
+    const params = opts.conversationId
+      ? { sessionId: opts.conversationId, cwd: opts.cwd, mcpServers }
+      : { cwd: opts.cwd, mcpServers };
+    const result = await request(opts.conversationId ? 'session/load' : 'session/new', params) as {
+      sessionId?: string;
+    };
+    sessionId = result?.sessionId ?? opts.conversationId;
+    if (!sessionId) throw new Error('agy ACP did not return a session id');
+    emit({ type: 'session_started', sessionId, conversationId: sessionId });
+
+    // ACP has no model/effort CLI flags in current `agy acp --help`; apply its session options instead.
+    if (opts.model) await request('session/set_model', { sessionId, modelId: opts.model });
+    if (opts.effort) {
+      await request('session/set_config_option', {
+        sessionId,
+        configId: 'thought_level',
+        value: thoughtLevels[opts.effort],
+      });
+    }
+  })();
+
+  let promptQueue = Promise.resolve();
+  const runPrompt = async (text: string, images?: ImageAttachment[]) => {
+    if (killed || closed) return;
+    await startup;
+    if (killed || closed || !sessionId) return;
+    activeTurn = true;
+    emit({ type: 'status_change', status: 'running' });
+    const prompt = [...(images ?? []).map((image) => ({
+      type: 'image',
+      data: image.dataBase64,
+      mimeType: image.mimeType || 'image/jpeg',
+    })), ...(text ? [{ type: 'text', text }] : [])];
+    try {
+      const result = await request('session/prompt', { sessionId, prompt }) as {
+        usage?: Record<string, unknown>;
+      };
+      if (!killed && !closed) {
+        const usage = result?.usage ?? {};
+        const input = (Number(usage.inputTokens) || 0) + (Number(usage.cachedReadTokens) || 0);
+        const output = Number(usage.outputTokens) || 0;
+        emit({
+          type: 'turn_complete',
+          conversationId: sessionId,
+          costUsd: undefined,
+          ...(input + output > 0 ? { usage: `${compact(input)} in | ${compact(output)} out` } : {}),
+        });
+      }
+    } catch (error) {
+      if (!killed && !closed) {
+        emit({ type: 'error', message: error instanceof Error ? error.message : String(error) });
+        emit({ type: 'turn_complete', conversationId: sessionId, costUsd: undefined });
+      }
+    } finally {
+      activeTurn = false;
+    }
+  };
+
+  void startup.catch((error) => {
+    if (!killed && !closed) {
+      emit({ type: 'error', message: error instanceof Error ? error.message : String(error) });
+      try {
+        child.kill('SIGTERM');
+      } catch {
+        // The child may already have exited.
+      }
+    }
+  });
+
+  return {
+    sendUserMessage(text, images) {
+      promptQueue = promptQueue.then(() => runPrompt(text, images)).catch(() => {});
+    },
+    cancel() {
+      if (!closed && sessionId && activeTurn) {
+        void request('session/cancel', { sessionId }).catch(() => {});
+      }
+    },
+    kill() {
+      if (closed || killed) return;
+      killed = true;
+      rejectPending(new Error('agy ACP process was killed'));
+      try {
+        child.kill('SIGTERM');
+      } catch {
+        // The child may already have exited.
+      }
+    },
+    onEvent(listener) { events.add(listener); },
+    onExit(listener) { exits.add(listener); },
+  };
+}
