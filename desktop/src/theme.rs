@@ -27,6 +27,8 @@ pub const OPENCODE: Color32 = Color32::from_rgb(110, 231, 183); // emerald-300 #
 pub const OPENCODE_BG: Color32 = Color32::from_rgb(16, 44, 34);
 pub const CODEX: Color32 = Color32::from_rgb(16, 163, 127); // #10a37f
 pub const CODEX_BG: Color32 = Color32::from_rgb(14, 42, 34);
+pub const NATIVE: Color32 = Color32::from_rgb(196, 181, 253); // violet-300
+pub const NATIVE_BG: Color32 = Color32::from_rgb(38, 30, 62);
 pub const RING_SUBTLE: Color32 = Color32::from_rgba_premultiplied(26, 26, 26, 26);
 
 pub const TEXT_PRIMARY: Color32 = Color32::from_rgb(245, 244, 239); // #f5f4ef

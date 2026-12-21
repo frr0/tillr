@@ -24,6 +24,7 @@ pub enum AgentFilter {
     Claude,
     Opencode,
     Codex,
+    Native,
 }
 
 impl AgentFilter {
@@ -33,7 +34,8 @@ impl AgentFilter {
             AgentFilter::Agy => AgentFilter::Claude,
             AgentFilter::Claude => AgentFilter::Opencode,
             AgentFilter::Opencode => AgentFilter::Codex,
-            AgentFilter::Codex => AgentFilter::All,
+            AgentFilter::Codex => AgentFilter::Native,
+            AgentFilter::Native => AgentFilter::All,
         }
     }
 
@@ -44,6 +46,7 @@ impl AgentFilter {
             AgentFilter::Claude => agent == AgentType::Claude,
             AgentFilter::Opencode => agent == AgentType::Opencode,
             AgentFilter::Codex => agent == AgentType::Codex,
+            AgentFilter::Native => agent == AgentType::Native,
         }
     }
 }
@@ -92,6 +95,8 @@ pub struct LaunchOptions {
     pub opencode_model_label: Option<String>,
     pub codex_model: Option<String>,
     pub codex_model_label: Option<String>,
+    pub native_model: Option<String>,
+    pub native_model_label: Option<String>,
     pub agy_efforts: Option<Vec<EffortLevel>>,
     pub claude_efforts: Option<Vec<EffortLevel>>,
     pub codex_efforts: Option<Vec<EffortLevel>>,
@@ -116,6 +121,8 @@ impl Default for LaunchOptions {
             opencode_model_label: None,
             codex_model: None,
             codex_model_label: None,
+            native_model: None,
+            native_model_label: None,
             agy_efforts: None,
             claude_efforts: None,
             codex_efforts: None,
@@ -130,6 +137,7 @@ impl LaunchOptions {
             AgentType::Claude => self.claude_model.as_deref(),
             AgentType::Opencode => self.opencode_model.as_deref(),
             AgentType::Codex => self.codex_model.as_deref(),
+            AgentType::Native => self.native_model.as_deref(),
         }
     }
 
@@ -151,6 +159,10 @@ impl LaunchOptions {
                 .codex_model_label
                 .as_deref()
                 .or(self.codex_model.as_deref()),
+            AgentType::Native => self
+                .native_model_label
+                .as_deref()
+                .or(self.native_model.as_deref()),
         }
     }
 
@@ -158,8 +170,8 @@ impl LaunchOptions {
         match agent {
             AgentType::Agy => self.agy_efforts.as_deref(),
             AgentType::Claude => self.claude_efforts.as_deref(),
-            // OpenCode models take no effort level.
-            AgentType::Opencode => Some(&[][..]),
+            // OpenCode and native models take no effort level.
+            AgentType::Opencode | AgentType::Native => Some(&[][..]),
             AgentType::Codex => self.codex_efforts.as_deref(),
         }
         .unwrap_or(EffortLevel::DEFAULTS)
@@ -196,6 +208,10 @@ impl LaunchOptions {
                 self.codex_model = value;
                 self.codex_model_label = label;
                 self.codex_efforts = efforts;
+            }
+            AgentType::Native => {
+                self.native_model = value;
+                self.native_model_label = label;
             }
         }
     }
@@ -535,6 +551,7 @@ fn settings_agent_slot(agent: AgentType) -> usize {
         AgentType::Claude => 1,
         AgentType::Opencode => 2,
         AgentType::Codex => 3,
+        AgentType::Native => 4,
     }
 }
 
@@ -797,11 +814,13 @@ pub struct HelmApp {
     pub extensions_loading_claude: bool,
     pub extensions_loading_opencode: bool,
     pub extensions_loading_codex: bool,
+    pub extensions_loading_native: bool,
     pub extensions_toggling_id: Option<String>,
     pub extensions_error_agy: Option<String>,
     pub extensions_error_claude: Option<String>,
     pub extensions_error_opencode: Option<String>,
     pub extensions_error_codex: Option<String>,
+    pub extensions_error_native: Option<String>,
     pub saw_v_press: bool,
     pub pasted_image_on_press: bool,
 
@@ -811,6 +830,7 @@ pub struct HelmApp {
     pub claude_extensions: Option<ExtensionsResponse>,
     pub opencode_extensions: Option<ExtensionsResponse>,
     pub codex_extensions: Option<ExtensionsResponse>,
+    pub native_extensions: Option<ExtensionsResponse>,
     pub quota: Option<QuotaResponse>,
     pub system: Option<SystemMetricsResponse>,
     pub unread_notifications: Vec<NotificationItem>,
@@ -906,11 +926,13 @@ impl HelmApp {
             extensions_loading_claude: false,
             extensions_loading_opencode: false,
             extensions_loading_codex: false,
+            extensions_loading_native: false,
             extensions_toggling_id: None,
             extensions_error_agy: None,
             extensions_error_claude: None,
             extensions_error_opencode: None,
             extensions_error_codex: None,
+            extensions_error_native: None,
             saw_v_press: false,
             pasted_image_on_press: false,
             modal: None,
@@ -919,6 +941,7 @@ impl HelmApp {
             claude_extensions: None,
             opencode_extensions: None,
             codex_extensions: None,
+            native_extensions: None,
             quota: None,
             system: None,
             unread_notifications: Vec::new(),
@@ -2201,6 +2224,7 @@ impl HelmApp {
             AgentType::Claude => self.claude_extensions.as_ref(),
             AgentType::Opencode => self.opencode_extensions.as_ref(),
             AgentType::Codex => self.codex_extensions.as_ref(),
+            AgentType::Native => self.native_extensions.as_ref(),
         }
     }
 
@@ -2210,6 +2234,7 @@ impl HelmApp {
             AgentType::Claude => self.extensions_loading_claude,
             AgentType::Opencode => self.extensions_loading_opencode,
             AgentType::Codex => self.extensions_loading_codex,
+            AgentType::Native => self.extensions_loading_native,
         }
     }
 
@@ -2219,6 +2244,7 @@ impl HelmApp {
             AgentType::Claude => self.extensions_loading_claude = loading,
             AgentType::Opencode => self.extensions_loading_opencode = loading,
             AgentType::Codex => self.extensions_loading_codex = loading,
+            AgentType::Native => self.extensions_loading_native = loading,
         }
     }
 
@@ -2228,6 +2254,7 @@ impl HelmApp {
             AgentType::Claude => self.extensions_error_claude.as_deref(),
             AgentType::Opencode => self.extensions_error_opencode.as_deref(),
             AgentType::Codex => self.extensions_error_codex.as_deref(),
+            AgentType::Native => self.extensions_error_native.as_deref(),
         }
     }
 
@@ -2237,6 +2264,7 @@ impl HelmApp {
             AgentType::Claude => self.extensions_error_claude = err,
             AgentType::Opencode => self.extensions_error_opencode = err,
             AgentType::Codex => self.extensions_error_codex = err,
+            AgentType::Native => self.extensions_error_native = err,
         }
     }
 
@@ -3222,6 +3250,7 @@ impl HelmApp {
                             AgentType::Claude => self.claude_extensions = Some(ext),
                             AgentType::Opencode => self.opencode_extensions = Some(ext),
                             AgentType::Codex => self.codex_extensions = Some(ext),
+                            AgentType::Native => self.native_extensions = Some(ext),
                         }
                         if let Some(Modal::Extensions(ref mut m)) = self.modal
                             && m.agent == agent
@@ -3252,6 +3281,7 @@ impl HelmApp {
                             AgentType::Claude => self.claude_extensions = Some(ext),
                             AgentType::Opencode => self.opencode_extensions = Some(ext),
                             AgentType::Codex => self.codex_extensions = Some(ext),
+                            AgentType::Native => self.native_extensions = Some(ext),
                         }
                         if let Some(Modal::Extensions(ref mut m)) = self.modal
                             && m.agent == agent
@@ -4564,7 +4594,7 @@ mod tests {
     fn agent_filter_cycles_through_opencode_and_codex() {
         let mut f = AgentFilter::All;
         let mut seen = Vec::new();
-        for _ in 0..5 {
+        for _ in 0..6 {
             f = f.next();
             seen.push(f);
         }
@@ -4575,9 +4605,14 @@ mod tests {
                 AgentFilter::Claude,
                 AgentFilter::Opencode,
                 AgentFilter::Codex,
+                AgentFilter::Native,
                 AgentFilter::All
             ]
         );
+        assert!(AgentFilter::Native.matches(AgentType::Native));
+        assert!(!AgentFilter::Native.matches(AgentType::Codex));
+        assert!(!AgentFilter::Codex.matches(AgentType::Native));
+        assert!(AgentFilter::All.matches(AgentType::Native));
         assert!(AgentFilter::Opencode.matches(AgentType::Opencode));
         assert!(!AgentFilter::Opencode.matches(AgentType::Claude));
         assert!(AgentFilter::Codex.matches(AgentType::Codex));
