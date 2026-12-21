@@ -102,7 +102,39 @@ export interface QueuedMessage {
   id: string;
   text: string;
   images?: ImageAttachment[];
+  source?: 'user' | 'supervisor';
   createdAt: string;
+}
+
+export interface VerificationResult {
+  command: string;
+  exitCode: number;
+  durationMs: number;
+  outputTail: string;
+}
+
+export interface VerifyCheck {
+  command: string;
+  enabled: boolean;
+}
+
+export interface VerifySuggestion extends VerifyCheck {
+  suggested: true;
+}
+
+export interface ProjectVerifySettings {
+  path: string;
+  checks: VerifyCheck[];
+  defaultEnabled: boolean;
+  suggestions: VerifySuggestion[];
+}
+
+export interface SessionSupervisorSettings {
+  enabled: boolean;
+  /** Retry budget in the range 1–10. Default: 3. */
+  maxRetries: number;
+  /** Stop when five-hour quota is below this percentage. Default: 15. */
+  quotaThresholdPct: number;
 }
 
 export type MessagePart =
@@ -132,7 +164,15 @@ export interface TurnInterruption {
 
 export type StreamEventPayload =
   | { type: 'session_started'; sessionId: string; conversationId?: string }
-  | { type: 'user_message'; text: string; images?: ImageAttachment[] }
+  | { type: 'user_message'; text: string; images?: ImageAttachment[]; source?: 'user' | 'supervisor' }
+  | {
+      type: 'verification';
+      phase: 'running' | 'passed' | 'failed' | 'gave_up' | 'skipped';
+      attempt: number;
+      maxRetries: number;
+      reason?: string;
+      results: VerificationResult[];
+    }
   | { type: 'text_delta'; text: string }
   | { type: 'thinking_delta'; text: string }
   | { type: 'tool_use'; id: string; name: string; input: unknown }
@@ -268,6 +308,7 @@ export interface CreateSessionResponse {
   worktreeBranch?: string;
   queuedMessages?: QueuedMessage[];
   subagents?: SubagentInfo[];
+  supervisor?: SessionSupervisorSettings;
 }
 
 /** Settings that can change mid-chat; they apply from the next message. */
@@ -285,6 +326,7 @@ export interface UpdateSessionRequest {
 }
 
 export interface SessionSettingsResponse {
+  supervisor?: SessionSupervisorSettings;
   model?: string;
   chrome: boolean;
   effort?: EffortLevel;

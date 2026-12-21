@@ -31,6 +31,7 @@ import type {
   ToggleExtensionRequest,
   UpdateEnergySettingsRequest,
   UpdateSessionRequest,
+  SessionSupervisorSettings,
 } from '@shellgui/shared';
 import { defaultConfigPath, saveConfigAtomic, type DaemonConfig } from './config.js';
 import { isAllowedOrigin, TicketStore, verifyBearerToken } from './auth.js';
@@ -52,6 +53,8 @@ import {
   TooManySessionsError,
 } from './sessions/sessionManager.js';
 import { ProjectPinStore } from './projectPins.js';
+import { VerifyStore } from './verifyStore.js';
+import { Supervisor } from './supervisor.js';
 import { isAgentType } from './agents.js';
 import { createDefaultModelFetchers, ModelService, ModelsUnavailableError } from './models.js';
 import { NotificationStore } from './notifications.js';
@@ -83,6 +86,7 @@ export interface ServerDeps {
   systemMonitor?: SystemMonitor;
   modelService?: ModelService;
   projectPinStore?: ProjectPinStore;
+  verifyStore?: VerifyStore;
   brainDir?: string;
   claudeProjectsDir?: string;
   opencodeDbPath?: string;
@@ -121,6 +125,7 @@ export function buildInteractiveShellScript(shellPath: string): string {
 }
 
 export function buildServer(deps: ServerDeps): FastifyInstance {
+  const app = Fastify({ logger: false, bodyLimit: 20 * 1024 * 1024 });
   const { config, sessionManager, harnessLog, brainDir, claudeProjectsDir, opencodeDbPath, codexSessionsDir } = deps;
   const configPath = deps.configPath ?? defaultConfigPath();
   const { agySummariesDbPath, tmpDir, extensionsHomeDir } = deps;
@@ -139,7 +144,22 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
     new ModelService(createDefaultModelFetchers((agent) => buildProviderEnv(agent, config)));
   const notificationStore = deps.notificationStore ?? new NotificationStore();
   const projectPinStore = deps.projectPinStore ?? new ProjectPinStore();
+  const verifyStore = deps.verifyStore ?? new VerifyStore();
+  const supervisor = new Supervisor({
+    manager: sessionManager,
+    verifyStore,
+    quotaService,
+    notify: (ctx, preview) => notificationStore.push({
+      sessionId: ctx.sessionId,
+      conversationId: ctx.conversationId,
+      agent: ctx.agent,
+      cwd: ctx.cwd,
+      preview,
+      kind: 'turn_complete',
+    }),
+  });
   const ticketStore = new TicketStore();
+  app.addHook('onClose', async () => supervisor.dispose());
   const terminalManager = deps.terminalManager ?? new TerminalManager();
 
   const removeSessionHook = sessionManager.addEventHook((ctx, ev) => {
@@ -179,7 +199,6 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
   });
   const authFailures = new Map<string, number[]>();
   let activeExecCount = 0;
-  const app = Fastify({ logger: false, bodyLimit: 20 * 1024 * 1024 });
 
   const isAuthRateLimited = (ip: string): boolean => {
     const now = Date.now();
@@ -296,6 +315,50 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
   };
 
   app.get('/api/projects', async () => listProjectsWithPins());
+
+  app.get('/api/projects/verify', async (request, reply) => {
+    const query = request.query as { path?: unknown };
+    if (typeof query?.path !== 'string' || !query.path.trim()) {
+      return reply.code(400).send({ error: 'path query param is required' });
+    }
+    try {
+      const validPath = await validateCwd(query.path);
+      return await verifyStore.get(validPath);
+    } catch (err) {
+      if (err instanceof InvalidCwdError) return reply.code(400).send({ error: err.message });
+      throw err;
+    }
+  });
+
+  app.put('/api/projects/verify', async (request, reply) => {
+    const query = request.query as { path?: unknown };
+    const body = request.body as { checks?: unknown; defaultEnabled?: unknown; path?: unknown } | undefined;
+    const projectPath = typeof query?.path === 'string' ? query.path : body?.path;
+    if (typeof projectPath !== 'string' || !projectPath.trim()) {
+      return reply.code(400).send({ error: 'path query param is required' });
+    }
+    if (
+      !body || typeof body.defaultEnabled !== 'boolean' || !Array.isArray(body.checks) ||
+      body.checks.length > 20 ||
+      body.checks.some((check) => !check || typeof check !== 'object' ||
+        typeof (check as { command?: unknown }).command !== 'string' ||
+        !(check as { command: string }).command.trim() ||
+        (check as { command: string }).command.length > 1000 ||
+        typeof (check as { enabled?: unknown }).enabled !== 'boolean')
+    ) {
+      return reply.code(400).send({ error: 'checks and defaultEnabled are required' });
+    }
+    try {
+      const validPath = await validateCwd(projectPath);
+      return await verifyStore.set(validPath, {
+        checks: body.checks as Array<{ command: string; enabled: boolean }>,
+        defaultEnabled: body.defaultEnabled,
+      });
+    } catch (err) {
+      if (err instanceof InvalidCwdError) return reply.code(400).send({ error: err.message });
+      throw err;
+    }
+  });
 
   app.put('/api/projects/pinned', async (request, reply) => {
     const body = request.body as Partial<SetProjectPinnedRequest> | undefined;
@@ -812,7 +875,8 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
         ...(dropEffort ? { effort: undefined } : {}),
         cwd: validCwd,
       });
-      return reply.code(201).send(session);
+      const supervisorSettings = await supervisor.getSettings(session.sessionId, sessionManager.getSupervisorContext(session.sessionId).projectCwd);
+      return reply.code(201).send({ ...session, supervisor: supervisorSettings });
     } catch (err) {
       if (err instanceof ModelsUnavailableError) {
         return reply.code(503).send({ error: err.message });
@@ -881,7 +945,7 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
           : ['low', 'medium', 'high'].includes(current.effort);
         if (!keep) nextEffort = null;
       }
-      return sessionManager.updateSession(id, {
+      const updated = sessionManager.updateSession(id, {
         model,
         chrome,
         effort: nextEffort,
@@ -889,6 +953,8 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
         safeMode,
         enabledMcps,
       });
+      const supervisorSettings = await supervisor.getSettings(id, sessionManager.getSupervisorContext(id).projectCwd);
+      return { ...updated, supervisor: supervisorSettings };
     } catch (err) {
       if (err instanceof SessionNotFoundError) {
         return reply.code(404).send({ error: err.message });
@@ -899,6 +965,35 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
       if (err instanceof ModelsUnavailableError) {
         return reply.code(503).send({ error: err.message });
       }
+      throw err;
+    }
+  });
+
+  app.get('/api/sessions/:id/supervisor', async (request, reply) => {
+    const { id } = request.params as { id: string };
+    try {
+      const context = sessionManager.getSupervisorContext(id);
+      return await supervisor.getSettings(id, context.projectCwd);
+    } catch (err) {
+      if (err instanceof SessionNotFoundError) return reply.code(404).send({ error: err.message });
+      throw err;
+    }
+  });
+
+  app.patch('/api/sessions/:id/supervisor', async (request, reply) => {
+    const { id } = request.params as { id: string };
+    const body = request.body as Partial<SessionSupervisorSettings> | undefined;
+    if (!body || typeof body !== 'object' || Array.isArray(body) ||
+      (body.enabled !== undefined && typeof body.enabled !== 'boolean') ||
+      (body.maxRetries !== undefined && (!Number.isInteger(body.maxRetries) || body.maxRetries < 1 || body.maxRetries > 10)) ||
+      (body.quotaThresholdPct !== undefined && (!Number.isFinite(body.quotaThresholdPct) || body.quotaThresholdPct < 0 || body.quotaThresholdPct > 100))) {
+      return reply.code(400).send({ error: 'Invalid supervisor settings' });
+    }
+    try {
+      const context = sessionManager.getSupervisorContext(id);
+      return await supervisor.setSettings(id, context.projectCwd, body);
+    } catch (err) {
+      if (err instanceof SessionNotFoundError) return reply.code(404).send({ error: err.message });
       throw err;
     }
   });
@@ -1027,6 +1122,7 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
       return reply.code(400).send({ error: 'seq must be a non-negative integer' });
     }
     try {
+      supervisor.cancel(id);
       const result = await sessionManager.rewindSession(id, body.seq as number);
       if (!result) return reply.code(404).send({ error: 'Checkpoint not found' });
       return reply.code(200).send(result);
@@ -1040,6 +1136,7 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
   app.post('/api/sessions/:id/cancel', async (request, reply) => {
     const { id } = request.params as { id: string };
     try {
+      supervisor.cancel(id);
       const cancelled = sessionManager.cancelTurn(id);
       return reply.code(200).send({ cancelled });
     } catch (err) {
