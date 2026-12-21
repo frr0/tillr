@@ -1,5 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 import { render, screen, fireEvent, within, act } from '@testing-library/react';
+import { runSlash } from './slashHelpers';
 import type { ChatMessage } from '@shellgui/shared';
 import type { ShellGuiClient } from '../src/api/client';
 import { ChatScreen } from '../src/screens/ChatScreen';
@@ -108,17 +109,25 @@ describe('ChatScreen overflow menu', () => {
     expect(screen.queryByRole('dialog', { name: 'Chat options' })).not.toBeInTheDocument();
   });
 
-  it('renders a New chat button inside the composer (not in the header) and invokes onNewChat', () => {
+  it('has no New chat button in the composer: + attaches an image and /new starts a chat', () => {
     const onNewChat = vi.fn();
     renderChat({ onOpenDrawer: vi.fn(), onNewChat });
-    const header = screen.getByRole('button', { name: /open chats/i }).closest('header')!;
-    expect(within(header).queryByRole('button', { name: /^new chat$/i })).not.toBeInTheDocument();
-    const newChatBtn = screen.getByRole('button', { name: /^new chat$/i });
+    expect(screen.queryByRole('button', { name: /^new chat$/i })).not.toBeInTheDocument();
+    const attach = screen.getByRole('button', { name: 'Attach image' });
     const send = screen.getByRole('button', { name: 'Send' });
-    const box = send.closest('.rounded-\\[29px\\]')!;
-    expect(box).toContainElement(newChatBtn);
-    fireEvent.click(newChatBtn);
+    expect(send.closest('.rounded-\\[29px\\]')).toContainElement(attach);
+    fireEvent.click(attach);
+    expect(onNewChat).not.toHaveBeenCalled();
+
+    runSlash('new');
     expect(onNewChat).toHaveBeenCalledTimes(1);
+  });
+
+  it('opens the chats drawer from /chats', () => {
+    const onOpenDrawer = vi.fn();
+    renderChat({ onOpenDrawer });
+    runSlash('chats');
+    expect(onOpenDrawer).toHaveBeenCalledTimes(1);
   });
 
   it('copies the chat and shows Copied feedback in the menu', async () => {
@@ -150,7 +159,10 @@ describe('ChatScreen composer footer', () => {
     expect(screen.queryByRole('button', { name: /app/ })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /^Agent/ })).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: /^Model:/ })).toBeEnabled();
-    expect(screen.getByRole('button', { name: 'Options' })).toBeEnabled();
+    // Only project, agent and model chips remain below the composer.
+    for (const name of ['Options', 'Commands', 'Verification on']) {
+      expect(screen.queryByRole('button', { name: new RegExp(`^${name}$`) })).not.toBeInTheDocument();
+    }
     // Controls live inside the composer box, no separate bar above it.
     const send = screen.getByRole('button', { name: 'Send' });
     const box = send.closest('.rounded-\\[29px\\]');
@@ -158,7 +170,7 @@ describe('ChatScreen composer footer', () => {
     expect(within(box as HTMLElement).getByRole('button', { name: /^Model:/ })).toBeInTheDocument();
   });
 
-  it('locks Model and Options while a turn is running', async () => {
+  it('locks Model and hides /model and /options while a turn is running', async () => {
     let handlers: { onEvent: (e: unknown) => void; onStatus?: (s: string) => void } | null = null;
     const c = {
       ...client,
@@ -177,7 +189,12 @@ describe('ChatScreen composer footer', () => {
       }),
     );
     expect(screen.getByRole('button', { name: /^Model:/ })).toBeDisabled();
-    expect(screen.getByRole('button', { name: 'Options' })).toBeDisabled();
     expect(screen.getByRole('button', { name: 'Stop' })).toBeInTheDocument();
+    // /model and /options are not offered while a turn runs; /cancel is.
+    fireEvent.change(screen.getByPlaceholderText(/queue message/i), { target: { value: '/' } });
+    const list = screen.getByRole('listbox', { name: 'Slash commands' });
+    expect(within(list).queryByText('/model')).not.toBeInTheDocument();
+    expect(within(list).queryByText('/options')).not.toBeInTheDocument();
+    expect(within(list).getByText('/cancel')).toBeInTheDocument();
   });
 });

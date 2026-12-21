@@ -95,6 +95,8 @@ export interface OptionsContentProps {
 
   /** Supervisor section (verification after each turn), rendered last. */
   verification?: ReactNode;
+  /** Status chips (billing mode, verification state) shown at the top. */
+  summary?: ReactNode;
 }
 
 const pillClass = (active: boolean) =>
@@ -144,6 +146,7 @@ export function OptionsContent({
   globalExpanded: controlledExpanded,
   onGlobalExpandedChange,
   verification,
+  summary,
 }: OptionsContentProps) {
   const [internalExpanded, setInternalExpanded] = useState(false);
   const globalExpanded = controlledExpanded ?? internalExpanded;
@@ -184,6 +187,8 @@ export function OptionsContent({
           {error}
         </div>
       )}
+
+      {summary}
 
       {mode === 'new' && onToggleWorktree && (
         <div className="flex items-center justify-between gap-3 rounded-xl border border-white/[0.06] bg-[#111113] px-3 py-2.5">

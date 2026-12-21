@@ -629,6 +629,7 @@ export function App() {
           onHandoff={handleHandoff}
           onOpenDrawer={openDrawer}
           onNewChat={() => setActiveChat(null)}
+          onOpenSettings={() => setShowSetup(true)}
           onBack={() => {
             setActiveChat(null);
             refreshData(client);

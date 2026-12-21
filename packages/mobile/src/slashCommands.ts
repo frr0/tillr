@@ -1,6 +1,4 @@
 import type { AgentType } from '@shellgui/shared';
-import { BottomSheet } from './BottomSheet';
-import { agentMeta } from '../agents';
 
 export interface QuickCommand {
   id: string;
@@ -10,11 +8,6 @@ export interface QuickCommand {
   group: 'Session & Status' | 'Workflows & Agents';
   mode: 'send' | 'insert';
 }
-
-export const COMMAND_GROUPS: readonly QuickCommand['group'][] = [
-  'Session & Status',
-  'Workflows & Agents',
-];
 
 export const QUICK_COMMANDS: Record<AgentType, QuickCommand[]> = {
   claude: [
@@ -236,83 +229,104 @@ export const QUICK_COMMANDS: Record<AgentType, QuickCommand[]> = {
   native: [],
 };
 
-interface CommandsSheetProps {
-  open: boolean;
-  onClose: () => void;
-  agent: AgentType;
-  insertOnly?: boolean;
-  onSelectCommand: (command: string, mode: 'send' | 'insert') => void;
+/** Helm actions a slash command can trigger (mirrors tui/src/commands.rs, minus /quit). */
+export type HelmAction =
+  | 'model'
+  | 'sub'
+  | 'handoff'
+  | 'copy'
+  | 'chats'
+  | 'options'
+  | 'extensions'
+  | 'new'
+  | 'new-in'
+  | 'cancel'
+  | 'system'
+  | 'quota'
+  | 'settings'
+  | 'resume'
+  | 'rewind';
+
+export const HELM_COMMANDS: readonly { name: HelmAction; description: string }[] = [
+  { name: 'model', description: 'Change model' },
+  { name: 'sub', description: 'Change subscription (new chats only)' },
+  { name: 'handoff', description: 'Switch subscription, carrying context over' },
+  { name: 'copy', description: 'Copy chat' },
+  { name: 'chats', description: 'Switch chat' },
+  { name: 'options', description: 'Effort, MCP, skills and presets' },
+  { name: 'extensions', description: 'Enable MCP servers and plugins' },
+  { name: 'new', description: 'Start a new chat' },
+  { name: 'new-in', description: 'Start a new chat in another folder' },
+  { name: 'cancel', description: 'Stop the running turn' },
+  { name: 'system', description: 'System and energy details' },
+  { name: 'quota', description: 'Subscription quota (5h / weekly)' },
+  { name: 'settings', description: 'System, connection, notifications, provider keys' },
+  { name: 'resume', description: 'Continue an interrupted turn' },
+  { name: 'rewind', description: 'Rewind files (and chat) to an earlier turn' },
+];
+
+export type SlashEntry =
+  | { kind: 'helm'; id: string; label: string; description: string; action: HelmAction }
+  | {
+      kind: 'agent';
+      id: string;
+      label: string;
+      description: string;
+      /** Text to send or insert into the composer. */
+      command: string;
+      mode: 'send' | 'insert';
+    };
+
+/** Query after the leading `/` when the draft is a bare slash token, else null. */
+export function slashQuery(text: string): string | null {
+  return /^\/[^\s]*$/.test(text) ? text.slice(1) : null;
 }
 
-export function CommandsSheet({
-  open,
-  onClose,
-  agent,
-  insertOnly = false,
-  onSelectCommand,
-}: CommandsSheetProps) {
-  return (
-    <BottomSheet
-      open={open}
-      onClose={onClose}
-      title="Quick commands"
-      subtitle={
-        insertOnly
-          ? `Insert ${agent} CLI commands into draft`
-          : `Send or insert ${agent} CLI commands`
-      }
-      bodyClassName="space-y-5"
-    >
-      {QUICK_COMMANDS[agent].length === 0 && (
-        <p className="py-6 text-center text-sm text-zinc-500">
-          No quick commands for {agentMeta(agent).label}
-        </p>
-      )}
-      {COMMAND_GROUPS.map((group) => {
-        const items = QUICK_COMMANDS[agent].filter((cmd) => cmd.group === group);
-        if (items.length === 0) return null;
-        return (
-          <section key={group}>
-            <h3 className="mb-2 px-1 text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
-              {group}
-            </h3>
-            <div className="rounded-xl overflow-hidden bg-[#0a0a0b] border border-white/[0.06] divide-y divide-white/[0.04]">
-              {items.map((cmd) => {
-                const effectiveMode = insertOnly ? 'insert' : cmd.mode;
-                return (
-                  <button
-                    key={cmd.id}
-                    type="button"
-                    onClick={() => {
-                      onClose();
-                      onSelectCommand(cmd.command, effectiveMode);
-                    }}
-                    className="w-full min-h-[54px] flex items-center gap-3.5 px-4 py-3 text-left hover:bg-white/[0.04] active:bg-white/[0.06] transition-colors"
-                  >
-                    <span className="flex-1 min-w-0 space-y-0.5">
-                      <span className="block font-mono font-semibold text-sm text-emerald-300 truncate">
-                        {cmd.label}
-                      </span>
-                      <span className="block text-xs text-zinc-400 leading-snug">
-                        {cmd.description}
-                      </span>
-                    </span>
-                    <span
-                      className={`shrink-0 rounded-full px-2.5 py-1 text-[11px] font-medium border ${
-                        effectiveMode === 'send'
-                          ? 'bg-emerald-500/15 border-emerald-400/30 text-emerald-200'
-                          : 'bg-sky-500/15 border-sky-400/30 text-sky-200'
-                      }`}
-                    >
-                      {effectiveMode === 'send' ? 'Send' : 'Insert'}
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
-          </section>
-        );
-      })}
-    </BottomSheet>
+/** Match rank of `name` for `query` (lower is better); null when it does not match. */
+function matchRank(name: string, query: string): number | null {
+  const n = name.toLowerCase();
+  const q = query.toLowerCase();
+  if (!q || n.startsWith(q)) return 0;
+  if (n.includes(q)) return 1;
+  let i = 0;
+  for (const c of q) {
+    i = n.indexOf(c, i);
+    if (i < 0) return null;
+    i += 1;
+  }
+  return 2;
+}
+
+function ranked<T>(items: [number, T][]): T[] {
+  return items.sort((a, b) => a[0] - b[0]).map(([, v]) => v); // stable sort keeps registry order
+}
+
+/**
+ * Helm commands first, then the agent's quick commands (Helm names win on clashes).
+ * `available` restricts which Helm actions the current screen can run.
+ */
+export function filterSlashCommands(
+  agent: AgentType,
+  query: string,
+  available: readonly HelmAction[],
+): SlashEntry[] {
+  const helm = ranked(
+    HELM_COMMANDS.filter((c) => available.includes(c.name)).flatMap((c) => {
+      const r = matchRank(c.name, query);
+      return r === null
+        ? []
+        : [[r, { kind: 'helm', id: c.name, label: `/${c.name}`, description: c.description, action: c.name } as SlashEntry] as [number, SlashEntry]];
+    }),
   );
+  const agentEntries = ranked(
+    QUICK_COMMANDS[agent]
+      .filter((c) => !HELM_COMMANDS.some((h) => h.name === c.id))
+      .flatMap((c) => {
+        const r = matchRank(c.id, query);
+        return r === null
+          ? []
+          : [[r, { kind: 'agent', id: c.id, label: c.label, description: c.description, command: c.command, mode: c.mode } as SlashEntry] as [number, SlashEntry]];
+      }),
+  );
+  return [...helm, ...agentEntries];
 }

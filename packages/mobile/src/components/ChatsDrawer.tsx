@@ -5,6 +5,7 @@ import {
   ChevronDown,
   ChevronRight,
   Folder,
+  Plus,
   RefreshCw,
   Search,
   Settings,
@@ -235,15 +236,29 @@ export function ChatsDrawer({
         </div>
 
         <div className="px-3 pt-3 pb-2 space-y-2.5">
-          <div className="relative w-full">
-            <Search className="w-3.5 h-3.5 text-zinc-500 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-            <input
-              type="text"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder="Search chats or projects..."
-              className="w-full rounded-full bg-[#070708] border border-white/[0.06] pl-9 pr-3 py-2 text-xs text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-white/[0.2] transition-colors"
-            />
+          <div className="flex items-center gap-2">
+            <div className="relative flex-1 min-w-0">
+              <Search className="w-3.5 h-3.5 text-zinc-500 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="text"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                placeholder="Search chats or projects..."
+                className="w-full rounded-full bg-[#070708] border border-white/[0.06] pl-9 pr-3 py-2 text-xs text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-white/[0.2] transition-colors"
+              />
+            </div>
+            <button
+              type="button"
+              aria-label="New Chat"
+              title="New Chat"
+              onClick={() => {
+                onNewChat();
+                onClose();
+              }}
+              className="w-9 h-9 shrink-0 inline-flex items-center justify-center rounded-full bg-zinc-100 hover:bg-white active:scale-95 text-[#0a0a0b] shadow-sm shadow-black/30 transition-all"
+            >
+              <Plus className="w-4 h-4 stroke-[2.5]" />
+            </button>
           </div>
 
           <div className="flex items-center gap-1.5">

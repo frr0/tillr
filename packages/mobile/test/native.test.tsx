@@ -1,6 +1,7 @@
 import React from 'react';
 import { describe, it, expect, vi } from 'vitest';
 import { render, screen, fireEvent, waitFor, within, renderHook, act } from '@testing-library/react';
+import { runSlash } from './slashHelpers';
 import { useNativeBilling } from '../src/nativeBilling';
 import type { ProviderKeysResponse } from '@shellgui/shared';
 import type { ShellGuiClient } from '../src/api/client';
@@ -103,7 +104,10 @@ describe('native agent UI', () => {
     );
 
     await selectNative();
-    const billing = await screen.findByRole('group', { name: 'Billing' });
+    // Billing mode lives in the Launch options sheet, not below the composer.
+    expect(screen.queryByRole('group', { name: 'Billing' })).not.toBeInTheDocument();
+    runSlash('options');
+    let billing = await screen.findByRole('group', { name: 'Billing' });
     expect(billing.className).toContain('whitespace-nowrap');
     await waitFor(() =>
       expect(within(billing).getByRole('button', { name: 'Local' })).toHaveAttribute(
@@ -121,6 +125,8 @@ describe('native agent UI', () => {
     fireEvent.click(await screen.findByRole('button', { name: /qwen 3/i }));
     expect(screen.getByRole('button', { name: /^model: qwen 3/i })).toBeInTheDocument();
 
+    runSlash('options');
+    billing = await screen.findByRole('group', { name: 'Billing' });
     fireEvent.click(within(billing).getByRole('button', { name: 'API key' }));
     await waitFor(() =>
       expect(within(billing).getByRole('button', { name: 'API key' })).toHaveAttribute(
@@ -166,7 +172,7 @@ describe('native agent UI', () => {
     ).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Commands' })).not.toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole('button', { name: 'Launch options' }));
+    runSlash('options');
     const options = screen.getByRole('dialog', { name: 'Launch options' });
     expect(within(options).queryByText('Effort')).not.toBeInTheDocument();
     expect(within(options).queryByRole('switch', { name: 'Chrome' })).not.toBeInTheDocument();
@@ -237,7 +243,8 @@ describe('native agent UI', () => {
       agent: 'native',
       models: [{ value: 'qwen3:14b', label: 'Qwen 3', group: 'Native' }],
     });
-    render(
+    let request: { sheet: 'models' | 'options'; seq: number } | null = null;
+    const { rerender } = render(
       <ChatSettingsBar
         client={{ listModels, updateSession: vi.fn() } as unknown as ShellGuiClient}
         sessionId="s1"
@@ -246,12 +253,12 @@ describe('native agent UI', () => {
         initialBillingMode="local"
         disabled={false}
         onError={() => {}}
-        onSelectCommand={() => {}}
+        openRequest={request}
       />,
     );
 
-    const chip = screen.getByRole('img', { name: 'Billing: Local' });
-    expect(chip).toHaveTextContent('Local');
+    // The billing chip is shown inside Options, not inline.
+    expect(screen.queryByRole('img', { name: 'Billing: Local' })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Commands' })).not.toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: /^model:/i }));
@@ -259,8 +266,21 @@ describe('native agent UI', () => {
       expect(listModels).toHaveBeenCalledWith('native', { billingMode: 'local' }),
     );
 
-    fireEvent.click(screen.getByRole('button', { name: 'Options' }));
+    request = { sheet: 'options', seq: 1 };
+    rerender(
+      <ChatSettingsBar
+        client={{ listModels, updateSession: vi.fn() } as unknown as ShellGuiClient}
+        sessionId="s1"
+        agent="native"
+        initialChrome={false}
+        initialBillingMode="local"
+        disabled={false}
+        onError={() => {}}
+        openRequest={request}
+      />,
+    );
     const options = await screen.findByRole('dialog', { name: 'Options' });
+    expect(within(options).getByRole('img', { name: 'Billing: Local' })).toHaveTextContent('Local');
     expect(within(options).queryByText('Effort')).not.toBeInTheDocument();
     expect(within(options).queryByRole('switch', { name: 'Chrome' })).not.toBeInTheDocument();
     expect(within(options).queryByRole('group', { name: 'Permission mode' })).not.toBeInTheDocument();
@@ -277,7 +297,6 @@ describe('native agent UI', () => {
         initialChrome={false}
         disabled={false}
         onError={() => {}}
-        onSelectCommand={() => {}}
       />,
     );
     fireEvent.click(screen.getByRole('button', { name: /^model:/i }));

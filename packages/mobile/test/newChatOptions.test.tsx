@@ -1,5 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 import { render, screen, fireEvent, within } from '@testing-library/react';
+import { runSlash } from './slashHelpers';
 import { NewChatPage } from '../src/screens/NewChatPage';
 
 const projects = [
@@ -19,7 +20,7 @@ describe('NewChatPage bottom sheets', () => {
       />,
     );
 
-    fireEvent.click(screen.getByRole('button', { name: /launch options/i }));
+    runSlash('options');
     const dialog = screen.getByRole('dialog', { name: 'Launch options' });
     expect(dialog).toHaveAttribute('aria-modal', 'true');
 
@@ -32,7 +33,7 @@ describe('NewChatPage bottom sheets', () => {
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
 
     // Escape closes it
-    fireEvent.click(screen.getByRole('button', { name: /launch options/i }));
+    runSlash('options');
     expect(screen.getByRole('dialog', { name: 'Launch options' })).toBeInTheDocument();
     fireEvent.keyDown(window, { key: 'Escape' });
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
@@ -70,7 +71,7 @@ describe('NewChatPage bottom sheets', () => {
       />,
     );
 
-    fireEvent.click(screen.getByRole('button', { name: /launch options/i }));
+    runSlash('options');
     const dialog = screen.getByRole('dialog', { name: 'Launch options' });
 
     // No separate Configure... sub-sheet, no duplicate MCP quick pill, no Chrome for non-Claude agents
@@ -119,7 +120,7 @@ describe('NewChatPage bottom sheets', () => {
     fireEvent.click(within(dialog).getByRole('button', { name: 'Close' }));
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole('button', { name: /launch options/i }));
+    runSlash('options');
     const reopened = screen.getByRole('dialog', { name: 'Launch options' });
     expect(within(reopened).getByRole('button', { name: /global defaults/i })).toHaveAttribute(
       'aria-expanded',
@@ -157,7 +158,7 @@ describe('NewChatPage bottom sheets', () => {
 
     fireEvent.click(screen.getByRole('button', { name: /^subscription:/i }));
     fireEvent.click(within(screen.getByRole('dialog', { name: /select subscription/i })).getByRole('button', { name: /claude code/i }));
-    fireEvent.click(screen.getByRole('button', { name: /launch options/i }));
+    runSlash('options');
     const dialog = screen.getByRole('dialog', { name: 'Launch options' });
 
     const permGroup = within(dialog).getByRole('group', { name: 'Permission mode' });
@@ -195,7 +196,7 @@ describe('NewChatPage bottom sheets', () => {
 
     fireEvent.click(screen.getByRole('button', { name: /^subscription:/i }));
     fireEvent.click(within(screen.getByRole('dialog', { name: /select subscription/i })).getByRole('button', { name: /claude code/i }));
-    fireEvent.click(screen.getByRole('button', { name: /launch options/i }));
+    runSlash('options');
     let dialog = screen.getByRole('dialog', { name: 'Launch options' });
     const chromeSwitch = within(dialog).getByRole('switch', { name: 'Chrome' });
     expect(chromeSwitch).toHaveAttribute('aria-checked', 'false');
@@ -214,7 +215,7 @@ describe('NewChatPage bottom sheets', () => {
     send('two');
     expect(onStartChat.mock.calls[1][0]).not.toHaveProperty('chrome');
 
-    fireEvent.click(screen.getByRole('button', { name: /launch options/i }));
+    runSlash('options');
     dialog = screen.getByRole('dialog', { name: 'Launch options' });
     expect(within(dialog).getByRole('switch', { name: 'Chrome' })).toHaveAttribute('aria-checked', 'false');
   });
@@ -231,7 +232,7 @@ describe('NewChatPage bottom sheets', () => {
       />,
     );
 
-    fireEvent.click(screen.getByRole('button', { name: /launch options/i }));
+    runSlash('options');
     const dialog = screen.getByRole('dialog', { name: 'Launch options' });
 
     expect(within(dialog).getByRole('button', { name: 'Full' })).toHaveAttribute('aria-pressed', 'true');
@@ -254,7 +255,7 @@ describe('NewChatPage bottom sheets', () => {
     expect(within(dialog).getByRole('button', { name: 'Lite' })).toHaveAttribute('aria-pressed', 'true');
   });
 
-  it('renders Model, Options, and Commands buttons, filters by agent, always inserts into draft, and disables Commands while creating', () => {
+  it('shows only the Model chip, filters slash commands by agent, always inserts agent commands into the draft, and ignores Helm commands while creating', () => {
     const onStartChat = vi.fn();
     const onListModels = vi.fn().mockResolvedValue({
       agent: 'agy',
@@ -274,40 +275,37 @@ describe('NewChatPage bottom sheets', () => {
     );
 
     expect(screen.getByRole('button', { name: /model: auto model/i })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /launch options/i })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Commands' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /launch options/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Commands' })).not.toBeInTheDocument();
 
-    // Default agent is agy -> shows agy commands, not claude-only /cost, and every badge says Insert
-    fireEvent.click(screen.getByRole('button', { name: 'Commands' }));
-    const agyDialog = screen.getByRole('dialog', { name: 'Quick commands' });
-    expect(within(agyDialog).getByText('/boost')).toBeInTheDocument();
-    expect(within(agyDialog).queryByText('/cost')).not.toBeInTheDocument();
-    expect(within(agyDialog).queryByText('Send')).not.toBeInTheDocument();
-    expect(within(agyDialog).getAllByText('Insert').length).toBeGreaterThan(0);
+    // Default agent is agy -> shows agy commands, not claude-only /cost
+    const input = screen.getByPlaceholderText(/message agent/i) as HTMLTextAreaElement;
+    fireEvent.change(input, { target: { value: '/' } });
+    const agyList = screen.getByRole('listbox', { name: 'Slash commands' });
+    expect(within(agyList).getByText('/boost')).toBeInTheDocument();
+    expect(within(agyList).queryByText('/cost')).not.toBeInTheDocument();
 
     // Insert command populates composer draft without starting a chat
-    fireEvent.click(within(agyDialog).getByRole('button', { name: /\/btw/i }));
-    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
-    const input = screen.getByPlaceholderText(/message agent/i) as HTMLTextAreaElement;
+    fireEvent.click(within(agyList).getByRole('option', { name: /\/btw/i }));
+    expect(screen.queryByRole('listbox')).not.toBeInTheDocument();
     expect(input.value).toBe('/btw ');
     expect(onStartChat).not.toHaveBeenCalled();
 
-    // Switch to claude -> send-mode command (/compact) still shows Insert badge and inserts into draft without spawning a session
+    // Switch to claude -> send-mode command (/compact) is only inserted into the draft, no session is spawned
     fireEvent.change(input, { target: { value: '' } });
     fireEvent.click(screen.getByRole('button', { name: /^subscription:/i }));
     fireEvent.click(within(screen.getByRole('dialog', { name: /select subscription/i })).getByRole('button', { name: /claude code/i }));
-    fireEvent.click(screen.getByRole('button', { name: 'Commands' }));
-    const claudeDialog = screen.getByRole('dialog', { name: 'Quick commands' });
-    expect(within(claudeDialog).getByText('/cost')).toBeInTheDocument();
-    expect(within(claudeDialog).queryByText('/boost')).not.toBeInTheDocument();
-    expect(within(claudeDialog).queryByText('Send')).not.toBeInTheDocument();
+    fireEvent.change(input, { target: { value: '/' } });
+    const claudeList = screen.getByRole('listbox', { name: 'Slash commands' });
+    expect(within(claudeList).getByText('/cost')).toBeInTheDocument();
+    expect(within(claudeList).queryByText('/boost')).not.toBeInTheDocument();
 
-    fireEvent.click(within(claudeDialog).getByRole('button', { name: /\/compact/i }));
-    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    fireEvent.click(within(claudeList).getByRole('option', { name: /\/compact/i }));
+    expect(screen.queryByRole('listbox')).not.toBeInTheDocument();
     expect(input.value).toBe('/compact');
     expect(onStartChat).not.toHaveBeenCalled();
 
-    // Commands button is disabled while creating a session
+    // Helm slash commands do nothing while creating a session
     rerender(
       <NewChatPage
         projects={projects}
@@ -320,6 +318,8 @@ describe('NewChatPage bottom sheets', () => {
         onListModels={onListModels}
       />,
     );
-    expect(screen.getByRole('button', { name: 'Commands' })).toBeDisabled();
+    fireEvent.change(input, { target: { value: '/options' } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+    expect(screen.queryByRole('dialog', { name: 'Launch options' })).not.toBeInTheDocument();
   });
 });

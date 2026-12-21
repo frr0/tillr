@@ -27,6 +27,7 @@ import {
 import type { ShellGuiClient, StreamConnectionStatus } from '../api/client';
 import { MessageBubble, copyText, isLocalMarkdownLink } from '../components/MessageBubble';
 import { Composer, type ComposerDraft, type QueuedComposerMessage } from '../components/Composer';
+import { filterSlashCommands, type HelmAction, type SlashEntry } from '../slashCommands';
 import { ChatSettingsBar } from '../components/ChatSettingsBar';
 import { ChatQuotaSummary, QuotaDetailsSheet, hasChatQuota } from '../components/QuotaStrip';
 import { BottomSheet } from '../components/BottomSheet';
@@ -96,6 +97,8 @@ interface ChatScreenProps {
   onOpenDrawer?: () => void;
   /** Starts a new chat (wired to the + button next to the top-left logo). */
   onNewChat?: () => void;
+  /** Opens the settings screen (slash /settings and /system). */
+  onOpenSettings?: () => void;
   /** Sent once on mount (used to start a handed-off chat or first prompt from NewChatPage). */
   initialPrompt?: string;
   initialImages?: ImageAttachment[];
@@ -240,6 +243,7 @@ export function ChatScreen({
   onBack,
   onOpenDrawer,
   onNewChat,
+  onOpenSettings,
   initialPrompt,
   initialImages,
   onInitialPromptConsumed,
@@ -982,6 +986,52 @@ export function ChatScreen({
     }
   };
 
+  const [settingsRequest, setSettingsRequest] = useState<{
+    sheet: 'models' | 'options';
+    seq: number;
+  } | null>(null);
+  const requestSheet = (sheet: 'models' | 'options') =>
+    setSettingsRequest((prev) => ({ sheet, seq: (prev?.seq ?? 0) + 1 }));
+  const lastCheckpoint = checkpointsRef.current[checkpointsRef.current.length - 1];
+  const availableSlash: HelmAction[] = [
+    // Settings are locked while a turn runs, like the model chip.
+    ...(running ? [] : (['model', 'options', 'extensions'] as const)),
+    'new',
+    'new-in',
+    'chats',
+    ...(onHandoff && messages.length > 0 ? (['handoff'] as const) : []),
+    ...(messages.length > 0 ? (['copy'] as const) : []),
+    ...(running ? (['cancel'] as const) : []),
+    ...(hasChatQuota(agent, quota) ? (['quota'] as const) : []),
+    ...(onOpenSettings ? (['settings', 'system'] as const) : []),
+    ...(interrupted && !running ? (['resume'] as const) : []),
+    ...(lastCheckpoint && !running ? (['rewind'] as const) : []),
+  ];
+
+  const handleSlashSelect = (entry: SlashEntry) => {
+    if (entry.kind === 'agent') {
+      handleSelectCommand(entry.command, entry.mode);
+      return;
+    }
+    const actions: Partial<Record<HelmAction, () => void>> = {
+      model: () => requestSheet('models'),
+      options: () => requestSheet('options'),
+      extensions: () => requestSheet('options'),
+      new: () => (onNewChat ? onNewChat() : onBack()),
+      'new-in': () => (onNewChat ? onNewChat() : onBack()),
+      chats: () => onOpenDrawer?.(),
+      handoff: openHandoff,
+      copy: () => void copyChat(),
+      cancel: () => void handleStop(),
+      quota: () => setShowUsage(true),
+      settings: () => onOpenSettings?.(),
+      system: () => onOpenSettings?.(),
+      resume: () => void handleResume(),
+      rewind: () => lastCheckpoint && setRewindTarget(lastCheckpoint),
+    };
+    actions[entry.action]?.();
+  };
+
   const handleSelectCommand = (command: string, mode: 'send' | 'insert') => {
     if (mode === 'send') {
       void handleSend(command);
@@ -1254,12 +1304,13 @@ export function ChatScreen({
         onDraftChange={(d) => {
           draftRef.current = d;
         }}
-        onNewChat={() => (onNewChat ? onNewChat() : onBack())}
+        getSlashEntries={(q) => filterSlashCommands(agent, q, availableSlash)}
+        onSlashSelect={handleSlashSelect}
         onSend={handleSend}
         onInterruptSend={handleInterruptSend}
         onRemoveQueued={handleRemoveQueued}
         onStop={handleStop}
-        footer={(attachButton) => (
+        footer={
           <ChatSettingsBar
             client={client}
             sessionId={sessionId}
@@ -1277,10 +1328,9 @@ export function ChatScreen({
             liveVerification={liveVerification}
             disabled={running}
             onError={setErrorBanner}
-            onSelectCommand={handleSelectCommand}
-            attachButton={attachButton}
+            openRequest={settingsRequest}
           />
-        )}
+        }
       />
 
       <BottomSheet open={showMenu} onClose={() => setShowMenu(false)} title="Chat options">

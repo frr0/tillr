@@ -1,5 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 import { render, screen, fireEvent, act, waitFor } from '@testing-library/react';
+import { runSlash } from './slashHelpers';
 import type { SequencedEvent } from '@shellgui/shared';
 import type { ShellGuiClient, StreamConnectionStatus, StreamHandlers } from '../src/api/client';
 import { ChatScreen } from '../src/screens/ChatScreen';
@@ -464,15 +465,13 @@ describe('ChatScreen', () => {
       />,
     );
 
-    fireEvent.click(screen.getByRole('button', { name: 'Commands' }));
-    fireEvent.click(screen.getByRole('button', { name: /\/usage/i }));
+    runSlash('usage');
     await waitFor(() => {
       expect(mock.sendMessage).toHaveBeenCalledWith('sess-1', '/usage');
     });
 
     mock.sendMessage.mockClear();
-    fireEvent.click(screen.getByRole('button', { name: 'Commands' }));
-    fireEvent.click(screen.getByRole('button', { name: /\/btw/i }));
+    runSlash('btw');
 
     const input = screen.getByPlaceholderText(/message agent/i) as HTMLTextAreaElement;
     expect(input.value).toBe('/btw ');
