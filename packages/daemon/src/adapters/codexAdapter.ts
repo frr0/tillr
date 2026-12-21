@@ -176,7 +176,6 @@ export function spawnCodexProcess(
     const emittedTools = new Set<string>();
     const completedTools = new Set<string>();
     let tokens = { input: 0, output: 0, cached: 0 };
-    let lastInput = 0;
     let stderr = '';
     let tmpDir: string | undefined;
     const splitter = new NdjsonLineSplitter();
@@ -358,8 +357,6 @@ export function spawnCodexProcess(
         }
         case 'turn.completed': {
           const u: Json = obj.usage ?? {};
-          // `input_tokens` already counts the cached part; the turn total approximates the context.
-          lastInput = Number(u.input_tokens) || 0;
           tokens.input += Number(u.input_tokens) || 0;
           tokens.cached += Number(u.cached_input_tokens) || 0;
           tokens.output += Number(u.output_tokens) || 0;
@@ -426,7 +423,6 @@ export function spawnCodexProcess(
       emit({
         type: 'turn_complete',
         conversationId: sessionId,
-        ...(lastInput > 0 ? { contextTokens: lastInput } : {}),
         ...(totalIn + tokens.output > 0
           ? { usage: `${compact(totalIn)} in | ${compact(tokens.output)} out` }
           : {}),

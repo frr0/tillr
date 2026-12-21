@@ -426,6 +426,8 @@ pub struct App {
     pub launch_cwd: String,
     /// Subscription used for new drafts (the last used one).
     pub last_agent: AgentType,
+    /// Last context window reported per (agent, model); fallback for replies that lack it.
+    pub context_windows: HashMap<(AgentType, String), u64>,
     /// Where the last used subscription is persisted (`None` in tests).
     state_path: Option<std::path::PathBuf>,
     pub status_banner: String,
@@ -521,6 +523,7 @@ impl App {
             projects_root,
             launch_cwd,
             last_agent: AgentType::Agy,
+            context_windows: HashMap::new(),
             state_path: None,
             status_banner: "Connecting to shellgui-daemon...".to_string(),
             projects: Vec::new(),
@@ -653,6 +656,15 @@ impl App {
             .as_ref()
             .map(|s| s.status == SessionStatus::Running)
             .unwrap_or(false)
+    }
+
+    /// Key of the per-(agent, model) context window fallback for the active chat.
+    pub fn context_window_key(&self) -> (AgentType, String) {
+        let s = self.active_session.as_ref();
+        (
+            s.map(|s| s.agent).unwrap_or(self.last_agent),
+            s.and_then(|s| s.model.clone()).unwrap_or_default(),
+        )
     }
 
     pub fn active_cwd(&self) -> String {
@@ -3100,6 +3112,14 @@ impl App {
                     }
                     s.last_seq = event.seq;
                 }
+                if let StreamEventPayload::TurnComplete {
+                    context_window: Some(w),
+                    ..
+                } = &event.event
+                {
+                    let key = self.context_window_key();
+                    self.context_windows.insert(key, *w);
+                }
                 let refresh_convs = apply_stream_event(
                     &mut self.messages,
                     self.active_session.as_mut(),
@@ -4808,7 +4828,9 @@ pub fn apply_stream_event(
                 }
                 if context_tokens.is_some() {
                     last.context_tokens = *context_tokens;
-                    last.context_window = *context_window;
+                    if context_window.is_some() {
+                        last.context_window = *context_window;
+                    }
                 }
             }
             *start_new_assistant = true;

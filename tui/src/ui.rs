@@ -818,6 +818,8 @@ fn format_tokens(n: u64) -> String {
     }
     if n >= 1_000_000 {
         trim(n as f64 / 1_000_000.0, "M")
+    } else if n >= 999_500 {
+        "1M".to_string()
     } else if n >= 10_000 {
         format!("{}k", (n as f64 / 1000.0).round() as u64)
     } else if n >= 1000 {
@@ -855,7 +857,10 @@ fn context_label(tokens: u64, window: Option<u64>) -> (String, Color) {
 }
 
 /// Context usage of the latest assistant reply that reported it.
-fn context_extra(messages: &[ChatMessage]) -> Option<(String, Color)> {
+fn context_extra(
+    messages: &[ChatMessage],
+    fallback_window: Option<u64>,
+) -> Option<(String, Color)> {
     messages
         .iter()
         .rev()
@@ -865,7 +870,7 @@ fn context_extra(messages: &[ChatMessage]) -> Option<(String, Color)> {
                 .flatten()
                 .map(|t| (t, m.context_window))
         })
-        .map(|(t, w)| context_label(t, w))
+        .map(|(t, w)| context_label(t, w.or(fallback_window)))
 }
 
 /// Everything the statusline shows, so it can be built and tested without an `App`.
@@ -1166,7 +1171,10 @@ fn draw_statusline(frame: &mut Frame, app: &App, area: Rect) -> Rect {
     if !app.pending_images.is_empty() {
         extras.push((format!("· {} img", app.pending_images.len()), theme::CLAUDE));
     }
-    if let Some(ctx) = context_extra(&app.messages) {
+    if let Some(ctx) = context_extra(
+        &app.messages,
+        app.context_windows.get(&app.context_window_key()).copied(),
+    ) {
         extras.push(ctx);
     }
     let info = StatusInfo {
@@ -2288,6 +2296,8 @@ mod tests {
         assert_eq!(format_tokens(1200), "1.2k");
         assert_eq!(format_tokens(45_300), "45k");
         assert_eq!(format_tokens(200_000), "200k");
+        assert_eq!(format_tokens(999_600), "1M");
+        assert_eq!(format_tokens(999_400), "999k");
         assert_eq!(format_tokens(1_000_000), "1M");
     }
 
@@ -2325,13 +2335,38 @@ mod tests {
         let mut b = a.clone();
         b.id = "b".into();
         b.context_tokens = None;
-        assert!(context_extra(&[]).is_none());
+        assert!(context_extra(&[], None).is_none());
         assert_eq!(
-            context_extra(&[a.clone(), b.clone()]).unwrap().0,
+            context_extra(&[a.clone(), b.clone()], None).unwrap().0,
             "ctx 1k/2k 50%"
         );
         a.context_tokens = None;
-        assert!(context_extra(&[a, b]).is_none());
+        assert!(context_extra(&[a.clone(), b.clone()], None).is_none());
+    }
+
+    #[test]
+    fn context_extra_falls_back_to_known_window() {
+        let m = ChatMessage {
+            id: "a".into(),
+            role: MessageRole::Assistant,
+            text: String::new(),
+            images: None,
+            thinking: None,
+            tool_calls: None,
+            question_options: None,
+            usage: None,
+            context_tokens: Some(50_000),
+            context_window: None,
+            created_at: String::new(),
+        };
+        assert_eq!(
+            context_extra(std::slice::from_ref(&m), None).unwrap().0,
+            "ctx 50k"
+        );
+        assert_eq!(
+            context_extra(&[m], Some(200_000)).unwrap().0,
+            "ctx 50k/200k 25%"
+        );
     }
 
     #[test]
