@@ -183,6 +183,33 @@ describe('HelmMcpHost', () => {
     }
   });
 
+  it('child registrations omit delegate and route requests to the parent session', async () => {
+    c.host.registerSession('parent');
+    const { url, token } = c.host.registerSession('child', { allowDelegate: false, parentSessionId: 'parent' });
+    const client = await connect(url, token);
+    const tools = (await client.listTools()).tools.map((t) => t.name);
+    expect(tools).not.toContain('delegate');
+    const call = await client.callTool({ name: 'delegate', arguments: { agent: 'claude', task: 't' } });
+    expect(call.isError).toBe(true);
+    const pending = client.callTool({ name: 'request_approval', arguments: { action: 'rm x' } });
+    const req = await waitFor(() => find('approval_requested'));
+    expect(c.events.find((e) => e.event.type === 'approval_requested')?.sessionId).toBe('parent');
+    expect(c.host.registry.resolve('parent', req.requestId as string, { outcome: 'approved' })).toBe('ok');
+    expect(text(await pending)).toBe('approved');
+    expect(c.events.find((e) => e.event.type === 'mcp_request_resolved')?.sessionId).toBe('parent');
+    // Parent cancellation also cancels the child's pending request.
+    const second = client.callTool({ name: 'ask_user', arguments: { question: 'q' } });
+    await waitFor(() => c.events.find((e) => e.event.type === 'user_question'));
+    c.host.cancelPending('parent');
+    expect((await second).isError).toBe(true);
+    // Unregistering the child cancels only its own requests.
+    const third = client.callTool({ name: 'ask_user', arguments: { question: 'q2' } });
+    await waitFor(() => c.events.filter((e) => e.event.type === 'user_question')[1]);
+    c.host.unregisterSession('child');
+    expect((await third).isError).toBe(true);
+    await client.close();
+  });
+
   it('round-trips request_approval through the registry', async () => {
     const { url, token } = c.host.registerSession('s1');
     const client = await connect(url, token);

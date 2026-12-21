@@ -5,6 +5,9 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import type { StreamEventPayload } from '@shellgui/shared';
 import type { AgentAdapter, AgentProcess } from '../src/adapters/types.js';
+import type { PermissionPolicy } from '@shellgui/shared';
+import { AgyAdapter } from '../src/adapters/agyAdapter.js';
+import { HelmMcpHost } from '../src/helmMcp/host.js';
 import { DelegationManager } from '../src/delegation/delegationManager.js';
 
 class FakeAdapter implements AgentAdapter {
@@ -68,7 +71,7 @@ const makeManager = (
     worktreesRoot: path.join(path.dirname(root), 'worktrees'),
     getParentCwd: () => root,
     reserveProcess: () => options.capacityAvailable === false ? null : () => undefined,
-    getParentPermissions: () => options.parent ?? null,
+    getParentPermissions: () => options.parent ?? { safeMode: false, permissionPolicy: { preset: 'standard' as const } },
     emit: (_parentId, event) => events.push(event),
     updateSubagent: () => undefined,
     timeoutMs: options.timeoutMs ?? 1000,
@@ -214,27 +217,46 @@ describe('DelegationManager', () => {
     expect(diff).toContain('untracked');
   });
 
-  it('inherits parent permissions, using acceptEdits instead of interactive default and never escalating', async () => {
+  it('registers children with helm-mcp under the parent policy, without delegate, and unregisters them', async () => {
     const { dir, root } = await makeRepo(); dirs.push(dir);
     const adapters = { claude: new FakeAdapter('claude'), codex: new FakeAdapter('codex'), agy: new FakeAdapter('agy') };
-    const run = async (parent: { permissionMode?: 'auto' | 'bypassPermissions' | 'plan'; safeMode: boolean; permissionPolicy?: { preset: 'strict' | 'standard' | 'bypass' } }, agent: 'claude' | 'codex', id: string) => {
-      const { manager } = makeManager(root, adapters, { parent });
-      const pending = manager.delegate(id, agent, 'task', new AbortController().signal);
-      await waitFor(() => adapters[agent].processes.at(-1));
-      adapters[agent].processes.at(-1)!.emit({ type: 'turn_complete' });
-      await pending;
-    };
-    await run({ permissionMode: 'auto', safeMode: true }, 'claude', 'p1');
-    await run({ permissionMode: 'plan', safeMode: false }, 'claude', 'p2');
-    await run({ permissionMode: 'bypassPermissions', safeMode: false }, 'claude', 'p3');
-    await run({ permissionMode: 'auto', safeMode: true, permissionPolicy: { preset: 'strict' } }, 'codex', 'p4');
-    await run({ permissionMode: 'auto', safeMode: false, permissionPolicy: { preset: 'strict' } }, 'claude', 'p5');
-    expect(adapters.claude.spawnOptions.map((o) => o.permissionMode)).toEqual(['acceptEdits', 'plan', 'bypassPermissions', 'plan']);
-    expect(adapters.claude.spawnOptions.every((o) => o.permissionPolicy === undefined)).toBe(true);
-    expect(adapters.codex.spawnOptions[0].permissionPolicy).toEqual({ preset: 'strict' });
-    expect(adapters.claude.spawnOptions[0].safeMode).toBe(true);
-    expect(adapters.claude.spawnOptions.every((o) => o.helmMcp === undefined)).toBe(true);
-    expect(adapters.codex.spawnOptions[0]).toMatchObject({ permissionMode: 'auto', safeMode: true });
+    const host = new HelmMcpHost({ emit: () => undefined });
+    await host.start();
+    try {
+      const denyRule = { effect: 'deny' as const, tool: 'Read', path: '**/.env*' };
+      const policies = {
+        standard: { preset: 'standard' as const, rules: [denyRule] } as PermissionPolicy,
+        bypass: { preset: 'bypass' as const } as PermissionPolicy,
+      };
+      const cases: Array<['claude' | 'codex' | 'agy', keyof typeof policies, 'auto' | 'bypassPermissions' | undefined]> = [
+        ['claude', 'standard', 'auto'], ['codex', 'standard', 'auto'], ['agy', 'standard', 'auto'], ['claude', 'bypass', 'bypassPermissions'],
+      ];
+      for (const [i, [agent, key, mode]] of cases.entries()) {
+        const manager = new DelegationManager({
+          adapters, quota: { getQuota: async () => ({ claude: { fiveHourRemaining: 90, weeklyRemaining: 90 }, agy: { fiveHourRemaining: 90, weeklyRemaining: 90 } }) },
+          worktreesRoot: path.join(path.dirname(root), 'worktrees'), getParentCwd: () => root,
+          getParentPermissions: () => ({ permissionMode: mode, safeMode: true, permissionPolicy: policies[key] }),
+          helmMcp: host, reserveProcess: () => () => undefined, emit: () => undefined, updateSubagent: () => undefined,
+        });
+        const before = adapters[agent].processes.length;
+        const pending = manager.delegate(`parent-${i}`, agent, 'task', new AbortController().signal);
+        const proc = await waitFor(() => adapters[agent].processes[before]);
+        const opts = adapters[agent].spawnOptions.at(-1)!;
+        expect(opts.permissionPolicy).toEqual(policies[key]);
+        expect(opts.permissionMode).toBe(mode);
+        expect(opts.safeMode).toBe(true);
+        expect(opts.helmMcp).toMatchObject({ sessionId: expect.stringMatching(/^delegation-/), token: expect.any(String) });
+        expect(opts.helmMcp?.hookUrl !== undefined).toBe(agent === 'claude');
+        if (agent === 'agy') expect(AgyAdapter.acpArgs(opts)).toEqual(['acp', '--sandbox']);
+        const probe = () => fetch(opts.helmMcp!.url, { method: 'POST', headers: { authorization: `Bearer ${opts.helmMcp!.token}`, 'content-type': 'application/json', accept: 'application/json, text/event-stream' }, body: '{}' });
+        expect((await probe()).status).not.toBe(401);
+        proc.emit({ type: 'turn_complete' });
+        await pending;
+        expect((await probe()).status).toBe(401);
+      }
+    } finally {
+      await host.close();
+    }
   });
 
   it('cancels all active delegations and forgets a removed parent session', async () => {

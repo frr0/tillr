@@ -516,14 +516,7 @@ export class SessionManager {
       );
     }
     const adapter = this.adapters[session.agent];
-    const configuredPolicy = this.permissions ?? DEFAULT_PERMISSION_POLICY;
-    const permissionPolicy = {
-      ...configuredPolicy,
-      ...(session.permissionMode === 'bypassPermissions' ? { preset: 'bypass' as const } : {}),
-    };
-    const permissionMode = session.agent === 'claude' && session.permissionMode !== 'plan' && permissionPolicy.preset === 'bypass'
-      ? 'bypassPermissions'
-      : session.permissionMode;
+    const { permissionPolicy, permissionMode } = this.effectivePermissions(session);
     const proc = adapter.spawn({
       cwd: session.cwd,
       conversationId: session.resumeConversationId ?? session.conversationId,
@@ -782,17 +775,29 @@ export class SessionManager {
   }
 
   /** Permission settings of a session, inherited by delegated children. */
+  /** Effective permissions a child of `forAgent` inherits from this session (same rules as spawnProcess). */
   getSessionPermissions(
     sessionId: string,
+    forAgent: AgentType,
   ): { permissionMode?: ClaudePermissionMode; safeMode: boolean; permissionPolicy: PermissionPolicy } | null {
     const session = this.sessions.get(sessionId);
     if (!session) return null;
+    return { ...this.effectivePermissions({ agent: forAgent, permissionMode: session.permissionMode }), safeMode: session.safeMode };
+  }
+
+  /** The single place computing the policy and permission mode a session's agent runs with. */
+  private effectivePermissions(
+    session: Pick<ManagedSession, 'agent' | 'permissionMode'>,
+  ): { permissionPolicy: PermissionPolicy; permissionMode: ClaudePermissionMode | undefined } {
     const configuredPolicy = this.permissions ?? DEFAULT_PERMISSION_POLICY;
-    const permissionPolicy = {
+    const permissionPolicy: PermissionPolicy = {
       ...configuredPolicy,
       ...(session.permissionMode === 'bypassPermissions' ? { preset: 'bypass' as const } : {}),
     };
-    return { permissionMode: session.permissionMode, safeMode: session.safeMode, permissionPolicy };
+    const permissionMode = session.agent === 'claude' && session.permissionMode !== 'plan' && permissionPolicy.preset === 'bypass'
+      ? 'bypassPermissions'
+      : session.permissionMode;
+    return { permissionPolicy, permissionMode };
   }
 
   getSessionCwd(sessionId: string): string | null {

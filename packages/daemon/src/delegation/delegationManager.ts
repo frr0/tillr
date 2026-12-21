@@ -5,6 +5,7 @@ import type { AgentAdapter, AgentProcess } from '../adapters/types.js';
 import {
   createSessionWorktree, defaultWorktreesRoot, delegationChangedFiles, delegationDiff, removeDelegationWorktree, worktreeHeadSha,
 } from '../checkpoints.js';
+import type { HelmMcpHost } from '../helmMcp/host.js';
 import type { QuotaService } from '../quota.js';
 
 export type DelegationAgent = 'claude' | 'codex' | 'agy';
@@ -47,7 +48,10 @@ export interface DelegationManagerOptions {
   getParentCwd: (sessionId: string) => string | null;
   getParentPermissions?: (
     sessionId: string,
+    forAgent: AgentType,
   ) => { permissionMode?: ClaudePermissionMode; safeMode: boolean; permissionPolicy?: PermissionPolicy } | null;
+  /** Children are registered here like a normal session of their agent, but without `delegate`. */
+  helmMcp?: Pick<HelmMcpHost, 'registerSession' | 'unregisterSession' | 'hookUrl'>;
   reserveProcess: () => (() => void) | null;
   emit: (sessionId: string, event: StreamEventPayload) => void;
   updateSubagent: (sessionId: string, id: string, subagent: SubagentInfo | null) => void;
@@ -165,6 +169,7 @@ export class DelegationManager {
           signal.removeEventListener('abort', onAbort);
           // Always stop the child: adapters keep it alive after a turn completes.
           try { record.process?.kill(); } catch { /* already gone */ }
+          this.options.helmMcp?.unregisterSession(childSessionId);
           record.cancel = undefined;
           record.releaseProcess?.();
           record.releaseProcess = undefined;
@@ -194,15 +199,26 @@ export class DelegationManager {
         record.cancel = (reason) => { void finish(reason === 'Delegation timeout' ? 'failed' : 'cancelled', reason); };
         record.process = undefined;
         const adapter = this.options.adapters[agent];
+        const childSessionId = `delegation-${delegationId}`;
         try {
-          const parent = this.options.getParentPermissions?.(parentSessionId);
+          const parent = this.options.getParentPermissions?.(parentSessionId, agent);
+          if (this.options.getParentPermissions && !parent) throw new Error('Parent session not found');
+          const helm = this.options.helmMcp;
+          // Same injection as SessionManager.spawnProcess: the child is policed by the parent's policy
+          // with its worktree as workspace; approvals surface on the parent session. No `delegate` tool.
+          const registration = helm?.registerSession(childSessionId, {
+            ...(agent === 'claude' && parent ? { policy: parent.permissionPolicy } : {}),
+            workspace: createdPath,
+            allowDelegate: false,
+            parentSessionId,
+          });
           process = adapter.spawn({
             cwd: createdPath,
-            permissionMode: agent === 'claude' ? headlessClaudeMode(parent?.permissionMode, parent?.permissionPolicy) : parent?.permissionMode,
-            safeMode: parent?.safeMode ?? false,
-            // Codex and agy translate the policy into their native sandbox; Claude enforces it only
-            // through helm-mcp, which headless children do not get.
-            ...(agent !== 'claude' && parent?.permissionPolicy ? { permissionPolicy: parent.permissionPolicy } : {}),
+            permissionMode: parent?.permissionMode,
+            ...(parent ? { permissionPolicy: parent.permissionPolicy, safeMode: parent.safeMode } : {}),
+            ...(helm && registration
+              ? { helmMcp: { sessionId: childSessionId, ...registration, ...(agent === 'claude' ? { hookUrl: helm.hookUrl } : {}) } }
+              : {}),
           });
         } catch (error) {
           void finish('failed', (error as Error).message);
@@ -311,18 +327,4 @@ export class DelegationManager {
     this.records.delete(delegationId);
     return true;
   }
-}
-
-/**
- * Headless children cannot prompt: the interactive default (undefined/auto) becomes `acceptEdits`
- * so edits in the worktree work and unapproved tools are denied. Bypass only if the parent uses it.
- */
-export function headlessClaudeMode(
-  parent: ClaudePermissionMode | undefined,
-  policy?: PermissionPolicy,
-): ClaudePermissionMode | 'acceptEdits' {
-  // Headless Claude children run without helm-mcp, so a strict parent policy cannot be enforced
-  // per tool: fall back to read-only plan mode instead of silently loosening it.
-  if (policy?.preset === 'strict') return 'plan';
-  return parent === 'bypassPermissions' || parent === 'plan' ? parent : 'acceptEdits';
 }
