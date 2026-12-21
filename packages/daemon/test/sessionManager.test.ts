@@ -70,7 +70,7 @@ describe('SessionManager', () => {
     await fs.rm(tmpDir, { recursive: true, force: true });
   });
 
-  it('passes helm MCP to Claude and Codex sessions but not OpenCode or agy', async () => {
+  it('passes helm MCP to Claude, Codex, and OpenCode sessions but not agy', async () => {
     const adapter = new FakeAdapter();
     const registerSession = vi.fn((sessionId: string) => ({
       url: `http://127.0.0.1/${sessionId}`,
@@ -90,10 +90,10 @@ describe('SessionManager', () => {
     expect(adapter.spawnCalls.map((opts) => opts.helmMcp)).toEqual([
       { sessionId: sessions[0].sessionId, url: `http://127.0.0.1/${sessions[0].sessionId}`, token: `token-${sessions[0].sessionId}` },
       { sessionId: sessions[1].sessionId, url: `http://127.0.0.1/${sessions[1].sessionId}`, token: `token-${sessions[1].sessionId}` },
-      undefined,
+      { sessionId: sessions[2].sessionId, url: `http://127.0.0.1/${sessions[2].sessionId}`, token: `token-${sessions[2].sessionId}` },
       undefined,
     ]);
-    expect(registerSession).toHaveBeenCalledTimes(2);
+    expect(registerSession).toHaveBeenCalledTimes(3);
     sm.shutdownAll();
   });
 

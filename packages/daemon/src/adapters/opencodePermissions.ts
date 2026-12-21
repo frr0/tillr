@@ -1,8 +1,8 @@
 import { execFile } from 'node:child_process';
 
 /**
- * Per-session restrictions for opencode. `opencode run` talks to a shared background server, so
- * env/config overrides do not reach it; the session permission rules are the supported channel.
+ * Per-session restrictions for opencode. Helm-enabled processes use a dedicated configured server;
+ * otherwise the shared background server is used. Session permission rules are applied through the API.
  * Rules are ordered and the last matching one wins.
  */
 export interface OpencodeRule {
@@ -20,6 +20,8 @@ export interface OpencodeRuleInput {
 }
 
 const API_TIMEOUT_MS = 15_000;
+const MCP_READY_TIMEOUT_MS = 15_000;
+const MCP_READY_POLL_MS = 500;
 const SKILL_RULE: OpencodeRule = { action: 'skill', resource: '*', effect: 'deny' };
 
 /** opencode prefixes the tools of a server with its name, every unusual character becoming "_". */
@@ -43,7 +45,7 @@ export function buildOpencodeRules(input: OpencodeRuleInput): OpencodeRule[] {
   const byNs = new Map<string, boolean>();
   for (const name of input.serverNames) {
     const ns = mcpNamespace(name);
-    const denied = !enabledNames.has(name);
+    const denied = ns === mcpNamespace('helm') ? false : !enabledNames.has(name);
     byNs.set(ns, (byNs.get(ns) ?? false) || denied);
   }
   const deniedNs = [...byNs].filter(([, denied]) => denied).map(([ns]) => ns);
@@ -99,8 +101,11 @@ export function opencodeApi(
   body: unknown,
   signal?: AbortSignal,
   env: Record<string, string | undefined> = { ...process.env, FORCE_COLOR: '0' },
+  server?: string,
 ): Promise<any> {
-  const args = ['api', method, apiPath];
+  const args = ['api'];
+  if (server) args.push('--server', server);
+  args.push(method, apiPath);
   if (body !== undefined) args.push('-d', JSON.stringify(body));
   return new Promise((resolve, reject) => {
     execFile(
@@ -136,19 +141,44 @@ async function listServerNames(
   cwd: string,
   signal?: AbortSignal,
   env?: Record<string, string | undefined>,
+  server?: string,
 ): Promise<string[]> {
-  const res = await opencodeApi(
-    binary,
-    cwd,
-    'GET',
-    `/api/mcp?location%5Bdirectory%5D=${encodeURIComponent(cwd)}`,
-    undefined,
-    signal,
-    env,
-  );
-  const data = res?.data;
-  if (!Array.isArray(data)) throw new Error('opencode api returned an unexpected MCP list');
-  return data.map((s: any) => s?.name).filter((n: unknown): n is string => typeof n === 'string');
+  const list = async () => {
+    const res = await opencodeApi(
+      binary,
+      cwd,
+      'GET',
+      `/api/mcp?location%5Bdirectory%5D=${encodeURIComponent(cwd)}`,
+      undefined,
+      signal,
+      env,
+      server,
+    );
+    const data = res?.data;
+    if (!Array.isArray(data)) throw new Error('opencode api returned an unexpected MCP list');
+    return data.map((s: any) => s?.name).filter((n: unknown): n is string => typeof n === 'string');
+  };
+
+  if (!server) return list();
+  const deadline = Date.now() + MCP_READY_TIMEOUT_MS;
+  while (true) {
+    const names = await list();
+    if (names.includes('helm')) return names;
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) throw new Error('opencode helm MCP did not become ready before timeout');
+    await new Promise<void>((resolve, reject) => {
+      const finish = (error?: Error) => {
+        clearTimeout(timer);
+        signal?.removeEventListener('abort', onAbort);
+        if (error) reject(error);
+        else resolve();
+      };
+      const onAbort = () => finish(new Error('opencode MCP readiness check was aborted'));
+      const timer = setTimeout(() => finish(), Math.min(MCP_READY_POLL_MS, remaining));
+      if (signal?.aborted) onAbort();
+      else signal?.addEventListener('abort', onAbort, { once: true });
+    });
+  }
 }
 
 export interface PrepareSessionInput {
@@ -160,6 +190,7 @@ export interface PrepareSessionInput {
   enabledMcps?: string[];
   signal?: AbortSignal;
   env?: Record<string, string | undefined>;
+  server?: string;
 }
 
 export const wantsRestrictions = (i: { disableSkills?: boolean; enabledMcps?: string[] }): boolean =>
@@ -171,13 +202,13 @@ export const wantsRestrictions = (i: { disableSkills?: boolean; enabledMcps?: st
  * A new chat without restrictions needs no call and returns undefined.
  */
 export async function prepareOpencodeSession(input: PrepareSessionInput): Promise<string | undefined> {
-  const { binary, cwd, signal, env } = input;
+  const { binary, cwd, signal, env, server } = input;
   const restricted = wantsRestrictions(input);
 
   if (!input.sessionId) {
     if (!restricted) return undefined;
     const serverNames =
-      input.enabledMcps !== undefined ? await listServerNames(binary, cwd, signal, env) : [];
+      input.enabledMcps !== undefined ? await listServerNames(binary, cwd, signal, env, server) : [];
     const permissions = buildOpencodeRules({
       disableSkills: input.disableSkills,
       enabledMcps: input.enabledMcps,
@@ -191,6 +222,7 @@ export async function prepareOpencodeSession(input: PrepareSessionInput): Promis
       { location: { directory: cwd }, permissions },
       signal,
       env,
+      server,
     );
     const id = res?.data?.id;
     if (typeof id !== 'string' || !id) throw new Error('opencode api did not return a session id');
@@ -198,13 +230,13 @@ export async function prepareOpencodeSession(input: PrepareSessionInput): Promis
   }
 
   const sessionPath = `/api/session/${encodeURIComponent(input.sessionId)}`;
-  const session = await opencodeApi(binary, cwd, 'GET', sessionPath, undefined, signal, env);
+  const session = await opencodeApi(binary, cwd, 'GET', sessionPath, undefined, signal, env, server);
   const existing: OpencodeRule[] = Array.isArray(session?.data?.permissions)
     ? session.data.permissions
     : [];
   const needNames = input.enabledMcps !== undefined || hasMcpLikeRule(existing);
   if (!restricted && existing.length === 0) return undefined;
-  const serverNames = needNames ? await listServerNames(binary, cwd, signal, env) : [];
+  const serverNames = needNames ? await listServerNames(binary, cwd, signal, env, server) : [];
   const next = [
     ...stripOwnedRules(existing, serverNames),
     ...buildOpencodeRules({
@@ -214,7 +246,7 @@ export async function prepareOpencodeSession(input: PrepareSessionInput): Promis
     }),
   ];
   if (!sameRules(existing, next)) {
-    await opencodeApi(binary, cwd, 'PATCH', sessionPath, { permissions: next }, signal, env);
+    await opencodeApi(binary, cwd, 'PATCH', sessionPath, { permissions: next }, signal, env, server);
   }
   return undefined;
 }

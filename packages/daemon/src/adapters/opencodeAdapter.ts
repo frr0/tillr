@@ -1,4 +1,5 @@
 import { spawn, type ChildProcess } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -19,6 +20,77 @@ export function resolveOpencodeBinary(): string {
 }
 
 type Json = Record<string, any>;
+
+const OPENCODE_SERVER_START_TIMEOUT_MS = 20_000;
+
+function withHelmMcpConfig(
+  baseEnv: Record<string, string | undefined>,
+  helmMcp: NonNullable<SpawnOptions['helmMcp']>,
+): string {
+  let config: Json = {};
+  try {
+    const parsed: unknown = JSON.parse(baseEnv.OPENCODE_CONFIG_CONTENT ?? '');
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) config = parsed as Json;
+  } catch {
+    // Replace invalid user-provided config with the required Helm MCP config.
+  }
+  const mcp = config.mcp && typeof config.mcp === 'object' && !Array.isArray(config.mcp) ? config.mcp : {};
+  mcp.helm = {
+    type: 'remote',
+    url: helmMcp.url,
+    headers: { Authorization: 'Bearer {env:HELM_MCP_TOKEN}' },
+  };
+  config.mcp = mcp;
+  return JSON.stringify(config);
+}
+
+function clientEnvForServer(
+  baseEnv: Record<string, string | undefined>,
+  password: string,
+): Record<string, string | undefined> {
+  const env: Record<string, string | undefined> = { ...baseEnv, OPENCODE_PASSWORD: password };
+  delete env.OPENCODE_CONFIG_CONTENT;
+  return env;
+}
+
+function waitForOpencodeServer(proc: ChildProcess, signal?: AbortSignal): Promise<string> {
+  return new Promise((resolve, reject) => {
+    let output = '';
+    let settled = false;
+    const cleanup = () => {
+      clearTimeout(timeout);
+      proc.stdout?.off('data', onData);
+      proc.off('error', onError);
+      proc.off('close', onClose);
+      signal?.removeEventListener('abort', onAbort);
+    };
+    const finish = (error?: Error, url?: string) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      if (error) reject(error);
+      else resolve(url!);
+    };
+    const onData = (chunk: Buffer) => {
+      output = (output + chunk.toString('utf8')).slice(-4000);
+      const match = output.match(/server listening on (https?:\/\/[^\s]+)/);
+      if (match) finish(undefined, match[1]);
+    };
+    const onError = (error: Error) => finish(error);
+    const onClose = (code: number | null, signalName: NodeJS.Signals | null) =>
+      finish(new Error(`opencode serve exited before listening (code ${code}, signal ${signalName})`));
+    const onAbort = () => finish(new Error('opencode serve startup was aborted'));
+    const timeout = setTimeout(
+      () => finish(new Error('opencode serve did not start before timeout')),
+      OPENCODE_SERVER_START_TIMEOUT_MS,
+    );
+    proc.stdout?.on('data', onData);
+    proc.once('error', onError);
+    proc.once('close', onClose);
+    signal?.addEventListener('abort', onAbort, { once: true });
+    if (signal?.aborted) onAbort();
+  });
+}
 
 function saveImagesToTmp(images: ImageAttachment[]): { dir: string; paths: string[] } {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'shellgui-opencode-'));
@@ -100,6 +172,80 @@ export function spawnOpencodeProcess(
   let exited = false;
   let rulesApplied = false;
   let setupAbort: AbortController | null = null;
+  let serveChild: ChildProcess | null = null;
+  let serveUrl: string | null = null;
+  let serveStartup: Promise<string | undefined> | null = null;
+  const servePassword = opts.helmMcp ? randomBytes(32).toString('hex') : undefined;
+
+  const stopServe = () => {
+    const proc = serveChild;
+    if (!proc) return;
+    serveChild = null;
+    serveUrl = null;
+    try {
+      proc.kill('SIGTERM');
+    } catch {
+      // Already exited.
+    }
+  };
+
+  const ensureDedicatedServer = async (
+    baseEnv: Record<string, string | undefined>,
+    signal?: AbortSignal,
+  ): Promise<string | undefined> => {
+    if (!opts.helmMcp || !servePassword) return undefined;
+    if (serveChild && serveUrl) return serveUrl;
+    if (serveStartup) return serveStartup;
+
+    const startup = (async (): Promise<string | undefined> => {
+      let proc: ChildProcess;
+      try {
+        const serverEnv = {
+          ...baseEnv,
+          HELM_MCP_TOKEN: opts.helmMcp!.token,
+          OPENCODE_PASSWORD: servePassword,
+          OPENCODE_CONFIG_CONTENT: withHelmMcpConfig(baseEnv, opts.helmMcp!),
+        };
+        proc = spawn(binary, ['serve', '--hostname', '127.0.0.1', '--port', '0'], {
+          cwd: opts.cwd,
+          stdio: ['ignore', 'pipe', 'pipe'],
+          env: serverEnv,
+        });
+      } catch (err) {
+        if (!signal?.aborted && !killed) console.warn('Could not start the OpenCode Helm MCP server:', err);
+        return undefined;
+      }
+      serveChild = proc;
+      const clearServe = () => {
+        if (serveChild === proc) {
+          serveChild = null;
+          serveUrl = null;
+        }
+      };
+      proc.on('close', clearServe);
+      proc.on('error', clearServe);
+      proc.stderr?.on('data', () => {});
+      try {
+        const url = await waitForOpencodeServer(proc, signal);
+        if (signal?.aborted || killed) {
+          if (serveChild === proc) stopServe();
+          return undefined;
+        }
+        serveUrl = url;
+        return url;
+      } catch (err) {
+        if (!signal?.aborted && !killed) console.warn('Could not start the OpenCode Helm MCP server:', err);
+        if (serveChild === proc) stopServe();
+        return undefined;
+      }
+    })();
+    serveStartup = startup;
+    try {
+      return await startup;
+    } finally {
+      if (serveStartup === startup) serveStartup = null;
+    }
+  };
 
   const emit = (ev: StreamEventPayload) => {
     for (const cb of eventListeners) cb(ev);
@@ -220,6 +366,7 @@ export function spawnOpencodeProcess(
         running = false;
         child = null;
         pending.length = 0;
+        stopServe();
         notifyExit(code, signal, syntheticError);
         return;
       }
@@ -245,40 +392,49 @@ export function spawnOpencodeProcess(
     try {
       // Skills/MCP restrictions live in the session permissions, applied once per spawned process.
       const freshSession = !sessionId;
-      if (!rulesApplied) {
-        const restricted = wantsRestrictions(opts);
-        const abort = new AbortController();
-        setupAbort = abort;
-        try {
-          const created = await prepareOpencodeSession({
-            binary,
-            cwd: opts.cwd,
-            sessionId,
-            disableSkills: opts.disableSkills,
-            enabledMcps: opts.enabledMcps,
-            signal: abort.signal,
-            env: getEnv(),
-          });
-          if (created) {
-            sessionId = created;
-            announcedSession = true;
-            emit({ type: 'session_started', sessionId: created, conversationId: created });
+      const baseEnv = getEnv();
+      const abort = new AbortController();
+      setupAbort = abort;
+      let server: string | undefined;
+      let clientEnv = baseEnv;
+      try {
+        server = await ensureDedicatedServer(baseEnv, abort.signal);
+        if (server && servePassword) clientEnv = clientEnvForServer(baseEnv, servePassword);
+        if (!rulesApplied) {
+          const restricted = wantsRestrictions(opts);
+          try {
+            const created = await prepareOpencodeSession({
+              binary,
+              cwd: opts.cwd,
+              sessionId,
+              disableSkills: opts.disableSkills,
+              enabledMcps: opts.enabledMcps,
+              signal: abort.signal,
+              env: clientEnv,
+              server,
+            });
+            if (created) {
+              sessionId = created;
+              announcedSession = true;
+              emit({ type: 'session_started', sessionId: created, conversationId: created });
+            }
+            rulesApplied = true;
+          } catch (err) {
+            if (restricted && !cancelled && !killed) {
+              emitError(`Could not apply the skills/MCP options: ${(err as Error).message}`);
+              return finish(null, null);
+            }
           }
-          rulesApplied = true;
-        } catch (err) {
-          if (restricted && !cancelled && !killed) {
-            emitError(`Could not apply the skills/MCP options: ${(err as Error).message}`);
-            return finish(null, null);
-          }
-        } finally {
-          setupAbort = null;
         }
-        if (cancelled || killed) return finish(null, null);
+      } finally {
+        setupAbort = null;
       }
+      if (cancelled || killed) return finish(null, null);
       let model = opts.model;
       if (!model && freshSession) model = await defaultModel().catch(() => OPENCODE_FALLBACK_MODEL);
       if (cancelled || killed) return finish(null, null);
       const args = buildArgs({ ...opts, model, conversationId: sessionId });
+      if (server) args.splice(1, 0, '--server', server);
       if (images && images.length > 0) {
         const saved = saveImagesToTmp(images);
         tmpDir = saved.dir;
@@ -289,7 +445,7 @@ export function spawnOpencodeProcess(
       child = spawn(binary, args, {
         cwd: opts.cwd,
         stdio: ['ignore', 'pipe', 'pipe'],
-        env: getEnv(),
+        env: clientEnv,
       });
     } catch (err) {
       return finish(null, null, err as Error);
@@ -326,6 +482,7 @@ export function spawnOpencodeProcess(
       killed = true;
       pending.length = 0;
       setupAbort?.abort();
+      stopServe();
       if (child) {
         try {
           child.kill('SIGTERM');

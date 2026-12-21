@@ -17,7 +17,7 @@ export interface SpawnOptions {
   safeMode?: boolean;
   enabledMcps?: string[];
   binary?: string;
-  /** Claude and Codex: connection details of the daemon-hosted `helm` MCP server for this session. */
+  /** Claude, Codex, and OpenCode: connection details of the daemon-hosted `helm` MCP server for this session. */
   helmMcp?: { sessionId: string; url: string; token: string };
 }
 
