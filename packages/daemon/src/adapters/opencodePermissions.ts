@@ -1,4 +1,7 @@
 import { execFile } from 'node:child_process';
+import os from 'node:os';
+import type { PermissionPolicy, PermissionRule } from '@shellgui/shared';
+import { presetFor } from '../permissions/presets.js';
 
 /**
  * Per-session restrictions for opencode. Helm-enabled processes use a dedicated configured server;
@@ -68,10 +71,96 @@ export function buildOpencodeRules(input: OpencodeRuleInput): OpencodeRule[] {
   return rules;
 }
 
+export interface PolicyRuleOptions {
+  workspace: string;
+  home: string;
+}
+
+const DESTRUCTIVE_COMMANDS = new Set([
+  'rm -rf*',
+  'sudo*',
+  'git push --force*',
+  'git reset --hard*',
+  'chmod -R*',
+  'dd*',
+  'mkfs*',
+]);
+
+function expandPath(pattern: string, { workspace, home }: PolicyRuleOptions): string {
+  return pattern.replace(/\$\{workspace\}/g, workspace).replace(/^~(?=\/|$)/, home);
+}
+
+function opencodeEffect(effect: PermissionRule['effect']): OpencodeRule['effect'] {
+  return effect === 'allow' || effect === 'allow_session' ? 'allow' : 'deny';
+}
+
+function opencodeToolAction(tool: string): string {
+  const normalized = tool.toLowerCase();
+  if (['read', 'glob', 'grep', 'webfetch', 'websearch'].includes(normalized)) return normalized;
+  if (['edit', 'write', 'multiedit', 'notebookedit'].includes(normalized)) return 'edit';
+  if (['ls', 'notebookread'].includes(normalized)) return 'glob';
+  if (normalized === 'bash') return 'shell';
+  return normalized;
+}
+
+function appendPolicyRule(
+  target: OpencodeRule[],
+  rule: PermissionRule,
+  options: PolicyRuleOptions,
+): void {
+  const effect = opencodeEffect(rule.effect);
+  if (rule.path) {
+    const resource = expandPath(rule.path, options);
+    target.push({ action: 'read', resource, effect }, { action: 'edit', resource, effect });
+  }
+  if (rule.command) target.push({ action: 'shell', resource: rule.command, effect });
+  if (rule.network) {
+    target.push(
+      { action: 'webfetch', resource: rule.network, effect },
+      { action: 'websearch', resource: rule.network, effect },
+    );
+  }
+  if (rule.tool) {
+    target.push({ action: opencodeToolAction(rule.tool), resource: rule.path ? expandPath(rule.path, options) : '*', effect });
+  }
+}
+
+/** Translates the Helm permission policy to OpenCode's session-scoped permission rules. */
+export function buildPolicyRules(policy: PermissionPolicy, options: PolicyRuleOptions): OpencodeRule[] {
+  const rules: OpencodeRule[] = [];
+  for (const rule of presetFor(policy.preset).rules) {
+    if (rule.effect === 'deny' || (policy.preset === 'standard' && rule.command && DESTRUCTIVE_COMMANDS.has(rule.command))) {
+      appendPolicyRule(rules, rule, options);
+    }
+  }
+  if (policy.preset === 'strict') {
+    rules.push(
+      { action: 'edit', resource: '*', effect: 'deny' },
+      { action: 'shell', resource: '*', effect: 'deny' },
+      { action: 'webfetch', resource: '*', effect: 'deny' },
+    );
+  }
+  for (const rule of policy.rules ?? []) appendPolicyRule(rules, rule, options);
+
+  const unique = new Map<string, OpencodeRule>();
+  for (const rule of rules) unique.set(`${rule.action}\0${rule.resource}\0${rule.effect}`, rule);
+  return [...unique.values()];
+}
+
 /** Removes the rules this module owns from the rules of an existing session, keeping foreign ones. */
-export function stripOwnedRules(existing: OpencodeRule[], serverNames: string[]): OpencodeRule[] {
+export function stripOwnedRules(
+  existing: OpencodeRule[],
+  serverNames: string[],
+  policyRules: OpencodeRule[] = [],
+): OpencodeRule[] {
   const owned = new Set(serverNames.map((n) => mcpAction(mcpNamespace(n))));
-  return existing.filter((r) => !isSkillRule(r) && !(r.resource === '*' && owned.has(r.action)));
+  const ownedPolicy = new Set(policyRules.map((r) => `${r.action}\0${r.resource}\0${r.effect}`));
+  return existing.filter(
+    (r) =>
+      !isSkillRule(r) &&
+      !(r.resource === '*' && owned.has(r.action)) &&
+      !ownedPolicy.has(`${r.action}\0${r.resource}\0${r.effect}`),
+  );
 }
 
 /** Rules that may belong to an MCP server, used to decide whether the server list is needed. */
@@ -191,14 +280,18 @@ export interface PrepareSessionInput {
   sessionId?: string;
   disableSkills?: boolean;
   enabledMcps?: string[];
+  permissionPolicy?: PermissionPolicy;
   signal?: AbortSignal;
   env?: Record<string, string | undefined>;
   server?: string;
   helmEnabled?: boolean;
 }
 
-export const wantsRestrictions = (i: { disableSkills?: boolean; enabledMcps?: string[] }): boolean =>
-  Boolean(i.disableSkills) || i.enabledMcps !== undefined;
+export const wantsRestrictions = (i: {
+  disableSkills?: boolean;
+  enabledMcps?: string[];
+  permissionPolicy?: PermissionPolicy;
+}): boolean => Boolean(i.disableSkills) || i.enabledMcps !== undefined || i.permissionPolicy !== undefined;
 
 /**
  * Applies the rules before a turn. For a new chat with restrictions it creates the session (and
@@ -208,6 +301,14 @@ export const wantsRestrictions = (i: { disableSkills?: boolean; enabledMcps?: st
 export async function prepareOpencodeSession(input: PrepareSessionInput): Promise<string | undefined> {
   const { binary, cwd, signal, env, server } = input;
   const restricted = wantsRestrictions(input);
+  const policyOptions = { workspace: cwd, home: os.homedir() };
+  const policyRules = input.permissionPolicy ? buildPolicyRules(input.permissionPolicy, policyOptions) : [];
+  const ownedPolicyRules = [
+    ...policyRules,
+    ...(['standard', 'strict', 'bypass'] as const).flatMap((preset) =>
+      buildPolicyRules({ preset }, policyOptions),
+    ),
+  ];
 
   if (!input.sessionId) {
     if (!restricted) {
@@ -218,12 +319,15 @@ export async function prepareOpencodeSession(input: PrepareSessionInput): Promis
       input.server !== undefined || input.enabledMcps !== undefined
         ? await listServerNames(binary, cwd, signal, env, server)
         : [];
-    const permissions = buildOpencodeRules({
-      disableSkills: input.disableSkills,
-      enabledMcps: input.enabledMcps,
-      serverNames,
-      helmEnabled: input.helmEnabled,
-    });
+    const permissions = [
+      ...buildOpencodeRules({
+        disableSkills: input.disableSkills,
+        enabledMcps: input.enabledMcps,
+        serverNames,
+        helmEnabled: input.helmEnabled,
+      }),
+      ...policyRules,
+    ];
     const res = await opencodeApi(
       binary,
       cwd,
@@ -248,13 +352,14 @@ export async function prepareOpencodeSession(input: PrepareSessionInput): Promis
   const serverNames = needNames ? await listServerNames(binary, cwd, signal, env, server) : [];
   if (!restricted && existing.length === 0) return undefined;
   const next = [
-    ...stripOwnedRules(existing, serverNames),
+    ...stripOwnedRules(existing, serverNames, ownedPolicyRules),
     ...buildOpencodeRules({
       disableSkills: input.disableSkills,
       enabledMcps: input.enabledMcps,
       serverNames,
       helmEnabled: input.helmEnabled,
     }),
+    ...policyRules,
   ];
   if (!sameRules(existing, next)) {
     await opencodeApi(binary, cwd, 'PATCH', sessionPath, { permissions: next }, signal, env, server);

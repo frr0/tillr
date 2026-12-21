@@ -433,6 +433,7 @@ export function spawnOpencodeProcess(
               sessionId,
               disableSkills: opts.disableSkills,
               enabledMcps: opts.enabledMcps,
+              permissionPolicy: opts.permissionPolicy,
               signal: abort.signal,
               env: clientEnv,
               server,

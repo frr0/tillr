@@ -100,17 +100,37 @@ describe('CodexAdapter', () => {
   it('builds first-turn and resume args accurately with `--` before positionals', () => {
     const adapter = new CodexAdapter();
     expect(adapter.buildArgs({ cwd: '/work' })).toEqual([
-      'exec', '--json', '--skip-git-repo-check', '--color', 'never', '-C', '/work', '-s', 'workspace-write', '--',
+      'exec', '--json', '--skip-git-repo-check', '--color', 'never', '-C', '/work', '-s', 'workspace-write',
+      '-c', 'approval_policy="never"', '-c', 'sandbox_workspace_write.network_access=false', '--',
     ]);
     expect(adapter.buildArgs({ cwd: '/work', model: 'gpt-5.3-codex', permissionMode: 'bypassPermissions' })).toEqual([
-      'exec', '--json', '--skip-git-repo-check', '--color', 'never', '-m', 'gpt-5.3-codex', '-C', '/work', '-s', 'danger-full-access', '--',
+      'exec', '--json', '--skip-git-repo-check', '--color', 'never', '-m', 'gpt-5.3-codex', '-C', '/work',
+      '-s', 'danger-full-access', '-c', 'approval_policy="never"', '--',
     ]);
     expect(adapter.buildArgs({ cwd: '/work', permissionMode: 'plan' })).toEqual([
-      'exec', '--json', '--skip-git-repo-check', '--color', 'never', '-C', '/work', '-s', 'read-only', '--',
+      'exec', '--json', '--skip-git-repo-check', '--color', 'never', '-C', '/work', '-s', 'read-only',
+      '-c', 'approval_policy="never"', '--',
     ]);
     expect(adapter.buildArgs({ cwd: '/work', model: 'gpt-5.4', conversationId: 'thr_1' })).toEqual([
-      'exec', 'resume', '--json', '--skip-git-repo-check', '-m', 'gpt-5.4', '--', 'thr_1',
+      'exec', 'resume', '--json', '--skip-git-repo-check', '-m', 'gpt-5.4', '-c', 'sandbox_mode="workspace-write"',
+      '-c', 'approval_policy="never"', '-c', 'sandbox_workspace_write.network_access=false', '--', 'thr_1',
     ]);
+  });
+
+  it('maps permission presets to sandbox modes on fresh and resumed turns', () => {
+    const adapter = new CodexAdapter();
+    const strict = adapter.buildArgs({ cwd: '/work', permissionPolicy: { preset: 'strict' } });
+    expect(strict).toContain('read-only');
+    const bypass = adapter.buildArgs({ cwd: '/work', permissionPolicy: { preset: 'bypass' } });
+    expect(bypass).toContain('danger-full-access');
+    const standard = adapter.buildArgs({ cwd: '/work', permissionPolicy: { preset: 'standard' } });
+    expect(standard).toContain('workspace-write');
+    expect(standard).toContain('sandbox_workspace_write.network_access=false');
+    const plan = adapter.buildArgs({ cwd: '/work', permissionMode: 'plan', permissionPolicy: { preset: 'bypass' } });
+    expect(plan).toContain('read-only');
+    const resumed = adapter.buildArgs({ cwd: '/work', conversationId: 'thr_1', permissionPolicy: { preset: 'strict' } });
+    expect(resumed).toContain('sandbox_mode="read-only"');
+    expect(resumed).toContain('approval_policy="never"');
   });
 
   it('injects helm MCP config before `--` on both first-turn and resume without exposing its token', async () => {
@@ -122,11 +142,11 @@ describe('CodexAdapter', () => {
       '-c', 'mcp_servers.helm.default_tools_approval_mode="approve"',
     ];
     const freshArgs = adapter.buildArgs({ cwd: '/work', helmMcp });
-    expect(freshArgs.slice(freshArgs.indexOf('-c'), -1)).toEqual(configArgs);
+    expect(freshArgs).toEqual(expect.arrayContaining(configArgs));
     expect(freshArgs).not.toContain(helmMcp.token);
 
     const resumedArgs = adapter.buildArgs({ cwd: '/work', conversationId: 'thr_1', helmMcp });
-    expect(resumedArgs.slice(resumedArgs.indexOf('-c'), -2)).toEqual(configArgs);
+    expect(resumedArgs).toEqual(expect.arrayContaining(configArgs));
     expect(resumedArgs).not.toContain(helmMcp.token);
 
     const running = start({ helmMcp });
@@ -147,7 +167,8 @@ describe('CodexAdapter', () => {
     const { turn } = start({}, () => ({ ...process.env, HELM_MCP_TOKEN: inheritedToken }));
     const evs = await turn('plain');
     const payload = JSON.parse((evs.filter((e) => e.type === 'text_delta').pop() as { text: string }).text.trim());
-    expect(payload.argv).not.toContain('-c');
+    expect(payload.argv).not.toContain('mcp_servers.helm.url="http://127.0.0.1:4123/mcp?x=1"');
+    expect(payload.argv).toContain('approval_policy="never"');
     expect(payload.helmToken).toBe(inheritedToken);
   });
 
@@ -155,10 +176,13 @@ describe('CodexAdapter', () => {
     const adapter = new CodexAdapter();
     expect(adapter.buildArgs({ cwd: '/work' }, ['/tmp/a.png', '/tmp/b.jpg'])).toEqual([
       'exec', '--json', '--skip-git-repo-check', '--color', 'never', '-C', '/work', '-s', 'workspace-write',
+      '-c', 'approval_policy="never"', '-c', 'sandbox_workspace_write.network_access=false',
       '-i', '/tmp/a.png', '-i', '/tmp/b.jpg', '--',
     ]);
     expect(adapter.buildArgs({ cwd: '/work', model: 'gpt-5.4', conversationId: 'thr_1' }, ['/tmp/a.png'])).toEqual([
-      'exec', 'resume', '--json', '--skip-git-repo-check', '-m', 'gpt-5.4', '-i', '/tmp/a.png', '--', 'thr_1',
+      'exec', 'resume', '--json', '--skip-git-repo-check', '-m', 'gpt-5.4', '-c', 'sandbox_mode="workspace-write"',
+      '-c', 'approval_policy="never"', '-c', 'sandbox_workspace_write.network_access=false',
+      '-i', '/tmp/a.png', '--', 'thr_1',
     ]);
   });
 
