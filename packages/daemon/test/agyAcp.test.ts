@@ -21,7 +21,7 @@ class FakeChild extends EventEmitter {
   readonly kill = vi.fn(() => true);
   private promptId: number | string | undefined;
 
-  constructor(private readonly holdPrompt = false) {
+  constructor(private readonly holdPrompt = false, private readonly omitXhigh = false) {
     super();
     let input = '';
     this.stdin.on('data', (chunk: Buffer) => {
@@ -48,9 +48,25 @@ class FakeChild extends EventEmitter {
     if (message.method === 'initialize') {
       this.reply(message.id, { protocolVersion: 1, agentCapabilities: { loadSession: true } });
     } else if (message.method === 'session/new') {
-      this.reply(message.id, { sessionId: 'acp_new', models: { availableModels: [] } });
+      this.reply(message.id, {
+        sessionId: 'acp_new',
+        models: { availableModels: [{ modelId: 'gemini-helium' }] },
+        configOptions: [
+          { id: 'model', options: [{ value: 'gemini-2.5-pro' }] },
+          { id: 'thought_level', options: [{ value: 'low' }, { value: 'medium' }, { value: 'high' }, ...(this.omitXhigh ? [] : [{ value: 'xhigh' }])] },
+        ],
+      });
     } else if (message.method === 'session/load') {
-      this.reply(message.id, { sessionId: 'acp_existing', models: { availableModels: [] } });
+      this.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'acp_existing', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'old replay' } } } })}\n`);
+      this.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'acp_existing', update: { sessionUpdate: 'tool_call', toolCallId: 'old-tool', name: 'old_tool', args: {} } } })}\n`);
+      this.reply(message.id, {
+        sessionId: 'acp_existing',
+        models: { availableModels: [{ modelId: 'gemini-helium' }] },
+        configOptions: [
+          { id: 'model', options: [{ value: 'gemini-2.5-pro' }] },
+          { id: 'thought_level', options: [{ value: 'low' }, { value: 'medium' }, { value: 'high' }, ...(this.omitXhigh ? [] : [{ value: 'xhigh' }])] },
+        ],
+      });
     } else if (message.method === 'session/set_model' || message.method === 'session/set_config_option') {
       this.reply(message.id, {});
     } else if (message.method === 'session/prompt') {
@@ -72,8 +88,8 @@ class FakeChild extends EventEmitter {
 
 const helmMcp = { sessionId: 'shell-session', url: 'http://127.0.0.1:4123/mcp', token: 'secret' };
 
-function start(opts: Partial<SpawnOptions> = {}, holdPrompt = false) {
-  const child = new FakeChild(holdPrompt);
+function start(opts: Partial<SpawnOptions> = {}, holdPrompt = false, omitXhigh = false) {
+  const child = new FakeChild(holdPrompt, omitXhigh);
   const spawnChild = vi.fn((_binary: string, _args: string[], _options: NodeSpawnOptions) => child);
   const adapter = new AgyAdapter(
     () => ({ PATH: '/bin' }),
@@ -133,7 +149,7 @@ describe('agy ACP process', () => {
     expect(child.sent.find((message) => message.method === 'session/set_config_option')?.params).toMatchObject({
       sessionId: 'acp_new',
       configId: 'thought_level',
-      value: 'High',
+      value: 'high',
     });
     expect(child.sent.find((message) => message.id === 501)).toMatchObject({
       result: { outcome: { outcome: 'selected', optionId: 'allow' } },
@@ -163,6 +179,29 @@ describe('agy ACP process', () => {
       sessionId: 'acp_existing',
       conversationId: 'acp_existing',
     });
+    expect(events).not.toContainEqual({ type: 'text_delta', text: 'old replay' });
+    expect(events).not.toContainEqual(expect.objectContaining({ type: 'tool_use', id: 'old-tool' }));
+  });
+
+  it('uses only advertised model and lowercase effort option values', async () => {
+    const supported = start({ helmMcp, model: 'gemini-helium', effort: 'max' });
+    const supportedTurn = waitForTurn(supported.events);
+    supported.proc.sendUserMessage('continue');
+    await supportedTurn;
+    expect(supported.child.sent.find((message) => message.method === 'session/set_model')?.params).toMatchObject({
+      modelId: 'gemini-helium',
+    });
+    expect(supported.child.sent.find((message) => message.method === 'session/set_config_option')?.params).toMatchObject({
+      configId: 'thought_level',
+      value: 'xhigh',
+    });
+
+    const unsupported = start({ helmMcp, model: 'gemini-missing', effort: 'max' }, false, true);
+    const unsupportedTurn = waitForTurn(unsupported.events);
+    unsupported.proc.sendUserMessage('continue');
+    await unsupportedTurn;
+    expect(unsupported.child.sent.some((message) => message.method === 'session/set_model')).toBe(false);
+    expect(unsupported.child.sent.some((message) => message.method === 'session/set_config_option')).toBe(false);
   });
 
   it('cancels the active ACP turn and kills its child process', async () => {
@@ -175,7 +214,9 @@ describe('agy ACP process', () => {
     while (!child.sent.some((message) => message.method === 'session/cancel')) {
       await new Promise((resolve) => setTimeout(resolve, 1));
     }
-    expect(child.sent.some((message) => message.method === 'session/cancel')).toBe(true);
+    const cancel = child.sent.find((message) => message.method === 'session/cancel');
+    expect(cancel).toBeDefined();
+    expect(cancel).not.toHaveProperty('id');
     proc.kill();
     expect(child.kill).toHaveBeenCalledWith('SIGTERM');
   });

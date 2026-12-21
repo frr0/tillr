@@ -57,12 +57,41 @@ function permissionReply(params: Record<string, unknown>): { outcome: Record<str
 }
 
 const thoughtLevels = {
-  low: 'Low',
-  medium: 'Medium',
-  high: 'High',
-  xhigh: 'Extra',
-  max: 'Max',
+  low: 'low',
+  medium: 'medium',
+  high: 'high',
+  xhigh: 'xhigh',
+  max: 'xhigh',
 } as const;
+
+function configOptionValues(configOptions: unknown, id: string): Set<string> {
+  if (!Array.isArray(configOptions)) return new Set();
+  const configOption = configOptions.find(
+    (option) => option && typeof option === 'object' && (option as Record<string, unknown>).id === id,
+  ) as Record<string, unknown> | undefined;
+  if (!Array.isArray(configOption?.options)) return new Set();
+  return new Set(
+    configOption.options.flatMap((option) => {
+      if (typeof option === 'string') return [option];
+      if (!option || typeof option !== 'object') return [];
+      const value = (option as Record<string, unknown>).value;
+      return typeof value === 'string' ? [value] : [];
+    }),
+  );
+}
+
+function availableModelIds(models: unknown): Set<string> {
+  if (!models || typeof models !== 'object') return new Set();
+  const availableModels = (models as Record<string, unknown>).availableModels;
+  if (!Array.isArray(availableModels)) return new Set();
+  return new Set(
+    availableModels.flatMap((model) => {
+      if (!model || typeof model !== 'object') return [];
+      const modelId = (model as Record<string, unknown>).modelId;
+      return typeof modelId === 'string' ? [modelId] : [];
+    }),
+  );
+}
 
 export function spawnAcpProcess(
   binary: string,
@@ -158,6 +187,7 @@ export function spawnAcpProcess(
       return;
     }
     if (message.method === 'session/update') {
+      if (!activeTurn) return;
       const update = message.params?.update;
       if (!update || typeof update !== 'object') return;
       const item = update as Record<string, unknown>;
@@ -245,19 +275,28 @@ export function spawnAcpProcess(
       : { cwd: opts.cwd, mcpServers };
     const result = await request(opts.conversationId ? 'session/load' : 'session/new', params) as {
       sessionId?: string;
+      configOptions?: unknown;
+      models?: unknown;
     };
     sessionId = result?.sessionId ?? opts.conversationId;
     if (!sessionId) throw new Error('agy ACP did not return a session id');
     emit({ type: 'session_started', sessionId, conversationId: sessionId });
 
-    // ACP has no model/effort CLI flags in current `agy acp --help`; apply its session options instead.
-    if (opts.model) await request('session/set_model', { sessionId, modelId: opts.model });
+    // ACP has no model/effort CLI flags in current `agy acp --help`; apply advertised session options instead.
+    const modelOptions = configOptionValues(result.configOptions, 'model');
+    const models = availableModelIds(result.models);
+    if (opts.model && (modelOptions.has(opts.model) || models.has(opts.model))) {
+      await request('session/set_model', { sessionId, modelId: opts.model });
+    }
     if (opts.effort) {
-      await request('session/set_config_option', {
-        sessionId,
-        configId: 'thought_level',
-        value: thoughtLevels[opts.effort],
-      });
+      const thoughtLevel = thoughtLevels[opts.effort];
+      if (configOptionValues(result.configOptions, 'thought_level').has(thoughtLevel)) {
+        await request('session/set_config_option', {
+          sessionId,
+          configId: 'thought_level',
+          value: thoughtLevel,
+        });
+      }
     }
   })();
 
@@ -315,7 +354,7 @@ export function spawnAcpProcess(
     },
     cancel() {
       if (!closed && sessionId && activeTurn) {
-        void request('session/cancel', { sessionId }).catch(() => {});
+        write({ method: 'session/cancel', params: { sessionId } });
       }
     },
     kill() {
