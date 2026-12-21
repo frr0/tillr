@@ -9,6 +9,7 @@ mod markdown;
 mod notify_claim;
 mod protocol;
 mod rewind;
+mod slash;
 mod state;
 mod terminal;
 mod theme;

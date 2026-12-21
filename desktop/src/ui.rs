@@ -423,7 +423,9 @@ fn handle_keyboard(app: &mut HelmApp, ctx: &egui::Context) {
     }
 
     // Escape handling when no modal is open
-    if escape && app.modal.is_none() && !app.home_folder_popup_was_open {
+    let slash_popup_open =
+        ctx.data(|d| d.get_temp::<bool>(slash_id().with("open")).unwrap_or(false));
+    if escape && app.modal.is_none() && !app.home_folder_popup_was_open && !slash_popup_open {
         app.pending_key = None;
         if wants_text {
             ctx.memory_mut(|m| {
@@ -952,6 +954,26 @@ fn draw_sidebar(app: &mut HelmApp, ui: &mut Ui) {
     });
 
     ui.add_space(10.0);
+
+    // Prominent "New chat" button (n / Ctrl+N).
+    let new_btn = ui.add_sized(
+        vec2(ui.available_width(), 32.0),
+        egui::Button::new(
+            RichText::new("+ New chat")
+                .size(13.0)
+                .strong()
+                .color(theme::BG_BASE),
+        )
+        .fill(theme::ACCENT)
+        .corner_radius(CornerRadius::same(theme::RADIUS_LG)),
+    );
+    if new_btn.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    if new_btn.on_hover_text("New chat (n / Ctrl+N)").clicked() {
+        app.go_home();
+    }
+    ui.add_space(8.0);
 
     // Helm APK-style rounded-2xl Search Input
     let search_id = ui.make_persistent_id("sidebar_search_input");
@@ -3607,25 +3629,28 @@ fn draw_composer(app: &mut HelmApp, ui: &mut Ui) {
                                     |ui| {
                                         ui.spacing_mut().item_spacing.x = 8.0;
 
-                                        // New Chat lives inside the card, left of input.
+                                        // Attach button, left of the input (Ctrl+V and drag & drop also work).
                                         if icons::icon_button(
                                             ui,
                                             28.0,
                                             theme::BG_ELEVATED,
-                                            "New Chat (n / Ctrl+N)",
-                                            icons::paint_plus,
+                                            "Attach image (Ctrl+V or drag & drop)",
+                                            icons::paint_paperclip,
                                             theme::TEXT_MUTED,
                                             theme::TEXT_PRIMARY,
                                         )
                                         .clicked()
                                         {
-                                            app.go_home();
+                                            app.pick_images_dialog();
                                         }
 
                                         // Auto-growing multiline input:
                                         // - Enter sends (or queues while agent is running)
                                         // - Ctrl+Enter interrupts running turn and sends immediately
                                         // - Shift+Enter or Alt+Enter inserts newline
+                                        // Slash-command autocomplete (keys are consumed before the
+                                        // text edit and the send logic see them).
+                                        let slash = slash_prepare(ui.ctx(), app, has_focus);
                                         let ctrl_enter = ui.input(|i| {
                                             i.key_pressed(Key::Enter) && i.modifiers.command
                                         });
@@ -3731,6 +3756,7 @@ fn draw_composer(app: &mut HelmApp, ui: &mut Ui) {
                                                     });
                                             },
                                         );
+                                        let input_rect = resp_opt.as_ref().map(|r| r.rect);
                                         if let Some(resp) = resp_opt {
                                             if app.focus_composer {
                                                 resp.request_focus();
@@ -3757,6 +3783,12 @@ fn draw_composer(app: &mut HelmApp, ui: &mut Ui) {
                                                 resp.surrender_focus();
                                                 app.unfocus_composer = false;
                                             }
+                                        }
+
+                                        if slash.open
+                                            && let Some(r) = input_rect
+                                        {
+                                            slash_popup(ui.ctx(), app, &slash, r, card_w);
                                         }
 
                                         if should_interrupt_send && !app.opening_session {
@@ -3886,6 +3918,253 @@ fn draw_composer(app: &mut HelmApp, ui: &mut Ui) {
     });
 }
 
+fn slash_id() -> egui::Id {
+    egui::Id::new("helm_slash_popup")
+}
+
+/// Per-frame state of the slash autocomplete.
+struct SlashFrame {
+    open: bool,
+    entries: Vec<crate::slash::SlashEntry>,
+    selected: usize,
+}
+
+/// Computes the slash popup state for this frame and handles its keys (Up/Down move,
+/// Tab completes, Enter runs, Esc dismisses). Must run before the composer text edit.
+fn slash_prepare(ctx: &egui::Context, app: &mut HelmApp, has_focus: bool) -> SlashFrame {
+    let id = slash_id();
+    let hovered = ctx.data(|d| d.get_temp::<bool>(id.with("hover")).unwrap_or(false));
+    let dismissed: Option<String> = ctx.data(|d| d.get_temp(id.with("dismissed")));
+    let last_text: Option<String> = ctx.data(|d| d.get_temp(id.with("last_text")));
+    let mut selected = ctx.data(|d| d.get_temp::<usize>(id.with("sel")).unwrap_or(0));
+    if last_text.as_deref() != Some(app.composer.as_str()) {
+        selected = 0;
+        ctx.data_mut(|d| d.insert_temp(id.with("last_text"), app.composer.clone()));
+    }
+    let agent = app
+        .active_session
+        .as_ref()
+        .map_or(app.home_agent, |s| s.agent);
+    let entries = if (has_focus || hovered)
+        && app.modal.is_none()
+        && crate::slash::is_slash_query(&app.composer)
+        && dismissed.as_deref() != Some(app.composer.as_str())
+    {
+        crate::slash::filter(Some(agent), &app.composer)
+    } else {
+        Vec::new()
+    };
+    let open = !entries.is_empty();
+    ctx.data_mut(|d| d.insert_temp(id.with("open"), open));
+    if !open {
+        return SlashFrame {
+            open,
+            entries,
+            selected: 0,
+        };
+    }
+    let last = entries.len() - 1;
+    selected = selected.min(last);
+    if has_focus {
+        let (mut run, mut complete, mut dismiss) = (false, false, false);
+        ctx.input_mut(|i| {
+            if i.consume_key(egui::Modifiers::NONE, Key::ArrowDown) {
+                selected = (selected + 1).min(last);
+            }
+            if i.consume_key(egui::Modifiers::NONE, Key::ArrowUp) {
+                selected = selected.saturating_sub(1);
+            }
+            dismiss = i.consume_key(egui::Modifiers::NONE, Key::Escape);
+            complete = i.consume_key(egui::Modifiers::NONE, Key::Tab);
+            run = i.consume_key(egui::Modifiers::NONE, Key::Enter);
+        });
+        if dismiss {
+            ctx.data_mut(|d| d.insert_temp(id.with("dismissed"), app.composer.clone()));
+            ctx.data_mut(|d| d.insert_temp(id.with("open"), false));
+            return SlashFrame {
+                open: false,
+                entries,
+                selected,
+            };
+        }
+        if complete {
+            app.composer = entries[selected].label.clone();
+            app.composer_cursor_to_end = true;
+            selected = 0;
+        } else if run {
+            let entry = entries[selected].clone();
+            ctx.data_mut(|d| d.insert_temp(id.with("sel"), 0usize));
+            run_slash_entry(app, &entry);
+            return SlashFrame {
+                open: false,
+                entries: Vec::new(),
+                selected: 0,
+            };
+        }
+    }
+    ctx.data_mut(|d| d.insert_temp(id.with("sel"), selected));
+    SlashFrame {
+        open,
+        entries,
+        selected,
+    }
+}
+
+/// Draws the autocomplete popup above the composer input and runs a clicked entry.
+fn slash_popup(
+    ctx: &egui::Context,
+    app: &mut HelmApp,
+    slash: &SlashFrame,
+    input_rect: egui::Rect,
+    card_w: f32,
+) {
+    let id = slash_id();
+    let mut clicked: Option<usize> = None;
+    let width = (card_w - 24.0).clamp(240.0, 520.0);
+    let area = egui::Area::new(id.with("area"))
+        .order(egui::Order::Foreground)
+        .pivot(egui::Align2::LEFT_BOTTOM)
+        .fixed_pos(egui::pos2(
+            input_rect.left() - 36.0,
+            input_rect.top() - 14.0,
+        ))
+        .show(ctx, |ui| {
+            egui::Frame::new()
+                .fill(theme::BG_ELEVATED)
+                .stroke(Stroke::new(1.0_f32, theme::BORDER_STRONG))
+                .corner_radius(CornerRadius::same(theme::RADIUS_MD))
+                .inner_margin(Margin::symmetric(6, 6))
+                .show(ui, |ui| {
+                    ui.set_width(width);
+                    ScrollArea::vertical()
+                        .id_salt("helm_slash_scroll")
+                        .max_height(240.0)
+                        .auto_shrink([false, true])
+                        .show(ui, |ui| {
+                            for (i, e) in slash.entries.iter().enumerate() {
+                                let sel = i == slash.selected;
+                                let (rect, resp) = ui.allocate_exact_size(
+                                    vec2(ui.available_width(), 24.0),
+                                    Sense::click(),
+                                );
+                                if sel || resp.hovered() {
+                                    ui.painter().rect_filled(
+                                        rect,
+                                        CornerRadius::same(theme::RADIUS_SM),
+                                        theme::BG_SUBTLE,
+                                    );
+                                }
+                                if sel {
+                                    ui.scroll_to_rect(rect, None);
+                                }
+                                let font = egui::FontId::proportional(13.0);
+                                let label_w = ui
+                                    .painter()
+                                    .text(
+                                        rect.left_center() + vec2(8.0, 0.0),
+                                        egui::Align2::LEFT_CENTER,
+                                        &e.label,
+                                        font.clone(),
+                                        if sel {
+                                            theme::ACCENT
+                                        } else {
+                                            theme::TEXT_PRIMARY
+                                        },
+                                    )
+                                    .width();
+                                ui.painter().with_clip_rect(rect).text(
+                                    rect.left_center() + vec2(18.0 + label_w, 0.0),
+                                    egui::Align2::LEFT_CENTER,
+                                    e.description,
+                                    egui::FontId::proportional(11.5),
+                                    theme::TEXT_DIM,
+                                );
+                                if resp.clicked() {
+                                    clicked = Some(i);
+                                }
+                            }
+                        });
+                });
+        });
+    let hovered = ctx
+        .pointer_hover_pos()
+        .is_some_and(|p| area.response.rect.contains(p));
+    ctx.data_mut(|d| d.insert_temp(id.with("hover"), hovered));
+    if let Some(i) = clicked {
+        ctx.data_mut(|d| d.insert_temp(id.with("sel"), 0usize));
+        run_slash_entry(app, &slash.entries[i]);
+    }
+}
+
+/// Runs a slash entry: Helm commands act on the app, agent commands send or insert.
+fn run_slash_entry(app: &mut HelmApp, entry: &crate::slash::SlashEntry) {
+    app.composer.clear();
+    match entry.action {
+        crate::slash::SlashAction::Helm(cmd) => run_helm_command(app, cmd),
+        crate::slash::SlashAction::Agent(cmd) => app.run_quick_command(cmd),
+    }
+}
+
+/// Maps a Helm slash command to its desktop action.
+fn run_helm_command(app: &mut HelmApp, cmd: crate::slash::HelmCommand) {
+    use crate::slash::HelmCommand as C;
+    let in_chat = app.active_session.is_some();
+    match cmd {
+        C::Model => app.open_model_picker(),
+        C::Sub => {
+            if in_chat {
+                app.status_text =
+                    "Subscription can only change in a new chat (use /handoff to carry context)"
+                        .to_string();
+            } else {
+                app.modal = Some(Modal::AgentPicker);
+            }
+        }
+        C::Handoff => {
+            if in_chat {
+                app.open_handoff_modal();
+            } else {
+                app.status_text = "Open a chat first to hand it off".to_string();
+            }
+        }
+        C::Copy => app.yank_last_assistant_message(),
+        C::Chats => app.open_command_palette(),
+        C::Options => app.open_options_modal(!in_chat),
+        C::Extensions => {
+            let agent = app
+                .active_session
+                .as_ref()
+                .map_or(app.home_agent, |s| s.agent);
+            app.open_extensions_modal(agent);
+        }
+        C::New => app.go_home(),
+        C::NewIn => {
+            app.go_home();
+            app.open_home_folder_popup = true;
+        }
+        C::Help => app.modal = Some(Modal::Help),
+        C::Cancel => app.cancel_active_turn(),
+        C::Quit => app.should_quit = true,
+        C::System => {
+            app.open_right_sidebar();
+            app.open_settings_section(SettingsSection::System);
+        }
+        C::Quota => {
+            app.fetch_quota(false);
+            app.modal = Some(Modal::QuotaDetail);
+        }
+        C::Settings => {
+            app.open_right_sidebar();
+            app.close_settings_section();
+        }
+        C::Resume => app.resume_interrupted(),
+        C::Rewind => match app.rewind.checkpoints.last().map(|c| c.seq) {
+            Some(seq) if app.can_rewind() => app.open_rewind_modal(seq),
+            _ => app.status_text = "Nothing to rewind in this chat".to_string(),
+        },
+    }
+}
+
 /// Brand mark shown alone in the centre of the empty home screen: the "Helm"
 /// wordmark, whose H is the grey/orange monogram.
 fn draw_home_brand(ui: &mut Ui, avail_h: f32) {
@@ -3902,49 +4181,27 @@ fn home_chip_w_id(ui: &Ui, chat: bool, idx: usize) -> egui::Id {
     ui.make_persistent_id(("home_chip_w", chat, idx))
 }
 
-/// Chip indices of the composer controls row (billing is native-only, attach is last).
+/// Chip indices of the composer controls row (the TUI set: folder, subscription, model).
 const CHIP_FOLDER: usize = 0;
 const CHIP_AGENT: usize = 1;
 const CHIP_MODEL: usize = 2;
-const CHIP_BILLING: usize = 3;
-const CHIP_OPTIONS: usize = 4;
-const CHIP_COMMANDS: usize = 5;
-const CHIP_ATTACH: usize = 6;
-const CHIP_COUNT: usize = 7;
+const CHIP_COUNT: usize = 3;
 
 /// Behaviour of chip `idx` in the composer controls. On the home screen every
 /// chip is a menu; in an open chat the project folder and the agent are plain
-/// information, model and options are locked while a turn runs and the
-/// commands and attach chips are always available.
+/// information and the model is locked while a turn runs.
 fn composer_chip_kind(chat: bool, running: bool, idx: usize) -> ChipKind {
     if !chat {
         return ChipKind::Menu;
     }
     match idx {
-        CHIP_FOLDER | CHIP_AGENT | CHIP_BILLING => ChipKind::Info,
-        CHIP_MODEL | CHIP_OPTIONS if running => ChipKind::Locked,
+        CHIP_FOLDER | CHIP_AGENT => ChipKind::Info,
+        CHIP_MODEL if running => ChipKind::Locked,
         _ => ChipKind::Menu,
     }
 }
 
-/// Label of the options chip for a launch preset.
-fn options_chip_label(preset: LaunchPreset) -> &'static str {
-    match preset {
-        LaunchPreset::Full => "Options",
-        LaunchPreset::Lite => "Lite",
-        LaunchPreset::Custom => "Custom",
-    }
-}
-
-/// Everything the options chip needs, resolved from the launch options (home)
-/// or from the active session (chat).
-struct OptionsChipState {
-    label: &'static str,
-    active: bool,
-    count: usize,
-}
-
-/// Folder / agent / model / options / commands / attach controls shown inside the
+/// Folder / agent / model controls shown inside the
 /// composer card, on the home screen (`chat == false`, launch controls) and in
 /// an open chat (`chat == true`, controls of the active session). Chips are
 /// packed into as many rows as the card width requires.
@@ -3973,19 +4230,14 @@ fn draw_composer_controls(app: &mut HelmApp, ui: &mut Ui, chat: bool) {
         *w = ui
             .ctx()
             .data(|d| d.get_temp::<f32>(id))
-            .unwrap_or([110.0, 110.0, 110.0, 80.0, 90.0, 100.0, 28.0][i]);
+            .unwrap_or([110.0, 110.0, 110.0][i]);
     }
     let mut rows: Vec<Vec<usize>> = vec![Vec::new()];
     let mut used = 0.0_f32;
-    // The billing chip only exists for native chats.
-    let chip_agent = session.as_ref().map_or(app.home_agent, |s| s.agent);
-    if !chat && chip_agent == AgentType::Native {
+    if !chat && app.home_agent == AgentType::Native {
         app.ensure_native_billing_data();
     }
     for (i, w) in widths.iter().enumerate() {
-        if i == CHIP_BILLING && chip_agent != AgentType::Native {
-            continue;
-        }
         let cur = rows.last_mut().expect("rows is never empty");
         if !cur.is_empty() && used + GAP + w > avail_w {
             rows.push(vec![i]);
@@ -3995,32 +4247,6 @@ fn draw_composer_controls(app: &mut HelmApp, ui: &mut Ui, chat: bool) {
             cur.push(i);
         }
     }
-
-    let opts_state = match &session {
-        Some(s) => {
-            let preset = detect_launch_preset_for(
-                s.agent,
-                s.effort,
-                s.disable_skills,
-                s.safe_mode,
-                s.enabled_mcps.as_deref(),
-            );
-            let count = active_session_override_count(s);
-            OptionsChipState {
-                label: options_chip_label(preset),
-                active: preset != LaunchPreset::Full || count > 0,
-                count,
-            }
-        }
-        None => {
-            let count = launch_opts_override_count(&app.launch_opts, app.home_agent);
-            OptionsChipState {
-                label: options_chip_label(app.launch_opts.preset),
-                active: app.launch_opts.preset != LaunchPreset::Full || count > 0,
-                count,
-            }
-        }
-    };
 
     let mut open_model_picker = false;
     let mut clear_launch_model = false;
@@ -4105,117 +4331,6 @@ fn draw_composer_controls(app: &mut HelmApp, ui: &mut Ui, chat: bool) {
                         &mut open_model_picker,
                         &mut clear_launch_model,
                     ),
-                    (CHIP_BILLING, Some(s)) => {
-                        let label = format!("Billing: {}", native_billing_label(s.billing_mode));
-                        home_chip(
-                            ui,
-                            ui.make_persistent_id("chat_billing_chip"),
-                            None,
-                            None,
-                            &label,
-                            max_label_w,
-                            false,
-                            false,
-                            None,
-                            false,
-                            kind,
-                            "Billing mode of this chat",
-                        )
-                        .0
-                        .rect
-                    }
-                    (CHIP_BILLING, None) => {
-                        let mode = app.native_billing_mode();
-                        let label = format!("Billing: {}", mode.label());
-                        let (resp, _) = home_chip(
-                            ui,
-                            ui.make_persistent_id("home_billing_trigger"),
-                            None,
-                            None,
-                            &label,
-                            max_label_w,
-                            false,
-                            false,
-                            None,
-                            false,
-                            kind,
-                            "Switch billing mode (API key / Local)",
-                        );
-                        if resp.clicked() {
-                            app.select_native_billing(mode.other());
-                        }
-                        resp.rect
-                    }
-                    (CHIP_OPTIONS, _) => {
-                        let open = app.is_options_modal_open(!chat);
-                        let (resp, _) = home_chip(
-                            ui,
-                            ui.make_persistent_id("home_options_trigger"),
-                            Some(&icons::paint_settings),
-                            Some(theme::VIOLET),
-                            opts_state.label,
-                            max_label_w,
-                            opts_state.active,
-                            open,
-                            (opts_state.count > 0).then_some(opts_state.count),
-                            false,
-                            kind,
-                            match (chat, running) {
-                                (false, _) => {
-                                    "Launch options (Preset, Effort, Skills, Safe, Permission, MCP)"
-                                }
-                                (true, true) => "Locked while turn is running",
-                                (true, false) => {
-                                    "Session options (Preset, Effort, Skills, Safe, Chrome, MCP)"
-                                }
-                            },
-                        );
-                        if kind == ChipKind::Menu && resp.clicked() {
-                            app.open_options_modal(!chat);
-                        }
-                        resp.rect
-                    }
-                    (CHIP_COMMANDS, _) => {
-                        let open = app.is_commands_modal_open(!chat);
-                        let (resp, _) = home_chip(
-                            ui,
-                            ui.make_persistent_id("home_commands_trigger"),
-                            Some(&icons::paint_terminal),
-                            Some(theme::EMERALD_SOFT),
-                            "Commands",
-                            max_label_w,
-                            false,
-                            open,
-                            None,
-                            false,
-                            kind,
-                            "Quick CLI commands",
-                        );
-                        if kind == ChipKind::Menu && resp.clicked() {
-                            app.open_commands_modal(!chat);
-                        }
-                        resp.rect
-                    }
-                    (CHIP_ATTACH, _) => {
-                        let (resp, _) = home_chip(
-                            ui,
-                            ui.make_persistent_id("composer_attach_chip"),
-                            Some(&icons::paint_paperclip),
-                            Some(theme::SKY),
-                            "Image",
-                            max_label_w,
-                            false,
-                            false,
-                            None,
-                            false,
-                            ChipKind::Action,
-                            "Attach image from clipboard (Ctrl+V) or drag & drop",
-                        );
-                        if resp.clicked() && !app.paste_image_from_clipboard() {
-                            app.status_text = "No image in clipboard".to_string();
-                        }
-                        resp.rect
-                    }
                     _ => egui::Rect::NOTHING,
                 };
                 let id = home_chip_w_id(ui, chat, i);
@@ -4296,6 +4411,7 @@ enum ChipKind {
     Locked,
     Info,
     /// Clickable like `Menu` but triggers an action directly, so no dropdown chevron.
+    #[allow(dead_code)]
     Action,
 }
 
@@ -6658,6 +6774,11 @@ fn draw_modals(app: &mut HelmApp, ctx: &egui::Context) {
                 .is_some_and(|s| s.status == SessionStatus::Running);
 
             app.ensure_extensions_loaded(agent);
+            if opts.for_launch && agent == AgentType::Native {
+                app.ensure_native_billing_data();
+            }
+            let billing_mode = app.native_billing_mode();
+            let mut switch_billing = None;
             let ext_data = app.extensions_for(agent).cloned();
             let ext_error = match agent {
                 AgentType::Agy => app.extensions_error_agy.as_deref(),
@@ -6730,6 +6851,33 @@ fn draw_modals(app: &mut HelmApp, ctx: &egui::Context) {
 
                     ui.add_space(12.0);
 
+                    if agent == AgentType::Native {
+                        // Billing mode: switchable for the next chat, fixed for an open one.
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new("Billing").size(12.0).color(theme::TEXT_MUTED));
+                            match &active_session {
+                                Some(s) => {
+                                    ui.label(
+                                        RichText::new(native_billing_label(s.billing_mode))
+                                            .size(12.0)
+                                            .color(theme::TEXT_PRIMARY),
+                                    );
+                                }
+                                None => {
+                                    let mode = billing_mode;
+                                    if ui
+                                        .button(format!("{} (switch)", mode.label()))
+                                        .on_hover_text("Switch billing mode (API key / Local)")
+                                        .clicked()
+                                    {
+                                        switch_billing = Some(mode.other());
+                                    }
+                                }
+                            }
+                        });
+                        ui.add_space(10.0);
+                    }
+
                     ScrollArea::vertical()
                         .id_salt("options_modal_scroll")
                         .max_height(max_body_h)
@@ -6788,6 +6936,9 @@ fn draw_modals(app: &mut HelmApp, ctx: &egui::Context) {
                         });
                 });
 
+            if let Some(mode) = switch_billing {
+                app.select_native_billing(mode);
+            }
             if retry_extensions {
                 app.fetch_extensions(agent);
             }
@@ -8164,6 +8315,7 @@ fn active_session_options_view(s: &ActiveSession) -> SessionOptionsView<'_> {
     }
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 fn active_session_override_count(s: &ActiveSession) -> usize {
     let has_effort_and_safe_mode = s.agent != AgentType::Opencode;
     usize::from(has_effort_and_safe_mode && s.effort.is_some())
@@ -8173,6 +8325,7 @@ fn active_session_override_count(s: &ActiveSession) -> usize {
         + usize::from(s.agent == AgentType::Claude && s.chrome)
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 fn launch_opts_override_count(opts: &LaunchOptions, agent: AgentType) -> usize {
     usize::from(opts.effort_for(agent).is_some())
         + usize::from(opts.disable_skills)
@@ -11769,30 +11922,19 @@ mod tests {
     }
 
     #[test]
-    fn composer_chip_kind_chat_locks_model_and_options_while_running() {
-        assert_eq!(composer_chip_kind(true, false, CHIP_MODEL), ChipKind::Menu);
+    fn composer_chip_set_is_folder_agent_model_only() {
+        assert_eq!(CHIP_COUNT, 3);
         assert_eq!(
-            composer_chip_kind(true, false, CHIP_OPTIONS),
-            ChipKind::Menu
+            [CHIP_FOLDER, CHIP_AGENT, CHIP_MODEL],
+            [0, 1, 2],
+            "chips are folder, subscription, model"
         );
-        assert_eq!(composer_chip_kind(true, true, CHIP_MODEL), ChipKind::Locked);
-        assert_eq!(
-            composer_chip_kind(true, true, CHIP_OPTIONS),
-            ChipKind::Locked
-        );
-        // Commands and attach stay available while a turn runs.
-        assert_eq!(
-            composer_chip_kind(true, true, CHIP_COMMANDS),
-            ChipKind::Menu
-        );
-        assert_eq!(composer_chip_kind(true, true, CHIP_ATTACH), ChipKind::Menu);
     }
 
     #[test]
-    fn options_chip_label_matches_preset() {
-        assert_eq!(options_chip_label(LaunchPreset::Full), "Options");
-        assert_eq!(options_chip_label(LaunchPreset::Lite), "Lite");
-        assert_eq!(options_chip_label(LaunchPreset::Custom), "Custom");
+    fn composer_chip_kind_chat_locks_model_while_running() {
+        assert_eq!(composer_chip_kind(true, false, CHIP_MODEL), ChipKind::Menu);
+        assert_eq!(composer_chip_kind(true, true, CHIP_MODEL), ChipKind::Locked);
     }
 
     #[test]
