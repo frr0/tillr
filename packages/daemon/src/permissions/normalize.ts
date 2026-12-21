@@ -138,8 +138,8 @@ function shellWords(command: string): string[] {
       continue;
     }
     if (char === '>' || char === '<') {
-      // A pure fd number before the operator (`2>`) belongs to the redirection.
-      if (/^\d+$/.test(current)) {
+      // A pure fd number (`2>`) or `&` (`&>`, `&>>`) belongs to the redirection.
+      if (/^\d+$/.test(current) || (char === '>' && current === '&')) {
         current = '';
         inWord = false;
       } else {

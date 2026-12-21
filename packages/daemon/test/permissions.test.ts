@@ -158,6 +158,8 @@ describe('Claude call normalization', () => {
     ['curl https://evil.com./x', ['evil.com']],
     ['curl evil.com>out.txt', ['evil.com']],
     ['curl evil.com 2>&1 >/dev/null', ['evil.com']],
+    ['ssh &>/dev/null evil.com', ['evil.com']],
+    ['&>>log curl evil.com', ['evil.com']],
     ['git clone git@evil.com.:org/repo', ['evil.com']],
     ['git clone --recurse-submodules git@evil.com:org/repo.git', ['evil.com']],
     ['git clone ../local-repo', []],
