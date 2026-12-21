@@ -46,6 +46,13 @@ import {
   type VerificationEntry,
 } from '../components/VerificationCard';
 
+import {
+  DelegationCard,
+  applyDelegationEvent,
+  markDelegationDiscarded,
+  type DelegationEntry,
+} from '../components/DelegationCard';
+
 export type { LiveVerification } from '../components/VerificationCard';
 
 interface ChatScreenProps {
@@ -253,6 +260,7 @@ export function ChatScreen({
   const [pendingApprovals, setPendingApprovals] = useState<ApprovalRequest[]>([]);
   const [approvalSummaries, setApprovalSummaries] = useState<ApprovalSummary[]>([]);
   const [verifications, setVerifications] = useState<VerificationEntry[]>([]);
+  const [delegations, setDelegations] = useState<DelegationEntry[]>([]);
   /** Latest supervisor state; the settings-bar chip reads this. */
   const liveVerification = deriveLiveVerification(verifications);
   const pendingApprovalsRef = useRef(new Map<string, ApprovalRequest>());
@@ -349,6 +357,7 @@ export function ChatScreen({
         });
         setApprovalSummaries((previous) => previous.filter((summary) => summary.afterMessageCount <= truncatedLength));
         setVerifications((previous) => previous.filter((entry) => entry.afterMessageCount <= truncatedLength));
+        setDelegations((previous) => previous.filter((entry) => entry.afterMessageCount <= truncatedLength));
       }
       setDraftInsert((previous) => ({ text: prompt ?? message.text, seq: (previous?.seq ?? 0) + 1 }));
     }
@@ -503,6 +512,11 @@ export function ChatScreen({
         if (ev.type === 'verification') {
           const afterMessageCount = messagesRef.current.length;
           setVerifications((previous) => applyVerificationEvent(previous, ev, seqEv.seq, afterMessageCount));
+          return;
+        }
+        if (ev.type === 'delegation_started' || ev.type === 'delegation_progress' || ev.type === 'delegation_finished') {
+          const afterMessageCount = messagesRef.current.length;
+          setDelegations((previous) => applyDelegationEvent(previous, ev, seqEv.seq, afterMessageCount));
           return;
         }
         if (ev.type === 'rewound') {
@@ -724,7 +738,7 @@ export function ChatScreen({
     if (autoScrollRef.current && listRef.current) {
       listRef.current.scrollTop = listRef.current.scrollHeight;
     }
-  }, [messages, running, approvalSummaries, verifications]);
+  }, [messages, running, approvalSummaries, verifications, delegations]);
 
   const handleScroll = () => {
     const el = listRef.current;
@@ -1085,7 +1099,7 @@ export function ChatScreen({
         onScroll={handleScroll}
         className="flex-1 overflow-y-auto px-4 py-4 space-y-5 outline-none"
       >
-        {messages.length === 0 && approvalSummaries.length === 0 && verifications.length === 0 && Object.keys(rewindNotices).length === 0 && !running ? (
+        {messages.length === 0 && approvalSummaries.length === 0 && verifications.length === 0 && delegations.length === 0 && Object.keys(rewindNotices).length === 0 && !running ? (
           <div className="text-center py-16 text-zinc-500 text-sm">
             Send a prompt to start working with <span className="text-zinc-300">{agent}</span> in{' '}
             <span className="text-zinc-300">{projectName}</span>.
@@ -1098,12 +1112,16 @@ export function ChatScreen({
             {verifications
                   .filter((entry) => entry.afterMessageCount === 0)
                   .map((entry) => <VerificationCard key={entry.id} entry={entry} sessionId={sessionId} client={client} />)}
+            {delegations
+              .filter((entry) => entry.afterMessageCount === 0)
+              .map((entry) => <DelegationCard key={entry.id} entry={entry} sessionId={sessionId} client={client} onDiscarded={(id) => setDelegations((previous) => markDelegationDiscarded(previous, id))} />)}
             {messages.map((msg, index) => (
               <Fragment key={msg.id}>
                 <MessageBubble
                   message={msg}
                   onSelectOption={handleSend}
                   onOpenLink={handleOpenLink}
+                  delegations={delegations}
                   checkpoint={messageCheckpoints[msg.id]}
                   rewindDisabled={running || rewinding}
                   onRewind={(checkpoint) => {
@@ -1117,6 +1135,9 @@ export function ChatScreen({
                 {verifications
                   .filter((entry) => entry.afterMessageCount === index + 1)
                   .map((entry) => <VerificationCard key={entry.id} entry={entry} sessionId={sessionId} client={client} />)}
+                {delegations
+                  .filter((entry) => entry.afterMessageCount === index + 1)
+                  .map((entry) => <DelegationCard key={entry.id} entry={entry} sessionId={sessionId} client={client} onDiscarded={(id) => setDelegations((previous) => markDelegationDiscarded(previous, id))} />)}
               </Fragment>
             ))}
             {Object.entries(rewindNotices).map(([seq, notice]) => (
@@ -1135,6 +1156,9 @@ export function ChatScreen({
             {verifications
                   .filter((entry) => entry.afterMessageCount > messages.length)
                   .map((entry) => <VerificationCard key={entry.id} entry={entry} sessionId={sessionId} client={client} />)}
+            {delegations
+              .filter((entry) => entry.afterMessageCount > messages.length)
+              .map((entry) => <DelegationCard key={entry.id} entry={entry} sessionId={sessionId} client={client} onDiscarded={(id) => setDelegations((previous) => markDelegationDiscarded(previous, id))} />)}
             {hasRunningSubagents ? (
               <SubagentsPanel subagents={subagents} />
             ) : running && (

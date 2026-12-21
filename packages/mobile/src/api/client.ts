@@ -33,6 +33,7 @@ import type {
   NativeBillingMode,
   NativeConfigInfo,
   SetProviderKeyRequest,
+  StreamEventPayload,
   UpdateNativeConfigRequest,
   SystemMetricsResponse,
   TerminalClientMessage,
@@ -441,6 +442,32 @@ export class ShellGuiClient {
       method: 'PUT',
       body: JSON.stringify(settings),
     });
+  }
+
+  cancelDelegation(sessionId: string, delegationId: string): Promise<{ cancelled: boolean }> {
+    return this.request<{ cancelled: boolean }>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/delegations/${encodeURIComponent(delegationId)}/cancel`,
+      { method: 'POST' },
+    );
+  }
+
+  getDelegationLog(sessionId: string, delegationId: string): Promise<{ events: Array<{ timestamp: string; event: StreamEventPayload }> }> {
+    return this.request(
+      `/api/sessions/${encodeURIComponent(sessionId)}/delegations/${encodeURIComponent(delegationId)}/log`,
+    );
+  }
+
+  getDelegationDiff(sessionId: string, delegationId: string): Promise<{ diff: string }> {
+    return this.request<{ diff: string }>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/delegations/${encodeURIComponent(delegationId)}/diff`,
+    );
+  }
+
+  discardDelegation(sessionId: string, delegationId: string): Promise<{ discarded: boolean }> {
+    return this.request<{ discarded: boolean }>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/delegations/${encodeURIComponent(delegationId)}/worktree`,
+      { method: 'DELETE' },
+    );
   }
 
   getSupervisor(sessionId: string): Promise<SessionSupervisorSettings> {
