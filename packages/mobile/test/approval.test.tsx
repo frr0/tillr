@@ -16,7 +16,7 @@ function setup(resolveImpl?: (...args: unknown[]) => Promise<unknown>) {
     }),
   } as unknown as ShellGuiClient;
 
-  render(
+  const { container } = render(
     <ChatScreen
       client={client}
       sessionId="session-1"
@@ -30,7 +30,12 @@ function setup(resolveImpl?: (...args: unknown[]) => Promise<unknown>) {
 
   const emit = (seq: number, event: SequencedEvent['event']) =>
     act(() => handlers?.onEvent({ seq, timestamp: `2026-12-20T10:00:0${seq}Z`, event }));
-  return { emit, resolveMcpRequest };
+  return {
+    container,
+    emit,
+    resolveMcpRequest,
+    loseSession: () => act(() => handlers?.onSessionLost?.()),
+  };
 }
 
 const approval = (requestId = 'approval-1', sessionGrantable = true) => ({
@@ -161,5 +166,56 @@ describe('approval requests', () => {
 
     expect(await screen.findByRole('alert')).toHaveTextContent('offline');
     expect(button).not.toBeDisabled();
+  });
+
+  it('resets error and busy state when the next queued approval is shown', async () => {
+    const { emit } = setup(async () => {
+      throw new Error('offline');
+    });
+    emit(1, { ...approval('first'), details: 'First request' });
+    emit(2, { ...approval('second'), details: 'Second request' });
+    fireEvent.click(screen.getByRole('button', { name: 'Allow once' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('offline');
+
+    emit(3, {
+      type: 'mcp_request_resolved',
+      requestId: 'first',
+      outcome: 'denied',
+    });
+
+    expect(screen.getByTestId('approval-card')).toHaveTextContent('Second request');
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Allow once' })).not.toBeDisabled();
+  });
+
+  it('keeps approval summaries chronological before later messages and the Thinking indicator', () => {
+    const { container, emit } = setup();
+    emit(1, { type: 'status_change', status: 'running' });
+    emit(2, approval());
+    emit(3, {
+      type: 'mcp_request_resolved',
+      requestId: 'approval-1',
+      outcome: 'approved',
+      scope: 'once',
+    });
+    emit(4, { type: 'user_message', text: 'Later message' });
+
+    const children = Array.from(container.querySelector('.space-y-5')!.children);
+    const summaryIndex = children.findIndex((child) => child.matches('[data-testid="approval-summary"]'));
+    const laterMessageIndex = children.findIndex((child) => child.textContent?.includes('Later message'));
+    const thinkingIndex = children.findIndex((child) => child.textContent?.includes('Thinking...'));
+    expect(summaryIndex).toBeGreaterThanOrEqual(0);
+    expect(summaryIndex).toBeLessThan(laterMessageIndex);
+    expect(summaryIndex).toBeLessThan(thinkingIndex);
+  });
+
+  it('clears pending approvals when the session is lost', () => {
+    const { emit, loseSession } = setup();
+    emit(1, approval());
+    expect(screen.getByTestId('approval-card')).toBeInTheDocument();
+
+    loseSession();
+
+    expect(screen.queryByTestId('approval-card')).not.toBeInTheDocument();
   });
 });

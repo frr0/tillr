@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { Fragment, useEffect, useRef, useState } from 'react';
 import type {
   AgentQuota,
   AgentType,
@@ -86,6 +86,7 @@ interface ChatScreenProps {
 interface ApprovalSummary {
   requestId: string;
   text: string;
+  afterMessageCount: number;
 }
 
 function sortPendingApprovals(requests: Iterable<ApprovalRequest>): ApprovalRequest[] {
@@ -106,6 +107,17 @@ function approvalSummaryText(
   if (outcome.outcome === 'timeout') return `⌛ ${tool} timed out`;
   if (outcome.outcome === 'cancelled') return `${tool} request cancelled`;
   return `${tool} request answered`;
+}
+
+function ApprovalSummaryRow({ summary }: { summary: ApprovalSummary }) {
+  return (
+    <div
+      data-testid="approval-summary"
+      className="rounded-xl border border-white/[0.06] bg-[#17171a] px-3.5 py-2 text-xs text-zinc-400"
+    >
+      {summary.text}
+    </div>
+  );
 }
 
 function normalizeUserTextForDedup(text: string): string {
@@ -203,6 +215,7 @@ export function ChatScreen({
   onHandoff,
 }: ChatScreenProps) {
   const [messages, setMessages] = useState<ChatMessage[]>(initialMessages);
+  const messagesRef = useRef(messages);
   const [pendingApprovals, setPendingApprovals] = useState<ApprovalRequest[]>([]);
   const [approvalSummaries, setApprovalSummaries] = useState<ApprovalSummary[]>([]);
   const pendingApprovalsRef = useRef(new Map<string, ApprovalRequest>());
@@ -248,6 +261,10 @@ export function ChatScreen({
     queuedRef.current = queuedMessages;
   }, [queuedMessages]);
 
+  useEffect(() => {
+    messagesRef.current = messages;
+  }, [messages]);
+
   const closeApproval = (requestId: string) => {
     closedApprovalIdsRef.current.add(requestId);
     pendingApprovalsRef.current.delete(requestId);
@@ -259,6 +276,8 @@ export function ChatScreen({
       onStatus: setStreamStatus,
       onSessionLost: () => {
         setSubagents([]);
+        pendingApprovalsRef.current.clear();
+        setPendingApprovals([]);
         runningRef.current = false;
         setRunning(false);
         setMessages((prev) => settleRunningToolCalls(prev, 'done'));
@@ -305,7 +324,11 @@ export function ChatScreen({
             summarizedApprovalIdsRef.current.add(ev.requestId);
             setApprovalSummaries((prev) => [
               ...prev,
-              { requestId: ev.requestId, text: approvalSummaryText(pending, ev) },
+              {
+                requestId: ev.requestId,
+                text: approvalSummaryText(pending, ev),
+                afterMessageCount: messagesRef.current.length,
+              },
             ]);
           }
           return;
@@ -886,14 +909,24 @@ export function ChatScreen({
           </div>
         ) : (
           <>
-            {messages.map((msg) => (
-              <MessageBubble
-                key={msg.id}
-                message={msg}
-                onSelectOption={handleSend}
-                onOpenLink={handleOpenLink}
-              />
+            {approvalSummaries
+              .filter((summary) => summary.afterMessageCount === 0)
+              .map((summary) => <ApprovalSummaryRow key={summary.requestId} summary={summary} />)}
+            {messages.map((msg, index) => (
+              <Fragment key={msg.id}>
+                <MessageBubble
+                  message={msg}
+                  onSelectOption={handleSend}
+                  onOpenLink={handleOpenLink}
+                />
+                {approvalSummaries
+                  .filter((summary) => summary.afterMessageCount === index + 1)
+                  .map((summary) => <ApprovalSummaryRow key={summary.requestId} summary={summary} />)}
+              </Fragment>
             ))}
+            {approvalSummaries
+              .filter((summary) => summary.afterMessageCount > messages.length)
+              .map((summary) => <ApprovalSummaryRow key={summary.requestId} summary={summary} />)}
             {hasRunningSubagents ? (
               <SubagentsPanel subagents={subagents} />
             ) : running && (
@@ -906,15 +939,6 @@ export function ChatScreen({
                 <span>Thinking...</span>
               </div>
             )}
-            {approvalSummaries.map((summary) => (
-              <div
-                key={summary.requestId}
-                data-testid="approval-summary"
-                className="rounded-xl border border-white/[0.06] bg-[#17171a] px-3.5 py-2 text-xs text-zinc-400"
-              >
-                {summary.text}
-              </div>
-            ))}
           </>
         )}
       </div>
@@ -937,6 +961,7 @@ export function ChatScreen({
 
       {pendingApprovals[0] && (
         <ApprovalCard
+          key={pendingApprovals[0].requestId}
           request={pendingApprovals[0]}
           position={1}
           total={pendingApprovals.length}
