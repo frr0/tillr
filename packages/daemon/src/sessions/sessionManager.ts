@@ -919,10 +919,11 @@ export class SessionManager {
     return { sent: true, queue: this.cloneQueue(session) };
   }
 
-  private async snapshotBeforeTurn(session: ManagedSession, seq: number, token: number): Promise<void> {
+  private async snapshotBeforeTurn(session: ManagedSession, seq: number, token: number, prompt: string): Promise<void> {
     if (!this.checkpointTurnsEnabled) return;
     try {
-      const checkpoint = await this.checkpoints.snapshot(session.cwd, session.checkpointKey, seq);
+      const label = [...prompt.trim()].slice(0, 200).join('') || undefined;
+      const checkpoint = await this.checkpoints.snapshot(session.cwd, session.checkpointKey, seq, label);
       if (!checkpoint) return;
       if (session.turnToken !== token || session.status !== 'running') {
         await this.checkpoints.remove(session.cwd, session.checkpointKey, seq);
@@ -1142,7 +1143,7 @@ export class SessionManager {
     this.pushEvent(session, { type: 'status_change', status: 'running' });
     const userMessageSeq = session.currentTurnStartSeq;
     if (this.checkpointTurnsEnabled) {
-      void this.snapshotBeforeTurn(session, userMessageSeq, turnToken).then(() => {
+      void this.snapshotBeforeTurn(session, userMessageSeq, turnToken, text).then(() => {
         if (session.process === proc && session.status === 'running' && session.turnToken === turnToken) {
           proc.sendUserMessage(text, images);
         } else {

@@ -114,13 +114,14 @@ describe('CheckpointStore', () => {
     );
     try {
       const session = await manager.createSession({ agent: 'claude', cwd });
-      manager.sendMessage(session.sessionId, 'edit a file');
+      const prompt = `  ${'x'.repeat(250)}  `;
+      manager.sendMessage(session.sessionId, prompt);
       await sentPrompt;
       for (let i = 0; i < 50 && (await store.list(cwd, `claude:${session.sessionId}`)).length === 0; i++) {
         await new Promise((resolve) => setTimeout(resolve, 10));
       }
       const checkpoints = await store.list(cwd, `claude:${session.sessionId}`);
-      expect(checkpoints).toMatchObject([{ seq: 1 }]);
+      expect(checkpoints).toMatchObject([{ seq: 1, label: 'x'.repeat(200) }]);
       expect(await git(cwd, 'ls-tree', '-r', '--name-only', checkpoints[0].commit)).not.toContain('agent-change.txt');
       expect(await fs.readFile(path.join(cwd, 'agent-change.txt'), 'utf8')).toBe('created during turn\n');
     } finally {

@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import hljs from 'highlight.js';
@@ -243,6 +243,23 @@ export function MessageBubble({
   const [showThinking, setShowThinking] = useState(false);
   const [copiedReply, setCopiedReply] = useState(false);
   const [showRewindMenu, setShowRewindMenu] = useState(false);
+  const rewindMenuRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!showRewindMenu) return;
+    const closeOnOutsideClick = (event: PointerEvent) => {
+      if (!rewindMenuRef.current?.contains(event.target as Node)) setShowRewindMenu(false);
+    };
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setShowRewindMenu(false);
+    };
+    document.addEventListener('pointerdown', closeOnOutsideClick);
+    window.addEventListener('keydown', closeOnEscape);
+    return () => {
+      document.removeEventListener('pointerdown', closeOnOutsideClick);
+      window.removeEventListener('keydown', closeOnEscape);
+    };
+  }, [showRewindMenu]);
 
   const handleCopyReply = async () => {
     if (!message.text.trim()) return;
@@ -255,7 +272,7 @@ export function MessageBubble({
     return (
       <div className="flex justify-end items-start gap-1.5">
         {checkpoint && onRewind && (
-          <div className="relative shrink-0 pt-1">
+          <div ref={rewindMenuRef} className="relative shrink-0 pt-1">
             <button
               type="button"
               aria-label="Rewind options"
@@ -281,7 +298,7 @@ export function MessageBubble({
                   <span className="block">Rewind to here</span>
                   {checkpoint.filesChanged && (
                     <span className="block mt-0.5 text-[10px] text-zinc-500">
-                      {checkpoint.filesChanged.length} files changed
+                      {checkpoint.filesChanged.length} {checkpoint.filesChanged.length === 1 ? 'file' : 'files'} changed
                     </span>
                   )}
                 </button>

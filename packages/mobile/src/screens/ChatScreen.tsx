@@ -126,6 +126,10 @@ function normalizeUserTextForDedup(text: string): string {
   return text.replace(/\n*\[Attached image:[^\]]*\]/g, '').trim();
 }
 
+function normalizeCheckpointPrompt(text: string): string {
+  return [...text.trim()].slice(0, 200).join('');
+}
+
 function settleRunningToolCalls(
   messages: ChatMessage[],
   finalStatus: 'done' | 'error' = 'done',
@@ -223,11 +227,14 @@ export function ChatScreen({
   const [messageCheckpoints, setMessageCheckpoints] = useState<Record<string, CheckpointListItem>>({});
   const messageSeqRef = useRef(new Map<string, number>());
   const messageForSeqRef = useRef(new Map<number, ChatMessage>());
+  const checkpointRequestSeqRef = useRef(0);
+  const pendingRewindSeqsRef = useRef(new Set<number>());
+  const pendingRewindEventsRef = useRef(new Map<number, boolean>());
+  const processedRewindsRef = useRef(new Map<number, 'event' | 'response'>());
   const [rewindTarget, setRewindTarget] = useState<CheckpointListItem | null>(null);
   const [rewindError, setRewindError] = useState<string | null>(null);
   const [rewinding, setRewinding] = useState(false);
   const [rewindNotices, setRewindNotices] = useState<Record<number, { conversationRewound: boolean; restoredFiles: string[] }>>({});
-  const composerInsertSeqRef = useRef(0);
   const [pendingApprovals, setPendingApprovals] = useState<ApprovalRequest[]>([]);
   const [approvalSummaries, setApprovalSummaries] = useState<ApprovalSummary[]>([]);
   const pendingApprovalsRef = useRef(new Map<string, ApprovalRequest>());
@@ -254,8 +261,10 @@ export function ChatScreen({
     setInterruptedState(value);
   };
   const refreshCheckpoints = async () => {
+    const requestSeq = ++checkpointRequestSeqRef.current;
     try {
       const response = await client.listCheckpoints(sessionId);
+      if (requestSeq !== checkpointRequestSeqRef.current) return;
       const next = [...response.checkpoints].sort((a, b) => a.seq - b.seq);
       checkpointsRef.current = next;
       const mapped: Record<string, CheckpointListItem> = {};
@@ -264,27 +273,29 @@ export function ChatScreen({
         if (checkpoint) mapped[messageId] = checkpoint;
       }
       const historyUsers = initialMessages.filter((message) => message.role === 'user');
-      const available = next.filter((checkpoint) => !Object.values(mapped).some((item) => item.seq === checkpoint.seq));
-      const availableMessages = historyUsers.filter((message) => !mapped[message.id]);
-      for (const checkpoint of available) {
+      const usedSeqs = new Set(Object.values(mapped).map((item) => item.seq));
+      for (const checkpoint of next) {
+        if (usedSeqs.has(checkpoint.seq) || !checkpoint.label) continue;
+        const normalizedLabel = normalizeCheckpointPrompt(checkpoint.label);
         const checkpointTime = Date.parse(checkpoint.createdAt);
         if (!Number.isFinite(checkpointTime)) continue;
-        let nearestIndex = -1;
+        let nearestMessage: ChatMessage | undefined;
         let nearestDistance = Number.POSITIVE_INFINITY;
-        availableMessages.forEach((message, index) => {
+        for (const message of historyUsers) {
+          if (mapped[message.id] || normalizeCheckpointPrompt(message.text) !== normalizedLabel) continue;
           const messageTime = Date.parse(message.createdAt);
           const distance = Math.abs(messageTime - checkpointTime);
           if (Number.isFinite(messageTime) && distance < nearestDistance) {
             nearestDistance = distance;
-            nearestIndex = index;
+            nearestMessage = message;
           }
-        });
-        // History has no stream seq; only attach a checkpoint when timestamps identify a close match.
-        if (nearestIndex === -1 || nearestDistance > 5 * 60 * 1000) continue;
-        const message = availableMessages.splice(nearestIndex, 1)[0];
-        mapped[message.id] = checkpoint;
-        messageSeqRef.current.set(message.id, checkpoint.seq);
-        messageForSeqRef.current.set(checkpoint.seq, message);
+        }
+        // History has no stream seq; require a matching prompt label and a close timestamp.
+        if (!nearestMessage || nearestDistance > 2 * 60 * 1000) continue;
+        mapped[nearestMessage.id] = checkpoint;
+        messageSeqRef.current.set(nearestMessage.id, checkpoint.seq);
+        messageForSeqRef.current.set(checkpoint.seq, nearestMessage);
+        usedSeqs.add(checkpoint.seq);
       }
       setMessageCheckpoints(mapped);
     } catch {
@@ -296,7 +307,13 @@ export function ChatScreen({
     conversationRewound: boolean,
     restoredFiles: string[],
     prompt?: string,
+    source: 'event' | 'response' = 'event',
   ) => {
+    const previousSource = processedRewindsRef.current.get(seq);
+    if (source === 'event' && (pendingRewindSeqsRef.current.has(seq) || previousSource)) return;
+    if (previousSource === 'response' || (previousSource === 'event' && source === 'event')) return;
+    processedRewindsRef.current.set(seq, source);
+
     const checkpoint = checkpointsRef.current.find((item) => item.seq === seq);
     const entry = [...messageSeqRef.current.entries()].find(([, messageSeq]) => messageSeq === seq);
     const message = messageForSeqRef.current.get(seq) ?? (entry ? messagesRef.current.find((item) => item.id === entry[0]) : undefined);
@@ -306,12 +323,14 @@ export function ChatScreen({
         const truncated = messagesRef.current.slice(0, messageIndex);
         messagesRef.current = truncated;
         setMessages(truncated);
+        setApprovalSummaries((previous) => previous.filter((summary) => summary.afterMessageCount <= truncated.length));
       }
-      setDraftInsert({ text: prompt ?? message.text, seq: ++composerInsertSeqRef.current });
+      setDraftInsert((previous) => ({ text: prompt ?? message.text, seq: (previous?.seq ?? 0) + 1 }));
     }
+    const noticeFiles = source === 'response' ? restoredFiles : (checkpoint?.filesChanged ?? restoredFiles);
     setRewindNotices((prev) => ({
       ...prev,
-      [seq]: { conversationRewound, restoredFiles: restoredFiles.length ? restoredFiles : checkpoint?.filesChanged ?? [] },
+      [seq]: { conversationRewound, restoredFiles: noticeFiles },
     }));
     setRewindTarget(null);
     setRewindError(null);
@@ -319,25 +338,45 @@ export function ChatScreen({
   };
   const confirmRewind = async () => {
     if (!rewindTarget || runningRef.current || rewinding) return;
+    const seq = rewindTarget.seq;
+    pendingRewindSeqsRef.current.add(seq);
     setRewinding(true);
     setRewindError(null);
     try {
-      const response = await client.rewindSession(sessionId, rewindTarget.seq);
+      const response = await client.rewindSession(sessionId, seq);
       applyRewind(
-        rewindTarget.seq,
+        seq,
         response.conversationRewound,
         response.restoredFiles,
         response.prompt,
+        'response',
       );
     } catch (error) {
-      const status = (error as Error & { status?: number }).status;
-      setRewindError(status === 409
-        ? "Can't rewind while the agent is working. Wait for the turn to finish."
-        : (error as Error).message || 'Failed to rewind this turn.');
+      const eventRewound = pendingRewindEventsRef.current.get(seq);
+      if (eventRewound !== undefined) {
+        pendingRewindSeqsRef.current.delete(seq);
+        applyRewind(seq, eventRewound, checkpointsRef.current.find((item) => item.seq === seq)?.filesChanged ?? []);
+      } else {
+        const status = (error as Error & { status?: number }).status;
+        setRewindError(status === 409
+          ? "Can't rewind while the agent is working. Wait for the turn to finish."
+          : (error as Error).message || 'Failed to rewind this turn.');
+      }
     } finally {
+      pendingRewindSeqsRef.current.delete(seq);
+      pendingRewindEventsRef.current.delete(seq);
       setRewinding(false);
     }
   };
+  useEffect(() => {
+    if (!rewindTarget || rewinding) return;
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setRewindTarget(null);
+    };
+    window.addEventListener('keydown', closeOnEscape);
+    return () => window.removeEventListener('keydown', closeOnEscape);
+  }, [rewindTarget, rewinding]);
+
   const [resuming, setResuming] = useState(false);
   const resumingRef = useRef(false);
   const conversationIdRef = useRef(conversationId);
@@ -436,6 +475,11 @@ export function ChatScreen({
         }
         if (ev.type === 'user_question') return;
         if (ev.type === 'rewound') {
+          if (pendingRewindSeqsRef.current.has(ev.seq)) {
+            pendingRewindEventsRef.current.set(ev.seq, ev.conversationRewound);
+            return;
+          }
+          if (processedRewindsRef.current.has(ev.seq)) return;
           const checkpoint = checkpointsRef.current.find((item) => item.seq === ev.seq);
           applyRewind(ev.seq, ev.conversationRewound, checkpoint?.filesChanged ?? []);
           return;
@@ -454,42 +498,50 @@ export function ChatScreen({
             images: ev.images,
             createdAt: seqEv.timestamp,
           };
-          messageSeqRef.current.set(userMessage.id, seqEv.seq);
-          messageForSeqRef.current.set(seqEv.seq, userMessage);
-          const checkpoint = checkpointsRef.current.find((item) => item.seq === seqEv.seq);
-          if (checkpoint) setMessageCheckpoints((prev) => ({ ...prev, [userMessage.id]: checkpoint }));
-          setMessages((prev) => {
-            // Dedup against any trailing run of consecutive user messages
-            for (let i = prev.length - 1; i >= 0 && prev[i].role === 'user'; i--) {
-              if (normalizeUserTextForDedup(prev[i].text) === evNorm) {
-                return prev;
-              }
+          const previous = messagesRef.current;
+          let keptMessage = userMessage;
+          let nextMessages = previous;
+          let matchedTrailingUser = false;
+          // Dedup against any trailing run of consecutive user messages.
+          for (let i = previous.length - 1; i >= 0 && previous[i].role === 'user'; i--) {
+            if (normalizeUserTextForDedup(previous[i].text) === evNorm) {
+              keptMessage = previous[i];
+              matchedTrailingUser = true;
+              break;
             }
-            // Mid-turn reopen: history already contains [User(ev.text), Assistant(partial)...]
-            // (one assistant entry per content block). Drop the whole partial assistant tail so
-            // the live WebSocket replay replaces it cleanly.
-            let lastUser = prev.length - 1;
-            while (lastUser >= 0 && prev[lastUser].role === 'assistant') lastUser--;
+          }
+          if (!matchedTrailingUser) {
+            // Mid-turn reopen: history already contains [User(ev.text), Assistant(partial)...].
+            // Drop the partial assistant tail so the live WebSocket replay replaces it cleanly.
+            let lastUser = previous.length - 1;
+            while (lastUser >= 0 && previous[lastUser].role === 'assistant') lastUser--;
             if (
               seqEv.seq === resumeUserSeqRef.current &&
               lastUser >= 0 &&
-              lastUser < prev.length - 1 &&
-              normalizeUserTextForDedup(prev[lastUser].text) === evNorm
+              lastUser < previous.length - 1 &&
+              normalizeUserTextForDedup(previous[lastUser].text) === evNorm
             ) {
-              return prev.slice(0, lastUser + 1);
-            }
-            // Dedup duplicate user_message for the currently running turn without dropping the
-            // active assistant bubble.
-            if (
+              keptMessage = previous[lastUser];
+              nextMessages = previous.slice(0, lastUser + 1);
+            } else if (
+              // A duplicate while running must preserve the active assistant bubble.
               isRunning &&
               lastUser >= 0 &&
-              lastUser < prev.length - 1 &&
-              normalizeUserTextForDedup(prev[lastUser].text) === evNorm
+              lastUser < previous.length - 1 &&
+              normalizeUserTextForDedup(previous[lastUser].text) === evNorm
             ) {
-              return prev;
+              keptMessage = previous[lastUser];
+            } else {
+              nextMessages = [...previous, userMessage];
             }
-            return [...prev, userMessage];
-          });
+          }
+          // The optimistic or historical ID is the one rendered, so associate seq with that ID.
+          messageSeqRef.current.set(keptMessage.id, seqEv.seq);
+          messageForSeqRef.current.set(seqEv.seq, keptMessage);
+          const checkpoint = checkpointsRef.current.find((item) => item.seq === seqEv.seq);
+          if (checkpoint) setMessageCheckpoints((prev) => ({ ...prev, [keptMessage.id]: checkpoint }));
+          messagesRef.current = nextMessages;
+          setMessages(nextMessages);
           return;
         }
         if (ev.type === 'queue_updated') {
@@ -723,17 +775,17 @@ export function ChatScreen({
     const previousInterruption = interruptedRef.current;
     setInterrupted(null);
     autoScrollRef.current = true;
-    const optimisticId = `user-${Date.now()}`;
-    setMessages((prev) => [
-      ...prev,
-      {
-        id: optimisticId,
-        role: 'user',
-        text,
-        images,
-        createdAt: new Date().toISOString(),
-      },
-    ]);
+    const optimisticMessage: ChatMessage = {
+      id: `user-${Date.now()}`,
+      role: 'user',
+      text,
+      images,
+      createdAt: new Date().toISOString(),
+    };
+    const optimisticId = optimisticMessage.id;
+    const optimisticMessages = [...messagesRef.current, optimisticMessage];
+    messagesRef.current = optimisticMessages;
+    setMessages(optimisticMessages);
     try {
       if (images && images.length > 0) {
         await client.sendMessage(sessionId, text, images);
@@ -741,7 +793,9 @@ export function ChatScreen({
         await client.sendMessage(sessionId, text);
       }
     } catch (err) {
-      setMessages((prev) => prev.filter((m) => m.id !== optimisticId));
+      const remainingMessages = messagesRef.current.filter((message) => message.id !== optimisticId);
+      messagesRef.current = remainingMessages;
+      setMessages(remainingMessages);
       setErrorBanner((err as Error).message || 'Failed to send message');
       // No new turn started, so the chat is still cut off.
       if (previousInterruption && !runningRef.current) setInterrupted(previousInterruption);
@@ -1049,7 +1103,7 @@ export function ChatScreen({
                 className="mx-auto w-fit rounded-full border border-violet-400/20 bg-violet-500/10 px-3 py-1.5 text-xs text-violet-200/90"
               >
                 {notice.conversationRewound ? '' : 'Files only · '}
-                ↺ Rewound to turn {seq} · {notice.restoredFiles.length} files restored
+                ↺ Rewound to turn {seq} · {notice.restoredFiles.length} {notice.restoredFiles.length === 1 ? 'file' : 'files'} restored
               </div>
             ))}
             {approvalSummaries
@@ -1072,7 +1126,9 @@ export function ChatScreen({
       </div>
 
       {rewindTarget && (
-        <div className="fixed inset-0 z-[70] flex items-end sm:items-center justify-center bg-black/70 p-3" onClick={() => setRewindTarget(null)}>
+        <div className="fixed inset-0 z-[70] flex items-end sm:items-center justify-center bg-black/70 p-3" onClick={() => {
+          if (!rewinding) setRewindTarget(null);
+        }}>
           <section
             role="dialog"
             aria-modal="true"
@@ -1095,7 +1151,7 @@ export function ChatScreen({
             <p className="mt-1 text-xs text-zinc-500">A safety snapshot is taken first.</p>
             {rewindError && <p role="alert" className="mt-3 text-xs text-amber-200">{rewindError}</p>}
             <div className="mt-5 flex justify-end gap-2">
-              <button type="button" onClick={() => setRewindTarget(null)} className="rounded-lg px-3 py-2 text-xs text-zinc-300 hover:bg-white/[0.06]">Cancel</button>
+              <button type="button" onClick={() => setRewindTarget(null)} disabled={rewinding} className="rounded-lg px-3 py-2 text-xs text-zinc-300 hover:bg-white/[0.06] disabled:opacity-50">Cancel</button>
               <button type="button" onClick={() => void confirmRewind()} disabled={running || rewinding} className="rounded-lg bg-zinc-100 px-4 py-2 text-xs font-semibold text-zinc-900 disabled:opacity-50">
                 {rewinding ? 'Rewinding…' : 'Rewind'}
               </button>
