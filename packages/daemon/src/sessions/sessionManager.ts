@@ -922,7 +922,7 @@ export class SessionManager {
   private async snapshotBeforeTurn(session: ManagedSession, seq: number, token: number, prompt: string): Promise<void> {
     if (!this.checkpointTurnsEnabled) return;
     try {
-      const label = [...prompt.trim()].slice(0, 200).join('') || undefined;
+      const label = [...prompt.trim()].slice(0, MAX_CHECKPOINT_LABEL_LENGTH).join('') || undefined;
       const checkpoint = await this.checkpoints.snapshot(session.cwd, session.checkpointKey, seq, label);
       if (!checkpoint) return;
       if (session.turnToken !== token || session.status !== 'running') {

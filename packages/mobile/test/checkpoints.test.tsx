@@ -56,7 +56,8 @@ function setup(agent: 'agy' | 'claude' = 'claude', rewindImpl = vi.fn().mockReso
     handlers?.onEvent(event);
     await Promise.resolve();
   });
-  return { ...view, client, listCheckpoints, rewindImpl, sendMessage, emit };
+  const emitSync = (event: SequencedEvent) => handlers?.onEvent(event);
+  return { ...view, client, listCheckpoints, rewindImpl, sendMessage, emit, emitSync };
 }
 
 describe('checkpoint rewind UI', () => {
@@ -293,5 +294,35 @@ describe('checkpoint rewind UI', () => {
     await waitFor(() => expect(rewind).toHaveBeenCalled());
     expect(screen.getByText('second prompt')).toBeInTheDocument();
     expect(screen.getByRole('status').textContent).toMatch(/Files only · ↺ Rewound to turn 10/);
+  });
+
+  it('rewinds the same seq twice for files-only agents', async () => {
+    const rewind = vi.fn().mockResolvedValue({
+      restoredFiles: ['src/a.ts'], conversationRewound: false, prompt: 'first prompt', safetyRef: 'safety-ref',
+    });
+    setup('agy', rewind);
+    await screen.findAllByRole('button', { name: /rewind options/i });
+    for (let round = 1; round <= 2; round++) {
+      fireEvent.click(screen.getAllByRole('button', { name: /rewind options/i })[0]);
+      fireEvent.click(screen.getByRole('menuitem', { name: /rewind to here/i }));
+      fireEvent.click(screen.getByRole('button', { name: 'Rewind' }));
+      await waitFor(() => expect(rewind).toHaveBeenCalledTimes(round));
+      await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Rewind to this turn?' })).not.toBeInTheDocument());
+    }
+  });
+
+  it('keeps assistant text when user_message events burst synchronously', async () => {
+    const mock = setup('claude', undefined, [], undefined, []);
+    await waitFor(() => expect(mock.listCheckpoints).toHaveBeenCalled());
+    await act(async () => {
+      const ts = '2026-12-01T10:00:00Z';
+      mock.emitSync({ seq: 1, timestamp: ts, event: { type: 'user_message', text: 'q1' } });
+      mock.emitSync({ seq: 2, timestamp: ts, event: { type: 'text_delta', text: 'answer one' } });
+      mock.emitSync({ seq: 3, timestamp: ts, event: { type: 'turn_complete' } });
+      mock.emitSync({ seq: 4, timestamp: ts, event: { type: 'user_message', text: 'q2' } });
+      await Promise.resolve();
+    });
+    expect(screen.getByText('answer one')).toBeInTheDocument();
+    expect(screen.getByText('q2')).toBeInTheDocument();
   });
 });

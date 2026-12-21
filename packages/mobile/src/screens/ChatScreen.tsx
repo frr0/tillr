@@ -309,10 +309,13 @@ export function ChatScreen({
     prompt?: string,
     source: 'event' | 'response' = 'event',
   ) => {
-    const previousSource = processedRewindsRef.current.get(seq);
-    if (source === 'event' && (pendingRewindSeqsRef.current.has(seq) || previousSource)) return;
-    if (previousSource === 'response' || (previousSource === 'event' && source === 'event')) return;
-    processedRewindsRef.current.set(seq, source);
+    // After an HTTP response, swallow exactly one WS echo of the same rewind.
+    if (source === 'event' && pendingRewindSeqsRef.current.has(seq)) return;
+    if (source === 'event' && processedRewindsRef.current.get(seq) === 'response') {
+      processedRewindsRef.current.delete(seq);
+      return;
+    }
+    if (source === 'response') processedRewindsRef.current.set(seq, 'response');
 
     const checkpoint = checkpointsRef.current.find((item) => item.seq === seq);
     const entry = [...messageSeqRef.current.entries()].find(([, messageSeq]) => messageSeq === seq);
@@ -320,10 +323,13 @@ export function ChatScreen({
     if (conversationRewound && message) {
       const messageIndex = messagesRef.current.findIndex((item) => item.id === message.id);
       if (messageIndex >= 0) {
-        const truncated = messagesRef.current.slice(0, messageIndex);
-        messagesRef.current = truncated;
-        setMessages(truncated);
-        setApprovalSummaries((previous) => previous.filter((summary) => summary.afterMessageCount <= truncated.length));
+        const truncatedLength = messageIndex;
+        const messageId = message.id;
+        setMessages((prev) => {
+          const index = prev.findIndex((item) => item.id === messageId);
+          return index >= 0 ? prev.slice(0, index) : prev;
+        });
+        setApprovalSummaries((previous) => previous.filter((summary) => summary.afterMessageCount <= truncatedLength));
       }
       setDraftInsert((previous) => ({ text: prompt ?? message.text, seq: (previous?.seq ?? 0) + 1 }));
     }
@@ -340,6 +346,7 @@ export function ChatScreen({
     if (!rewindTarget || runningRef.current || rewinding) return;
     const seq = rewindTarget.seq;
     pendingRewindSeqsRef.current.add(seq);
+    processedRewindsRef.current.delete(seq);
     setRewinding(true);
     setRewindError(null);
     try {
@@ -479,7 +486,6 @@ export function ChatScreen({
             pendingRewindEventsRef.current.set(ev.seq, ev.conversationRewound);
             return;
           }
-          if (processedRewindsRef.current.has(ev.seq)) return;
           const checkpoint = checkpointsRef.current.find((item) => item.seq === ev.seq);
           applyRewind(ev.seq, ev.conversationRewound, checkpoint?.filesChanged ?? []);
           return;
@@ -498,50 +504,38 @@ export function ChatScreen({
             images: ev.images,
             createdAt: seqEv.timestamp,
           };
-          const previous = messagesRef.current;
-          let keptMessage = userMessage;
-          let nextMessages = previous;
-          let matchedTrailingUser = false;
-          // Dedup against any trailing run of consecutive user messages.
-          for (let i = previous.length - 1; i >= 0 && previous[i].role === 'user'; i--) {
-            if (normalizeUserTextForDedup(previous[i].text) === evNorm) {
-              keptMessage = previous[i];
-              matchedTrailingUser = true;
-              break;
+          // The kept message always gets the deterministic ID `user-ev-${seq}`, so seq maps stay
+          // correct however the dedup resolves. The updater is pure (safe to re-run).
+          const keptId = userMessage.id;
+          const rename = (message: ChatMessage): ChatMessage => (message.id === keptId ? message : { ...message, id: keptId });
+          setMessages((previous) => {
+            // Dedup against any trailing run of consecutive user messages.
+            for (let i = previous.length - 1; i >= 0 && previous[i].role === 'user'; i--) {
+              if (normalizeUserTextForDedup(previous[i].text) === evNorm) {
+                return previous.map((message, index) => (index === i ? rename(message) : message));
+              }
             }
-          }
-          if (!matchedTrailingUser) {
             // Mid-turn reopen: history already contains [User(ev.text), Assistant(partial)...].
             // Drop the partial assistant tail so the live WebSocket replay replaces it cleanly.
             let lastUser = previous.length - 1;
             while (lastUser >= 0 && previous[lastUser].role === 'assistant') lastUser--;
-            if (
-              seqEv.seq === resumeUserSeqRef.current &&
+            const tailMatches =
               lastUser >= 0 &&
               lastUser < previous.length - 1 &&
-              normalizeUserTextForDedup(previous[lastUser].text) === evNorm
-            ) {
-              keptMessage = previous[lastUser];
-              nextMessages = previous.slice(0, lastUser + 1);
-            } else if (
-              // A duplicate while running must preserve the active assistant bubble.
-              isRunning &&
-              lastUser >= 0 &&
-              lastUser < previous.length - 1 &&
-              normalizeUserTextForDedup(previous[lastUser].text) === evNorm
-            ) {
-              keptMessage = previous[lastUser];
-            } else {
-              nextMessages = [...previous, userMessage];
+              normalizeUserTextForDedup(previous[lastUser].text) === evNorm;
+            if (seqEv.seq === resumeUserSeqRef.current && tailMatches) {
+              return [...previous.slice(0, lastUser), rename(previous[lastUser])];
             }
-          }
-          // The optimistic or historical ID is the one rendered, so associate seq with that ID.
-          messageSeqRef.current.set(keptMessage.id, seqEv.seq);
-          messageForSeqRef.current.set(seqEv.seq, keptMessage);
+            // A duplicate while running must preserve the active assistant bubble.
+            if (isRunning && tailMatches) {
+              return previous.map((message, index) => (index === lastUser ? rename(message) : message));
+            }
+            return [...previous, userMessage];
+          });
+          messageSeqRef.current.set(keptId, seqEv.seq);
+          messageForSeqRef.current.set(seqEv.seq, userMessage);
           const checkpoint = checkpointsRef.current.find((item) => item.seq === seqEv.seq);
-          if (checkpoint) setMessageCheckpoints((prev) => ({ ...prev, [keptMessage.id]: checkpoint }));
-          messagesRef.current = nextMessages;
-          setMessages(nextMessages);
+          if (checkpoint) setMessageCheckpoints((prev) => ({ ...prev, [keptId]: checkpoint }));
           return;
         }
         if (ev.type === 'queue_updated') {
@@ -783,9 +777,7 @@ export function ChatScreen({
       createdAt: new Date().toISOString(),
     };
     const optimisticId = optimisticMessage.id;
-    const optimisticMessages = [...messagesRef.current, optimisticMessage];
-    messagesRef.current = optimisticMessages;
-    setMessages(optimisticMessages);
+    setMessages((prev) => [...prev, optimisticMessage]);
     try {
       if (images && images.length > 0) {
         await client.sendMessage(sessionId, text, images);
@@ -793,9 +785,7 @@ export function ChatScreen({
         await client.sendMessage(sessionId, text);
       }
     } catch (err) {
-      const remainingMessages = messagesRef.current.filter((message) => message.id !== optimisticId);
-      messagesRef.current = remainingMessages;
-      setMessages(remainingMessages);
+      setMessages((prev) => prev.filter((message) => message.id !== optimisticId));
       setErrorBanner((err as Error).message || 'Failed to send message');
       // No new turn started, so the chat is still cut off.
       if (previousInterruption && !runningRef.current) setInterrupted(previousInterruption);
