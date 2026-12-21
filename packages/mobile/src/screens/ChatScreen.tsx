@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useRef, useState } from 'react';
+import { Fragment, useCallback, useEffect, useRef, useState } from 'react';
 import type {
   AgentQuota,
   AgentType,
@@ -108,7 +108,7 @@ interface ChatScreenProps {
   /** Starts an empty chat with the same agent in the same folder. */
   onNewChatHere?: () => Promise<void>;
   /** Continue this chat with the other agent/subscription, passing the handoff prompt. */
-  onHandoff?: (target: AgentType, prompt: string) => Promise<void>;
+  onHandoff?: (target: AgentType, prompt: string, model?: string) => Promise<void>;
 }
 
 interface ApprovalSummary {
@@ -862,12 +862,20 @@ export function ChatScreen({
     setHandoffContext(context);
     setHandoffOpen(true);
   };
-  const confirmHandoff = async (target: AgentType, nextRequest: string) => {
+  const listHandoffModels = useCallback(
+    (target: AgentType) => client.listModels(target),
+    [client],
+  );
+  const confirmHandoff = async (target: AgentType, nextRequest: string, model?: string) => {
     if (!onHandoff || handoffBusy) return;
     setHandoffBusy(true);
     setErrorBanner(null);
     try {
-      await onHandoff(target, buildHandoffPrompt(agent, cwd ?? projectName, handoffContext, nextRequest));
+      await onHandoff(
+        target,
+        buildHandoffPrompt(agent, cwd ?? projectName, handoffContext, nextRequest),
+        model,
+      );
       setHandoffOpen(false);
     } catch (err) {
       setHandoffOpen(false);
@@ -1411,6 +1419,7 @@ export function ChatScreen({
         context={handoffContext}
         busy={handoffBusy}
         onConfirm={confirmHandoff}
+        onListModels={listHandoffModels}
       />
 
       {showTerminal && (
