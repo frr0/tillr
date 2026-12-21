@@ -145,7 +145,26 @@ export type StreamEventPayload =
   | { type: 'turn_interrupted'; reason: TurnInterruption['reason']; at: string }
   | { type: 'queue_updated'; queue: QueuedMessage[] }
   /** Full list, replacing the previous one. An empty list clears it. */
-  | { type: 'subagents_updated'; subagents: SubagentInfo[] };
+  | { type: 'subagents_updated'; subagents: SubagentInfo[] }
+  /** The agent asked Helm (via the `helm` MCP server) for approval before an action. */
+  | { type: 'approval_requested'; requestId: string; action: string; details?: string }
+  /** The agent asked the user a question via the `helm` MCP server. */
+  | { type: 'user_question'; requestId: string; question: string; options?: string[] }
+  /** An approval/question request ended. `answer` is set for 'answered', `reason` optionally for others. */
+  | {
+      type: 'mcp_request_resolved';
+      requestId: string;
+      outcome: McpRequestOutcome;
+      answer?: string;
+      reason?: string;
+    };
+
+export type McpRequestOutcome = 'approved' | 'denied' | 'answered' | 'timeout' | 'cancelled';
+
+/** Body of `POST /api/sessions/:id/mcp-requests/:requestId`. */
+export type ResolveMcpRequestBody =
+  | { decision: 'approve' | 'deny'; reason?: string }
+  | { answer: string };
 
 /** Canonical payload of the harness event log. Live WS frames carry the same payload. */
 export type HarnessEventPayload = StreamEventPayload;

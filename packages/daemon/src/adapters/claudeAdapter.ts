@@ -3,6 +3,7 @@ import {
   CLAUDE_AI_CONNECTORS_ID,
   writeSessionMcpOverride,
 } from '../extensions.js';
+import { helmMcpConfigPath, writeHelmMcpConfig } from '../helmMcp/config.js';
 import { spawnStreamJsonProcess } from './streamJsonProcess.js';
 import type { AgentAdapter, AgentProcess, SpawnOptions } from './types.js';
 
@@ -58,10 +59,18 @@ export class ClaudeAdapter implements AgentAdapter {
         }
       }
     }
+    if (opts.helmMcp) {
+      // Injected regardless of safeMode/enabledMcps; --allowedTools keeps -p mode from denying the tools.
+      args.push('--mcp-config', helmMcpConfigPath(opts.helmMcp.sessionId));
+      args.push('--allowedTools', 'mcp__helm');
+    }
     return args;
   }
 
   spawn(opts: SpawnOptions): AgentProcess {
+    if (opts.helmMcp) {
+      writeHelmMcpConfig(opts.helmMcp.sessionId, opts.helmMcp.url, opts.helmMcp.token);
+    }
     return spawnStreamJsonProcess(
       opts.binary ?? 'claude',
       this.buildArgs(opts),

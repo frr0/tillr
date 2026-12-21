@@ -1,0 +1,242 @@
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import type { StreamEventPayload } from '@shellgui/shared';
+import { HelmMcpHost } from '../src/helmMcp/host.js';
+import { helmMcpConfigPath, writeHelmMcpConfig } from '../src/helmMcp/config.js';
+import { ClaudeAdapter } from '../src/adapters/claudeAdapter.js';
+import { SessionManager } from '../src/sessions/sessionManager.js';
+import { SystemMonitor } from '../src/systemMonitor.js';
+import { buildServer } from '../src/server.js';
+
+interface Ctx {
+  host: HelmMcpHost;
+  events: Array<{ sessionId: string; event: StreamEventPayload }>;
+}
+
+async function connect(url: string, token: string): Promise<Client> {
+  const client = new Client({ name: 'test', version: '0' });
+  await client.connect(
+    new StreamableHTTPClientTransport(new URL(url), {
+      requestInit: { headers: { Authorization: `Bearer ${token}` } },
+    }),
+  );
+  return client;
+}
+
+const text = (r: unknown) => (r as { content: Array<{ text: string }> }).content[0].text;
+
+async function waitFor<T>(fn: () => T | undefined): Promise<T> {
+  for (let i = 0; i < 200; i++) {
+    const v = fn();
+    if (v !== undefined) return v;
+    await new Promise((r) => setTimeout(r, 10));
+  }
+  throw new Error('timed out');
+}
+
+describe('HelmMcpHost', () => {
+  let c: Ctx;
+  let timeoutMs = 10 * 60 * 1000;
+
+  beforeEach(async () => {
+    timeoutMs = 10 * 60 * 1000;
+    const events: Ctx['events'] = [];
+    const host = new HelmMcpHost({
+      emit: (sessionId, event) => events.push({ sessionId, event }),
+      requestTimeoutMs: timeoutMs,
+    });
+    await host.start();
+    c = { host, events };
+  });
+  afterEach(async () => {
+    await c.host.close();
+  });
+
+  const find = (type: string) => c.events.find((e) => e.event.type === type)?.event as never as Record<string, unknown>;
+
+  it('rejects missing, wrong and unregistered tokens with 401', async () => {
+    const { url, token } = c.host.registerSession('s1');
+    expect(url).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/mcp$/);
+    const post = (auth?: string) =>
+      fetch(url, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          accept: 'application/json, text/event-stream',
+          ...(auth ? { authorization: auth } : {}),
+        },
+        body: '{}',
+      });
+    expect((await post()).status).toBe(401);
+    expect((await post('Bearer nope')).status).toBe(401);
+    expect((await post(`Bearer ${token}`)).status).not.toBe(401);
+    c.host.unregisterSession('s1');
+    expect((await post(`Bearer ${token}`)).status).toBe(401);
+  });
+
+  it('lists the four tools', async () => {
+    const { url, token } = c.host.registerSession('s1');
+    const client = await connect(url, token);
+    const tools = (await client.listTools()).tools.map((t) => t.name).sort();
+    expect(tools).toEqual(['ask_user', 'checkpoint', 'delegate', 'request_approval']);
+    const cp = await client.callTool({ name: 'checkpoint', arguments: {} });
+    expect(cp.isError).toBe(true);
+    expect(text(cp)).toContain('phase 3');
+    const dg = await client.callTool({ name: 'delegate', arguments: { agent: 'a', task: 't' } });
+    expect(text(dg)).toContain('phase 6');
+    await client.close();
+  });
+
+  it('round-trips request_approval through the registry', async () => {
+    const { url, token } = c.host.registerSession('s1');
+    const client = await connect(url, token);
+    const call = client.callTool({ name: 'request_approval', arguments: { action: 'rm -rf x', details: 'd' } });
+    const req = await waitFor(() => find('approval_requested'));
+    expect(req).toMatchObject({ action: 'rm -rf x', details: 'd' });
+    expect(c.events[0].sessionId).toBe('s1');
+    expect(c.host.registry.resolve('other', req.requestId as string, { outcome: 'approved' })).toBe(false);
+    expect(c.host.registry.resolve('s1', req.requestId as string, { outcome: 'approved' })).toBe(true);
+    expect(text(await call)).toBe('approved');
+    expect(find('mcp_request_resolved')).toMatchObject({ outcome: 'approved' });
+    expect(c.host.registry.resolve('s1', req.requestId as string, { outcome: 'denied' })).toBe(false);
+    await client.close();
+  });
+
+  it('returns the denial reason', async () => {
+    const { url, token } = c.host.registerSession('s1');
+    const client = await connect(url, token);
+    const call = client.callTool({ name: 'request_approval', arguments: { action: 'x' } });
+    const req = await waitFor(() => find('approval_requested'));
+    c.host.registry.resolve('s1', req.requestId as string, { outcome: 'denied', reason: 'too risky' });
+    expect(text(await call)).toBe('denied: too risky');
+    await client.close();
+  });
+
+  it('round-trips ask_user', async () => {
+    const { url, token } = c.host.registerSession('s1');
+    const client = await connect(url, token);
+    const call = client.callTool({ name: 'ask_user', arguments: { question: 'Which?', options: ['a', 'b'] } });
+    const req = await waitFor(() => find('user_question'));
+    expect(req).toMatchObject({ question: 'Which?', options: ['a', 'b'] });
+    c.host.registry.resolve('s1', req.requestId as string, { outcome: 'answered', answer: 'b' });
+    expect(text(await call)).toBe('b');
+    expect(find('mcp_request_resolved')).toMatchObject({ outcome: 'answered', answer: 'b' });
+    await client.close();
+  });
+
+  it('times out (approval denied, question error)', async () => {
+    await c.host.close();
+    const events: Ctx['events'] = [];
+    const host = new HelmMcpHost({ emit: (s, e) => events.push({ sessionId: s, event: e }), requestTimeoutMs: 50 });
+    await host.start();
+    c = { host, events };
+    const { url, token } = host.registerSession('s1');
+    const client = await connect(url, token);
+    expect(text(await client.callTool({ name: 'request_approval', arguments: { action: 'x' } }))).toBe(
+      'denied: timeout',
+    );
+    const q = await client.callTool({ name: 'ask_user', arguments: { question: 'q' } });
+    expect(q.isError).toBe(true);
+    expect(text(q)).toBe('no answer (timeout)');
+    expect(events.filter((e) => e.event.type === 'mcp_request_resolved')).toHaveLength(2);
+    await client.close();
+  });
+
+  it('cancels pending requests on unregister', async () => {
+    const { url, token } = c.host.registerSession('s1');
+    const client = await connect(url, token);
+    const call = client.callTool({ name: 'ask_user', arguments: { question: 'q' } });
+    await waitFor(() => find('user_question'));
+    c.host.unregisterSession('s1');
+    const r = await call;
+    expect(r.isError).toBe(true);
+    expect(find('mcp_request_resolved')).toMatchObject({ outcome: 'cancelled' });
+    await client.close();
+  });
+});
+
+describe('REST /api/sessions/:id/mcp-requests/:requestId', () => {
+  let tmp: string;
+  let host: HelmMcpHost;
+  let app: ReturnType<typeof buildServer>;
+  const token = 'tok-1234';
+  const headers = { authorization: `Bearer ${token}` };
+
+  beforeEach(async () => {
+    tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'shellgui-helm-'));
+    host = new HelmMcpHost({ emit: () => {} });
+    app = buildServer({
+      config: { host: '127.0.0.1', port: 0, authToken: token, projectsRoot: tmp },
+      configPath: path.join(tmp, 'config.json'),
+      sessionManager: new SessionManager({} as never),
+      systemMonitor: new SystemMonitor({ statePath: path.join(tmp, 'energy.json') }),
+      helmMcp: host,
+    });
+  });
+  afterEach(async () => {
+    await app.close();
+    await fs.rm(tmp, { recursive: true, force: true });
+  });
+
+  const post = (id: string, rid: string, payload: unknown) =>
+    app.inject({ method: 'POST', url: `/api/sessions/${id}/mcp-requests/${rid}`, headers, payload: payload as never });
+
+  it('resolves approvals and answers, with 400/404 handling', async () => {
+    const approval = host.registry.create('s1', 'r1', 'approval', 60_000);
+    const question = host.registry.create('s1', 'r2', 'question', 60_000);
+    expect((await post('s1', 'r1', { bogus: 1 })).statusCode).toBe(400);
+    expect((await post('s1', 'r1', { decision: 'maybe' })).statusCode).toBe(400);
+    expect((await post('s1', 'r1', { answer: 'x' })).statusCode).toBe(400);
+    expect((await post('s1', 'nope', { decision: 'approve' })).statusCode).toBe(404);
+    expect((await post('s2', 'r1', { decision: 'approve' })).statusCode).toBe(404);
+    const ok = await post('s1', 'r1', { decision: 'deny', reason: 'no' });
+    expect(ok.statusCode).toBe(200);
+    expect(ok.json()).toEqual({ ok: true });
+    expect(await approval).toEqual({ outcome: 'denied', reason: 'no' });
+    expect((await post('s1', 'r1', { decision: 'approve' })).statusCode).toBe(404);
+    expect((await post('s1', 'r2', { answer: 'yes' })).statusCode).toBe(200);
+    expect(await question).toEqual({ outcome: 'answered', answer: 'yes' });
+  });
+});
+
+describe('ClaudeAdapter helm MCP injection', () => {
+  const helmMcp = { sessionId: 'sess-1', url: 'http://127.0.0.1:1/mcp', token: 'abc' };
+
+  it('adds the config and allowedTools only when helmMcp is set', () => {
+    const adapter = new ClaudeAdapter();
+    const base = adapter.buildArgs({ cwd: '/x' });
+    expect(base).not.toContain('--allowedTools');
+    const args = adapter.buildArgs({ cwd: '/x', helmMcp });
+    expect(args.slice(0, base.length)).toEqual(base);
+    expect(args.slice(base.length)).toEqual([
+      '--mcp-config',
+      helmMcpConfigPath('sess-1'),
+      '--allowedTools',
+      'mcp__helm',
+    ]);
+  });
+
+  it('is kept with strict-mcp-config and safe mode', () => {
+    const adapter = new ClaudeAdapter();
+    const strict = adapter.buildArgs({ cwd: '/x', enabledMcps: [], helmMcp });
+    expect(strict).toContain('--strict-mcp-config');
+    expect(strict).toContain('mcp__helm');
+    expect(adapter.buildArgs({ cwd: '/x', safeMode: true, helmMcp })).toContain(helmMcpConfigPath('sess-1'));
+  });
+
+  it('writes a 0600 config file', async () => {
+    const file = writeHelmMcpConfig('sess-test-cfg', helmMcp.url, helmMcp.token);
+    try {
+      expect((await fs.stat(file)).mode & 0o777).toBe(0o600);
+      expect(JSON.parse(await fs.readFile(file, 'utf8'))).toEqual({
+        mcpServers: { helm: { type: 'http', url: helmMcp.url, headers: { Authorization: 'Bearer abc' } } },
+      });
+    } finally {
+      await fs.rm(file, { force: true });
+    }
+  });
+});

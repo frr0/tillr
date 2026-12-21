@@ -12,6 +12,7 @@ import { TurnStore } from './turnStore.js';
 import { HarnessEventLog } from './harnessLog.js';
 import { HelmChatRegistry } from './helmChats.js';
 import { SessionManager } from './sessions/sessionManager.js';
+import { HelmMcpHost } from './helmMcp/host.js';
 import { SystemMonitor } from './systemMonitor.js';
 import { buildServer } from './server.js';
 
@@ -27,6 +28,16 @@ async function main() {
     createDefaultModelFetchers((agent) => buildProviderEnv(agent, config)),
   );
   const harnessLog = new HarnessEventLog();
+  let helmMcp: HelmMcpHost | undefined = new HelmMcpHost({
+    emit: (sessionId, event) => sessionManager.emitSessionEvent(sessionId, event),
+  });
+  try {
+    await helmMcp.start();
+    console.log(`Helm MCP server on ${helmMcp.url}`);
+  } catch (err) {
+    console.warn('Helm MCP server unavailable, continuing without it:', (err as Error).message);
+    helmMcp = undefined;
+  }
   const sessionManager = new SessionManager(
     {
       agy: new AgyAdapter(() => buildProviderEnv('agy', config)),
@@ -44,13 +55,14 @@ async function main() {
       turnStore: new TurnStore(),
       harnessLog,
       helmChats: new HelmChatRegistry(),
+      helmMcp,
     },
   );
 
   const systemMonitor = new SystemMonitor();
   systemMonitor.start();
 
-  const server = buildServer({ config, configPath, sessionManager, systemMonitor, modelService, harnessLog });
+  const server = buildServer({ config, configPath, sessionManager, systemMonitor, modelService, harnessLog, helmMcp });
   await server.listen({ host: config.host, port: config.port });
 
   console.log(`ShellGUI daemon listening on http://${config.host}:${config.port}`);
@@ -68,6 +80,7 @@ async function main() {
 
   const shutdown = async () => {
     await server.close();
+    await helmMcp?.close();
     await harnessLog.flush();
     process.exit(0);
   };
