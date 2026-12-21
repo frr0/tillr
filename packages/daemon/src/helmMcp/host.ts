@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import http from 'node:http';
 import os from 'node:os';
@@ -13,6 +14,19 @@ import { PendingRequestRegistry, type McpResolution } from './requestRegistry.js
 import { removeHelmMcpConfig } from './config.js';
 
 export const HELM_MCP_TIMEOUT_MS = 10 * 60 * 1000;
+
+/** Resolves a named git remote to its URL so network rules can match `git push origin`. */
+function resolveGitRemote(remote: string, cwd: string): string | undefined {
+  try {
+    return execFileSync('git', ['-C', cwd, 'remote', 'get-url', '--', remote], {
+      encoding: 'utf8',
+      timeout: 2000,
+      stdio: ['ignore', 'pipe', 'ignore'],
+    }).trim() || undefined;
+  } catch {
+    return undefined;
+  }
+}
 
 export interface HelmMcpHostOptions {
   /** Pushes an event into a session (logged and broadcast). */
@@ -178,7 +192,7 @@ export class HelmMcpHost {
     const policy = this.policies.get(sessionId) ?? DEFAULT_PERMISSION_POLICY;
     const workspace = this.workspaces.get(sessionId) ?? cwd ?? process.cwd();
     const home = os.homedir();
-    const call = normalizeClaudeCall(toolName, input, cwd ?? workspace, home);
+    const call = normalizeClaudeCall(toolName, input, cwd ?? workspace, home, { resolveGitRemote });
     return evaluate(policy, call, { workspace, home, sessionId }, this.grants);
   }
 
