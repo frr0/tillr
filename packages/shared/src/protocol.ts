@@ -147,6 +147,27 @@ export type StreamEventPayload =
   /** Full list, replacing the previous one. An empty list clears it. */
   | { type: 'subagents_updated'; subagents: SubagentInfo[] };
 
+/** Canonical payload of the harness event log. Live WS frames carry the same payload. */
+export type HarnessEventPayload = StreamEventPayload;
+
+/**
+ * One record of the canonical append-only per-conversation event log. Live WS frames
+ * (`SequencedEvent`) carry the same payload; clients render only this payload type.
+ */
+export interface HarnessEvent {
+  v: 1;
+  /** UUID of this record. */
+  id: string;
+  /** Per-conversation, monotonic across daemon restarts, starting at 1. */
+  seq: number;
+  /** Epoch milliseconds. */
+  ts: number;
+  agent: AgentType;
+  conversationId: string;
+  sessionId: string;
+  event: HarnessEventPayload;
+}
+
 export interface SequencedEvent {
   seq: number;
   timestamp: string;

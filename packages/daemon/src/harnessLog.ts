@@ -1,0 +1,136 @@
+import { randomUUID } from 'node:crypto';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import type { AgentType, HarnessEvent, HarnessEventPayload } from '@shellgui/shared';
+import { isAgentType } from './agents.js';
+
+export function defaultHarnessLogDir(): string {
+  return path.join(os.homedir(), '.config', 'shellgui', 'events');
+}
+
+const SAFE_ID = /^[A-Za-z0-9._-]+$/;
+
+function isSafeId(id: string): boolean {
+  return SAFE_ID.test(id) && id !== '.' && id !== '..';
+}
+
+function parseLine(line: string): HarnessEvent | null {
+  try {
+    const r = JSON.parse(line) as Partial<HarnessEvent> | null;
+    if (!r || r.v !== 1 || typeof r.seq !== 'number' || !r.event) return null;
+    return r as HarnessEvent;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Canonical append-only event log: one JSONL file per conversation under
+ * `<root>/<agent>/<id>.jsonl`. Raw events are stored un-coalesced.
+ */
+export class HarnessEventLog {
+  private readonly nextSeq = new Map<string, number>();
+  private readonly queues = new Map<string, Promise<unknown>>();
+
+  constructor(private readonly root: string = defaultHarnessLogDir()) {}
+
+  private filePath(agent: string, conversationId: string): string {
+    if (!isAgentType(agent)) throw new Error(`Invalid agent: ${agent}`);
+    if (!isSafeId(conversationId)) throw new Error(`Invalid conversation id: ${conversationId}`);
+    return path.join(this.root, agent, `${conversationId}.jsonl`);
+  }
+
+  private enqueue<T>(file: string, task: () => Promise<T>): Promise<T> {
+    const run = (this.queues.get(file) ?? Promise.resolve()).then(task);
+    this.queues.set(file, run.catch(() => {}));
+    return run;
+  }
+
+  private async readFile(file: string): Promise<HarnessEvent[]> {
+    let raw: string;
+    try {
+      raw = await fs.readFile(file, 'utf8');
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === 'ENOENT') return [];
+      throw err;
+    }
+    return raw
+      .split('\n')
+      .filter((l) => l.trim())
+      .map(parseLine)
+      .filter((e): e is HarnessEvent => e !== null);
+  }
+
+  /** Fire-and-forget: never throws, failures are logged. Use `flush()` to wait for the write. */
+  append(
+    agent: AgentType,
+    conversationId: string,
+    sessionId: string,
+    event: HarnessEventPayload,
+  ): void {
+    let file: string;
+    try {
+      file = this.filePath(agent, conversationId);
+    } catch (err) {
+      console.warn(`[harness-log] skipped event: ${(err as Error).message}`);
+      return;
+    }
+    const ts = Date.now();
+    const id = randomUUID();
+    void this.enqueue(file, async () => {
+      let seq = this.nextSeq.get(file);
+      if (seq === undefined) {
+        const events = await this.readFile(file);
+        seq = (events.length ? events[events.length - 1].seq : 0) + 1;
+      }
+      const record: HarnessEvent = { v: 1, id, seq, ts, agent, conversationId, sessionId, event };
+      await fs.mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
+      await fs.appendFile(file, JSON.stringify(record) + '\n', { mode: 0o600 });
+      this.nextSeq.set(file, seq + 1);
+    }).catch((err) => {
+      this.nextSeq.delete(file);
+      console.warn(`[harness-log] append failed for ${agent}/${conversationId}:`, err);
+    });
+  }
+
+  async flush(): Promise<void> {
+    while (this.queues.size) {
+      const pending = [...this.queues.values()];
+      await Promise.all(pending);
+      for (const [k, v] of this.queues) if (pending.includes(v)) this.queues.delete(k);
+    }
+  }
+
+  async read(
+    agent: AgentType,
+    conversationId: string,
+    opts: { sinceSeq?: number; limit?: number } = {},
+  ): Promise<HarnessEvent[]> {
+    const file = this.filePath(agent, conversationId);
+    await this.queues.get(file);
+    let events = await this.readFile(file);
+    if (opts.sinceSeq !== undefined) events = events.filter((e) => e.seq > opts.sinceSeq!);
+    if (opts.limit !== undefined) events = events.slice(0, opts.limit);
+    return events;
+  }
+
+  /** Copies events with seq <= upToSeq into a new conversation log. Fails if the target exists. */
+  async fork(
+    agent: AgentType,
+    srcConversationId: string,
+    upToSeq: number,
+    dstConversationId: string,
+  ): Promise<void> {
+    const dst = this.filePath(agent, dstConversationId);
+    const events = (await this.read(agent, srcConversationId)).filter((e) => e.seq <= upToSeq);
+    await this.enqueue(dst, async () => {
+      await fs.mkdir(path.dirname(dst), { recursive: true, mode: 0o700 });
+      const body = events
+        .map((e) => JSON.stringify({ ...e, conversationId: dstConversationId }) + '\n')
+        .join('');
+      await fs.writeFile(dst, body, { mode: 0o600, flag: 'wx' });
+      this.nextSeq.delete(dst);
+    });
+  }
+}

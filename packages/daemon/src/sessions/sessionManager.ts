@@ -22,6 +22,9 @@ import type { ChromeChatStore } from '../chromeChats.js';
 import type { HelmChatRegistry } from '../helmChats.js';
 import { validateProjectCwd } from '../projects.js';
 import type { TurnStore } from '../turnStore.js';
+import type { HarnessEventLog } from '../harnessLog.js';
+
+const MAX_PENDING_LOG_EVENTS = 5000;
 
 export interface SessionEventContext {
   sessionId: string;
@@ -88,6 +91,8 @@ export interface SessionManagerOptions {
   chromeStore?: Pick<ChromeChatStore, 'has' | 'set'>;
   /** Optional: remembers turns in flight, so a daemon restart can report them as interrupted. */
   turnStore?: Pick<TurnStore, 'list' | 'update'>;
+  /** Optional: canonical append-only event log, one file per conversation. */
+  harnessLog?: Pick<HarnessEventLog, 'append'>;
   /** Optional: remembers the conversations Helm started or resumed, to tell them from automated ones. */
   helmChats?: Pick<HelmChatRegistry, 'add' | 'snapshot'>;
 }
@@ -131,6 +136,9 @@ export class SessionManager {
   private readonly eventHooks = new Set<SessionEventHook>();
   private readonly chromeStore?: Pick<ChromeChatStore, 'has' | 'set'>;
   private readonly turnStore?: Pick<TurnStore, 'list' | 'update'>;
+  private readonly harnessLog?: Pick<HarnessEventLog, 'append'>;
+  /** Events seen before the conversation id is known, per session, logged once it is. */
+  private readonly pendingLog = new WeakMap<ManagedSession, StreamEventPayload[]>();
   /** Interrupted turns by agent + conversation id, until a new turn starts. */
   private readonly interruptions = new Map<string, TurnInterruption>();
   private readonly storeReady: Promise<void>;
@@ -151,6 +159,7 @@ export class SessionManager {
     this.maxRunningProcesses = options.maxRunningProcesses ?? 10;
     this.chromeStore = options.chromeStore;
     this.turnStore = options.turnStore;
+    this.harnessLog = options.harnessLog;
     this.storeReady = this.loadTurnStore();
     this.helmChats = options.helmChats;
     this.pruneTimer = setInterval(() => this.pruneIdleSessions(), 10 * 60 * 1000);
@@ -512,7 +521,31 @@ export class SessionManager {
     if (drop > 0) events.splice(0, drop);
   }
 
+  private logHarnessEvent(session: ManagedSession, event: StreamEventPayload): void {
+    if (!this.harnessLog) return;
+    const id = session.conversationId;
+    let pending = this.pendingLog.get(session);
+    if (!id) {
+      if (!pending) {
+        pending = [];
+        this.pendingLog.set(session, pending);
+      }
+      pending.push(event);
+      if (pending.length > MAX_PENDING_LOG_EVENTS) {
+        pending.shift();
+        console.warn(`[harness-log] ${session.sessionId}: pending buffer full, dropping oldest event`);
+      }
+      return;
+    }
+    if (pending) {
+      this.pendingLog.delete(session);
+      for (const ev of pending) this.harnessLog.append(session.agent, id, session.sessionId, ev);
+    }
+    this.harnessLog.append(session.agent, id, session.sessionId, event);
+  }
+
   private pushEvent(session: ManagedSession, event: StreamEventPayload): void {
+    this.logHarnessEvent(session, event);
     session.lastActivityAt = Date.now();
     if (event.type === 'text_delta') {
       session.lastAssistantText += event.text;

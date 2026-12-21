@@ -9,6 +9,7 @@ import { createDefaultModelFetchers, ModelService } from './models.js';
 import { buildProviderEnv } from './providerKeys.js';
 import { ChromeChatStore } from './chromeChats.js';
 import { TurnStore } from './turnStore.js';
+import { HarnessEventLog } from './harnessLog.js';
 import { HelmChatRegistry } from './helmChats.js';
 import { SessionManager } from './sessions/sessionManager.js';
 import { SystemMonitor } from './systemMonitor.js';
@@ -25,6 +26,7 @@ async function main() {
   const modelService = new ModelService(
     createDefaultModelFetchers((agent) => buildProviderEnv(agent, config)),
   );
+  const harnessLog = new HarnessEventLog();
   const sessionManager = new SessionManager(
     {
       agy: new AgyAdapter(() => buildProviderEnv('agy', config)),
@@ -40,6 +42,7 @@ async function main() {
       generalDir: config.generalDir,
       chromeStore: new ChromeChatStore(),
       turnStore: new TurnStore(),
+      harnessLog,
       helmChats: new HelmChatRegistry(),
     },
   );
@@ -47,7 +50,7 @@ async function main() {
   const systemMonitor = new SystemMonitor();
   systemMonitor.start();
 
-  const server = buildServer({ config, configPath, sessionManager, systemMonitor, modelService });
+  const server = buildServer({ config, configPath, sessionManager, systemMonitor, modelService, harnessLog });
   await server.listen({ host: config.host, port: config.port });
 
   console.log(`ShellGUI daemon listening on http://${config.host}:${config.port}`);
@@ -65,6 +68,7 @@ async function main() {
 
   const shutdown = async () => {
     await server.close();
+    await harnessLog.flush();
     process.exit(0);
   };
   process.on('SIGINT', shutdown);
