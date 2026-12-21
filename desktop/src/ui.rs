@@ -7290,8 +7290,14 @@ fn draw_modals(app: &mut HelmApp, ctx: &egui::Context) {
             }
         }
         Modal::Handoff(mut handoff) => {
-            let mut close = backdrop_clicked || ctx.input(|i| i.key_pressed(Key::Escape));
+            let esc = ctx.input(|i| i.key_pressed(Key::Escape));
+            // Esc first collapses the inline model list, then closes the modal.
+            let mut close = backdrop_clicked || (esc && !handoff.model_open);
+            if esc && handoff.model_open {
+                handoff.model_open = false;
+            }
             let mut confirm = false;
+            let mut chosen_target: Option<AgentType> = None;
             let handoff_w = (ctx.screen_rect().width() - 32.0).clamp(300.0, 500.0);
 
             egui::Window::new("handoff_modal")
@@ -7399,7 +7405,7 @@ fn draw_modals(app: &mut HelmApp, ctx: &egui::Context) {
                                     ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                                 }
                                 if resp.clicked() {
-                                    handoff.choose(target);
+                                    chosen_target = Some(target);
                                 }
                                 ui.add_space(6.0);
                             }
@@ -7527,6 +7533,156 @@ fn draw_modals(app: &mut HelmApp, ctx: &egui::Context) {
                                 if focused { theme::ACCENT } else { theme::BORDER },
                             );
                             prep.end(ui);
+                            ui.add_space(12.0);
+
+                            ui.label(
+                                RichText::new("Model")
+                                    .size(11.0)
+                                    .strong()
+                                    .color(theme::TEXT_MUTED),
+                            );
+                            ui.add_space(5.0);
+                            let model_label = handoff.model_label(&app.launch_opts, target);
+                            let toggle = ui.add(
+                                egui::Button::new(
+                                    RichText::new(format!(
+                                        "{model_label}  {}",
+                                        if handoff.model_open { "▴" } else { "▾" }
+                                    ))
+                                    .size(12.0)
+                                    .color(theme::TEXT_PRIMARY),
+                                )
+                                .fill(theme::BG_BASE)
+                                .stroke(Stroke::new(
+                                    1.0_f32,
+                                    if handoff.model_open {
+                                        theme::ACCENT
+                                    } else {
+                                        theme::BORDER
+                                    },
+                                ))
+                                .corner_radius(CornerRadius::same(theme::RADIUS_BOX))
+                                .min_size(vec2(ui.available_width(), 30.0)),
+                            );
+                            if toggle.hovered() {
+                                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                            }
+                            if toggle.clicked() {
+                                handoff.model_open = !handoff.model_open;
+                            }
+                            if handoff.models_loading {
+                                ui.add_space(3.0);
+                                ui.label(
+                                    RichText::new("Loading models…")
+                                        .size(11.0)
+                                        .color(theme::TEXT_DIM),
+                                );
+                            }
+                            if let Some(ref err) = handoff.models_error {
+                                ui.add_space(3.0);
+                                ui.label(
+                                    RichText::new(format!("Could not load models: {err}"))
+                                        .size(11.0)
+                                        .color(theme::AMBER),
+                                );
+                            }
+                            if handoff.model_open {
+                                ui.add_space(5.0);
+                                ui.add(
+                                    TextEdit::singleline(&mut handoff.model_filter)
+                                        .id_salt("handoff_model_filter")
+                                        .desired_width(f32::INFINITY)
+                                        .hint_text(
+                                            RichText::new("Filter models…")
+                                                .color(theme::TEXT_DIM),
+                                        ),
+                                );
+                                ui.add_space(4.0);
+                                let needle = handoff.model_filter.trim().to_lowercase();
+                                let current_value = match &handoff.model_choice {
+                                    Some(Some(opt)) => Some(opt.value.clone()),
+                                    Some(None) => None,
+                                    None => {
+                                        app.launch_opts.model_for(target).map(str::to_string)
+                                    }
+                                };
+                                let mut picked: Option<Option<ModelOption>> = None;
+                                egui::Frame::new()
+                                    .fill(theme::BG_BASE)
+                                    .stroke(Stroke::new(1.0_f32, theme::BORDER))
+                                    .corner_radius(CornerRadius::same(theme::RADIUS_BOX))
+                                    .inner_margin(Margin::symmetric(6, 6))
+                                    .show(ui, |ui| {
+                                        ui.set_width(ui.available_width());
+                                        ScrollArea::vertical()
+                                            .id_salt("handoff_model_list")
+                                            .max_height(140.0)
+                                            .auto_shrink([false, true])
+                                            .show(ui, |ui| {
+                                                ui.set_width(ui.available_width());
+                                                let rows = std::iter::once(None).chain(
+                                                    handoff
+                                                        .models
+                                                        .iter()
+                                                        .filter(|m| {
+                                                            needle.is_empty()
+                                                                || m.label
+                                                                    .to_lowercase()
+                                                                    .contains(&needle)
+                                                                || m.value
+                                                                    .to_lowercase()
+                                                                    .contains(&needle)
+                                                        })
+                                                        .map(Some),
+                                                );
+                                                for row in rows {
+                                                    let (label, is_cur) = match row {
+                                                        None => (
+                                                            "Default (auto)".to_string(),
+                                                            current_value.is_none(),
+                                                        ),
+                                                        Some(m) => (
+                                                            m.label.clone(),
+                                                            current_value.as_deref()
+                                                                == Some(m.value.as_str()),
+                                                        ),
+                                                    };
+                                                    let resp = ui.add(
+                                                        egui::Button::new(
+                                                            RichText::new(label)
+                                                                .size(12.0)
+                                                                .color(theme::TEXT_PRIMARY),
+                                                        )
+                                                        .fill(if is_cur {
+                                                            theme::BG_ELEVATED
+                                                        } else {
+                                                            Color32::TRANSPARENT
+                                                        })
+                                                        .stroke(if is_cur {
+                                                            Stroke::new(1.0_f32, theme::ACCENT)
+                                                        } else {
+                                                            Stroke::NONE
+                                                        })
+                                                        .min_size(vec2(
+                                                            ui.available_width(),
+                                                            26.0,
+                                                        )),
+                                                    );
+                                                    if resp.hovered() {
+                                                        ui.ctx().set_cursor_icon(
+                                                            egui::CursorIcon::PointingHand,
+                                                        );
+                                                    }
+                                                    if resp.clicked() {
+                                                        picked = Some(row.cloned());
+                                                    }
+                                                }
+                                            });
+                                    });
+                                if let Some(choice) = picked {
+                                    handoff.pick_model(choice);
+                                }
+                            }
                             ui.add_space(14.0);
 
                             ui.horizontal(|ui| {
@@ -7576,6 +7732,9 @@ fn draw_modals(app: &mut HelmApp, ctx: &egui::Context) {
                     }
                 });
 
+            if let Some(target) = chosen_target {
+                app.handoff_choose(&mut handoff, target);
+            }
             if confirm {
                 app.confirm_handoff(&handoff);
             } else if close {
