@@ -148,7 +148,16 @@ export type StreamEventPayload =
   | { type: 'subagents_updated'; subagents: SubagentInfo[] }
   | { type: 'permission_decided'; tool: string; effect: 'allow' | 'ask' | 'deny'; reason: string; source: 'policy' | 'user' | 'fallback' }
   /** The agent asked Helm (via the `helm` MCP server) for approval before an action. */
-  | { type: 'approval_requested'; requestId: string; action: string; details?: string }
+  | {
+      type: 'approval_requested';
+      requestId: string;
+      action: string;
+      details?: string;
+      /** Tool under approval, when the request comes from the permission engine. */
+      tool?: string;
+      /** True when the user may grant this tool for the rest of the session. */
+      sessionGrantable?: boolean;
+    }
   /** The agent asked the user a question via the `helm` MCP server. */
   | { type: 'user_question'; requestId: string; question: string; options?: string[] }
   /** An approval/question request ended. `answer` is set for 'answered', `reason` optionally for others. */
@@ -158,13 +167,16 @@ export type StreamEventPayload =
       outcome: McpRequestOutcome;
       answer?: string;
       reason?: string;
+      /** For 'approved': whether the grant applies once or to the rest of the session. */
+      scope?: 'once' | 'session';
     };
 
 export type McpRequestOutcome = 'approved' | 'denied' | 'answered' | 'timeout' | 'cancelled';
 
 /** Body of `POST /api/sessions/:id/mcp-requests/:requestId`. */
 export type ResolveMcpRequestBody =
-  | { decision: 'approve' | 'deny'; reason?: string }
+  /** 'approve' allows once; 'approve_session' also grants the tool for the session (if grantable). */
+  | { decision: 'approve' | 'approve_session' | 'deny'; reason?: string }
   | { answer: string };
 
 /** Canonical payload of the harness event log. Live WS frames carry the same payload. */
