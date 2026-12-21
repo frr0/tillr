@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import type { ImageAttachment } from '@shellgui/shared';
-import { ArrowUp, ImagePlus, Plus, Square, X } from 'lucide-react';
+import { ArrowUp, Plus, Square, X } from 'lucide-react';
+import { slashQuery, type SlashEntry } from '../slashCommands';
 
 export interface QueuedComposerMessage {
   id: string;
@@ -29,11 +30,15 @@ interface ComposerProps {
   onRemoveQueued?: (id: string) => void;
   onStop: () => void;
   /** Optional controls rendered inside the card, below the input row. */
-  footer?: ReactNode | ((attachButton: ReactNode) => ReactNode);
-  /** Increment to clear the composer input and focus it (e.g. tapping + on NewChatPage). */
+  footer?: ReactNode;
+  /** Increment to clear the composer input and focus it (e.g. on /new in NewChatPage). */
   resetSeq?: number;
-  /** Optional handler for a compact `+` new-chat button inside the composer row. */
-  onNewChat?: () => void;
+  /** Returns slash-command suggestions for the text after the leading `/`. */
+  getSlashEntries?: (query: string) => SlashEntry[];
+  /** Runs a selected slash entry; the composer clears its draft for Helm and send entries. */
+  onSlashSelect?: (entry: SlashEntry) => void;
+  /** Return false to ignore an entry (the draft is then left untouched). */
+  canRunSlash?: (entry: SlashEntry) => boolean;
 }
 
 async function fileToAttachment(file: File): Promise<ImageAttachment> {
@@ -92,7 +97,9 @@ export function Composer({
   onStop,
   footer,
   resetSeq = 0,
-  onNewChat,
+  getSlashEntries,
+  onSlashSelect,
+  canRunSlash,
 }: ComposerProps) {
   const [text, setText] = useState(initialDraft?.text ?? '');
   const [images, setImages] = useState<ImageAttachment[]>(initialDraft?.images ?? []);
@@ -103,16 +110,25 @@ export function Composer({
   }, [text, images]);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const [slashIndex, setSlashIndex] = useState(0);
+  const [slashNavigated, setSlashNavigated] = useState(false);
+  const [dismissedText, setDismissedText] = useState<string | null>(null);
   const pendingFocusRef = useRef(false);
+  const textRef = useRef(text);
+  textRef.current = text;
 
   useEffect(() => {
     if (!draftInsert || !draftInsert.text) return;
     pendingFocusRef.current = true;
-    setText((prev) => {
-      if (!prev) return draftInsert.text;
-      if (prev.startsWith(draftInsert.text)) return prev;
-      return `${draftInsert.text}${prev}`;
-    });
+    const prev = textRef.current;
+    const next = !prev
+      ? draftInsert.text
+      : prev.startsWith(draftInsert.text)
+        ? prev
+        : `${draftInsert.text}${prev}`;
+    // An inserted command (e.g. /compact) should not reopen the slash popup.
+    setDismissedText(next);
+    setText(next);
   }, [draftInsert]);
 
   useEffect(() => {
@@ -137,7 +153,43 @@ export function Composer({
     el.setSelectionRange(el.value.length, el.value.length);
   }, [text]);
 
+  const query = getSlashEntries ? slashQuery(text) : null;
+  const slashEntries =
+    query !== null && dismissedText !== text && getSlashEntries ? getSlashEntries(query) : [];
+  const slashOpen = slashEntries.length > 0;
+  const activeSlash = Math.min(slashIndex, Math.max(slashEntries.length - 1, 0));
+
+  const resizeTextarea = () => {
+    const el = textareaRef.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = `${Math.min(el.scrollHeight, 160)}px`;
+  };
+
+  const completeSlash = (entry: SlashEntry) => {
+    pendingFocusRef.current = true;
+    setText(entry.kind === 'agent' ? entry.command : `/${entry.id}`);
+  };
+
+  const runSlash = (entry: SlashEntry) => {
+    if (canRunSlash && !canRunSlash(entry)) return;
+    setSlashIndex(0);
+    setSlashNavigated(false);
+    if (entry.kind === 'agent' && entry.mode === 'insert') {
+      pendingFocusRef.current = true;
+      setText(entry.command);
+      return;
+    }
+    clearDraftText();
+    onSlashSelect?.(entry);
+  };
+
   const canSend = (text.trim().length > 0 || images.length > 0) && !disabled && !sendDisabled;
+
+  const clearDraftText = () => {
+    setText('');
+    if (textareaRef.current) textareaRef.current.style.height = 'auto';
+  };
 
   const clearDraft = () => {
     setText('');
@@ -165,11 +217,9 @@ export function Composer({
 
   const handleInput = (value: string) => {
     setText(value);
-    const el = textareaRef.current;
-    if (el) {
-      el.style.height = 'auto';
-      el.style.height = `${Math.min(el.scrollHeight, 160)}px`;
-    }
+    setSlashIndex(0);
+    setSlashNavigated(false);
+    resizeTextarea();
   };
 
   const handleFiles = async (fileList: FileList | null) => {
@@ -178,19 +228,6 @@ export function Composer({
     setImages((prev) => [...prev, ...picked].slice(0, 4));
     if (fileInputRef.current) fileInputRef.current.value = '';
   };
-
-  const attachButton = (
-    <button
-      type="button"
-      onClick={() => fileInputRef.current?.click()}
-      disabled={disabled}
-      aria-label="Attach image"
-      title="Attach image"
-      className="shrink-0 w-9 h-9 rounded-full text-sky-300/80 hover:text-sky-200 hover:bg-white/[0.06] disabled:opacity-40 inline-flex items-center justify-center transition-colors"
-    >
-      <ImagePlus className="w-4 h-4 shrink-0" />
-    </button>
-  );
 
   return (
     <div className="bg-[#0a0a0b]/95 backdrop-blur-md px-3 pt-1 pb-3 safe-bottom space-y-2">
@@ -257,6 +294,33 @@ export function Composer({
         </div>
       )}
 
+      {slashOpen && (
+        <div
+          role="listbox"
+          aria-label="Slash commands"
+          className="max-h-56 overflow-y-auto rounded-[20px] bg-[#141417] border border-white/[0.08] py-1 shadow-lg shadow-black/40"
+        >
+          {slashEntries.map((entry, idx) => (
+            <button
+              key={`${entry.kind}:${entry.id}`}
+              type="button"
+              role="option"
+              aria-selected={idx === activeSlash}
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => runSlash(entry)}
+              className={`w-full flex items-baseline gap-2 px-3.5 py-2 text-left ${
+                idx === activeSlash ? 'bg-white/[0.08]' : 'hover:bg-white/[0.04]'
+              }`}
+            >
+              <span className="font-mono text-sm font-semibold text-emerald-300 shrink-0">
+                {entry.label}
+              </span>
+              <span className="min-w-0 truncate text-xs text-zinc-400">{entry.description}</span>
+            </button>
+          ))}
+        </div>
+      )}
+
       <div className="rounded-[29px] bg-[#17171a] border border-white/[0.08] focus-within:border-white/[0.2] p-2 shadow-lg shadow-black/30 transition-colors">
         <div className="flex items-center gap-2">
           <input
@@ -267,25 +331,57 @@ export function Composer({
             onChange={(e) => handleFiles(e.target.files)}
             className="hidden"
           />
-          {onNewChat && (
-            <button
-              type="button"
-              onClick={onNewChat}
-              disabled={disabled}
-              aria-label="New chat"
-              title="New chat"
-              className="shrink-0 w-10 h-10 rounded-full text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.06] disabled:opacity-40 flex items-center justify-center transition-colors"
-            >
-              <Plus className="w-5 h-5" />
-            </button>
-          )}
+          <button
+            type="button"
+            onClick={() => fileInputRef.current?.click()}
+            disabled={disabled}
+            aria-label="Attach image"
+            title="Attach image"
+            className="shrink-0 w-10 h-10 rounded-full text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.06] disabled:opacity-40 flex items-center justify-center transition-colors"
+          >
+            <Plus className="w-5 h-5" />
+          </button>
 
           <textarea
             ref={textareaRef}
             rows={1}
             value={text}
             onChange={(e) => handleInput(e.target.value)}
+            enterKeyHint={slashOpen ? 'go' : 'enter'}
             onKeyDown={(e) => {
+              if (e.nativeEvent.isComposing) return;
+              if (slashOpen) {
+                const entry = slashEntries[activeSlash];
+                if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+                  e.preventDefault();
+                  const n = slashEntries.length;
+                  setSlashIndex((activeSlash + (e.key === 'ArrowDown' ? 1 : n - 1)) % n);
+                  setSlashNavigated(true);
+                  return;
+                }
+                if (
+                  e.key === 'Enter' &&
+                  !e.shiftKey &&
+                  !e.ctrlKey &&
+                  !e.metaKey &&
+                  (slashNavigated || entry.id.toLowerCase().startsWith((query ?? '').toLowerCase()))
+                ) {
+                  // Only a prefix match (or an explicit selection) runs; otherwise Enter behaves normally.
+                  e.preventDefault();
+                  runSlash(entry);
+                  return;
+                }
+                if (e.key === 'Tab') {
+                  e.preventDefault();
+                  completeSlash(entry);
+                  return;
+                }
+                if (e.key === 'Escape') {
+                  e.preventDefault();
+                  setDismissedText(text);
+                  return;
+                }
+              }
               if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
                 e.preventDefault();
                 if (running) {
@@ -332,18 +428,7 @@ export function Composer({
             </button>
           )}
         </div>
-        <div className="pt-1.5">
-          {typeof footer === 'function' ? (
-            footer(attachButton)
-          ) : footer ? (
-            <div className="flex flex-nowrap items-center gap-1 min-w-0">
-              <div className="flex-1 min-w-0">{footer}</div>
-              {attachButton}
-            </div>
-          ) : (
-            <div className="flex items-center justify-end">{attachButton}</div>
-          )}
-        </div>
+        {footer && <div className="pt-1.5">{footer}</div>}
       </div>
     </div>
   );

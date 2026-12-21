@@ -96,13 +96,34 @@ const PHASE_STYLE: Record<LiveVerification['phase'], string> = {
   gave_up: 'text-amber-300 bg-amber-500/10 ring-1 ring-amber-400/25',
 };
 
-export function VerifyChip({ live, onClick }: { live: LiveVerification | null; onClick: () => void }) {
+export function VerifyChip({ live, onClick }: { live: LiveVerification | null; onClick?: () => void }) {
   const phase = live?.phase;
   const counter = live
     ? ` ${Math.min(live.attempt + 1, Math.max(live.maxRetries, 1))}/${live.maxRetries}`
     : '';
   const phaseText = phase === 'gave_up' ? 'gave up' : phase;
   const label = live ? `Verification: ${phaseText}${counter}` : 'Verification on';
+  const className = `rounded-full h-9 inline-flex items-center gap-1 px-2 text-xs font-medium shrink-0 transition-colors ${
+    phase ? PHASE_STYLE[phase] : 'text-zinc-300'
+  }${onClick ? ' hover:text-zinc-100 hover:bg-white/[0.06]' : ''}`;
+  const content = (
+    <>
+      {phase === 'running' ? (
+        <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+      ) : (
+        <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+      )}
+      <span className="whitespace-nowrap">Verify{counter}</span>
+    </>
+  );
+  // Without a handler this is a plain status indicator, not a button.
+  if (!onClick) {
+    return (
+      <span role="img" aria-label={label} title={label} data-verify-phase={phase ?? 'idle'} className={className}>
+        {content}
+      </span>
+    );
+  }
   return (
     <button
       type="button"
@@ -110,16 +131,9 @@ export function VerifyChip({ live, onClick }: { live: LiveVerification | null; o
       aria-label={label}
       title={label}
       data-verify-phase={phase ?? 'idle'}
-      className={`rounded-full h-9 inline-flex items-center gap-1 px-2 text-xs font-medium shrink-0 transition-colors ${
-        phase ? PHASE_STYLE[phase] : 'text-zinc-300 hover:text-zinc-100 hover:bg-white/[0.06]'
-      }`}
+      className={className}
     >
-      {phase === 'running' ? (
-        <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
-      ) : (
-        <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
-      )}
-      <span className="whitespace-nowrap">Verify{counter}</span>
+      {content}
     </button>
   );
 }

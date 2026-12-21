@@ -1,5 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 import { render, screen, fireEvent, waitFor, within, act } from '@testing-library/react';
+import { runSlash } from './slashHelpers';
 import type { ProjectVerifySettings, SessionSupervisorSettings } from '@shellgui/shared';
 import type { ShellGuiClient } from '../src/api/client';
 import { ChatSettingsBar } from '../src/components/ChatSettingsBar';
@@ -33,6 +34,8 @@ function bar(opts: {
   live?: React.ComponentProps<typeof ChatSettingsBar>['liveVerification'];
   disabled?: boolean;
   projectCwd?: string;
+  /** Open the Options sheet on mount (as the /options slash command does). Default true. */
+  open?: boolean;
 } = {}) {
   const client = {
     listModels: vi.fn().mockResolvedValue({ agent: 'claude', models: [] }),
@@ -57,13 +60,13 @@ function bar(opts: {
       liveVerification={opts.live ?? null}
       disabled={opts.disabled ?? false}
       onError={() => {}}
+      openRequest={opts.open === false ? null : { sheet: 'options', seq: 1 }}
     />,
   );
   return client;
 }
 
 async function openOptions() {
-  fireEvent.click(screen.getByRole('button', { name: /^Options/ }));
   await screen.findByTestId('supervisor-section');
   await waitFor(() => expect(screen.getByTestId('supervisor-commands')).toHaveTextContent('npm test'));
 }
@@ -85,7 +88,6 @@ describe('supervisor options (active chat)', () => {
 
   it('AC1: disables the toggle and offers Configure checks without enabled checks', async () => {
     bar({ verify: verifySettings({ checks: [{ command: 'npm test', enabled: false }] }) });
-    fireEvent.click(screen.getByRole('button', { name: /^Options/ }));
     await screen.findByRole('button', { name: 'Configure checks' });
     expect(screen.getByRole('switch', { name: 'Verification after each turn' })).toBeDisabled();
   });
@@ -97,16 +99,16 @@ describe('supervisor options (active chat)', () => {
     expect(screen.getByText('Only for Claude and agy')).toBeInTheDocument();
   });
 
-  it('keeps the chip usable while a turn runs', () => {
-    bar({ disabled: true, live: { phase: 'running', attempt: 1, maxRetries: 3 } });
-    expect(screen.getByRole('button', { name: 'Verification: running 2/3' })).toBeEnabled();
+  it('shows a compact live status next to the model chip while a turn runs', () => {
+    bar({ open: false, disabled: true, live: { phase: 'running', attempt: 1, maxRetries: 3 } });
+    expect(screen.getByRole('img', { name: 'Verification: running 2/3' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /^Verification/ })).toBeNull();
   });
 });
 
 describe('worktree sessions', () => {
   it('loads checks for the main project path passed as projectPath', async () => {
     const client = bar({ projectCwd: '/home/francesco/Progetti/main-app' });
-    fireEvent.click(screen.getByRole('button', { name: /^Options/ }));
     await waitFor(() =>
       expect(client.getProjectVerify).toHaveBeenCalledWith('/home/francesco/Progetti/main-app'),
     );
@@ -155,7 +157,6 @@ describe('checks editor', () => {
   it('caps the list at 20 checks', async () => {
     const checks = Array.from({ length: 20 }, (_, i) => ({ command: `c${i}`, enabled: true }));
     bar({ verify: verifySettings({ checks, suggestions: [] }) });
-    fireEvent.click(screen.getByRole('button', { name: /^Options/ }));
     fireEvent.click(await screen.findByRole('button', { name: 'Edit verification checks' }));
     const dialog = await screen.findByRole('dialog', { name: /Verification checks/ });
     fireEvent.change(within(dialog).getByLabelText('New check command'), { target: { value: 'more' } });
@@ -220,14 +221,21 @@ describe('checks editor', () => {
 });
 
 describe('verify chip', () => {
-  it('is hidden when the supervisor is disabled', () => {
+  it('is hidden when the supervisor is disabled', async () => {
     bar({ supervisor: { ...SUP, enabled: false } });
-    expect(screen.queryByRole('button', { name: /^Verification/ })).toBeNull();
+    await screen.findByTestId('supervisor-section');
+    expect(screen.queryByRole('button', { name: /^Verification:|^Verification on/ })).toBeNull();
   });
 
-  it('shows a plain chip when idle', () => {
+  it('shows a plain chip in Options when idle', async () => {
     bar();
-    expect(screen.getByRole('button', { name: 'Verification on' })).toHaveTextContent('Verify');
+    // One footer status plus one copy inside the Options sheet; both are non-interactive.
+    const dialog = await screen.findByRole('dialog', { name: 'Options' });
+    const inSheet = within(dialog).getAllByRole('img', { name: 'Verification on' });
+    expect(inSheet).toHaveLength(1);
+    expect(inSheet[0]).toHaveTextContent('Verify');
+    expect(screen.getAllByRole('img', { name: 'Verification on' })).toHaveLength(2);
+    expect(screen.queryByRole('button', { name: 'Verification on' })).toBeNull();
   });
 
   it.each([
@@ -242,9 +250,12 @@ describe('verify chip', () => {
     expect(chip).toHaveTextContent('Verify 2/3');
   });
 
-  it('opens the options sheet on tap', async () => {
+  it('shows the live phase in the Options sheet', async () => {
     bar({ live: { phase: 'failed', attempt: 0, maxRetries: 3 } });
-    fireEvent.click(screen.getByRole('button', { name: 'Verification: failed 1/3' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Options' });
+    expect(within(dialog).getAllByRole('img', { name: 'Verification: failed 1/3' })).toHaveLength(1);
+    expect(screen.getAllByRole('img', { name: 'Verification: failed 1/3' })).toHaveLength(2);
+    expect(screen.queryByRole('button', { name: /^Verification/ })).toBeNull();
     expect(await screen.findByTestId('supervisor-section')).toBeInTheDocument();
   });
 });
@@ -284,7 +295,7 @@ describe('supervisor options (new chat)', () => {
 
   it('defaults the toggle to the project default and sends the changed settings', async () => {
     const { onStartChat } = page(verifySettings({ defaultEnabled: true }));
-    fireEvent.click(screen.getByRole('button', { name: /launch options/i }));
+    runSlash('options');
     await waitFor(() =>
       expect(screen.getByRole('switch', { name: 'Verification after each turn' })).toHaveAttribute(
         'aria-checked',
@@ -300,7 +311,7 @@ describe('supervisor options (new chat)', () => {
 
   it('AC1: no enabled checks keeps the toggle disabled', async () => {
     page(verifySettings({ checks: [] }));
-    fireEvent.click(screen.getByRole('button', { name: /launch options/i }));
+    runSlash('options');
     await screen.findByRole('button', { name: 'Configure checks' });
     expect(screen.getByRole('switch', { name: 'Verification after each turn' })).toBeDisabled();
   });
@@ -373,9 +384,9 @@ describe('useProjectVerify path handling', () => {
         projectPath={PATH}
         disabled={false}
         onError={() => {}}
+        openRequest={{ sheet: 'options', seq: 1 }}
       />,
     );
-    fireEvent.click(screen.getByRole('button', { name: /^Options/ }));
     await screen.findByTestId('supervisor-section');
     expect(screen.getByRole('button', { name: /verification checks|Configure checks/i })).toBeDisabled();
     await act(async () => first.reject(new Error('boom')));
@@ -406,9 +417,9 @@ describe('session supervisor load failure', () => {
         projectPath={PATH}
         disabled={false}
         onError={() => {}}
+        openRequest={{ sheet: 'options', seq: 1 }}
       />,
     );
-    fireEvent.click(screen.getByRole('button', { name: /^Options/ }));
     expect(await screen.findByText('offline')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
     await waitFor(() => expect(getSupervisor).toHaveBeenCalledTimes(2));

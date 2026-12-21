@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
 import type {
   AgentType,
@@ -9,35 +9,27 @@ import type {
   SessionSupervisorSettings,
   UpdateSessionRequest,
 } from '@shellgui/shared';
-import { Check, ChevronDown, Folder, SlidersHorizontal, Terminal } from 'lucide-react';
+import { Check, ChevronDown, Folder } from 'lucide-react';
 import type { ShellGuiClient } from '../api/client';
 import { agentMeta } from '../agents';
 import { NATIVE_MODELS_UNAVAILABLE, nativeBillingLabel } from '../nativeBilling';
 import { AgentIcon } from './AgentIcon';
 import { cycleEffort, effortsFor } from '../effort';
 import { BottomSheet } from './BottomSheet';
-import {
-  COMMAND_GROUPS,
-  CommandsSheet,
-  QUICK_COMMANDS,
-  type QuickCommand,
-} from './CommandsSheet';
 import { derivePreset, OptionsSheet, type McpMode } from './OptionsSheet';
 import {
   DEFAULT_SUPERVISOR,
   SupervisorSection,
-  useProjectVerify,
   VerifyChip,
+  useProjectVerify,
   type VerifyApi,
 } from './SupervisorOptions';
 import type { LiveVerification } from './VerificationCard';
 
-export { COMMAND_GROUPS, CommandsSheet, QUICK_COMMANDS, type QuickCommand };
-
 const CHIP =
   'rounded-full h-9 inline-flex items-center gap-1 px-2 text-xs font-medium transition-colors';
 
-type SettingsSheet = 'models' | 'options' | 'commands';
+type SettingsSheet = 'models' | 'options';
 
 interface ChatSettingsBarProps {
   client: ShellGuiClient;
@@ -62,9 +54,8 @@ interface ChatSettingsBarProps {
   /** Settings are locked while a turn is running. */
   disabled: boolean;
   onError: (message: string | null) => void;
-  onSelectCommand?: (command: string, mode: 'send' | 'insert') => void;
-  /** Optional image attach button rendered before Options and Commands. */
-  attachButton?: ReactNode;
+  /** Opens a sheet from outside (slash commands); a new `seq` re-triggers it. */
+  openRequest?: { sheet: 'models' | 'options'; seq: number } | null;
 }
 
 export function ChatSettingsBar({
@@ -84,8 +75,7 @@ export function ChatSettingsBar({
   liveVerification = null,
   disabled,
   onError,
-  onSelectCommand,
-  attachButton,
+  openRequest = null,
 }: ChatSettingsBarProps) {
   const [model, setModel] = useState(initialModel);
   const [chrome, setChrome] = useState(initialChrome);
@@ -158,6 +148,15 @@ export function ChatSettingsBar({
       setSupervisorBusy(false);
     }
   };
+
+  const openRequestSeq = openRequest?.seq;
+  const openRequestSheet = openRequest?.sheet;
+  useEffect(() => {
+    if (!openRequestSeq || locked) return;
+    if (openRequestSheet === 'models') void openModels();
+    else if (openRequestSheet === 'options') void openOptions();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [openRequestSeq]);
 
   const closeSheet = () => {
     setActiveSheet(null);
@@ -364,17 +363,6 @@ export function ChatSettingsBar({
         <AgentIcon agent={agent} className={`w-3.5 h-3.5 ${agentMeta(agent).text}`} />
       </span>
 
-      {isNative && (
-        <span
-          role="img"
-          aria-label={`Billing: ${nativeBillingLabel(initialBillingMode)}`}
-          title="Billing mode is fixed at creation"
-          className="h-9 shrink-0 inline-flex items-center rounded-full px-2 text-[11px] font-medium text-zinc-300 bg-white/[0.06]"
-        >
-          {nativeBillingLabel(initialBillingMode)}
-        </span>
-      )}
-
       <button
         type="button"
         onClick={openModels}
@@ -390,52 +378,7 @@ export function ChatSettingsBar({
         <ChevronDown className="w-3 h-3 shrink-0 text-zinc-500" />
       </button>
 
-      {supervisor?.enabled && (
-        <VerifyChip live={liveVerification} onClick={() => void openOptions()} />
-      )}
-
-      <div className="ml-auto flex items-center gap-0.5 shrink-0">
-        {attachButton}
-
-        <button
-          type="button"
-          onClick={() => void openOptions()}
-          disabled={locked}
-          aria-label={optionsAriaLabel}
-          title={optionsAriaLabel}
-          className={`relative w-9 h-9 rounded-full inline-flex items-center justify-center shrink-0 transition-colors disabled:opacity-50 ${
-            activeSheet === 'options' || overrideCount > 0
-              ? 'bg-violet-500/15 ring-1 ring-violet-400/30 text-violet-300/85'
-              : 'text-violet-300/85 hover:bg-white/[0.06]'
-          }`}
-        >
-          <SlidersHorizontal className="w-4 h-4 shrink-0" />
-          {overrideCount > 0 && (
-            <span className="absolute -top-0.5 -right-0.5 inline-flex items-center justify-center min-w-[15px] h-[15px] px-1 rounded-full bg-violet-500/30 border border-violet-400/40 text-[9px] font-semibold text-violet-200 leading-none">
-              {overrideCount}
-            </span>
-          )}
-        </button>
-
-        {onSelectCommand && !isNative && (
-          <button
-            type="button"
-            onClick={() => {
-              setSheetError(null);
-              setActiveSheet('commands');
-            }}
-            aria-label="Commands"
-            title="Commands"
-            className={`w-9 h-9 rounded-full inline-flex items-center justify-center shrink-0 transition-colors ${
-              activeSheet === 'commands'
-                ? 'bg-emerald-500/15 ring-1 ring-emerald-400/30 text-emerald-300/85'
-                : 'text-emerald-300/85 hover:bg-white/[0.06]'
-            }`}
-          >
-            <Terminal className="w-4 h-4 shrink-0" />
-          </button>
-        )}
-      </div>
+      {supervisor?.enabled && <VerifyChip live={liveVerification} />}
 
       {/* Sheets are portaled: the Composer has a backdrop-filter that would trap position: fixed. */}
       {createPortal(
@@ -534,6 +477,23 @@ export function ChatSettingsBar({
             ? (kind, id, enabled) => void handleToggleGlobalExt(kind, id, enabled)
             : undefined
         }
+        summary={
+          isNative || supervisor?.enabled ? (
+            <div className="flex flex-wrap items-center gap-2">
+              {isNative && (
+                <span
+                  role="img"
+                  aria-label={`Billing: ${nativeBillingLabel(initialBillingMode)}`}
+                  title="Billing mode is fixed at creation"
+                  className="h-9 inline-flex items-center rounded-full px-3 text-[11px] font-medium text-zinc-300 bg-white/[0.06]"
+                >
+                  {nativeBillingLabel(initialBillingMode)}
+                </span>
+              )}
+              {supervisor?.enabled && <VerifyChip live={liveVerification} />}
+            </div>
+          ) : undefined
+        }
         verification={
           <SupervisorSection
             agent={agent}
@@ -559,14 +519,6 @@ export function ChatSettingsBar({
         }
       />
 
-      {onSelectCommand && !isNative && (
-        <CommandsSheet
-          open={activeSheet === 'commands'}
-          onClose={closeSheet}
-          agent={agent}
-          onSelectCommand={onSelectCommand}
-        />
-      )}
         </>,
         document.body,
       )}

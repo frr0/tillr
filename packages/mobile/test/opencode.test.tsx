@@ -1,9 +1,10 @@
 import { describe, it, expect, vi } from 'vitest';
 import { render, screen, fireEvent, within } from '@testing-library/react';
+import { runSlash } from './slashHelpers';
 import type { ConversationSummary } from '@shellgui/shared';
 import { NewChatPage } from '../src/screens/NewChatPage';
 import { SessionsScreen } from '../src/screens/SessionsScreen';
-import { CommandsSheet } from '../src/components/CommandsSheet';
+import { QUICK_COMMANDS } from '../src/slashCommands';
 import { ChatQuotaPill } from '../src/components/QuotaStrip';
 import { agentMeta } from '../src/agents';
 import { handoffTargets } from '../src/handoff';
@@ -60,7 +61,7 @@ describe('opencode agent', () => {
     );
     fireEvent.click(screen.getByRole('button', { name: /^subscription:/i }));
     fireEvent.click(within(screen.getByRole('dialog', { name: /select subscription/i })).getByRole('button', { name: /opencode/i }));
-    fireEvent.click(screen.getByRole('button', { name: /launch options/i }));
+    runSlash('options');
     const dialog = screen.getByRole('dialog', { name: 'Launch options' });
     expect(within(dialog).getByText('Skills')).toBeInTheDocument();
     expect(within(dialog).getByText('MCPs')).toBeInTheDocument();
@@ -103,10 +104,7 @@ describe('opencode agent', () => {
     expect(agentMeta('opencode').label).toBe('OpenCode');
     expect(agentMeta('opencode').text).not.toBe(agentMeta('claude').text);
 
-    render(
-      <CommandsSheet open onClose={() => {}} agent="opencode" onSelectCommand={() => {}} />,
-    );
-    expect(screen.getByText(/No quick commands for OpenCode/)).toBeInTheDocument();
+    expect(QUICK_COMMANDS.opencode).toEqual([]);
 
     const { container } = render(
       <ChatQuotaPill

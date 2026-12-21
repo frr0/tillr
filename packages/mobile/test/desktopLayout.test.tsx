@@ -1,5 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 import { render, screen, fireEvent, waitFor, within } from '@testing-library/react';
+import { runSlash } from './slashHelpers';
 import { NewChatPage } from '../src/screens/NewChatPage';
 import { ChatsDrawer } from '../src/components/ChatsDrawer';
 
@@ -55,7 +56,7 @@ describe('Desktop-style NewChatPage & ChatsDrawer', () => {
     // Pick claude agent + Lite preset
     fireEvent.click(screen.getByRole('button', { name: /^subscription:/i }));
     fireEvent.click(within(screen.getByRole('dialog', { name: /select subscription/i })).getByRole('button', { name: /claude code/i }));
-    fireEvent.click(screen.getByRole('button', { name: /launch options/i }));
+    runSlash('options');
     fireEvent.click(screen.getByRole('button', { name: /^lite$/i }));
 
     // Type prompt and send
@@ -143,7 +144,7 @@ describe('Desktop-style NewChatPage & ChatsDrawer', () => {
     expect(screen.getByRole('dialog', { name: /project folder/i })).toBeInTheDocument();
   });
 
-  it('filters chats in ChatsDrawer, opens a conversation, and omits the New Chat button', () => {
+  it('filters chats in ChatsDrawer, opens a conversation, and offers a New Chat button next to search', () => {
     const onOpenConversation = vi.fn();
     const onNewChat = vi.fn();
     const onClose = vi.fn();
@@ -175,7 +176,13 @@ describe('Desktop-style NewChatPage & ChatsDrawer', () => {
     expect(onOpenConversation).toHaveBeenCalledWith(conversations[1]);
     expect(onClose).toHaveBeenCalled();
 
-    // New Chat button was moved to top header, so it is no longer in the drawer
-    expect(within(drawer).queryByRole('button', { name: /^new chat$/i })).not.toBeInTheDocument();
+    // New Chat (+) sits next to the search field and closes the drawer
+    const search = within(drawer).getByPlaceholderText(/search chats or projects/i);
+    const newChat = within(drawer).getByRole('button', { name: /^new chat$/i });
+    expect(search.parentElement!.parentElement).toContainElement(newChat);
+    onClose.mockClear();
+    fireEvent.click(newChat);
+    expect(onNewChat).toHaveBeenCalledTimes(1);
+    expect(onClose).toHaveBeenCalledTimes(1);
   });
 });

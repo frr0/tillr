@@ -25,11 +25,10 @@ import {
   RefreshCw,
   Settings,
   SlidersHorizontal,
-  Terminal,
 } from 'lucide-react';
 import { cycleEffort, effortsFor } from '../effort';
 import { BottomSheet } from '../components/BottomSheet';
-import { CommandsSheet } from '../components/CommandsSheet';
+import { filterSlashCommands, type HelmAction, type SlashEntry } from '../slashCommands';
 import {
   derivePreset,
   OptionsSheet,
@@ -361,6 +360,47 @@ export function NewChatPage({
     setModelsError(null);
   };
 
+  const openFolderSheet = () => {
+    setFolderQuery('');
+    setShowCreateInput(false);
+    setFolderError(null);
+    setActiveSheet('folder');
+  };
+
+  const handleSlashSelect = (entry: SlashEntry) => {
+    if (creating) return;
+    if (entry.kind === 'agent') {
+      // Agent quick commands need a running session: insert them into the draft instead.
+      handleSelectCommand(entry.command);
+      return;
+    }
+    const actions: Partial<Record<HelmAction, () => void>> = {
+      model: () => setActiveSheet('model'),
+      sub: () => setActiveSheet('provider'),
+      options: () => setActiveSheet('options'),
+      extensions: () => setActiveSheet('options'),
+      new: () => {
+        setComposerResetSeq((n) => n + 1);
+        setDraftInsert(null);
+        setActiveSheet(null);
+        onNewChat?.();
+      },
+      'new-in': openFolderSheet,
+      chats: onOpenDrawer,
+      quota: () =>
+        setActiveSheet(
+          quotaEntries.length === 1
+            ? quotaEntries[0].agent === 'agy'
+              ? 'usage-agy'
+              : 'usage-claude'
+            : 'menu',
+        ),
+      settings: onOpenSettings,
+      system: onOpenSettings,
+    };
+    actions[entry.action]?.();
+  };
+
   const handleSelectCommand = (command: string) => {
     if (creating) return;
     setDraftInsert((prev) => ({ text: command, seq: (prev?.seq ?? 0) + 1 }));
@@ -392,6 +432,21 @@ export function NewChatPage({
     .filter((entry): entry is { agent: 'agy' | 'claude'; data: NonNullable<QuotaResponse['agy']> } =>
       hasChatQuota(entry.agent, entry.data),
     );
+
+  // Only offer commands whose handler exists on this screen.
+  const slashAvailable: HelmAction[] = [
+    ...(onListModels ? (['model'] as const) : []),
+    'sub',
+    'options',
+    'extensions',
+    'new',
+    'new-in',
+    'chats',
+    ...(quotaEntries.length > 0 ? (['quota'] as const) : []),
+    'settings',
+    'system',
+  ];
+
   const usageAgent: 'agy' | 'claude' | null =
     activeSheet === 'usage-agy'
       ? 'agy'
@@ -471,37 +526,21 @@ export function NewChatPage({
         sendDisabled={nativeBlocked}
         draftInsert={draftInsert}
         resetSeq={composerResetSeq}
-        onNewChat={() => {
-          setComposerResetSeq((s) => s + 1);
-          setDraftInsert(null);
-          setActiveSheet(null);
-          onNewChat?.();
-        }}
+        getSlashEntries={(q) => filterSlashCommands(agent, q, slashAvailable)}
+        onSlashSelect={handleSlashSelect}
+        canRunSlash={() => !creating}
         onSend={handleSend}
         onStop={() => {}}
-        footer={(attachButton) => {
+        footer={(() => {
           const hasOptionsOverride =
             preset !== 'full' ||
             (agent === 'claude' && (permissionMode !== 'auto' || chrome));
-          const optionsTitle =
-            preset === 'lite'
-              ? 'Launch options (Lite)'
-              : preset === 'custom'
-                ? 'Launch options (Custom)'
-                : hasOptionsOverride
-                  ? 'Launch options (customized)'
-                  : 'Launch options';
           return (
             <div className="space-y-1.5 min-w-0">
               <div className="flex flex-nowrap items-center gap-1 min-w-0">
                 <button
                   type="button"
-                  onClick={() => {
-                    setFolderQuery('');
-                    setShowCreateInput(false);
-                    setFolderError(null);
-                    setActiveSheet('folder');
-                  }}
+                  onClick={openFolderSheet}
                   aria-label="Select project folder"
                   title={cwd ? shortenPath(cwd) : 'Select folder'}
                   className="min-w-0 shrink max-w-[9.5rem] h-9 inline-flex items-center gap-1 rounded-full px-2 text-xs font-medium text-zinc-300 hover:bg-white/[0.06] hover:text-zinc-100 transition-colors overflow-hidden"
@@ -522,30 +561,6 @@ export function NewChatPage({
                   <ChevronDown className="w-3 h-3 text-zinc-500 shrink-0" />
                 </button>
 
-                {agent === 'native' && (
-                  <div
-                    role="group"
-                    aria-label="Billing"
-                    className="inline-flex shrink-0 items-center p-0.5 h-9 rounded-full bg-white/[0.06] border border-white/[0.08] whitespace-nowrap"
-                  >
-                    {(['api-key', 'local'] as const).map((mode) => (
-                      <button
-                        key={mode}
-                        type="button"
-                        aria-pressed={nativeBillingMode === mode}
-                        onClick={() => handleBillingModeChange(mode)}
-                        className={`h-8 rounded-full px-2 text-[11px] font-medium whitespace-nowrap transition-colors ${
-                          nativeBillingMode === mode
-                            ? 'bg-violet-500/20 text-violet-200 ring-1 ring-violet-400/35'
-                            : 'text-zinc-400 hover:text-zinc-200'
-                        }`}
-                      >
-                        {nativeBillingLabel(mode)}
-                      </button>
-                    ))}
-                  </div>
-                )}
-
                 {onListModels && (
                   <button
                     type="button"
@@ -562,55 +577,21 @@ export function NewChatPage({
                   </button>
                 )}
 
-                <div className="ml-auto flex items-center gap-0.5 shrink-0">
-                  {attachButton}
-
-                  <button
-                    type="button"
-                    onClick={() => setActiveSheet('options')}
-                    aria-label="Launch options"
-                    title={optionsTitle}
-                    className={`relative w-9 h-9 rounded-full inline-flex items-center justify-center shrink-0 transition-colors ${
-                      activeSheet === 'options' || hasOptionsOverride
-                        ? 'bg-violet-500/15 ring-1 ring-violet-400/30 text-violet-300/85'
-                        : 'text-violet-300/85 hover:bg-white/[0.06]'
-                    }`}
-                  >
-                    <SlidersHorizontal className="w-4 h-4 shrink-0" />
-                    {hasOptionsOverride && (
-                      <span
-                        aria-hidden="true"
-                        className="absolute top-1.5 right-1.5 w-1.5 h-1.5 rounded-full bg-violet-400"
-                      />
-                    )}
-                  </button>
-
-                  {agent !== 'native' && (
-                    <button
-                      type="button"
-                      onClick={() => setActiveSheet('commands')}
-                      disabled={creating}
-                      aria-label="Commands"
-                      title="Commands"
-                      className={`w-9 h-9 rounded-full inline-flex items-center justify-center shrink-0 transition-colors disabled:opacity-50 ${
-                        activeSheet === 'commands'
-                          ? 'bg-emerald-500/15 ring-1 ring-emerald-400/30 text-emerald-300/85'
-                          : 'text-emerald-300/85 hover:bg-white/[0.06]'
-                      }`}
-                    >
-                      <Terminal className="w-4 h-4 shrink-0" />
-                    </button>
-                  )}
-                </div>
               </div>
               {nativeBlocked && (
                 <p role="alert" className="px-1 text-[11px] text-amber-300">
-                  ⚠ {NATIVE_NO_KEY_WARNING}
+                  <button
+                    type="button"
+                    onClick={() => setActiveSheet('options')}
+                    className="text-left underline decoration-dotted underline-offset-2"
+                  >
+                    ⚠ {NATIVE_NO_KEY_WARNING}
+                  </button>
                 </p>
               )}
             </div>
           );
-        }}
+        })()}
       />
 
       {/* Provider / Subscription Picker Sheet */}
@@ -658,6 +639,31 @@ export function NewChatPage({
         open={activeSheet === 'options'}
         onClose={() => setActiveSheet(null)}
         mode="new"
+        summary={
+          agent === 'native' ? (
+            <div
+              role="group"
+              aria-label="Billing"
+              className="inline-flex shrink-0 items-center p-0.5 h-9 self-start rounded-full bg-white/[0.06] border border-white/[0.08] whitespace-nowrap"
+            >
+              {(['api-key', 'local'] as const).map((mode) => (
+                <button
+                  key={mode}
+                  type="button"
+                  aria-pressed={nativeBillingMode === mode}
+                  onClick={() => handleBillingModeChange(mode)}
+                  className={`h-8 rounded-full px-2 text-[11px] font-medium whitespace-nowrap transition-colors ${
+                    nativeBillingMode === mode
+                      ? 'bg-violet-500/20 text-violet-200 ring-1 ring-violet-400/35'
+                      : 'text-zinc-400 hover:text-zinc-200'
+                  }`}
+                >
+                  {nativeBillingLabel(mode)}
+                </button>
+              ))}
+            </div>
+          ) : undefined
+        }
         agent={agent}
         preset={preset}
         onApplyPreset={applyPreset}
@@ -850,21 +856,19 @@ export function NewChatPage({
         ) : null}
       </BottomSheet>
 
-      {agent !== 'native' && (
-        <CommandsSheet
-          open={activeSheet === 'commands'}
-          onClose={() => setActiveSheet(null)}
-          agent={agent}
-          insertOnly
-          onSelectCommand={(command) => handleSelectCommand(command)}
-        />
-      )}
-
       <BottomSheet
         open={activeSheet === 'menu'}
         onClose={() => setActiveSheet(null)}
         title="Usage"
       >
+        <button
+          type="button"
+          onClick={() => setActiveSheet('options')}
+          className="mb-2 w-full min-h-[52px] flex items-center gap-3.5 rounded-xl px-3 py-3 text-left text-[15px] text-zinc-100 hover:bg-white/[0.04] active:bg-white/[0.07] transition-colors"
+        >
+          <SlidersHorizontal className="w-5 h-5 text-zinc-400 shrink-0" />
+          <span>Options</span>
+        </button>
         {quotaEntries.length > 0 ? (
           <div className="-mx-5 -my-4 divide-y divide-white/[0.04]">
             {quotaEntries.map((entry) => (

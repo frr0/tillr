@@ -1,5 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 import { render, screen, fireEvent, within, waitFor } from '@testing-library/react';
+import { runSlash } from './slashHelpers';
 import type { ShellGuiClient } from '../src/api/client';
 import { NewChatPage } from '../src/screens/NewChatPage';
 import { ChatSettingsBar } from '../src/components/ChatSettingsBar';
@@ -26,7 +27,7 @@ function newChat(getExt: ReturnType<typeof vi.fn>, onStartChat = vi.fn()) {
   );
   fireEvent.click(screen.getByRole('button', { name: /^subscription:/i }));
   fireEvent.click(within(screen.getByRole('dialog', { name: /select subscription/i })).getByRole('button', { name: /opencode/i }));
-  fireEvent.click(screen.getByRole('button', { name: /launch options/i }));
+  runSlash('options');
   return onStartChat;
 }
 
@@ -84,9 +85,9 @@ describe('opencode options', () => {
         initialChrome={false}
         disabled={false}
         onError={() => {}}
+        openRequest={{ sheet: 'options', seq: 1 }}
       />,
     );
-    fireEvent.click(screen.getByRole('button', { name: 'Options' }));
     expect(getExtensions).toHaveBeenCalledWith('opencode');
     const dialog = screen.getByRole('dialog');
     expect(within(dialog).queryByText('Effort')).not.toBeInTheDocument();
