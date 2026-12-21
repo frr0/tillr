@@ -237,6 +237,16 @@ function mapMessage(message: ChatMessage): Record<string, unknown> {
       })),
     };
   }
+  if (message.role === 'user' && Array.isArray(message.content)) {
+    return {
+      role: 'user',
+      content: message.content.map((part) =>
+        part.type === 'text'
+          ? { type: 'text', text: part.text }
+          : { type: 'image_url', image_url: { url: `data:${part.mimeType};base64,${part.dataBase64}` } },
+      ),
+    };
+  }
   return { role: message.role, content: message.content };
 }
 

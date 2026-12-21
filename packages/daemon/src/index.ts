@@ -67,6 +67,8 @@ async function main() {
     native: (nativeAdapter = new NativeAdapter(
       () => config,
       () => helmMcp,
+      undefined,
+      () => harnessLog,
     )),
   };
   sessionManager = new SessionManager(adapters, {

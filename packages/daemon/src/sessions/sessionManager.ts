@@ -527,6 +527,9 @@ export class SessionManager {
     const proc = adapter.spawn({
       cwd: session.cwd,
       conversationId: session.resumeConversationId ?? session.conversationId,
+      ...(session.agent === 'native' && session.harnessConversationId
+        ? { historyConversationId: session.harnessConversationId }
+        : {}),
       resumeAtMessageId: session.resumeAtMessageId,
       forkSession: session.forkSession,
       permissionMode,

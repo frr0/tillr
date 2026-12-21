@@ -2,6 +2,7 @@ import type { StreamEventPayload } from '@shellgui/shared';
 import {
   ModelProviderError,
   type ChatMessage,
+  type ImagePart,
   type ModelProvider,
   type ModelUsage,
   type ToolCall,
@@ -67,14 +68,17 @@ export class AgentLoop {
     return [...this.messages];
   }
 
-  async runTurn(userText: string, signal: AbortSignal): Promise<void> {
+  async runTurn(userText: string, signal: AbortSignal, images: ImagePart[] = []): Promise<void> {
     const emit = this.opts.onEvent;
     if (signal.aborted) {
       emit({ type: 'turn_complete' });
       return;
     }
     const turnStart = this.messages.length;
-    this.messages.push({ role: 'user', content: userText });
+    this.messages.push({
+      role: 'user',
+      content: images.length > 0 ? [...(userText ? [{ type: 'text' as const, text: userText }] : []), ...images] : userText,
+    });
     const specs = this.opts.tools?.specs() ?? [];
     const total: ModelUsage = { inputTokens: 0, outputTokens: 0 };
     let sawUsage = false;
