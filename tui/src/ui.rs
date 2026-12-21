@@ -686,7 +686,7 @@ const EMPTY_WORDMARK_HEIGHT: usize = 7;
 
 fn empty_wordmark_lines(width: usize, height: usize) -> Vec<Line<'static>> {
     let dim = Style::default().fg(theme::TEXT_DIM);
-    let terra = Style::default().fg(theme::BRAND_TERRACOTTA);
+    let terra = Style::default().fg(theme::BRAND_ACCENT);
 
     if width < EMPTY_WORDMARK_WIDTH || height < EMPTY_WORDMARK_HEIGHT {
         let top_pad = height.saturating_sub(1) / 2;
@@ -1157,8 +1157,7 @@ fn build_composer_paragraph(app: &App, width: u16) -> (Paragraph<'static>, usize
             chip_spans.push(Span::styled(
                 format!(" {}:{} ({:.0}KB) ", idx + 1, img.name, kb),
                 Style::default()
-                    .fg(theme::BG_BASE)
-                    .bg(theme::CLAUDE)
+                    .fg(theme::TEXT_ACCENT)
                     .add_modifier(Modifier::BOLD),
             ));
             chip_spans.push(Span::raw(" "));
@@ -2307,7 +2306,7 @@ mod tests {
             lines.iter().any(|l| l
                 .spans
                 .iter()
-                .any(|s| s.content == "██████" && s.style.fg == Some(theme::BRAND_TERRACOTTA))),
+                .any(|s| s.content == "██████" && s.style.fg == Some(theme::BRAND_ACCENT))),
             "missing terracotta H crossbar"
         );
         let mut term = Terminal::new(TestBackend::new(60, 15)).unwrap();
