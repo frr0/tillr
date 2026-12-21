@@ -6,6 +6,7 @@ import { Clipboard } from '@capacitor/clipboard';
 import type { ChatMessage, CheckpointListItem, ToolCallBlock } from '@shellgui/shared';
 import { Check, Copy, ChevronDown, ChevronRight, Brain, MoreHorizontal } from 'lucide-react';
 import { ToolCallCard } from './ToolCallCard';
+import { isDelegateToolCovered, type DelegationEntry } from './DelegationCard';
 
 const SUPERVISOR_PREFIX = 'Verification failed (attempt ';
 
@@ -50,6 +51,8 @@ interface MessageBubbleProps {
   checkpoint?: CheckpointListItem;
   rewindDisabled?: boolean;
   onRewind?: (checkpoint: CheckpointListItem) => void;
+  /** Delegations on this session; their `delegate` tool calls render as a DelegationCard instead. */
+  delegations?: DelegationEntry[];
 }
 
 const ALLOWED_PROTOCOLS = new Set(['http:', 'https:', 'mailto:', 'obsidian:', 'file:']);
@@ -275,6 +278,7 @@ export function MessageBubble({
   checkpoint,
   rewindDisabled = false,
   onRewind,
+  delegations = [],
 }: MessageBubbleProps) {
   const [showThinking, setShowThinking] = useState(false);
   const [copiedReply, setCopiedReply] = useState(false);
@@ -363,7 +367,8 @@ export function MessageBubble({
     );
   }
 
-  const renderGroups = buildRenderGroups(message);
+  const visibleToolCalls = (message.toolCalls ?? []).filter((tool) => !isDelegateToolCovered(tool, delegations));
+  const renderGroups = buildRenderGroups({ ...message, toolCalls: visibleToolCalls });
 
   return (
     <div className="space-y-2.5 text-[15px] leading-relaxed text-[#e4e4e7]">
@@ -402,9 +407,9 @@ export function MessageBubble({
         )
       ) : (
         <>
-          {message.toolCalls && message.toolCalls.length > 0 && (
+          {visibleToolCalls.length > 0 && (
             <div className="space-y-1.5">
-              {message.toolCalls.map((tool) => (
+              {visibleToolCalls.map((tool) => (
                 <ToolCallCard key={tool.id} tool={tool} />
               ))}
             </div>
