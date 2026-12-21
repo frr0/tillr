@@ -166,8 +166,13 @@ describe('Desktop-style NewChatPage & ChatsDrawer', () => {
     expect(within(drawer).getByText('Refactor auth middleware')).toBeInTheDocument();
     expect(within(drawer).getByText('Add unit tests')).toBeInTheDocument();
 
-    // Filter by claude
-    fireEvent.click(within(drawer).getByRole('button', { name: /^claude$/i }));
+    // No agent filter chips anymore
+    expect(within(drawer).queryByRole('button', { name: /^claude$/i })).not.toBeInTheDocument();
+
+    // Filter by text search
+    fireEvent.change(within(drawer).getByPlaceholderText(/search chats or projects/i), {
+      target: { value: 'unit tests' },
+    });
     expect(within(drawer).queryByText('Refactor auth middleware')).not.toBeInTheDocument();
     expect(within(drawer).getByText('Add unit tests')).toBeInTheDocument();
 

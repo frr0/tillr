@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import type { AgentType, ConversationSummary } from '@shellgui/shared';
+import type { ConversationSummary } from '@shellgui/shared';
 import {
   Check,
   ChevronDown,
@@ -12,7 +12,7 @@ import {
   X,
 } from 'lucide-react';
 import { AgentIcon } from './AgentIcon';
-import { AGENT_ORDER, agentMeta } from '../agents';
+import { agentMeta } from '../agents';
 import { HelmWordmark } from './HelmLogo';
 import { splitAutomated } from '../chatGroups';
 
@@ -61,7 +61,6 @@ export function ChatsDrawer({
   onRefresh,
   onOpenSettings,
 }: ChatsDrawerProps) {
-  const [filter, setFilter] = useState<'all' | AgentType>('all');
   const [projectFilter, setProjectFilter] = useState('');
   const [showProjectPicker, setShowProjectPicker] = useState(false);
   const [projectSearch, setProjectSearch] = useState('');
@@ -80,9 +79,8 @@ export function ChatsDrawer({
   ).sort((a, b) => a.localeCompare(b));
 
   const q = query.trim().toLowerCase();
-  const isFiltering = Boolean(q || projectFilter || filter !== 'all');
+  const isFiltering = Boolean(q || projectFilter);
   const matched = conversations.filter((c) => {
-    if (filter !== 'all' && c.agent !== filter) return false;
     if (projectFilter && projectNameFromCwd(c.cwd) !== projectFilter) return false;
     if (!q) return true;
     return c.title.toLowerCase().includes(q) || c.cwd.toLowerCase().includes(q);
@@ -100,7 +98,6 @@ export function ChatsDrawer({
   const renderRow = (conv: ConversationSummary) => {
     const isActive = Boolean(activeConversationId && activeConversationId === conv.id);
     const projectName = conv.cwd ? projectNameFromCwd(conv.cwd) : '';
-    const letter = (projectName.match(/[\p{L}\p{N}]/u)?.[0] ?? '?').toUpperCase();
     const relTime = formatRelativeTime(conv.updatedAt);
     const details = [agentMeta(conv.agent).label, projectName, relTime]
       .filter(Boolean)
@@ -121,10 +118,11 @@ export function ChatsDrawer({
         }`}
       >
         <span
-          aria-hidden="true"
-          className={`w-5 h-5 shrink-0 rounded-md bg-white/[0.08] text-[10px] font-semibold flex items-center justify-center ${agentMeta(conv.agent).text}`}
+          data-testid="chat-row-agent-icon"
+          data-agent={conv.agent}
+          className={`w-5 h-5 shrink-0 flex items-center justify-center ${agentMeta(conv.agent).text}`}
         >
-          {letter}
+          <AgentIcon agent={conv.agent} className="w-4 h-4" />
         </span>
         <span
           className={`flex-1 min-w-0 overflow-hidden whitespace-nowrap text-sm leading-snug ${
@@ -262,34 +260,6 @@ export function ChatsDrawer({
           </div>
 
           <div className="flex items-center gap-1.5">
-            <div className="flex items-center gap-1 shrink-0">
-              {(['all', ...AGENT_ORDER] as const).map((chip) => (
-                <button
-                  key={chip}
-                  type="button"
-                  aria-label={chip === 'all' ? 'All' : chip}
-                  title={chip === 'all' ? 'All' : agentMeta(chip).label}
-                  onClick={() => setFilter(chip)}
-                  className={`inline-flex items-center justify-center px-2.5 py-1 rounded-full text-[11px] font-medium transition-all ${
-                    filter === chip
-                      ? chip === 'all'
-                        ? 'bg-zinc-100 text-[#0a0a0b]'
-                        : agentMeta(chip).chipActive
-                      : 'bg-[#17171a] text-zinc-400 border border-white/[0.06] hover:text-zinc-200'
-                  }`}
-                >
-                  {chip === 'all' ? (
-                    'All'
-                  ) : (
-                    <AgentIcon
-                      agent={chip}
-                      className={`w-3 h-3 ${agentMeta(chip).text}`}
-                    />
-                  )}
-                </button>
-              ))}
-            </div>
-
             <button
               type="button"
               aria-label="Filter by project"
