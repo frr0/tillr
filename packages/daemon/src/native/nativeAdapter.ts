@@ -4,6 +4,7 @@ import type { DaemonConfig } from '../config.js';
 import type { HelmMcpHost } from '../helmMcp/host.js';
 import type { ModelProvider } from './modelProvider.js';
 import { NativeAgentProcess, helmToolExecutor } from './nativeProcess.js';
+import { compositeToolExecutor, fsShellToolExecutor } from './permissionGate.js';
 import { OpenAICompatProvider } from './openaiCompatProvider.js';
 
 export const DEFAULT_API_BASE_URL = 'https://api.openai.com/v1';
@@ -116,7 +117,14 @@ export class NativeAdapter implements AgentAdapter {
       provider: this.providerFactory(resolved),
       model: resolved.model,
       systemPrompt: NATIVE_SYSTEM_PROMPT,
-      ...(host && sessionId ? { tools: helmToolExecutor(host, sessionId) } : {}),
+      ...(host && sessionId
+        ? {
+            tools: compositeToolExecutor(
+              helmToolExecutor(host, sessionId),
+              fsShellToolExecutor(host, sessionId, opts.cwd),
+            ),
+          }
+        : {}),
     });
   }
 }
