@@ -543,7 +543,9 @@ export class SessionManager {
           ? (() => {
               const registration = this.helmMcp.registerSession(
                 session.sessionId,
-                session.agent === 'claude' ? { policy: permissionPolicy, workspace: session.cwd } : undefined,
+                session.agent === 'claude' || session.agent === 'native'
+                  ? { policy: permissionPolicy, workspace: session.cwd }
+                  : undefined,
               );
               return {
                 sessionId: session.sessionId,

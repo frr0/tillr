@@ -127,14 +127,24 @@ export function readNativeConfig(raw: unknown): NativeConfig | undefined {
   const r = raw as Record<string, unknown>;
   const str = (v: unknown): string | undefined =>
     typeof v === 'string' && v.trim() && !/[\r\n\0]/.test(v) ? v.trim() : undefined;
+  const url = (v: unknown): string | undefined => {
+    const t = str(v);
+    if (!t) return undefined;
+    try {
+      const u = new URL(t);
+      return u.protocol === 'http:' || u.protocol === 'https:' ? t : undefined;
+    } catch {
+      return undefined;
+    }
+  };
   const mode = (NATIVE_BILLING_MODES as readonly unknown[]).includes(r.billingMode)
     ? (r.billingMode as NativeBillingMode)
     : undefined;
   const out: NativeConfig = {
     ...(mode ? { billingMode: mode } : {}),
-    ...(str(r.baseUrl) ? { baseUrl: str(r.baseUrl) } : {}),
+    ...(url(r.baseUrl) ? { baseUrl: url(r.baseUrl) } : {}),
     ...(str(r.model) ? { model: str(r.model) } : {}),
-    ...(str(r.localBaseUrl) ? { localBaseUrl: str(r.localBaseUrl) } : {}),
+    ...(url(r.localBaseUrl) ? { localBaseUrl: url(r.localBaseUrl) } : {}),
     ...(str(r.localModel) ? { localModel: str(r.localModel) } : {}),
   };
   return Object.keys(out).length > 0 ? out : undefined;

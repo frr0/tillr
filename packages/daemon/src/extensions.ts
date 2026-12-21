@@ -357,7 +357,7 @@ export async function listExtensions(
   if (agent === 'opencode') {
     return { agent, mcps: listOpencodeMcpsSync(homeDir), plugins: [] };
   }
-  if (agent === 'codex') {
+  if (agent === 'codex' || agent === 'native') {
     return { agent, mcps: [], plugins: [] };
   }
   if (agent === 'agy') {
@@ -387,8 +387,12 @@ export async function toggleExtension(
     await toggleOpencodeMcp(req.id, req.enabled, homeDir);
     return listExtensions('opencode', homeDir, env);
   }
-  if (req.agent === 'codex') {
-    throw new Error('Extensions are not yet supported for codex');
+  if (req.agent === 'codex' || req.agent === 'native') {
+    throw new Error(
+      req.agent === 'codex'
+        ? 'Extensions are not yet supported for codex'
+        : 'Extensions are not supported for native',
+    );
   }
 
   if (req.kind === 'plugin') {
@@ -456,7 +460,7 @@ export function writeSessionMcpOverride(
   enabledMcps: string[],
   homeDir: string = os.homedir(),
 ): string | null {
-  if (agent === 'codex' || agent === 'opencode') return null;
+  if (agent === 'codex' || agent === 'opencode' || agent === 'native') return null;
   const enabledSet = new Set(enabledMcps);
   const outServers: Record<string, Record<string, unknown>> = {};
 

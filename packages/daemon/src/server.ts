@@ -57,6 +57,7 @@ import { ProjectPinStore } from './projectPins.js';
 import { VerifyStore } from './verifyStore.js';
 import { Supervisor, SupervisorConflictError } from './supervisor.js';
 import { isAgentType } from './agents.js';
+import { NativeConfigError, resolveNativeConfig } from './native/nativeAdapter.js';
 import { createDefaultModelFetchers, ModelService, ModelsUnavailableError } from './models.js';
 import { NotificationStore } from './notifications.js';
 import {
@@ -883,6 +884,15 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
     ) {
       return reply.code(400).send({ error: 'Invalid enabledMcps' });
     }
+    if (body.agent === 'native') {
+      // Fail fast: surface a missing API key now instead of on the first message.
+      try {
+        resolveNativeConfig(config, body.billingMode);
+      } catch (err) {
+        if (err instanceof NativeConfigError) return reply.code(400).send({ error: err.message });
+        throw err;
+      }
+    }
     try {
       const validCwd = await validateCwd(body.cwd);
       if (body.model !== undefined && !(await modelService.isAvailable(body.agent, body.model))) {
@@ -1085,6 +1095,7 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
       if (err instanceof TooManySessionsError) {
         return reply.code(429).send({ error: err.message });
       }
+      if (err instanceof NativeConfigError) return reply.code(400).send({ error: err.message });
       if (err instanceof SessionBusyError) return reply.code(409).send({ error: err.message });
       throw err;
     }
@@ -1110,6 +1121,7 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
       if (err instanceof TooManySessionsError) {
         return reply.code(429).send({ error: err.message });
       }
+      if (err instanceof NativeConfigError) return reply.code(400).send({ error: err.message });
       if (err instanceof SessionBusyError) return reply.code(409).send({ error: err.message });
       throw err;
     }
@@ -1147,6 +1159,7 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
       if (err instanceof TooManySessionsError) {
         return reply.code(429).send({ error: err.message });
       }
+      if (err instanceof NativeConfigError) return reply.code(400).send({ error: err.message });
       if (err instanceof SessionBusyError) return reply.code(409).send({ error: err.message });
       throw err;
     }
