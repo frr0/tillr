@@ -69,6 +69,44 @@ describe('validateImages', () => {
     const big = { ...png, dataBase64: 'A'.repeat(Math.ceil(((MAX_IMAGE_BYTES + 10) * 4) / 3)) };
     expect(validateImages([big])).toMatchObject({ ok: false, message: expect.stringContaining('too large') });
     expect(validateImages([{ ...png, dataBase64: '!!notb64' }])).toMatchObject({ ok: false });
+    expect(validateImages([{ ...png, dataBase64: 'AA=' }])).toMatchObject({ ok: false });
+  });
+  it('enforces the aggregate cap across individually valid images', () => {
+    const four = { ...png, dataBase64: 'A'.repeat(Math.floor((4 * 1024 * 1024 * 4) / 3 / 4) * 4) };
+    expect(validateImages([four, four, four])).toMatchObject({ ok: true });
+    const r = validateImages([four, four, four, four]);
+    expect(r).toMatchObject({ ok: false, message: expect.stringContaining('in total') });
+  });
+  it('accepts an image-only message', async () => {
+    const provider = scripted([reply('ok')]);
+    const proc = new NativeAgentProcess({ provider, model: 'm' });
+    await new Promise<void>((resolve) => {
+      proc.onEvent((e) => e.type === 'turn_complete' && resolve());
+      proc.sendUserMessage('', [png]);
+    });
+    expect(provider.requests[0].messages.at(-1)).toEqual({
+      role: 'user',
+      content: [{ type: 'image', mimeType: 'image/png', dataBase64: 'aGVsbG8=' }],
+    });
+  });
+  it('orders a rejection after a running turn', async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const provider: ModelProvider = {
+      id: 'slow',
+      stream: () => (async function* () { await gate; yield* reply('ok'); })(),
+    };
+    const proc = new NativeAgentProcess({ provider, model: 'm' });
+    const types: string[] = [];
+    proc.onEvent((e) => types.push(e.type));
+    proc.sendUserMessage('first');
+    proc.sendUserMessage('bad', [{ ...png, mimeType: 'text/plain' }]);
+    await new Promise((r) => setTimeout(r, 5));
+    expect(types).not.toContain('error');
+    release();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(types.filter((t) => t === 'turn_complete')).toHaveLength(2);
+    expect(types.indexOf('error')).toBeGreaterThan(types.indexOf('text_delta'));
   });
 });
 
@@ -79,6 +117,7 @@ describe('NativeAgentProcess images', () => {
     const events: StreamEventPayload[] = [];
     proc.onEvent((e) => events.push(e));
     proc.sendUserMessage('bad', [{ ...png, mimeType: 'application/pdf' }]);
+    await new Promise((r) => setTimeout(r, 0));
     expect(events.map((e) => e.type)).toEqual(['error', 'turn_complete']);
     expect(provider.requests).toHaveLength(0);
 
@@ -188,6 +227,36 @@ describe('native resume end-to-end', () => {
       'noted',
       'what number?',
     ]);
+  });
+
+  it('reads history from historyConversationId when it differs from conversationId', async () => {
+    const seen: string[] = [];
+    const adapter = new NativeAdapter(
+      () => ({ providerKeys: { native: 'sk-abc-1234567890' } }),
+      () => undefined,
+      () => scripted([reply('x')]),
+      () => ({ read: async (_a: string, id: string) => { seen.push(id); return []; } }),
+    );
+    const proc = adapter.spawn({ cwd: '/tmp', conversationId: 'orig', historyConversationId: 'fork' });
+    const ev = await new Promise<StreamEventPayload>((resolve) => proc.onEvent(resolve));
+    expect(ev).toMatchObject({ type: 'session_started', conversationId: 'orig' });
+    await new Promise<void>((resolve) => {
+      proc.onEvent((e) => e.type === 'turn_complete' && resolve());
+      proc.sendUserMessage('hi');
+    });
+    expect(seen).toEqual(['fork']);
+  });
+
+  it('reports a loadHistory failure and still runs the turn', async () => {
+    const provider = scripted([reply('ok')]);
+    const proc = new NativeAgentProcess({ provider, model: 'm', loadHistory: async () => { throw new Error('boom'); } });
+    const events: StreamEventPayload[] = [];
+    await new Promise<void>((resolve) => {
+      proc.onEvent((e) => { events.push(e); if (e.type === 'turn_complete') resolve(); });
+      proc.sendUserMessage('hi');
+    });
+    expect(events.find((e) => e.type === 'error')).toMatchObject({ message: expect.stringContaining('boom') });
+    expect(provider.requests).toHaveLength(1);
   });
 
   it('mints a conversation id for new sessions', async () => {

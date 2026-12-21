@@ -12,9 +12,9 @@ export interface SpawnOptions {
   cwd: string;
   conversationId?: string;
   /** Claude only: resume immediately before this transcript message when forking a rewind. */
+  resumeAtMessageId?: string;
   /** Native only: conversation whose event log holds the history to resume (differs from `conversationId` after a rewind fork). */
   historyConversationId?: string;
-  resumeAtMessageId?: string;
   /** Claude only: fork the resumed conversation so the original history remains untouched. */
   forkSession?: boolean;
   /** `acceptEdits` is Claude-only and used for headless delegated children that cannot prompt. */

@@ -39,7 +39,7 @@ export function validateImages(images: ImageAttachment[] | undefined): ImageVali
     if (total > MAX_TOTAL_IMAGE_BYTES) {
       return { ok: false, message: `Attached images exceed ${mb(MAX_TOTAL_IMAGE_BYTES)} in total. Message not sent.` };
     }
-    if (!data || !BASE64_RE.test(data)) {
+    if (!data || data.length % 4 !== 0 || !BASE64_RE.test(data)) {
       return { ok: false, message: `Image ${label} is not valid base64 data. Message not sent.` };
     }
     out.push({ type: 'image', mimeType, dataBase64: data });

@@ -30,6 +30,7 @@ import type { TurnStore } from '../turnStore.js';
 import type { HarnessEventLog } from '../harnessLog.js';
 import type { DaemonConfig } from '../config.js';
 import { CheckpointStore, createSessionWorktree, defaultWorktreesRoot, MAX_CHECKPOINT_LABEL_LENGTH } from '../checkpoints.js';
+import { validateImages as validateNativeImages } from '../native/nativeImages.js';
 import { findClaudeResumeMessageId } from '../history/claudeHistory.js';
 import { DEFAULT_PERMISSION_POLICY, type PermissionPolicy } from '@shellgui/shared';
 
@@ -140,6 +141,14 @@ export class SessionNotFoundError extends Error {
   constructor(id: string) {
     super(`Session not found: ${id}`);
     this.name = 'SessionNotFoundError';
+  }
+}
+
+/** The message itself is unacceptable for this agent (e.g. native image caps); maps to HTTP 400. */
+export class InvalidMessageError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'InvalidMessageError';
   }
 }
 
@@ -941,6 +950,13 @@ export class SessionManager {
     }
   }
 
+  /** Rejects attachments the agent cannot take before anything is emitted or persisted. */
+  private precheckMessage(session: ManagedSession, images?: ImageAttachment[]): void {
+    if (session.agent !== 'native') return;
+    const checked = validateNativeImages(images);
+    if (!checked.ok) throw new InvalidMessageError(checked.message);
+  }
+
   enqueueMessage(
     sessionId: string,
     text: string,
@@ -950,6 +966,7 @@ export class SessionManager {
     const session = this.sessions.get(sessionId);
     if (!session) throw new SessionNotFoundError(sessionId);
     if (session.rewinding) throw new SessionBusyError();
+    this.precheckMessage(session, images);
     if (session.status === 'idle' && session.queue.length === 0) {
       this.sendMessage(sessionId, text, images, source);
       return { queued: false, queue: [] };
@@ -993,6 +1010,7 @@ export class SessionManager {
     const session = this.sessions.get(sessionId);
     if (!session) throw new SessionNotFoundError(sessionId);
     if (session.rewinding) throw new SessionBusyError();
+    if (images && images.length > 0) this.precheckMessage(session, images);
 
     const hasDraftText = typeof text === 'string' && text.trim().length > 0;
     const hasDraftImages = Array.isArray(images) && images.length > 0;
@@ -1232,6 +1250,7 @@ export class SessionManager {
     const session = this.sessions.get(sessionId);
     if (!session) throw new SessionNotFoundError(sessionId);
     if (session.rewinding) throw new SessionBusyError();
+    this.precheckMessage(session, images);
     // Opening a chat does not make it Helm's; sending a message in it does.
     this.registerHelmChat(session.conversationId);
     const proc = this.ensureProcess(session);

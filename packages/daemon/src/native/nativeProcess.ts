@@ -30,7 +30,7 @@ export class NativeAgentProcess implements AgentProcess {
   private readonly exitListeners: Array<
     (code: number | null, signal: NodeJS.Signals | null, syntheticError?: boolean) => void
   > = [];
-  private readonly queue: Array<{ text: string; images: ImagePart[] }> = [];
+  private readonly queue: Array<{ text: string; images: ImagePart[]; rejection?: string }> = [];
   private readonly ready: Promise<void>;
   private current: AbortController | null = null;
   private running = false;
@@ -68,8 +68,9 @@ export class NativeAgentProcess implements AgentProcess {
     if (this.dead) return;
     const checked = validateImages(images);
     if (!checked.ok) {
-      this.emit({ type: 'error', message: checked.message });
-      this.emit({ type: 'turn_complete' });
+      // Defense in depth: SessionManager pre-checks. Serialize through the queue so events stay ordered.
+      this.queue.push({ text, images: [], rejection: checked.message });
+      void this.drain();
       return;
     }
     this.queue.push({ text, images: checked.images });
@@ -101,7 +102,12 @@ export class NativeAgentProcess implements AgentProcess {
     try {
       await this.ready;
       while (!this.dead && this.queue.length > 0) {
-        const { text, images } = this.queue.shift()!;
+        const { text, images, rejection } = this.queue.shift()!;
+        if (rejection) {
+          this.emit({ type: 'error', message: rejection });
+          this.emit({ type: 'turn_complete' });
+          continue;
+        }
         const ac = new AbortController();
         this.current = ac;
         this.emit({ type: 'status_change', status: 'running' });
