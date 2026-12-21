@@ -380,6 +380,25 @@ describe('opencode permission rules', () => {
     expect(bypass.some((r) => r.resource === '*')).toBe(false);
   });
 
+  it('orders allows before denies, scopes tool+path rules and denies websearch in strict', () => {
+    const opts = { workspace: '/project', home: '/home/alice' };
+    const rules = buildPolicyRules({
+      preset: 'standard',
+      rules: [
+        { path: '${workspace}/**', effect: 'allow' },
+        { tool: 'Read', path: '${workspace}/docs/**', effect: 'allow' },
+        { command: 'foo*', effect: 'ask' },
+      ],
+    }, opts);
+    const lastAllow = rules.map((r) => r.effect).lastIndexOf('allow');
+    expect(rules.slice(0, lastAllow + 1).every((r) => r.effect === 'allow')).toBe(true);
+    expect(rules.slice(lastAllow + 1).every((r) => r.effect === 'deny')).toBe(true);
+    expect(rules).toContainEqual({ action: 'read', resource: '/project/docs/**', effect: 'allow' });
+    expect(rules).not.toContainEqual({ action: 'edit', resource: '/project/docs/**', effect: 'allow' });
+    expect(rules.findIndex((r) => r.resource === '**/.env*')).toBeGreaterThan(lastAllow);
+    expect(buildPolicyRules({ preset: 'strict' }, opts)).toContainEqual({ action: 'websearch', resource: '*', effect: 'deny' });
+  });
+
   it('marks a permission policy as a restriction and strips its owned rules on resume', () => {
     const policy = { preset: 'strict' as const };
     const owned = buildPolicyRules(policy, { workspace: '/project', home: '/home/alice' });
@@ -714,6 +733,18 @@ describe('OpencodeAdapter session restrictions', () => {
     expect(patch.body.permissions).toContainEqual(foreign);
     expect(patch.body.permissions).toContainEqual({ action: 'shell', resource: '*', effect: 'deny' });
     expect(patch.body.permissions).not.toContainEqual({ action: 'shell', resource: 'rm -rf*', effect: 'deny' });
+  });
+
+  it('strips previously stored helm rules on resume and stores the new set in metadata', async () => {
+    const stale = { action: 'read', resource: '/old/**', effect: 'allow' };
+    const foreign = { action: 'bash', resource: 'rm *', effect: 'deny' };
+    put('session.json', { id: 'ses_1', permissions: [stale, foreign], metadata: { shellguiHelmRules: [stale] } });
+    const { turn } = go({ conversationId: 'ses_1', permissionPolicy: { preset: 'bypass' } });
+    await turn();
+    const patch = calls().find((call) => call.method === 'PATCH');
+    expect(patch.body.permissions).toContainEqual(foreign);
+    expect(patch.body.permissions).not.toContainEqual(stale);
+    expect(patch.body.metadata.shellguiHelmRules.length).toBeGreaterThan(0);
   });
 
   it('creates a session with translated permission-policy rules before running', async () => {

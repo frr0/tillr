@@ -23,6 +23,16 @@ const secretRules: PermissionRule[] = [
   { effect: 'deny', path: '**/id_*', reason: 'SSH identity files are denied by policy.' },
 ];
 
+export const DESTRUCTIVE_COMMANDS: readonly string[] = [
+  'rm -rf*',
+  'sudo*',
+  'git push --force*',
+  'git reset --hard*',
+  'chmod -R*',
+  'dd*',
+  'mkfs*',
+];
+
 const readRules = (): PermissionRule[] =>
   READ_TOOLS.map((tool) => ({ effect: 'allow', tool, reason: 'Read operations are allowed.' }));
 
@@ -50,15 +60,6 @@ function standardRules(): PermissionRule[] {
     reason: 'Network access requires approval.',
   }));
   const networkCommands = ['curl*', 'wget*', 'ssh*', 'scp*', 'rsync*', 'git push*'];
-  const destructiveCommands = [
-    'rm -rf*',
-    'sudo*',
-    'git push --force*',
-    'git reset --hard*',
-    'chmod -R*',
-    'dd*',
-    'mkfs*',
-  ];
   return [
     ...secretRules,
     ...readRules(),
@@ -69,7 +70,7 @@ function standardRules(): PermissionRule[] {
       command,
       reason: 'Network access requires approval.',
     })),
-    ...destructiveCommands.map((command) => ({
+    ...DESTRUCTIVE_COMMANDS.map((command) => ({
       effect: 'ask' as const,
       command,
       reason: 'Potentially destructive commands require approval.',

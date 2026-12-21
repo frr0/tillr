@@ -5,6 +5,8 @@ import { describe, expect, it, vi } from 'vitest';
 import type { StreamEventPayload } from '@shellgui/shared';
 import { AgyAdapter } from '../src/adapters/agyAdapter.js';
 import type { SpawnOptions } from '../src/adapters/types.js';
+import { evaluate } from '../src/permissions/engine.js';
+import { SessionGrants } from '../src/permissions/grants.js';
 import { normalizeAcpCall } from '../src/permissions/normalizeAcp.js';
 
 interface RpcMessage {
@@ -179,9 +181,13 @@ describe('agy ACP process', () => {
       kind: 'write',
       paths: ['/workspace/src/file.ts'],
     });
-    expect(normalizeAcpCall({ kind: 'other', rawInput: {} }, '/workspace', '/home/test')).toMatchObject({
+    expect(normalizeAcpCall({
       kind: 'other',
-      paths: [],
+      locations: [{ path: '/workspace/.env.local' }],
+      rawInput: { path: '/workspace/private.txt' },
+    }, '/workspace', '/home/test')).toMatchObject({
+      kind: 'other',
+      paths: ['/workspace/.env.local', '/workspace/private.txt'],
     });
   });
 
@@ -190,6 +196,17 @@ describe('agy ACP process', () => {
       '--sandbox', '--dangerously-skip-permissions', '--input-format', 'stream-json',
       '--output-format', 'stream-json', '--print=',
     ]);
+  });
+
+  it('spawns agy acp without skipping permissions only when a policy is set', () => {
+    expect(AgyAdapter.acpArgs({ cwd: '/w', permissionPolicy: { preset: 'standard' } })).toEqual(['acp', '--sandbox']);
+    expect(AgyAdapter.acpArgs({ cwd: '/w' })).toEqual(['acp', '--sandbox', '--dangerously-skip-permissions']);
+  });
+
+  it('denies an unknown-kind ACP call touching .env', () => {
+    const call = normalizeAcpCall({ kind: 'other', locations: [{ path: '/workspace/.env' }] }, '/workspace', '/home/test');
+    const decision = evaluate({ preset: 'bypass' }, call, { workspace: '/workspace', home: '/home/test' }, new SessionGrants());
+    expect(decision.effect).toBe('deny');
   });
 
   it('adds plan mode to print args for strict policy and plan permission mode', () => {

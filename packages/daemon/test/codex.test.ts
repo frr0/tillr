@@ -142,11 +142,16 @@ describe('CodexAdapter', () => {
       '-c', 'mcp_servers.helm.default_tools_approval_mode="approve"',
     ];
     const freshArgs = adapter.buildArgs({ cwd: '/work', helmMcp });
-    expect(freshArgs).toEqual(expect.arrayContaining(configArgs));
+    const contiguous = (args: string[]) => {
+      const head = args.slice(0, args.indexOf('--'));
+      const at = head.indexOf(configArgs[1]) - 1;
+      return head.slice(at, at + configArgs.length);
+    };
+    expect(contiguous(freshArgs)).toEqual(configArgs);
     expect(freshArgs).not.toContain(helmMcp.token);
 
     const resumedArgs = adapter.buildArgs({ cwd: '/work', conversationId: 'thr_1', helmMcp });
-    expect(resumedArgs).toEqual(expect.arrayContaining(configArgs));
+    expect(contiguous(resumedArgs)).toEqual(configArgs);
     expect(resumedArgs).not.toContain(helmMcp.token);
 
     const running = start({ helmMcp });

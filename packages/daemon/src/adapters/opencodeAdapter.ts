@@ -434,6 +434,7 @@ export function spawnOpencodeProcess(
               disableSkills: opts.disableSkills,
               enabledMcps: opts.enabledMcps,
               permissionPolicy: opts.permissionPolicy,
+              permissionMode: opts.permissionMode,
               signal: abort.signal,
               env: clientEnv,
               server,
@@ -447,7 +448,7 @@ export function spawnOpencodeProcess(
             rulesApplied = true;
           } catch (err) {
             if ((restricted || server !== undefined) && !cancelled && !killed) {
-              emitError(`Could not apply the skills/MCP options: ${(err as Error).message}`);
+              emitError(`Could not apply the skills/MCP/permission options: ${(err as Error).message}`);
               return finish(null, null);
             }
           }

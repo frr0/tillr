@@ -493,7 +493,7 @@ export class SessionManager {
       ...configuredPolicy,
       ...(session.permissionMode === 'bypassPermissions' ? { preset: 'bypass' as const } : {}),
     };
-    const permissionMode = session.agent === 'claude' && session.permissionMode !== 'plan' && permissionPolicy?.preset === 'bypass'
+    const permissionMode = session.agent === 'claude' && session.permissionMode !== 'plan' && permissionPolicy.preset === 'bypass'
       ? 'bypassPermissions'
       : session.permissionMode;
     const proc = adapter.spawn({

@@ -50,8 +50,11 @@ function permissionReply(
   let allow = true;
   let sessionGrantKey: string | undefined;
   if (policy) {
+    const effective = opts.permissionMode === 'plan' && policy.preset !== 'strict'
+      ? { ...policy, preset: 'strict' as const }
+      : policy;
     const decision = evaluate(
-      policy,
+      effective,
       normalizeAcpCall(params.toolCall, opts.cwd, home),
       { workspace: opts.cwd, home, sessionId: requestSessionId },
       grants,
@@ -59,7 +62,7 @@ function permissionReply(
     if (decision.effect === 'deny') allow = false;
     else if (decision.effect === 'ask') {
       // ACP has no approval UI yet; strict fails closed, while other presets temporarily auto-allow asks.
-      allow = policy.preset !== 'strict';
+      allow = effective.preset !== 'strict';
       sessionGrantKey = decision.sessionGrantKey;
     }
   }

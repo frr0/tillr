@@ -32,12 +32,15 @@ export function normalizeAcpCall(toolCall: unknown, cwd: string, home: string): 
     : kind === 'search' ? 'Grep'
       : ['edit', 'delete', 'move'].includes(kind ?? '') ? 'Write'
         : `ACP:${kind ?? 'unknown'}`;
-  if (toolName.startsWith('ACP:')) {
-    return normalizeClaudeCall(toolName, {}, cwd, home);
-  }
-
   const rawPath = stringValue(rawInput.file_path) ?? stringValue(rawInput.path);
   if (rawPath) paths.push(rawPath);
+  if (toolName.startsWith('ACP:')) {
+    // Unknown kinds keep their own tool name but still expose paths so path denies can match.
+    const base = normalizeClaudeCall(toolName, {}, cwd, home);
+    const resolved = paths.flatMap((filePath) =>
+      normalizeClaudeCall('Read', { file_path: filePath }, cwd, home).paths);
+    return { ...base, paths: [...new Set(resolved)] };
+  }
   const normalized = paths.map((filePath) => normalizeClaudeCall(
     toolName,
     { file_path: filePath },
