@@ -817,6 +817,28 @@ describe('daemon HTTP/WS server', () => {
     await new Promise((resolve) => setTimeout(resolve, 10));
   });
 
+  it('applies supervisor settings at session creation and exposes run/cancel endpoints', async () => {
+    const headers = { authorization: `Bearer ${token}` };
+    const cwd = path.join(tmpDir, 'projA');
+    const bad = await app.inject({ method: 'POST', url: '/api/sessions', headers, payload: { agent: 'claude', cwd, supervisor: { maxRetries: 99 } } });
+    expect(bad.statusCode).toBe(400);
+    const created = await app.inject({
+      method: 'POST', url: '/api/sessions', headers,
+      payload: { agent: 'claude', cwd, supervisor: { enabled: true, maxRetries: 2 } },
+    });
+    expect(created.statusCode).toBe(201);
+    expect(created.json().supervisor).toMatchObject({ enabled: true, maxRetries: 2, quotaThresholdPct: 15 });
+    const id = created.json().sessionId as string;
+    expect((await app.inject({ method: 'POST', url: `/api/sessions/${id}/supervisor/cancel`, headers })).statusCode).toBe(409);
+    expect((await app.inject({ method: 'POST', url: '/api/sessions/nope/supervisor/run', headers })).statusCode).toBe(404);
+    expect((await app.inject({ method: 'POST', url: '/api/sessions/nope/supervisor/cancel', headers })).statusCode).toBe(404);
+    await app.inject({
+      method: 'PUT', url: `/api/projects/verify?path=${encodeURIComponent(cwd)}`, headers,
+      payload: { checks: [], defaultEnabled: false },
+    });
+    expect((await app.inject({ method: 'POST', url: `/api/sessions/${id}/supervisor/run`, headers })).statusCode).toBe(409);
+  });
+
   it('serves real PTY terminals over an authenticated websocket', async () => {
     const auth = { authorization: `Bearer ${token}` };
     const outside = await app.inject({

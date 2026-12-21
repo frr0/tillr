@@ -1252,10 +1252,10 @@ export class SessionManager {
     }
   }
 
-  getSupervisorContext(sessionId: string): { cwd: string; projectCwd: string; agent: AgentType; rewinding: boolean; lastActivityAt: number } {
+  getSupervisorContext(sessionId: string): { cwd: string; projectCwd: string; agent: AgentType; rewinding: boolean; lastActivityAt: number; running: boolean } {
     const session = this.sessions.get(sessionId);
     if (!session) throw new SessionNotFoundError(sessionId);
-    return { cwd: session.cwd, projectCwd: session.projectCwd, agent: session.agent, rewinding: session.rewinding, lastActivityAt: session.lastActivityAt };
+    return { cwd: session.cwd, projectCwd: session.projectCwd, agent: session.agent, rewinding: session.rewinding, lastActivityAt: session.lastActivityAt, running: session.status === 'running' };
   }
 
   async getCompletedTurnChanges(sessionId: string): Promise<string[] | undefined> {
