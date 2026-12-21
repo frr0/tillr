@@ -11,6 +11,7 @@ import type {
   ProjectInfo,
   QuotaResponse,
   ToggleExtensionRequest,
+  SessionSupervisorSettings,
 } from '@shellgui/shared';
 import {
   Check,
@@ -31,6 +32,13 @@ import {
   OptionsSheet,
   type McpMode,
 } from '../components/OptionsSheet';
+import {
+  DEFAULT_SUPERVISOR,
+  enabledCommands,
+  SupervisorSection,
+  useProjectVerify,
+  type VerifyApi,
+} from '../components/SupervisorOptions';
 import { ProjectFolderList } from '../components/ProjectFolderList';
 import { AgentIcon } from '../components/AgentIcon';
 import { AGENT_ORDER, agentMeta, agentSubscription } from '../agents';
@@ -90,6 +98,8 @@ export interface NewChatPageProps {
   onListModels?: (agent: AgentType) => Promise<ModelsResponse>;
   onGetExtensions?: (agent: AgentType) => Promise<ExtensionsResponse>;
   onToggleExtension?: (req: ToggleExtensionRequest) => Promise<ExtensionsResponse>;
+  /** Project verification config API; the supervisor section is hidden without it. */
+  verifyApi?: VerifyApi;
 }
 
 export function NewChatPage({
@@ -111,6 +121,7 @@ export function NewChatPage({
   onListModels,
   onGetExtensions,
   onToggleExtension,
+  verifyApi,
 }: NewChatPageProps) {
   const defaultCwd = generalDir ?? projects[0]?.path ?? '';
   const [agent, setAgent] = useState<AgentType>('agy');
@@ -129,8 +140,27 @@ export function NewChatPage({
   const [chrome, setChrome] = useState(false);
   const [mcpMode, setMcpMode] = useState<McpMode>('default');
   const [customMcps, setCustomMcps] = useState<string[]>([]);
+  // Supervisor fields the user changed. Untouched, the request omits `supervisor`
+  // and the daemon applies the project default (defaultEnabled, 3 retries, 15%).
+  const [supervisorOverrides, setSupervisorOverrides] = useState<Partial<SessionSupervisorSettings>>({});
 
   const [activeSheet, setActiveSheet] = useState<NewChatSheet | null>(null);
+  const verifyCwd = cwd.trim() || defaultCwd;
+  const {
+    verify,
+    error: verifyError,
+    setVerify,
+  } = useProjectVerify(verifyApi, verifyCwd || undefined, true);
+  const hasChecks = enabledCommands(verify).length > 0;
+  const supervisorValue: SessionSupervisorSettings = {
+    ...DEFAULT_SUPERVISOR,
+    enabled: hasChecks && (verify?.defaultEnabled ?? false),
+    ...supervisorOverrides,
+  };
+  useEffect(() => {
+    // Overrides belong to one project's checks.
+    setSupervisorOverrides({});
+  }, [verifyCwd]);
   const [composerResetSeq, setComposerResetSeq] = useState(0);
   const [draftInsert, setDraftInsert] = useState<{ text: string; seq: number } | null>(null);
   const [folderQuery, setFolderQuery] = useState('');
@@ -271,6 +301,9 @@ export function NewChatPage({
       req.enabledMcps = [];
     } else if (mcpMode === 'custom') {
       req.enabledMcps = [...customMcps].sort();
+    }
+    if (verifyApi && Object.keys(supervisorOverrides).length > 0) {
+      req.supervisor = { ...supervisorValue, enabled: supervisorValue.enabled && hasChecks };
     }
     return req;
   };
@@ -560,6 +593,18 @@ export function NewChatPage({
         selectedMcps={customMcps}
         onSelectMcpMode={(next) => setMcpMode(next)}
         onToggleMcp={toggleCustomMcp}
+        verification={
+          <SupervisorSection
+            agent={agent}
+            projectPath={verifyCwd || undefined}
+            api={verifyApi}
+            verify={verify}
+            verifyError={verifyError}
+            onVerifyChange={setVerify}
+            value={supervisorValue}
+            onChange={(changes) => setSupervisorOverrides((prev) => ({ ...prev, ...changes }))}
+          />
+        }
         hasExtensions={Boolean(onGetExtensions)}
         extensions={activeExtensions}
         loadingExtensions={loadingExt}

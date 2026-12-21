@@ -1,10 +1,11 @@
-import { useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import type {
   AgentType,
   EffortLevel,
   ExtensionsResponse,
   ModelsResponse,
+  SessionSupervisorSettings,
   UpdateSessionRequest,
 } from '@shellgui/shared';
 import { Check, ChevronDown, Folder, SlidersHorizontal, Terminal } from 'lucide-react';
@@ -20,6 +21,14 @@ import {
   type QuickCommand,
 } from './CommandsSheet';
 import { derivePreset, OptionsSheet, type McpMode } from './OptionsSheet';
+import {
+  DEFAULT_SUPERVISOR,
+  SupervisorSection,
+  useProjectVerify,
+  VerifyChip,
+  type VerifyApi,
+} from './SupervisorOptions';
+import type { LiveVerification } from './VerificationCard';
 
 export { COMMAND_GROUPS, CommandsSheet, QUICK_COMMANDS, type QuickCommand };
 
@@ -40,6 +49,12 @@ interface ChatSettingsBarProps {
   initialDisableSkills?: boolean;
   initialSafeMode?: boolean;
   initialEnabledMcps?: string[];
+  /** Supervisor settings of the session; fetched on mount when absent. */
+  initialSupervisor?: SessionSupervisorSettings;
+  /** Project folder whose verification checks apply. */
+  projectPath?: string;
+  /** Latest supervisor state, shown on the Verify chip. */
+  liveVerification?: LiveVerification | null;
   /** Settings are locked while a turn is running. */
   disabled: boolean;
   onError: (message: string | null) => void;
@@ -59,6 +74,9 @@ export function ChatSettingsBar({
   initialDisableSkills = false,
   initialSafeMode = false,
   initialEnabledMcps,
+  initialSupervisor,
+  projectPath,
+  liveVerification = null,
   disabled,
   onError,
   onSelectCommand,
@@ -80,6 +98,54 @@ export function ChatSettingsBar({
   const [togglingExtId, setTogglingExtId] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const locked = disabled || saving;
+  const [supervisor, setSupervisor] = useState<SessionSupervisorSettings | null>(initialSupervisor ?? null);
+  const [supervisorBusy, setSupervisorBusy] = useState(false);
+  const [supervisorError, setSupervisorError] = useState<string | null>(null);
+  const verifyApi = useMemo<VerifyApi | undefined>(
+    () =>
+      typeof client.getProjectVerify === 'function' && typeof client.putProjectVerify === 'function'
+        ? {
+            getProjectVerify: (path) => client.getProjectVerify(path),
+            putProjectVerify: (path, settings) => client.putProjectVerify(path, settings),
+          }
+        : undefined,
+    [client],
+  );
+  const {
+    verify,
+    error: verifyError,
+    setVerify,
+  } = useProjectVerify(verifyApi, projectPath, activeSheet === 'options');
+
+  useEffect(() => {
+    if (supervisor || typeof client.getSupervisor !== 'function') return;
+    let cancelled = false;
+    client
+      .getSupervisor(sessionId)
+      .then((res) => {
+        if (!cancelled) setSupervisor(res);
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+    // Fetch once per session when the initial value is missing.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [client, sessionId]);
+
+  // Supervisor changes use their own endpoint: they never restart the CLI process,
+  // so they stay available while a turn is running.
+  const changeSupervisor = async (changes: Partial<SessionSupervisorSettings>) => {
+    setSupervisorBusy(true);
+    setSupervisorError(null);
+    try {
+      setSupervisor(await client.patchSupervisor(sessionId, changes));
+    } catch (err) {
+      setSupervisorError((err as Error).message || 'Failed to update verification settings');
+    } finally {
+      setSupervisorBusy(false);
+    }
+  };
 
   const closeSheet = () => {
     setActiveSheet(null);
@@ -285,6 +351,10 @@ export function ChatSettingsBar({
         <ChevronDown className="w-3 h-3 shrink-0 text-zinc-500" />
       </button>
 
+      {supervisor?.enabled && (
+        <VerifyChip live={liveVerification} onClick={() => void openOptions()} />
+      )}
+
       <div className="ml-auto flex items-center gap-0.5 shrink-0">
         {attachButton}
 
@@ -424,6 +494,20 @@ export function ChatSettingsBar({
           typeof client.toggleExtension === 'function'
             ? (kind, id, enabled) => void handleToggleGlobalExt(kind, id, enabled)
             : undefined
+        }
+        verification={
+          <SupervisorSection
+            agent={agent}
+            projectPath={projectPath}
+            api={verifyApi}
+            verify={verify}
+            verifyError={verifyError}
+            onVerifyChange={setVerify}
+            value={supervisor ?? DEFAULT_SUPERVISOR}
+            onChange={(changes) => void changeSupervisor(changes)}
+            busy={supervisorBusy || !supervisor}
+            error={supervisorError}
+          />
         }
       />
 

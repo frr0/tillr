@@ -13,6 +13,7 @@ import type {
   SubagentInfo,
   TurnInterruption,
   QuotaResponse,
+  SessionSupervisorSettings,
 } from '@shellgui/shared';
 import { ShellGuiClient, type ConnectionConfig } from './api/client';
 import { loadConnectionConfig, saveConnectionConfig } from './store/connectionStore';
@@ -52,6 +53,7 @@ interface ActiveChat {
   disableSkills?: boolean;
   safeMode?: boolean;
   enabledMcps?: string[];
+  supervisor?: SessionSupervisorSettings;
   worktreeBranch?: string;
   /** First message to send automatically (handoff or first prompt from NewChatPage). */
   initialPrompt?: string;
@@ -260,6 +262,7 @@ export function App() {
             disableSkills: session.disableSkills,
             safeMode: session.safeMode,
             enabledMcps: session.enabledMcps,
+            supervisor: session.supervisor,
           });
           c.markNotificationsRead({
             ids: target.notificationId ? [target.notificationId] : undefined,
@@ -392,6 +395,7 @@ export function App() {
         disableSkills: created.disableSkills,
         safeMode: created.safeMode,
         enabledMcps: created.enabledMcps,
+        supervisor: created.supervisor,
         worktreeBranch: created.worktreeBranch,
         initialPrompt: trimmedPrompt || undefined,
         initialImages,
@@ -422,6 +426,7 @@ export function App() {
       disableSkills: created.disableSkills,
       safeMode: created.safeMode,
       enabledMcps: created.enabledMcps,
+      supervisor: created.supervisor,
       worktreeBranch: created.worktreeBranch,
     };
     // Ignore the result if the user moved to another chat meanwhile.
@@ -447,6 +452,7 @@ export function App() {
         disableSkills: created.disableSkills,
         safeMode: created.safeMode,
         enabledMcps: created.enabledMcps,
+        supervisor: created.supervisor,
         worktreeBranch: created.worktreeBranch,
       initialPrompt: prompt,
     });
@@ -491,6 +497,7 @@ export function App() {
       disableSkills: session.disableSkills,
       safeMode: session.safeMode,
       enabledMcps: session.enabledMcps,
+      supervisor: session.supervisor,
       worktreeBranch: session.worktreeBranch ?? chat.worktreeBranch,
     });
     return true;
@@ -525,6 +532,7 @@ export function App() {
         disableSkills: session.disableSkills,
         safeMode: session.safeMode,
         enabledMcps: session.enabledMcps,
+        supervisor: session.supervisor,
         worktreeBranch: session.worktreeBranch,
       });
       client
@@ -587,6 +595,7 @@ export function App() {
           initialDisableSkills={activeChat.disableSkills}
           initialSafeMode={activeChat.safeMode}
           initialEnabledMcps={activeChat.enabledMcps}
+          initialSupervisor={activeChat.supervisor}
           worktreeBranch={activeChat.worktreeBranch}
           quota={quota && (activeChat.agent === 'agy' || activeChat.agent === 'claude') ? quota[activeChat.agent] : null}
           unreadCount={unreadConversationIds.size}
@@ -622,6 +631,10 @@ export function App() {
           onListModels={(agent) => client.listModels(agent)}
           onGetExtensions={(agent) => client.getExtensions(agent)}
           onToggleExtension={(req) => client.toggleExtension(req)}
+          verifyApi={{
+            getProjectVerify: (path) => client.getProjectVerify(path),
+            putProjectVerify: (path, settings) => client.putProjectVerify(path, settings),
+          }}
         />
       )}
 

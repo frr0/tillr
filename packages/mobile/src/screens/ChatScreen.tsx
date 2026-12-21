@@ -9,6 +9,7 @@ import type {
   QueuedMessage,
   ResolveMcpRequestBody,
   SequencedEvent,
+  SessionSupervisorSettings,
   SubagentInfo,
   TurnInterruption,
 } from '@shellgui/shared';
@@ -74,6 +75,7 @@ interface ChatScreenProps {
   initialDisableSkills?: boolean;
   initialSafeMode?: boolean;
   initialEnabledMcps?: string[];
+  initialSupervisor?: SessionSupervisorSettings;
   worktreeBranch?: string;
   quota?: AgentQuota | null;
   unreadCount?: number;
@@ -217,6 +219,7 @@ export function ChatScreen({
   initialDisableSkills = false,
   initialSafeMode = false,
   initialEnabledMcps,
+  initialSupervisor,
   worktreeBranch,
   quota = null,
   unreadCount = 0,
@@ -1238,6 +1241,9 @@ export function ChatScreen({
             initialDisableSkills={initialDisableSkills}
             initialSafeMode={initialSafeMode}
             initialEnabledMcps={initialEnabledMcps}
+            initialSupervisor={initialSupervisor}
+            projectPath={cwd}
+            liveVerification={liveVerification}
             disabled={running}
             onError={setErrorBanner}
             onSelectCommand={handleSelectCommand}
