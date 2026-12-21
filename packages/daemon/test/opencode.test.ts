@@ -5,7 +5,7 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type { StreamEventPayload } from '@shellgui/shared';
 import { OpencodeAdapter, OPENCODE_FALLBACK_MODEL } from '../src/adapters/opencodeAdapter.js';
-import { buildOpencodeRules, mcpNamespace, stripOwnedRules } from '../src/adapters/opencodePermissions.js';
+import { buildOpencodeRules, buildPolicyRules, mcpNamespace, stripOwnedRules, wantsRestrictions } from '../src/adapters/opencodePermissions.js';
 import { parseOpencodeModels, pickOpencodeDefaultModel } from '../src/models.js';
 import { isAgentType } from '../src/agents.js';
 import { isValidConversationId, listAllConversations } from '../src/history/index.js';
@@ -348,6 +348,65 @@ describe('opencode default model without the preferred one', () => {
 describe('opencode permission rules', () => {
   const rule = (action: string, effect: 'allow' | 'deny' = 'deny') => ({ action, resource: '*', effect });
 
+  it('translates preset and explicit policy rules to native OpenCode permissions', () => {
+    const standard = buildPolicyRules(
+      {
+        preset: 'standard',
+        rules: [
+          { path: '${workspace}/notes/private.txt', effect: 'deny' },
+          { command: 'dangerous*', effect: 'ask' },
+          { path: '~/safe/*', effect: 'allow_session' },
+        ],
+      },
+      { workspace: '/project', home: '/home/alice' },
+    );
+    expect(standard).toContainEqual({ action: 'read', resource: '**/.env*', effect: 'deny' });
+    expect(standard).toContainEqual({ action: 'edit', resource: '**/.env*', effect: 'deny' });
+    expect(standard).toContainEqual({ action: 'read', resource: '/home/alice/.ssh/**', effect: 'deny' });
+    expect(standard).toContainEqual({ action: 'edit', resource: '/project/notes/private.txt', effect: 'deny' });
+    expect(standard).toContainEqual({ action: 'shell', resource: 'rm -rf*', effect: 'deny' });
+    expect(standard).toContainEqual({ action: 'shell', resource: 'dangerous*', effect: 'deny' });
+    expect(standard).toContainEqual({ action: 'edit', resource: '/home/alice/safe/*', effect: 'allow' });
+    expect(standard.some((r) => r.action === 'shell' && r.resource === 'curl*')).toBe(false);
+
+    const strict = buildPolicyRules({ preset: 'strict' }, { workspace: '/project', home: '/home/alice' });
+    expect(strict).toContainEqual({ action: 'edit', resource: '*', effect: 'deny' });
+    expect(strict).toContainEqual({ action: 'shell', resource: '*', effect: 'deny' });
+    expect(strict).toContainEqual({ action: 'webfetch', resource: '*', effect: 'deny' });
+    expect(strict.some((r) => r.action === 'read' && r.resource === '*')).toBe(false);
+
+    const bypass = buildPolicyRules({ preset: 'bypass' }, { workspace: '/project', home: '/home/alice' });
+    expect(bypass.every((r) => r.effect === 'deny')).toBe(true);
+    expect(bypass.some((r) => r.resource === '*')).toBe(false);
+  });
+
+  it('orders allows before denies, scopes tool+path rules and denies websearch in strict', () => {
+    const opts = { workspace: '/project', home: '/home/alice' };
+    const rules = buildPolicyRules({
+      preset: 'standard',
+      rules: [
+        { path: '${workspace}/**', effect: 'allow' },
+        { tool: 'Read', path: '${workspace}/docs/**', effect: 'allow' },
+        { command: 'foo*', effect: 'ask' },
+      ],
+    }, opts);
+    const lastAllow = rules.map((r) => r.effect).lastIndexOf('allow');
+    expect(rules.slice(0, lastAllow + 1).every((r) => r.effect === 'allow')).toBe(true);
+    expect(rules.slice(lastAllow + 1).every((r) => r.effect === 'deny')).toBe(true);
+    expect(rules).toContainEqual({ action: 'read', resource: '/project/docs/**', effect: 'allow' });
+    expect(rules).not.toContainEqual({ action: 'edit', resource: '/project/docs/**', effect: 'allow' });
+    expect(rules.findIndex((r) => r.resource === '**/.env*')).toBeGreaterThan(lastAllow);
+    expect(buildPolicyRules({ preset: 'strict' }, opts)).toContainEqual({ action: 'websearch', resource: '*', effect: 'deny' });
+  });
+
+  it('marks a permission policy as a restriction and strips its owned rules on resume', () => {
+    const policy = { preset: 'strict' as const };
+    const owned = buildPolicyRules(policy, { workspace: '/project', home: '/home/alice' });
+    const foreign = { action: 'bash', resource: 'rm *', effect: 'deny' as const };
+    expect(wantsRestrictions({ permissionPolicy: policy })).toBe(true);
+    expect(stripOwnedRules([...owned, foreign], [], owned)).toEqual([foreign]);
+  });
+
   it('builds nothing when there is nothing to restrict', () => {
     expect(buildOpencodeRules({ serverNames: ['a'] })).toEqual([]);
     expect(buildOpencodeRules({ enabledMcps: undefined, serverNames: ['a'] })).toEqual([]);
@@ -657,6 +716,46 @@ describe('OpencodeAdapter session restrictions', () => {
     const before = calls().length;
     await turn();
     expect(calls().slice(before).every((c) => c.run)).toBe(true);
+  });
+
+  it('replaces prior preset rules on resume while retaining unrelated user rules', async () => {
+    const foreign = { action: 'bash', resource: 'rm *', effect: 'deny' };
+    put('session.json', {
+      id: 'ses_1',
+      permissions: [
+        { action: 'shell', resource: 'rm -rf*', effect: 'deny' },
+        foreign,
+      ],
+    });
+    const { turn } = go({ conversationId: 'ses_1', permissionPolicy: { preset: 'strict' } });
+    await turn();
+    const patch = calls().find((call) => call.method === 'PATCH');
+    expect(patch.body.permissions).toContainEqual(foreign);
+    expect(patch.body.permissions).toContainEqual({ action: 'shell', resource: '*', effect: 'deny' });
+    expect(patch.body.permissions).not.toContainEqual({ action: 'shell', resource: 'rm -rf*', effect: 'deny' });
+  });
+
+  it('strips previously stored helm rules on resume and stores the new set in metadata', async () => {
+    const stale = { action: 'read', resource: '/old/**', effect: 'allow' };
+    const foreign = { action: 'bash', resource: 'rm *', effect: 'deny' };
+    put('session.json', { id: 'ses_1', permissions: [stale, foreign], metadata: { shellguiHelmRules: [stale] } });
+    const { turn } = go({ conversationId: 'ses_1', permissionPolicy: { preset: 'bypass' } });
+    await turn();
+    const patch = calls().find((call) => call.method === 'PATCH');
+    expect(patch.body.permissions).toContainEqual(foreign);
+    expect(patch.body.permissions).not.toContainEqual(stale);
+    expect(patch.body.metadata.shellguiHelmRules.length).toBeGreaterThan(0);
+  });
+
+  it('creates a session with translated permission-policy rules before running', async () => {
+    const { turn } = go({ permissionPolicy: { preset: 'strict' } });
+    const evs = await turn();
+    const post = calls().find((c) => c.method === 'POST');
+    expect(post.body.permissions).toContainEqual({ action: 'edit', resource: '*', effect: 'deny' });
+    expect(post.body.permissions).toContainEqual({ action: 'shell', resource: '*', effect: 'deny' });
+    expect(post.body.permissions).toContainEqual({ action: 'webfetch', resource: '*', effect: 'deny' });
+    expect(runs()[0]).toContain('-s');
+    expect(evs.some((event) => event.type === 'error')).toBe(false);
   });
 
   it('replaces owned rules on a resumed chat and keeps foreign ones', async () => {

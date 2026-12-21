@@ -24,6 +24,9 @@ export class AgyAdapter implements AgentAdapter {
       'stream-json',
       '--print=',
     ];
+    if (opts.permissionPolicy?.preset === 'strict' || opts.permissionMode === 'plan') {
+      args.push('--mode', 'plan');
+    }
     if (opts.conversationId) {
       args.push('--conversation', opts.conversationId);
     }
@@ -40,6 +43,13 @@ export class AgyAdapter implements AgentAdapter {
     return args;
   }
 
+  /** With a policy, agy must keep prompting so `session/request_permission` reaches the engine. */
+  static acpArgs(opts: SpawnOptions): string[] {
+    return opts.permissionPolicy
+      ? ['acp', '--sandbox']
+      : ['acp', '--sandbox', '--dangerously-skip-permissions'];
+  }
+
   spawn(opts: SpawnOptions): AgentProcess {
     if (opts.helmMcp) {
       // ACP is the only supported per-session MCP injection path; --print stays unchanged otherwise.
@@ -48,7 +58,7 @@ export class AgyAdapter implements AgentAdapter {
       return spawnAcpProcess(
         opts.binary ?? 'agy',
         opts,
-        ['acp', '--sandbox', '--dangerously-skip-permissions'],
+        AgyAdapter.acpArgs(opts),
         this.getEnv,
         this.spawnChild,
       );

@@ -83,6 +83,18 @@ export class CodexAdapter implements AgentAdapter {
     if (opts.model !== undefined) assertSafeArg('model', opts.model);
     if (opts.conversationId !== undefined) assertSafeArg('conversationId', opts.conversationId);
     const imgFlags = imagePaths.flatMap((p) => ['-i', p]);
+    const policy = opts.permissionPolicy;
+    // Codex exec has no per-path deny rules; secret-path denies from the policy cannot be enforced here.
+    const sandbox =
+      opts.permissionMode === 'plan' || policy?.preset === 'strict'
+        ? 'read-only'
+        : opts.permissionMode === 'bypassPermissions' || policy?.preset === 'bypass'
+          ? 'danger-full-access'
+          : 'workspace-write';
+    const permissionConfigArgs = ['-c', 'approval_policy="never"'];
+    if (sandbox === 'workspace-write') {
+      permissionConfigArgs.push('-c', 'sandbox_workspace_write.network_access=false');
+    }
     const helmConfigArgs = opts.helmMcp
       ? [
           '-c',
@@ -96,18 +108,13 @@ export class CodexAdapter implements AgentAdapter {
     if (opts.conversationId) {
       const args = ['exec', 'resume', '--json', '--skip-git-repo-check'];
       if (opts.model) args.push('-m', opts.model);
+      args.push('-c', `sandbox_mode=${JSON.stringify(sandbox)}`, ...permissionConfigArgs);
       args.push(...imgFlags, ...helmConfigArgs, '--', opts.conversationId);
       return args;
     }
-    const sandbox =
-      opts.permissionMode === 'bypassPermissions'
-        ? 'danger-full-access'
-        : opts.permissionMode === 'plan'
-          ? 'read-only'
-          : 'workspace-write';
     const args = ['exec', '--json', '--skip-git-repo-check', '--color', 'never'];
     if (opts.model) args.push('-m', opts.model);
-    args.push('-C', opts.cwd, '-s', sandbox, ...imgFlags, ...helmConfigArgs, '--');
+    args.push('-C', opts.cwd, '-s', sandbox, ...permissionConfigArgs, ...imgFlags, ...helmConfigArgs, '--');
     return args;
   }
 
