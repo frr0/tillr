@@ -7055,7 +7055,16 @@ fn draw_modals(app: &mut HelmApp, ctx: &egui::Context) {
                 .map_or(AgentType::Claude, |s| s.agent);
             let mut close =
                 !pending && (backdrop_clicked || ctx.input(|i| i.key_pressed(Key::Escape)));
-            let mut confirm = !pending && ctx.input(|i| i.key_pressed(Key::Enter));
+            // Ignore an Enter carried over from the composer: wait one frame, no text focus.
+            let seen_id = egui::Id::new("rewind_modal_seen")
+                .with(&rw.session_id)
+                .with(rw.target.seq);
+            let seen: bool = ctx.data(|d| d.get_temp(seen_id)).unwrap_or(false);
+            ctx.data_mut(|d| d.insert_temp(seen_id, true));
+            let mut confirm = !pending
+                && seen
+                && !ctx.wants_keyboard_input()
+                && ctx.input(|i| i.key_pressed(Key::Enter));
             let rw_w = (ctx.screen_rect().width() - 32.0).clamp(300.0, 440.0);
 
             egui::Window::new("rewind_modal")
@@ -7163,6 +7172,9 @@ fn draw_modals(app: &mut HelmApp, ctx: &egui::Context) {
                     });
                 });
 
+            if confirm || close {
+                ctx.data_mut(|d| d.remove_temp::<bool>(seen_id));
+            }
             if confirm {
                 app.confirm_rewind();
             } else if close {
@@ -7756,6 +7768,7 @@ fn launch_opts_override_count(opts: &LaunchOptions, agent: AgentType) -> usize {
         + usize::from(opts.disable_skills)
         + usize::from(opts.safe_mode && agent != AgentType::Opencode)
         + usize::from(opts.chrome && agent == AgentType::Claude)
+        + usize::from(opts.worktree)
         + usize::from(!matches!(opts.mcp_mode, McpSelectionMode::Default))
         + usize::from(
             agent == AgentType::Claude
@@ -11126,6 +11139,16 @@ mod tests {
 
         opts.set_permission_mode(ClaudePermissionMode::Auto);
         assert_eq!(launch_opts_override_count(&opts, AgentType::Claude), 0);
+    }
+
+    #[test]
+    fn launch_opts_override_count_counts_worktree_for_every_agent() {
+        let opts = LaunchOptions {
+            worktree: true,
+            ..Default::default()
+        };
+        assert_eq!(launch_opts_override_count(&opts, AgentType::Agy), 1);
+        assert_eq!(launch_opts_override_count(&opts, AgentType::Opencode), 1);
     }
 
     #[test]

@@ -162,6 +162,7 @@ pub struct RewindNotice {
 
 #[derive(Debug, Clone)]
 pub struct RewindModal {
+    pub session_id: String,
     pub target: CheckpointItem,
     pub error: Option<String>,
 }

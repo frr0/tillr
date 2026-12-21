@@ -1624,6 +1624,7 @@ impl HelmApp {
             self.status_text = format!("Reconnecting {} ({})...", conv.title, conv.agent.label());
         } else {
             self.stash_active_queue();
+            self.rewind.reset();
             self.active_session = None;
             self.interrupted = None;
             self.interrupted_before_send = None;
@@ -1751,7 +1752,11 @@ impl HelmApp {
         else {
             return;
         };
+        let Some(session_id) = self.active_session.as_ref().map(|s| s.session_id.clone()) else {
+            return;
+        };
         self.modal = Some(Modal::Rewind(crate::rewind::RewindModal {
+            session_id,
             target,
             error: None,
         }));
@@ -1762,9 +1767,15 @@ impl HelmApp {
             return;
         };
         let seq = m.target.seq;
+        let modal_session = m.session_id.clone();
         let Some(session_id) = self.active_session.as_ref().map(|s| s.session_id.clone()) else {
             return;
         };
+        // Never send a seq that belongs to another session.
+        if modal_session != session_id {
+            self.modal = None;
+            return;
+        }
         if !self.can_rewind() {
             return;
         }
@@ -1867,16 +1878,21 @@ impl HelmApp {
                     let len = self.messages.len();
                     self.rewind.notices.retain(|n| n.pos <= idx);
                     self.rewind.msg_seq.retain(|_, s| *s < seq);
-                    self.composer = keep;
-                    self.focus_composer = true;
-                    self.composer_cursor_to_end = true;
+                    // Another client's rewind must not clobber a draft or steal focus.
+                    if from_this_client || self.composer.trim().is_empty() {
+                        self.composer = keep;
+                        self.focus_composer = true;
+                        self.composer_cursor_to_end = true;
+                    }
                     self.start_new_assistant = true;
                     self.scroll_to_bottom = true;
                     self.push_rewind_notice(session_id, len, seq, true, restored);
                 }
                 None => {
                     // Unknown turn: show what we can and reload the transcript.
-                    if let Some(p) = prompt.filter(|p| !p.is_empty()) {
+                    if let Some(p) = prompt.filter(|p| !p.is_empty())
+                        && (from_this_client || self.composer.trim().is_empty())
+                    {
                         self.composer = p;
                         self.focus_composer = true;
                         self.composer_cursor_to_end = true;
@@ -1985,6 +2001,7 @@ impl HelmApp {
         permission_mode: Option<ClaudePermissionMode>,
     ) {
         self.stash_active_queue();
+        self.rewind.reset();
         self.open_req_id = self.open_req_id.wrapping_add(1);
         let req_id = self.open_req_id;
         if let Some(handle) = self.stream_handle.take() {
@@ -2060,6 +2077,7 @@ impl HelmApp {
 
     pub fn go_home(&mut self) {
         self.stash_active_queue();
+        self.rewind.reset();
         self.open_req_id = self.open_req_id.wrapping_add(1);
         self.opening_session = false;
         if let Some(handle) = self.stream_handle.take() {
@@ -2241,7 +2259,7 @@ impl HelmApp {
     pub fn close_transient_modals(&mut self) {
         if matches!(
             self.modal,
-            Some(Modal::AgentPicker | Modal::Options(_) | Modal::Commands(_))
+            Some(Modal::AgentPicker | Modal::Options(_) | Modal::Commands(_) | Modal::Rewind(_))
         ) {
             self.modal = None;
         }
@@ -3222,6 +3240,8 @@ impl HelmApp {
                             self.messages = combined;
                             self.scroll_to_bottom = true;
                         }
+                        // Checkpoints may have loaded first: map them onto the new transcript.
+                        self.rewind.remap(&self.messages);
                     }
                     Err(err) => self.status_text = format!("History error: {err}"),
                 }
@@ -4681,6 +4701,73 @@ mod tests {
             prompt: "second".into(),
             safety_ref: "ref".into(),
         }
+    }
+
+    #[tokio::test]
+    async fn checkpoints_loaded_before_history_still_map_after_history_loads() {
+        let mut app = handoff_app(AgentType::Claude).await;
+        app.messages.clear();
+        app.open_req_id = 7;
+        app.rewind.req_id = 3;
+        let mut cp = cp_item(10, &["a.rs"]);
+        cp.label = Some("first".into());
+        cp.created_at = "2026-01-01T10:00:00Z".into();
+        app.handle_action(AppAction::CheckpointsLoaded {
+            session_id: "s1".into(),
+            req_id: 3,
+            result: Ok(vec![cp]),
+        });
+        let mut u = handoff_msg(MessageRole::User, "first");
+        u.id = "h1".into();
+        u.created_at = "2026-01-01T10:00:20Z".into();
+        app.handle_action(AppAction::HistoryLoaded {
+            req_id: 7,
+            result: Ok(vec![u, handoff_msg(MessageRole::Assistant, "done")]),
+        });
+        assert_eq!(app.rewind.checkpoint_for("h1").map(|c| c.seq), Some(10));
+    }
+
+    #[tokio::test]
+    async fn rewind_modal_is_closed_and_state_reset_on_session_switch() {
+        let mut app = rewind_app(AgentType::Claude).await;
+        app.open_rewind_modal(20);
+        assert!(matches!(app.modal, Some(Modal::Rewind(_))));
+        app.close_transient_modals();
+        assert!(app.modal.is_none());
+
+        app.open_rewind_modal(20);
+        app.create_new_session(AgentType::Claude, "/tmp".into(), None);
+        assert!(app.rewind.checkpoints.is_empty());
+        assert!(app.rewind.mapped.is_empty());
+
+        let mut app = rewind_app(AgentType::Claude).await;
+        app.go_home();
+        assert!(app.rewind.checkpoints.is_empty());
+    }
+
+    #[tokio::test]
+    async fn confirm_rewind_refuses_modal_of_another_session() {
+        let mut app = rewind_app(AgentType::Claude).await;
+        app.open_rewind_modal(20);
+        app.active_session.as_mut().unwrap().session_id = "s2".into();
+        app.confirm_rewind();
+        assert!(app.modal.is_none());
+        assert_eq!(app.rewind.pending, None);
+    }
+
+    #[tokio::test]
+    async fn external_rewind_keeps_existing_composer_draft() {
+        let mut app = rewind_app(AgentType::Claude).await;
+        app.composer = "my draft".into();
+        app.focus_composer = false;
+        app.handle_rewound_event(20, true);
+        assert_eq!(app.messages.len(), 2);
+        assert_eq!(app.composer, "my draft");
+        assert!(!app.focus_composer);
+
+        let mut app = rewind_app(AgentType::Claude).await;
+        app.handle_rewound_event(20, true);
+        assert_eq!(app.composer, "second");
     }
 
     #[tokio::test]
