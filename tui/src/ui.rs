@@ -27,7 +27,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     let root = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
-            Constraint::Min(6),    // Main workspace (sidebar + chat + composer)
+            Constraint::Min(6),    // Main workspace (chat + composer)
             Constraint::Length(1), // Statusline: folder / status / quota / model / keys
         ])
         .split(frame.area());
@@ -35,19 +35,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     // Set by `draw_statusline` to the model/effort/permission block.
     app.layout.session_bar = Rect::default();
 
-    if app.show_sidebar {
-        let body = Layout::default()
-            .direction(Direction::Horizontal)
-            .constraints([Constraint::Length(30), Constraint::Min(40)])
-            .split(root[0]);
-
-        app.layout.sidebar = body[0];
-        draw_sidebar(frame, app, body[0]);
-        draw_chat_area(frame, app, body[1]);
-    } else {
-        app.layout.sidebar = Rect::default();
-        draw_chat_area(frame, app, root[0]);
-    }
+    draw_chat_area(frame, app, root[0]);
 
     app.layout.header = root[1];
     app.layout.session_bar = draw_statusline(frame, app, root[1]);
@@ -85,132 +73,6 @@ fn spinner_frame(tick: usize) -> &'static str {
 
 fn text_width(spans: &[Span]) -> usize {
     spans.iter().map(|s| s.content.chars().count()).sum()
-}
-
-fn draw_sidebar(frame: &mut Frame, app: &mut App, area: Rect) {
-    let border_style = if app.focus == Focus::Sidebar {
-        Style::default().fg(theme::ACCENT)
-    } else {
-        Style::default().fg(theme::BORDER)
-    };
-
-    let chunks = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([Constraint::Length(1), Constraint::Min(2)])
-        .split(area);
-
-    let filtered = app.filtered_conversations();
-    let hidden_count = app.hidden_conversations_count();
-    let header_text = if app.searching {
-        format!(" /{}█", app.search_query)
-    } else if !app.search_query.is_empty() {
-        format!(" /{} ({})", app.search_query, filtered.len())
-    } else if hidden_count > 0 {
-        format!(
-            " {} ({}/{})",
-            app.agent_filter.label(),
-            filtered.len(),
-            filtered.len() + hidden_count
-        )
-    } else {
-        format!(" {} ({})", app.agent_filter.label(), filtered.len())
-    };
-    let header = Paragraph::new(Line::from(Span::styled(
-        header_text,
-        Style::default()
-            .fg(if app.focus == Focus::Sidebar {
-                theme::ACCENT
-            } else {
-                theme::TEXT_MUTED
-            })
-            .add_modifier(Modifier::BOLD),
-    )))
-    .block(
-        Block::default()
-            .borders(Borders::RIGHT)
-            .border_style(border_style)
-            .style(Style::default().bg(theme::BG_SIDEBAR)),
-    );
-    frame.render_widget(header, chunks[0]);
-
-    let mut items: Vec<ListItem> = filtered
-        .iter()
-        .map(|conv| {
-            let badge_color = theme::agent_color(conv.agent);
-            let run_dot = if conv.running {
-                Span::styled("● ", Style::default().fg(theme::EMERALD))
-            } else if app.has_unread_conversation(&conv.id) {
-                Span::styled("● ", Style::default().fg(theme::ACCENT))
-            } else {
-                Span::raw("  ")
-            };
-            let proj = std::path::Path::new(&conv.cwd)
-                .file_name()
-                .and_then(|s| s.to_str())
-                .unwrap_or(&conv.cwd);
-            let line1 = Line::from(vec![
-                run_dot,
-                Span::styled(
-                    format!("{} ", conv.agent.label()),
-                    Style::default()
-                        .fg(badge_color)
-                        .add_modifier(Modifier::BOLD),
-                ),
-                Span::styled(
-                    cut_end(&conv.title, 19),
-                    Style::default().fg(theme::TEXT_PRIMARY),
-                ),
-            ]);
-            let line2 = Line::from(vec![
-                Span::raw("  "),
-                Span::styled(cut_end(proj, 23), Style::default().fg(theme::TEXT_DIM)),
-            ]);
-            ListItem::new(vec![line1, line2])
-        })
-        .collect();
-
-    if hidden_count > 0 {
-        let line1 = Line::from(vec![
-            Span::raw("  "),
-            Span::styled(
-                format!("Show older ({hidden_count} more)"),
-                Style::default()
-                    .fg(theme::TEXT_MUTED)
-                    .add_modifier(Modifier::BOLD),
-            ),
-        ]);
-        let line2 = Line::from(vec![
-            Span::raw("  "),
-            Span::styled(
-                "Enter / click to expand",
-                Style::default().fg(theme::TEXT_DIM),
-            ),
-        ]);
-        items.push(ListItem::new(vec![line1, line2]));
-    }
-
-    let total_items = items.len();
-
-    let list = List::new(items)
-        .block(
-            Block::default()
-                .borders(Borders::RIGHT)
-                .border_style(border_style)
-                .style(Style::default().bg(theme::BG_SIDEBAR)),
-        )
-        .highlight_style(
-            Style::default()
-                .bg(theme::BG_ELEVATED)
-                .add_modifier(Modifier::BOLD),
-        );
-
-    let mut state = ListState::default();
-    *state.offset_mut() = app.sidebar_offset;
-    if total_items > 0 {
-        state.select(Some(app.selected_conv_idx.min(total_items - 1)));
-    }
-    frame.render_stateful_widget(list, chunks[1], &mut state);
-    app.sidebar_offset = state.offset();
 }
 
 fn draw_chat_area(frame: &mut Frame, app: &mut App, area: Rect) {
@@ -1189,9 +1051,7 @@ fn build_statusline_parts(info: &StatusInfo, width: usize) -> (Line<'static>, (u
 
 /// Draws the statusline and returns the screen rect of its model block.
 fn draw_statusline(frame: &mut Frame, app: &App, area: Rect) -> Rect {
-    let mode_badge = if app.searching {
-        Some((" SEARCH ", theme::AMBER))
-    } else if !app.mouse_captured {
+    let mode_badge = if !app.mouse_captured {
         Some((" SELECT ", theme::AMBER_SOFT))
     } else {
         None
@@ -1680,16 +1540,22 @@ fn draw_slash_autocomplete(frame: &mut Frame, app: &App, chat: Rect, composer: R
     );
 }
 
+/// Maximum visible item rows in a popup before it scrolls.
+const POPUP_MAX_ROWS: usize = 12;
+
 /// Generic nested popup menu, centered.
 fn draw_popup_modal(frame: &mut Frame, popup: &crate::popup::Popup) -> Rect {
     use crate::popup::ItemKind;
-    let items = popup.items();
+    let items = popup.visible_items();
+    let filter = popup.filter();
+    let filter_rows = usize::from(filter.is_some());
     let screen = frame.area();
     let width = 64
         .min(screen.width.saturating_sub(2))
         .max(20)
         .min(screen.width);
-    let height = ((items.len() + 4) as u16)
+    let rows = items.len().clamp(1, POPUP_MAX_ROWS);
+    let height = ((rows + filter_rows + 4) as u16)
         .min(screen.height.saturating_sub(2))
         .max(5)
         .min(screen.height);
@@ -1701,10 +1567,23 @@ fn draw_popup_modal(frame: &mut Frame, popup: &crate::popup::Popup) -> Rect {
     };
     frame.render_widget(Clear, area);
     let inner_w = width.saturating_sub(2) as usize;
-    let visible = height.saturating_sub(4) as usize;
+    let visible = (height as usize).saturating_sub(4 + filter_rows);
     let sel = popup.selected.min(items.len().saturating_sub(1));
     let offset = (sel + 1).saturating_sub(visible);
     let mut lines: Vec<Line> = Vec::new();
+    if let Some(q) = filter {
+        lines.push(Line::from(vec![
+            Span::styled(" / ", Style::default().fg(theme::ACCENT)),
+            Span::styled(q.to_string(), Style::default().fg(theme::TEXT_BODY)),
+            Span::styled("▌", Style::default().fg(theme::ACCENT)),
+        ]));
+    }
+    if items.is_empty() {
+        lines.push(Line::from(Span::styled(
+            "   No matches",
+            Style::default().fg(theme::TEXT_DIM),
+        )));
+    }
     for (i, it) in items.iter().enumerate().skip(offset).take(visible) {
         let is_sel = i == sel;
         let style = if is_sel {
@@ -2110,7 +1989,7 @@ fn draw_help_modal(frame: &mut Frame) -> Rect {
                 .fg(theme::ACCENT)
                 .add_modifier(Modifier::BOLD),
         )),
-        Line::from("   h / l · Ctrl+w h/j/k/l  Switch panes (Sidebar / Chat / Composer)"),
+        Line::from("   h / l · Ctrl+w h/j/k/l  Switch panes (Chat / Composer)"),
         Line::from("   j / k                   Move selection / scroll chat"),
         Line::from("   Ctrl+d / Ctrl+u         Half-page down / up"),
         Line::from("   Ctrl+f / Ctrl+b         Full-page down / up"),
@@ -2143,6 +2022,7 @@ fn draw_help_modal(frame: &mut Frame) -> Rect {
                 .fg(theme::ACCENT)
                 .add_modifier(Modifier::BOLD),
         )),
+        Line::from("   /  (outside insert)     Switch chat (type to search) · also b / Alt+e"),
         Line::from(
             "   / (in composer)         Commands: /model /sub /handoff /copy /chats /new /new-in /system /help /cancel /quit",
         ),
@@ -2154,7 +2034,7 @@ fn draw_help_modal(frame: &mut Frame) -> Rect {
         Line::from("   M · Shift+Drag          Toggle mouse capture / select text directly"),
         Line::from("   Click / Scroll          Select chats, focus panes, scroll, close modals"),
         Line::from(
-            "   b / Alt+e  Sidebar · n  New chat · N  New chat in folder · f  Filter agent · m  Model · c  Chrome · t  Expand/collapse all",
+            "   n  New chat · N  New chat in folder · m  Model · c  Chrome · t  Expand/collapse all",
         ),
         Line::from("   1..9  Quick replies · s  System/Energy"),
         Line::from("   x / Ctrl+C  Cancel turn · r  Refresh · q / ZZ  Quit"),
@@ -2295,6 +2175,42 @@ mod tests {
         (0..buf.area.width)
             .map(|x| buf[(x, y)].symbol().to_string())
             .collect()
+    }
+
+    fn render_popup(popup: &crate::popup::Popup) -> (Rect, Buffer) {
+        let mut term = Terminal::new(TestBackend::new(100, 40)).unwrap();
+        let mut area = Rect::default();
+        term.draw(|f| area = draw_popup_modal(f, popup)).unwrap();
+        (area, term.backend().buffer().clone())
+    }
+
+    #[test]
+    fn chats_popup_height_is_capped_and_shows_filter_and_empty_state() {
+        use crate::popup::{Popup, PopupItem};
+        let items: Vec<PopupItem> = (0..40)
+            .map(|i| {
+                PopupItem::action(format!("Chat {i}"), format!("c{i}")).with_value("claude · x")
+            })
+            .collect();
+        let popup = Popup::new("Chats", items).with_filter();
+        let (area, buf) = render_popup(&popup);
+        // 12 rows + filter + blank + hint + 2 borders
+        assert_eq!(area.height, 12 + 1 + 4);
+        assert_eq!(area.width, 64);
+        assert!(row(&buf, area.y + 1).contains("/ "));
+
+        let mut popup = popup;
+        for c in "zzz".chars() {
+            popup.handle_key(crossterm::event::KeyEvent::new(
+                crossterm::event::KeyCode::Char(c),
+                crossterm::event::KeyModifiers::NONE,
+            ));
+        }
+        let (area, buf) = render_popup(&popup);
+        let text: String = (area.y..area.y + area.height)
+            .map(|y| row(&buf, y))
+            .collect();
+        assert!(text.contains("No matches"));
     }
 
     fn render_line(line: Line<'static>, width: u16) -> String {
@@ -2451,7 +2367,7 @@ mod tests {
     }
 
     #[test]
-    fn statusline_hides_mode_pills_in_normal_insert_chat_and_sidebar_focus() {
+    fn statusline_hides_mode_pills_in_normal_insert_and_chat_focus() {
         let cfg = crate::config::TuiConfig {
             base_url: "http://127.0.0.1:7890".into(),
             auth_token: "test".into(),
@@ -2465,7 +2381,6 @@ mod tests {
             (Focus::Composer, ComposerMode::Insert),
             (Focus::Composer, ComposerMode::Normal),
             (Focus::Chat, ComposerMode::Normal),
-            (Focus::Sidebar, ComposerMode::Normal),
         ];
         for (focus, mode) in cases {
             app.focus = focus;
@@ -2476,7 +2391,7 @@ mod tests {
             })
             .unwrap();
             let line = row(term.backend().buffer(), 0);
-            for forbidden in ["INSERT", "NORMAL", "CHAT", "SIDEBAR"] {
+            for forbidden in ["INSERT", "NORMAL", "CHAT"] {
                 assert!(
                     !line.contains(forbidden),
                     "unexpected mode pill {forbidden:?} in {line:?} ({focus:?}/{mode:?})"

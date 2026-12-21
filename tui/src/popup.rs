@@ -1,6 +1,6 @@
 //! Generic nested popup menu (used by `/copy`, `/chats`, and later `/options`).
 
-use crossterm::event::{KeyCode, KeyEvent};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 #[derive(Debug, Clone)]
 pub enum ItemKind {
@@ -53,6 +53,8 @@ pub struct Popup {
     pub selected: usize,
     /// Optional footer hint replacing the default key help.
     pub hint: Option<String>,
+    /// Live type-to-filter query; `None` when the popup has no filter input.
+    filter: Option<String>,
 }
 
 impl Popup {
@@ -63,7 +65,53 @@ impl Popup {
             path: Vec::new(),
             selected: 0,
             hint: None,
+            filter: None,
         }
+    }
+
+    /// Opts in to a type-to-filter input (case-insensitive on label and value).
+    pub fn with_filter(mut self) -> Self {
+        self.filter = Some(String::new());
+        self
+    }
+
+    /// Current filter query, or `None` when filtering is not enabled.
+    pub fn filter(&self) -> Option<&str> {
+        self.filter.as_deref()
+    }
+
+    /// Indices (into `items()`) of the rows matching the filter.
+    pub fn visible_indices(&self) -> Vec<usize> {
+        let items = self.items();
+        let q = self
+            .filter
+            .as_deref()
+            .map(str::to_lowercase)
+            .filter(|q| !q.is_empty());
+        let Some(q) = q else {
+            return (0..items.len()).collect();
+        };
+        items
+            .iter()
+            .enumerate()
+            .filter(|(_, it)| {
+                it.label.to_lowercase().contains(&q)
+                    || it
+                        .value
+                        .as_deref()
+                        .is_some_and(|v| v.to_lowercase().contains(&q))
+            })
+            .map(|(i, _)| i)
+            .collect()
+    }
+
+    /// Rows currently shown (after filtering).
+    pub fn visible_items(&self) -> Vec<&PopupItem> {
+        let items = self.items();
+        self.visible_indices()
+            .into_iter()
+            .map(|i| &items[i])
+            .collect()
     }
 
     pub fn with_hint(mut self, hint: impl Into<String>) -> Self {
@@ -136,7 +184,9 @@ impl Popup {
     }
 
     fn open_or_run(&mut self, toggle_only: bool) -> PopupOutcome {
-        let idx = self.selected;
+        let Some(&idx) = self.visible_indices().get(self.selected) else {
+            return PopupOutcome::None;
+        };
         let Some(item) = self.items().get(idx) else {
             return PopupOutcome::None;
         };
@@ -163,8 +213,9 @@ impl Popup {
     }
 
     fn open_submenu(&mut self) -> PopupOutcome {
+        let idx = self.visible_indices().get(self.selected).copied();
         if matches!(
-            self.items().get(self.selected).map(|i| &i.kind),
+            idx.and_then(|i| self.items().get(i)).map(|i| &i.kind),
             Some(ItemKind::Submenu(_))
         ) {
             self.open_or_run(false)
@@ -183,7 +234,39 @@ impl Popup {
         }
     }
 
+    fn handle_filter_key(&mut self, key: KeyEvent) -> PopupOutcome {
+        let len = self.visible_indices().len();
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        match key.code {
+            KeyCode::Down => self.selected = (self.selected + 1).min(len.saturating_sub(1)),
+            KeyCode::Up => self.selected = self.selected.saturating_sub(1),
+            KeyCode::Char('n') if ctrl => {
+                self.selected = (self.selected + 1).min(len.saturating_sub(1))
+            }
+            KeyCode::Char('p') if ctrl => self.selected = self.selected.saturating_sub(1),
+            KeyCode::Enter => return self.open_or_run(false),
+            KeyCode::Esc => return PopupOutcome::Close,
+            KeyCode::Backspace => {
+                if let Some(f) = self.filter.as_mut() {
+                    f.pop();
+                }
+                self.selected = 0;
+            }
+            KeyCode::Char(c) if !ctrl && !key.modifiers.contains(KeyModifiers::ALT) => {
+                if let Some(f) = self.filter.as_mut() {
+                    f.push(c);
+                }
+                self.selected = 0;
+            }
+            _ => {}
+        }
+        PopupOutcome::None
+    }
+
     pub fn handle_key(&mut self, key: KeyEvent) -> PopupOutcome {
+        if self.filter.is_some() {
+            return self.handle_filter_key(key);
+        }
         let len = self.items().len();
         match key.code {
             KeyCode::Down | KeyCode::Char('j') => {
@@ -209,7 +292,6 @@ impl Popup {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crossterm::event::KeyModifiers;
 
     fn k(code: KeyCode) -> KeyEvent {
         KeyEvent::new(code, KeyModifiers::NONE)
@@ -336,5 +418,34 @@ mod tests {
         let mut q = build(3);
         q.restore(vec![0], 5);
         assert_eq!((q.depth(), q.selected), (0, 0));
+    }
+
+    #[test]
+    fn filter_matches_label_and_value_case_insensitively() {
+        let mut p = Popup::new(
+            "Chats",
+            vec![
+                PopupItem::action("Fix bug", "a").with_value("claude · alpha"),
+                PopupItem::action("Write docs", "b").with_value("codex · beta"),
+            ],
+        )
+        .with_filter();
+        for c in "BETA".chars() {
+            p.handle_key(k(KeyCode::Char(c)));
+        }
+        assert_eq!(p.visible_items().len(), 1);
+        assert_eq!(
+            p.handle_key(k(KeyCode::Enter)),
+            PopupOutcome::Run("b".into())
+        );
+        p.handle_key(k(KeyCode::Backspace));
+        p.handle_key(k(KeyCode::Backspace));
+        p.handle_key(k(KeyCode::Backspace));
+        p.handle_key(k(KeyCode::Backspace));
+        assert_eq!(p.visible_items().len(), 2);
+        // j/k are typeable, not navigation
+        p.handle_key(k(KeyCode::Char('j')));
+        assert_eq!(p.filter(), Some("j"));
+        assert_eq!(p.handle_key(k(KeyCode::Esc)), PopupOutcome::Close);
     }
 }
