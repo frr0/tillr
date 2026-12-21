@@ -617,7 +617,12 @@ export class SessionManager {
           );
         }
       }
-      this.pushEvent(session, ev);
+      this.pushEvent(
+        session,
+        ev.type === 'subagents_updated'
+          ? { type: 'subagents_updated', subagents: session.subagents.map((a) => ({ ...a })) }
+          : ev,
+      );
       if (ev.type === 'turn_complete') {
         this.dispatchNextQueued(session);
       }
