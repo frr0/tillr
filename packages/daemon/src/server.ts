@@ -49,6 +49,7 @@ import {
 } from './history/index.js';
 import {
   SessionBusyError,
+  InvalidMessageError,
   SessionManager,
   SessionNotFoundError,
   TooManySessionsError,
@@ -889,7 +890,7 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
       try {
         resolveNativeConfig(config, body.billingMode);
       } catch (err) {
-        if (err instanceof NativeConfigError) return reply.code(400).send({ error: err.message });
+        if (err instanceof NativeConfigError || err instanceof InvalidMessageError) return reply.code(400).send({ error: err.message });
         throw err;
       }
     }
@@ -1095,7 +1096,7 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
       if (err instanceof TooManySessionsError) {
         return reply.code(429).send({ error: err.message });
       }
-      if (err instanceof NativeConfigError) return reply.code(400).send({ error: err.message });
+      if (err instanceof NativeConfigError || err instanceof InvalidMessageError) return reply.code(400).send({ error: err.message });
       if (err instanceof SessionBusyError) return reply.code(409).send({ error: err.message });
       throw err;
     }
@@ -1121,7 +1122,7 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
       if (err instanceof TooManySessionsError) {
         return reply.code(429).send({ error: err.message });
       }
-      if (err instanceof NativeConfigError) return reply.code(400).send({ error: err.message });
+      if (err instanceof NativeConfigError || err instanceof InvalidMessageError) return reply.code(400).send({ error: err.message });
       if (err instanceof SessionBusyError) return reply.code(409).send({ error: err.message });
       throw err;
     }
@@ -1159,7 +1160,7 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
       if (err instanceof TooManySessionsError) {
         return reply.code(429).send({ error: err.message });
       }
-      if (err instanceof NativeConfigError) return reply.code(400).send({ error: err.message });
+      if (err instanceof NativeConfigError || err instanceof InvalidMessageError) return reply.code(400).send({ error: err.message });
       if (err instanceof SessionBusyError) return reply.code(409).send({ error: err.message });
       throw err;
     }

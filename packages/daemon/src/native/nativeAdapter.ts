@@ -2,7 +2,9 @@ import type { NativeBillingMode } from '@shellgui/shared';
 import type { AgentAdapter, AgentProcess, SpawnOptions } from '../adapters/types.js';
 import type { DaemonConfig } from '../config.js';
 import type { HelmMcpHost } from '../helmMcp/host.js';
+import type { HarnessEventLog } from '../harnessLog.js';
 import type { ModelProvider } from './modelProvider.js';
+import { historyFromLog } from './historyFromLog.js';
 import { NativeAgentProcess, helmToolExecutor } from './nativeProcess.js';
 import { compositeToolExecutor, fsShellToolExecutor } from './permissionGate.js';
 import { OpenAICompatProvider } from './openaiCompatProvider.js';
@@ -85,6 +87,7 @@ export class NativeAdapter implements AgentAdapter {
     private readonly getConfig: () => NativeSource,
     private readonly getHost: () => HelmMcpHost | undefined,
     private readonly providerFactory: NativeProviderFactory = defaultProviderFactory,
+    private readonly getHarnessLog: () => Pick<HarnessEventLog, 'read'> | undefined = () => undefined,
   ) {}
 
   buildArgs(_opts: SpawnOptions): string[] {
@@ -113,7 +116,15 @@ export class NativeAdapter implements AgentAdapter {
     const resolved = resolveNativeConfig(this.getConfig(), opts.billingMode, opts.model);
     const host = this.getHost();
     const sessionId = opts.helmMcp?.sessionId;
+    // Native has no server-side conversation: mint an id so the event log is keyed and resumable.
+    const conversationId = opts.conversationId ?? crypto.randomUUID();
+    const log = this.getHarnessLog();
+    const historyId = opts.historyConversationId ?? opts.conversationId;
     return new NativeAgentProcess({
+      conversationId,
+      ...(log && historyId
+        ? { loadHistory: async () => historyFromLog(await log.read('native', historyId)) }
+        : {}),
       provider: this.providerFactory(resolved),
       model: resolved.model,
       systemPrompt: NATIVE_SYSTEM_PROMPT,

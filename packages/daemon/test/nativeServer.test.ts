@@ -111,6 +111,25 @@ describe('native agent over HTTP', () => {
     expect(send.json().error).toMatch(/API key/);
   });
 
+  it('rejects invalid native images with 400 before any user_message is emitted', async () => {
+    const created = await create({ agent: 'native', billingMode: 'api-key' });
+    const { sessionId } = created.json();
+    const logged: string[] = [];
+    const unsub = sm.subscribe(sessionId, 0, (e) => logged.push(e.event.type));
+    for (const url of ['messages', 'queue']) {
+      const res = await app.inject({
+        method: 'POST',
+        url: `/api/sessions/${sessionId}/${url}`,
+        headers: auth,
+        payload: { text: 'hi', images: [{ name: 'x.pdf', mimeType: 'image/svg+xml', dataBase64: 'aGVsbG8=' }] },
+      });
+      expect(res.statusCode).toBe(400);
+      expect(res.json().error).toMatch(/Unsupported image type/);
+    }
+    expect(logged).not.toContain('user_message');
+    unsub();
+  });
+
   it('returns no extensions for native and refuses to toggle them', async () => {
     const list = await app.inject({ method: 'GET', url: '/api/extensions?agent=native', headers: auth });
     expect(list.statusCode).toBe(200);
