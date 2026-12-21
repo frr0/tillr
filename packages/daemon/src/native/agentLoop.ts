@@ -8,6 +8,7 @@ import {
   type ToolCall,
   type ToolSpec,
 } from './modelProvider.js';
+import { DEFAULT_HISTORY_BUDGET_TOKENS, fitHistory } from './historyBudget.js';
 
 export interface ToolExecutor {
   specs(): ToolSpec[];
@@ -22,6 +23,8 @@ export interface AgentLoopOptions {
   /** Max model calls per turn. Default 25. */
   maxSteps?: number;
   maxTokens?: number;
+  /** Approx. token budget for the history sent to the model (default 100k minus `maxTokens`). */
+  historyBudgetTokens?: number;
   onEvent: (payload: StreamEventPayload) => void;
   /** Seed history (e.g. resumed from the event log). A leading system message is not added twice. */
   history?: ChatMessage[];
@@ -61,7 +64,11 @@ export class AgentLoop {
       : system
         ? [system]
         : [];
-    this.messages = [...sys, ...rest];
+    this.messages = fitHistory([...sys, ...rest], this.budget());
+  }
+
+  private budget(): number {
+    return this.opts.historyBudgetTokens ?? Math.max(0, DEFAULT_HISTORY_BUDGET_TOKENS - (this.opts.maxTokens ?? 0));
   }
 
   getMessages(): ChatMessage[] {
@@ -97,7 +104,7 @@ export class AgentLoop {
         try {
           const stream = this.opts.provider.stream({
             model: this.opts.model,
-            messages: this.messages,
+            messages: fitHistory(this.messages, this.budget()),
             ...(specs.length > 0 ? { tools: specs } : {}),
             ...(this.opts.maxTokens !== undefined ? { maxTokens: this.opts.maxTokens } : {}),
             signal,
