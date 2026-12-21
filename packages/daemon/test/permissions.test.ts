@@ -80,6 +80,26 @@ describe('permission presets', () => {
     },
   );
 
+  it.each(['standard', 'strict', 'bypass'] as const)(
+    '%s denies secret files inside dot directories',
+    (preset) => {
+      for (const secret of [
+        `${home}/.config/keys/id_rsa`,
+        `${cwd}/.secrets/id_ed25519`,
+        `${home}/.local/share/cert.pem`,
+        `${cwd}/.config/.env.production`,
+        `${cwd}/.hidden.pem`,
+      ]) {
+        expect(evaluateCall({ preset }, 'Read', { file_path: secret }).effect).toBe('deny');
+      }
+    },
+  );
+
+  it('keeps allow rules from matching inside dot directories', () => {
+    const write = { file_path: `${cwd}/.github/ci.yml`, content: 'x' };
+    expect(evaluateCall({ preset: 'standard' }, 'Write', write).effect).toBe('ask');
+  });
+
   it.each(['LS', 'Glob', 'Grep'])('denies the secret directory itself for %s', (tool) => {
     for (const preset of ['standard', 'strict', 'bypass'] as const) {
       expect(evaluateCall({ preset }, tool, { path: '~/.ssh' }).effect).toBe('deny');

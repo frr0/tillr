@@ -41,8 +41,30 @@ function wildcardMatches(value: string, pattern: string): boolean {
   return expression.test(value);
 }
 
-function pathGlobMatches(value: string, pattern: string): boolean {
+const DOT_PLACEHOLDER = '\uE000';
+
+/** Replace the leading dot of hidden path segments so `*` and `**` can match them. */
+function revealDotSegments(value: string): string {
+  return value
+    .split('/')
+    .map((segment) =>
+      segment.startsWith('.') && segment !== '.' && segment !== '..'
+        ? DOT_PLACEHOLDER + segment.slice(1)
+        : segment,
+    )
+    .join('/');
+}
+
+/**
+ * `path.matchesGlob` never lets `*` or `**` match dot segments. Deny rules must also
+ * cover hidden files and directories (e.g. the any-depth `id_*` rule must match
+ * `~/.config/keys/id_rsa`),
+ * so they match with dot segments treated as ordinary names. Allow and ask rules
+ * keep the stricter default so they never widen into dot directories.
+ */
+function pathGlobMatches(value: string, pattern: string, matchDotSegments = false): boolean {
   try {
+    if (matchDotSegments) return path.matchesGlob(revealDotSegments(value), revealDotSegments(pattern));
     return path.matchesGlob(value, pattern);
   } catch {
     return false;
@@ -53,7 +75,9 @@ function ruleMatches(rule: PermissionRule, call: NormalizedCall, ctx: Evaluation
   if (rule.tool !== undefined && !wildcardMatches(call.tool, rule.tool)) return false;
   if (
     rule.path !== undefined &&
-    !call.paths.some((candidate) => pathGlobMatches(candidate, expandPathPattern(rule.path!, ctx)))
+    !call.paths.some((candidate) =>
+      pathGlobMatches(candidate, expandPathPattern(rule.path!, ctx), rule.effect === 'deny'),
+    )
   ) {
     return false;
   }
