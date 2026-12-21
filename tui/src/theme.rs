@@ -39,13 +39,3 @@ pub fn agent_color(agent: AgentType) -> Color {
         AgentType::Codex => CODEX,
     }
 }
-
-/// Human-facing product name used on replies.
-pub fn agent_display_name(agent: AgentType) -> &'static str {
-    match agent {
-        AgentType::Agy => "Antigravity",
-        AgentType::Claude => "Claude",
-        AgentType::Opencode => "OpenCode",
-        AgentType::Codex => "Codex",
-    }
-}

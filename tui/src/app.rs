@@ -3201,7 +3201,11 @@ impl App {
 
         match mouse.kind {
             MouseEventKind::Down(MouseButton::Left) => {
-                if self.layout.header.contains(pos) {
+                if self.layout.session_bar.contains(pos) {
+                    if self.active_session.is_some() {
+                        self.open_model_picker();
+                    }
+                } else if self.layout.header.contains(pos) {
                     self.fetch_system();
                     self.modal = Some(Modal::SystemDetail);
                 } else if self.layout.sidebar.contains(pos) {
@@ -3221,10 +3225,6 @@ impl App {
                             self.selected_conv_idx = idx;
                             self.activate_selected_sidebar_item();
                         }
-                    }
-                } else if self.layout.session_bar.contains(pos) {
-                    if self.active_session.is_some() {
-                        self.open_model_picker();
                     }
                 } else if self.layout.chat.contains(pos) {
                     self.focus = Focus::Chat;
@@ -5691,6 +5691,29 @@ mod tests {
             modifiers: KeyModifiers::NONE,
         });
         assert!(app.modal.is_none());
+    }
+
+    #[tokio::test]
+    async fn statusline_click_opens_model_picker_on_model_block_and_system_elsewhere() {
+        let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 20)).unwrap();
+        let mut app = mk_app();
+        app.active_session = Some(idle_claude());
+        term.draw(|f| crate::ui::draw(f, &mut app)).unwrap();
+        let bar = app.layout.session_bar;
+        assert!(bar.width > 0 && bar.y == 19, "{bar:?}");
+        let click = |app: &mut App, column: u16| {
+            app.handle_mouse(MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Left),
+                column,
+                row: 19,
+                modifiers: KeyModifiers::NONE,
+            });
+        };
+        click(&mut app, bar.x + 1);
+        assert!(matches!(app.modal, Some(Modal::ModelPicker(_))));
+        app.modal = None;
+        click(&mut app, 1);
+        assert!(matches!(app.modal, Some(Modal::SystemDetail)));
     }
 
     #[test]
