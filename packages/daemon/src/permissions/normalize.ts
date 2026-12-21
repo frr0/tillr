@@ -87,7 +87,8 @@ function extractHosts(values: string[]): string[] {
     for (const match of value.matchAll(/\bhttps?:\/\/[^\s"'<>]+/gi)) {
       const candidate = match[0].replace(/[),.;]+$/, '');
       try {
-        hosts.add(new URL(candidate).hostname.toLowerCase());
+        const hostname = new URL(candidate).hostname.toLowerCase();
+        hosts.add(cleanHost(hostname) ?? hostname.replace(/\.+$/, ''));
       } catch {
         // Ignore malformed URL-like text.
       }
@@ -96,12 +97,24 @@ function extractHosts(values: string[]): string[] {
   return [...hosts];
 }
 
-/** Splits one command segment into shell words, removing quotes and escapes. */
+/**
+ * Splits one command segment into shell words, removing quotes and escapes.
+ * Unquoted redirections (`>out`, `2>&1`, `< in`) and their targets are dropped.
+ */
 function shellWords(command: string): string[] {
   const words: string[] = [];
   let current = '';
   let inWord = false;
   let quote: "'" | '"' | undefined;
+  let dropNext = false;
+  const endWord = () => {
+    if (inWord) {
+      if (dropNext) dropNext = false;
+      else words.push(current);
+    }
+    current = '';
+    inWord = false;
+  };
   for (let i = 0; i < command.length; i++) {
     const char = command[i];
     if (quote) {
@@ -121,15 +134,26 @@ function shellWords(command: string): string[] {
       continue;
     }
     if (/\s/.test(char)) {
-      if (inWord) words.push(current);
-      current = '';
-      inWord = false;
+      endWord();
+      continue;
+    }
+    if (char === '>' || char === '<') {
+      // A pure fd number before the operator (`2>`) belongs to the redirection.
+      if (/^\d+$/.test(current)) {
+        current = '';
+        inWord = false;
+      } else {
+        endWord();
+      }
+      while (command[i + 1] === '>' || command[i + 1] === '<' || command[i + 1] === '&' || command[i + 1] === '|') i++;
+      // `>&1` / `<&0` duplicate an fd: the target is that fd, drop it too.
+      dropNext = true;
       continue;
     }
     current += char;
     inWord = true;
   }
-  if (inWord) words.push(current);
+  endWord();
   return words;
 }
 
@@ -171,9 +195,8 @@ function hostFromRemoteSpec(value: string): string | undefined {
   if (!match) return undefined;
   // Bare names are valid ssh aliases (`scp build:out .`) but also look like
   // Windows drive letters; require more than one character.
-  const host = match[1];
-  if (host.length < 2) return undefined;
-  return IPV6.test(host) ? host.slice(1, -1).toLowerCase() : host.toLowerCase();
+  if (match[1].length < 2) return undefined;
+  return cleanHost(match[1]);
 }
 
 interface CommandSpec {
@@ -239,8 +262,16 @@ const COMMAND_SPECS: Record<string, CommandSpec> = {
     ),
     positional: 'remote-spec',
   },
-  nc: { valueOptions: optionSet('-p', '-s', '-w', '-i', '-X', '-x', '-T', '-I', '-O', '-V'), positional: 'bare-first' },
-  ncat: { valueOptions: optionSet('-p', '-s', '-w', '-i', '-e', '-c', '-x', '--proxy', '--proxy-type'), positional: 'bare-first' },
+  nc: {
+    valueOptions: optionSet('-p', '-s', '-w', '-i', '-X', '-T', '-I', '-O', '-V'),
+    hostOptions: optionSet('-x'),
+    positional: 'bare-first',
+  },
+  ncat: {
+    valueOptions: optionSet('-p', '-s', '-w', '-i', '-e', '-c', '--proxy-type', '--proxy-auth'),
+    hostOptions: optionSet('--proxy'),
+    positional: 'bare-first',
+  },
   telnet: { valueOptions: optionSet('-l', '-n', '-e', '-b'), positional: 'bare-first' },
   ftp: { valueOptions: optionSet('-P', '-o', '-s'), positional: 'bare-first' },
   ping: { valueOptions: optionSet('-c', '-i', '-I', '-s', '-t', '-W', '-w', '-p', '-Q', '-M'), positional: 'bare-first' },
@@ -254,23 +285,28 @@ const PREFIX_VALUE_OPTIONS: Record<string, Set<string>> = {
   env: optionSet('-u', '-C', '-S'),
   nice: optionSet('-n'),
   timeout: optionSet('-s', '-k', '--signal', '--kill-after'),
+  stdbuf: optionSet('-i', '-o', '-e'),
 };
 
 /** git subcommands that contact a remote, with the remote name/url as first positional. */
 const GIT_NETWORK_SUBCOMMANDS = new Set(['push', 'pull', 'fetch', 'clone', 'ls-remote', 'remote', 'submodule']);
 const GIT_GLOBAL_VALUE_OPTIONS = optionSet('-C', '-c', '--git-dir', '--work-tree', '--namespace', '--exec-path');
 const GIT_VALUE_OPTIONS = optionSet(
-  '-o', '--push-option', '--receive-pack', '--upload-pack', '--repo', '-b', '--branch', '--origin',
-  '--depth', '--shallow-since', '--shallow-exclude', '--reference', '--separate-git-dir', '-j', '--jobs',
-  '--filter', '--template', '--config', '--recurse-submodules',
+  '-o', '--push-option', '--receive-pack', '--upload-pack', '--exec', '-b', '--branch', '--origin',
+  '--depth', '--shallow-since', '--shallow-exclude', '--reference', '--reference-if-able',
+  '--separate-git-dir', '-j', '--jobs', '--filter', '--template', '--config', '--server-option',
+  '--negotiation-tip', '--refmap', '--name',
 );
+/** `git remote add` options that take a separate value. */
+const GIT_REMOTE_VALUE_OPTIONS = optionSet('-t', '-m', '--track', '--master');
 
 export interface NormalizeOptions {
   /**
-   * Resolves a named git remote (e.g. `origin`) to its URL for the given cwd.
-   * Without it, only URL/scp-style git remotes yield hosts.
+   * Resolves a named git remote (e.g. `origin`) to all its URLs for the given
+   * cwd (push URLs when `push` is true). Without it, only URL/scp-style git
+   * remotes yield hosts.
    */
-  resolveGitRemote?: (remote: string, cwd: string) => string | undefined;
+  resolveGitRemote?: (remote: string, cwd: string, push: boolean) => string[];
 }
 
 function stripCommandPrefixes(words: string[]): string[] {
@@ -300,51 +336,71 @@ function stripCommandPrefixes(words: string[]): string[] {
 
 function hostsFromSpec(spec: CommandSpec, args: string[]): string[] {
   const hosts: string[] = [];
+  const addHosts = (value: string | undefined) => {
+    for (const part of (value ?? '').split(',')) {
+      const host = hostFromBare(part);
+      if (host) hosts.push(host);
+    }
+  };
+  const addPositional = (value: string) => {
+    const host = spec.positional === 'remote-spec' ? hostFromRemoteSpec(value) : hostFromBare(value);
+    if (host) hosts.push(host);
+  };
   let firstPositionalSeen = false;
   for (let i = 0; i < args.length; i++) {
     const arg = args[i];
     if (arg === '--') {
-      for (const rest of args.slice(i + 1)) {
-        const host = spec.positional === 'remote-spec' ? hostFromRemoteSpec(rest) : hostFromBare(rest);
-        if (host) hosts.push(host);
-        if (spec.positional === 'bare-first') break;
+      const rest = args.slice(i + 1);
+      for (const value of spec.positional === 'bare-first' ? rest.slice(0, firstPositionalSeen ? 0 : 1) : rest) {
+        addPositional(value);
       }
       break;
     }
-    if (arg.startsWith('-') && arg.length > 1) {
+    if (arg.startsWith('--')) {
       const eq = arg.indexOf('=');
-      const name = arg.startsWith('--') && eq > 0 ? arg.slice(0, eq) : arg;
-      const inlineValue = arg.startsWith('--') && eq > 0 ? arg.slice(eq + 1) : undefined;
-      if (spec.hostOptions?.has(name)) {
-        const value = inlineValue ?? args[++i];
-        for (const part of (value ?? '').split(',')) {
-          const host = hostFromBare(part);
-          if (host) hosts.push(host);
-        }
-      } else if (spec.valueOptions.has(name) && inlineValue === undefined) {
-        i++;
-      } else if (!arg.startsWith('--') && arg.length > 2) {
-        // Attached short option value (`-J host`, `-p22`): check host options.
-        const short = arg.slice(0, 2);
-        if (spec.hostOptions?.has(short)) {
-          const host = hostFromBare(arg.slice(2));
-          if (host) hosts.push(host);
-        }
+      const name = eq > 0 ? arg.slice(0, eq) : arg;
+      const inlineValue = eq > 0 ? arg.slice(eq + 1) : undefined;
+      if (spec.hostOptions?.has(name)) addHosts(inlineValue ?? args[++i]);
+      else if (spec.valueOptions.has(name) && inlineValue === undefined) i++;
+      continue;
+    }
+    if (arg.startsWith('-') && arg.length > 1) {
+      // Short option cluster (`-vp 22`, `-4ikey`, `-Jjump`): the first option
+      // that takes a value consumes the rest of the cluster or the next word.
+      for (let k = 1; k < arg.length; k++) {
+        const name = `-${arg[k]}`;
+        const isHost = spec.hostOptions?.has(name) ?? false;
+        if (!isHost && !spec.valueOptions.has(name)) continue;
+        const attached = arg.slice(k + 1);
+        const value = attached.length > 0 ? attached : args[++i];
+        if (isHost) addHosts(value);
+        break;
       }
       continue;
     }
     if (spec.positional === 'bare-first' && firstPositionalSeen) continue;
     firstPositionalSeen = true;
-    const host = spec.positional === 'remote-spec' ? hostFromRemoteSpec(arg) : hostFromBare(arg);
-    if (host) hosts.push(host);
+    addPositional(arg);
   }
   return hosts;
 }
 
+function hostFromGitUrl(url: string): string | undefined {
+  return hostFromRemoteSpec(url) ?? hostFromUrl(url);
+}
+
 function gitHosts(args: string[], cwd: string, options: NormalizeOptions): string[] {
+  let effectiveCwd = cwd;
   let i = 0;
   while (i < args.length && args[i].startsWith('-')) {
-    if (GIT_GLOBAL_VALUE_OPTIONS.has(args[i])) i++;
+    const arg = args[i];
+    if (arg === '-C' && args[i + 1] !== undefined) {
+      effectiveCwd = path.resolve(effectiveCwd, args[++i]);
+    } else if (arg.startsWith('-C') && arg.length > 2) {
+      effectiveCwd = path.resolve(effectiveCwd, arg.slice(2));
+    } else if (GIT_GLOBAL_VALUE_OPTIONS.has(arg)) {
+      i++;
+    }
     i++;
   }
   const subcommand = args[i];
@@ -353,41 +409,61 @@ function gitHosts(args: string[], cwd: string, options: NormalizeOptions): strin
   if (subcommand === 'remote') {
     // Only `git remote add <name> <url>` / `set-url <name> <url>` name a host directly.
     if (rest[0] !== 'add' && rest[0] !== 'set-url') return [];
-    const positionals = rest.slice(1).filter((arg) => !arg.startsWith('-'));
-    const host = positionals[1] ? hostFromRemoteSpec(positionals[1]) ?? hostFromBare(positionals[1]) : undefined;
+    const positionals: string[] = [];
+    for (let j = 1; j < rest.length; j++) {
+      if (rest[j].startsWith('-')) {
+        if (GIT_REMOTE_VALUE_OPTIONS.has(rest[j])) j++;
+        continue;
+      }
+      positionals.push(rest[j]);
+    }
+    const host = positionals[1] ? hostFromGitUrl(positionals[1]) ?? hostFromBare(positionals[1]) : undefined;
     return host ? [host] : [];
   }
   if (subcommand === 'submodule') {
     if (rest[0] !== 'add') return [];
     rest = rest.slice(1);
   }
-  let remote: string | undefined;
+  const targets: string[] = [];
+  let positional: string | undefined;
   for (let j = 0; j < rest.length; j++) {
     const arg = rest[j];
     if (arg === '--') {
-      remote = rest[j + 1];
+      positional = rest[j + 1];
       break;
     }
     if (arg.startsWith('-')) {
-      if (GIT_VALUE_OPTIONS.has(arg)) j++;
+      // `--repo` (push) names the destination explicitly, like a positional.
+      if (arg === '--repo') {
+        if (rest[j + 1] !== undefined) targets.push(rest[++j]);
+      } else if (arg.startsWith('--repo=')) {
+        targets.push(arg.slice('--repo='.length));
+      } else if (GIT_VALUE_OPTIONS.has(arg)) {
+        j++;
+      }
       continue;
     }
-    remote = arg;
+    positional = arg;
     break;
   }
-  if (!remote) {
-    if (subcommand === 'clone') return [];
-    // Without an explicit remote, git usually contacts the upstream; approximate with origin.
-    remote = 'origin';
+  if (positional) targets.push(positional);
+  const resolvesNames = subcommand !== 'clone' && subcommand !== 'submodule';
+  // Without an explicit remote, git usually contacts the upstream; approximate with origin.
+  if (targets.length === 0 && resolvesNames) targets.push('origin');
+
+  const hosts = new Set<string>();
+  for (const target of targets) {
+    const direct = hostFromGitUrl(target);
+    if (direct) {
+      hosts.add(direct);
+    } else if (resolvesNames && /^[\w.-]+$/.test(target) && options.resolveGitRemote) {
+      for (const url of options.resolveGitRemote(target, effectiveCwd, subcommand === 'push')) {
+        const host = hostFromGitUrl(url);
+        if (host) hosts.add(host);
+      }
+    }
   }
-  const direct = hostFromRemoteSpec(remote) ?? hostFromUrl(remote);
-  if (direct) return [direct];
-  if (/^[\w.-]+$/.test(remote) && options.resolveGitRemote) {
-    const url = options.resolveGitRemote(remote, cwd);
-    const host = url ? hostFromRemoteSpec(url) ?? hostFromUrl(url) : undefined;
-    return host ? [host] : [];
-  }
-  return [];
+  return [...hosts];
 }
 
 /**

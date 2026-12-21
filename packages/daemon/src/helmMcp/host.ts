@@ -15,16 +15,20 @@ import { removeHelmMcpConfig } from './config.js';
 
 export const HELM_MCP_TIMEOUT_MS = 10 * 60 * 1000;
 
-/** Resolves a named git remote to its URL so network rules can match `git push origin`. */
-function resolveGitRemote(remote: string, cwd: string): string | undefined {
+/**
+ * Resolves a named git remote to all its URLs (push URLs for `git push`) so
+ * network rules can match `git push origin`.
+ */
+function resolveGitRemote(remote: string, cwd: string, push: boolean): string[] {
   try {
-    return execFileSync('git', ['-C', cwd, 'remote', 'get-url', '--', remote], {
+    const args = ['-C', cwd, 'remote', 'get-url', '--all', ...(push ? ['--push'] : []), '--', remote];
+    return execFileSync('git', args, {
       encoding: 'utf8',
       timeout: 2000,
       stdio: ['ignore', 'pipe', 'ignore'],
-    }).trim() || undefined;
+    }).split('\n').map((line) => line.trim()).filter(Boolean);
   } catch {
-    return undefined;
+    return [];
   }
 }
 
