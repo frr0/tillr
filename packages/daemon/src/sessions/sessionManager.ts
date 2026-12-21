@@ -126,7 +126,7 @@ export interface SessionManagerOptions {
   /** Optional: remembers turns in flight, so a daemon restart can report them as interrupted. */
   turnStore?: Pick<TurnStore, 'list' | 'update'>;
   /** Optional: canonical append-only event log, one file per conversation. */
-  harnessLog?: Pick<HarnessEventLog, 'append' | 'read' | 'fork' | 'flush'> & Partial<Pick<HarnessEventLog, 'setHead' | 'resolveHead'>>;
+  harnessLog?: Pick<HarnessEventLog, 'append' | 'read' | 'fork' | 'flush'> & Partial<Pick<HarnessEventLog, 'setHead' | 'resolveHeadInfo'>>;
   checkpoints?: CheckpointStore;
   worktreesRoot?: string;
   claudeProjectsDir?: string;
@@ -187,7 +187,7 @@ export class SessionManager {
   private readonly sessionRemovedHooks = new Set<(sessionId: string) => void>();
   private readonly chromeStore?: Pick<ChromeChatStore, 'has' | 'set'>;
   private readonly turnStore?: Pick<TurnStore, 'list' | 'update'>;
-  private readonly harnessLog?: Pick<HarnessEventLog, 'append' | 'read' | 'fork' | 'flush'> & Partial<Pick<HarnessEventLog, 'setHead' | 'resolveHead'>>;
+  private readonly harnessLog?: Pick<HarnessEventLog, 'append' | 'read' | 'fork' | 'flush'> & Partial<Pick<HarnessEventLog, 'setHead' | 'resolveHeadInfo'>>;
   private readonly checkpoints: CheckpointStore;
   private readonly checkpointTurnsEnabled: boolean;
   private readonly worktreesRoot?: string;
@@ -424,19 +424,23 @@ export class SessionManager {
 
     this.evictIfFull();
     const sessionId = crypto.randomUUID();
-    let checkpointChainId = req.conversationId ?? sessionId;
+    // Native chains are keyed by the first session that logged to the conversation, so a log-less
+    // resume must not key by conversationId (it would diverge once the log exists).
+    let checkpointChainId = req.agent === 'native' ? sessionId : (req.conversationId ?? sessionId);
     let initialSeq = 1;
     let resolvedHeadId: string | undefined;
+    let pinnedChainId: string | undefined;
     if (req.conversationId && this.harnessLog?.read) {
       try {
         // A rewound native chat continues in a forked log; resolve it so history and seqs follow the fork.
-        if (req.agent === 'native' && this.harnessLog.resolveHead) {
-          const head = await this.harnessLog.resolveHead(req.agent, req.conversationId);
-          if (head !== req.conversationId) resolvedHeadId = head;
+        if (req.agent === 'native' && this.harnessLog.resolveHeadInfo) {
+          const info = await this.harnessLog.resolveHeadInfo(req.agent, req.conversationId);
+          if (info.headId !== req.conversationId) resolvedHeadId = info.headId;
+          pinnedChainId = info.chainId;
         }
         const priorEvents = await this.harnessLog.read(req.agent, resolvedHeadId ?? req.conversationId);
         if (priorEvents.length > 0) {
-          checkpointChainId = priorEvents[0].sessionId;
+          checkpointChainId = pinnedChainId ?? priorEvents[0].sessionId;
           initialSeq = priorEvents.reduce((max, event) => Math.max(max, event.sessionSeq ?? 0), 0) + 1;
         }
       } catch (err) {
@@ -1203,7 +1207,12 @@ export class SessionManager {
           forkId,
         );
         if (session.agent === 'native' && session.conversationId && this.harnessLog.setHead) {
-          await this.harnessLog.setHead(session.agent, session.conversationId, forkId);
+          await this.harnessLog.setHead(
+            session.agent,
+            session.conversationId,
+            forkId,
+            session.checkpointKey.slice(session.checkpointKey.indexOf(':') + 1),
+          );
         }
         session.harnessConversationId = forkId;
         // Native respawns from the forked log (historyConversationId), so its conversation is rewound too.

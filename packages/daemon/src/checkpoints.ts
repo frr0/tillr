@@ -3,6 +3,7 @@ import { promisify } from 'node:util';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { isAgentType } from './agents.js';
 
 const execFile = promisify(execFileCallback);
 export const MAX_CHECKPOINT_LABEL_LENGTH = 200;
@@ -113,7 +114,7 @@ export async function delegationDiff(worktreePath: string, baseSha: string): Pro
 function checkpointNamespace(key: string): { agent: string; conversationKey: string } {
   const [agent, conversationKey] = key.includes(':') ? key.split(':', 2) : ['claude', key];
   if (
-    !['agy', 'claude', 'codex', 'opencode', 'native'].includes(agent) ||
+    !isAgentType(agent) ||
     !conversationKey ||
     !/^[A-Za-z0-9._-]+$/.test(conversationKey) ||
     conversationKey === '.' || conversationKey === '..' || conversationKey.startsWith('-')

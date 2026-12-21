@@ -90,4 +90,63 @@ describe('HarnessEventLog', () => {
     expect((await fs.stat(file)).mode & 0o777).toBe(0o600);
     expect((await fs.stat(path.dirname(file))).mode & 0o777).toBe(0o700);
   });
+
+  describe('fork head pointers', () => {
+    it('returns the id unchanged without a pointer', async () => {
+      expect(await log.resolveHead('native', 'c1')).toBe('c1');
+      expect(await log.resolveHeadInfo('native', 'c1')).toEqual({ headId: 'c1' });
+    });
+
+    it('follows multiple hops, keeps the pinned chain id and writes 0600 files', async () => {
+      await log.setHead('native', 'c1', 'f1', 'chain-1');
+      await log.setHead('native', 'f1', 'f2');
+      expect(await log.resolveHeadInfo('native', 'c1')).toEqual({ headId: 'f2', chainId: 'chain-1' });
+      const mode = (await fs.stat(path.join(dir, 'native', 'c1.head'))).mode & 0o777;
+      expect(mode).toBe(0o600);
+      expect((await fs.readdir(path.join(dir, 'native'))).filter((f) => f.endsWith('.tmp'))).toEqual([]);
+    });
+
+    it('overwrites an earlier pointer', async () => {
+      await log.setHead('native', 'c1', 'f1');
+      await log.setHead('native', 'c1', 'f2');
+      expect(await log.resolveHead('native', 'c1')).toBe('f2');
+    });
+
+    it('terminates on a pointer cycle', async () => {
+      await log.setHead('native', 'a', 'b');
+      await log.setHead('native', 'b', 'a');
+      const head = await log.resolveHead('native', 'a');
+      expect(['a', 'b']).toContain(head);
+    });
+
+    it('rejects invalid ids', async () => {
+      await expect(log.setHead('native', 'c1', '../x')).rejects.toThrow('Invalid conversation id');
+      await expect(log.setHead('native', 'c1', 'f1', '../x')).rejects.toThrow('Invalid chain id');
+      await expect(log.setHead('native', '../c1', 'f1')).rejects.toThrow('Invalid conversation id');
+      await expect(log.setHead('bogus' as AgentType, 'c1', 'f1')).rejects.toThrow('Invalid agent');
+    });
+
+    it('ignores corrupt or unsafe pointer contents', async () => {
+      await fs.mkdir(path.join(dir, 'native'), { recursive: true });
+      await fs.writeFile(path.join(dir, 'native', 'bad1.head'), '{not json');
+      await fs.writeFile(path.join(dir, 'native', 'bad2.head'), '../escape\n');
+      await fs.writeFile(path.join(dir, 'native', 'bad3.head'), '');
+      await fs.writeFile(path.join(dir, 'native', 'bad4.head'), '{"head":42}');
+      for (const id of ['bad1', 'bad2', 'bad3', 'bad4']) {
+        expect(await log.resolveHead('native', id)).toBe(id);
+      }
+    });
+
+    it('accepts a plain-text pointer', async () => {
+      await fs.mkdir(path.join(dir, 'native'), { recursive: true });
+      await fs.writeFile(path.join(dir, 'native', 'plain.head'), 'target\n');
+      expect(await log.resolveHead('native', 'plain')).toBe('target');
+    });
+
+    it('cleans up the temp file when the rename fails', async () => {
+      await fs.mkdir(path.join(dir, 'native', 'c1.head'), { recursive: true });
+      await expect(log.setHead('native', 'c1', 'f1')).rejects.toThrow();
+      expect((await fs.readdir(path.join(dir, 'native'))).filter((f) => f.endsWith('.tmp'))).toEqual([]);
+    });
+  });
 });
