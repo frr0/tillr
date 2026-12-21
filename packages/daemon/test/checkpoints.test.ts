@@ -179,6 +179,8 @@ describe('CheckpointStore', () => {
       const session = await manager.createSession({ agent: 'claude', cwd, worktree: true });
       expect(session.worktreePath).toBe(path.join(root, 'worktrees', session.sessionId));
       expect(session.worktreeBranch).toBe(`helm/${session.sessionId}`);
+      expect(session.projectCwd).toBe(cwd);
+      expect(session.cwd).toBe(session.worktreePath);
       expect(await git(cwd, 'show-ref', '--verify', `refs/heads/${session.worktreeBranch}`)).toMatch(/^[a-f0-9]{40} refs\/heads\//);
       expect(await git(session.worktreePath!, 'rev-parse', '--show-toplevel')).toBe(session.worktreePath);
     } finally {

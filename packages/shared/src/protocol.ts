@@ -313,6 +313,8 @@ export interface CreateSessionResponse {
   enabledMcps?: string[];
   worktreePath?: string;
   worktreeBranch?: string;
+  /** Main project folder (differs from `cwd` for worktree sessions); keys the verification checks. */
+  projectCwd?: string;
   queuedMessages?: QueuedMessage[];
   subagents?: SubagentInfo[];
   supervisor?: SessionSupervisorSettings;
