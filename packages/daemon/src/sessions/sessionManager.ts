@@ -533,12 +533,45 @@ export class SessionManager {
     return found ? { interrupted: { ...found } } : {};
   }
 
+  /** Kills the session's process without recording an interruption; the next message respawns it with resume. */
+  private retireProcess(session: ManagedSession): void {
+    if (!session.process) return;
+    this.retired.add(session.process);
+    session.process.kill();
+    session.process = null;
+    this.helmMcp?.cancelPending(session.sessionId);
+    this.clearSubagents(session);
+  }
+
+  /** Frees a process slot by retiring the least-recently-active idle session's process. */
+  private evictIdleProcess(except?: ManagedSession): boolean {
+    let victim: ManagedSession | undefined;
+    for (const s of this.sessions.values()) {
+      if (
+        s === except ||
+        s.process === null ||
+        s.status !== 'idle' ||
+        s.turnOpen ||
+        s.rewinding ||
+        s.queue.length > 0 ||
+        s.subagents.length > 0
+      ) {
+        continue;
+      }
+      if (!victim || s.lastActivityAt < victim.lastActivityAt) victim = s;
+    }
+    if (!victim) return false;
+    this.retireProcess(victim);
+    return true;
+  }
+
   private ensureProcess(session: ManagedSession): AgentProcess {
     if (session.process) return session.process;
     let activeCount = this.externalProcessCount;
     for (const s of this.sessions.values()) {
       if (s.process !== null) activeCount++;
     }
+    if (activeCount >= this.maxRunningProcesses && this.evictIdleProcess(session)) activeCount--;
     if (activeCount >= this.maxRunningProcesses) {
       throw new TooManySessionsError(
         `Maximum concurrent agent processes (${this.maxRunningProcesses}) reached`,
@@ -842,6 +875,7 @@ export class SessionManager {
   reserveExternalProcess(): (() => void) | null {
     let activeCount = this.externalProcessCount;
     for (const session of this.sessions.values()) if (session.process) activeCount++;
+    if (activeCount >= this.maxRunningProcesses && this.evictIdleProcess()) activeCount--;
     if (activeCount >= this.maxRunningProcesses) return null;
     this.externalProcessCount++;
     let released = false;
@@ -1367,13 +1401,7 @@ export class SessionManager {
       if (chromeChanged) this.syncChrome(session, true);
       session.lastActivityAt = Date.now();
       // These are launch flags: the next message respawns the agent and resumes the conversation.
-      if (session.process) {
-        this.retired.add(session.process);
-        session.process.kill();
-        session.process = null;
-        this.helmMcp?.cancelPending(session.sessionId);
-        this.clearSubagents(session);
-      }
+      this.retireProcess(session);
     }
     return { model, chrome, effort, disableSkills, safeMode, enabledMcps };
   }
