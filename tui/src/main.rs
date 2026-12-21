@@ -93,7 +93,7 @@ async fn run_loop(
     let mut sys_tick = tokio::time::interval(Duration::from_secs(3));
     let mut conv_tick = tokio::time::interval(Duration::from_secs(8));
     let mut quota_tick = tokio::time::interval(Duration::from_secs(60));
-    let mut anim_tick = tokio::time::interval(Duration::from_millis(220));
+    let mut anim_tick = tokio::time::interval(Duration::from_millis(80));
     // Skip immediate first tick (initial fetch already dispatched)
     sys_tick.tick().await;
     conv_tick.tick().await;

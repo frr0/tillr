@@ -249,10 +249,7 @@ fn parse_inline(text: &str, base: Style) -> Vec<Span<'static>> {
         {
             flush(&mut buf, &mut spans);
             let code: String = chars[i + 1..end].iter().collect();
-            spans.push(Span::styled(
-                format!(" {code} "),
-                Style::default().fg(CLAUDE).bg(BG_INLINE_CODE),
-            ));
+            spans.push(Span::styled(code, Style::default().fg(TEXT_ACCENT)));
             i = end + 1;
             continue;
         }
@@ -331,7 +328,7 @@ fn wrap_styled_spans(
     let mut tokens: Vec<(String, Style, bool)> = Vec::new();
     for span in body {
         let style = span.style;
-        let is_code_pill = style.bg == Some(BG_INLINE_CODE);
+        let is_code_pill = style.fg == Some(TEXT_ACCENT);
         if is_code_pill {
             tokens.push((span.content.into_owned(), style, false));
             continue;
