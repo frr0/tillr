@@ -113,7 +113,7 @@ export async function delegationDiff(worktreePath: string, baseSha: string): Pro
 function checkpointNamespace(key: string): { agent: string; conversationKey: string } {
   const [agent, conversationKey] = key.includes(':') ? key.split(':', 2) : ['claude', key];
   if (
-    !['agy', 'claude', 'codex', 'opencode'].includes(agent) ||
+    !['agy', 'claude', 'codex', 'opencode', 'native'].includes(agent) ||
     !conversationKey ||
     !/^[A-Za-z0-9._-]+$/.test(conversationKey) ||
     conversationKey === '.' || conversationKey === '..' || conversationKey.startsWith('-')

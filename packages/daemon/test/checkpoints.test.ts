@@ -262,6 +262,89 @@ describe('CheckpointStore', () => {
     }
   });
 
+  it('keeps a native rewind fork after a daemon restart', async () => {
+    const log = new HarnessEventLog(path.join(root, 'native-events'));
+    const forkIds: string[] = [];
+    const fork = log.fork.bind(log);
+    log.fork = async (...args) => { forkIds.push(args[3]); await fork(...args); };
+    const spawnOpts: SpawnOptions[] = [];
+    const sent: Array<Promise<void>> = [];
+    const adapter: AgentAdapter = {
+      agent: 'native',
+      buildArgs: () => [],
+      spawn: (opts) => {
+        spawnOpts.push(opts);
+        let emit: (event: StreamEventPayload) => void = () => {};
+        let markSent!: () => void;
+        sent.push(new Promise<void>((resolve) => { markSent = resolve; }));
+        return {
+          sendUserMessage(text: string) {
+            void fs.writeFile(path.join(cwd, `turn-${text}`), `${text}\n`).then(() => {
+              emit({ type: 'session_started', conversationId: 'native-conv' });
+              emit({ type: 'text_delta', text: `answer ${text}` });
+              emit({ type: 'turn_complete', conversationId: 'native-conv' });
+              markSent();
+            });
+          },
+          cancel() {}, kill() {}, onEvent(cb: (event: StreamEventPayload) => void) { emit = cb; }, onExit() {},
+        } as AgentProcess;
+      },
+    };
+    const make = () => new SessionManager(
+      { claude: adapter, codex: adapter, agy: adapter, opencode: adapter, native: adapter },
+      { checkpoints: store, harnessLog: log },
+    );
+    const manager = make();
+    const turn = async (m: SessionManager, id: string, text: string) => {
+      m.sendMessage(id, text);
+      await sent[sent.length - 1];
+      await log.flush();
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    };
+    try {
+      const session = await manager.createSession({ agent: 'native', cwd, conversationId: 'native-conv' });
+      await turn(manager, session.sessionId, 'first');
+      await turn(manager, session.sessionId, 'second');
+      const firstRewind = await manager.rewindSession(session.sessionId, 1);
+      expect(firstRewind).toMatchObject({ conversationRewound: true });
+      await log.flush();
+      await turn(manager, session.sessionId, 'third');
+      await turn(manager, session.sessionId, 'third-b');
+      const thirdB = (await log.read('native', forkIds[0])).find((e) => e.event.type === 'user_message' && e.event.text === 'third-b')!;
+      await manager.rewindSession(session.sessionId, thirdB.sessionSeq!);
+      await log.flush();
+      await turn(manager, session.sessionId, 'fourth');
+      expect(forkIds).toHaveLength(2);
+      const forkId = forkIds[1];
+      expect(spawnOpts[spawnOpts.length - 1].historyConversationId).toBe(forkId);
+      const forkEvents = await log.read('native', forkId);
+      const maxSeq = forkEvents.reduce((max, e) => Math.max(max, e.sessionSeq ?? 0), 0);
+      expect(forkEvents.some((e) => e.event.type === 'user_message' && e.event.text === 'fourth')).toBe(true);
+      const chainId = forkEvents[0].sessionId;
+
+      const restarted = make();
+      try {
+        const resumed = await restarted.createSession({ agent: 'native', cwd, conversationId: 'native-conv' });
+        expect(resumed.latestSeq).toBeGreaterThanOrEqual(maxSeq);
+        expect((await restarted.listCheckpoints(resumed.sessionId)).map((c) => c.seq)).toEqual(
+          (await store.list(cwd, `native:${chainId}`)).map((c) => c.seq),
+        );
+        restarted.sendMessage(resumed.sessionId, 'fifth');
+        await sent[sent.length - 1];
+        expect(spawnOpts[spawnOpts.length - 1].historyConversationId).toBe(forkId);
+        await log.flush();
+        const after = await log.read('native', forkId);
+        expect(after.some((e) => e.event.type === 'user_message' && e.event.text === 'fifth')).toBe(true);
+        expect((await log.read('native', 'native-conv')).some((e) => e.event.type === 'user_message' && e.event.text === 'fifth')).toBe(false);
+      } finally {
+        restarted.shutdownAll();
+      }
+    } finally {
+      manager.shutdownAll();
+      await log.flush();
+    }
+  });
+
   it('preserves events emitted while moving a forked harness log', async () => {
     const log = new HarnessEventLog(path.join(root, 'rehome-events'));
     log.append('claude', 'rewind-source', 'rehome-chain', { type: 'text_delta', text: 'source' });

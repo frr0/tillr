@@ -149,6 +149,43 @@ export class HarnessEventLog {
     return events;
   }
 
+  private headPath(agent: string, conversationId: string): string {
+    return this.filePath(agent, conversationId).replace(/\.jsonl$/, '.head');
+  }
+
+  /** Persists that `conversationId` currently continues in the forked log `headId` (atomic write). */
+  async setHead(agent: AgentType, conversationId: string, headId: string): Promise<void> {
+    if (!isSafeId(headId)) throw new Error(`Invalid conversation id: ${headId}`);
+    const file = this.headPath(agent, conversationId);
+    await this.enqueue(file, async () => {
+      await fs.mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
+      const tmp = `${file}.${randomUUID()}.tmp`;
+      await fs.writeFile(tmp, headId + '\n', { mode: 0o600 });
+      await fs.rename(tmp, file);
+    });
+  }
+
+  /** Follows persisted fork pointers from `conversationId` to the latest log; returns it unchanged if none. */
+  async resolveHead(agent: AgentType, conversationId: string): Promise<string> {
+    let current = conversationId;
+    const seen = new Set<string>();
+    while (!seen.has(current)) {
+      seen.add(current);
+      const file = this.headPath(agent, current);
+      await this.queues.get(file);
+      let next: string;
+      try {
+        next = (await fs.readFile(file, 'utf8')).trim();
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code === 'ENOENT') break;
+        throw err;
+      }
+      if (!next || !isSafeId(next)) break;
+      current = next;
+    }
+    return current;
+  }
+
   /** Copies events with seq <= upToSeq into a new conversation log. Fails if the target exists. */
   async fork(
     agent: AgentType,
