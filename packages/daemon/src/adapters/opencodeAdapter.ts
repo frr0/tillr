@@ -50,6 +50,7 @@ function clientEnvForServer(
 ): Record<string, string | undefined> {
   const env: Record<string, string | undefined> = { ...baseEnv, OPENCODE_PASSWORD: password };
   delete env.OPENCODE_CONFIG_CONTENT;
+  delete env.HELM_MCP_TOKEN;
   return env;
 }
 
@@ -72,9 +73,15 @@ function waitForOpencodeServer(proc: ChildProcess, signal?: AbortSignal): Promis
       else resolve(url!);
     };
     const onData = (chunk: Buffer) => {
-      output = (output + chunk.toString('utf8')).slice(-4000);
-      const match = output.match(/server listening on (https?:\/\/[^\s]+)/);
-      if (match) finish(undefined, match[1]);
+      const lines = `${output}${chunk.toString('utf8')}`.split(/\r?\n/);
+      output = (lines.pop() ?? '').slice(-4000);
+      for (const line of lines) {
+        const match = line.match(/server listening on (https?:\/\/[^\s]+)/);
+        if (match) {
+          finish(undefined, match[1]);
+          break;
+        }
+      }
     };
     const onError = (error: Error) => finish(error);
     const onClose = (code: number | null, signalName: NodeJS.Signals | null) =>
@@ -175,6 +182,8 @@ export function spawnOpencodeProcess(
   let serveChild: ChildProcess | null = null;
   let serveUrl: string | null = null;
   let serveStartup: Promise<string | undefined> | null = null;
+  // After dedicated startup or lifetime failure, latch shared fallback instead of restarting with stale rules.
+  let sharedFallback = false;
   const servePassword = opts.helmMcp ? randomBytes(32).toString('hex') : undefined;
 
   const stopServe = () => {
@@ -193,7 +202,12 @@ export function spawnOpencodeProcess(
     baseEnv: Record<string, string | undefined>,
     signal?: AbortSignal,
   ): Promise<string | undefined> => {
-    if (!opts.helmMcp || !servePassword) return undefined;
+    if (!opts.helmMcp || !servePassword || sharedFallback) return undefined;
+    if (serveChild && (serveChild.exitCode !== null || serveChild.signalCode !== null)) {
+      serveChild = null;
+      serveUrl = null;
+      sharedFallback = true;
+    }
     if (serveChild && serveUrl) return serveUrl;
     if (serveStartup) return serveStartup;
 
@@ -212,7 +226,10 @@ export function spawnOpencodeProcess(
           env: serverEnv,
         });
       } catch (err) {
-        if (!signal?.aborted && !killed) console.warn('Could not start the OpenCode Helm MCP server:', err);
+        if (!signal?.aborted && !killed) {
+          sharedFallback = true;
+          console.warn('Could not start the OpenCode Helm MCP server:', err);
+        }
         return undefined;
       }
       serveChild = proc;
@@ -220,10 +237,13 @@ export function spawnOpencodeProcess(
         if (serveChild === proc) {
           serveChild = null;
           serveUrl = null;
+          sharedFallback = true;
         }
       };
+      proc.on('exit', clearServe);
       proc.on('close', clearServe);
       proc.on('error', clearServe);
+      proc.stdout?.on('data', () => {});
       proc.stderr?.on('data', () => {});
       try {
         const url = await waitForOpencodeServer(proc, signal);
@@ -234,7 +254,10 @@ export function spawnOpencodeProcess(
         serveUrl = url;
         return url;
       } catch (err) {
-        if (!signal?.aborted && !killed) console.warn('Could not start the OpenCode Helm MCP server:', err);
+        if (!signal?.aborted && !killed) {
+          sharedFallback = true;
+          console.warn('Could not start the OpenCode Helm MCP server:', err);
+        }
         if (serveChild === proc) stopServe();
         return undefined;
       }
@@ -412,6 +435,7 @@ export function spawnOpencodeProcess(
               signal: abort.signal,
               env: clientEnv,
               server,
+              helmEnabled: Boolean(server && opts.helmMcp),
             });
             if (created) {
               sessionId = created;
@@ -420,7 +444,7 @@ export function spawnOpencodeProcess(
             }
             rulesApplied = true;
           } catch (err) {
-            if (restricted && !cancelled && !killed) {
+            if ((restricted || server !== undefined) && !cancelled && !killed) {
               emitError(`Could not apply the skills/MCP options: ${(err as Error).message}`);
               return finish(null, null);
             }
