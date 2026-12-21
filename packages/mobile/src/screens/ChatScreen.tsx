@@ -108,7 +108,12 @@ interface ChatScreenProps {
   /** Starts an empty chat with the same agent in the same folder. */
   onNewChatHere?: () => Promise<void>;
   /** Continue this chat with the other agent/subscription, passing the handoff prompt. */
-  onHandoff?: (target: AgentType, prompt: string, model?: string) => Promise<void>;
+  onHandoff?: (
+    target: AgentType,
+    prompt: string,
+    model?: string,
+    billingMode?: NativeBillingMode,
+  ) => Promise<void>;
 }
 
 interface ApprovalSummary {
@@ -862,8 +867,17 @@ export function ChatScreen({
     setHandoffContext(context);
     setHandoffOpen(true);
   };
+  // Native sessions bill per mode: list models for the same mode the new session will use.
+  const handoffBillingRef = useRef<NativeBillingMode | undefined>(undefined);
   const listHandoffModels = useCallback(
-    (target: AgentType) => client.listModels(target),
+    async (target: AgentType) => {
+      handoffBillingRef.current = undefined;
+      if (target !== 'native') return client.listModels(target);
+      const cfg = await client.getNativeConfig().catch(() => null);
+      const billingMode: NativeBillingMode = cfg?.billingMode ?? 'api-key';
+      handoffBillingRef.current = billingMode;
+      return client.listModels(target, { billingMode });
+    },
     [client],
   );
   const confirmHandoff = async (target: AgentType, nextRequest: string, model?: string) => {
@@ -875,6 +889,7 @@ export function ChatScreen({
         target,
         buildHandoffPrompt(agent, cwd ?? projectName, handoffContext, nextRequest),
         model,
+        target === 'native' ? handoffBillingRef.current : undefined,
       );
       setHandoffOpen(false);
     } catch (err) {

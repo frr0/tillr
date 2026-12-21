@@ -448,7 +448,12 @@ export function App() {
   };
 
   /** Continues the active chat with the other agent in a new session (other subscription). */
-  const handleHandoff = async (target: AgentType, prompt: string, model?: string) => {
+  const handleHandoff = async (
+    target: AgentType,
+    prompt: string,
+    model?: string,
+    billingMode?: NativeBillingMode,
+  ) => {
     if (!client || !activeChat) return;
     const from = activeChat.agent;
     // Errors propagate to ChatScreen, which shows them in the chat's error banner.
@@ -456,6 +461,7 @@ export function App() {
       agent: target,
       cwd: activeChat.cwd,
       ...(model ? { model } : {}),
+      ...(target === 'native' && billingMode ? { billingMode } : {}),
     });
     setActiveChat({
         sessionId: created.sessionId,

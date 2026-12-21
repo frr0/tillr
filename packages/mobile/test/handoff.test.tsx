@@ -339,4 +339,31 @@ describe('HandoffSheet model choice', () => {
     await waitFor(() => expect(onHandoff).toHaveBeenCalledTimes(1));
     expect(onHandoff.mock.calls[0][2]).toBeUndefined();
   });
+
+  it('goes back from the picker keeping target and request, and Default resets the model', async () => {
+    const listModels = vi.fn().mockResolvedValue({
+      agent: 'agy',
+      models: [{ value: 'm-pro', label: 'Model Pro', group: 'g' }],
+    });
+    const { client } = mockClient(listModels);
+    const onHandoff = vi.fn().mockResolvedValue(undefined);
+    renderChat(client, onHandoff);
+    openTarget();
+    fireEvent.change(screen.getByLabelText(/Your next request/i), { target: { value: 'go on' } });
+    await waitFor(() => expect(listModels).toHaveBeenCalled());
+    fireEvent.click(screen.getByRole('button', { name: 'Model: Default (auto)' }));
+    expect(screen.getByText('Choose model')).toBeInTheDocument();
+    expect(screen.getByText('Model for Antigravity')).toBeInTheDocument();
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Back' }));
+    expect(screen.getByLabelText(/Your next request/i)).toHaveValue('go on');
+    expect(screen.getByRole('button', { name: 'Continue with Antigravity' })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Model: Default (auto)' }));
+    fireEvent.click(await screen.findByText('Model Pro'));
+    fireEvent.click(screen.getByRole('button', { name: 'Model: Model Pro' }));
+    fireEvent.click(screen.getByText('Default (auto)'));
+    fireEvent.click(screen.getByRole('button', { name: 'Continue with Antigravity' }));
+    await waitFor(() => expect(onHandoff).toHaveBeenCalledTimes(1));
+    expect(onHandoff.mock.calls[0][2]).toBeUndefined();
+  });
 });

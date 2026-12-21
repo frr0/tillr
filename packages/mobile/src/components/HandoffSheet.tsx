@@ -8,6 +8,8 @@ import { MarkdownBlock } from './MessageBubble';
 import { handoffTargets, parseHandoffContext } from '../handoff';
 import { NATIVE_MODELS_UNAVAILABLE } from '../nativeBilling';
 
+const DEFAULT_MODEL_LABEL = 'Default (auto)';
+
 interface HandoffSheetProps {
   open: boolean;
   onClose: () => void;
@@ -90,7 +92,7 @@ export function HandoffSheet({
 
   const modelLabel = model
     ? (models?.models.find((m) => m.value === model)?.label ?? model)
-    : 'Default (auto)';
+    : DEFAULT_MODEL_LABEL;
   const needle = modelFilter.trim().toLowerCase();
   const filteredModels = (models?.models ?? []).filter(
     (m) =>
@@ -106,10 +108,18 @@ export function HandoffSheet({
     <BottomSheet
       open={open}
       onClose={onClose}
-      title={target ? `Continue with ${targetLabel}` : 'Continue with another subscription'}
+      title={
+        target
+          ? pickingModel
+            ? 'Choose model'
+            : `Continue with ${targetLabel}`
+          : 'Continue with another subscription'
+      }
       subtitle={
         target
-          ? 'Review the summary and add what to do next'
+          ? pickingModel
+            ? `Model for ${targetLabel}`
+            : 'Review the summary and add what to do next'
           : 'Choose the harness that will continue this chat'
       }
       bodyClassName="space-y-4"
@@ -118,7 +128,7 @@ export function HandoffSheet({
           <div className="flex items-center gap-2.5">
             <button
               type="button"
-              onClick={() => (pickingModel ? setPickingModel(false) : setTarget(null))}
+              onClick={() => setTarget(null)}
               disabled={busy}
               className="shrink-0 rounded-full border border-white/[0.12] px-4 py-2 text-xs font-medium text-zinc-300 hover:bg-white/[0.06] active:scale-95 disabled:opacity-50 transition-all"
             >
@@ -168,6 +178,13 @@ export function HandoffSheet({
         </div>
       ) : pickingModel ? (
         <div className="space-y-3">
+          <button
+            type="button"
+            onClick={() => setPickingModel(false)}
+            className="rounded-full border border-white/[0.12] px-4 py-2 text-xs font-medium text-zinc-300 hover:bg-white/[0.06] active:scale-95 transition-all"
+          >
+            Back
+          </button>
           <input
             type="text"
             value={modelFilter}
@@ -177,7 +194,7 @@ export function HandoffSheet({
             className="w-full rounded-xl bg-[#0a0a0b] border border-white/[0.08] px-3.5 py-2.5 text-sm text-[#f4f4f5] placeholder:text-zinc-600 focus:outline-none focus:border-white/[0.2]"
           />
           <div className="rounded-xl overflow-hidden bg-[#0a0a0b] border border-white/[0.06] divide-y divide-white/[0.04] max-h-[44dvh] overflow-y-auto">
-            {(!needle || 'default (auto)'.includes(needle)) && (
+            {(!needle || DEFAULT_MODEL_LABEL.toLowerCase().includes(needle)) && (
               <button
                 type="button"
                 onClick={() => {
@@ -186,7 +203,7 @@ export function HandoffSheet({
                 }}
                 className="w-full flex items-center justify-between gap-2 px-3.5 py-2.5 text-left text-sm text-zinc-200 hover:bg-white/[0.04]"
               >
-                <span>Default (auto)</span>
+                <span>{DEFAULT_MODEL_LABEL}</span>
                 {!model && <Check className="w-4 h-4 text-zinc-300 shrink-0" />}
               </button>
             )}
