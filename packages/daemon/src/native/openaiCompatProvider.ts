@@ -4,13 +4,13 @@ import {
   type ModelProvider,
   type ModelStreamEvent,
   ModelProviderError,
-  type ToolCall,
 } from './modelProvider.js';
 
 export interface OpenAICompatProviderOptions {
   id?: string;
   baseUrl: string;
   apiKey?: string;
+  includeUsage?: boolean;
   fetch?: typeof fetch;
   headers?: Record<string, string>;
 }
@@ -29,8 +29,8 @@ interface OpenAIChunk {
       reasoning?: unknown;
       tool_calls?: Array<{
         index: number;
-        id?: string;
-        function?: { name?: string; arguments?: string };
+        id?: string | null;
+        function?: { name?: string | null; arguments?: string | null };
       }>;
     };
     finish_reason?: string | null;
@@ -42,6 +42,7 @@ export class OpenAICompatProvider implements ModelProvider {
   readonly id: string;
   private readonly baseUrl: string;
   private readonly apiKey?: string;
+  private readonly includeUsage: boolean;
   private readonly fetchImpl: typeof fetch;
   private readonly headers: Headers;
 
@@ -49,11 +50,10 @@ export class OpenAICompatProvider implements ModelProvider {
     this.id = options.id ?? 'openai-compatible';
     this.baseUrl = options.baseUrl.replace(/\/+$/, '');
     this.apiKey = options.apiKey;
+    this.includeUsage = options.includeUsage ?? true;
     this.fetchImpl = options.fetch ?? fetch;
     this.headers = new Headers(options.headers);
-    this.headers.set('content-type', 'application/json');
     if (this.apiKey) this.headers.set('authorization', `Bearer ${this.apiKey}`);
-    else this.headers.delete('authorization');
   }
 
   async *stream(req: ChatRequest): AsyncIterable<ModelStreamEvent> {
@@ -61,9 +61,9 @@ export class OpenAICompatProvider implements ModelProvider {
       model: req.model,
       messages: req.messages.map(mapMessage),
       stream: true,
-      stream_options: { include_usage: true },
+      stream_options: { include_usage: this.includeUsage },
     };
-    if (req.tools !== undefined) {
+    if (req.tools && req.tools.length > 0) {
       body.tools = req.tools.map((tool) => ({
         type: 'function',
         function: {
@@ -78,7 +78,7 @@ export class OpenAICompatProvider implements ModelProvider {
 
     const response = await this.fetchImpl(`${this.baseUrl}/chat/completions`, {
       method: 'POST',
-      headers: this.requestHeaders(),
+      headers: this.requestHeaders(true),
       body: JSON.stringify(body),
       signal: req.signal,
     });
@@ -93,6 +93,7 @@ export class OpenAICompatProvider implements ModelProvider {
     let stopReason: 'end' | 'tool_calls' | 'length' | 'other' = 'other';
     let usage: { prompt_tokens?: number; completion_tokens?: number } | undefined;
     let finished = false;
+    let streamEnded = false;
 
     const dispatch = (data: string): OpenAIChunk | undefined => {
       if (data === '[DONE]') {
@@ -126,7 +127,7 @@ export class OpenAICompatProvider implements ModelProvider {
       if (typeof delta?.content === 'string' && delta.content.length > 0) {
         yield { type: 'text_delta', text: delta.content };
       }
-      const thinking = typeof delta?.reasoning_content === 'string'
+      const thinking = typeof delta?.reasoning_content === 'string' && delta.reasoning_content.length > 0
         ? delta.reasoning_content
         : delta?.reasoning;
       if (typeof thinking === 'string' && thinking.length > 0) {
@@ -138,9 +139,9 @@ export class OpenAICompatProvider implements ModelProvider {
           tool = { id: '', name: '', arguments: '' };
           tools.set(fragment.index, tool);
         }
-        if (fragment.id !== undefined) tool.id += fragment.id;
-        if (fragment.function?.name !== undefined) tool.name += fragment.function.name;
-        if (fragment.function?.arguments !== undefined) tool.arguments += fragment.function.arguments;
+        if (typeof fragment.id === 'string') tool.id += fragment.id;
+        if (typeof fragment.function?.name === 'string') tool.name += fragment.function.name;
+        if (typeof fragment.function?.arguments === 'string') tool.arguments += fragment.function.arguments;
       }
       if (choice?.finish_reason != null) {
         stopReason = mapStopReason(choice.finish_reason);
@@ -151,7 +152,10 @@ export class OpenAICompatProvider implements ModelProvider {
     try {
       while (!finished) {
         const { value, done } = await reader.read();
-        if (done) break;
+        if (done) {
+          streamEnded = true;
+          break;
+        }
         lineBuffer += decoder.decode(value, { stream: true });
         const lines = lineBuffer.split('\n');
         lineBuffer = lines.pop() ?? '';
@@ -180,6 +184,7 @@ export class OpenAICompatProvider implements ModelProvider {
           : {}),
       };
     } finally {
+      if (!streamEnded) await reader.cancel().catch(() => undefined);
       reader.releaseLock();
     }
   }
@@ -195,9 +200,9 @@ export class OpenAICompatProvider implements ModelProvider {
     return (payload.data ?? []).flatMap((model) => typeof model.id === 'string' ? [model.id] : []);
   }
 
-  private requestHeaders(): Headers {
+  private requestHeaders(jsonBody = false): Headers {
     const headers = new Headers(this.headers);
-    if (this.apiKey) headers.set('authorization', `Bearer ${this.apiKey}`);
+    if (jsonBody) headers.set('content-type', 'application/json');
     return headers;
   }
 
@@ -220,14 +225,14 @@ function mapMessage(message: ChatMessage): Record<string, unknown> {
   if (message.role === 'tool') {
     return { role: 'tool', tool_call_id: message.toolCallId, content: message.content };
   }
-  if (message.role === 'assistant' && message.toolCalls) {
+  if (message.role === 'assistant' && message.toolCalls?.length) {
     return {
       role: 'assistant',
       content: message.content || null,
       tool_calls: message.toolCalls.map((call) => ({
         id: call.id,
         type: 'function',
-        function: { name: call.name, arguments: JSON.stringify(call.arguments) },
+        function: { name: call.name, arguments: JSON.stringify(call.arguments) ?? '{}' },
       })),
     };
   }
