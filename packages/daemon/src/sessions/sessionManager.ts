@@ -405,10 +405,20 @@ export class SessionManager {
       );
     }
     const adapter = this.adapters[session.agent];
+    const configuredPolicy = this.permissions ?? DEFAULT_PERMISSION_POLICY;
+    const permissionPolicy = session.agent === 'claude'
+      ? {
+          ...configuredPolicy,
+          ...(session.permissionMode === 'bypassPermissions' ? { preset: 'bypass' as const } : {}),
+        }
+      : undefined;
+    const permissionMode = session.agent === 'claude' && session.permissionMode !== 'plan' && permissionPolicy?.preset === 'bypass'
+      ? 'bypassPermissions'
+      : session.permissionMode;
     const proc = adapter.spawn({
       cwd: session.cwd,
       conversationId: session.conversationId,
-      permissionMode: session.permissionMode,
+      permissionMode,
       model: session.model,
       chrome: session.chrome,
       effort: session.effort,
@@ -418,14 +428,9 @@ export class SessionManager {
       helmMcp:
         ['claude', 'codex', 'opencode', 'agy'].includes(session.agent) && this.helmMcp
           ? (() => {
-              const policy = session.agent === 'claude'
-                ? session.permissionMode === 'bypassPermissions'
-                  ? { preset: 'bypass' as const }
-                  : this.permissions ?? DEFAULT_PERMISSION_POLICY
-                : undefined;
               const registration = this.helmMcp.registerSession(
                 session.sessionId,
-                session.agent === 'claude' ? { policy, workspace: session.cwd } : undefined,
+                session.agent === 'claude' ? { policy: permissionPolicy, workspace: session.cwd } : undefined,
               );
               return {
                 sessionId: session.sessionId,

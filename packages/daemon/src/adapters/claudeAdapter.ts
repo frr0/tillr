@@ -1,4 +1,5 @@
 import {
+  buildClaudeHooksOnlySettings,
   buildClaudeSessionSettings,
   CLAUDE_AI_CONNECTORS_ID,
   writeSessionMcpOverride,
@@ -50,7 +51,7 @@ export class ClaudeAdapter implements AgentAdapter {
     if (opts.safeMode) {
       args.push('--safe-mode');
       if (opts.helmMcp?.hookUrl) {
-        args.push('--settings', buildClaudeSessionSettings(undefined, undefined, opts.helmMcp.hookUrl));
+        args.push('--settings', buildClaudeHooksOnlySettings(opts.helmMcp.hookUrl));
       }
     } else {
       if (opts.disableSkills) {

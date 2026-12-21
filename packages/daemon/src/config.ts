@@ -75,13 +75,18 @@ function readObsidianConfigOverrides(
   };
 }
 
-function readPermissions(raw: unknown): PermissionPolicy {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return DEFAULT_PERMISSION_POLICY;
+export function readPermissions(raw: unknown): PermissionPolicy {
+  if (raw === undefined) return DEFAULT_PERMISSION_POLICY;
+  const invalid = () => {
+    console.warn('[config] Invalid permissions config; using the default policy.');
+    return DEFAULT_PERMISSION_POLICY;
+  };
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return invalid();
   const preset = (raw as Record<string, unknown>).preset;
-  if (preset !== 'standard' && preset !== 'strict' && preset !== 'bypass') return DEFAULT_PERMISSION_POLICY;
+  if (preset !== 'standard' && preset !== 'strict' && preset !== 'bypass') return invalid();
   const rulesRaw = (raw as Record<string, unknown>).rules;
   if (rulesRaw === undefined) return { preset };
-  if (!Array.isArray(rulesRaw)) return DEFAULT_PERMISSION_POLICY;
+  if (!Array.isArray(rulesRaw)) return invalid();
   const effects = new Set(['allow', 'ask', 'deny', 'allow_session']);
   const valid = rulesRaw.every((rule) => {
     if (!rule || typeof rule !== 'object' || Array.isArray(rule)) return false;
@@ -89,7 +94,7 @@ function readPermissions(raw: unknown): PermissionPolicy {
     if (typeof r.effect !== 'string' || !effects.has(r.effect)) return false;
     return ['tool', 'path', 'command', 'network', 'reason'].every((key) => r[key] === undefined || typeof r[key] === 'string');
   });
-  return valid ? { preset, rules: rulesRaw as PermissionPolicy['rules'] } : DEFAULT_PERMISSION_POLICY;
+  return valid ? { preset, rules: rulesRaw as PermissionPolicy['rules'] } : invalid();
 }
 
 function readProviderKeys(raw: unknown): Partial<Record<AgentType, string>> | undefined {

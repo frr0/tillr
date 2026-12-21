@@ -35,7 +35,13 @@ function expandPathPattern(pattern: string, ctx: EvaluationContext): string {
   return expanded;
 }
 
-function globMatches(value: string, pattern: string): boolean {
+function wildcardMatches(value: string, pattern: string): boolean {
+  const escaped = pattern.replace(/[.+^${}()|[\]\\]/g, '\\$&');
+  const expression = new RegExp(`^${escaped.replaceAll('*', '.*').replaceAll('?', '.')}$`);
+  return expression.test(value);
+}
+
+function pathGlobMatches(value: string, pattern: string): boolean {
   try {
     return path.matchesGlob(value, pattern);
   } catch {
@@ -44,17 +50,17 @@ function globMatches(value: string, pattern: string): boolean {
 }
 
 function ruleMatches(rule: PermissionRule, call: NormalizedCall, ctx: EvaluationContext): boolean {
-  if (rule.tool !== undefined && !globMatches(call.tool, rule.tool)) return false;
+  if (rule.tool !== undefined && !wildcardMatches(call.tool, rule.tool)) return false;
   if (
     rule.path !== undefined &&
-    !call.paths.some((candidate) => globMatches(candidate, expandPathPattern(rule.path!, ctx)))
+    !call.paths.some((candidate) => pathGlobMatches(candidate, expandPathPattern(rule.path!, ctx)))
   ) {
     return false;
   }
-  if (rule.command !== undefined && !call.commands.some((command) => globMatches(command, rule.command!))) {
+  if (rule.command !== undefined && !call.commands.some((command) => wildcardMatches(command, rule.command!))) {
     return false;
   }
-  if (rule.network !== undefined && !call.hosts.some((host) => globMatches(host, rule.network!))) {
+  if (rule.network !== undefined && !call.hosts.some((host) => wildcardMatches(host, rule.network!))) {
     return false;
   }
   return true;
@@ -67,11 +73,11 @@ function pathIsWithin(candidate: string, workspace: string): boolean {
 
 function grantKey(call: NormalizedCall, rule: PermissionRule, ctx: EvaluationContext): string {
   const resource = rule.command
-    ? call.commands.find((command) => globMatches(command, rule.command!))
+    ? call.commands.find((command) => wildcardMatches(command, rule.command!))
     : rule.path
-      ? call.paths.find((candidate) => globMatches(candidate, expandPathPattern(rule.path!, ctx)))
+      ? call.paths.find((candidate) => pathGlobMatches(candidate, expandPathPattern(rule.path!, ctx)))
       : rule.network
-        ? call.hosts.find((host) => globMatches(host, rule.network!))
+        ? call.hosts.find((host) => wildcardMatches(host, rule.network!))
         : call.commands[0] || call.paths[0] || call.hosts[0];
   return `${call.tool}:${resource ?? ''}`;
 }
@@ -93,39 +99,59 @@ export function evaluate(
   }
 
   const preset = presetFor(policy.preset);
-  const matchingRules = [...preset.rules, ...(policy.rules ?? [])].filter((rule) =>
-    ruleMatches(rule, call, ctx),
-  );
-  if (policy.preset === 'standard' && call.kind === 'write' && call.paths.some((candidate) => !pathIsWithin(candidate, ctx.workspace))) {
-    matchingRules.push({
-      effect: 'ask',
-      reason: 'Writes outside the workspace require approval.',
-    });
-  }
-  if (policy.preset === 'standard' && call.kind === 'exec' && call.commands.some((command) => /\$\(|`/.test(command))) {
-    matchingRules.push({
-      effect: 'ask',
-      reason: 'Command substitution requires approval.',
-    });
-  }
+  const rules = [...preset.rules, ...(policy.rules ?? [])];
+  const units: NormalizedCall[] = [
+    ...call.paths.map((candidate) => ({ ...call, paths: [candidate], commands: [], hosts: [] })),
+    ...call.commands.map((command) => ({ ...call, paths: [], commands: [command], hosts: [] })),
+    ...call.hosts.map((host) => ({ ...call, paths: [], commands: [], hosts: [host] })),
+  ];
+  if (units.length === 0) units.push({ ...call, paths: [], commands: [], hosts: [] });
 
-  if (matchingRules.length === 0) {
-    return {
-      effect: preset.defaultEffect === 'allow_session' ? 'ask' : preset.defaultEffect,
-      reason: decisionReason(preset.defaultEffect, policy.preset),
-    };
-  }
-
-  const winner = matchingRules.reduce((mostRestrictive, rule) =>
-    PRIORITY[rule.effect] > PRIORITY[mostRestrictive.effect] ? rule : mostRestrictive,
-  );
-  const reason = winner.reason ?? decisionReason(winner.effect, policy.preset);
-  if (winner.effect === 'allow_session') {
-    const key = grantKey(call, winner, ctx);
-    if (ctx.sessionId && grants.has(ctx.sessionId, key)) {
-      return { effect: 'allow', reason: 'Allowed by a session grant.' };
+  const decisions = units.map((unit): PermissionDecision => {
+    const matchingRules = rules.filter((rule) => ruleMatches(rule, unit, ctx));
+    if (
+      policy.preset === 'standard' &&
+      call.kind === 'write' &&
+      unit.paths.some((candidate) => !pathIsWithin(candidate, ctx.workspace))
+    ) {
+      matchingRules.push({ effect: 'ask', reason: 'Writes outside the workspace require approval.' });
     }
-    return { effect: 'ask', reason, sessionGrantKey: key };
-  }
-  return { effect: winner.effect, reason };
+    if (
+      policy.preset === 'standard' &&
+      call.kind === 'exec' &&
+      unit.commands.some((command) => /\$\(|`/.test(command))
+    ) {
+      matchingRules.push({ effect: 'ask', reason: 'Command substitution requires approval.' });
+    }
+
+    if (matchingRules.length === 0) {
+      return {
+        effect: preset.defaultEffect === 'allow_session' ? 'ask' : preset.defaultEffect,
+        reason: decisionReason(preset.defaultEffect, policy.preset),
+      };
+    }
+
+    const winner = matchingRules.reduce((mostRestrictive, rule) =>
+      PRIORITY[rule.effect] > PRIORITY[mostRestrictive.effect] ? rule : mostRestrictive,
+    );
+    const reason = winner.reason ?? decisionReason(winner.effect, policy.preset);
+    if (winner.effect === 'allow_session') {
+      const callForGrant = winner.path || winner.command || winner.network ? unit : call;
+      const key = grantKey(callForGrant, winner, ctx);
+      if (ctx.sessionId && grants.has(ctx.sessionId, key)) {
+        return { effect: 'allow', reason: 'Allowed by a session grant.' };
+      }
+      return { effect: 'ask', reason, sessionGrantKey: key };
+    }
+    return { effect: winner.effect, reason };
+  });
+
+  const rank = { allow: 0, ask: 2, deny: 3 };
+  return decisions.reduce((mostRestrictive, decision) => {
+    if (rank[decision.effect] > rank[mostRestrictive.effect]) return decision;
+    if (rank[decision.effect] === rank[mostRestrictive.effect] && !mostRestrictive.sessionGrantKey) {
+      return decision;
+    }
+    return mostRestrictive;
+  });
 }

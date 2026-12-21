@@ -66,8 +66,11 @@ describe('permission presets', () => {
     (preset) => {
       for (const secret of [
         `${cwd}/.env.local`,
+        `${home}/.ssh`,
         `${home}/.ssh/id_ed25519`,
+        `${home}/.aws`,
         `${home}/.aws/credentials`,
+        `${home}/.gnupg`,
         `${home}/.gnupg/private-keys-v1.d/key`,
         `${cwd}/cert.pem`,
         `${home}/.ssh/id_test`,
@@ -76,6 +79,12 @@ describe('permission presets', () => {
       }
     },
   );
+
+  it.each(['LS', 'Glob', 'Grep'])('denies the secret directory itself for %s', (tool) => {
+    for (const preset of ['standard', 'strict', 'bypass'] as const) {
+      expect(evaluateCall({ preset }, tool, { path: '~/.ssh' }).effect).toBe('deny');
+    }
+  });
 
   it('uses the standard preset by default and exposes preset definitions', () => {
     expect(presetFor('standard').defaultEffect).toBe('ask');
@@ -86,10 +95,20 @@ describe('permission presets', () => {
 });
 
 describe('Claude call normalization', () => {
-  it('splits shell operators while preserving quoted operators', () => {
-    const normalized = call('Bash', { command: `ls && rm -rf /; echo 'a|b'\nprintf "x; y"` });
+  it('splits shell operators while preserving quoted operators and redirections', () => {
+    const normalized = call('Bash', { command: `ls && rm -rf /; echo 'a|b'\nprintf "x; y" & cat file 2>&1 &>out >&2` });
     expect(normalized.kind).toBe('exec');
-    expect(normalized.commands).toEqual(['ls', 'rm -rf /', "echo 'a|b'", 'printf "x; y"']);
+    expect(normalized.commands).toEqual(['ls', 'rm -rf /', "echo 'a|b'", 'printf "x; y"', 'cat file 2>&1 &>out >&2']);
+  });
+
+  it('extracts top-level MultiEdit paths as well as per-edit paths', () => {
+    expect(call('MultiEdit', { file_path: `${cwd}/.env`, edits: [{ old_string: 'a', new_string: 'b' }] }).paths)
+      .toEqual([`${cwd}/.env`]);
+    expect(evaluateCall(
+      { preset: 'bypass' },
+      'MultiEdit',
+      { file_path: `${cwd}/.env`, edits: [{ old_string: 'a', new_string: 'b' }] },
+    ).effect).toBe('deny');
   });
 
   it('extracts command URLs and web tool hosts', () => {
@@ -126,6 +145,38 @@ describe('permission evaluation', () => {
       .toBe('deny');
     expect(evaluateCall({ preset: 'bypass', rules }, 'Bash', { command: 'echo ok' }).effect)
       .toBe('allow');
+  });
+
+  it('matches command wildcards across slash-containing arguments', () => {
+    const cases = [
+      ['curl*', 'curl https://example.com'],
+      ['rm -rf*', 'rm -rf /tmp/foo'],
+      ['git push*', 'git push origin feat/bar'],
+      ['sudo*', 'sudo /bin/sh'],
+      ['dd*', 'dd if=/dev/zero'],
+      ['cmd?.arg', 'cmd/.arg'],
+      ['x[1]*', 'x[1]more'],
+    ];
+    for (const [pattern, command] of cases) {
+      expect(evaluateCall(
+        { preset: 'bypass', rules: [{ effect: 'deny', command: pattern }] },
+        'Bash',
+        { command },
+      ).effect).toBe('deny');
+    }
+  });
+
+  it('evaluates every command segment against policy defaults', () => {
+    const allowFirstCommand: PermissionPolicy = {
+      preset: 'standard',
+      rules: [{ effect: 'allow', command: 'npm test*' }],
+    };
+    expect(evaluateCall(allowFirstCommand, 'Bash', {
+      command: 'npm test && cat ~/.ssh/id_rsa',
+    }).effect).toBe('deny');
+    expect(evaluateCall(allowFirstCommand, 'Bash', {
+      command: 'npm test && curl x.com',
+    }).effect).toBe('ask');
   });
 
   it('takes the most restrictive result across multiple paths and commands', () => {

@@ -10,9 +10,15 @@ const WRITE_TOOLS = ['Edit', 'Write', 'MultiEdit', 'NotebookEdit'];
 
 const secretRules: PermissionRule[] = [
   { effect: 'deny', path: '**/.env*', reason: 'Secret files are denied by policy.' },
+  { effect: 'deny', path: '~/.ssh', reason: 'SSH credentials are denied by policy.' },
   { effect: 'deny', path: '~/.ssh/**', reason: 'SSH credentials are denied by policy.' },
+  { effect: 'deny', path: '~/.aws', reason: 'AWS credentials are denied by policy.' },
   { effect: 'deny', path: '~/.aws/**', reason: 'AWS credentials are denied by policy.' },
+  { effect: 'deny', path: '~/.gnupg', reason: 'GnuPG credentials are denied by policy.' },
   { effect: 'deny', path: '~/.gnupg/**', reason: 'GnuPG credentials are denied by policy.' },
+  { effect: 'deny', command: '*~/.ssh*', reason: 'SSH credentials are denied by policy.' },
+  { effect: 'deny', command: '*~/.aws*', reason: 'AWS credentials are denied by policy.' },
+  { effect: 'deny', command: '*~/.gnupg*', reason: 'GnuPG credentials are denied by policy.' },
   { effect: 'deny', path: '**/*.pem', reason: 'Private key files are denied by policy.' },
   { effect: 'deny', path: '**/id_*', reason: 'SSH identity files are denied by policy.' },
 ];

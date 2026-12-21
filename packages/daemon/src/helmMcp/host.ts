@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import http from 'node:http';
+import os from 'node:os';
 import type { AddressInfo } from 'node:net';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
@@ -7,7 +8,7 @@ import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
 import type { PermissionPolicy, StreamEventPayload } from '@shellgui/shared';
 import { DEFAULT_PERMISSION_POLICY } from '@shellgui/shared';
-import { normalizeClaudeCall, evaluate, presetFor, SessionGrants } from '../permissions/index.js';
+import { normalizeClaudeCall, evaluate, SessionGrants } from '../permissions/index.js';
 import { PendingRequestRegistry, type McpResolution } from './requestRegistry.js';
 import { removeHelmMcpConfig } from './config.js';
 
@@ -42,7 +43,7 @@ export class HelmMcpHost {
   private readonly interactiveApprovals: boolean;
   private readonly policies = new Map<string, PermissionPolicy>();
   private readonly workspaces = new Map<string, string>();
-  private readonly grants = new Map<string, SessionGrants>();
+  private readonly grants = new SessionGrants();
   private server: http.Server | null = null;
   private port = 0;
 
@@ -97,7 +98,6 @@ export class HelmMcpHost {
     if (!this.port) throw new Error('HelmMcpHost is not started');
     if (options?.policy) this.policies.set(sessionId, options.policy);
     if (options?.workspace) this.workspaces.set(sessionId, options.workspace);
-    if (!this.grants.has(sessionId)) this.grants.set(sessionId, new SessionGrants());
     let token = this.tokens.get(sessionId);
     if (!token) {
       token = crypto.randomBytes(32).toString('hex');
@@ -120,7 +120,7 @@ export class HelmMcpHost {
     }
     this.policies.delete(sessionId);
     this.workspaces.delete(sessionId);
-    this.grants.delete(sessionId);
+    this.grants.clear(sessionId);
     this.registry.cancelSession(sessionId);
     try {
       removeHelmMcpConfig(sessionId);
@@ -177,11 +177,9 @@ export class HelmMcpHost {
   private evaluateSession(sessionId: string, toolName: string, input: unknown, cwd?: string) {
     const policy = this.policies.get(sessionId) ?? DEFAULT_PERMISSION_POLICY;
     const workspace = this.workspaces.get(sessionId) ?? cwd ?? process.cwd();
-    const home = process.env.HOME ?? '';
+    const home = os.homedir();
     const call = normalizeClaudeCall(toolName, input, cwd ?? workspace, home);
-    const grants = this.grants.get(sessionId) ?? new SessionGrants();
-    this.grants.set(sessionId, grants);
-    return evaluate(policy, call, { workspace, home, sessionId }, grants);
+    return evaluate(policy, call, { workspace, home, sessionId }, this.grants);
   }
 
   private emitPermissionDecision(sessionId: string, tool: string, effect: 'ask' | 'deny', reason: string, source: 'policy' | 'user' | 'fallback') {
@@ -191,16 +189,25 @@ export class HelmMcpHost {
   private async handlePreToolUse(sessionId: string, req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
     const chunks: Buffer[] = [];
     for await (const chunk of req) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
-    let body: Record<string, unknown>;
+    let body: unknown;
     try {
-      body = JSON.parse(Buffer.concat(chunks).toString('utf8')) as Record<string, unknown>;
+      body = JSON.parse(Buffer.concat(chunks).toString('utf8')) as unknown;
     } catch {
       res.writeHead(400, { 'content-type': 'application/json' }).end(JSON.stringify({ error: 'invalid JSON' }));
       return;
     }
-    const toolName = typeof body.tool_name === 'string' ? body.tool_name : '';
-    const input = body.tool_input && typeof body.tool_input === 'object' ? body.tool_input : {};
-    const cwd = typeof body.cwd === 'string' ? body.cwd : undefined;
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+      res.writeHead(400, { 'content-type': 'application/json' }).end(JSON.stringify({ error: 'invalid request body' }));
+      return;
+    }
+    const data = body as Record<string, unknown>;
+    const toolName = typeof data.tool_name === 'string' ? data.tool_name : '';
+    if (!toolName.trim()) {
+      res.writeHead(400, { 'content-type': 'application/json' }).end(JSON.stringify({ error: 'tool_name is required' }));
+      return;
+    }
+    const input = data.tool_input && typeof data.tool_input === 'object' ? data.tool_input : {};
+    const cwd = typeof data.cwd === 'string' ? data.cwd : undefined;
     const decision = this.evaluateSession(sessionId, toolName, input, cwd);
     if (decision.effect !== 'allow') {
       this.emitPermissionDecision(sessionId, toolName, decision.effect, decision.reason, 'policy');
@@ -273,7 +280,7 @@ export class HelmMcpHost {
         );
         if (r.outcome === 'approved') {
           if (decision.sessionGrantKey) {
-            (this.grants.get(sessionId) ?? new SessionGrants()).add(sessionId, decision.sessionGrantKey);
+            this.grants.add(sessionId, decision.sessionGrantKey);
           }
           return { content: [{ type: 'text', text: JSON.stringify({ behavior: 'allow', updatedInput: input }) }] };
         }

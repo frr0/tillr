@@ -1,8 +1,25 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { loadOrCreateConfig } from '../src/config.js';
+import { loadOrCreateConfig, readPermissions } from '../src/config.js';
+import { DEFAULT_PERMISSION_POLICY } from '@shellgui/shared';
+
+describe('readPermissions', () => {
+  it('accepts valid policies and warns without exposing malformed values', () => {
+    expect(readPermissions({ preset: 'strict', rules: [{ effect: 'deny', command: 'secret*' }] })).toEqual({
+      preset: 'strict',
+      rules: [{ effect: 'deny', command: 'secret*' }],
+    });
+    expect(readPermissions(undefined)).toEqual(DEFAULT_PERMISSION_POLICY);
+
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    expect(readPermissions({ preset: 'strict', rules: 'private-value' })).toEqual(DEFAULT_PERMISSION_POLICY);
+    expect(warn).toHaveBeenCalledWith(expect.stringMatching(/invalid permissions config/i));
+    expect(warn.mock.calls.flat().join(' ')).not.toContain('private-value');
+    warn.mockRestore();
+  });
+});
 
 describe('loadOrCreateConfig', () => {
   let tmpDir: string;

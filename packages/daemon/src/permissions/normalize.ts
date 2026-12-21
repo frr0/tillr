@@ -61,7 +61,13 @@ function splitCommands(command: string): string[] {
       i++;
       continue;
     }
-    if (char === ';' || char === '|' || char === '\n' || char === '\r') {
+    if (
+      char === ';' ||
+      char === '|' ||
+      char === '\n' ||
+      char === '\r' ||
+      (char === '&' && command[i + 1] !== '&' && command[i + 1] !== '>' && command[i - 1] !== '>')
+    ) {
       const segment = current.trim();
       if (segment) segments.push(segment);
       current = '';
@@ -109,12 +115,11 @@ export function normalizeClaudeCall(
     if (filePath) paths.push(resolvePath(filePath, cwd, home));
   };
 
+  addPath(data.file_path);
+  addPath(data.notebook_path);
+  addPath(data.path);
   if (toolName === 'MultiEdit' && Array.isArray(data.edits)) {
     for (const edit of data.edits) addPath(asRecord(edit).file_path);
-  } else {
-    addPath(data.file_path);
-    addPath(data.notebook_path);
-    addPath(data.path);
   }
 
   const commandValue = stringValue(data.command);

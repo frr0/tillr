@@ -150,10 +150,26 @@ describe('HelmMcpHost', () => {
     });
     expect((await deny.json()).hookSpecificOutput.permissionDecision).toBe('deny');
 
+    const previousHome = process.env.HOME;
+    delete process.env.HOME;
+    try {
+      const secret = await post(`Bearer ${token}`, {
+        tool_name: 'Read', tool_input: { file_path: path.join(os.homedir(), '.ssh', 'id_rsa') },
+      });
+      expect((await secret.json()).hookSpecificOutput.permissionDecision).toBe('deny');
+    } finally {
+      if (previousHome !== undefined) process.env.HOME = previousHome;
+    }
+
     const ask = await post(`Bearer ${token}`, {
       tool_name: 'Bash', tool_input: { command: 'git push origin main' }, cwd: '/tmp/workspace',
     });
     expect((await ask.json()).hookSpecificOutput.permissionDecision).toBe('ask');
+
+    for (const body of [null, [], {}, { tool_name: '' }]) {
+      const invalid = await post(`Bearer ${token}`, body);
+      expect(invalid.status).toBe(400);
+    }
   });
 
   it('round-trips request_approval through the registry', async () => {
@@ -238,17 +254,53 @@ describe('HelmMcpHost', () => {
   });
 
   it('clears policy and grants on unregister', async () => {
-    c.host.registerSession('s1', { policy: { preset: 'bypass' }, workspace: '/tmp/workspace' });
-    c.host.unregisterSession('s1');
-    c.host.registerSession('s1', { policy: { preset: 'standard' }, workspace: '/tmp/workspace' });
-    const { url, token } = c.host.registerSession('s1');
-    const client = await connect(url, token);
-    const deny = await client.callTool({
-      name: 'approve',
-      arguments: { tool_name: 'Read', input: { file_path: '/tmp/workspace/.env' } },
+    await c.host.close();
+    const events = c.events;
+    const host = new HelmMcpHost({
+      emit: (sessionId, event) => events.push({ sessionId, event }),
+      interactiveApprovals: true,
     });
-    expect(JSON.parse(text(deny)).behavior).toBe('deny');
+    await host.start();
+    c = { host, events };
+    const policy = {
+      preset: 'bypass' as const,
+      rules: [
+        { effect: 'allow_session' as const, tool: 'Bash', command: 'npm test*' },
+        { effect: 'deny' as const, tool: 'UnknownTool' },
+      ],
+    };
+    let registration = host.registerSession('s1', { policy, workspace: '/tmp/workspace' });
+    let client = await connect(registration.url, registration.token);
+    const approvalCall = client.callTool({
+      name: 'approve',
+      arguments: { tool_name: 'Bash', input: { command: 'npm test -- --run' } },
+    });
+    const approval = await waitFor(() => find('approval_requested'));
+    host.registry.resolve('s1', approval.requestId as string, { outcome: 'approved' });
+    expect(JSON.parse(text(await approvalCall)).behavior).toBe('allow');
+    const granted = await client.callTool({
+      name: 'approve',
+      arguments: { tool_name: 'Bash', input: { command: 'npm test -- --run' } },
+    });
+    expect(JSON.parse(text(granted)).behavior).toBe('allow');
     await client.close();
+
+    host.unregisterSession('s1');
+    registration = host.registerSession('s1', { policy, workspace: '/tmp/workspace' });
+    const hook = (token: string, body: unknown) => fetch(host.hookUrl, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    const noGrant = await hook(registration.token, {
+      tool_name: 'Bash', tool_input: { command: 'npm test -- --run' },
+    });
+    expect((await noGrant.json()).hookSpecificOutput.permissionDecision).toBe('ask');
+
+    host.unregisterSession('s1');
+    registration = host.registerSession('s1', { workspace: '/tmp/workspace' });
+    const clearedPolicy = await hook(registration.token, { tool_name: 'UnknownTool', tool_input: {} });
+    expect((await clearedPolicy.json()).hookSpecificOutput.permissionDecision).toBe('ask');
   });
 
   it('cancels pending requests on unregister', async () => {
@@ -333,6 +385,28 @@ describe('ClaudeAdapter helm MCP injection', () => {
     expect(strict).toContain('--strict-mcp-config');
     expect(strict).toContain('mcp__helm');
     expect(adapter.buildArgs({ cwd: '/x', safeMode: true, helmMcp })).toContain(helmMcpConfigPath('sess-1'));
+  });
+
+  it('uses hooks-only settings in safe mode', () => {
+    const safeHelmMcp = { ...helmMcp, hookUrl: 'http://127.0.0.1/hooks/pre-tool-use' };
+    const args = new ClaudeAdapter().buildArgs({ cwd: '/x', safeMode: true, helmMcp: safeHelmMcp });
+    const settings = JSON.parse(args[args.indexOf('--settings') + 1]);
+    expect(settings).toEqual({
+      hooks: {
+        PreToolUse: [{
+          matcher: '*',
+          hooks: [{
+            type: 'http',
+            url: safeHelmMcp.hookUrl,
+            timeout: 30,
+            onFailure: 'block',
+            headers: { Authorization: 'Bearer $HELM_HOOK_TOKEN' },
+            allowedEnvVars: ['HELM_HOOK_TOKEN'],
+          }],
+        }],
+      },
+      httpHookAllowedEnvVars: ['HELM_HOOK_TOKEN'],
+    });
   });
 
   it('writes a 0600 config file', async () => {
