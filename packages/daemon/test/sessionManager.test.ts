@@ -2,9 +2,11 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { execFileSync } from 'node:child_process';
 import type { SequencedEvent, StreamEventPayload } from '@shellgui/shared';
 import type { AgentAdapter, AgentProcess, SpawnOptions } from '../src/adapters/types.js';
 import { SessionBusyError, SessionManager, TooManySessionsError } from '../src/sessions/sessionManager.js';
+import { CheckpointStore } from '../src/checkpoints.js';
 
 class FakeAdapter implements AgentAdapter {
   readonly agent = 'claude' as const;
@@ -68,6 +70,97 @@ describe('SessionManager', () => {
 
   afterEach(async () => {
     await fs.rm(tmpDir, { recursive: true, force: true });
+  });
+
+  it('rejects sends while an asynchronous rewind is restoring the workspace', async () => {
+    let markStarted!: () => void;
+    let unlock!: () => void;
+    const started = new Promise<void>((resolve) => { markStarted = resolve; });
+    const gate = new Promise<void>((resolve) => { unlock = resolve; });
+    class PausedCheckpointStore extends CheckpointStore {
+      override async list(_cwd: string, _key: string) {
+        markStarted();
+        await gate;
+        return [];
+      }
+    }
+    const adapter = new FakeAdapter();
+    const manager = new SessionManager(
+      { claude: adapter, agy: adapter, opencode: adapter, codex: adapter },
+      { checkpoints: new PausedCheckpointStore() },
+    );
+    try {
+      const session = await manager.createSession({ agent: 'codex', cwd: tmpDir });
+      const rewind = manager.rewindSession(session.sessionId, 1);
+      await started;
+      expect(() => manager.sendMessage(session.sessionId, 'racing send')).toThrow(SessionBusyError);
+      unlock();
+      expect(await rewind).toBeNull();
+      expect(() => manager.sendMessage(session.sessionId, 'after rewind')).not.toThrow();
+    } finally {
+      unlock();
+      manager.shutdownAll();
+    }
+  });
+
+  it('ignores a stale snapshot after a cancelled turn starts a newer turn', async () => {
+    execFileSync('git', ['init', '-q'], { cwd: tmpDir });
+    execFileSync('git', ['config', 'user.name', 'Test User'], { cwd: tmpDir });
+    execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: tmpDir });
+    await fs.writeFile(path.join(tmpDir, 'base.txt'), 'base\n');
+    execFileSync('git', ['add', '.'], { cwd: tmpDir });
+    execFileSync('git', ['commit', '-qm', 'initial'], { cwd: tmpDir });
+    let releaseFirst!: () => void;
+    let markFirstStarted!: () => void;
+    let markFirstFinished!: () => void;
+    const firstStarted = new Promise<void>((resolve) => { markFirstStarted = resolve; });
+    const gate = new Promise<void>((resolve) => { releaseFirst = resolve; });
+    const firstFinished = new Promise<void>((resolve) => { markFirstFinished = resolve; });
+    class DelayedFirstSnapshotStore extends CheckpointStore {
+      private calls = 0;
+      override async snapshot(cwd: string, key: string, seq: number, label?: string, refSuffix?: string) {
+        this.calls++;
+        if (this.calls === 1) {
+          markFirstStarted();
+          await gate;
+          const result = await super.snapshot(cwd, key, seq, label, refSuffix);
+          markFirstFinished();
+          return result;
+        }
+        return super.snapshot(cwd, key, seq, label, refSuffix);
+      }
+    }
+    const adapter = new FakeAdapter();
+    const store = new DelayedFirstSnapshotStore();
+    const manager = new SessionManager(
+      { claude: adapter, agy: adapter, opencode: adapter, codex: adapter },
+      { checkpoints: store },
+    );
+    try {
+      const session = await manager.createSession({ agent: 'claude', cwd: tmpDir });
+      manager.sendMessage(session.sessionId, 'first');
+      const firstProcess = adapter.lastProcess!;
+      await firstStarted;
+      expect(manager.cancelTurn(session.sessionId)).toBe(true);
+      manager.sendMessage(session.sessionId, 'second');
+      const secondProcess = adapter.lastProcess!;
+      for (let i = 0; i < 50 && secondProcess.sentMessages.length === 0; i++) {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      expect(secondProcess.sentMessages).toEqual(['second']);
+      releaseFirst();
+      await firstFinished;
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      secondProcess.emit({ type: 'turn_complete' });
+      for (let i = 0; i < 50 && (await store.list(tmpDir, `claude:${session.sessionId}`)).length > 0; i++) {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      expect(await store.list(tmpDir, `claude:${session.sessionId}`)).toEqual([]);
+      expect(firstProcess.sentMessages).toEqual([]);
+    } finally {
+      releaseFirst();
+      manager.shutdownAll();
+    }
   });
 
   it('derives Claude mode from the effective policy and preserves custom bypass rules', async () => {

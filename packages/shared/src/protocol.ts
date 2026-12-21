@@ -139,6 +139,7 @@ export type StreamEventPayload =
   | { type: 'tool_result'; id: string; output: string; isError?: boolean }
   | { type: 'question_options'; options: QuestionOption[] }
   | { type: 'turn_complete'; conversationId?: string; costUsd?: number; usage?: string }
+  | { type: 'rewound'; seq: number; conversationRewound: boolean }
   | { type: 'error'; message: string }
   | { type: 'status_change'; status: 'running' | 'idle' }
   /** The running turn ended without completing. Cleared by the next user_message. */
@@ -192,6 +193,8 @@ export interface HarnessEvent {
   id: string;
   /** Per-conversation, monotonic across daemon restarts, starting at 1. */
   seq: number;
+  /** Session-local stream sequence that produced this record, when available. */
+  sessionSeq?: number;
   /** Epoch milliseconds. */
   ts: number;
   agent: AgentType;
@@ -219,6 +222,22 @@ export interface CreateSessionRequest {
   chrome?: boolean;
   /** Optional allowlist of MCP server names for this session. Undefined = global defaults; [] = none. */
   enabledMcps?: string[];
+  /** Create an isolated Git worktree for this session when cwd is in a repository. */
+  worktree?: boolean;
+}
+
+export interface CheckpointListItem {
+  seq: number;
+  createdAt: string;
+  label?: string;
+  filesChanged?: string[];
+}
+
+export interface RewindSessionResponse {
+  restoredFiles: string[];
+  conversationRewound: boolean;
+  prompt: string;
+  safetyRef: string;
 }
 
 export interface CreateSessionResponse {
@@ -237,6 +256,8 @@ export interface CreateSessionResponse {
   disableSkills?: boolean;
   safeMode?: boolean;
   enabledMcps?: string[];
+  worktreePath?: string;
+  worktreeBranch?: string;
   queuedMessages?: QueuedMessage[];
   subagents?: SubagentInfo[];
 }

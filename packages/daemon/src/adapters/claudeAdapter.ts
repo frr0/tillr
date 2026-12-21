@@ -37,6 +37,8 @@ export class ClaudeAdapter implements AgentAdapter {
     ];
     if (opts.conversationId) {
       args.push('--resume', opts.conversationId);
+      if (opts.resumeAtMessageId) args.push('--resume-session-at', opts.resumeAtMessageId);
+      if (opts.forkSession) args.push('--fork-session');
     }
     if (opts.model) {
       args.push('--model', opts.model);

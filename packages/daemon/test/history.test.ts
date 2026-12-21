@@ -9,6 +9,7 @@ import {
   readClaudeConversation,
   listAllConversations,
 } from '../src/history/index.js';
+import { findClaudeResumeMessageId } from '../src/history/claudeHistory.js';
 
 describe('conversation history readers', () => {
   let tmpDir: string;
@@ -265,6 +266,38 @@ describe('conversation history readers', () => {
     );
     const third = await listAgyConversations(brainDir, new Set(), '/home/francesco/Progetti');
     expect(third[0].updatedAt).toBe('2026-12-14T12:00:00Z');
+  });
+
+  it('finds Claude rewind messages by real prompt text and entry UUID, excluding tool results and compact summaries', async () => {
+    const project = path.join(claudeDir, 'project');
+    await fs.mkdir(project, { recursive: true });
+    const entry = (type: string, uuid: string, content: unknown, extra: object = {}) => ({
+      type,
+      uuid,
+      ...extra,
+      message: { id: `message-id-${uuid}`, content },
+    });
+    const transcript = [
+      entry('user', 'user-1', 'repeat prompt'),
+      entry('assistant', 'assistant-1', 'answer'),
+      entry('user', 'tool-only', [{ type: 'tool_result', content: 'repeat prompt' }]),
+      entry('user', 'compact', 'repeat prompt', { isCompactSummary: true }),
+      entry('assistant', 'assistant-2', 'answer'),
+      entry('user', 'user-2', [{ type: 'tool_result', content: 'ignored' }, { type: 'text', text: 'repeat prompt' }]),
+      entry('assistant', 'assistant-3', 'answer'),
+      entry('user', 'user-3', 'repeat prompt'),
+    ];
+    await fs.writeFile(path.join(project, 'conv-rewind.jsonl'), transcript.map((line) => JSON.stringify(line)).join('\n'));
+
+    expect(await findClaudeResumeMessageId('conv-rewind', ['repeat prompt', 'repeat prompt'], 1, claudeDir)).toEqual({
+      messageId: 'assistant-2',
+      firstPrompt: false,
+    });
+    expect(await findClaudeResumeMessageId('conv-rewind', ['repeat prompt', 'repeat prompt', 'repeat prompt'], 2, claudeDir)).toEqual({
+      messageId: 'assistant-3',
+      firstPrompt: false,
+    });
+    expect(await findClaudeResumeMessageId('conv-rewind', ['missing'], 0, claudeDir)).toBeNull();
   });
 
   it('infers the General folder for agy chats that mention it more than any project', async () => {

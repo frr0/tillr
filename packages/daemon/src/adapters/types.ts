@@ -9,6 +9,10 @@ import type {
 export interface SpawnOptions {
   cwd: string;
   conversationId?: string;
+  /** Claude only: resume immediately before this transcript message when forking a rewind. */
+  resumeAtMessageId?: string;
+  /** Claude only: fork the resumed conversation so the original history remains untouched. */
+  forkSession?: boolean;
   permissionMode?: ClaudePermissionMode;
   model?: string;
   chrome?: boolean;

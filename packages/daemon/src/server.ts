@@ -70,6 +70,7 @@ import {
 import { createDefaultQuotaFetchers, QuotaService } from './quota.js';
 import { SystemMonitor } from './systemMonitor.js';
 import type { HarnessEventLog } from './harnessLog.js';
+import { defaultWorktreesRoot, UnbornGitRepositoryError } from './checkpoints.js';
 import type { HelmMcpHost } from './helmMcp/host.js';
 import type { McpResolution } from './helmMcp/requestRegistry.js';
 
@@ -94,6 +95,7 @@ export interface ServerDeps {
   tmpDir?: string;
   maxAuthFailuresPerMin?: number;
   maxConcurrentExec?: number;
+  worktreesRoot?: string;
   terminalManager?: TerminalManager;
   /** Canonical event log served by `/api/conversations/:agent/:id/events`. */
   harnessLog?: Pick<HarnessEventLog, 'read'>;
@@ -122,8 +124,9 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
   const { config, sessionManager, harnessLog, brainDir, claudeProjectsDir, opencodeDbPath, codexSessionsDir } = deps;
   const configPath = deps.configPath ?? defaultConfigPath();
   const { agySummariesDbPath, tmpDir, extensionsHomeDir } = deps;
+  const worktreesRoot = deps.worktreesRoot ?? defaultWorktreesRoot();
   const validateCwd = (cwd: string) =>
-    validateProjectCwd(cwd, config.projectsRoot, config.generalDir);
+    validateProjectCwd(cwd, config.projectsRoot, config.generalDir, worktreesRoot);
   const maxAuthFailures = deps.maxAuthFailuresPerMin ?? 20;
   const maxConcurrentExec = deps.maxConcurrentExec ?? 4;
   const quotaService = new QuotaService(
@@ -775,6 +778,9 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
     if (body.disableSkills !== undefined && typeof body.disableSkills !== 'boolean') {
       return reply.code(400).send({ error: 'Invalid disableSkills' });
     }
+    if (body.worktree !== undefined && typeof body.worktree !== 'boolean') {
+      return reply.code(400).send({ error: 'Invalid worktree setting' });
+    }
     if (body.safeMode !== undefined && typeof body.safeMode !== 'boolean') {
       return reply.code(400).send({ error: 'Invalid safeMode' });
     }
@@ -811,7 +817,7 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
       if (err instanceof ModelsUnavailableError) {
         return reply.code(503).send({ error: err.message });
       }
-      if (err instanceof InvalidCwdError) {
+      if (err instanceof InvalidCwdError || err instanceof UnbornGitRepositoryError) {
         return reply.code(400).send({ error: err.message });
       }
       throw err;
@@ -937,6 +943,7 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
       if (err instanceof TooManySessionsError) {
         return reply.code(429).send({ error: err.message });
       }
+      if (err instanceof SessionBusyError) return reply.code(409).send({ error: err.message });
       throw err;
     }
   });
@@ -961,6 +968,7 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
       if (err instanceof TooManySessionsError) {
         return reply.code(429).send({ error: err.message });
       }
+      if (err instanceof SessionBusyError) return reply.code(409).send({ error: err.message });
       throw err;
     }
   });
@@ -974,6 +982,7 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
       if (err instanceof SessionNotFoundError) {
         return reply.code(404).send({ error: err.message });
       }
+      if (err instanceof SessionBusyError) return reply.code(409).send({ error: err.message });
       throw err;
     }
   });
@@ -996,6 +1005,34 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
       if (err instanceof TooManySessionsError) {
         return reply.code(429).send({ error: err.message });
       }
+      if (err instanceof SessionBusyError) return reply.code(409).send({ error: err.message });
+      throw err;
+    }
+  });
+
+  app.get('/api/sessions/:id/checkpoints', async (request, reply) => {
+    const { id } = request.params as { id: string };
+    try {
+      return { checkpoints: await sessionManager.listCheckpoints(id) };
+    } catch (err) {
+      if (err instanceof SessionNotFoundError) return reply.code(404).send({ error: err.message });
+      throw err;
+    }
+  });
+
+  app.post('/api/sessions/:id/rewind', async (request, reply) => {
+    const { id } = request.params as { id: string };
+    const body = request.body as { seq?: unknown } | undefined;
+    if (!body || !Number.isSafeInteger(body.seq) || (body.seq as number) < 0) {
+      return reply.code(400).send({ error: 'seq must be a non-negative integer' });
+    }
+    try {
+      const result = await sessionManager.rewindSession(id, body.seq as number);
+      if (!result) return reply.code(404).send({ error: 'Checkpoint not found' });
+      return reply.code(200).send(result);
+    } catch (err) {
+      if (err instanceof SessionNotFoundError) return reply.code(404).send({ error: err.message });
+      if (err instanceof SessionBusyError) return reply.code(409).send({ error: err.message });
       throw err;
     }
   });
@@ -1009,6 +1046,7 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
       if (err instanceof SessionNotFoundError) {
         return reply.code(404).send({ error: err.message });
       }
+      if (err instanceof SessionBusyError) return reply.code(409).send({ error: err.message });
       throw err;
     }
   });

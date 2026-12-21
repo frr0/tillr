@@ -47,6 +47,7 @@ describe('HelmMcpHost', () => {
     const events: Ctx['events'] = [];
     const host = new HelmMcpHost({
       emit: (sessionId, event) => events.push({ sessionId, event }),
+      checkpoint: async (sessionId, label) => ({ ref: `refs/helm/checkpoints/${sessionId}/manual`, seq: label ? 8 : 7 }),
       requestTimeoutMs: timeoutMs,
     });
     await host.start();
@@ -83,9 +84,12 @@ describe('HelmMcpHost', () => {
     const client = await connect(url, token);
     const tools = (await client.listTools()).tools.map((t) => t.name).sort();
     expect(tools).toEqual(['approve', 'ask_user', 'checkpoint', 'delegate', 'request_approval']);
-    const cp = await client.callTool({ name: 'checkpoint', arguments: {} });
-    expect(cp.isError).toBe(true);
-    expect(text(cp)).toContain('phase 3');
+    const cp = await client.callTool({ name: 'checkpoint', arguments: { label: 'manual' } });
+    expect(cp.isError).toBeUndefined();
+    expect(text(cp)).toContain('refs/helm/checkpoints/s1/manual');
+    expect(text(cp)).toContain('seq 8');
+    const oversized = await client.callTool({ name: 'checkpoint', arguments: { label: 'x'.repeat(201) } });
+    expect(oversized.isError).toBe(true);
     const dg = await client.callTool({ name: 'delegate', arguments: { agent: 'a', task: 't' } });
     expect(text(dg)).toContain('phase 6');
     await client.close();

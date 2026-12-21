@@ -47,11 +47,12 @@ export async function ensureGeneralDir(generalDir: string): Promise<string> {
   return fs.realpath(generalDir);
 }
 
-/** Accepts directories inside `projectsRoot` or, when configured, the neutral `generalDir`. */
+/** Accepts project, General, and daemon-owned worktree directories under their configured roots. */
 export async function validateProjectCwd(
   cwd: string,
   projectsRoot?: string,
   generalDir?: string,
+  worktreesRoot?: string,
 ): Promise<string> {
   if (!cwd || !cwd.trim()) {
     throw new InvalidCwdError('cwd is required');
@@ -72,6 +73,11 @@ export async function validateProjectCwd(
   if (generalDir) {
     const realGeneral = await fs.realpath(path.resolve(generalDir)).catch(() => null);
     if (realGeneral && isInside(realCwd, realGeneral)) return realCwd;
+  }
+
+  if (worktreesRoot) {
+    const realWorktreesRoot = await fs.realpath(path.resolve(worktreesRoot)).catch(() => null);
+    if (realWorktreesRoot && isInside(realCwd, realWorktreesRoot)) return realCwd;
   }
 
   if (projectsRoot) {

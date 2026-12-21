@@ -242,6 +242,70 @@ async function findClaudeTranscript(
   return null;
 }
 
+export interface ClaudeResumePoint {
+  messageId: string | null;
+  firstPrompt: boolean;
+}
+
+function realClaudeUserPrompt(item: Record<string, unknown>): string | null {
+  if (
+    item.type !== 'user' || item.isMeta || item.isSidechain || item.isCompactSummary ||
+    item.isSummary || isTaskNotification(item)
+  ) return null;
+  const message = item.message as Record<string, unknown> | undefined;
+  if (!message) return null;
+  const content = message.content;
+  const text = typeof content === 'string'
+    ? content
+    : Array.isArray(content)
+      ? content
+          .filter((block): block is Record<string, unknown> => Boolean(block) && typeof block === 'object')
+          .filter((block) => block.type === 'text' && typeof block.text === 'string')
+          .map((block) => block.text as string)
+          .join('\n')
+      : '';
+  if (!text.trim() || /^<(?:summary|system-reminder)>/i.test(text.trim())) return null;
+  return text;
+}
+
+/** Resolves a real user prompt by text and its occurrence order in Claude's own transcript. */
+export async function findClaudeResumeMessageId(
+  id: string,
+  conversationPrompts: string[],
+  targetPromptIndex: number,
+  claudeProjectsDir: string = defaultClaudeProjectsDir(),
+): Promise<ClaudeResumePoint | null> {
+  const filePath = await findClaudeTranscript(id, claudeProjectsDir);
+  if (!filePath || targetPromptIndex < 0 || targetPromptIndex >= conversationPrompts.length) return null;
+  const lines = parseJsonLines(await fs.readFile(filePath, 'utf8'));
+  let cursor = 0;
+  let targetLineIndex = -1;
+  for (let promptIndex = 0; promptIndex <= targetPromptIndex; promptIndex++) {
+    const expected = conversationPrompts[promptIndex];
+    if (!expected) continue;
+    let match = -1;
+    for (let i = cursor; i < lines.length; i++) {
+      if (realClaudeUserPrompt(lines[i]) === expected) {
+        match = i;
+        break;
+      }
+    }
+    if (match < 0) return null;
+    if (promptIndex === targetPromptIndex) targetLineIndex = match;
+    cursor = match + 1;
+  }
+  if (targetLineIndex < 0) return null;
+  let messageId: string | null = null;
+  for (let i = targetLineIndex - 1; i >= 0; i--) {
+    if (typeof lines[i].uuid === 'string') {
+      messageId = lines[i].uuid as string;
+      break;
+    }
+  }
+  const firstPrompt = !lines.slice(0, targetLineIndex).some((item) => realClaudeUserPrompt(item) !== null);
+  return { messageId, firstPrompt };
+}
+
 /** Background-task reports are stored as user messages, but the user never wrote them. */
 function isTaskNotification(item: Record<string, unknown>): boolean {
   const origin = item.origin as { kind?: unknown } | null | undefined;
