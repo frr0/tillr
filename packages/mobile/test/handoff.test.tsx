@@ -64,10 +64,11 @@ describe('handoff helpers', () => {
   });
 
   it('lists every other harness in display order', () => {
-    expect(handoffTargets('agy')).toEqual(['claude', 'opencode', 'codex']);
-    expect(handoffTargets('claude')).toEqual(['agy', 'opencode', 'codex']);
-    expect(handoffTargets('opencode')).toEqual(['agy', 'claude', 'codex']);
-    expect(handoffTargets('codex')).toEqual(['agy', 'claude', 'opencode']);
+    expect(handoffTargets('agy')).toEqual(['claude', 'opencode', 'codex', 'native']);
+    expect(handoffTargets('claude')).toEqual(['agy', 'opencode', 'codex', 'native']);
+    expect(handoffTargets('opencode')).toEqual(['agy', 'claude', 'codex', 'native']);
+    expect(handoffTargets('codex')).toEqual(['agy', 'claude', 'opencode', 'native']);
+    expect(handoffTargets('native')).toEqual(['agy', 'claude', 'opencode', 'codex']);
   });
 
   it('describes the subscription behind each harness', () => {
@@ -75,6 +76,7 @@ describe('handoff helpers', () => {
     expect(agentSubscription('claude')).toBe('Claude subscription · Claude Code');
     expect(agentSubscription('opencode')).toBe('OpenCode free · GitHub Copilot');
     expect(agentSubscription('codex')).toBe('ChatGPT / OpenAI');
+    expect(agentSubscription('native')).toBe('API key or local model');
   });
 
   it('builds the handoff prompt with the next request and a git hint', () => {

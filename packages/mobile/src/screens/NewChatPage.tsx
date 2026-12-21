@@ -7,6 +7,9 @@ import type {
   ExtensionsResponse,
   ImageAttachment,
   ModelsResponse,
+  NativeBillingMode,
+  NativeConfigInfo,
+  ProviderKeysResponse,
   ConversationSummary,
   ProjectInfo,
   QuotaResponse,
@@ -42,6 +45,13 @@ import {
 import { ProjectFolderList } from '../components/ProjectFolderList';
 import { AgentIcon } from '../components/AgentIcon';
 import { AGENT_ORDER, agentMeta, agentSubscription } from '../agents';
+import {
+  NATIVE_MODELS_UNAVAILABLE,
+  NATIVE_NO_KEY_WARNING,
+  nativeBillingLabel,
+  useNativeBilling,
+  withoutNativeModelCache,
+} from '../nativeBilling';
 import { Composer } from '../components/Composer';
 import { HelmMark, HelmWordmark } from '../components/HelmLogo';
 import {
@@ -95,7 +105,12 @@ export interface NewChatPageProps {
     initialImages?: ImageAttachment[],
   ) => void;
   onCreateProject?: (name: string) => Promise<ProjectInfo>;
-  onListModels?: (agent: AgentType) => Promise<ModelsResponse>;
+  onListModels?: (
+    agent: AgentType,
+    opts?: { billingMode?: NativeBillingMode },
+  ) => Promise<ModelsResponse>;
+  onGetNativeConfig?: () => Promise<NativeConfigInfo>;
+  onGetProviderKeys?: () => Promise<ProviderKeysResponse>;
   onGetExtensions?: (agent: AgentType) => Promise<ExtensionsResponse>;
   onToggleExtension?: (req: ToggleExtensionRequest) => Promise<ExtensionsResponse>;
   /** Project verification config API; the supervisor section is hidden without it. */
@@ -119,6 +134,8 @@ export function NewChatPage({
   onStartChat,
   onCreateProject,
   onListModels,
+  onGetNativeConfig,
+  onGetProviderKeys,
   onGetExtensions,
   onToggleExtension,
   verifyApi,
@@ -128,9 +145,16 @@ export function NewChatPage({
   const [cwd, setCwd] = useState(defaultCwd);
   const [permissionMode, setPermissionMode] = useState<ClaudePermissionMode>('auto');
   const [selectedModels, setSelectedModels] = useState<Partial<Record<AgentType, string>>>({});
-  const [modelsByAgent, setModelsByAgent] = useState<Partial<Record<AgentType, ModelsResponse>>>({});
+  const [modelsByAgent, setModelsByAgent] = useState<Record<string, ModelsResponse>>({});
   const [loadingModels, setLoadingModels] = useState(false);
   const [modelsError, setModelsError] = useState<string | null>(null);
+  const {
+    billingMode: nativeBillingMode,
+    selectBillingMode,
+    config: nativeConfig,
+    blocked: nativeBlocked,
+  } = useNativeBilling({ agent, onGetNativeConfig, onGetProviderKeys });
+  const modelCacheKey = agent === 'native' ? `native:${nativeBillingMode}` : agent;
 
   const [effort, setEffort] = useState<EffortLevel | undefined>(undefined);
   const [disableSkills, setDisableSkills] = useState(false);
@@ -181,18 +205,28 @@ export function NewChatPage({
   }, [cwd, defaultCwd]);
 
   useEffect(() => {
-    if (activeSheet !== 'model' || !onListModels || modelsByAgent[agent]) return;
+    if (activeSheet !== 'model' || !onListModels || modelsByAgent[modelCacheKey]) return;
     let cancelled = false;
     setLoadingModels(true);
     setModelsError(null);
-    onListModels(agent)
+    const request =
+      agent === 'native'
+        ? onListModels(agent, { billingMode: nativeBillingMode })
+        : onListModels(agent);
+    request
       .then((res) => {
         if (!cancelled) {
-          setModelsByAgent((prev) => ({ ...prev, [agent]: res }));
+          setModelsByAgent((prev) => ({ ...prev, [modelCacheKey]: res }));
         }
       })
       .catch((err) => {
-        if (!cancelled) setModelsError((err as Error).message || 'Failed to load models');
+        if (!cancelled) {
+          setModelsError(
+            agent === 'native'
+              ? NATIVE_MODELS_UNAVAILABLE
+              : (err as Error).message || 'Failed to load models',
+          );
+        }
       })
       .finally(() => {
         if (!cancelled) setLoadingModels(false);
@@ -200,7 +234,7 @@ export function NewChatPage({
     return () => {
       cancelled = true;
     };
-  }, [activeSheet, agent, onListModels, modelsByAgent]);
+  }, [activeSheet, agent, modelCacheKey, nativeBillingMode, onListModels, modelsByAgent]);
 
   useEffect(() => {
     if (activeSheet !== 'options' || !onGetExtensions) return;
@@ -229,7 +263,7 @@ export function NewChatPage({
       setSafeMode(false);
       setMcpMode('default');
     } else {
-      setEffort(agent === 'opencode' ? undefined : 'low');
+      setEffort(agent === 'opencode' || agent === 'native' ? undefined : 'low');
       setDisableSkills(true);
       setSafeMode(false);
       setMcpMode('none');
@@ -292,6 +326,7 @@ export function NewChatPage({
       cwd: targetCwd,
       permissionMode: agent === 'claude' ? permissionMode : undefined,
     };
+    if (agent === 'native') req.billingMode = nativeBillingMode;
     const selectedModel = selectedModels[agent];
     if (selectedModel) req.model = selectedModel;
     if (activeEffort) req.effort = activeEffort;
@@ -311,10 +346,19 @@ export function NewChatPage({
   };
 
   const handleSend = (text: string, images?: ImageAttachment[]) => {
+    if (nativeBlocked) return;
     const req = buildRequest();
     if (!req) return;
     onStartChat(req, text, images);
     setChrome(false);
+  };
+
+  const handleBillingModeChange = (next: NativeBillingMode) => {
+    if (next === nativeBillingMode) return;
+    selectBillingMode(next);
+    setSelectedModels((prev) => ({ ...prev, native: undefined }));
+    setModelsByAgent(withoutNativeModelCache);
+    setModelsError(null);
   };
 
   const handleSelectCommand = (command: string) => {
@@ -323,12 +367,17 @@ export function NewChatPage({
   };
 
   const selectedModel = selectedModels[agent];
-  const agentModels = modelsByAgent[agent];
+  const agentModels = modelsByAgent[modelCacheKey];
   const selectedModelLabel = selectedModel
     ? (agentModels?.models.find((m) => m.value === selectedModel)?.label ?? selectedModel)
     : 'Auto model';
-  // OpenCode has no effort levels.
-  const efforts = agent === 'opencode' ? [] : effortsFor(agentModels?.models, selectedModel);
+  // OpenCode and Native have no effort levels.
+  const efforts =
+    agent === 'opencode' || agent === 'native'
+      ? []
+      : effortsFor(agentModels?.models, selectedModel);
+  const nativeDefaultModel =
+    nativeBillingMode === 'local' ? nativeConfig?.localModel : nativeConfig?.model;
   const activeEffort = effort && efforts.includes(effort) ? effort : undefined;
   const preset = derivePreset({
     agent,
@@ -419,6 +468,7 @@ export function NewChatPage({
       <Composer
         running={false}
         disabled={creating}
+        sendDisabled={nativeBlocked}
         draftInsert={draftInsert}
         resetSeq={composerResetSeq}
         onNewChat={() => {
@@ -442,89 +492,122 @@ export function NewChatPage({
                   ? 'Launch options (customized)'
                   : 'Launch options';
           return (
-            <div className="flex flex-nowrap items-center gap-1 min-w-0">
-              <button
-                type="button"
-                onClick={() => {
-                  setFolderQuery('');
-                  setShowCreateInput(false);
-                  setFolderError(null);
-                  setActiveSheet('folder');
-                }}
-                aria-label="Select project folder"
-                title={cwd ? shortenPath(cwd) : 'Select folder'}
-                className="min-w-0 shrink max-w-[9.5rem] h-9 inline-flex items-center gap-1 rounded-full px-2 text-xs font-medium text-zinc-300 hover:bg-white/[0.06] hover:text-zinc-100 transition-colors overflow-hidden"
-              >
-                <Folder className="w-3.5 h-3.5 text-amber-300/80 shrink-0" />
-                <span className="truncate">{folderNameFromPath(cwd)}</span>
-                <ChevronDown className="w-3 h-3 text-zinc-500 shrink-0" />
-              </button>
-
-              <button
-                type="button"
-                aria-label={`Subscription: ${agentMeta(agent).label}`}
-                title={agentMeta(agent).label}
-                onClick={() => setActiveSheet('provider')}
-                className="h-9 inline-flex items-center gap-0.5 px-2 rounded-full text-zinc-100 hover:bg-white/[0.06] transition-all active:scale-95 shrink-0"
-              >
-                <AgentIcon agent={agent} className={`w-3.5 h-3.5 ${agentMeta(agent).text}`} />
-                <ChevronDown className="w-3 h-3 text-zinc-500 shrink-0" />
-              </button>
-
-              {onListModels && (
+            <div className="space-y-1.5 min-w-0">
+              <div className="flex flex-nowrap items-center gap-1 min-w-0">
                 <button
                   type="button"
-                  onClick={() => setActiveSheet('model')}
-                  aria-label={`Model: ${selectedModelLabel}`}
-                  className={`${CHIP} min-w-0 shrink max-w-[10.5rem] overflow-hidden ${
-                    selectedModel
-                      ? 'bg-white/[0.1] text-[#f4f4f5]'
-                      : 'text-zinc-400 hover:bg-white/[0.06] hover:text-zinc-100'
-                  }`}
+                  onClick={() => {
+                    setFolderQuery('');
+                    setShowCreateInput(false);
+                    setFolderError(null);
+                    setActiveSheet('folder');
+                  }}
+                  aria-label="Select project folder"
+                  title={cwd ? shortenPath(cwd) : 'Select folder'}
+                  className="min-w-0 shrink max-w-[9.5rem] h-9 inline-flex items-center gap-1 rounded-full px-2 text-xs font-medium text-zinc-300 hover:bg-white/[0.06] hover:text-zinc-100 transition-colors overflow-hidden"
                 >
-                  <span className="truncate">{selectedModelLabel}</span>
+                  <Folder className="w-3.5 h-3.5 text-amber-300/80 shrink-0" />
+                  <span className="truncate">{folderNameFromPath(cwd)}</span>
                   <ChevronDown className="w-3 h-3 text-zinc-500 shrink-0" />
                 </button>
-              )}
-
-              <div className="ml-auto flex items-center gap-0.5 shrink-0">
-                {attachButton}
 
                 <button
                   type="button"
-                  onClick={() => setActiveSheet('options')}
-                  aria-label="Launch options"
-                  title={optionsTitle}
-                  className={`relative w-9 h-9 rounded-full inline-flex items-center justify-center shrink-0 transition-colors ${
-                    activeSheet === 'options' || hasOptionsOverride
-                      ? 'bg-violet-500/15 ring-1 ring-violet-400/30 text-violet-300/85'
-                      : 'text-violet-300/85 hover:bg-white/[0.06]'
-                  }`}
+                  aria-label={`Subscription: ${agentMeta(agent).label}`}
+                  title={agentMeta(agent).label}
+                  onClick={() => setActiveSheet('provider')}
+                  className="h-9 inline-flex items-center gap-0.5 px-2 rounded-full text-zinc-100 hover:bg-white/[0.06] transition-all active:scale-95 shrink-0"
                 >
-                  <SlidersHorizontal className="w-4 h-4 shrink-0" />
-                  {hasOptionsOverride && (
-                    <span
-                      aria-hidden="true"
-                      className="absolute top-1.5 right-1.5 w-1.5 h-1.5 rounded-full bg-violet-400"
-                    />
+                  <AgentIcon agent={agent} className={`w-3.5 h-3.5 ${agentMeta(agent).text}`} />
+                  <ChevronDown className="w-3 h-3 text-zinc-500 shrink-0" />
+                </button>
+
+                {agent === 'native' && (
+                  <div
+                    role="group"
+                    aria-label="Billing"
+                    className="inline-flex shrink-0 items-center p-0.5 h-9 rounded-full bg-white/[0.06] border border-white/[0.08] whitespace-nowrap"
+                  >
+                    {(['api-key', 'local'] as const).map((mode) => (
+                      <button
+                        key={mode}
+                        type="button"
+                        aria-pressed={nativeBillingMode === mode}
+                        onClick={() => handleBillingModeChange(mode)}
+                        className={`h-8 rounded-full px-2 text-[11px] font-medium whitespace-nowrap transition-colors ${
+                          nativeBillingMode === mode
+                            ? 'bg-violet-500/20 text-violet-200 ring-1 ring-violet-400/35'
+                            : 'text-zinc-400 hover:text-zinc-200'
+                        }`}
+                      >
+                        {nativeBillingLabel(mode)}
+                      </button>
+                    ))}
+                  </div>
+                )}
+
+                {onListModels && (
+                  <button
+                    type="button"
+                    onClick={() => setActiveSheet('model')}
+                    aria-label={`Model: ${selectedModelLabel}`}
+                    className={`${CHIP} min-w-0 shrink max-w-[10.5rem] overflow-hidden ${
+                      selectedModel
+                        ? 'bg-white/[0.1] text-[#f4f4f5]'
+                        : 'text-zinc-400 hover:bg-white/[0.06] hover:text-zinc-100'
+                    }`}
+                  >
+                    <span className="truncate">{selectedModelLabel}</span>
+                    <ChevronDown className="w-3 h-3 text-zinc-500 shrink-0" />
+                  </button>
+                )}
+
+                <div className="ml-auto flex items-center gap-0.5 shrink-0">
+                  {attachButton}
+
+                  <button
+                    type="button"
+                    onClick={() => setActiveSheet('options')}
+                    aria-label="Launch options"
+                    title={optionsTitle}
+                    className={`relative w-9 h-9 rounded-full inline-flex items-center justify-center shrink-0 transition-colors ${
+                      activeSheet === 'options' || hasOptionsOverride
+                        ? 'bg-violet-500/15 ring-1 ring-violet-400/30 text-violet-300/85'
+                        : 'text-violet-300/85 hover:bg-white/[0.06]'
+                    }`}
+                  >
+                    <SlidersHorizontal className="w-4 h-4 shrink-0" />
+                    {hasOptionsOverride && (
+                      <span
+                        aria-hidden="true"
+                        className="absolute top-1.5 right-1.5 w-1.5 h-1.5 rounded-full bg-violet-400"
+                      />
+                    )}
+                  </button>
+
+                  {agent !== 'native' && (
+                    <button
+                      type="button"
+                      onClick={() => setActiveSheet('commands')}
+                      disabled={creating}
+                      aria-label="Commands"
+                      title="Commands"
+                      className={`w-9 h-9 rounded-full inline-flex items-center justify-center shrink-0 transition-colors disabled:opacity-50 ${
+                        activeSheet === 'commands'
+                          ? 'bg-emerald-500/15 ring-1 ring-emerald-400/30 text-emerald-300/85'
+                          : 'text-emerald-300/85 hover:bg-white/[0.06]'
+                      }`}
+                    >
+                      <Terminal className="w-4 h-4 shrink-0" />
+                    </button>
                   )}
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => setActiveSheet('commands')}
-                  disabled={creating}
-                  aria-label="Commands"
-                  title="Commands"
-                  className={`w-9 h-9 rounded-full inline-flex items-center justify-center shrink-0 transition-colors disabled:opacity-50 ${
-                    activeSheet === 'commands'
-                      ? 'bg-emerald-500/15 ring-1 ring-emerald-400/30 text-emerald-300/85'
-                      : 'text-emerald-300/85 hover:bg-white/[0.06]'
-                  }`}
-                >
-                  <Terminal className="w-4 h-4 shrink-0" />
-                </button>
+                </div>
               </div>
+              {nativeBlocked && (
+                <p role="alert" className="px-1 text-[11px] text-amber-300">
+                  ⚠ {NATIVE_NO_KEY_WARNING}
+                </p>
+              )}
             </div>
           );
         }}
@@ -709,7 +792,11 @@ export function NewChatPage({
         >
           <div className="min-w-0">
             <p className="text-sm font-medium">Default model (auto)</p>
-            <p className="text-xs text-zinc-500">Use the agent&apos;s default model</p>
+            <p className="text-xs text-zinc-500">
+              {agent === 'native' && nativeDefaultModel
+                ? `Use the default model (${nativeDefaultModel})`
+                : "Use the agent's default model"}
+            </p>
           </div>
           {!selectedModel && <Check className="w-4 h-4 text-zinc-300 shrink-0" />}
         </button>
@@ -763,13 +850,15 @@ export function NewChatPage({
         ) : null}
       </BottomSheet>
 
-      <CommandsSheet
-        open={activeSheet === 'commands'}
-        onClose={() => setActiveSheet(null)}
-        agent={agent}
-        insertOnly
-        onSelectCommand={(command) => handleSelectCommand(command)}
-      />
+      {agent !== 'native' && (
+        <CommandsSheet
+          open={activeSheet === 'commands'}
+          onClose={() => setActiveSheet(null)}
+          agent={agent}
+          insertOnly
+          onSelectCommand={(command) => handleSelectCommand(command)}
+        />
+      )}
 
       <BottomSheet
         open={activeSheet === 'menu'}

@@ -287,6 +287,14 @@ describe('notification helpers', () => {
     expect(mocks.localCheckPermissions).toHaveBeenCalledTimes(2);
   });
 
+  it('accepts native session tap targets', () => {
+    expect(extractTapTarget({ agent: 'native', cwd: '/tmp/proj' })).toEqual({
+      agent: 'native',
+      cwd: '/tmp/proj',
+    });
+    expect(extractTapTarget({ agent: 'bogus', cwd: '/tmp/proj' })).toBeNull();
+  });
+
   it('validates and extracts tap targets safely', () => {
     expect(
       extractTapTarget({

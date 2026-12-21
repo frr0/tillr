@@ -3,6 +3,8 @@ import { Capacitor, registerPlugin } from '@capacitor/core';
 import { LocalNotifications } from '@capacitor/local-notifications';
 import type { AgentType, NotificationItem } from '@shellgui/shared';
 
+import { AGENT_ORDER } from './agents';
+
 const CHANNEL_ID = 'helm-agent-updates';
 const TAP_DEDUPE_WINDOW_MS = 1500;
 let channelCreated = false;
@@ -95,11 +97,11 @@ export function extractTapTarget(raw: unknown): NotificationTapTarget | null {
   if (!raw || typeof raw !== 'object') return null;
   const obj = raw as Record<string, unknown>;
   const agent = obj.agent;
-  if (agent !== 'agy' && agent !== 'claude' && agent !== 'opencode' && agent !== 'codex') return null;
+  if (typeof agent !== 'string' || !AGENT_ORDER.includes(agent as AgentType)) return null;
   const cwd = obj.cwd;
   if (typeof cwd !== 'string' || cwd.trim().length === 0) return null;
 
-  const target: NotificationTapTarget = { agent, cwd };
+  const target: NotificationTapTarget = { agent: agent as AgentType, cwd };
   if (typeof obj.notificationId === 'string' && obj.notificationId.length > 0) {
     target.notificationId = obj.notificationId;
   }

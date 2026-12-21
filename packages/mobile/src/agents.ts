@@ -10,7 +10,7 @@ export interface AgentMeta {
   buttonActive: string;
 }
 
-export const AGENT_ORDER: readonly AgentType[] = ['agy', 'claude', 'opencode', 'codex'];
+export const AGENT_ORDER: readonly AgentType[] = ['agy', 'claude', 'opencode', 'codex', 'native'];
 
 export const AGENT_META: Record<AgentType, AgentMeta> = {
   agy: {
@@ -37,7 +37,6 @@ export const AGENT_META: Record<AgentType, AgentMeta> = {
     chipActive: 'bg-[#10A37F]/20 text-[#10A37F] ring-1 ring-[#10A37F]/50',
     buttonActive: 'bg-[#10A37F]/15 border-[#10A37F]/60 text-[#10A37F]',
   },
-  // Placeholder metadata: native is not selectable in the UI yet (AGENT_ORDER omits it).
   native: {
     label: 'Native',
     text: 'text-violet-300',

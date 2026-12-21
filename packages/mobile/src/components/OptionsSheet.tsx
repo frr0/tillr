@@ -26,6 +26,11 @@ export function derivePreset(opts: {
     if (opts.disableSkills && opts.mcpMode === 'none') return 'lite';
     return 'custom';
   }
+  if (opts.agent === 'native') {
+    if (!opts.disableSkills && !opts.safeMode && opts.mcpMode === 'default') return 'full';
+    if (opts.disableSkills && !opts.safeMode && opts.mcpMode === 'none') return 'lite';
+    return 'custom';
+  }
   if (!opts.effort && !opts.disableSkills && !opts.safeMode && opts.mcpMode === 'default') {
     return 'full';
   }
@@ -149,6 +154,9 @@ export function OptionsContent({
 
   // OpenCode supports skills and MCPs only: no effort, safe mode, plugins or permissions.
   const isOpencode = agent === 'opencode';
+  // Native has no effort, Chrome or permission-mode presets, but keeps safe mode.
+  const isNative = agent === 'native';
+  const showEffort = !isOpencode && !isNative;
   const skillsEnabled = !disableSkills;
   const effortText = effortLabel(effort);
   const showChrome = agent === 'claude' && Boolean(onToggleChrome);
@@ -225,7 +233,7 @@ export function OptionsContent({
 
       {/* Chat controls (no duplicate MCP pill) */}
       <div className="rounded-xl bg-[#0a0a0b] border border-white/[0.06] divide-y divide-white/[0.04]">
-        {!isOpencode && efforts.length > 0 && (
+        {showEffort && efforts.length > 0 && (
         <div className="flex items-center justify-between gap-3 px-3.5 py-2.5">
           <span className="text-xs font-medium text-zinc-200">Effort</span>
           <button
@@ -561,12 +569,16 @@ export function OptionsSheet({
         ? 'Preset, tools, Chrome, MCPs, and Claude permissions'
         : contentProps.agent === 'opencode'
           ? 'Skills and MCPs'
-          : 'Preset, effort, tools, and MCPs'
+          : contentProps.agent === 'native'
+            ? 'Preset, skills, safe mode, and MCPs'
+            : 'Preset, effort, tools, and MCPs'
       : contentProps.agent === 'claude'
         ? 'Effort, skills, safe mode, Chrome, and MCPs'
         : contentProps.agent === 'opencode'
           ? 'Skills and MCPs'
-          : 'Effort, skills, safe mode, and MCPs');
+          : contentProps.agent === 'native'
+            ? 'Skills, safe mode, and MCPs'
+            : 'Effort, skills, safe mode, and MCPs');
 
   return (
     <BottomSheet

@@ -6,6 +6,9 @@ import type {
   EffortLevel,
   ExtensionsResponse,
   ModelsResponse,
+  NativeBillingMode,
+  NativeConfigInfo,
+  ProviderKeysResponse,
   ConversationSummary,
   ProjectInfo,
   ToggleExtensionRequest,
@@ -15,6 +18,13 @@ import { X, FolderPlus, Check, ChevronLeft, ChevronDown } from 'lucide-react';
 import { ProjectFolderList } from './ProjectFolderList';
 import { AgentIcon } from './AgentIcon';
 import { AGENT_ORDER, agentMeta } from '../agents';
+import {
+  NATIVE_MODELS_UNAVAILABLE,
+  NATIVE_NO_KEY_WARNING,
+  nativeBillingLabel,
+  useNativeBilling,
+  withoutNativeModelCache,
+} from '../nativeBilling';
 import { derivePreset, OptionsContent, type McpMode } from './OptionsSheet';
 
 interface NewChatSheetProps {
@@ -27,7 +37,12 @@ interface NewChatSheetProps {
   onClose: () => void;
   onCreate: (req: CreateSessionRequest) => void;
   onCreateProject?: (name: string) => Promise<ProjectInfo>;
-  onListModels?: (agent: AgentType) => Promise<ModelsResponse>;
+  onListModels?: (
+    agent: AgentType,
+    opts?: { billingMode?: NativeBillingMode },
+  ) => Promise<ModelsResponse>;
+  onGetNativeConfig?: () => Promise<NativeConfigInfo>;
+  onGetProviderKeys?: () => Promise<ProviderKeysResponse>;
   onGetExtensions?: (agent: AgentType) => Promise<ExtensionsResponse>;
   onToggleExtension?: (req: ToggleExtensionRequest) => Promise<ExtensionsResponse>;
 }
@@ -41,6 +56,8 @@ export function NewChatSheet({
   onCreate,
   onCreateProject,
   onListModels,
+  onGetNativeConfig,
+  onGetProviderKeys,
   onGetExtensions,
   onToggleExtension,
 }: NewChatSheetProps) {
@@ -50,7 +67,7 @@ export function NewChatSheet({
   const [folderQuery, setFolderQuery] = useState('');
   const [permissionMode, setPermissionMode] = useState<ClaudePermissionMode>('auto');
   const [selectedModels, setSelectedModels] = useState<Partial<Record<AgentType, string>>>({});
-  const [modelsByAgent, setModelsByAgent] = useState<Partial<Record<AgentType, ModelsResponse>>>({});
+  const [modelsByAgent, setModelsByAgent] = useState<Record<string, ModelsResponse>>({});
   const [showModelPicker, setShowModelPicker] = useState(false);
   const [loadingModels, setLoadingModels] = useState(false);
   const [modelsError, setModelsError] = useState<string | null>(null);
@@ -70,24 +87,41 @@ export function NewChatSheet({
   const [newFolderName, setNewFolderName] = useState('');
   const [creatingFolder, setCreatingFolder] = useState(false);
   const [folderError, setFolderError] = useState<string | null>(null);
+  const {
+    billingMode: nativeBillingMode,
+    selectBillingMode,
+    config: nativeConfig,
+    blocked: nativeBlocked,
+  } = useNativeBilling({ agent, onGetNativeConfig, onGetProviderKeys });
+  const modelCacheKey = agent === 'native' ? `native:${nativeBillingMode}` : agent;
 
   useEffect(() => {
     if (!cwd && defaultCwd) setCwd(defaultCwd);
   }, [cwd, defaultCwd]);
 
   useEffect(() => {
-    if (!showModelPicker || !onListModels || modelsByAgent[agent]) return;
+    if (!showModelPicker || !onListModels || modelsByAgent[modelCacheKey]) return;
     let cancelled = false;
     setLoadingModels(true);
     setModelsError(null);
-    onListModels(agent)
+    const request =
+      agent === 'native'
+        ? onListModels(agent, { billingMode: nativeBillingMode })
+        : onListModels(agent);
+    request
       .then((res) => {
         if (!cancelled) {
-          setModelsByAgent((prev) => ({ ...prev, [agent]: res }));
+          setModelsByAgent((prev) => ({ ...prev, [modelCacheKey]: res }));
         }
       })
       .catch((err) => {
-        if (!cancelled) setModelsError((err as Error).message || 'Failed to load models');
+        if (!cancelled) {
+          setModelsError(
+            agent === 'native'
+              ? NATIVE_MODELS_UNAVAILABLE
+              : (err as Error).message || 'Failed to load models',
+          );
+        }
       })
       .finally(() => {
         if (!cancelled) setLoadingModels(false);
@@ -95,7 +129,7 @@ export function NewChatSheet({
     return () => {
       cancelled = true;
     };
-  }, [showModelPicker, agent, onListModels, modelsByAgent]);
+  }, [showModelPicker, agent, modelCacheKey, nativeBillingMode, onListModels, modelsByAgent]);
 
   useEffect(() => {
     if (!onGetExtensions) return;
@@ -124,7 +158,7 @@ export function NewChatSheet({
       setSafeMode(false);
       setMcpMode('default');
     } else {
-      setEffort(agent === 'opencode' ? undefined : 'low');
+      setEffort(agent === 'opencode' || agent === 'native' ? undefined : 'low');
       setDisableSkills(true);
       setSafeMode(false);
       setMcpMode('none');
@@ -179,12 +213,24 @@ export function NewChatSheet({
   };
 
   const selectedModel = selectedModels[agent];
-  const agentModels = modelsByAgent[agent];
+  const agentModels = modelsByAgent[modelCacheKey];
   const selectedModelLabel = selectedModel
     ? (agentModels?.models.find((m) => m.value === selectedModel)?.label ?? selectedModel)
     : 'Default model (auto)';
-  // OpenCode has no effort levels.
-  const efforts = agent === 'opencode' ? [] : effortsFor(agentModels?.models, selectedModel);
+  // OpenCode and Native have no effort levels.
+  const efforts =
+    agent === 'opencode' || agent === 'native'
+      ? []
+      : effortsFor(agentModels?.models, selectedModel);
+  const nativeDefaultModel =
+    nativeBillingMode === 'local' ? nativeConfig?.localModel : nativeConfig?.model;
+  const handleBillingModeChange = (next: NativeBillingMode) => {
+    if (next === nativeBillingMode) return;
+    selectBillingMode(next);
+    setSelectedModels((prev) => ({ ...prev, native: undefined }));
+    setModelsByAgent(withoutNativeModelCache);
+    setModelsError(null);
+  };
   const activeEffort = effort && efforts.includes(effort) ? effort : undefined;
   const preset = derivePreset({
     agent,
@@ -197,6 +243,7 @@ export function NewChatSheet({
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    if (nativeBlocked) return;
     const targetCwd = cwd.trim() || defaultCwd;
     if (!targetCwd) return;
     const req: CreateSessionRequest = {
@@ -204,6 +251,7 @@ export function NewChatSheet({
       cwd: targetCwd,
       permissionMode: agent === 'claude' ? permissionMode : undefined,
     };
+    if (agent === 'native') req.billingMode = nativeBillingMode;
     if (selectedModel) req.model = selectedModel;
     if (activeEffort) req.effort = activeEffort;
     if (disableSkills) req.disableSkills = true;
@@ -273,7 +321,11 @@ export function NewChatSheet({
             >
               <div className="min-w-0">
                 <p className="text-sm font-medium">Default model (auto)</p>
-                <p className="text-xs text-zinc-500">Use the agent&apos;s default model</p>
+                <p className="text-xs text-zinc-500">
+                  {agent === 'native' && nativeDefaultModel
+                    ? `Use the default model (${nativeDefaultModel})`
+                    : "Use the agent's default model"}
+                </p>
               </div>
               {!selectedModel && <Check className="w-4 h-4 text-zinc-300 shrink-0" />}
             </button>
@@ -350,6 +402,38 @@ export function NewChatSheet({
               ))}
             </div>
           </div>
+
+          {agent === 'native' && (
+            <div>
+              <label className="block text-xs font-medium text-zinc-400 mb-2">Billing</label>
+              <div
+                role="group"
+                aria-label="Billing"
+                className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-[#0a0a0b] border border-white/[0.08] whitespace-nowrap"
+              >
+                {(['api-key', 'local'] as const).map((mode) => (
+                  <button
+                    key={mode}
+                    type="button"
+                    aria-pressed={nativeBillingMode === mode}
+                    onClick={() => handleBillingModeChange(mode)}
+                    className={`rounded-lg px-3 py-2 text-xs font-medium whitespace-nowrap transition-colors ${
+                      nativeBillingMode === mode
+                        ? 'bg-violet-500/20 text-violet-200 ring-1 ring-violet-400/35'
+                        : 'text-zinc-400 hover:text-zinc-200'
+                    }`}
+                  >
+                    {nativeBillingLabel(mode)}
+                  </button>
+                ))}
+              </div>
+              {nativeBlocked && (
+                <p role="alert" className="mt-1.5 text-[11px] text-amber-300">
+                  ⚠ {NATIVE_NO_KEY_WARNING}
+                </p>
+              )}
+            </div>
+          )}
 
           {onListModels && (
             <div>
@@ -469,7 +553,8 @@ export function NewChatSheet({
 
           <button
             type="submit"
-            className="w-full rounded-xl bg-zinc-100 hover:bg-white active:scale-[0.99] py-3.5 text-sm font-semibold text-[#0a0a0b] transition-all"
+            disabled={nativeBlocked}
+            className="w-full rounded-xl bg-zinc-100 hover:bg-white active:scale-[0.99] disabled:opacity-50 py-3.5 text-sm font-semibold text-[#0a0a0b] transition-all"
           >
             Start Chat
           </button>

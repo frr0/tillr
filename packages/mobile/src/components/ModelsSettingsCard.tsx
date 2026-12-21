@@ -3,8 +3,11 @@ import type {
   AgentQuota,
   AgentType,
   ModelOption,
+  NativeBillingMode,
+  NativeConfigInfo,
   ProviderKeyInfo,
   QuotaResponse,
+  UpdateNativeConfigRequest,
 } from '@shellgui/shared';
 import { AGENT_META, AGENT_ORDER, AGENT_SUBSCRIPTION } from '../agents';
 import { ShellGuiClient, type ConnectionConfig } from '../api/client';
@@ -19,6 +22,24 @@ interface ProviderModelsState {
   plan?: string;
   models: ModelOption[];
   error?: boolean;
+}
+
+interface NativeDraft {
+  billingMode: NativeBillingMode;
+  baseUrl: string;
+  model: string;
+  localBaseUrl: string;
+  localModel: string;
+}
+
+function draftFromNativeConfig(cfg: NativeConfigInfo | null): NativeDraft {
+  return {
+    billingMode: cfg?.billingMode ?? 'api-key',
+    baseUrl: cfg?.baseUrl ?? '',
+    model: cfg?.model ?? '',
+    localBaseUrl: cfg?.localBaseUrl ?? '',
+    localModel: cfg?.localModel ?? '',
+  };
 }
 
 function mapKeys(keys: ProviderKeyInfo[]): Partial<Record<AgentType, ProviderKeyInfo>> {
@@ -101,6 +122,10 @@ export function ModelsSettingsCard({ config }: ModelsSettingsCardProps) {
   const [savingByAgent, setSavingByAgent] = useState<Partial<Record<AgentType, boolean>>>({});
   const [keyErrors, setKeyErrors] = useState<Partial<Record<AgentType, string>>>({});
   const [refreshTick, setRefreshTick] = useState(0);
+  const [nativeConfig, setNativeConfig] = useState<NativeConfigInfo | null>(null);
+  const [nativeDraft, setNativeDraft] = useState<NativeDraft | null>(null);
+  const [nativeSaving, setNativeSaving] = useState(false);
+  const [nativeError, setNativeError] = useState<string | null>(null);
 
   const genRef = useRef(0);
   const keysGenRef = useRef(0);
@@ -124,6 +149,9 @@ export function ModelsSettingsCard({ config }: ModelsSettingsCardProps) {
       setEditingAgent(null);
       setKeyDraft('');
       setKeyErrors({});
+      setNativeConfig(null);
+      setNativeDraft(null);
+      setNativeError(null);
       return () => {
         genRef.current += 1;
         keysGenRef.current += 1;
@@ -172,7 +200,26 @@ export function ModelsSettingsCard({ config }: ModelsSettingsCardProps) {
         }
       });
 
-    Promise.allSettled(AGENT_ORDER.map((agent) => client.listModels(agent))).then((results) => {
+    const loadModels = async (agent: AgentType) => {
+      if (agent !== 'native') return client.listModels(agent);
+      let mode: NativeBillingMode = 'api-key';
+      try {
+        const cfg = await client.getNativeConfig();
+        mode = cfg.billingMode;
+        if (genRef.current === gen) {
+          setNativeConfig(cfg);
+          setNativeDraft(draftFromNativeConfig(cfg));
+        }
+      } catch {
+        if (genRef.current === gen) {
+          setNativeConfig(null);
+          setNativeDraft(draftFromNativeConfig(null));
+        }
+      }
+      return client.listModels(agent, { billingMode: mode });
+    };
+
+    Promise.allSettled(AGENT_ORDER.map((agent) => loadModels(agent))).then((results) => {
       if (genRef.current !== gen) return;
       setModelsByAgent((prev) => {
         const next: Partial<Record<AgentType, ProviderModelsState>> = { ...prev };
@@ -199,7 +246,12 @@ export function ModelsSettingsCard({ config }: ModelsSettingsCardProps) {
     };
   }, [config?.host, config?.port, config?.token, refreshTick]);
 
-  const refreshAgentModels = (client: ShellGuiClient, agent: AgentType, gen: number) => {
+  const refreshAgentModels = (
+    client: ShellGuiClient,
+    agent: AgentType,
+    gen: number,
+    billingMode?: NativeBillingMode,
+  ) => {
     const modelGen = (modelGenRef.current[agent] ?? 0) + 1;
     modelGenRef.current[agent] = modelGen;
 
@@ -207,8 +259,13 @@ export function ModelsSettingsCard({ config }: ModelsSettingsCardProps) {
       ...prev,
       [agent]: { ...prev[agent], loading: true, models: prev[agent]?.models ?? [], error: false },
     }));
-    client
-      .listModels(agent)
+    const request =
+      agent === 'native'
+        ? client.listModels(agent, {
+            billingMode: billingMode ?? nativeConfig?.billingMode ?? 'api-key',
+          })
+        : client.listModels(agent);
+    request
       .then((res) => {
         if (genRef.current !== gen || modelGenRef.current[agent] !== modelGen) return;
         setModelsByAgent((prev) => ({
@@ -271,7 +328,12 @@ export function ModelsSettingsCard({ config }: ModelsSettingsCardProps) {
         setKeyDraft('');
         setEditingAgent((cur) => (cur === agent ? null : cur));
       }
-      refreshAgentModels(client, agent, gen);
+      refreshAgentModels(
+        client,
+        agent,
+        gen,
+        agent === 'native' ? (nativeConfig?.billingMode ?? 'api-key') : undefined,
+      );
     } catch (err) {
       if (genRef.current !== gen || keysGenRef.current !== keysGen) return;
       setKeyErrors((prev) => ({
@@ -309,7 +371,12 @@ export function ModelsSettingsCard({ config }: ModelsSettingsCardProps) {
         setKeyDraft('');
         setEditingAgent((cur) => (cur === agent ? null : cur));
       }
-      refreshAgentModels(client, agent, gen);
+      refreshAgentModels(
+        client,
+        agent,
+        gen,
+        agent === 'native' ? (nativeConfig?.billingMode ?? 'api-key') : undefined,
+      );
     } catch (err) {
       if (genRef.current !== gen || keysGenRef.current !== keysGen) return;
       setKeyErrors((prev) => ({
@@ -320,6 +387,43 @@ export function ModelsSettingsCard({ config }: ModelsSettingsCardProps) {
       if (genRef.current === gen) {
         setSavingByAgent((prev) => ({ ...prev, [agent]: false }));
       }
+    }
+  };
+
+  const updateNativeDraft = (patch: Partial<NativeDraft>) => {
+    setNativeDraft((prev) => (prev ? { ...prev, ...patch } : prev));
+  };
+
+  const saveNativeConfig = async () => {
+    if (!config || !nativeDraft) return;
+    let client: ShellGuiClient;
+    try {
+      client = new ShellGuiClient(config);
+    } catch (err) {
+      setNativeError((err as Error).message || 'Invalid config');
+      return;
+    }
+    const gen = genRef.current;
+    setNativeSaving(true);
+    setNativeError(null);
+    try {
+      const body: UpdateNativeConfigRequest = {
+        billingMode: nativeDraft.billingMode,
+        baseUrl: nativeDraft.baseUrl.trim() || null,
+        model: nativeDraft.model.trim() || null,
+        localBaseUrl: nativeDraft.localBaseUrl.trim() || null,
+        localModel: nativeDraft.localModel.trim() || null,
+      };
+      const saved = await client.updateNativeConfig(body);
+      if (genRef.current !== gen) return;
+      setNativeConfig(saved);
+      setNativeDraft(draftFromNativeConfig(saved));
+      refreshAgentModels(client, 'native', gen, saved.billingMode);
+    } catch (err) {
+      if (genRef.current !== gen) return;
+      setNativeError((err as Error).message || 'Failed to save Native settings');
+    } finally {
+      if (genRef.current === gen) setNativeSaving(false);
     }
   };
 
@@ -351,6 +455,8 @@ export function ModelsSettingsCard({ config }: ModelsSettingsCardProps) {
         const isSaving = Boolean(savingByAgent[agent]);
         const keyError = keyErrors[agent];
         const source = keyInfo?.source ?? 'none';
+        const isNative = agent === 'native';
+        const nativeControlsDisabled = !nativeDraft || nativeSaving;
 
         const keyStatusText =
           source === 'config'
@@ -385,6 +491,73 @@ export function ModelsSettingsCard({ config }: ModelsSettingsCardProps) {
             </div>
 
             {isConnected && agentQuota && <QuotaSummaryRow data={agentQuota} />}
+
+            {isConnected && isNative && (
+              <div
+                data-testid="native-config-top"
+                className="space-y-3 rounded-lg bg-[#0a0a0b] border border-white/[0.05] px-2.5 py-2"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-[11px] font-medium text-zinc-500 uppercase tracking-wide">
+                    Default billing
+                  </span>
+                  <div
+                    role="group"
+                    aria-label="Default billing"
+                    className="inline-flex shrink-0 items-center p-0.5 rounded-full bg-[#17171a] border border-white/[0.08] whitespace-nowrap"
+                  >
+                    {(['api-key', 'local'] as const).map((mode) => (
+                      <button
+                        key={mode}
+                        type="button"
+                        aria-pressed={nativeDraft?.billingMode === mode}
+                        disabled={nativeControlsDisabled}
+                        onClick={() => updateNativeDraft({ billingMode: mode })}
+                        className={`rounded-full px-2.5 py-1 text-[11px] font-medium whitespace-nowrap transition-colors disabled:opacity-50 ${
+                          nativeDraft?.billingMode === mode
+                            ? 'bg-violet-500/20 text-violet-200 ring-1 ring-violet-400/35'
+                            : 'text-zinc-400 hover:text-zinc-200'
+                        }`}
+                      >
+                        {mode === 'local' ? 'Local' : 'API key'}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="space-y-2 border-t border-white/[0.06] pt-2">
+                  <p className="text-[11px] font-medium text-zinc-400">API key mode</p>
+                  <label className="block space-y-1">
+                    <span className="block text-[11px] text-zinc-500">Base URL</span>
+                    <input
+                      type="text"
+                      aria-label="Native API base URL"
+                      value={nativeDraft?.baseUrl ?? ''}
+                      onChange={(e) => updateNativeDraft({ baseUrl: e.target.value })}
+                      disabled={nativeControlsDisabled}
+                      placeholder="https://api.openai.com/v1"
+                      autoCapitalize="none"
+                      autoCorrect="off"
+                      className="w-full px-2.5 py-1.5 rounded-md bg-[#17171a] border border-white/[0.1] text-xs text-[#f4f4f5] placeholder:text-zinc-600 focus:outline-none focus:border-white/[0.25] disabled:opacity-50"
+                    />
+                  </label>
+                  <label className="block space-y-1">
+                    <span className="block text-[11px] text-zinc-500">Model</span>
+                    <input
+                      type="text"
+                      aria-label="Native API model"
+                      value={nativeDraft?.model ?? ''}
+                      onChange={(e) => updateNativeDraft({ model: e.target.value })}
+                      disabled={nativeControlsDisabled}
+                      placeholder="gpt-4o"
+                      autoCapitalize="none"
+                      autoCorrect="off"
+                      className="w-full px-2.5 py-1.5 rounded-md bg-[#17171a] border border-white/[0.1] text-xs text-[#f4f4f5] placeholder:text-zinc-600 focus:outline-none focus:border-white/[0.25] disabled:opacity-50"
+                    />
+                  </label>
+                </div>
+              </div>
+            )}
 
             {isConnected && (
               <div
@@ -475,6 +648,63 @@ export function ModelsSettingsCard({ config }: ModelsSettingsCardProps) {
                 {keyError && (
                   <p role="alert" className="text-[11px] text-red-400">
                     {keyError}
+                  </p>
+                )}
+              </div>
+            )}
+
+            {isConnected && isNative && (
+              <div
+                data-testid="native-config-local"
+                className="space-y-2 rounded-lg bg-[#0a0a0b] border border-white/[0.05] px-2.5 py-2"
+              >
+                <p className="text-[11px] font-medium text-zinc-400">Local mode</p>
+                <label className="block space-y-1">
+                  <span className="block text-[11px] text-zinc-500">Base URL</span>
+                  <input
+                    type="text"
+                    aria-label="Native local base URL"
+                    value={nativeDraft?.localBaseUrl ?? ''}
+                    onChange={(e) => updateNativeDraft({ localBaseUrl: e.target.value })}
+                    disabled={nativeControlsDisabled}
+                    placeholder="http://localhost:11434/v1"
+                    autoCapitalize="none"
+                    autoCorrect="off"
+                    className="w-full px-2.5 py-1.5 rounded-md bg-[#17171a] border border-white/[0.1] text-xs text-[#f4f4f5] placeholder:text-zinc-600 focus:outline-none focus:border-white/[0.25] disabled:opacity-50"
+                  />
+                </label>
+                <label className="block space-y-1">
+                  <span className="block text-[11px] text-zinc-500">Model</span>
+                  <input
+                    type="text"
+                    aria-label="Native local model"
+                    value={nativeDraft?.localModel ?? ''}
+                    onChange={(e) => updateNativeDraft({ localModel: e.target.value })}
+                    disabled={nativeControlsDisabled}
+                    placeholder="qwen2.5-coder"
+                    autoCapitalize="none"
+                    autoCorrect="off"
+                    className="w-full px-2.5 py-1.5 rounded-md bg-[#17171a] border border-white/[0.1] text-xs text-[#f4f4f5] placeholder:text-zinc-600 focus:outline-none focus:border-white/[0.25] disabled:opacity-50"
+                  />
+                </label>
+              </div>
+            )}
+
+            {isConnected && isNative && (
+              <div data-testid="native-config-footer" className="space-y-2">
+                <div className="flex justify-end">
+                  <button
+                    type="button"
+                    onClick={() => void saveNativeConfig()}
+                    disabled={nativeControlsDisabled}
+                    className="text-[11px] font-medium px-2.5 py-1.5 rounded-md bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-300 border border-emerald-500/30 transition-colors disabled:opacity-50"
+                  >
+                    Save
+                  </button>
+                </div>
+                {nativeError && (
+                  <p role="alert" className="text-[11px] text-red-400">
+                    {nativeError}
                   </p>
                 )}
               </div>
