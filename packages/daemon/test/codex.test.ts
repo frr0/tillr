@@ -237,7 +237,7 @@ describe('CodexAdapter', () => {
     expect(evs[10]).toEqual({ type: 'tool_result', id: 'fc1', output: 'update: src/a.ts' });
     expect(evs[11]).toEqual({ type: 'text_delta', text: 'Hello ' });
     expect(evs[12]).toEqual({ type: 'text_delta', text: 'world' });
-    expect(evs[14]).toEqual({ type: 'turn_complete', conversationId: 'thr_fake_123', usage: '1.5K in | 50 out' });
+    expect(evs[14]).toEqual({ type: 'turn_complete', conversationId: 'thr_fake_123', contextTokens: 1000, usage: '1.5K in | 50 out' });
 
     const payload = JSON.parse((evs[13] as { text: string }).text.trim());
     expect(payload.prompt).toBe('Hello Codex');

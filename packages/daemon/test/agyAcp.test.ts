@@ -258,7 +258,7 @@ describe('agy ACP process', () => {
       { type: 'text_delta', text: 'hello' },
       { type: 'tool_use', id: 'tool-1', name: 'helm_status', input: { namespace: 'dev' } },
       { type: 'tool_result', id: 'tool-1', output: 'ready' },
-      { type: 'turn_complete', conversationId: 'acp_new', costUsd: undefined, usage: '13 in | 2 out' },
+      { type: 'turn_complete', conversationId: 'acp_new', costUsd: undefined, contextTokens: 13, usage: '13 in | 2 out' },
     ]));
   });
 

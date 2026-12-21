@@ -178,6 +178,10 @@ export interface ChatMessage {
   questionOptions?: QuestionOption[];
   /** One-line usage summary of the turn that ended with this reply. */
   usage?: string;
+  /** Prompt-side tokens of the last model call of that turn (current context size). */
+  contextTokens?: number;
+  /** Context window size of the model, when the agent reports it. */
+  contextWindow?: number;
   /** Who sent a user message. 'supervisor' = automatic verification follow-up. */
   source?: 'user' | 'supervisor';
   createdAt: string;
@@ -206,7 +210,14 @@ export type StreamEventPayload =
   | { type: 'tool_use'; id: string; name: string; input: unknown }
   | { type: 'tool_result'; id: string; output: string; isError?: boolean }
   | { type: 'question_options'; options: QuestionOption[] }
-  | { type: 'turn_complete'; conversationId?: string; costUsd?: number; usage?: string }
+  | {
+      type: 'turn_complete';
+      conversationId?: string;
+      costUsd?: number;
+      usage?: string;
+      contextTokens?: number;
+      contextWindow?: number;
+    }
   | { type: 'rewound'; seq: number; conversationRewound: boolean }
   | { type: 'error'; message: string }
   | { type: 'status_change'; status: 'running' | 'idle' }

@@ -810,6 +810,64 @@ fn draw_messages(frame: &mut Frame, app: &mut App, area: Rect) {
     frame.render_widget(paragraph.scroll((scroll_y, 0)), area);
 }
 
+/// Compact token count for the context indicator: `850`, `1.2k`, `45k`, `1M`.
+fn format_tokens(n: u64) -> String {
+    fn trim(v: f64, suffix: &str) -> String {
+        let s = format!("{v:.1}");
+        format!("{}{suffix}", s.strip_suffix(".0").unwrap_or(&s))
+    }
+    if n >= 1_000_000 {
+        trim(n as f64 / 1_000_000.0, "M")
+    } else if n >= 10_000 {
+        format!("{}k", (n as f64 / 1000.0).round() as u64)
+    } else if n >= 1000 {
+        trim(n as f64 / 1000.0, "k")
+    } else {
+        n.to_string()
+    }
+}
+
+/// Statusline label for the context usage (`ctx 45k/200k 23%` or `ctx 45k`) and its color:
+/// dim normally, amber from 70%, red from 90%.
+fn context_label(tokens: u64, window: Option<u64>) -> (String, Color) {
+    match window.filter(|w| *w > 0) {
+        Some(w) => {
+            let pct = tokens as f64 * 100.0 / w as f64;
+            let color = if pct >= 90.0 {
+                theme::RED
+            } else if pct >= 70.0 {
+                theme::AMBER
+            } else {
+                theme::TEXT_DIM
+            };
+            (
+                format!(
+                    "ctx {}/{} {}%",
+                    format_tokens(tokens),
+                    format_tokens(w),
+                    pct.round() as u64
+                ),
+                color,
+            )
+        }
+        None => (format!("ctx {}", format_tokens(tokens)), theme::TEXT_DIM),
+    }
+}
+
+/// Context usage of the latest assistant reply that reported it.
+fn context_extra(messages: &[ChatMessage]) -> Option<(String, Color)> {
+    messages
+        .iter()
+        .rev()
+        .find_map(|m| {
+            (m.role == MessageRole::Assistant)
+                .then_some(m.context_tokens)
+                .flatten()
+                .map(|t| (t, m.context_window))
+        })
+        .map(|(t, w)| context_label(t, w))
+}
+
 /// Everything the statusline shows, so it can be built and tested without an `App`.
 #[derive(Debug, Clone)]
 struct StatusInfo {
@@ -1107,6 +1165,9 @@ fn draw_statusline(frame: &mut Frame, app: &App, area: Rect) -> Rect {
     let mut extras = Vec::new();
     if !app.pending_images.is_empty() {
         extras.push((format!("· {} img", app.pending_images.len()), theme::CLAUDE));
+    }
+    if let Some(ctx) = context_extra(&app.messages) {
+        extras.push(ctx);
     }
     let info = StatusInfo {
         folder: shorten_home(&app.active_cwd()),
@@ -2222,6 +2283,58 @@ mod tests {
     }
 
     #[test]
+    fn format_tokens_is_compact() {
+        assert_eq!(format_tokens(850), "850");
+        assert_eq!(format_tokens(1200), "1.2k");
+        assert_eq!(format_tokens(45_300), "45k");
+        assert_eq!(format_tokens(200_000), "200k");
+        assert_eq!(format_tokens(1_000_000), "1M");
+    }
+
+    #[test]
+    fn context_label_formats_and_colors_by_threshold() {
+        assert_eq!(
+            context_label(45_000, Some(200_000)),
+            ("ctx 45k/200k 23%".to_string(), theme::TEXT_DIM)
+        );
+        assert_eq!(context_label(140_000, Some(200_000)).1, theme::AMBER);
+        assert_eq!(context_label(139_000, Some(200_000)).1, theme::TEXT_DIM);
+        assert_eq!(context_label(180_000, Some(200_000)).1, theme::RED);
+        assert_eq!(
+            context_label(45_000, None),
+            ("ctx 45k".to_string(), theme::TEXT_DIM)
+        );
+        assert_eq!(context_label(45_000, Some(0)).0, "ctx 45k");
+    }
+
+    #[test]
+    fn context_extra_uses_latest_reply_with_context() {
+        let mut a = ChatMessage {
+            id: "a".into(),
+            role: MessageRole::Assistant,
+            text: String::new(),
+            images: None,
+            thinking: None,
+            tool_calls: None,
+            question_options: None,
+            usage: None,
+            context_tokens: Some(1000),
+            context_window: Some(2000),
+            created_at: String::new(),
+        };
+        let mut b = a.clone();
+        b.id = "b".into();
+        b.context_tokens = None;
+        assert!(context_extra(&[]).is_none());
+        assert_eq!(
+            context_extra(&[a.clone(), b.clone()]).unwrap().0,
+            "ctx 1k/2k 50%"
+        );
+        a.context_tokens = None;
+        assert!(context_extra(&[a, b]).is_none());
+    }
+
+    #[test]
     fn statusline_at_100_cols_shows_everything_in_order() {
         let r = render_line(build_statusline(&status(false), 100), 100);
         assert!(
@@ -2563,6 +2676,8 @@ mod tests {
             ]),
             question_options: None,
             usage: Some("1.2k in · 340 out · 12s".into()),
+            context_tokens: None,
+            context_window: None,
             created_at: String::new(),
         }
     }
@@ -2723,6 +2838,8 @@ mod tests {
             tool_calls: None,
             question_options: None,
             usage: None,
+            context_tokens: None,
+            context_window: None,
             created_at: String::new(),
         };
         let msgs = vec![user("u1"), user("u2")];
@@ -2775,6 +2892,8 @@ mod tests {
             tool_calls: None,
             question_options: None,
             usage: None,
+            context_tokens: None,
+            context_window: None,
             created_at: String::new(),
         }];
         let toggled = HashSet::new();

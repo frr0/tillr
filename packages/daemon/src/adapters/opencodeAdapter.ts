@@ -293,6 +293,7 @@ export function spawnOpencodeProcess(
     let emittedThinking = false;
     let cost = 0;
     let tokens = { input: 0, output: 0, cache: 0 };
+    let lastStepIn = 0;
     let stderr = '';
     let tmpDir: string | undefined;
     const splitter = new NdjsonLineSplitter();
@@ -351,6 +352,9 @@ export function spawnOpencodeProcess(
           tokens.input += Number(t.input) || 0;
           tokens.output += Number(t.output) || 0;
           tokens.cache += (Number(t.cache?.read) || 0) + (Number(t.cache?.write) || 0);
+          // Context size = prompt side of the last model call (a step), not the turn sum.
+          lastStepIn =
+            (Number(t.input) || 0) + (Number(t.cache?.read) || 0) + (Number(t.cache?.write) || 0);
           break;
         }
         case 'error': {
@@ -399,6 +403,7 @@ export function spawnOpencodeProcess(
         type: 'turn_complete',
         conversationId: sessionId,
         ...(cost > 0 ? { costUsd: cost } : {}),
+        ...(lastStepIn > 0 ? { contextTokens: lastStepIn } : {}),
         ...(totalIn + tokens.output > 0
           ? { usage: `${compact(totalIn)} in | ${compact(tokens.output)} out` }
           : {}),

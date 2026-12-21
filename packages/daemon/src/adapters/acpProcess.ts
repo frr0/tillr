@@ -370,6 +370,7 @@ export function spawnAcpProcess(
           conversationId: sessionId,
           costUsd: undefined,
           ...(input + output > 0 ? { usage: `${compact(input)} in | ${compact(output)} out` } : {}),
+          ...(input > 0 ? { contextTokens: input } : {}),
         });
       }
     } catch (error) {

@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import type { ChatMessage, ConversationSummary, MessagePart, ToolCallBlock } from '@shellgui/shared';
 import { parseStopHookUsage } from '../usageLine.js';
+import { claudeContextTokens } from '../adapters/streamJsonProcess.js';
 import { classifyAutomated, isReviewerPrompt, type AutomationContext, type AutomationSignals } from './automation.js';
 
 export function defaultClaudeProjectsDir(): string {
@@ -383,6 +384,7 @@ export async function readClaudeConversation(
       const thinkingParts: string[] = [];
       const toolCalls: ToolCallBlock[] = [];
       const parts: MessagePart[] = [];
+      const ctxTokens = claudeContextTokens(msg.usage);
 
       if (typeof content === 'string') {
         textParts.push(content);
@@ -424,6 +426,7 @@ export async function readClaudeConversation(
           thinking: thinkingParts.length > 0 ? thinkingParts.join('\n\n') : undefined,
           toolCalls: toolCalls.length > 0 ? toolCalls : undefined,
           parts: parts.length > 0 ? parts : undefined,
+          ...(ctxTokens ? { contextTokens: ctxTokens } : {}),
           createdAt,
         });
       }

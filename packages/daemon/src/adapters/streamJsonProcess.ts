@@ -51,6 +51,31 @@ function extractQuestionOptions(name: string, input: unknown): QuestionOption[] 
  */
 const AGENT_WAKE_GRACE_MS = 3000;
 
+function num(v: unknown): number {
+  return typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : 0;
+}
+
+/** Prompt-side tokens of one Claude API call (fresh + cache read + cache creation input). */
+export function claudeContextTokens(usage: unknown): number | undefined {
+  if (!usage || typeof usage !== 'object') return undefined;
+  const u = usage as Record<string, unknown>;
+  const total =
+    num(u.input_tokens) + num(u.cache_read_input_tokens) + num(u.cache_creation_input_tokens);
+  return total > 0 ? total : undefined;
+}
+
+/** Largest `contextWindow` among the models listed in a `result` event's `modelUsage`. */
+export function claudeContextWindow(modelUsage: unknown): number | undefined {
+  if (!modelUsage || typeof modelUsage !== 'object') return undefined;
+  let max = 0;
+  for (const entry of Object.values(modelUsage as Record<string, unknown>)) {
+    if (entry && typeof entry === 'object') {
+      max = Math.max(max, num((entry as Record<string, unknown>).contextWindow));
+    }
+  }
+  return max > 0 ? max : undefined;
+}
+
 const AGY_CLI_SLASH_CMD = /^\/(usage|models|agents|help|changelog)(\s.*)?$/i;
 
 export function spawnStreamJsonProcess(
@@ -85,6 +110,8 @@ export function spawnStreamJsonProcess(
   let lastAgyTextStepIndex: number | null = null;
   let turnStartMs = 0;
   let turnUsage: string | undefined;
+  /** Prompt-side tokens of the last main-thread model call of the running turn. */
+  let turnContextTokens: number | undefined;
   let pendingTurnEnd: Promise<void> | null = null;
 
   // Claude ends its turn (`result`) while background agents are still working, then starts another
@@ -396,6 +423,7 @@ export function spawnStreamJsonProcess(
     if (type === 'assistant' && obj.message && typeof obj.message === 'object') {
       const msg = obj.message as Record<string, unknown>;
       const content = msg.content;
+      if (!fromSubagent) turnContextTokens = claudeContextTokens(msg.usage) ?? turnContextTokens;
       if (Array.isArray(content)) {
         for (const block of content as Record<string, unknown>[]) {
           if (fromSubagent && block.type !== 'tool_use') continue;
@@ -456,13 +484,17 @@ export function spawnStreamJsonProcess(
           message: typeof obj.result === 'string' ? obj.result : 'Agent turn failed',
         });
       }
+      const contextWindow = claudeContextWindow(obj.modelUsage);
       heldTurnComplete = {
         type: 'turn_complete',
         conversationId: convId,
         costUsd: typeof obj.total_cost_usd === 'number' ? obj.total_cost_usd : undefined,
         ...(turnUsage ? { usage: turnUsage } : {}),
+        ...(turnContextTokens ? { contextTokens: turnContextTokens } : {}),
+        ...(contextWindow ? { contextWindow } : {}),
       };
       turnUsage = undefined;
+      turnContextTokens = undefined;
       if (runningAgents > 0 || agentReportPending) {
         sawTextDelta = false;
         sawThinkingDelta = false;
@@ -567,6 +599,7 @@ export function spawnStreamJsonProcess(
       lastUserText = text;
       turnStartMs = Date.now();
       turnUsage = undefined;
+      turnContextTokens = undefined;
       onClaudeTurnStart();
       subagents.startTurn();
       resetTurnTextState();

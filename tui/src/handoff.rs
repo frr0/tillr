@@ -293,6 +293,8 @@ mod tests {
             tool_calls: None,
             question_options: None,
             usage: None,
+            context_tokens: None,
+            context_window: None,
             created_at: String::new(),
         }
     }

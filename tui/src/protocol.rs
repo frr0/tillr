@@ -153,6 +153,12 @@ pub struct ChatMessage {
     /// One-line usage summary of the turn that ended with this reply.
     #[serde(default)]
     pub usage: Option<String>,
+    /// Prompt-side tokens of the last model call of that turn (current context size).
+    #[serde(default)]
+    pub context_tokens: Option<u64>,
+    /// Context window size of the model, when the agent reports it.
+    #[serde(default)]
+    pub context_window: Option<u64>,
     #[serde(default)]
     pub created_at: String,
 }
@@ -207,6 +213,10 @@ pub enum StreamEventPayload {
         cost_usd: Option<f64>,
         #[serde(default)]
         usage: Option<String>,
+        #[serde(default)]
+        context_tokens: Option<u64>,
+        #[serde(default)]
+        context_window: Option<u64>,
     },
     #[serde(rename = "error")]
     Error { message: String },
@@ -732,6 +742,39 @@ pub enum NotificationStreamEvent {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn deserializes_optional_context_fields() {
+        let ev: StreamEventPayload = serde_json::from_str(
+            r#"{"type":"turn_complete","contextTokens":45000,"contextWindow":200000}"#,
+        )
+        .unwrap();
+        match ev {
+            StreamEventPayload::TurnComplete {
+                context_tokens,
+                context_window,
+                ..
+            } => assert_eq!(
+                (context_tokens, context_window),
+                (Some(45_000), Some(200_000))
+            ),
+            other => panic!("unexpected {other:?}"),
+        }
+        let ev: StreamEventPayload = serde_json::from_str(r#"{"type":"turn_complete"}"#).unwrap();
+        assert!(matches!(
+            ev,
+            StreamEventPayload::TurnComplete {
+                context_tokens: None,
+                context_window: None,
+                ..
+            }
+        ));
+        let m: ChatMessage = serde_json::from_str(
+            r#"{"id":"1","role":"assistant","text":"x","contextTokens":7,"createdAt":"t"}"#,
+        )
+        .unwrap();
+        assert_eq!((m.context_tokens, m.context_window), (Some(7), None));
+    }
 
     #[test]
     fn deserializes_conversation_list_with_opencode_and_codex() {
