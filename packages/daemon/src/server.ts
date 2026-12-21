@@ -1032,14 +1032,11 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
     } else {
       return reply.code(400).send({ error: 'Expected { decision: "approve" | "deny" } or { answer: string }' });
     }
-    const kind = deps.helmMcp?.registry.kindOf(id, requestId);
-    if (!kind) return reply.code(404).send({ error: 'Unknown or already resolved request' });
-    // An approval must be answered with a decision and a question with an answer.
-    if ((kind === 'approval') !== (payload.outcome !== 'answered')) {
+    const result = deps.helmMcp?.registry.resolve(id, requestId, payload) ?? 'unknown';
+    if (result === 'unknown') return reply.code(404).send({ error: 'Unknown or already resolved request' });
+    if (result === 'wrong_kind') {
+      const kind = deps.helmMcp!.registry.kindOf(id, requestId);
       return reply.code(400).send({ error: `Request expects ${kind === 'approval' ? 'a decision' : 'an answer'}` });
-    }
-    if (!deps.helmMcp!.registry.resolve(id, requestId, payload)) {
-      return reply.code(404).send({ error: 'Unknown or already resolved request' });
     }
     return reply.code(200).send({ ok: true });
   });

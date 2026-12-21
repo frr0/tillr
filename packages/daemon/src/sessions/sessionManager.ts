@@ -97,7 +97,7 @@ export interface SessionManagerOptions {
   /** Optional: remembers the conversations Helm started or resumed, to tell them from automated ones. */
   helmChats?: Pick<HelmChatRegistry, 'add' | 'snapshot'>;
   /** Optional: daemon-hosted `helm` MCP server, injected into Claude sessions. */
-  helmMcp?: Pick<HelmMcpHost, 'registerSession' | 'unregisterSession'>;
+  helmMcp?: Pick<HelmMcpHost, 'registerSession' | 'unregisterSession' | 'cancelPending'>;
 }
 
 export class SessionNotFoundError extends Error {
@@ -140,7 +140,7 @@ export class SessionManager {
   private readonly chromeStore?: Pick<ChromeChatStore, 'has' | 'set'>;
   private readonly turnStore?: Pick<TurnStore, 'list' | 'update'>;
   private readonly harnessLog?: Pick<HarnessEventLog, 'append'>;
-  private readonly helmMcp?: Pick<HelmMcpHost, 'registerSession' | 'unregisterSession'>;
+  private readonly helmMcp?: Pick<HelmMcpHost, 'registerSession' | 'unregisterSession' | 'cancelPending'>;
   /** Events seen before the conversation id is known, per session, logged once it is. */
   private readonly pendingLog = new WeakMap<ManagedSession, { event: StreamEventPayload; ts: number }[]>();
   /** Interrupted turns by agent + conversation id, until a new turn starts. */
@@ -476,6 +476,7 @@ export class SessionManager {
       }
       if (session.process === proc) {
         session.process = null;
+        this.helmMcp?.cancelPending(session.sessionId);
         this.clearSubagents(session);
         // A replaced process may exit late; it must not end the new process's turn.
         if (session.status === 'running') {
@@ -810,6 +811,7 @@ export class SessionManager {
         this.retired.add(session.process);
         session.process.kill();
         session.process = null;
+        this.helmMcp?.cancelPending(session.sessionId);
         this.clearSubagents(session);
       }
     }
@@ -863,6 +865,7 @@ export class SessionManager {
     this.retired.add(targetProc);
     session.process = null;
     targetProc.cancel();
+    this.helmMcp?.cancelPending(sessionId);
     this.clearSubagents(session);
     session.status = 'idle';
     this.endTurn(session);

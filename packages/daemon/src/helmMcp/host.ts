@@ -72,11 +72,13 @@ export class HelmMcpHost {
   }
 
   get url(): string {
+    if (!this.port) throw new Error('HelmMcpHost is not started');
     return `http://127.0.0.1:${this.port}/mcp`;
   }
 
   /** Idempotent: a session keeps its token across respawns. */
   registerSession(sessionId: string): HelmMcpRegistration {
+    if (!this.port) throw new Error('HelmMcpHost is not started');
     let token = this.tokens.get(sessionId);
     if (!token) {
       token = crypto.randomBytes(32).toString('hex');
@@ -84,6 +86,11 @@ export class HelmMcpHost {
       this.bySessionToken.set(this.digest(token), sessionId);
     }
     return { url: this.url, token };
+  }
+
+  /** Cancels pending requests for a session without dropping its token or config. */
+  cancelPending(sessionId: string): void {
+    this.registry.cancelSession(sessionId);
   }
 
   unregisterSession(sessionId: string): void {
@@ -210,8 +217,7 @@ export class HelmMcpHost {
           extra.signal,
         );
         if (r.outcome === 'answered') return { content: [{ type: 'text', text: r.answer ?? '' }] };
-        const why = r.outcome === 'timeout' ? 'timeout' : r.outcome;
-        return { isError: true, content: [{ type: 'text', text: `no answer (${why})` }] };
+        return { isError: true, content: [{ type: 'text', text: `no answer (${r.outcome})` }] };
       },
     );
 

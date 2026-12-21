@@ -47,12 +47,16 @@ export class PendingRequestRegistry {
     });
   }
 
-  /** Returns false if the request is unknown, already resolved, or of the wrong kind. */
-  resolve(sessionId: string, requestId: string, payload: McpResolution): boolean {
+  /**
+   * Settles a request. `unknown` if it is missing or already resolved, `wrong_kind` if the payload
+   * does not fit the request (approvals take approved/denied, questions take answered).
+   */
+  resolve(sessionId: string, requestId: string, payload: McpResolution): 'ok' | 'unknown' | 'wrong_kind' {
     const entry = this.bySession.get(sessionId)?.get(requestId);
-    if (!entry) return false;
+    if (!entry) return 'unknown';
+    if ((entry.kind === 'approval') !== (payload.outcome !== 'answered')) return 'wrong_kind';
     entry.settle(payload);
-    return true;
+    return 'ok';
   }
 
   kindOf(sessionId: string, requestId: string): Pending['kind'] | undefined {

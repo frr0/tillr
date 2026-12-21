@@ -98,11 +98,11 @@ describe('HelmMcpHost', () => {
     const req = await waitFor(() => find('approval_requested'));
     expect(req).toMatchObject({ action: 'rm -rf x', details: 'd' });
     expect(c.events[0].sessionId).toBe('s1');
-    expect(c.host.registry.resolve('other', req.requestId as string, { outcome: 'approved' })).toBe(false);
-    expect(c.host.registry.resolve('s1', req.requestId as string, { outcome: 'approved' })).toBe(true);
+    expect(c.host.registry.resolve('other', req.requestId as string, { outcome: 'approved' })).toBe('unknown');
+    expect(c.host.registry.resolve('s1', req.requestId as string, { outcome: 'approved' })).toBe('ok');
     expect(text(await call)).toBe('approved');
     expect(find('mcp_request_resolved')).toMatchObject({ outcome: 'approved' });
-    expect(c.host.registry.resolve('s1', req.requestId as string, { outcome: 'denied' })).toBe(false);
+    expect(c.host.registry.resolve('s1', req.requestId as string, { outcome: 'denied' })).toBe('unknown');
     await client.close();
   });
 
@@ -144,6 +144,32 @@ describe('HelmMcpHost', () => {
     expect(text(q)).toBe('no answer (timeout)');
     expect(events.filter((e) => e.event.type === 'mcp_request_resolved')).toHaveLength(2);
     await client.close();
+  });
+
+  it('cancelPending cancels requests but keeps the token', async () => {
+    const { url, token } = c.host.registerSession('s1');
+    const client = await connect(url, token);
+    const call = client.callTool({ name: 'ask_user', arguments: { question: 'q' } });
+    await waitFor(() => find('user_question'));
+    c.host.cancelPending('s1');
+    expect((await call).isError).toBe(true);
+    expect(find('mcp_request_resolved')).toMatchObject({ outcome: 'cancelled' });
+    expect(c.host.registerSession('s1').token).toBe(token);
+    await client.close();
+  });
+
+  it('rejects wrong-kind resolutions and unstarted hosts', async () => {
+    const { url, token } = c.host.registerSession('s1');
+    const client = await connect(url, token);
+    const call = client.callTool({ name: 'ask_user', arguments: { question: 'q' } });
+    const req = await waitFor(() => find('user_question'));
+    expect(c.host.registry.resolve('s1', req.requestId as string, { outcome: 'approved' })).toBe('wrong_kind');
+    expect(c.host.registry.resolve('s1', req.requestId as string, { outcome: 'answered', answer: 'x' })).toBe('ok');
+    await call;
+    await client.close();
+    const idle = new HelmMcpHost({ emit: () => {} });
+    expect(() => idle.registerSession('s1')).toThrow(/not started/);
+    expect(() => idle.url).toThrow(/not started/);
   });
 
   it('cancels pending requests on unregister', async () => {
