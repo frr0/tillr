@@ -30,7 +30,7 @@ import type { HarnessEventLog } from '../harnessLog.js';
 import type { DaemonConfig } from '../config.js';
 import { CheckpointStore, createSessionWorktree, defaultWorktreesRoot, MAX_CHECKPOINT_LABEL_LENGTH } from '../checkpoints.js';
 import { findClaudeResumeMessageId } from '../history/claudeHistory.js';
-import { DEFAULT_PERMISSION_POLICY } from '@shellgui/shared';
+import { DEFAULT_PERMISSION_POLICY, type PermissionPolicy } from '@shellgui/shared';
 
 const MAX_PENDING_LOG_EVENTS = 5000;
 
@@ -782,9 +782,17 @@ export class SessionManager {
   }
 
   /** Permission settings of a session, inherited by delegated children. */
-  getSessionPermissions(sessionId: string): { permissionMode?: ClaudePermissionMode; safeMode: boolean } | null {
+  getSessionPermissions(
+    sessionId: string,
+  ): { permissionMode?: ClaudePermissionMode; safeMode: boolean; permissionPolicy: PermissionPolicy } | null {
     const session = this.sessions.get(sessionId);
-    return session ? { permissionMode: session.permissionMode, safeMode: session.safeMode } : null;
+    if (!session) return null;
+    const configuredPolicy = this.permissions ?? DEFAULT_PERMISSION_POLICY;
+    const permissionPolicy = {
+      ...configuredPolicy,
+      ...(session.permissionMode === 'bypassPermissions' ? { preset: 'bypass' as const } : {}),
+    };
+    return { permissionMode: session.permissionMode, safeMode: session.safeMode, permissionPolicy };
   }
 
   getSessionCwd(sessionId: string): string | null {

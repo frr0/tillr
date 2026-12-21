@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import path from 'node:path';
-import type { AgentType, ClaudePermissionMode, StreamEventPayload, SubagentInfo } from '@shellgui/shared';
+import type { AgentType, ClaudePermissionMode, PermissionPolicy, StreamEventPayload, SubagentInfo } from '@shellgui/shared';
 import type { AgentAdapter, AgentProcess } from '../adapters/types.js';
 import {
   createSessionWorktree, defaultWorktreesRoot, delegationChangedFiles, delegationDiff, removeDelegationWorktree, worktreeHeadSha,
@@ -45,7 +45,9 @@ export interface DelegationManagerOptions {
   quota: Pick<QuotaService, 'getQuota'>;
   worktreesRoot?: string;
   getParentCwd: (sessionId: string) => string | null;
-  getParentPermissions?: (sessionId: string) => { permissionMode?: ClaudePermissionMode; safeMode: boolean } | null;
+  getParentPermissions?: (
+    sessionId: string,
+  ) => { permissionMode?: ClaudePermissionMode; safeMode: boolean; permissionPolicy?: PermissionPolicy } | null;
   reserveProcess: () => (() => void) | null;
   emit: (sessionId: string, event: StreamEventPayload) => void;
   updateSubagent: (sessionId: string, id: string, subagent: SubagentInfo | null) => void;
@@ -196,8 +198,11 @@ export class DelegationManager {
           const parent = this.options.getParentPermissions?.(parentSessionId);
           process = adapter.spawn({
             cwd: createdPath,
-            permissionMode: agent === 'claude' ? headlessClaudeMode(parent?.permissionMode) : parent?.permissionMode,
+            permissionMode: agent === 'claude' ? headlessClaudeMode(parent?.permissionMode, parent?.permissionPolicy) : parent?.permissionMode,
             safeMode: parent?.safeMode ?? false,
+            // Codex and agy translate the policy into their native sandbox; Claude enforces it only
+            // through helm-mcp, which headless children do not get.
+            ...(agent !== 'claude' && parent?.permissionPolicy ? { permissionPolicy: parent.permissionPolicy } : {}),
           });
         } catch (error) {
           void finish('failed', (error as Error).message);
@@ -312,6 +317,12 @@ export class DelegationManager {
  * Headless children cannot prompt: the interactive default (undefined/auto) becomes `acceptEdits`
  * so edits in the worktree work and unapproved tools are denied. Bypass only if the parent uses it.
  */
-export function headlessClaudeMode(parent: ClaudePermissionMode | undefined): ClaudePermissionMode | 'acceptEdits' {
+export function headlessClaudeMode(
+  parent: ClaudePermissionMode | undefined,
+  policy?: PermissionPolicy,
+): ClaudePermissionMode | 'acceptEdits' {
+  // Headless Claude children run without helm-mcp, so a strict parent policy cannot be enforced
+  // per tool: fall back to read-only plan mode instead of silently loosening it.
+  if (policy?.preset === 'strict') return 'plan';
   return parent === 'bypassPermissions' || parent === 'plan' ? parent : 'acceptEdits';
 }
