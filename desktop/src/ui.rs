@@ -958,97 +958,104 @@ fn draw_sidebar(app: &mut HelmApp, ui: &mut Ui) {
 
     ui.add_space(10.0);
 
-    // Prominent "New chat" button (n / Ctrl+N).
-    let new_btn = ui.add_sized(
-        vec2(ui.available_width(), 32.0),
-        egui::Button::new(
-            RichText::new("+ New chat")
-                .size(13.0)
-                .strong()
-                .color(theme::BG_BASE),
-        )
-        .fill(theme::ACCENT)
-        .corner_radius(CornerRadius::same(theme::RADIUS_LG)),
-    );
-    if new_btn.hovered() {
-        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-    }
-    if new_btn.on_hover_text("New chat (n / Ctrl+N)").clicked() {
-        app.go_home();
-    }
-    ui.add_space(8.0);
-
     // Helm APK-style rounded-2xl Search Input
     let search_id = ui.make_persistent_id("sidebar_search_input");
     let search_focused = ui.memory(|m| m.has_focus(search_id));
-    egui::Frame::new()
-        .fill(theme::BG_SURFACE)
-        .stroke(Stroke::new(
-            1.0_f32,
-            if search_focused {
-                theme::ACCENT
-            } else {
-                theme::BORDER
-            },
-        ))
-        .corner_radius(CornerRadius::same(theme::RADIUS_LG))
-        .inner_margin(Margin::symmetric(10, 6))
-        .show(ui, |ui| {
-            let row_h = (ui.text_style_height(&egui::TextStyle::Body) + 4.0).max(22.0);
-            ui.allocate_ui_with_layout(
-                vec2(ui.available_width(), row_h),
-                Layout::left_to_right(Align::Center),
-                |ui| {
-                    ui.spacing_mut().item_spacing.x = 7.0;
-                    icons::draw_icon(ui, 13.0, theme::TEXT_DIM, icons::paint_search);
-                    let has_clear = !app.sidebar_search.is_empty();
-                    // Reserve exactly the clear button + its spacing, otherwise the
-                    // row overflows and the resizable SidePanel grows every frame.
-                    let clear_w = if has_clear {
-                        18.0 + ui.spacing().item_spacing.x
+    // Search bar with a round "New chat" button (n / Ctrl+N) of the same height on its right.
+    let row_h = (ui.text_style_height(&egui::TextStyle::Body) + 4.0).max(22.0);
+    // Inner row + vertical margins (6 + 6) + stroke (1 + 1).
+    let bar_h = row_h + 14.0;
+    let gap = 8.0;
+    let search_w = (ui.available_width() - bar_h - gap).max(60.0);
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = gap;
+        ui.allocate_ui_with_layout(vec2(search_w, bar_h), Layout::top_down(Align::Min), |ui| {
+            egui::Frame::new()
+                .fill(theme::BG_SURFACE)
+                .stroke(Stroke::new(
+                    1.0_f32,
+                    if search_focused {
+                        theme::ACCENT
                     } else {
-                        0.0
-                    };
-                    let w = (ui.available_width() - clear_w).max(40.0);
-                    let resp = ui.add_sized(
-                        vec2(w, row_h),
-                        TextEdit::singleline(&mut app.sidebar_search)
-                            .id(search_id)
-                            .frame(false)
-                            .vertical_align(Align::Center)
-                            .hint_text(
-                                RichText::new("Search chats or projects...").color(theme::TEXT_DIM),
-                            ),
+                        theme::BORDER
+                    },
+                ))
+                .corner_radius(CornerRadius::same(theme::RADIUS_LG))
+                .inner_margin(Margin::symmetric(10, 6))
+                .show(ui, |ui| {
+                    ui.allocate_ui_with_layout(
+                        vec2(ui.available_width(), row_h),
+                        Layout::left_to_right(Align::Center),
+                        |ui| {
+                            ui.spacing_mut().item_spacing.x = 7.0;
+                            icons::draw_icon(ui, 13.0, theme::TEXT_DIM, icons::paint_search);
+                            let has_clear = !app.sidebar_search.is_empty();
+                            // Reserve exactly the clear button + its spacing, otherwise the
+                            // row overflows and the resizable SidePanel grows every frame.
+                            let clear_w = if has_clear {
+                                18.0 + ui.spacing().item_spacing.x
+                            } else {
+                                0.0
+                            };
+                            let w = (ui.available_width() - clear_w).max(40.0);
+                            let resp = ui.add_sized(
+                                vec2(w, row_h),
+                                TextEdit::singleline(&mut app.sidebar_search)
+                                    .id(search_id)
+                                    .frame(false)
+                                    .vertical_align(Align::Center)
+                                    .hint_text(
+                                        RichText::new("Search chats or projects...")
+                                            .color(theme::TEXT_DIM),
+                                    ),
+                            );
+                            if app.focus_sidebar_search {
+                                resp.request_focus();
+                                app.focus_sidebar_search = false;
+                            }
+                            if resp.changed() {
+                                app.selected_conv_idx = 0;
+                            }
+                            if resp.has_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+                                resp.surrender_focus();
+                                app.focus = Focus::Sidebar;
+                            }
+                            if has_clear
+                                && icons::icon_button(
+                                    ui,
+                                    18.0,
+                                    theme::BG_ELEVATED,
+                                    "Clear",
+                                    icons::paint_close,
+                                    theme::TEXT_DIM,
+                                    theme::TEXT_PRIMARY,
+                                )
+                                .clicked()
+                            {
+                                app.sidebar_search.clear();
+                                app.selected_conv_idx = 0;
+                            }
+                        },
                     );
-                    if app.focus_sidebar_search {
-                        resp.request_focus();
-                        app.focus_sidebar_search = false;
-                    }
-                    if resp.changed() {
-                        app.selected_conv_idx = 0;
-                    }
-                    if resp.has_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
-                        resp.surrender_focus();
-                        app.focus = Focus::Sidebar;
-                    }
-                    if has_clear
-                        && icons::icon_button(
-                            ui,
-                            18.0,
-                            theme::BG_ELEVATED,
-                            "Clear",
-                            icons::paint_close,
-                            theme::TEXT_DIM,
-                            theme::TEXT_PRIMARY,
-                        )
-                        .clicked()
-                    {
-                        app.sidebar_search.clear();
-                        app.selected_conv_idx = 0;
-                    }
-                },
-            );
+                });
         });
+        let (rect, new_btn) = ui.allocate_exact_size(Vec2::splat(bar_h), Sense::click());
+        if ui.is_rect_visible(rect) {
+            let fill = if new_btn.hovered() {
+                theme::ACCENT_HOVER
+            } else {
+                theme::ACCENT
+            };
+            ui.painter().circle_filled(rect.center(), bar_h * 0.5, fill);
+            icons::paint_plus(ui.painter(), rect.shrink(bar_h * 0.3), theme::BG_BASE);
+        }
+        if new_btn.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        if new_btn.on_hover_text("New chat (n / Ctrl+N)").clicked() {
+            app.go_home();
+        }
+    });
 
     ui.add_space(8.0);
 
@@ -3935,54 +3942,101 @@ fn slash_popup(
             input_rect.top() - 14.0,
         ))
         .show(ctx, |ui| {
+            let label_font = egui::FontId::monospace(13.0);
+            let desc_font = egui::FontId::proportional(12.0);
+            // Commands sit in a fixed column so descriptions line up.
+            let label_col = ctx.fonts(|f| {
+                slash
+                    .entries
+                    .iter()
+                    .map(|e| {
+                        f.layout_no_wrap(e.label.clone(), label_font.clone(), theme::TEXT_PRIMARY)
+                            .size()
+                            .x
+                    })
+                    .fold(0.0_f32, f32::max)
+            });
+            let label_col = (label_col + 20.0).min(width * 0.45);
             egui::Frame::new()
-                .fill(theme::BG_ELEVATED)
+                .fill(theme::BG_SURFACE)
                 .stroke(Stroke::new(1.0_f32, theme::BORDER_STRONG))
-                .corner_radius(CornerRadius::same(theme::RADIUS_MD))
-                .inner_margin(Margin::symmetric(6, 6))
+                .corner_radius(CornerRadius::same(theme::RADIUS_BOX))
+                .shadow(theme::modal_shadow())
+                .inner_margin(Margin::same(6))
                 .show(ui, |ui| {
                     ui.set_width(width);
+                    ui.spacing_mut().item_spacing.y = 2.0;
                     ScrollArea::vertical()
                         .id_salt("helm_slash_scroll")
-                        .max_height(240.0)
+                        .max_height(280.0)
                         .auto_shrink([false, true])
                         .show(ui, |ui| {
                             for (i, e) in slash.entries.iter().enumerate() {
                                 let sel = i == slash.selected;
                                 let (rect, resp) = ui.allocate_exact_size(
-                                    vec2(ui.available_width(), 24.0),
+                                    vec2(ui.available_width(), 30.0),
                                     Sense::click(),
                                 );
                                 if sel || resp.hovered() {
                                     ui.painter().rect_filled(
                                         rect,
-                                        CornerRadius::same(theme::RADIUS_SM),
-                                        theme::BG_SUBTLE,
+                                        CornerRadius::same(8),
+                                        if sel {
+                                            theme::BG_ELEVATED
+                                        } else {
+                                            theme::BG_SUBTLE
+                                        },
                                     );
                                 }
                                 if sel {
                                     ui.scroll_to_rect(rect, None);
                                 }
-                                let font = egui::FontId::proportional(13.0);
-                                let label_w = ui
-                                    .painter()
-                                    .text(
-                                        rect.left_center() + vec2(8.0, 0.0),
-                                        egui::Align2::LEFT_CENTER,
-                                        &e.label,
-                                        font.clone(),
+                                if resp.hovered() {
+                                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                                }
+                                let painter = ui.painter().with_clip_rect(rect);
+                                let pad = 10.0;
+                                let label_job = egui::text::LayoutJob {
+                                    wrap: egui::text::TextWrapping::truncate_at_width(
+                                        label_col - pad - 8.0,
+                                    ),
+                                    ..egui::text::LayoutJob::simple_singleline(
+                                        e.label.clone(),
+                                        label_font.clone(),
                                         if sel {
-                                            theme::ACCENT
-                                        } else {
                                             theme::TEXT_PRIMARY
+                                        } else {
+                                            theme::TEXT_BODY
                                         },
                                     )
-                                    .width();
-                                ui.painter().with_clip_rect(rect).text(
-                                    rect.left_center() + vec2(18.0 + label_w, 0.0),
-                                    egui::Align2::LEFT_CENTER,
-                                    e.description,
-                                    egui::FontId::proportional(11.5),
+                                };
+                                let galley = ui.fonts(|f| f.layout_job(label_job));
+                                painter.galley(
+                                    pos2(
+                                        rect.left() + pad,
+                                        rect.center().y - galley.size().y * 0.5,
+                                    ),
+                                    galley,
+                                    theme::TEXT_BODY,
+                                );
+                                let desc_x = rect.left() + label_col;
+                                let desc_w = (rect.right() - pad - desc_x).max(0.0);
+                                let desc_job = egui::text::LayoutJob {
+                                    wrap: egui::text::TextWrapping::truncate_at_width(desc_w),
+                                    ..egui::text::LayoutJob::simple_singleline(
+                                        e.description.to_owned(),
+                                        desc_font.clone(),
+                                        if sel {
+                                            theme::TEXT_MUTED
+                                        } else {
+                                            theme::TEXT_DIM
+                                        },
+                                    )
+                                };
+                                let galley = ui.fonts(|f| f.layout_job(desc_job));
+                                painter.galley(
+                                    pos2(desc_x, rect.center().y - galley.size().y * 0.5),
+                                    galley,
                                     theme::TEXT_DIM,
                                 );
                                 if resp.clicked() {
