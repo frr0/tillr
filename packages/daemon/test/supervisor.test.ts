@@ -136,8 +136,12 @@ describe('Supervisor', () => {
     const controller = new AbortController();
     try {
       const check = runVerificationCommand(`sleep 30 & echo $! > '${pidFile}'; wait`, root, controller.signal);
-      await new Promise((resolve) => setTimeout(resolve, 150));
-      const childPid = Number(await fs.readFile(pidFile, 'utf8'));
+      let childPid = 0;
+      for (let i = 0; i < 100 && !childPid; i++) {
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        childPid = Number(await fs.readFile(pidFile, 'utf8').catch(() => '')) || 0;
+      }
+      expect(childPid).toBeGreaterThan(0);
       controller.abort();
       expect(await check).toMatchObject({ exitCode: 130 });
       await new Promise((resolve) => setTimeout(resolve, 50));
