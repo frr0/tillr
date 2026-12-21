@@ -4,6 +4,7 @@ import { ensureGeneralDir } from './projects.js';
 import { AgyAdapter } from './adapters/agyAdapter.js';
 import { ClaudeAdapter } from './adapters/claudeAdapter.js';
 import { CodexAdapter } from './adapters/codexAdapter.js';
+import { NativeAdapter } from './native/nativeAdapter.js';
 import { OpencodeAdapter } from './adapters/opencodeAdapter.js';
 import { createDefaultModelFetchers, ModelService } from './models.js';
 import { buildProviderEnv } from './providerKeys.js';
@@ -27,8 +28,12 @@ async function main() {
     console.warn('General folder unavailable:', (err as Error).message);
     config.generalDir = undefined;
   }
+  let nativeAdapter: NativeAdapter | undefined;
   const modelService = new ModelService(
-    createDefaultModelFetchers((agent) => buildProviderEnv(agent, config)),
+    createDefaultModelFetchers(
+      (agent) => buildProviderEnv(agent, config),
+      async () => (nativeAdapter ? nativeAdapter.listModels() : []),
+    ),
   );
   const harnessLog = new HarnessEventLog();
   const checkpoints = new CheckpointStore();
@@ -59,6 +64,10 @@ async function main() {
       () => buildProviderEnv('opencode', config),
     ),
     codex: new CodexAdapter(() => buildProviderEnv('codex', config)),
+    native: (nativeAdapter = new NativeAdapter(
+      () => config,
+      () => helmMcp,
+    )),
   };
   sessionManager = new SessionManager(adapters, {
     projectsRoot: config.projectsRoot,

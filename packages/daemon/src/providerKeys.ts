@@ -7,6 +7,7 @@ export const PROVIDER_KEY_ENV_VARS: Record<AgentType, string> = {
   claude: 'ANTHROPIC_API_KEY',
   opencode: 'OPENCODE_API_KEY',
   codex: 'OPENAI_API_KEY',
+  native: 'SHELLGUI_NATIVE_API_KEY',
 };
 
 const CONTROL_CHAR_RE = /[\r\n\0]/;

@@ -1,6 +1,6 @@
 import type { AgentType } from '@shellgui/shared';
 
-export const AGENT_TYPES: readonly AgentType[] = ['agy', 'claude', 'opencode', 'codex'];
+export const AGENT_TYPES: readonly AgentType[] = ['agy', 'claude', 'opencode', 'codex', 'native'];
 
 export function isAgentType(value: unknown): value is AgentType {
   return typeof value === 'string' && (AGENT_TYPES as readonly string[]).includes(value);

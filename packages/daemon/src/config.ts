@@ -4,8 +4,8 @@ import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import type { AgentType, PermissionPolicy } from '@shellgui/shared';
-import { DEFAULT_PERMISSION_POLICY } from '@shellgui/shared';
+import type { AgentType, NativeBillingMode, PermissionPolicy } from '@shellgui/shared';
+import { DEFAULT_PERMISSION_POLICY, NATIVE_BILLING_MODES } from '@shellgui/shared';
 import { isAgentType } from './agents.js';
 
 export interface DaemonConfig {
@@ -22,6 +22,19 @@ export interface DaemonConfig {
   /** Optional per-provider API keys injected into spawned agent processes. */
   providerKeys?: Partial<Record<AgentType, string>>;
   permissions?: PermissionPolicy;
+  /** Native agent loop settings. The API key lives in `providerKeys.native` (or SHELLGUI_NATIVE_API_KEY / OPENAI_API_KEY). */
+  native?: NativeConfig;
+}
+
+export interface NativeConfig {
+  /** Default billing mode for new native sessions (default `api-key`). */
+  billingMode?: NativeBillingMode;
+  /** OpenAI-compatible endpoint for `api-key` mode (default https://api.openai.com/v1). */
+  baseUrl?: string;
+  model?: string;
+  /** Local endpoint for `local` mode, e.g. Ollama/vLLM (default http://localhost:11434/v1). */
+  localBaseUrl?: string;
+  localModel?: string;
 }
 
 export interface LoadConfigOptions {
@@ -109,6 +122,24 @@ function readProviderKeys(raw: unknown): Partial<Record<AgentType, string>> | un
   return Object.keys(out).length > 0 ? out : undefined;
 }
 
+export function readNativeConfig(raw: unknown): NativeConfig | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const r = raw as Record<string, unknown>;
+  const str = (v: unknown): string | undefined =>
+    typeof v === 'string' && v.trim() && !/[\r\n\0]/.test(v) ? v.trim() : undefined;
+  const mode = (NATIVE_BILLING_MODES as readonly unknown[]).includes(r.billingMode)
+    ? (r.billingMode as NativeBillingMode)
+    : undefined;
+  const out: NativeConfig = {
+    ...(mode ? { billingMode: mode } : {}),
+    ...(str(r.baseUrl) ? { baseUrl: str(r.baseUrl) } : {}),
+    ...(str(r.model) ? { model: str(r.model) } : {}),
+    ...(str(r.localBaseUrl) ? { localBaseUrl: str(r.localBaseUrl) } : {}),
+    ...(str(r.localModel) ? { localModel: str(r.localModel) } : {}),
+  };
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
 /** Persists daemon config atomically with owner-only permissions (0700 dir, 0600 file). */
 export function saveConfigAtomic(configPath: string, config: DaemonConfig): void {
   const dir = path.dirname(configPath);
@@ -145,6 +176,7 @@ export async function loadOrCreateConfigWithStatus(
       typeof parsed.projectsRoot === 'string'
     ) {
       const providerKeys = readProviderKeys(parsed.providerKeys);
+      const native = readNativeConfig(parsed.native);
       return {
         config: {
           host: parsed.host,
@@ -156,6 +188,7 @@ export async function loadOrCreateConfigWithStatus(
             : {}),
           ...readObsidianConfigOverrides(parsed),
           ...(providerKeys ? { providerKeys } : {}),
+          ...(native ? { native } : {}),
           permissions: readPermissions(parsed.permissions),
         },
         created: false,

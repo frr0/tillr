@@ -228,12 +228,18 @@ export type ModelFetchers = Record<AgentType, () => Promise<ModelsResponse>>;
 
 export function createDefaultModelFetchers(
   getEnv: EnvForAgent = defaultEnvForAgent,
+  /** Model ids of the native agent's provider (provider listing, else the configured model). */
+  nativeModels: () => Promise<string[]> = async () => [],
 ): ModelFetchers {
   return {
     agy: () => fetchAgyModels(getEnv),
     claude: () => fetchClaudeModels(getEnv),
     opencode: () => fetchOpencodeModels(getEnv),
     codex: fetchCodexModels,
+    native: async () => ({
+      agent: 'native',
+      models: (await nativeModels()).map((id) => ({ value: id, label: id, group: 'Native' })),
+    }),
   };
 }
 

@@ -33,6 +33,7 @@ import type {
   UpdateSessionRequest,
   SessionSupervisorSettings,
 } from '@shellgui/shared';
+import { NATIVE_BILLING_MODES } from '@shellgui/shared';
 import { defaultConfigPath, saveConfigAtomic, type DaemonConfig } from './config.js';
 import { isAllowedOrigin, TicketStore, verifyBearerToken } from './auth.js';
 import { isValidExtensionId, listExtensions, toggleExtension } from './extensions.js';
@@ -859,6 +860,12 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
     }
     if (body.safeMode !== undefined && typeof body.safeMode !== 'boolean') {
       return reply.code(400).send({ error: 'Invalid safeMode' });
+    }
+    if (
+      body.billingMode !== undefined &&
+      (!NATIVE_BILLING_MODES.includes(body.billingMode) || body.agent !== 'native')
+    ) {
+      return reply.code(400).send({ error: 'Invalid billingMode (native agent only: api-key | local)' });
     }
     if (body.chrome !== undefined && typeof body.chrome !== 'boolean') {
       return reply.code(400).send({ error: 'Invalid chrome setting' });

@@ -37,6 +37,13 @@ export const AGENT_META: Record<AgentType, AgentMeta> = {
     chipActive: 'bg-[#10A37F]/20 text-[#10A37F] ring-1 ring-[#10A37F]/50',
     buttonActive: 'bg-[#10A37F]/15 border-[#10A37F]/60 text-[#10A37F]',
   },
+  // Placeholder metadata: native is not selectable in the UI yet (AGENT_ORDER omits it).
+  native: {
+    label: 'Native',
+    text: 'text-violet-300',
+    chipActive: 'bg-violet-500/20 text-violet-300 ring-1 ring-violet-400/50',
+    buttonActive: 'bg-violet-500/15 border-violet-400/60 text-violet-300',
+  },
 };
 
 /** Subscription backing each harness, shown when continuing a chat with another one. */
@@ -45,6 +52,7 @@ export const AGENT_SUBSCRIPTION: Record<AgentType, string> = {
   claude: 'Claude subscription · Claude Code',
   opencode: 'OpenCode free · GitHub Copilot',
   codex: 'ChatGPT / OpenAI',
+  native: 'API key or local model',
 };
 
 /** Metadata for an agent; unknown values fall back to Claude (legacy data). */

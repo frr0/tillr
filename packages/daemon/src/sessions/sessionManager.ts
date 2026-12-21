@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import path from 'node:path';
 import type {
   AgentType,
+  NativeBillingMode,
   CheckpointListItem,
   ClaudePermissionMode,
   CreateSessionRequest,
@@ -75,6 +76,7 @@ interface ManagedSession {
   effort?: EffortLevel;
   disableSkills: boolean;
   safeMode: boolean;
+  billingMode?: NativeBillingMode;
   enabledMcps?: string[];
   status: 'running' | 'idle';
   rewinding: boolean;
@@ -398,6 +400,7 @@ export class SessionManager {
             effort: existing.effort,
             disableSkills: existing.disableSkills,
             safeMode: existing.safeMode,
+            billingMode: existing.billingMode,
             enabledMcps: existing.enabledMcps,
             worktreePath: existing.worktreePath,
             worktreeBranch: existing.worktreeBranch,
@@ -447,6 +450,7 @@ export class SessionManager {
       effort: req.effort,
       disableSkills: Boolean(req.disableSkills),
       safeMode: Boolean(req.safeMode),
+      ...(req.agent === 'native' && req.billingMode ? { billingMode: req.billingMode } : {}),
       enabledMcps: req.enabledMcps ? [...req.enabledMcps] : undefined,
       status: 'idle',
       rewinding: false,
@@ -486,6 +490,7 @@ export class SessionManager {
       effort: session.effort,
       disableSkills: session.disableSkills,
       safeMode: session.safeMode,
+      billingMode: session.billingMode,
       enabledMcps: session.enabledMcps,
       worktreePath: session.worktreePath,
       worktreeBranch: session.worktreeBranch,
@@ -532,8 +537,9 @@ export class SessionManager {
       disableSkills: session.disableSkills,
       safeMode: session.safeMode,
       enabledMcps: session.enabledMcps,
+      billingMode: session.billingMode,
       helmMcp:
-        ['claude', 'codex', 'opencode', 'agy'].includes(session.agent) && this.helmMcp
+        ['claude', 'codex', 'opencode', 'agy', 'native'].includes(session.agent) && this.helmMcp
           ? (() => {
               const registration = this.helmMcp.registerSession(
                 session.sessionId,
