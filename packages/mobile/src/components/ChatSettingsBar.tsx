@@ -5,12 +5,14 @@ import type {
   EffortLevel,
   ExtensionsResponse,
   ModelsResponse,
+  NativeBillingMode,
   SessionSupervisorSettings,
   UpdateSessionRequest,
 } from '@shellgui/shared';
 import { Check, ChevronDown, Folder, SlidersHorizontal, Terminal } from 'lucide-react';
 import type { ShellGuiClient } from '../api/client';
 import { agentMeta } from '../agents';
+import { nativeBillingLabel } from '../nativeBilling';
 import { AgentIcon } from './AgentIcon';
 import { cycleEffort, effortsFor } from '../effort';
 import { BottomSheet } from './BottomSheet';
@@ -51,6 +53,8 @@ interface ChatSettingsBarProps {
   initialEnabledMcps?: string[];
   /** Supervisor settings of the session; fetched on mount when absent. */
   initialSupervisor?: SessionSupervisorSettings;
+  /** Native only: billing mode fixed at session creation. */
+  initialBillingMode?: NativeBillingMode;
   /** Project folder whose verification checks apply. */
   projectPath?: string;
   /** Latest supervisor state, shown on the Verify chip. */
@@ -75,6 +79,7 @@ export function ChatSettingsBar({
   initialSafeMode = false,
   initialEnabledMcps,
   initialSupervisor,
+  initialBillingMode,
   projectPath,
   liveVerification = null,
   disabled,
@@ -159,12 +164,17 @@ export function ChatSettingsBar({
     setSheetError(null);
   };
 
+  const listModels = () =>
+    initialBillingMode
+      ? client.listModels(agent, { billingMode: initialBillingMode })
+      : client.listModels(agent);
+
   const openModels = async () => {
     setActiveSheet('models');
     setListError(null);
     setSheetError(null);
     try {
-      setAvailable(await client.listModels(agent));
+      setAvailable(await listModels());
     } catch (err) {
       setListError((err as Error).message || 'Failed to load models');
     }
@@ -223,8 +233,9 @@ export function ChatSettingsBar({
   };
 
   const isOpencode = agent === 'opencode';
-  // OpenCode has no effort levels, safe mode or Chrome.
-  const efforts = isOpencode ? [] : effortsFor(available?.models, model);
+  const isNative = agent === 'native';
+  // OpenCode and Native have no effort levels; OpenCode also has no safe mode or Chrome.
+  const efforts = isOpencode || isNative ? [] : effortsFor(available?.models, model);
 
   const changeEffort = async () => {
     let levels = efforts;
@@ -233,7 +244,7 @@ export function ChatSettingsBar({
       setSaving(true);
       setSheetError(null);
       try {
-        const list = await client.listModels(agent);
+        const list = await listModels();
         setAvailable(list);
         levels = effortsFor(list.models, model);
       } catch (err) {
@@ -260,6 +271,12 @@ export function ChatSettingsBar({
         next === 'full'
           ? { disableSkills: false, enabledMcps: null }
           : { disableSkills: true, enabledMcps: [] },
+      );
+    } else if (isNative) {
+      void save(
+        next === 'full'
+          ? { disableSkills: false, safeMode: false, enabledMcps: null }
+          : { disableSkills: true, safeMode: false, enabledMcps: [] },
       );
     } else if (next === 'full') {
       void save({ effort: null, disableSkills: false, safeMode: false, enabledMcps: null });
@@ -311,7 +328,7 @@ export function ChatSettingsBar({
   const groups = [...new Set(available?.models.map((m) => m.group))];
 
   const overrideCount =
-    (!isOpencode && effort ? 1 : 0) +
+    (!isOpencode && !isNative && effort ? 1 : 0) +
     (disableSkills ? 1 : 0) +
     (!isOpencode && safeMode ? 1 : 0) +
     (enabledMcps !== undefined ? 1 : 0) +
@@ -342,6 +359,17 @@ export function ChatSettingsBar({
       >
         <AgentIcon agent={agent} className={`w-3.5 h-3.5 ${agentMeta(agent).text}`} />
       </span>
+
+      {isNative && (
+        <span
+          role="img"
+          aria-label={`Billing: ${nativeBillingLabel(initialBillingMode)}`}
+          title="Billing mode is fixed at creation"
+          className="h-9 shrink-0 inline-flex items-center rounded-full px-2 text-[11px] font-medium text-zinc-300 bg-white/[0.06]"
+        >
+          {nativeBillingLabel(initialBillingMode)}
+        </span>
+      )}
 
       <button
         type="button"
@@ -385,7 +413,7 @@ export function ChatSettingsBar({
           )}
         </button>
 
-        {onSelectCommand && (
+        {onSelectCommand && !isNative && (
           <button
             type="button"
             onClick={() => {
@@ -527,7 +555,7 @@ export function ChatSettingsBar({
         }
       />
 
-      {onSelectCommand && (
+      {onSelectCommand && !isNative && (
         <CommandsSheet
           open={activeSheet === 'commands'}
           onClose={closeSheet}

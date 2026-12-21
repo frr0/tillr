@@ -20,6 +20,8 @@ interface ComposerProps {
   onDraftChange?: (draft: ComposerDraft) => void;
   running: boolean;
   disabled?: boolean;
+  /** Disables sending/queueing while still allowing typing and attachments. */
+  sendDisabled?: boolean;
   queuedMessages?: QueuedComposerMessage[];
   draftInsert?: { text: string; seq: number } | null;
   onSend: (text: string, images?: ImageAttachment[]) => void;
@@ -79,6 +81,7 @@ async function fileToAttachment(file: File): Promise<ImageAttachment> {
 export function Composer({
   running,
   disabled,
+  sendDisabled = false,
   queuedMessages = [],
   draftInsert = null,
   initialDraft,
@@ -134,7 +137,7 @@ export function Composer({
     el.setSelectionRange(el.value.length, el.value.length);
   }, [text]);
 
-  const canSend = (text.trim().length > 0 || images.length > 0) && !disabled;
+  const canSend = (text.trim().length > 0 || images.length > 0) && !disabled && !sendDisabled;
 
   const clearDraft = () => {
     setText('');

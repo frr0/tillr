@@ -7,6 +7,7 @@ import type {
   CreateSessionRequest,
   EffortLevel,
   ImageAttachment,
+  NativeBillingMode,
   NotificationItem,
   ProjectInfo,
   QueuedMessage,
@@ -52,6 +53,7 @@ interface ActiveChat {
   effort?: EffortLevel;
   disableSkills?: boolean;
   safeMode?: boolean;
+  billingMode?: NativeBillingMode;
   enabledMcps?: string[];
   supervisor?: SessionSupervisorSettings;
   worktreeBranch?: string;
@@ -262,6 +264,7 @@ export function App() {
             effort: session.effort,
             disableSkills: session.disableSkills,
             safeMode: session.safeMode,
+            billingMode: session.billingMode,
             enabledMcps: session.enabledMcps,
             supervisor: session.supervisor,
             worktreeBranch: session.worktreeBranch,
@@ -397,6 +400,7 @@ export function App() {
         effort: created.effort,
         disableSkills: created.disableSkills,
         safeMode: created.safeMode,
+        billingMode: created.billingMode,
         enabledMcps: created.enabledMcps,
         supervisor: created.supervisor,
         worktreeBranch: created.worktreeBranch,
@@ -429,6 +433,7 @@ export function App() {
       effort: created.effort,
       disableSkills: created.disableSkills,
       safeMode: created.safeMode,
+      billingMode: created.billingMode,
       enabledMcps: created.enabledMcps,
       supervisor: created.supervisor,
       worktreeBranch: created.worktreeBranch,
@@ -456,6 +461,7 @@ export function App() {
         effort: created.effort,
         disableSkills: created.disableSkills,
         safeMode: created.safeMode,
+        billingMode: created.billingMode,
         enabledMcps: created.enabledMcps,
         supervisor: created.supervisor,
         worktreeBranch: created.worktreeBranch,
@@ -502,6 +508,7 @@ export function App() {
       effort: session.effort,
       disableSkills: session.disableSkills,
       safeMode: session.safeMode,
+      billingMode: session.billingMode,
       enabledMcps: session.enabledMcps,
       supervisor: session.supervisor,
       worktreeBranch: session.worktreeBranch ?? chat.worktreeBranch,
@@ -538,6 +545,7 @@ export function App() {
         effort: session.effort,
         disableSkills: session.disableSkills,
         safeMode: session.safeMode,
+        billingMode: session.billingMode,
         enabledMcps: session.enabledMcps,
         supervisor: session.supervisor,
         worktreeBranch: session.worktreeBranch,
@@ -602,6 +610,7 @@ export function App() {
           initialEffort={activeChat.effort}
           initialDisableSkills={activeChat.disableSkills}
           initialSafeMode={activeChat.safeMode}
+          initialBillingMode={activeChat.billingMode}
           initialEnabledMcps={activeChat.enabledMcps}
           initialSupervisor={activeChat.supervisor}
           worktreeBranch={activeChat.worktreeBranch}
@@ -637,7 +646,9 @@ export function App() {
           onOpenSettings={() => setShowSetup(true)}
           onStartChat={handleCreateSession}
           onCreateProject={handleCreateProject}
-          onListModels={(agent) => client.listModels(agent)}
+          onListModels={(agent, opts) => client.listModels(agent, opts)}
+          onGetNativeConfig={() => client.getNativeConfig()}
+          onGetProviderKeys={() => client.getProviderKeys()}
           onGetExtensions={(agent) => client.getExtensions(agent)}
           onToggleExtension={(req) => client.toggleExtension(req)}
           verifyApi={{

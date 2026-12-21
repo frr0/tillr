@@ -5,7 +5,10 @@ import type {
   CreateSessionRequest,
   ExtensionsResponse,
   ModelsResponse,
+  NativeBillingMode,
+  NativeConfigInfo,
   ProjectInfo,
+  ProviderKeysResponse,
   QuotaResponse,
   ToggleExtensionRequest,
 } from '@shellgui/shared';
@@ -31,7 +34,12 @@ interface SessionsScreenProps {
   onOpenConversation: (conv: ConversationSummary) => void;
   onCreateSession: (req: CreateSessionRequest) => void;
   onCreateProject?: (name: string) => Promise<ProjectInfo>;
-  onListModels?: (agent: AgentType) => Promise<ModelsResponse>;
+  onListModels?: (
+    agent: AgentType,
+    opts?: { billingMode?: NativeBillingMode },
+  ) => Promise<ModelsResponse>;
+  onGetNativeConfig?: () => Promise<NativeConfigInfo>;
+  onGetProviderKeys?: () => Promise<ProviderKeysResponse>;
   onGetExtensions?: (agent: AgentType) => Promise<ExtensionsResponse>;
   onToggleExtension?: (req: ToggleExtensionRequest) => Promise<ExtensionsResponse>;
   onOpenSettings: () => void;
@@ -71,6 +79,8 @@ export function SessionsScreen({
   onCreateSession,
   onCreateProject,
   onListModels,
+  onGetNativeConfig,
+  onGetProviderKeys,
   onGetExtensions,
   onToggleExtension,
   onOpenSettings,
@@ -370,6 +380,8 @@ export function SessionsScreen({
           onClose={() => setShowNewSheet(false)}
           onCreateProject={onCreateProject}
           onListModels={onListModels}
+          onGetNativeConfig={onGetNativeConfig}
+          onGetProviderKeys={onGetProviderKeys}
           onGetExtensions={onGetExtensions}
           onToggleExtension={onToggleExtension}
           onCreate={(req) => {

@@ -2,6 +2,7 @@ import { afterEach, describe, it, expect, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type {
   ModelsResponse,
+  NativeConfigInfo,
   ProviderKeyInfo,
   QuotaResponse,
   SystemMetricsResponse,
@@ -65,6 +66,10 @@ const sampleModels: Record<string, ModelsResponse> = {
     agent: 'codex',
     models: [{ value: 'gpt-5-codex', label: 'GPT-5 Codex', group: 'Codex' }],
   },
+  native: {
+    agent: 'native',
+    models: [{ value: 'gpt-4o', label: 'GPT-4o', group: 'Native' }],
+  },
 };
 
 function makeInitialKeys(): ProviderKeyInfo[] {
@@ -79,11 +84,21 @@ function makeInitialKeys(): ProviderKeyInfo[] {
     },
     { agent: 'opencode', envVar: 'OPENCODE_API_KEY', configured: false, source: 'none' },
     { agent: 'codex', envVar: 'OPENAI_API_KEY', configured: false, source: 'none' },
+    {
+      agent: 'native',
+      envVar: 'SHELLGUI_NATIVE_API_KEY',
+      configured: false,
+      source: 'none',
+    },
   ];
 }
 
-function stubConnectedFetch(initialKeys: ProviderKeyInfo[] = makeInitialKeys()) {
+function stubConnectedFetch(
+  initialKeys: ProviderKeyInfo[] = makeInitialKeys(),
+  initialNativeConfig: NativeConfigInfo = { billingMode: 'api-key' },
+) {
   let keys = initialKeys.map((k) => ({ ...k }));
+  let nativeConfig: NativeConfigInfo = { ...initialNativeConfig };
   const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
     if (url.endsWith('/api/health')) {
@@ -106,6 +121,31 @@ function stubConnectedFetch(initialKeys: ProviderKeyInfo[] = makeInitialKeys()) 
     }
     if (url.endsWith('/api/providers/keys') && (!init?.method || init.method === 'GET')) {
       return new Response(JSON.stringify({ keys }), { status: 200 });
+    }
+    if (url.endsWith('/api/native/config') && (!init?.method || init.method === 'GET')) {
+      return new Response(JSON.stringify(nativeConfig), { status: 200 });
+    }
+    if (url.endsWith('/api/native/config') && init?.method === 'PUT') {
+      const body = JSON.parse(String(init.body)) as Partial<NativeConfigInfo> & {
+        baseUrl?: string | null;
+        model?: string | null;
+        localBaseUrl?: string | null;
+        localModel?: string | null;
+      };
+      const next: NativeConfigInfo = {
+        billingMode: body.billingMode ?? nativeConfig.billingMode,
+      };
+      for (const key of ['baseUrl', 'model', 'localBaseUrl', 'localModel'] as const) {
+        const value = body[key];
+        if (value === undefined || value === null) {
+          if (value === null) delete next[key];
+          else if (nativeConfig[key] !== undefined) next[key] = nativeConfig[key];
+        } else {
+          next[key] = value;
+        }
+      }
+      nativeConfig = next;
+      return new Response(JSON.stringify(nativeConfig), { status: 200 });
     }
     const keyPutMatch = /\/api\/providers\/keys\/([^/?]+)$/.exec(url);
     if (keyPutMatch && init?.method === 'PUT') {
@@ -396,6 +436,97 @@ describe('SetupScreen', () => {
     await waitFor(() => {
       expect(card).toHaveTextContent('0.3 €/kWh');
     });
+  });
+
+  it('edits Native billing, endpoints and models, clears empty fields, refreshes models, and keeps the key masked', async () => {
+    const fetchMock = stubConnectedFetch(makeInitialKeys(), {
+      billingMode: 'local',
+      baseUrl: 'https://api.example.test/v1',
+      model: 'gpt-custom',
+      localBaseUrl: 'http://localhost:11434/v1',
+      localModel: 'qwen3:14b',
+    });
+
+    render(
+      <SetupScreen initialConfig={connectedConfig} onConnected={() => {}} onClose={() => {}} />,
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Modelli' }));
+    const card = await screen.findByTestId('provider-card-native');
+
+    await waitFor(() =>
+      expect(within(card).getByLabelText('Native API base URL')).toHaveValue(
+        'https://api.example.test/v1',
+      ),
+    );
+    expect(within(card).getByLabelText('Native API model')).toHaveValue('gpt-custom');
+    expect(within(card).getByLabelText('Native local base URL')).toHaveValue(
+      'http://localhost:11434/v1',
+    );
+    expect(within(card).getByLabelText('Native local model')).toHaveValue('qwen3:14b');
+    expect(
+      within(within(card).getByRole('group', { name: 'Default billing' })).getByRole('button', {
+        name: 'Local',
+      }),
+    ).toHaveAttribute('aria-pressed', 'true');
+    expect(
+      fetchMock.mock.calls.some(([url]) =>
+        String(url).includes('/api/models?agent=native&billingMode=local'),
+      ),
+    ).toBe(true);
+
+    const billing = within(card).getByRole('group', { name: 'Default billing' });
+    fireEvent.click(within(billing).getByRole('button', { name: 'API key' }));
+    fireEvent.change(within(card).getByLabelText('Native API base URL'), {
+      target: { value: '' },
+    });
+    fireEvent.change(within(card).getByLabelText('Native API model'), {
+      target: { value: '' },
+    });
+    fireEvent.change(within(card).getByLabelText('Native local model'), {
+      target: { value: 'new-local-model' },
+    });
+    const saveNative = within(card).getByTestId('native-config-local');
+    fireEvent.click(within(saveNative).getByRole('button', { name: 'Salva' }));
+
+    await waitFor(() => {
+      const put = fetchMock.mock.calls.find(
+        ([url, init]) => String(url).endsWith('/api/native/config') && init?.method === 'PUT',
+      );
+      expect(put).toBeDefined();
+      expect(JSON.parse(String(put![1]?.body))).toEqual({
+        billingMode: 'api-key',
+        baseUrl: null,
+        model: null,
+        localBaseUrl: 'http://localhost:11434/v1',
+        localModel: 'new-local-model',
+      });
+    });
+    await waitFor(() =>
+      expect(within(card).getByLabelText('Native API base URL')).toHaveValue(''),
+    );
+    expect(
+      fetchMock.mock.calls.some(([url]) =>
+        String(url).includes('/api/models?agent=native&billingMode=api-key'),
+      ),
+    ).toBe(true);
+
+    // The existing provider-key flow works for native and never shows the raw key.
+    const keySection = within(card).getByTestId('provider-key-section-native');
+    fireEvent.click(within(keySection).getByRole('button', { name: 'Aggiungi API key' }));
+    fireEvent.change(within(keySection).getByLabelText('Native API key'), {
+      target: { value: 'sk-proj-secret9999' },
+    });
+    fireEvent.click(within(keySection).getByRole('button', { name: 'Salva' }));
+    await waitFor(() =>
+      expect(within(keySection).getByTestId('provider-key-status-native')).toHaveTextContent(
+        'API Key: sk-pro…9999',
+      ),
+    );
+    expect(screen.queryByText('sk-proj-secret9999')).not.toBeInTheDocument();
+    const keyPut = fetchMock.mock.calls.find(
+      ([url, init]) => String(url).endsWith('/api/providers/keys/native') && init?.method === 'PUT',
+    );
+    expect(JSON.parse(String(keyPut![1]?.body))).toEqual({ apiKey: 'sk-proj-secret9999' });
   });
 
   it('opens Connessione, Notifiche, and App sections and returns to the list', async () => {

@@ -6,6 +6,7 @@ import type {
   CheckpointListItem,
   EffortLevel,
   ImageAttachment,
+  NativeBillingMode,
   QueuedMessage,
   ResolveMcpRequestBody,
   SequencedEvent,
@@ -75,6 +76,7 @@ interface ChatScreenProps {
   initialDisableSkills?: boolean;
   initialSafeMode?: boolean;
   initialEnabledMcps?: string[];
+  initialBillingMode?: NativeBillingMode;
   initialSupervisor?: SessionSupervisorSettings;
   worktreeBranch?: string;
   /** Main project folder for worktree sessions. */
@@ -221,6 +223,7 @@ export function ChatScreen({
   initialDisableSkills = false,
   initialSafeMode = false,
   initialEnabledMcps,
+  initialBillingMode,
   initialSupervisor,
   worktreeBranch,
   projectCwd,
@@ -1244,6 +1247,7 @@ export function ChatScreen({
             initialDisableSkills={initialDisableSkills}
             initialSafeMode={initialSafeMode}
             initialEnabledMcps={initialEnabledMcps}
+            initialBillingMode={initialBillingMode}
             initialSupervisor={initialSupervisor}
             projectPath={projectCwd ?? cwd}
             liveVerification={liveVerification}
