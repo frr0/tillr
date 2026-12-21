@@ -194,12 +194,14 @@ export const HELM_TOOLS: HelmToolDef[] = [
 ];
 
 /** JSON Schema (derived from the zod shape) of the tools exposed to the native loop. */
+let nativeSpecsCache: ToolSpec[] | undefined;
+
 export function listNativeToolSpecs(): ToolSpec[] {
-  return HELM_TOOLS.filter((t) => t.native).map((t) => {
+  return (nativeSpecsCache ??= HELM_TOOLS.filter((t) => t.native).map((t) => {
     const schema = z.toJSONSchema(z.object(t.shape)) as Record<string, unknown>;
     delete schema.$schema;
     return { name: t.name, description: t.description, parameters: schema };
-  });
+  }));
 }
 
 /** Validates args against the tool's schema and runs it. Never throws for bad input. */

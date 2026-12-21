@@ -69,7 +69,13 @@ export class AgentLoop {
 
   async runTurn(userText: string, signal: AbortSignal): Promise<void> {
     const emit = this.opts.onEvent;
+    if (signal.aborted) {
+      emit({ type: 'turn_complete' });
+      return;
+    }
+    const turnStart = this.messages.length;
     this.messages.push({ role: 'user', content: userText });
+    const specs = this.opts.tools?.specs() ?? [];
     const total: ModelUsage = { inputTokens: 0, outputTokens: 0 };
     let sawUsage = false;
 
@@ -88,7 +94,7 @@ export class AgentLoop {
           const stream = this.opts.provider.stream({
             model: this.opts.model,
             messages: this.messages,
-            ...(this.opts.tools && this.opts.tools.specs().length > 0 ? { tools: this.opts.tools.specs() } : {}),
+            ...(specs.length > 0 ? { tools: specs } : {}),
             ...(this.opts.maxTokens !== undefined ? { maxTokens: this.opts.maxTokens } : {}),
             signal,
           });
@@ -162,6 +168,9 @@ export class AgentLoop {
         emit({ type: 'error', message: `Stopped after reaching the step limit (${this.maxSteps}).` });
       }
     }
+
+    // Keep history alternating: drop the user message if the turn produced no assistant reply.
+    if (this.messages.length === turnStart + 1) this.messages.pop();
 
     const usage = sawUsage ? formatUsage(total) : undefined;
     emit({ type: 'turn_complete', ...(usage ? { usage } : {}) });

@@ -161,6 +161,15 @@ describe('AgentLoop', () => {
     expect(b.events.map((e) => e.type)).toEqual(['error', 'turn_complete']);
   });
 
+  it('keeps history alternating when a turn fails before any reply', async () => {
+    const p = scripted([new ModelProviderError('bad', { status: 400 }), [{ type: 'text_delta', text: 'hi' }, done()]]);
+    const { loop } = make(p);
+    await loop.runTurn('first', new AbortController().signal);
+    expect(loop.getMessages()).toEqual([]);
+    await loop.runTurn('second', new AbortController().signal);
+    expect(loop.getMessages().map((m) => m.role)).toEqual(['user', 'assistant']);
+  });
+
   it('seeds history', async () => {
     const p = scripted([[done()]]);
     const { loop } = make(p, { systemPrompt: 's', history: [{ role: 'user', content: 'a' }, { role: 'assistant', content: 'b' }] });
@@ -242,6 +251,26 @@ describe('NativeAgentProcess', () => {
     }
     expect(events.at(-1)?.type).toBe('turn_complete');
     expect(events.some((e) => e.type === 'error')).toBe(false);
+  });
+
+  it('emits nothing after kill during an in-flight turn', async () => {
+    const p = scripted([
+      (req) =>
+        (async function* () {
+          yield { type: 'text_delta', text: 'x' } as ModelStreamEvent;
+          await new Promise<void>((resolve) => req.signal?.addEventListener('abort', () => resolve()));
+          throw new Error('aborted');
+        })(),
+    ]);
+    const proc = new NativeAgentProcess({ provider: p, model: 'm' });
+    const events: string[] = [];
+    proc.onEvent((e) => events.push(e.type));
+    proc.onExit(() => events.push('exit'));
+    proc.sendUserMessage('a');
+    await new Promise((r) => setTimeout(r, 20));
+    proc.kill();
+    await new Promise((r) => setTimeout(r, 30));
+    expect(events.at(-1)).toBe('exit');
   });
 
   it('bridges to the helm toolbox', async () => {

@@ -62,6 +62,7 @@ export class NativeAgentProcess implements AgentProcess {
   }
 
   private emit(ev: StreamEventPayload): void {
+    if (this.dead) return; // no events after onExit
     for (const cb of this.listeners) cb(ev);
   }
 
