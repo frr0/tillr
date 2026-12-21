@@ -357,6 +357,47 @@ describe('SessionManager', () => {
     sm.shutdownAll();
   });
 
+  it('evicts the idle agent process when the process limit is reached', async () => {
+    const adapter = new FakeAdapter();
+    const sm = new SessionManager(
+      { claude: adapter, agy: adapter, opencode: adapter, codex: adapter },
+      { maxRunningProcesses: 1 },
+    );
+    const a = await sm.createSession({ agent: 'claude', cwd: tmpDir });
+    const b = await sm.createSession({ agent: 'claude', cwd: tmpDir });
+    sm.sendMessage(a.sessionId, 'first');
+    const procA = adapter.lastProcess!;
+    procA.emit({ type: 'session_started', conversationId: 'conv-a' });
+    procA.emit({ type: 'turn_complete', conversationId: 'conv-a' });
+
+    expect(() => sm.sendMessage(b.sessionId, 'second')).not.toThrow();
+    expect(procA.killed).toBe(true);
+    const procB = adapter.lastProcess!;
+    expect(procB).not.toBe(procA);
+
+    // The evicted session respawns with resume once its slot is free again.
+    procB.emit({ type: 'turn_complete' });
+    sm.sendMessage(a.sessionId, 'third');
+    expect(procB.killed).toBe(true);
+    expect(adapter.spawnCalls[adapter.spawnCalls.length - 1].conversationId).toBe('conv-a');
+    sm.shutdownAll();
+  });
+
+  it('never evicts a running agent process at the limit', async () => {
+    const adapter = new FakeAdapter();
+    const sm = new SessionManager(
+      { claude: adapter, agy: adapter, opencode: adapter, codex: adapter },
+      { maxRunningProcesses: 1 },
+    );
+    const a = await sm.createSession({ agent: 'claude', cwd: tmpDir });
+    const b = await sm.createSession({ agent: 'claude', cwd: tmpDir });
+    sm.sendMessage(a.sessionId, 'first');
+    const procA = adapter.lastProcess!;
+    expect(() => sm.sendMessage(b.sessionId, 'second')).toThrow(TooManySessionsError);
+    expect(procA.killed).toBe(false);
+    sm.shutdownAll();
+  });
+
   it('applies model and Chrome changes by respawning with the same conversation', async () => {
     const adapter = new FakeAdapter();
     const sm = new SessionManager({ claude: adapter, agy: adapter, opencode: adapter, codex: adapter });
