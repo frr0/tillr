@@ -734,7 +734,10 @@ pub enum AppAction {
         billing_mode: Option<NativeBillingMode>,
         result: Result<ModelsResponse, String>,
     },
-    NativeConfigLoaded(Result<NativeConfigInfo, String>),
+    NativeConfigLoaded {
+        req_id: u64,
+        result: Result<NativeConfigInfo, String>,
+    },
     NativeConfigSaved(Result<NativeConfigInfo, String>),
     ProviderKeysLoaded {
         req_id: u64,
@@ -884,7 +887,10 @@ pub struct HelmApp {
     /// Daemon native settings (default billing mode, endpoints); loaded lazily.
     pub native_config: Option<NativeConfigInfo>,
     pub native_config_loading: bool,
-    pub native_config_failed: bool,
+    /// Last native config load error; cleared by the next attempt.
+    pub native_config_error: Option<String>,
+    /// Invalidates in-flight config GETs (a Save bumps it so older GETs cannot overwrite it).
+    pub native_config_req_id: u64,
     /// Billing mode picked on the home screen; `None` follows the daemon default.
     pub native_billing_choice: Option<NativeBillingMode>,
     pub home_folder_search: String,
@@ -1002,7 +1008,8 @@ impl HelmApp {
             home_agent: AgentType::Agy,
             native_config: None,
             native_config_loading: false,
-            native_config_failed: false,
+            native_config_error: None,
+            native_config_req_id: 0,
             native_billing_choice: None,
             home_folder_search: String::new(),
             home_folder_popup_was_open: false,
@@ -1490,9 +1497,7 @@ impl HelmApp {
         self.settings_section = Some(section);
         match section {
             SettingsSection::Models => {
-                if self.native_config.is_none() && !self.native_config_loading {
-                    self.fetch_native_config();
-                }
+                self.fetch_native_config();
                 self.fetch_settings_models(false);
                 self.fetch_provider_keys();
                 if self.quota.is_none() {
@@ -1631,11 +1636,26 @@ impl HelmApp {
         }
     }
 
+    /// True when the settings draft differs from the last loaded daemon config.
+    pub fn native_draft_dirty(&self) -> bool {
+        let draft = &self.right_sidebar.native_draft;
+        match &self.native_config {
+            Some(cfg) => *draft != NativeConfigDraft::from_config(cfg),
+            None => draft.billing_mode.is_some(),
+        }
+    }
+
     fn apply_native_config(&mut self, cfg: NativeConfigInfo, reset_draft: bool) {
         if reset_draft {
             self.right_sidebar.native_draft = NativeConfigDraft::from_config(&cfg);
         }
+        let before = self.native_billing_mode();
         self.native_config = Some(cfg);
+        // The default changed under an untouched toggle: the chosen model belongs to the old mode.
+        if self.native_billing_mode() != before {
+            self.launch_opts
+                .set_model_for(AgentType::Native, None, None, None);
+        }
         // The model list depends on the saved billing mode.
         self.fetch_settings_models_for(AgentType::Native, true);
     }
@@ -2137,9 +2157,8 @@ impl HelmApp {
             chrome: (self.launch_opts.chrome && agent == AgentType::Claude).then_some(true),
             enabled_mcps: self.launch_opts.to_enabled_mcps(),
             worktree: self.launch_opts.worktree.then_some(true),
-            billing_mode: (agent == AgentType::Native)
-                .then(|| self.native_billing_choice_or_config())
-                .flatten(),
+            // Send exactly what the UI shows, even before the daemon config has loaded.
+            billing_mode: (agent == AgentType::Native).then(|| self.native_billing_mode()),
         }
     }
 
@@ -2172,11 +2191,14 @@ impl HelmApp {
                 .set_model_for(AgentType::Native, None, None, None);
         }
         self.native_billing_choice = Some(mode);
+        self.right_sidebar.provider_keys_error = None;
     }
 
     /// Loads the daemon's native config and key status once for the home controls.
     pub fn ensure_native_billing_data(&mut self) {
-        if self.native_config.is_none() && !self.native_config_loading && !self.native_config_failed
+        if self.native_config.is_none()
+            && !self.native_config_loading
+            && self.native_config_error.is_none()
         {
             self.fetch_native_config();
         }
@@ -2189,14 +2211,23 @@ impl HelmApp {
     }
 
     pub fn fetch_native_config(&mut self) {
+        let req_id = self.native_config_req_id.wrapping_add(1);
+        self.native_config_req_id = req_id;
         self.native_config_loading = true;
-        self.native_config_failed = false;
+        self.native_config_error = None;
         let client = self.client.clone();
         let tx = self.action_tx.clone();
         let repaint = self.repaint_ctx.clone();
         self.rt.spawn(async move {
             let res = client.get_native_config().await.map_err(|e| e.to_string());
-            Self::send_action(&tx, &repaint, AppAction::NativeConfigLoaded(res));
+            Self::send_action(
+                &tx,
+                &repaint,
+                AppAction::NativeConfigLoaded {
+                    req_id,
+                    result: res,
+                },
+            );
         });
     }
 
@@ -2206,6 +2237,10 @@ impl HelmApp {
         }
         self.right_sidebar.native_saving = true;
         self.right_sidebar.native_error = None;
+        // A completed save must win over any older in-flight GET.
+        let req_id = self.native_config_req_id.wrapping_add(1);
+        self.native_config_req_id = req_id;
+        self.native_config_loading = false;
         let req = self.right_sidebar.native_draft.to_request();
         let client = self.client.clone();
         let tx = self.action_tx.clone();
@@ -2521,8 +2556,9 @@ impl HelmApp {
     pub fn select_home_agent(&mut self, agent: AgentType) {
         self.home_agent = agent;
         if agent == AgentType::Native {
-            // Allow another attempt after an earlier failed config load.
-            self.native_config_failed = false;
+            // Explicit action: allow another attempt after an earlier failed load.
+            self.native_config_error = None;
+            self.right_sidebar.provider_keys_error = None;
         }
         self.focus_composer = true;
         self.modal = None;
@@ -3883,14 +3919,18 @@ impl HelmApp {
                     }
                 }
             }
-            AppAction::NativeConfigLoaded(result) => {
+            AppAction::NativeConfigLoaded { req_id, result } => {
+                if req_id != self.native_config_req_id {
+                    return;
+                }
                 self.native_config_loading = false;
                 match result {
                     Ok(cfg) => {
-                        let reset = self.right_sidebar.native_draft.billing_mode.is_none();
+                        // Keep unsaved edits; an untouched draft follows the daemon.
+                        let reset = !self.native_draft_dirty();
                         self.apply_native_config(cfg, reset);
                     }
-                    Err(_) => self.native_config_failed = true,
+                    Err(err) => self.native_config_error = Some(err),
                 }
             }
             AppAction::NativeConfigSaved(result) => {
@@ -8234,9 +8274,9 @@ mod tests {
             None,
         );
         app.launch_opts.effort = Some(EffortLevel::High);
-        // No choice and no config yet: the daemon default applies.
+        // No choice and no config yet: what the UI shows (api-key) is what is sent.
         let none = app.build_create_session_request(AgentType::Native, "/tmp".into(), None);
-        assert_eq!(none.billing_mode, None);
+        assert_eq!(none.billing_mode, Some(NativeBillingMode::ApiKey));
 
         app.select_native_billing(NativeBillingMode::Local);
         let native = app.build_create_session_request(
@@ -8286,5 +8326,80 @@ mod tests {
         app.select_native_billing(NativeBillingMode::ApiKey);
         assert_eq!(app.launch_opts.model_for(AgentType::Native), None);
         assert_eq!(app.native_billing_mode(), NativeBillingMode::ApiKey);
+    }
+
+    fn cfg_info(mode: NativeBillingMode) -> NativeConfigInfo {
+        NativeConfigInfo {
+            billing_mode: mode,
+            base_url: None,
+            model: None,
+            local_base_url: None,
+            local_model: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn stale_native_config_get_cannot_overwrite_a_save() {
+        let cfg = crate::config::AppConfig {
+            base_url: "http://127.0.0.1:7890".into(),
+            auth_token: "test".into(),
+            projects_root: None,
+        };
+        let client = DaemonClient::new(&cfg).unwrap();
+        let mut app = HelmApp::new(
+            tokio::runtime::Handle::current(),
+            client,
+            "/tmp".into(),
+            None,
+            None,
+        );
+        app.fetch_native_config();
+        let get_id = app.native_config_req_id;
+        app.save_native_config();
+        assert_ne!(app.native_config_req_id, get_id);
+        app.handle_action(AppAction::NativeConfigSaved(Ok(cfg_info(
+            NativeBillingMode::Local,
+        ))));
+        // The older GET answers late with the pre-save value and must be dropped.
+        app.handle_action(AppAction::NativeConfigLoaded {
+            req_id: get_id,
+            result: Ok(cfg_info(NativeBillingMode::ApiKey)),
+        });
+        assert_eq!(
+            app.native_config.as_ref().map(|c| c.billing_mode),
+            Some(NativeBillingMode::Local)
+        );
+    }
+
+    #[tokio::test]
+    async fn changed_default_billing_resets_native_launch_model() {
+        let cfg = crate::config::AppConfig {
+            base_url: "http://127.0.0.1:7890".into(),
+            auth_token: "test".into(),
+            projects_root: None,
+        };
+        let client = DaemonClient::new(&cfg).unwrap();
+        let mut app = HelmApp::new(
+            tokio::runtime::Handle::current(),
+            client,
+            "/tmp".into(),
+            None,
+            None,
+        );
+        app.native_config = Some(cfg_info(NativeBillingMode::ApiKey));
+        app.launch_opts
+            .set_model_for(AgentType::Native, Some("m".into()), None, None);
+        // Same mode: model kept.
+        app.apply_native_config(cfg_info(NativeBillingMode::ApiKey), true);
+        assert_eq!(app.launch_opts.model_for(AgentType::Native), Some("m"));
+        // Default flips under an untouched toggle: model reset.
+        app.apply_native_config(cfg_info(NativeBillingMode::Local), true);
+        assert_eq!(app.launch_opts.model_for(AgentType::Native), None);
+        // An explicit choice is not affected by the default changing.
+        app.select_native_billing(NativeBillingMode::ApiKey);
+        app.launch_opts
+            .set_model_for(AgentType::Native, Some("m2".into()), None, None);
+        app.apply_native_config(cfg_info(NativeBillingMode::ApiKey), true);
+        assert_eq!(app.launch_opts.model_for(AgentType::Native), Some("m2"));
     }
 }

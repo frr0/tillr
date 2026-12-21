@@ -4229,6 +4229,22 @@ fn draw_composer_controls(app: &mut HelmApp, ui: &mut Ui, chat: bool) {
         }
     }
 
+    if !chat
+        && app.home_agent == AgentType::Native
+        && let Some(err) = app.native_config_error.clone()
+    {
+        ui.add_space(2.0);
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new(format!("Native config unavailable: {err}"))
+                    .size(11.0)
+                    .color(theme::RED),
+            );
+            if ui.small_button("Retry").clicked() {
+                app.fetch_native_config();
+            }
+        });
+    }
     if !chat && app.native_launch_blocked() {
         ui.add_space(2.0);
         ui.label(
@@ -9877,6 +9893,18 @@ fn draw_native_local_fields(app: &mut HelmApp, ui: &mut Ui) {
         !saving,
     );
     ui.add_space(4.0);
+    if let Some(err) = app.native_config_error.clone() {
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new(format!("Config load failed: {err}"))
+                    .size(10.0)
+                    .color(theme::RED),
+            );
+            if ui.small_button("Retry").clicked() {
+                app.fetch_native_config();
+            }
+        });
+    }
     // Saving before the daemon config loaded would reset every field.
     let can_save = !saving && app.native_config.is_some();
     if ui
