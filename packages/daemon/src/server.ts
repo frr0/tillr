@@ -54,7 +54,7 @@ import {
 } from './sessions/sessionManager.js';
 import { ProjectPinStore } from './projectPins.js';
 import { VerifyStore } from './verifyStore.js';
-import { Supervisor } from './supervisor.js';
+import { Supervisor, SupervisorConflictError } from './supervisor.js';
 import { isAgentType } from './agents.js';
 import { createDefaultModelFetchers, ModelService, ModelsUnavailableError } from './models.js';
 import { NotificationStore } from './notifications.js';
@@ -809,6 +809,16 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
     return { events: await harnessLog.read(params.agent, params.id, { sinceSeq, limit }) };
   });
 
+  const isValidSupervisorSettings = (body: unknown): body is Partial<SessionSupervisorSettings> => {
+    if (!body || typeof body !== 'object' || Array.isArray(body)) return false;
+    const s = body as Partial<SessionSupervisorSettings>;
+    return !(
+      (s.enabled !== undefined && typeof s.enabled !== 'boolean') ||
+      (s.maxRetries !== undefined && (!Number.isInteger(s.maxRetries) || s.maxRetries < 1 || s.maxRetries > 10)) ||
+      (s.quotaThresholdPct !== undefined && (!Number.isFinite(s.quotaThresholdPct) || s.quotaThresholdPct < 0 || s.quotaThresholdPct > 100))
+    );
+  };
+
   app.post('/api/sessions', async (request, reply) => {
     const body = request.body as Partial<CreateSessionRequest> | undefined;
     if (!body || !isAgentType(body.agent)) {
@@ -853,6 +863,9 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
     if (body.chrome !== undefined && typeof body.chrome !== 'boolean') {
       return reply.code(400).send({ error: 'Invalid chrome setting' });
     }
+    if (body.supervisor !== undefined && !isValidSupervisorSettings(body.supervisor)) {
+      return reply.code(400).send({ error: 'Invalid supervisor settings' });
+    }
     if (body.chrome && body.agent !== 'claude') {
       return reply.code(400).send({ error: 'Chrome is only available for claude' });
     }
@@ -878,7 +891,10 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
         ...(dropEffort ? { effort: undefined } : {}),
         cwd: validCwd,
       });
-      const supervisorSettings = await supervisor.getSettings(session.sessionId, sessionManager.getSupervisorContext(session.sessionId).projectCwd);
+      const projectCwd = sessionManager.getSupervisorContext(session.sessionId).projectCwd;
+      const supervisorSettings = body.supervisor
+        ? await supervisor.setSettings(session.sessionId, projectCwd, body.supervisor)
+        : await supervisor.getSettings(session.sessionId, projectCwd);
       return reply.code(201).send({ ...session, supervisor: supervisorSettings });
     } catch (err) {
       if (err instanceof ModelsUnavailableError) {
@@ -983,13 +999,34 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
     }
   });
 
+  app.post('/api/sessions/:id/supervisor/run', async (request, reply) => {
+    const { id } = request.params as { id: string };
+    try {
+      await supervisor.runNow(id);
+      return reply.code(202).send({ started: true });
+    } catch (err) {
+      if (err instanceof SessionNotFoundError) return reply.code(404).send({ error: err.message });
+      if (err instanceof SupervisorConflictError) return reply.code(409).send({ error: err.message });
+      throw err;
+    }
+  });
+
+  app.post('/api/sessions/:id/supervisor/cancel', async (request, reply) => {
+    const { id } = request.params as { id: string };
+    try {
+      sessionManager.getSupervisorContext(id);
+      if (!supervisor.cancelChecks(id)) return reply.code(409).send({ error: 'No checks are running' });
+      return { cancelled: true };
+    } catch (err) {
+      if (err instanceof SessionNotFoundError) return reply.code(404).send({ error: err.message });
+      throw err;
+    }
+  });
+
   app.patch('/api/sessions/:id/supervisor', async (request, reply) => {
     const { id } = request.params as { id: string };
     const body = request.body as Partial<SessionSupervisorSettings> | undefined;
-    if (!body || typeof body !== 'object' || Array.isArray(body) ||
-      (body.enabled !== undefined && typeof body.enabled !== 'boolean') ||
-      (body.maxRetries !== undefined && (!Number.isInteger(body.maxRetries) || body.maxRetries < 1 || body.maxRetries > 10)) ||
-      (body.quotaThresholdPct !== undefined && (!Number.isFinite(body.quotaThresholdPct) || body.quotaThresholdPct < 0 || body.quotaThresholdPct > 100))) {
+    if (!isValidSupervisorSettings(body)) {
       return reply.code(400).send({ error: 'Invalid supervisor settings' });
     }
     try {

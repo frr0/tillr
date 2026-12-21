@@ -125,3 +125,26 @@ describe('MessageBubble clickable Obsidian & markdown links', () => {
     expect(resolveLocalMarkdownHref('docs/guide.md')).toBeNull();
   });
 });
+
+describe('MessageBubble supervisor follow-ups', () => {
+  const followUp = 'Verification failed (attempt 1/3):\n$ npm test (exit 1)\nboom\nFix the errors.';
+  const base: ChatMessage = { id: 'u', role: 'user', text: followUp, createdAt: '2026-01-01T00:00:00.000Z' };
+
+  it('renders a marked supervisor message as a collapsed muted card without rewind menu', () => {
+    render(<MessageBubble message={{ ...base, source: 'supervisor' }} checkpoint={{ seq: 1, createdAt: 'x' }} onRewind={vi.fn()} />);
+    expect(screen.getByText('🛡 Supervisor')).toBeInTheDocument();
+    expect(screen.getByText('Verification failed (attempt 1/3):')).toBeInTheDocument();
+    expect(screen.queryByText(/boom/)).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /rewind options/i })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /expand supervisor message/i }));
+    expect(screen.getByText(/boom/)).toBeInTheDocument();
+  });
+
+  it('detects unmarked history by prefix and keeps normal user messages as bubbles', () => {
+    const { rerender } = render(<MessageBubble message={base} />);
+    expect(screen.getByTestId('supervisor-message')).toBeInTheDocument();
+    rerender(<MessageBubble message={{ ...base, text: 'hello', source: 'user' }} />);
+    expect(screen.queryByTestId('supervisor-message')).not.toBeInTheDocument();
+    expect(screen.getByText('hello')).toBeInTheDocument();
+  });
+});

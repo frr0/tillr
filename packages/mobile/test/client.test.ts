@@ -63,6 +63,32 @@ describe('ShellGuiClient', () => {
     );
   });
 
+  it('calls the verification and supervisor endpoints', async () => {
+    const fetchMock = vi.fn().mockResolvedValue({ ok: true, json: async () => ({}) });
+    const client = new ShellGuiClient(
+      { host: '100.64.0.12', port: 7890, token: 'tok-xyz' },
+      { fetchImpl: fetchMock as unknown as typeof fetch },
+    );
+    const checks = [{ command: 'npm test', enabled: true }];
+    await client.getProjectVerify('/p/a b');
+    await client.putProjectVerify('/p/a b', { checks, defaultEnabled: true });
+    await client.getSupervisor('s / 1');
+    await client.patchSupervisor('s / 1', { enabled: true });
+    await client.runSupervisor('s / 1');
+    await client.cancelSupervisor('s / 1');
+    const base = 'http://100.64.0.12:7890';
+    expect(fetchMock.mock.calls.map((c) => [c[0], c[1].method])).toEqual([
+      [`${base}/api/projects/verify?path=%2Fp%2Fa%20b`, undefined],
+      [`${base}/api/projects/verify?path=%2Fp%2Fa%20b`, 'PUT'],
+      [`${base}/api/sessions/s%20%2F%201/supervisor`, undefined],
+      [`${base}/api/sessions/s%20%2F%201/supervisor`, 'PATCH'],
+      [`${base}/api/sessions/s%20%2F%201/supervisor/run`, 'POST'],
+      [`${base}/api/sessions/s%20%2F%201/supervisor/cancel`, 'POST'],
+    ]);
+    expect(fetchMock.mock.calls[1][1].body).toBe(JSON.stringify({ checks, defaultEnabled: true }));
+    expect(fetchMock.mock.calls[3][1].body).toBe(JSON.stringify({ enabled: true }));
+  });
+
   it('posts an MCP request resolution to the session request endpoint', async () => {
     const fetchMock = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ ok: true }) });
     const client = new ShellGuiClient(

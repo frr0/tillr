@@ -13,6 +13,7 @@ import type {
   SubagentInfo,
   TurnInterruption,
   QuotaResponse,
+  SessionSupervisorSettings,
 } from '@shellgui/shared';
 import { ShellGuiClient, type ConnectionConfig } from './api/client';
 import { loadConnectionConfig, saveConnectionConfig } from './store/connectionStore';
@@ -52,7 +53,9 @@ interface ActiveChat {
   disableSkills?: boolean;
   safeMode?: boolean;
   enabledMcps?: string[];
+  supervisor?: SessionSupervisorSettings;
   worktreeBranch?: string;
+  projectCwd?: string;
   /** First message to send automatically (handoff or first prompt from NewChatPage). */
   initialPrompt?: string;
   initialImages?: ImageAttachment[];
@@ -260,6 +263,9 @@ export function App() {
             disableSkills: session.disableSkills,
             safeMode: session.safeMode,
             enabledMcps: session.enabledMcps,
+            supervisor: session.supervisor,
+            worktreeBranch: session.worktreeBranch,
+            projectCwd: session.projectCwd,
           });
           c.markNotificationsRead({
             ids: target.notificationId ? [target.notificationId] : undefined,
@@ -392,7 +398,9 @@ export function App() {
         disableSkills: created.disableSkills,
         safeMode: created.safeMode,
         enabledMcps: created.enabledMcps,
+        supervisor: created.supervisor,
         worktreeBranch: created.worktreeBranch,
+        projectCwd: created.projectCwd,
         initialPrompt: trimmedPrompt || undefined,
         initialImages,
       });
@@ -422,7 +430,9 @@ export function App() {
       disableSkills: created.disableSkills,
       safeMode: created.safeMode,
       enabledMcps: created.enabledMcps,
+      supervisor: created.supervisor,
       worktreeBranch: created.worktreeBranch,
+      projectCwd: created.projectCwd,
     };
     // Ignore the result if the user moved to another chat meanwhile.
     setActiveChat((cur) => (cur?.sessionId === from.sessionId ? next : cur));
@@ -447,7 +457,9 @@ export function App() {
         disableSkills: created.disableSkills,
         safeMode: created.safeMode,
         enabledMcps: created.enabledMcps,
+        supervisor: created.supervisor,
         worktreeBranch: created.worktreeBranch,
+        projectCwd: created.projectCwd,
       initialPrompt: prompt,
     });
   };
@@ -491,7 +503,9 @@ export function App() {
       disableSkills: session.disableSkills,
       safeMode: session.safeMode,
       enabledMcps: session.enabledMcps,
+      supervisor: session.supervisor,
       worktreeBranch: session.worktreeBranch ?? chat.worktreeBranch,
+      projectCwd: session.projectCwd ?? chat.projectCwd,
     });
     return true;
   };
@@ -525,7 +539,9 @@ export function App() {
         disableSkills: session.disableSkills,
         safeMode: session.safeMode,
         enabledMcps: session.enabledMcps,
+        supervisor: session.supervisor,
         worktreeBranch: session.worktreeBranch,
+        projectCwd: session.projectCwd,
       });
       client
         .markNotificationsRead({ conversationId: conv.id, sessionId: session.sessionId })
@@ -587,7 +603,9 @@ export function App() {
           initialDisableSkills={activeChat.disableSkills}
           initialSafeMode={activeChat.safeMode}
           initialEnabledMcps={activeChat.enabledMcps}
+          initialSupervisor={activeChat.supervisor}
           worktreeBranch={activeChat.worktreeBranch}
+          projectCwd={activeChat.projectCwd}
           quota={quota && (activeChat.agent === 'agy' || activeChat.agent === 'claude') ? quota[activeChat.agent] : null}
           unreadCount={unreadConversationIds.size}
           onTurnComplete={() => refreshQuota(client, true)}
@@ -622,6 +640,10 @@ export function App() {
           onListModels={(agent) => client.listModels(agent)}
           onGetExtensions={(agent) => client.getExtensions(agent)}
           onToggleExtension={(req) => client.toggleExtension(req)}
+          verifyApi={{
+            getProjectVerify: (path) => client.getProjectVerify(path),
+            putProjectVerify: (path, settings) => client.putProjectVerify(path, settings),
+          }}
         />
       )}
 

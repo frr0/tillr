@@ -23,7 +23,7 @@ export interface SupervisorManager {
   addSessionRemovedHook?(hook: (sessionId: string) => void): () => void;
   emitSessionEvent(sessionId: string, event: StreamEventPayload): void;
   enqueueMessage(sessionId: string, text: string, images?: undefined, source?: 'user' | 'supervisor'): unknown;
-  getSupervisorContext(sessionId: string): { cwd: string; projectCwd: string; agent: AgentType; rewinding: boolean; lastActivityAt: number };
+  getSupervisorContext(sessionId: string): { cwd: string; projectCwd: string; agent: AgentType; rewinding: boolean; lastActivityAt: number; running?: boolean };
   getCompletedTurnChanges(sessionId: string): Promise<string[] | undefined>;
 }
 
@@ -106,6 +106,13 @@ export const runVerificationCommand: CheckRunner = (command, cwd, signal) => new
   });
 });
 
+export class SupervisorConflictError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'SupervisorConflictError';
+  }
+}
+
 export interface SupervisorOptions {
   manager: SupervisorManager;
   verifyStore: VerifyStore;
@@ -170,6 +177,42 @@ export class Supervisor {
     this.reset(sessionId);
   }
 
+  private contextFor(sessionId: string): SessionEventContext {
+    const info = this.options.manager.getSupervisorContext(sessionId);
+    return { sessionId, agent: info.agent, cwd: info.cwd, lastAssistantText: '', rewinding: info.rewinding };
+  }
+
+  /** Starts a fresh cycle (attempt 0) now. Throws SupervisorConflictError when it cannot run. */
+  async runNow(sessionId: string): Promise<void> {
+    const info = this.options.manager.getSupervisorContext(sessionId);
+    const state = this.state(sessionId);
+    if (info.rewinding || info.running) throw new SupervisorConflictError('A turn is in progress');
+    if (state.controller) throw new SupervisorConflictError('Checks are already running');
+    const settings = await this.getSettings(sessionId, info.projectCwd);
+    let checks: ProjectVerifySettings['checks'] = [];
+    try {
+      checks = (await this.options.verifyStore.get(info.projectCwd)).checks.filter((check) => check.enabled && check.command.trim());
+    } catch {
+      checks = [];
+    }
+    if (!checks.length) throw new SupervisorConflictError('No enabled checks configured');
+    if (state.controller) throw new SupervisorConflictError('Checks are already running');
+    // A turn or rewind may have started while the awaits above were pending.
+    const fresh = this.options.manager.getSupervisorContext(sessionId);
+    if (fresh.rewinding || fresh.running) throw new SupervisorConflictError('A turn is in progress');
+    this.reset(sessionId);
+    const generation = state.generation;
+    void this.runChecks(this.contextFor(sessionId), state, settings, checks, generation);
+  }
+
+  /** Cancels pending/running checks only (the CLI turn is untouched). Returns false when there was nothing to cancel. */
+  cancelChecks(sessionId: string): boolean {
+    const state = this.state(sessionId);
+    if (!state.controller && !state.awaitingFix) return false;
+    this.giveUp(this.contextFor(sessionId), state, 'interrupted', []);
+    return true;
+  }
+
   private reset(sessionId: string): void {
     const state = this.states.get(sessionId);
     if (!state) return;
@@ -186,15 +229,23 @@ export class Supervisor {
   private onEvent(ctx: SessionEventContext, event: StreamEventPayload): void {
     const state = this.state(ctx.sessionId);
     if (event.type === 'user_message') {
-      if (event.source !== 'supervisor') this.reset(ctx.sessionId);
+      if (event.source !== 'supervisor') {
+        this.interruptRunning(ctx, state);
+        this.reset(ctx.sessionId);
+      }
       return;
     }
+    // A rewind truncates the cards itself, so no gave_up is emitted for it.
     if (event.type === 'rewound' || ctx.rewinding) {
       this.reset(ctx.sessionId);
       return;
     }
     if (event.type === 'turn_interrupted') {
       if (state.awaitingFix) this.giveUp(ctx, state, 'interrupted', []);
+      else if (state.controller) {
+        this.interruptRunning(ctx, state);
+        this.reset(ctx.sessionId);
+      }
       return;
     }
     if (event.type === 'turn_complete') {
@@ -207,6 +258,13 @@ export class Supervisor {
       return;
     }
     if (state.awaitingFix && event.type !== 'verification') this.armWatchdog(ctx, state);
+  }
+
+  /** Resolves a card left in `running` when checks are aborted by something other than cancelChecks. */
+  private interruptRunning(ctx: SessionEventContext, state: CycleState): void {
+    if (!state.controller || state.controller.signal.aborted) return;
+    const maxRetries = state.settings?.maxRetries ?? DEFAULT_SETTINGS.maxRetries;
+    this.emit(ctx, 'gave_up', state.attempts, maxRetries, [], 'interrupted');
   }
 
   private armWatchdog(ctx: SessionEventContext, state: CycleState): void {
@@ -274,6 +332,16 @@ export class Supervisor {
     }
 
     if (!fixTurn) state.attempts = 0;
+    await this.runChecks(ctx, state, settings, checks, generation);
+  }
+
+  private async runChecks(
+    ctx: SessionEventContext,
+    state: CycleState,
+    settings: SessionSupervisorSettings,
+    checks: ProjectVerifySettings['checks'],
+    generation: number,
+  ): Promise<void> {
     // `attempt` counts follow-up retries already sent (0 on the initial verification).
     const attempt = state.attempts;
     state.controller?.abort();

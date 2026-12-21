@@ -2,6 +2,9 @@ import { useEffect, useRef } from 'react';
 import type { ReactNode } from 'react';
 import { X } from 'lucide-react';
 
+// Open sheets, topmost last: Escape closes only the topmost one (stacked sheets).
+const openSheets: symbol[] = [];
+
 export interface BottomSheetProps {
   open: boolean;
   onClose: () => void;
@@ -32,8 +35,10 @@ export function BottomSheet({
     const prevFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     panelRef.current?.focus({ preventScroll: true });
 
+    const token = Symbol('sheet');
+    openSheets.push(token);
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
+      if (e.key === 'Escape' && openSheets[openSheets.length - 1] === token) {
         e.preventDefault();
         onCloseRef.current();
       }
@@ -41,6 +46,8 @@ export function BottomSheet({
     window.addEventListener('keydown', handleKeyDown);
     return () => {
       window.removeEventListener('keydown', handleKeyDown);
+      const idx = openSheets.indexOf(token);
+      if (idx >= 0) openSheets.splice(idx, 1);
       if (prevFocus?.isConnected) {
         prevFocus.focus();
       }

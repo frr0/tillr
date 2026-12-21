@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { StreamEventPayload } from '@shellgui/shared';
 import type { SessionEventContext, SessionManager } from '../src/sessions/sessionManager.js';
-import { runVerificationCommand, Supervisor, type CheckRunner } from '../src/supervisor.js';
+import { runVerificationCommand, Supervisor, SupervisorConflictError, type CheckRunner } from '../src/supervisor.js';
 import { VerifyStore } from '../src/verifyStore.js';
 import fs from 'node:fs/promises';
 import os from 'node:os';
@@ -12,6 +12,7 @@ class FakeManager {
   events: StreamEventPayload[] = [];
   followups: Array<{ text: string; source?: string }> = [];
   changesError = false;
+  running = false;
   changes: string[] | undefined = ['changed.ts'];
   context: SessionEventContext = { sessionId: 's1', agent: 'opencode', cwd: '/', conversationId: 'c1', lastAssistantText: '', rewinding: false };
   removedHooks = new Set<(id: string) => void>();
@@ -19,7 +20,7 @@ class FakeManager {
   addEventHook(hook: (ctx: SessionEventContext, event: StreamEventPayload) => void) { this.hooks.add(hook); return () => this.hooks.delete(hook); }
   emitSessionEvent(_id: string, event: StreamEventPayload) { this.events.push(event); }
   enqueueMessage(_id: string, text: string, _images?: undefined, source?: 'user' | 'supervisor') { this.followups.push({ text, source }); }
-  getSupervisorContext() { return { cwd: this.context.cwd, projectCwd: this.context.cwd, agent: this.context.agent, rewinding: false, lastActivityAt: Date.now() }; }
+  getSupervisorContext() { return { cwd: this.context.cwd, projectCwd: this.context.cwd, agent: this.context.agent, rewinding: false, lastActivityAt: Date.now(), running: this.running }; }
   async getCompletedTurnChanges() { if (this.changesError) throw new Error('boom'); return this.changes; }
   emit(event: StreamEventPayload) { for (const hook of this.hooks) hook(this.context, event); }
 }
@@ -81,6 +82,35 @@ describe('Supervisor', () => {
       expect(f.manager.events).toContainEqual(expect.objectContaining({ type: 'verification', phase: 'passed', attempt: 1 }));
       expect(f.notifications).toEqual(['Verification passed after retry']);
     } finally { f.supervisor.dispose(); await fs.rm(f.root, { recursive: true, force: true }); }
+  });
+
+  it('runs checks on demand and cancels them without touching the turn', async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    let signalSeen: AbortSignal | undefined;
+    const f = await setup(async (_cmd, _cwd, signal) => { signalSeen = signal; await gate; return { exitCode: 0, durationMs: 1, outputTail: '' }; });
+    try {
+      f.manager.running = true;
+      await expect(f.supervisor.runNow('s1')).rejects.toBeInstanceOf(SupervisorConflictError);
+      f.manager.running = false;
+      await f.supervisor.runNow('s1');
+      await flush();
+      expect(f.manager.events).toContainEqual(expect.objectContaining({ type: 'verification', phase: 'running', attempt: 0 }));
+      await expect(f.supervisor.runNow('s1')).rejects.toBeInstanceOf(SupervisorConflictError);
+      expect(f.supervisor.cancelChecks('s1')).toBe(true);
+      expect(signalSeen?.aborted).toBe(true);
+      expect(f.manager.events).toContainEqual(expect.objectContaining({ type: 'verification', phase: 'gave_up', reason: 'interrupted' }));
+      expect(f.supervisor.cancelChecks('s1')).toBe(false);
+      release();
+      await flush();
+      expect(f.manager.events.filter((e) => e.type === 'verification' && e.phase === 'passed')).toHaveLength(0);
+    } finally { f.supervisor.dispose(); await fs.rm(f.root, { recursive: true, force: true }); }
+
+    const empty = await setup(async () => ({ exitCode: 0, durationMs: 1, outputTail: '' }));
+    try {
+      await empty.store.set(empty.root, { checks: [], defaultEnabled: true });
+      await expect(empty.supervisor.runNow('s1')).rejects.toBeInstanceOf(SupervisorConflictError);
+    } finally { empty.supervisor.dispose(); await fs.rm(empty.root, { recursive: true, force: true }); }
   });
 
   it('gives up at the retry limit and on a low Claude quota', async () => {
@@ -200,7 +230,25 @@ describe('Supervisor', () => {
       g.manager.emit({ type: 'user_message', text: 'cancel now', source: 'user' });
       await flush();
       expect(g.manager.events).not.toContainEqual(expect.objectContaining({ type: 'verification', phase: 'failed' }));
+      // The running card is resolved exactly once.
+      expect(g.manager.events.filter((e) => e.type === 'verification' && e.phase === 'gave_up' && e.reason === 'interrupted')).toHaveLength(1);
+      g.manager.emit({ type: 'user_message', text: 'again', source: 'user' });
+      expect(g.manager.events.filter((e) => e.type === 'verification' && e.phase === 'gave_up')).toHaveLength(1);
     } finally { g.supervisor.dispose(); await fs.rm(g.root, { recursive: true, force: true }); }
+  });
+
+  it('runNow refuses when a turn starts during its awaits', async () => {
+    const run = vi.fn(async () => ({ exitCode: 0, durationMs: 1, outputTail: '' }));
+    const f = await setup(run);
+    try {
+      const original = f.manager.getSupervisorContext.bind(f.manager);
+      let calls = 0;
+      f.manager.getSupervisorContext = () => ({ ...original(), running: ++calls > 1 });
+      await expect(f.supervisor.runNow('s1')).rejects.toBeInstanceOf(SupervisorConflictError);
+      await flush();
+      expect(run).not.toHaveBeenCalled();
+      expect(f.manager.events).toEqual([]);
+    } finally { f.supervisor.dispose(); await fs.rm(f.root, { recursive: true, force: true }); }
   });
 
   it('runs checks when change tracking is unavailable (undefined or error)', async () => {

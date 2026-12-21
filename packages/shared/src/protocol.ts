@@ -152,6 +152,8 @@ export interface ChatMessage {
   questionOptions?: QuestionOption[];
   /** One-line usage summary of the turn that ended with this reply. */
   usage?: string;
+  /** Who sent a user message. 'supervisor' = automatic verification follow-up. */
+  source?: 'user' | 'supervisor';
   createdAt: string;
 }
 
@@ -267,6 +269,8 @@ export interface CreateSessionRequest {
   enabledMcps?: string[];
   /** Create an isolated Git worktree for this session when cwd is in a repository. */
   worktree?: boolean;
+  /** Initial supervisor (post-turn verification) settings; unset fields use the project defaults. */
+  supervisor?: Partial<SessionSupervisorSettings>;
 }
 
 export interface CheckpointListItem {
@@ -309,6 +313,8 @@ export interface CreateSessionResponse {
   enabledMcps?: string[];
   worktreePath?: string;
   worktreeBranch?: string;
+  /** Main project folder (differs from `cwd` for worktree sessions); keys the verification checks. */
+  projectCwd?: string;
   queuedMessages?: QueuedMessage[];
   subagents?: SubagentInfo[];
   supervisor?: SessionSupervisorSettings;

@@ -401,6 +401,7 @@ export class SessionManager {
             enabledMcps: existing.enabledMcps,
             worktreePath: existing.worktreePath,
             worktreeBranch: existing.worktreeBranch,
+            projectCwd: existing.projectCwd,
             queuedMessages: this.cloneQueue(existing),
             subagents: existing.subagents.map((a) => ({ ...a })),
             ...this.interruptedFor(existing.agent, existing.conversationId, existing.status),
@@ -488,6 +489,7 @@ export class SessionManager {
       enabledMcps: session.enabledMcps,
       worktreePath: session.worktreePath,
       worktreeBranch: session.worktreeBranch,
+      projectCwd: session.projectCwd,
       queuedMessages: [],
       subagents: [],
       ...this.interruptedFor(session.agent, session.conversationId, session.status),
@@ -1252,10 +1254,10 @@ export class SessionManager {
     }
   }
 
-  getSupervisorContext(sessionId: string): { cwd: string; projectCwd: string; agent: AgentType; rewinding: boolean; lastActivityAt: number } {
+  getSupervisorContext(sessionId: string): { cwd: string; projectCwd: string; agent: AgentType; rewinding: boolean; lastActivityAt: number; running: boolean } {
     const session = this.sessions.get(sessionId);
     if (!session) throw new SessionNotFoundError(sessionId);
-    return { cwd: session.cwd, projectCwd: session.projectCwd, agent: session.agent, rewinding: session.rewinding, lastActivityAt: session.lastActivityAt };
+    return { cwd: session.cwd, projectCwd: session.projectCwd, agent: session.agent, rewinding: session.rewinding, lastActivityAt: session.lastActivityAt, running: session.status === 'running' };
   }
 
   async getCompletedTurnChanges(sessionId: string): Promise<string[] | undefined> {
