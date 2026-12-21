@@ -1135,9 +1135,9 @@ export function ChatScreen({
                 {verifications
                   .filter((entry) => entry.afterMessageCount === index + 1)
                   .map((entry) => <VerificationCard key={entry.id} entry={entry} sessionId={sessionId} client={client} />)}
-            {delegations
-              .filter((entry) => entry.afterMessageCount === index + 1)
-              .map((entry) => <DelegationCard key={entry.id} entry={entry} sessionId={sessionId} client={client} onDiscarded={(id) => setDelegations((previous) => markDelegationDiscarded(previous, id))} />)}
+                {delegations
+                  .filter((entry) => entry.afterMessageCount === index + 1)
+                  .map((entry) => <DelegationCard key={entry.id} entry={entry} sessionId={sessionId} client={client} onDiscarded={(id) => setDelegations((previous) => markDelegationDiscarded(previous, id))} />)}
               </Fragment>
             ))}
             {Object.entries(rewindNotices).map(([seq, notice]) => (

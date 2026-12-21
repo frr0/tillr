@@ -4,6 +4,7 @@ import type { ChatMessage, StreamEventPayload } from '@shellgui/shared';
 import {
   DelegationCard,
   applyDelegationEvent,
+  formatDelegationLog,
   formatElapsed,
   isDelegateToolCovered,
   markDelegationDiscarded,
@@ -132,6 +133,22 @@ describe('DelegationCard', () => {
     await waitFor(() => expect(screen.getByText('diff --git a/x b/x')).toBeInTheDocument());
   });
 
+  it('does not reopen a sheet closed while its fetch is in flight', async () => {
+    let resolveLog: (value: { events: Array<{ timestamp: string; event: StreamEventPayload }> }) => void = () => {};
+    const c = client();
+    c.getDelegationLog.mockReturnValue(new Promise((resolve) => { resolveLog = resolve; }));
+    render(<DelegationCard entry={entry()} sessionId="s1" client={c} />);
+    fireEvent.click(screen.getByRole('button', { name: 'View log' }));
+    expect(screen.getByRole('dialog', { name: 'Delegation log' })).toBeInTheDocument();
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(screen.queryByRole('dialog', { name: 'Delegation log' })).not.toBeInTheDocument();
+    await act(async () => {
+      resolveLog({ events: [{ timestamp: 't', event: { type: 'text_delta', text: 'late' } }] });
+      await Promise.resolve();
+    });
+    expect(screen.queryByRole('dialog', { name: 'Delegation log' })).not.toBeInTheDocument();
+  });
+
   it('shows REST errors inline', async () => {
     const c = client();
     c.getDelegationDiff.mockRejectedValue(new Error('Delegation not found'));
@@ -185,5 +202,22 @@ describe('formatElapsed', () => {
   it('formats mm:ss', () => {
     expect(formatElapsed(102_000)).toBe('01:42');
     expect(formatElapsed(-5)).toBe('00:00');
+    expect(formatElapsed(Number.NaN)).toBe('00:00');
+  });
+});
+
+describe('formatDelegationLog', () => {
+  it('renders text, tool uses, results and errors', () => {
+    const text = formatDelegationLog([
+      { event: { type: 'text_delta', text: 'working' } },
+      { event: { type: 'tool_use', name: 'Bash', input: {} } } as never,
+      { event: { type: 'tool_result', output: 'x'.repeat(600), isError: true } } as never,
+      { event: { type: 'error', message: 'boom' } } as never,
+    ]);
+    expect(text).toContain('working');
+    expect(text).toContain('▸ Bash');
+    expect(text).toContain('✕ ' + 'x'.repeat(500));
+    expect(text).not.toContain('x'.repeat(501));
+    expect(text).toContain('✕ boom');
   });
 });

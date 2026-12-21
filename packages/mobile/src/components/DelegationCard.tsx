@@ -71,7 +71,8 @@ export function isDelegateToolCovered(tool: ToolCallBlock, entries: DelegationEn
 }
 
 export function formatElapsed(ms: number): string {
-  const total = Math.max(0, Math.floor(ms / 1000));
+  const safe = Number.isFinite(ms) ? ms : 0;
+  const total = Math.max(0, Math.floor(safe / 1000));
   const minutes = Math.floor(total / 60);
   const seconds = total % 60;
   return `${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`;
@@ -150,7 +151,7 @@ export function DelegationCard({ entry, sessionId, client, onDiscarded }: Delega
         const text = kind === 'log'
           ? formatDelegationLog((await client.getDelegationLog(sessionId, entry.id)).events)
           : (await client.getDelegationDiff(sessionId, entry.id)).diff;
-        setSheet({ kind, text });
+        setSheet((previous) => (previous?.kind === kind ? { kind, text } : previous));
       } catch (err) {
         setSheet(null);
         throw err;
