@@ -39,6 +39,30 @@ describe('ShellGuiClient', () => {
     );
   });
 
+  it('lists checkpoints and posts a rewind request to the session endpoints', async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ checkpoints: [{ seq: 4, createdAt: '2026-12-01' }] }) })
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ restoredFiles: ['src/a.ts'], conversationRewound: true, prompt: 'fix it', safetyRef: 'safety' }) });
+    const client = new ShellGuiClient(
+      { host: '100.64.0.12', port: 7890, token: 'tok-xyz' },
+      { fetchImpl: fetchMock as unknown as typeof fetch },
+    );
+
+    await client.listCheckpoints('session / one');
+    await client.rewindSession('session / one', 4);
+
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      1,
+      'http://100.64.0.12:7890/api/sessions/session%20%2F%20one/checkpoints',
+      expect.objectContaining({ headers: expect.objectContaining({ Authorization: 'Bearer tok-xyz' }) }),
+    );
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      2,
+      'http://100.64.0.12:7890/api/sessions/session%20%2F%20one/rewind',
+      expect.objectContaining({ method: 'POST', body: JSON.stringify({ seq: 4 }) }),
+    );
+  });
+
   it('posts an MCP request resolution to the session request endpoint', async () => {
     const fetchMock = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ ok: true }) });
     const client = new ShellGuiClient(

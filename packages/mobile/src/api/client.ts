@@ -23,6 +23,9 @@ import type {
   QuotaResponse,
   RemoveQueuedResponse,
   ResolveMcpRequestBody,
+  ListCheckpointsResponse,
+  RewindSessionRequest,
+  RewindSessionResponse,
   SequencedEvent,
   SetProviderKeyRequest,
   SystemMetricsResponse,
@@ -392,6 +395,20 @@ export class ShellGuiClient {
     return this.request<{ cancelled: boolean }>(`/api/sessions/${encodeURIComponent(sessionId)}/cancel`, {
       method: 'POST',
     });
+  }
+
+  listCheckpoints(sessionId: string): Promise<ListCheckpointsResponse> {
+    return this.request<ListCheckpointsResponse>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/checkpoints`,
+    );
+  }
+
+  rewindSession(sessionId: string, seq: number): Promise<RewindSessionResponse> {
+    const body: RewindSessionRequest = { seq };
+    return this.request<RewindSessionResponse>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/rewind`,
+      { method: 'POST', body: JSON.stringify(body) },
+    );
   }
 
   resolveMcpRequest(

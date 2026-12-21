@@ -1,16 +1,19 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import hljs from 'highlight.js';
 import { Clipboard } from '@capacitor/clipboard';
-import type { ChatMessage, ToolCallBlock } from '@shellgui/shared';
-import { Check, Copy, ChevronDown, ChevronRight, Brain } from 'lucide-react';
+import type { ChatMessage, CheckpointListItem, ToolCallBlock } from '@shellgui/shared';
+import { Check, Copy, ChevronDown, ChevronRight, Brain, MoreHorizontal } from 'lucide-react';
 import { ToolCallCard } from './ToolCallCard';
 
 interface MessageBubbleProps {
   message: ChatMessage;
   onSelectOption?: (value: string) => void;
   onOpenLink?: (href: string) => void;
+  checkpoint?: CheckpointListItem;
+  rewindDisabled?: boolean;
+  onRewind?: (checkpoint: CheckpointListItem) => void;
 }
 
 const ALLOWED_PROTOCOLS = new Set(['http:', 'https:', 'mailto:', 'obsidian:', 'file:']);
@@ -229,9 +232,34 @@ function buildRenderGroups(message: ChatMessage): RenderGroup[] | null {
   return groups.length > 0 ? groups : null;
 }
 
-export function MessageBubble({ message, onSelectOption, onOpenLink }: MessageBubbleProps) {
+export function MessageBubble({
+  message,
+  onSelectOption,
+  onOpenLink,
+  checkpoint,
+  rewindDisabled = false,
+  onRewind,
+}: MessageBubbleProps) {
   const [showThinking, setShowThinking] = useState(false);
   const [copiedReply, setCopiedReply] = useState(false);
+  const [showRewindMenu, setShowRewindMenu] = useState(false);
+  const rewindMenuRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!showRewindMenu) return;
+    const closeOnOutsideClick = (event: PointerEvent) => {
+      if (!rewindMenuRef.current?.contains(event.target as Node)) setShowRewindMenu(false);
+    };
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setShowRewindMenu(false);
+    };
+    document.addEventListener('pointerdown', closeOnOutsideClick);
+    window.addEventListener('keydown', closeOnEscape);
+    return () => {
+      document.removeEventListener('pointerdown', closeOnOutsideClick);
+      window.removeEventListener('keydown', closeOnEscape);
+    };
+  }, [showRewindMenu]);
 
   const handleCopyReply = async () => {
     if (!message.text.trim()) return;
@@ -242,7 +270,42 @@ export function MessageBubble({ message, onSelectOption, onOpenLink }: MessageBu
 
   if (message.role === 'user') {
     return (
-      <div className="flex justify-end">
+      <div className="flex justify-end items-start gap-1.5">
+        {checkpoint && onRewind && (
+          <div ref={rewindMenuRef} className="relative shrink-0 pt-1">
+            <button
+              type="button"
+              aria-label="Rewind options"
+              aria-haspopup="menu"
+              aria-expanded={showRewindMenu}
+              onClick={() => setShowRewindMenu((open) => !open)}
+              className="w-8 h-8 inline-flex items-center justify-center rounded-full text-zinc-500 hover:text-zinc-200 hover:bg-white/[0.06]"
+            >
+              <MoreHorizontal className="w-4 h-4" />
+            </button>
+            {showRewindMenu && (
+              <div role="menu" className="absolute right-0 top-9 z-30 min-w-44 rounded-xl border border-white/[0.1] bg-[#1b1b1e] p-1 shadow-xl">
+                <button
+                  type="button"
+                  role="menuitem"
+                  disabled={rewindDisabled}
+                  onClick={() => {
+                    setShowRewindMenu(false);
+                    onRewind(checkpoint);
+                  }}
+                  className="w-full rounded-lg px-3 py-2 text-left text-xs text-zinc-100 hover:bg-white/[0.06] disabled:opacity-40"
+                >
+                  <span className="block">Rewind to here</span>
+                  {checkpoint.filesChanged && (
+                    <span className="block mt-0.5 text-[10px] text-zinc-500">
+                      {checkpoint.filesChanged.length} {checkpoint.filesChanged.length === 1 ? 'file' : 'files'} changed
+                    </span>
+                  )}
+                </button>
+              </div>
+            )}
+          </div>
+        )}
         <div className="max-w-[85%] space-y-2 rounded-[26px] bg-[#222226] border border-white/[0.06] text-[#f4f4f5] px-4 py-2.5 text-[15px] leading-relaxed whitespace-pre-wrap break-words shadow-xs">
           {message.images && message.images.length > 0 && (
             <div className="flex flex-wrap gap-1.5">

@@ -52,6 +52,7 @@ interface ActiveChat {
   disableSkills?: boolean;
   safeMode?: boolean;
   enabledMcps?: string[];
+  worktreeBranch?: string;
   /** First message to send automatically (handoff or first prompt from NewChatPage). */
   initialPrompt?: string;
   initialImages?: ImageAttachment[];
@@ -391,6 +392,7 @@ export function App() {
         disableSkills: created.disableSkills,
         safeMode: created.safeMode,
         enabledMcps: created.enabledMcps,
+        worktreeBranch: created.worktreeBranch,
         initialPrompt: trimmedPrompt || undefined,
         initialImages,
       });
@@ -420,6 +422,7 @@ export function App() {
       disableSkills: created.disableSkills,
       safeMode: created.safeMode,
       enabledMcps: created.enabledMcps,
+      worktreeBranch: created.worktreeBranch,
     };
     // Ignore the result if the user moved to another chat meanwhile.
     setActiveChat((cur) => (cur?.sessionId === from.sessionId ? next : cur));
@@ -444,6 +447,7 @@ export function App() {
         disableSkills: created.disableSkills,
         safeMode: created.safeMode,
         enabledMcps: created.enabledMcps,
+        worktreeBranch: created.worktreeBranch,
       initialPrompt: prompt,
     });
   };
@@ -487,6 +491,7 @@ export function App() {
       disableSkills: session.disableSkills,
       safeMode: session.safeMode,
       enabledMcps: session.enabledMcps,
+      worktreeBranch: session.worktreeBranch ?? chat.worktreeBranch,
     });
     return true;
   };
@@ -520,6 +525,7 @@ export function App() {
         disableSkills: session.disableSkills,
         safeMode: session.safeMode,
         enabledMcps: session.enabledMcps,
+        worktreeBranch: session.worktreeBranch,
       });
       client
         .markNotificationsRead({ conversationId: conv.id, sessionId: session.sessionId })
@@ -581,6 +587,7 @@ export function App() {
           initialDisableSkills={activeChat.disableSkills}
           initialSafeMode={activeChat.safeMode}
           initialEnabledMcps={activeChat.enabledMcps}
+          worktreeBranch={activeChat.worktreeBranch}
           quota={quota && (activeChat.agent === 'agy' || activeChat.agent === 'claude') ? quota[activeChat.agent] : null}
           unreadCount={unreadConversationIds.size}
           onTurnComplete={() => refreshQuota(client, true)}
