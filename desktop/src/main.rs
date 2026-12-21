@@ -5,6 +5,7 @@ mod config;
 mod icons;
 mod markdown;
 mod protocol;
+mod rewind;
 mod state;
 mod terminal;
 mod theme;

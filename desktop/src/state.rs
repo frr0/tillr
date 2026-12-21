@@ -80,6 +80,8 @@ pub struct LaunchOptions {
     pub safe_mode: bool,
     /// Claude only. One-shot: reset after each new chat and never remembered (uses browser logins).
     pub chrome: bool,
+    /// One-shot, new chats only: run in an isolated Git worktree. Reset after each new chat.
+    pub worktree: bool,
     pub mcp_mode: McpSelectionMode,
     pub permission_mode: Option<ClaudePermissionMode>,
     pub agy_model: Option<String>,
@@ -103,6 +105,7 @@ impl Default for LaunchOptions {
             disable_skills: false,
             safe_mode: false,
             chrome: false,
+            worktree: false,
             mcp_mode: McpSelectionMode::Default,
             permission_mode: None,
             agy_model: None,
@@ -596,6 +599,7 @@ pub enum Modal {
     CommandPalette(CommandPaletteModal),
     Extensions(ExtensionsModal),
     Handoff(HandoffModal),
+    Rewind(crate::rewind::RewindModal),
     QuotaDetail,
     Help,
 }
@@ -649,6 +653,16 @@ pub enum AppAction {
     ObsidianOpened {
         path: String,
         result: Result<OpenObsidianResponse, String>,
+    },
+    CheckpointsLoaded {
+        session_id: String,
+        req_id: u64,
+        result: Result<Vec<CheckpointItem>, String>,
+    },
+    RewindDone {
+        session_id: String,
+        seq: u64,
+        result: Result<RewindResponse, String>,
     },
     QueueSynced {
         session_id: String,
@@ -790,6 +804,7 @@ pub struct HelmApp {
     pub unread_notifications: Vec<NotificationItem>,
     pub window_focused: bool,
     pub image_textures: HashMap<String, Option<egui::TextureHandle>>,
+    pub rewind: crate::rewind::RewindState,
 }
 
 impl HelmApp {
@@ -894,6 +909,7 @@ impl HelmApp {
             unread_notifications: Vec::new(),
             window_focused: true,
             image_textures: HashMap::new(),
+            rewind: crate::rewind::RewindState::default(),
         }
     }
 
@@ -1608,6 +1624,7 @@ impl HelmApp {
             self.status_text = format!("Reconnecting {} ({})...", conv.title, conv.agent.label());
         } else {
             self.stash_active_queue();
+            self.rewind.reset();
             self.active_session = None;
             self.interrupted = None;
             self.interrupted_before_send = None;
@@ -1665,6 +1682,7 @@ impl HelmApp {
             // Reopening keeps the daemon's stored Chrome value.
             chrome: None,
             enabled_mcps: None,
+            worktree: None,
         };
         self.rt.spawn(async move {
             let res = client2
@@ -1677,6 +1695,265 @@ impl HelmApp {
                 AppAction::SessionCreated {
                     req_id,
                     title,
+                    result: res,
+                },
+            );
+        });
+    }
+
+    /// Reload the checkpoint list of the active chat; failures (not a git repo) hide the controls.
+    pub fn fetch_checkpoints(&mut self) {
+        let Some(session_id) = self.active_session.as_ref().map(|s| s.session_id.clone()) else {
+            return;
+        };
+        self.rewind.req_id = self.rewind.req_id.wrapping_add(1);
+        let req_id = self.rewind.req_id;
+        let client = self.client.clone();
+        let tx = self.action_tx.clone();
+        let repaint = self.repaint_ctx.clone();
+        self.rt.spawn(async move {
+            let result = client
+                .list_checkpoints(&session_id)
+                .await
+                .map(|r| r.checkpoints)
+                .map_err(|e| e.to_string());
+            Self::send_action(
+                &tx,
+                &repaint,
+                AppAction::CheckpointsLoaded {
+                    session_id,
+                    req_id,
+                    result,
+                },
+            );
+        });
+    }
+
+    /// Rewind is offered only on an idle chat with no rewind in flight.
+    pub fn can_rewind(&self) -> bool {
+        self.rewind.pending.is_none()
+            && !self.opening_session
+            && self
+                .active_session
+                .as_ref()
+                .is_some_and(|s| s.status == SessionStatus::Idle)
+    }
+
+    pub fn open_rewind_modal(&mut self, seq: u64) {
+        if !self.can_rewind() {
+            return;
+        }
+        let Some(target) = self
+            .rewind
+            .checkpoints
+            .iter()
+            .find(|c| c.seq == seq)
+            .cloned()
+        else {
+            return;
+        };
+        let Some(session_id) = self.active_session.as_ref().map(|s| s.session_id.clone()) else {
+            return;
+        };
+        self.modal = Some(Modal::Rewind(crate::rewind::RewindModal {
+            session_id,
+            target,
+            error: None,
+        }));
+    }
+
+    pub fn confirm_rewind(&mut self) {
+        let Some(Modal::Rewind(m)) = &self.modal else {
+            return;
+        };
+        let seq = m.target.seq;
+        let modal_session = m.session_id.clone();
+        let Some(session_id) = self.active_session.as_ref().map(|s| s.session_id.clone()) else {
+            return;
+        };
+        // Never send a seq that belongs to another session.
+        if modal_session != session_id {
+            self.modal = None;
+            return;
+        }
+        if !self.can_rewind() {
+            return;
+        }
+        self.rewind.pending = Some(seq);
+        self.rewind.pending_event = None;
+        self.rewind.processed = None;
+        if let Some(Modal::Rewind(m)) = &mut self.modal {
+            m.error = None;
+        }
+        let client = self.client.clone();
+        let tx = self.action_tx.clone();
+        let repaint = self.repaint_ctx.clone();
+        self.rt.spawn(async move {
+            let result = client
+                .rewind_session(&session_id, seq)
+                .await
+                .map_err(|e| e.to_string());
+            Self::send_action(
+                &tx,
+                &repaint,
+                AppAction::RewindDone {
+                    session_id,
+                    seq,
+                    result,
+                },
+            );
+        });
+    }
+
+    fn handle_rewind_done(
+        &mut self,
+        session_id: String,
+        seq: u64,
+        result: Result<RewindResponse, String>,
+    ) {
+        if !self.is_active_session(&session_id) {
+            return;
+        }
+        let event_flag = self.rewind.pending_event.take();
+        self.rewind.pending = None;
+        match result {
+            Ok(resp) => {
+                self.rewind.processed = Some(seq);
+                self.apply_rewind(
+                    seq,
+                    resp.conversation_rewound,
+                    resp.restored_files.len(),
+                    Some(resp.prompt),
+                );
+            }
+            Err(err) => {
+                // The event beat a failed response: the rewind did happen.
+                if let Some(conversation_rewound) = event_flag {
+                    let n = self.checkpoint_file_count(seq);
+                    self.apply_rewind(seq, conversation_rewound, n, None);
+                } else if let Some(Modal::Rewind(m)) = &mut self.modal {
+                    m.error = Some(crate::rewind::error_text(&err));
+                }
+            }
+        }
+    }
+
+    fn checkpoint_file_count(&self, seq: u64) -> usize {
+        self.rewind
+            .checkpoints
+            .iter()
+            .find(|c| c.seq == seq)
+            .and_then(|c| c.files_changed.as_ref())
+            .map_or(0, Vec::len)
+    }
+
+    /// Rewind from another client (or a late event of ours).
+    fn handle_rewound_event(&mut self, seq: u64, conversation_rewound: bool) {
+        use crate::rewind::EventDisposition;
+        if self.rewind.classify_event(seq, conversation_rewound) != EventDisposition::External {
+            return;
+        }
+        let n = self.checkpoint_file_count(seq);
+        self.apply_rewind(seq, conversation_rewound, n, None);
+    }
+
+    /// Truncate the transcript (when the conversation was rewound), restore the prompt into the
+    /// composer, show the notice and reload the checkpoints.
+    fn apply_rewind(
+        &mut self,
+        seq: u64,
+        conversation_rewound: bool,
+        restored: usize,
+        prompt: Option<String>,
+    ) {
+        let Some(session_id) = self.active_session.as_ref().map(|s| s.session_id.clone()) else {
+            return;
+        };
+        let from_this_client = prompt.is_some();
+        if conversation_rewound {
+            let msg_id = crate::rewind::message_for_seq(&self.rewind.mapped, seq);
+            match msg_id.and_then(|id| crate::rewind::truncate_from(&mut self.messages, &id)) {
+                Some((idx, text)) => {
+                    let keep = prompt.filter(|p| !p.is_empty()).unwrap_or(text);
+                    let len = self.messages.len();
+                    self.rewind.notices.retain(|n| n.pos <= idx);
+                    self.rewind.msg_seq.retain(|_, s| *s < seq);
+                    // Another client's rewind must not clobber a draft or steal focus.
+                    if from_this_client || self.composer.trim().is_empty() {
+                        self.composer = keep;
+                        self.focus_composer = true;
+                        self.composer_cursor_to_end = true;
+                    }
+                    self.start_new_assistant = true;
+                    self.scroll_to_bottom = true;
+                    self.push_rewind_notice(session_id, len, seq, true, restored);
+                }
+                None => {
+                    // Unknown turn: show what we can and reload the transcript.
+                    if let Some(p) = prompt.filter(|p| !p.is_empty())
+                        && (from_this_client || self.composer.trim().is_empty())
+                    {
+                        self.composer = p;
+                        self.focus_composer = true;
+                        self.composer_cursor_to_end = true;
+                    }
+                    let len = self.messages.len();
+                    self.push_rewind_notice(session_id, len, seq, true, restored);
+                    self.reload_history();
+                }
+            }
+        } else {
+            let len = self.messages.len();
+            self.push_rewind_notice(session_id, len, seq, false, restored);
+        }
+        if from_this_client || matches!(&self.modal, Some(Modal::Rewind(m)) if m.target.seq == seq)
+        {
+            self.modal = None;
+        }
+        self.rewind.remap(&self.messages);
+        self.fetch_checkpoints();
+    }
+
+    fn push_rewind_notice(
+        &mut self,
+        session_id: String,
+        pos: usize,
+        seq: u64,
+        conversation_rewound: bool,
+        restored: usize,
+    ) {
+        self.rewind.notices.push(crate::rewind::RewindNotice {
+            session_id,
+            pos,
+            text: crate::rewind::notice_text(seq, conversation_rewound, restored),
+        });
+    }
+
+    /// Replace the transcript with the daemon's history of the active conversation.
+    fn reload_history(&mut self) {
+        let Some((agent, conv_id)) = self
+            .active_session
+            .as_ref()
+            .and_then(|s| s.conversation_id.clone().map(|c| (s.agent, c)))
+        else {
+            return;
+        };
+        self.open_req_id = self.open_req_id.wrapping_add(1);
+        let req_id = self.open_req_id;
+        self.replace_history = true;
+        let client = self.client.clone();
+        let tx = self.action_tx.clone();
+        let repaint = self.repaint_ctx.clone();
+        self.rt.spawn(async move {
+            let res = client
+                .read_conversation(agent, &conv_id)
+                .await
+                .map_err(|e| e.to_string());
+            Self::send_action(
+                &tx,
+                &repaint,
+                AppAction::HistoryLoaded {
+                    req_id,
                     result: res,
                 },
             );
@@ -1713,6 +1990,7 @@ impl HelmApp {
             },
             chrome: (self.launch_opts.chrome && agent == AgentType::Claude).then_some(true),
             enabled_mcps: self.launch_opts.to_enabled_mcps(),
+            worktree: self.launch_opts.worktree.then_some(true),
         }
     }
 
@@ -1723,6 +2001,7 @@ impl HelmApp {
         permission_mode: Option<ClaudePermissionMode>,
     ) {
         self.stash_active_queue();
+        self.rewind.reset();
         self.open_req_id = self.open_req_id.wrapping_add(1);
         let req_id = self.open_req_id;
         if let Some(handle) = self.stream_handle.take() {
@@ -1750,6 +2029,7 @@ impl HelmApp {
         let repaint = self.repaint_ctx.clone();
         let req = self.build_create_session_request(agent, cwd, permission_mode);
         self.launch_opts.chrome = false;
+        self.launch_opts.worktree = false;
         self.rt.spawn(async move {
             let res = client.create_session(&req).await.map_err(|e| e.to_string());
             Self::send_action(
@@ -1797,6 +2077,7 @@ impl HelmApp {
 
     pub fn go_home(&mut self) {
         self.stash_active_queue();
+        self.rewind.reset();
         self.open_req_id = self.open_req_id.wrapping_add(1);
         self.opening_session = false;
         if let Some(handle) = self.stream_handle.take() {
@@ -1978,7 +2259,7 @@ impl HelmApp {
     pub fn close_transient_modals(&mut self) {
         if matches!(
             self.modal,
-            Some(Modal::AgentPicker | Modal::Options(_) | Modal::Commands(_))
+            Some(Modal::AgentPicker | Modal::Options(_) | Modal::Commands(_) | Modal::Rewind(_))
         ) {
             self.modal = None;
         }
@@ -2959,6 +3240,8 @@ impl HelmApp {
                             self.messages = combined;
                             self.scroll_to_bottom = true;
                         }
+                        // Checkpoints may have loaded first: map them onto the new transcript.
+                        self.rewind.remap(&self.messages);
                     }
                     Err(err) => self.status_text = format!("History error: {err}"),
                 }
@@ -2976,6 +3259,7 @@ impl HelmApp {
                     Ok(resp) => {
                         let since_seq = resp.resume_from_seq.unwrap_or(0);
                         let session_id = resp.session_id.clone();
+                        let worktree_branch = resp.worktree_branch.clone();
                         self.active_session = Some(ActiveSession {
                             session_id: resp.session_id,
                             agent: resp.agent,
@@ -3008,7 +3292,10 @@ impl HelmApp {
                         self.interrupted = resp.interrupted;
                         self.interrupted_before_send = None;
                         self.lost_reopen = None;
-                        self.connect_stream(session_id, since_seq);
+                        self.rewind.reset();
+                        self.rewind.worktree_branch = worktree_branch;
+                        self.connect_stream(session_id.clone(), since_seq);
+                        self.fetch_checkpoints();
                         self.status_text = "Ready".to_string();
                         if let Some((text, raw_images)) = self.pending_initial_message.take() {
                             let images: Vec<ImageAttachment> =
@@ -3235,6 +3522,23 @@ impl HelmApp {
                     }
                 }
             }
+            AppAction::CheckpointsLoaded {
+                session_id,
+                req_id,
+                result,
+            } => {
+                if !self.is_active_session(&session_id) || req_id != self.rewind.req_id {
+                    return;
+                }
+                // A non-git workspace has no checkpoints: keep the controls hidden, no toast.
+                let cps = result.unwrap_or_default();
+                self.rewind.set_checkpoints(cps, &self.messages);
+            }
+            AppAction::RewindDone {
+                session_id,
+                seq,
+                result,
+            } => self.handle_rewind_done(session_id, seq, result),
             AppAction::QueueSynced {
                 session_id,
                 pending_id,
@@ -3384,6 +3688,18 @@ impl HelmApp {
                     &mut self.start_new_assistant,
                     &event,
                 );
+                match &event.event {
+                    StreamEventPayload::UserMessage { text, .. } => {
+                        self.rewind
+                            .record_user_message(&self.messages, text, event.seq);
+                    }
+                    StreamEventPayload::TurnComplete { .. } => self.fetch_checkpoints(),
+                    StreamEventPayload::Rewound {
+                        seq,
+                        conversation_rewound,
+                    } => self.handle_rewound_event(*seq, *conversation_rewound),
+                    _ => {}
+                }
                 if let StreamEventPayload::Error { ref message } = event.event {
                     self.status_text = format!("Agent error: {message}");
                 }
@@ -3834,6 +4150,7 @@ pub fn apply_stream_event(
         }
         StreamEventPayload::QueueUpdated { .. }
         | StreamEventPayload::SubagentsUpdated { .. }
+        | StreamEventPayload::Rewound { .. }
         | StreamEventPayload::Unknown => false,
     }
 }
@@ -4344,6 +4661,287 @@ mod tests {
             handoff_msg(MessageRole::Assistant, "done"),
         ];
         app
+    }
+
+    fn cp_item(seq: u64, files: &[&str]) -> CheckpointItem {
+        CheckpointItem {
+            seq,
+            created_at: "2026-01-01T00:00:00Z".into(),
+            label: None,
+            files_changed: Some(files.iter().map(|f| f.to_string()).collect()),
+        }
+    }
+
+    /// Chat with two user turns; turn 2 (`u2`) has checkpoint seq 20.
+    async fn rewind_app(agent: AgentType) -> HelmApp {
+        let mut app = handoff_app(agent).await;
+        let mut u1 = handoff_msg(MessageRole::User, "first");
+        u1.id = "u1".into();
+        let mut u2 = handoff_msg(MessageRole::User, "second");
+        u2.id = "u2".into();
+        app.messages = vec![
+            u1,
+            handoff_msg(MessageRole::Assistant, "a1"),
+            u2,
+            handoff_msg(MessageRole::Assistant, "a2"),
+        ];
+        app.rewind.msg_seq.insert("u1".into(), 10);
+        app.rewind.msg_seq.insert("u2".into(), 20);
+        app.rewind.set_checkpoints(
+            vec![cp_item(10, &[]), cp_item(20, &["a.rs", "b.rs"])],
+            &app.messages,
+        );
+        app
+    }
+
+    fn rewind_response(conversation_rewound: bool) -> RewindResponse {
+        RewindResponse {
+            restored_files: vec!["a.rs".into(), "b.rs".into()],
+            conversation_rewound,
+            prompt: "second".into(),
+            safety_ref: "ref".into(),
+        }
+    }
+
+    #[tokio::test]
+    async fn checkpoints_loaded_before_history_still_map_after_history_loads() {
+        let mut app = handoff_app(AgentType::Claude).await;
+        app.messages.clear();
+        app.open_req_id = 7;
+        app.rewind.req_id = 3;
+        let mut cp = cp_item(10, &["a.rs"]);
+        cp.label = Some("first".into());
+        cp.created_at = "2026-01-01T10:00:00Z".into();
+        app.handle_action(AppAction::CheckpointsLoaded {
+            session_id: "s1".into(),
+            req_id: 3,
+            result: Ok(vec![cp]),
+        });
+        let mut u = handoff_msg(MessageRole::User, "first");
+        u.id = "h1".into();
+        u.created_at = "2026-01-01T10:00:20Z".into();
+        app.handle_action(AppAction::HistoryLoaded {
+            req_id: 7,
+            result: Ok(vec![u, handoff_msg(MessageRole::Assistant, "done")]),
+        });
+        assert_eq!(app.rewind.checkpoint_for("h1").map(|c| c.seq), Some(10));
+    }
+
+    #[tokio::test]
+    async fn rewind_modal_is_closed_and_state_reset_on_session_switch() {
+        let mut app = rewind_app(AgentType::Claude).await;
+        app.open_rewind_modal(20);
+        assert!(matches!(app.modal, Some(Modal::Rewind(_))));
+        app.close_transient_modals();
+        assert!(app.modal.is_none());
+
+        app.open_rewind_modal(20);
+        app.create_new_session(AgentType::Claude, "/tmp".into(), None);
+        assert!(app.rewind.checkpoints.is_empty());
+        assert!(app.rewind.mapped.is_empty());
+
+        let mut app = rewind_app(AgentType::Claude).await;
+        app.go_home();
+        assert!(app.rewind.checkpoints.is_empty());
+    }
+
+    #[tokio::test]
+    async fn confirm_rewind_refuses_modal_of_another_session() {
+        let mut app = rewind_app(AgentType::Claude).await;
+        app.open_rewind_modal(20);
+        app.active_session.as_mut().unwrap().session_id = "s2".into();
+        app.confirm_rewind();
+        assert!(app.modal.is_none());
+        assert_eq!(app.rewind.pending, None);
+    }
+
+    #[tokio::test]
+    async fn external_rewind_keeps_existing_composer_draft() {
+        let mut app = rewind_app(AgentType::Claude).await;
+        app.composer = "my draft".into();
+        app.focus_composer = false;
+        app.handle_rewound_event(20, true);
+        assert_eq!(app.messages.len(), 2);
+        assert_eq!(app.composer, "my draft");
+        assert!(!app.focus_composer);
+
+        let mut app = rewind_app(AgentType::Claude).await;
+        app.handle_rewound_event(20, true);
+        assert_eq!(app.composer, "second");
+    }
+
+    #[tokio::test]
+    async fn worktree_is_sent_for_new_chats_and_reset_after_create() {
+        let mut app = general_app("/tmp", None).await;
+        let off = app.build_create_session_request(AgentType::Codex, "/tmp".into(), None);
+        assert_eq!(off.worktree, None);
+        assert!(
+            serde_json::to_value(&off)
+                .unwrap()
+                .get("worktree")
+                .is_none()
+        );
+        app.launch_opts.worktree = true;
+        let on = app.build_create_session_request(AgentType::Opencode, "/tmp".into(), None);
+        assert_eq!(on.worktree, Some(true));
+        assert_eq!(
+            serde_json::to_value(&on).unwrap()["worktree"],
+            serde_json::json!(true)
+        );
+        app.create_new_session(AgentType::Claude, "/tmp".into(), None);
+        assert!(!app.launch_opts.worktree);
+    }
+
+    #[tokio::test]
+    async fn rewind_modal_opens_only_for_known_checkpoint_on_idle_chat() {
+        let mut app = rewind_app(AgentType::Claude).await;
+        app.open_rewind_modal(99);
+        assert!(app.modal.is_none());
+        app.open_rewind_modal(20);
+        assert!(matches!(&app.modal, Some(Modal::Rewind(m)) if m.target.seq == 20));
+        app.modal = None;
+        app.active_session.as_mut().unwrap().status = SessionStatus::Running;
+        assert!(!app.can_rewind());
+        app.open_rewind_modal(20);
+        assert!(app.modal.is_none());
+    }
+
+    #[tokio::test]
+    async fn claude_rewind_truncates_turn_restores_prompt_and_adds_notice() {
+        let mut app = rewind_app(AgentType::Claude).await;
+        app.open_rewind_modal(20);
+        app.confirm_rewind();
+        assert_eq!(app.rewind.pending, Some(20));
+        // A second confirm while pending is ignored and the controls are disabled.
+        assert!(!app.can_rewind());
+        app.handle_rewind_done("s1".into(), 20, Ok(rewind_response(true)));
+        assert_eq!(app.messages.len(), 2);
+        assert_eq!(app.messages[1].text, "a1");
+        assert_eq!(app.composer, "second");
+        assert!(app.modal.is_none());
+        assert_eq!(app.rewind.pending, None);
+        assert_eq!(
+            app.rewind.notices.last().map(|n| (n.pos, n.text.as_str())),
+            Some((2, "↺ Rewound to turn 20 · 2 file(s) restored"))
+        );
+    }
+
+    #[tokio::test]
+    async fn files_only_rewind_keeps_messages_and_composer() {
+        let mut app = rewind_app(AgentType::Codex).await;
+        app.composer = "draft".into();
+        app.handle_rewind_done("s1".into(), 20, Ok(rewind_response(false)));
+        assert_eq!(app.messages.len(), 4);
+        assert_eq!(app.composer, "draft");
+        assert_eq!(
+            app.rewind.notices.last().map(|n| n.text.as_str()),
+            Some("Files only · ↺ Rewound to turn 20 · 2 file(s) restored")
+        );
+    }
+
+    #[tokio::test]
+    async fn rewind_conflict_keeps_modal_with_mobile_message() {
+        let mut app = rewind_app(AgentType::Claude).await;
+        app.open_rewind_modal(20);
+        app.confirm_rewind();
+        app.handle_rewind_done("s1".into(), 20, Err("HTTP 409: busy".into()));
+        let Some(Modal::Rewind(m)) = &app.modal else {
+            panic!("modal must stay open");
+        };
+        assert_eq!(m.error.as_deref(), Some(crate::rewind::CONFLICT_MESSAGE));
+        assert_eq!(app.messages.len(), 4);
+        assert!(app.rewind.notices.is_empty());
+        assert_eq!(app.rewind.pending, None);
+    }
+
+    fn stream_event(seq: u64, event: StreamEventPayload) -> StreamSignal {
+        StreamSignal::Event {
+            session_id: "s1".into(),
+            event: SequencedEvent {
+                seq,
+                timestamp: "2026-01-01T00:00:00Z".into(),
+                event,
+            },
+        }
+    }
+
+    #[tokio::test]
+    async fn user_message_event_records_seq_even_when_deduplicated() {
+        let mut app = rewind_app(AgentType::Claude).await;
+        app.rewind.reset();
+        // Optimistic message already in the transcript; the event only adds its seq.
+        app.messages.push({
+            let mut m = handoff_msg(MessageRole::User, "third");
+            m.id = "local-1".into();
+            m
+        });
+        app.rewind.checkpoints = vec![cp_item(30, &["c.rs"])];
+        app.handle_stream_signal(stream_event(
+            30,
+            StreamEventPayload::UserMessage {
+                text: "third".into(),
+                images: None,
+            },
+        ));
+        assert_eq!(app.rewind.msg_seq.get("local-1"), Some(&30));
+        assert_eq!(
+            app.rewind.checkpoint_for("local-1").map(|c| c.seq),
+            Some(30)
+        );
+    }
+
+    #[tokio::test]
+    async fn rewound_event_from_other_client_is_applied_once_and_own_echo_is_ignored() {
+        let mut app = rewind_app(AgentType::Claude).await;
+        // Foreign rewind: truncates and shows one notice.
+        app.handle_stream_signal(stream_event(
+            50,
+            StreamEventPayload::Rewound {
+                seq: 20,
+                conversation_rewound: true,
+            },
+        ));
+        assert_eq!(app.messages.len(), 2);
+        assert_eq!(app.rewind.notices.len(), 1);
+        assert_eq!(
+            app.rewind.notices[0].text,
+            "↺ Rewound to turn 20 · 2 file(s) restored"
+        );
+
+        // Own rewind: the HTTP result applies it, the WS echo adds no second notice.
+        let mut app = rewind_app(AgentType::Claude).await;
+        app.rewind.pending = Some(20);
+        app.handle_rewind_done("s1".into(), 20, Ok(rewind_response(true)));
+        assert_eq!(app.rewind.notices.len(), 1);
+        app.handle_stream_signal(stream_event(
+            51,
+            StreamEventPayload::Rewound {
+                seq: 20,
+                conversation_rewound: true,
+            },
+        ));
+        assert_eq!(app.rewind.notices.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn rewound_event_before_failed_response_still_applies() {
+        let mut app = rewind_app(AgentType::Claude).await;
+        app.rewind.pending = Some(20);
+        app.handle_stream_signal(stream_event(
+            50,
+            StreamEventPayload::Rewound {
+                seq: 20,
+                conversation_rewound: true,
+            },
+        ));
+        assert_eq!(
+            app.messages.len(),
+            4,
+            "deferred while our request is in flight"
+        );
+        app.handle_rewind_done("s1".into(), 20, Err("HTTP 500: boom".into()));
+        assert_eq!(app.messages.len(), 2);
+        assert_eq!(app.rewind.notices.len(), 1);
     }
 
     #[tokio::test]
