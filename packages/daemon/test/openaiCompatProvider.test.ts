@@ -61,6 +61,10 @@ describe('OpenAICompatProvider', () => {
         index: 0,
         id: null,
         function: { name: null, arguments: '42}' },
+      }] }, finish_reason: null }] })}\n\n`,
+      `data: ${JSON.stringify({ choices: [{ delta: { tool_calls: [{
+        index: 0,
+        function: { arguments: null },
       }] }, finish_reason: 'tool_calls' }] })}\n\n`,
     ];
     const provider = new OpenAICompatProvider({
@@ -134,7 +138,7 @@ describe('OpenAICompatProvider', () => {
     const body = JSON.parse(String(capturedInit?.body));
     expect(body).not.toHaveProperty('tools');
     expect(body.messages[0]).toEqual({ role: 'assistant', content: 'hello' });
-    expect(body.stream_options).toEqual({ include_usage: false });
+    expect(body).not.toHaveProperty('stream_options');
   });
 
   it('maps requests and sends bearer auth only when an API key is configured', async () => {

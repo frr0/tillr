@@ -61,8 +61,9 @@ export class OpenAICompatProvider implements ModelProvider {
       model: req.model,
       messages: req.messages.map(mapMessage),
       stream: true,
-      stream_options: { include_usage: this.includeUsage },
     };
+    // Some OpenAI-compatible servers reject `stream_options` entirely, so omit it when disabled.
+    if (this.includeUsage) body.stream_options = { include_usage: true };
     if (req.tools && req.tools.length > 0) {
       body.tools = req.tools.map((tool) => ({
         type: 'function',
