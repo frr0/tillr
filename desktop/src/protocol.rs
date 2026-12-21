@@ -369,6 +369,12 @@ pub enum StreamEventPayload {
         reason: InterruptionReason,
         at: String,
     },
+    /// A checkpoint rewind finished (possibly from another client).
+    #[serde(rename = "rewound", rename_all = "camelCase")]
+    Rewound {
+        seq: u64,
+        conversation_rewound: bool,
+    },
     #[serde(other)]
     Unknown,
 }
@@ -425,6 +431,9 @@ pub struct CreateSessionRequest {
     pub chrome: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub enabled_mcps: Option<Vec<String>>,
+    /// Run the session in an isolated Git worktree (new chats only).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub worktree: Option<bool>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -456,9 +465,43 @@ pub struct CreateSessionResponse {
     #[serde(default)]
     pub enabled_mcps: Option<Vec<String>>,
     #[serde(default)]
+    pub worktree_path: Option<String>,
+    #[serde(default)]
+    pub worktree_branch: Option<String>,
+    #[serde(default)]
     pub queued_messages: Option<Vec<QueuedMessageItem>>,
     #[serde(default)]
     pub subagents: Option<Vec<SubagentInfo>>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CheckpointItem {
+    pub seq: u64,
+    #[serde(default)]
+    pub created_at: String,
+    #[serde(default)]
+    pub label: Option<String>,
+    #[serde(default)]
+    pub files_changed: Option<Vec<String>>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct ListCheckpointsResponse {
+    pub checkpoints: Vec<CheckpointItem>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RewindResponse {
+    #[serde(default)]
+    pub restored_files: Vec<String>,
+    #[serde(default)]
+    pub conversation_rewound: bool,
+    #[serde(default)]
+    pub prompt: String,
+    #[serde(default)]
+    pub safety_ref: String,
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -746,6 +789,41 @@ pub struct OpenObsidianResponse {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn rewound_event_and_checkpoint_responses_parse() {
+        let json = r#"{"seq":5,"timestamp":"t","event":{"type":"rewound","seq":42,"conversationRewound":true}}"#;
+        let ev: SequencedEvent = serde_json::from_str(json).unwrap();
+        assert!(matches!(
+            ev.event,
+            StreamEventPayload::Rewound {
+                seq: 42,
+                conversation_rewound: true
+            }
+        ));
+        let list: ListCheckpointsResponse = serde_json::from_str(
+            r#"{"checkpoints":[{"seq":3,"createdAt":"2026-01-01T00:00:00Z","label":"hi","filesChanged":["a.rs"]},{"seq":7,"createdAt":"x"}]}"#,
+        )
+        .unwrap();
+        assert_eq!(list.checkpoints.len(), 2);
+        assert_eq!(
+            list.checkpoints[0].files_changed.as_deref().unwrap(),
+            ["a.rs"]
+        );
+        assert!(list.checkpoints[1].label.is_none());
+        let r: RewindResponse = serde_json::from_str(
+            r#"{"restoredFiles":["a.rs"],"conversationRewound":false,"prompt":"p","safetyRef":"r"}"#,
+        )
+        .unwrap();
+        assert_eq!(r.restored_files, ["a.rs"]);
+        assert!(!r.conversation_rewound);
+        let c: CreateSessionResponse = serde_json::from_str(
+            r#"{"sessionId":"s","agent":"claude","cwd":"/","status":"idle","worktreePath":"/w","worktreeBranch":"helm/ab12cd"}"#,
+        )
+        .unwrap();
+        assert_eq!(c.worktree_branch.as_deref(), Some("helm/ab12cd"));
+        assert_eq!(c.worktree_path.as_deref(), Some("/w"));
+    }
+
     #[test]
     fn turn_interrupted_event_and_session_response_parse() {
         let json = r#"{"seq":9,"timestamp":"t","event":{"type":"turn_interrupted","reason":"daemon_restart","at":"2026-01-01T00:00:00Z"}}"#;

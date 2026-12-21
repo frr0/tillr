@@ -1750,6 +1750,14 @@ fn draw_session_header(app: &mut HelmApp, ui: &mut Ui) {
                 )
                 .truncate(),
             );
+            if let Some(branch) = app.rewind.worktree_branch.as_deref() {
+                ui.label(
+                    RichText::new(format!("⎇ {branch}"))
+                        .size(11.5)
+                        .color(theme::TEXT_MUTED),
+                )
+                .on_hover_text("Isolated Git worktree");
+            }
 
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
@@ -1968,6 +1976,9 @@ fn draw_chat_messages(app: &mut HelmApp, ui: &mut Ui) {
     let mut copied_code: Option<String> = None;
     let mut clicked_link: Option<String> = None;
     let mut copied_msg: Option<(String, String)> = None;
+    let mut rewind_request: Option<u64> = None;
+    let can_rewind = app.can_rewind();
+    let active_sid = app.active_session.as_ref().map(|s| s.session_id.clone());
     let last_copied_snapshot = app.last_copied.clone();
     let is_running = app
         .active_session
@@ -2098,9 +2109,11 @@ fn draw_chat_messages(app: &mut HelmApp, ui: &mut Ui) {
                     app.get_or_load_image_texture(&ctx_clone, &key, || std::fs::read(&path).ok());
                 }
 
-                for msg in &app.messages {
+                for (msg_idx, msg) in app.messages.iter().enumerate() {
+                    draw_rewind_notices(ui, &app.rewind, active_sid.as_deref(), msg_idx);
                     match msg.role {
                         MessageRole::User => {
+                            let checkpoint = app.rewind.checkpoint_for(&msg.id);
                             let (display_text, attached_paths) =
                                 crate::state::extract_attached_image_paths(&msg.text);
                             let text_w = if display_text.is_empty() {
@@ -2159,8 +2172,8 @@ fn draw_chat_messages(app: &mut HelmApp, ui: &mut Ui) {
                             }
                             let bubble_w = text_w.max(images_w).clamp(24.0, max_bubble_w);
 
-                            ui.with_layout(Layout::right_to_left(Align::TOP), |ui| {
-                                egui::Frame::new()
+                            let bubble_rect = ui.with_layout(Layout::right_to_left(Align::TOP), |ui| {
+                                let frame_resp = egui::Frame::new()
                                     .fill(theme::BG_ELEVATED)
                                     .corner_radius(CornerRadius::same(theme::RADIUS_LG))
                                     .inner_margin(Margin::symmetric(14, 9))
@@ -2291,7 +2304,31 @@ fn draw_chat_messages(app: &mut HelmApp, ui: &mut Ui) {
                                             }
                                         });
                                     });
-                            });
+                                if let Some(cp) = checkpoint {
+                                    frame_resp.response.interact(Sense::click()).context_menu(|ui| {
+                                        if ui
+                                            .add_enabled(can_rewind, egui::Button::new("Rewind to here"))
+                                            .clicked()
+                                        {
+                                            rewind_request = Some(cp.seq);
+                                            ui.close_menu();
+                                        }
+                                    });
+                                }
+                                frame_resp.response.rect
+                            }).inner;
+                            if let Some(cp) = checkpoint
+                                && let Some(seq) = draw_rewind_hover_action(
+                                    ui,
+                                    &msg.id,
+                                    bubble_rect,
+                                    cp.files_changed.as_ref().map_or(0, Vec::len),
+                                    can_rewind,
+                                    cp.seq,
+                                )
+                            {
+                                rewind_request = Some(seq);
+                            }
                         }
                         MessageRole::Assistant => {
                             ui.vertical(|ui| {
@@ -2598,6 +2635,7 @@ fn draw_chat_messages(app: &mut HelmApp, ui: &mut Ui) {
                     }
                     ui.add_space(14.0);
                 }
+                draw_rewind_notices(ui, &app.rewind, active_sid.as_deref(), app.messages.len());
 
                 let running_subagents = app
                     .subagents
@@ -2686,6 +2724,84 @@ fn draw_chat_messages(app: &mut HelmApp, ui: &mut Ui) {
     if let Some(val) = selected_option {
         app.send_text_and_images(val, None);
     }
+    if let Some(seq) = rewind_request {
+        app.open_rewind_modal(seq);
+    }
+}
+
+/// Inline "↺ Rewound to turn N · …" separators drawn before message `pos`.
+fn draw_rewind_notices(
+    ui: &mut Ui,
+    rewind: &crate::rewind::RewindState,
+    active_sid: Option<&str>,
+    pos: usize,
+) {
+    for n in rewind.notices_at(pos) {
+        if active_sid != Some(n.session_id.as_str()) {
+            continue;
+        }
+        ui.add_space(4.0);
+        ui.vertical_centered(|ui| {
+            ui.label(
+                RichText::new(format!("── {} ──", n.text))
+                    .size(11.5)
+                    .color(theme::TEXT_DIM),
+            );
+        });
+        ui.add_space(10.0);
+    }
+}
+
+/// Hover-only "↺ Rewind · N files" action under a user bubble; returns the seq when clicked.
+fn draw_rewind_hover_action(
+    ui: &mut Ui,
+    msg_id: &str,
+    bubble_rect: egui::Rect,
+    files: usize,
+    enabled: bool,
+    seq: u64,
+) -> Option<u64> {
+    let id = ui.id().with(("rewind_action", msg_id));
+    let prev: egui::Rect = ui
+        .ctx()
+        .data(|d| d.get_temp(id))
+        .unwrap_or(egui::Rect::NOTHING);
+    let hovered = ui.rect_contains_pointer(bubble_rect.union(prev));
+    let label = if files > 0 {
+        format!(
+            "↺ Rewind · {files} file{}",
+            if files == 1 { "" } else { "s" }
+        )
+    } else {
+        "↺ Rewind".to_string()
+    };
+    let color = match (hovered, enabled) {
+        (false, _) => egui::Color32::TRANSPARENT,
+        (true, true) => theme::TEXT_MUTED,
+        (true, false) => theme::TEXT_DIM,
+    };
+    let mut clicked = None;
+    let row = ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        let resp = ui.add(
+            egui::Label::new(RichText::new(label).size(11.0).color(color))
+                .sense(if enabled && hovered {
+                    Sense::click()
+                } else {
+                    Sense::hover()
+                })
+                .selectable(false),
+        );
+        if enabled && hovered {
+            if resp.hovered() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            }
+            if resp.clicked() {
+                clicked = Some(seq);
+            }
+        }
+    });
+    ui.ctx().data_mut(|d| d.insert_temp(id, row.response.rect));
+    clicked
 }
 
 fn draw_tool_call_card(
@@ -6931,6 +7047,128 @@ fn draw_modals(app: &mut HelmApp, ctx: &egui::Context) {
                 app.modal = Some(Modal::Handoff(handoff));
             }
         }
+        Modal::Rewind(rw) => {
+            let pending = app.rewind.pending.is_some();
+            let agent = app
+                .active_session
+                .as_ref()
+                .map_or(AgentType::Claude, |s| s.agent);
+            let mut close =
+                !pending && (backdrop_clicked || ctx.input(|i| i.key_pressed(Key::Escape)));
+            let mut confirm = !pending && ctx.input(|i| i.key_pressed(Key::Enter));
+            let rw_w = (ctx.screen_rect().width() - 32.0).clamp(300.0, 440.0);
+
+            egui::Window::new("rewind_modal")
+                .title_bar(false)
+                .collapsible(false)
+                .resizable(false)
+                .order(egui::Order::Foreground)
+                .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+                .default_width(rw_w)
+                .min_width(rw_w)
+                .max_width(rw_w)
+                .frame(modal_frame())
+                .show(ctx, |ui| {
+                    ui.label(
+                        RichText::new("Rewind to this turn?")
+                            .size(15.5)
+                            .strong()
+                            .color(theme::TEXT_PRIMARY),
+                    );
+                    ui.add_space(10.0);
+                    let files = rw.target.files_changed.as_deref().unwrap_or(&[]);
+                    if files.is_empty() {
+                        ui.label(
+                            RichText::new("No changed files reported.")
+                                .size(12.0)
+                                .color(theme::TEXT_MUTED),
+                        );
+                    } else {
+                        ui.label(
+                            RichText::new("Files to restore")
+                                .size(11.0)
+                                .strong()
+                                .color(theme::TEXT_MUTED),
+                        );
+                        ui.add_space(4.0);
+                        ScrollArea::vertical()
+                            .id_salt("rewind_files")
+                            .max_height(140.0)
+                            .auto_shrink([false, true])
+                            .show(ui, |ui| {
+                                for f in files {
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(f)
+                                                .size(11.5)
+                                                .monospace()
+                                                .color(theme::TEXT_BODY),
+                                        )
+                                        .wrap_mode(egui::TextWrapMode::Truncate)
+                                        .selectable(false),
+                                    );
+                                }
+                            });
+                    }
+                    ui.add_space(10.0);
+                    ui.label(
+                        RichText::new(crate::rewind::conversation_line(agent))
+                            .size(12.0)
+                            .color(theme::TEXT_BODY),
+                    );
+                    ui.label(
+                        RichText::new("A safety snapshot is taken first.")
+                            .size(11.0)
+                            .color(theme::TEXT_DIM),
+                    );
+                    if let Some(err) = &rw.error {
+                        ui.add_space(8.0);
+                        ui.label(RichText::new(err).size(11.5).color(theme::RED));
+                    }
+                    ui.add_space(14.0);
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                        let btn = ui.add_enabled(
+                            !pending,
+                            egui::Button::new(
+                                RichText::new(if pending { "Rewinding…" } else { "Rewind" })
+                                    .size(12.5)
+                                    .strong()
+                                    .color(theme::BG_BASE),
+                            )
+                            .fill(theme::ACCENT)
+                            .stroke(Stroke::NONE)
+                            .corner_radius(CornerRadius::same(theme::RADIUS_PILL))
+                            .min_size(vec2(96.0, 30.0)),
+                        );
+                        if btn.hovered() {
+                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                        }
+                        if btn.clicked() {
+                            confirm = true;
+                        }
+                        let cancel = ui.add_enabled(
+                            !pending,
+                            egui::Button::new(
+                                RichText::new("Cancel").size(12.0).color(theme::TEXT_BODY),
+                            )
+                            .fill(theme::BG_ELEVATED)
+                            .stroke(Stroke::new(1.0_f32, theme::BORDER))
+                            .corner_radius(CornerRadius::same(theme::RADIUS_PILL))
+                            .min_size(vec2(72.0, 30.0)),
+                        );
+                        if cancel.clicked() {
+                            close = true;
+                        }
+                    });
+                });
+
+            if confirm {
+                app.confirm_rewind();
+            } else if close {
+                app.modal = None;
+            }
+        }
         Modal::QuotaDetail => {
             let mut close = backdrop_clicked;
             let mut do_refresh = false;
@@ -7452,6 +7690,8 @@ struct SessionOptionsView<'a> {
     disable_skills: bool,
     safe_mode: bool,
     chrome: Option<bool>,
+    /// `Some` only for the new-chat options (the toggle is one-shot).
+    worktree: Option<bool>,
     permission_mode: Option<ClaudePermissionMode>,
     mcp_state: McpState<'a>,
 }
@@ -7462,6 +7702,7 @@ enum SessionOptionsAction {
     ToggleSkills,
     ToggleSafeMode,
     ToggleChrome,
+    ToggleWorktree,
     SetPermissionMode(ClaudePermissionMode),
     SetMcpDefault,
     SetMcpNone,
@@ -7495,6 +7736,7 @@ fn active_session_options_view(s: &ActiveSession) -> SessionOptionsView<'_> {
         disable_skills: s.disable_skills,
         safe_mode: s.safe_mode,
         chrome: (s.agent == AgentType::Claude).then_some(s.chrome),
+        worktree: None,
         permission_mode: None,
         mcp_state,
     }
@@ -7566,7 +7808,7 @@ fn apply_session_options_action(
         SessionOptionsAction::ToggleChrome => {
             app.toggle_claude_chrome();
         }
-        SessionOptionsAction::SetPermissionMode(_) => {}
+        SessionOptionsAction::ToggleWorktree | SessionOptionsAction::SetPermissionMode(_) => {}
         SessionOptionsAction::SetMcpDefault => {
             app.update_session_settings(UpdateSessionRequest {
                 enabled_mcps: Some(None),
@@ -8252,6 +8494,7 @@ fn launch_options_view(opts: &LaunchOptions, agent: AgentType) -> SessionOptions
         disable_skills: opts.disable_skills,
         safe_mode: opts.safe_mode,
         chrome: (agent == AgentType::Claude).then_some(opts.chrome),
+        worktree: Some(opts.worktree),
         permission_mode: (agent == AgentType::Claude).then_some(opts.effective_permission_mode()),
         mcp_state,
     }
@@ -8664,6 +8907,47 @@ fn draw_unified_options_body(
                 });
             });
         }
+
+        // New chats only: one-shot isolated worktree toggle (all agents).
+        if let Some(worktree_on) = view.worktree {
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                ui.add(
+                    egui::Label::new(
+                        RichText::new("Isolated worktree")
+                            .size(12.0)
+                            .color(theme::TEXT_BODY),
+                    )
+                    .wrap_mode(egui::TextWrapMode::Extend)
+                    .selectable(false),
+                );
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 7.0;
+                    if draw_toggle_switch(
+                        ui,
+                        worktree_on,
+                        "Run this chat in an isolated Git worktree (new chats only)",
+                    )
+                    .clicked()
+                    {
+                        out.action = Some(SessionOptionsAction::ToggleWorktree);
+                    }
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(if worktree_on { "On" } else { "Off" })
+                                .size(11.0)
+                                .color(if worktree_on {
+                                    theme::TEXT_MUTED
+                                } else {
+                                    theme::TEXT_DIM
+                                }),
+                        )
+                        .wrap_mode(egui::TextWrapMode::Extend)
+                        .selectable(false),
+                    );
+                });
+            });
+        }
     });
 
     // Single status/error banner when loading or errored (kept enabled while turn runs)
@@ -8872,6 +9156,9 @@ fn apply_launch_options_action(
             if agent == AgentType::Claude {
                 opts.chrome = !opts.chrome;
             }
+        }
+        SessionOptionsAction::ToggleWorktree => {
+            opts.worktree = !opts.worktree;
         }
         SessionOptionsAction::SetMcpDefault => {
             opts.mcp_mode = McpSelectionMode::Default;
@@ -10752,6 +11039,26 @@ mod tests {
             last_seq: 0,
             resume_user_seq: None,
         }
+    }
+
+    #[test]
+    fn worktree_toggle_is_new_chat_only_and_flips_launch_option() {
+        let mut opts = LaunchOptions::default();
+        assert_eq!(
+            launch_options_view(&opts, AgentType::Agy).worktree,
+            Some(false)
+        );
+        apply_launch_options_action(
+            &mut opts,
+            AgentType::Opencode,
+            None,
+            SessionOptionsAction::ToggleWorktree,
+        );
+        assert!(opts.worktree);
+        assert_eq!(
+            launch_options_view(&opts, AgentType::Opencode).worktree,
+            Some(true)
+        );
     }
 
     #[test]
