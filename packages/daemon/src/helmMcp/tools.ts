@@ -10,6 +10,41 @@ export interface HelmToolResult {
   isError: boolean;
 }
 
+const PREVIEW_MAX_CHARS = 300;
+
+/** Short human-readable preview of a tool input for approval prompts; undefined when none applies. */
+export function approvalPreview(toolName: string, input: unknown): string | undefined {
+  if (!input || typeof input !== 'object') return undefined;
+  const rec = input as Record<string, unknown>;
+  let raw: unknown;
+  switch (toolName) {
+    case 'Bash':
+      raw = rec.command;
+      break;
+    case 'Edit':
+    case 'Write':
+    case 'MultiEdit':
+    case 'NotebookEdit':
+    case 'Read':
+      raw = rec.file_path ?? rec.notebook_path;
+      break;
+    case 'WebFetch':
+      raw = rec.url;
+      break;
+    case 'WebSearch':
+      raw = rec.query;
+      break;
+    default:
+      return undefined;
+  }
+  if (typeof raw !== 'string') return undefined;
+  const text = raw.trim();
+  if (!text) return undefined;
+  // Spread by code points so a surrogate pair is never cut in half.
+  const chars = [...text];
+  return chars.length > PREVIEW_MAX_CHARS ? `${chars.slice(0, PREVIEW_MAX_CHARS).join('')}…` : text;
+}
+
 /** Host capabilities the tools need for one session. */
 export interface HelmToolDeps {
   sessionId: string;
@@ -93,6 +128,7 @@ export const HELM_TOOLS: HelmToolDef[] = [
           details: decision.reason,
           tool: tool_name,
           sessionGrantable: !!decision.sessionGrantKey,
+          preview: approvalPreview(tool_name, input),
         },
         signal,
       );

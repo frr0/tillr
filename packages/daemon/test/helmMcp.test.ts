@@ -5,6 +5,7 @@ import path from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import type { StreamEventPayload } from '@shellgui/shared';
+import { approvalPreview } from '../src/helmMcp/tools.js';
 import { HelmMcpHost } from '../src/helmMcp/host.js';
 import { helmMcpConfigPath, writeHelmMcpConfig } from '../src/helmMcp/config.js';
 import { ClaudeAdapter } from '../src/adapters/claudeAdapter.js';
@@ -314,7 +315,7 @@ describe('HelmMcpHost', () => {
     const firstRequest = await waitFor(() => events.find(
       (entry) => entry.event.type === 'approval_requested',
     )?.event as Record<string, unknown> | undefined);
-    expect(firstRequest).toMatchObject({ tool: 'Bash', sessionGrantable: true });
+    expect(firstRequest).toMatchObject({ tool: 'Bash', sessionGrantable: true, preview: 'npm test -- --run' });
     host.registry.resolve('s1', firstRequest.requestId as string, { outcome: 'approved', scope: 'once' });
     expect(JSON.parse(text(await onceCall)).behavior).toBe('allow');
     expect(events.find((entry) => entry.event.type === 'mcp_request_resolved')?.event).toMatchObject({
@@ -520,5 +521,24 @@ describe('ClaudeAdapter helm MCP injection', () => {
     } finally {
       await fs.rm(file, { force: true });
     }
+  });
+});
+
+describe('approvalPreview', () => {
+  it('previews the relevant input per tool', () => {
+    expect(approvalPreview('Bash', { command: '  ls -la \n' })).toBe('ls -la');
+    expect(approvalPreview('Edit', { file_path: '/a/b.ts' })).toBe('/a/b.ts');
+    expect(approvalPreview('NotebookEdit', { notebook_path: '/n.ipynb' })).toBe('/n.ipynb');
+    expect(approvalPreview('WebFetch', { url: 'https://x.dev' })).toBe('https://x.dev');
+    expect(approvalPreview('WebSearch', { query: 'q' })).toBe('q');
+    expect(approvalPreview('Grep', { pattern: 'x' })).toBeUndefined();
+    expect(approvalPreview('Bash', {})).toBeUndefined();
+    expect(approvalPreview('Bash', { command: '   ' })).toBeUndefined();
+  });
+
+  it('caps long previews on a character boundary', () => {
+    const out = approvalPreview('Bash', { command: '😀'.repeat(400) }) as string;
+    expect([...out]).toHaveLength(301);
+    expect(out.endsWith('😀…')).toBe(true);
   });
 });

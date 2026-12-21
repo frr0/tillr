@@ -412,8 +412,51 @@ pub enum StreamEventPayload {
         changed_files: Vec<String>,
         ended_at: String,
     },
+    /// The permission engine is blocked waiting for the user's answer.
+    #[serde(rename = "approval_requested", rename_all = "camelCase")]
+    ApprovalRequested {
+        request_id: String,
+        #[serde(default)]
+        action: String,
+        #[serde(default)]
+        details: Option<String>,
+        #[serde(default)]
+        tool: Option<String>,
+        #[serde(default)]
+        session_grantable: Option<bool>,
+        /// Short preview of the tool input (command, file path, URL, query) from the daemon.
+        #[serde(default)]
+        preview: Option<String>,
+    },
+    /// A pending request was closed (answered anywhere, timed out or cancelled).
+    #[serde(rename = "mcp_request_resolved", rename_all = "camelCase")]
+    McpRequestResolved {
+        request_id: String,
+        #[serde(default)]
+        outcome: McpOutcome,
+        #[serde(default)]
+        answer: Option<String>,
+        #[serde(default)]
+        reason: Option<String>,
+        #[serde(default)]
+        scope: Option<String>,
+    },
     #[serde(other)]
     Unknown,
+}
+
+/// How a pending request ended; unknown values must not break the stream.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum McpOutcome {
+    Approved,
+    Denied,
+    Answered,
+    Timeout,
+    Cancelled,
+    #[serde(other)]
+    #[default]
+    Other,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -928,6 +971,67 @@ mod tests {
         )
         .unwrap();
         assert!(matches!(event.event, StreamEventPayload::Unknown));
+    }
+
+    #[test]
+    fn deserializes_approval_events() {
+        let ev: SequencedEvent = serde_json::from_str(
+            r#"{"seq":7,"timestamp":"t","event":{"type":"approval_requested","requestId":"r1","action":"run","details":"needs approval","tool":"Bash","sessionGrantable":true,"preview":"ls"}}"#,
+        )
+        .unwrap();
+        match ev.event {
+            StreamEventPayload::ApprovalRequested {
+                request_id,
+                tool,
+                details,
+                session_grantable,
+                preview,
+                ..
+            } => {
+                assert_eq!(preview.as_deref(), Some("ls"));
+                assert_eq!(request_id, "r1");
+                assert_eq!(tool.as_deref(), Some("Bash"));
+                assert_eq!(details.as_deref(), Some("needs approval"));
+                assert_eq!(session_grantable, Some(true));
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+        let ev: SequencedEvent = serde_json::from_str(
+            r#"{"seq":8,"timestamp":"t","event":{"type":"approval_requested","requestId":"r2","action":"edit"}}"#,
+        )
+        .unwrap();
+        assert!(matches!(
+            ev.event,
+            StreamEventPayload::ApprovalRequested {
+                details: None,
+                tool: None,
+                session_grantable: None,
+                ..
+            }
+        ));
+        let ev: SequencedEvent = serde_json::from_str(
+            r#"{"seq":9,"timestamp":"t","event":{"type":"mcp_request_resolved","requestId":"r1","outcome":"approved","scope":"session"}}"#,
+        )
+        .unwrap();
+        assert!(matches!(
+            ev.event,
+            StreamEventPayload::McpRequestResolved {
+                outcome: McpOutcome::Approved,
+                scope: Some(_),
+                ..
+            }
+        ));
+        let ev: SequencedEvent = serde_json::from_str(
+            r#"{"seq":10,"timestamp":"t","event":{"type":"mcp_request_resolved","requestId":"r1","outcome":"brand_new"}}"#,
+        )
+        .unwrap();
+        assert!(matches!(
+            ev.event,
+            StreamEventPayload::McpRequestResolved {
+                outcome: McpOutcome::Other,
+                ..
+            }
+        ));
     }
 
     #[test]

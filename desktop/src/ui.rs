@@ -2847,6 +2847,105 @@ fn draw_rewind_hover_action(
     clicked
 }
 
+/// Permission request above the composer; returns the decision when a button is clicked.
+fn draw_approval_card(
+    ui: &mut Ui,
+    approvals: &crate::approval::ApprovalState,
+) -> Option<crate::approval::Decision> {
+    use crate::approval::Decision;
+    let current = approvals.current()?;
+    let total = approvals.pending.len();
+    let submitting = approvals.submitting.is_some();
+    let error = approvals
+        .error
+        .as_ref()
+        .filter(|(id, _)| id == &current.request_id)
+        .map(|(_, e)| e.as_str());
+    let mut decision = None;
+
+    egui::Frame::new()
+        .fill(theme::AMBER.gamma_multiply(0.08))
+        .stroke(Stroke::new(1.0_f32, theme::AMBER))
+        .corner_radius(CornerRadius::same(theme::RADIUS_CARD))
+        .inner_margin(Margin::symmetric(12, 8))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(format!("Permission request · {}", current.title_subject()))
+                            .size(12.5)
+                            .strong()
+                            .color(theme::AMBER_SOFT),
+                    )
+                    .truncate(),
+                );
+                if total > 1 {
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.label(
+                            RichText::new(format!("1 of {total}"))
+                                .size(11.5)
+                                .color(theme::TEXT_MUTED),
+                        );
+                    });
+                }
+            });
+            if let Some(details) = current.details.as_deref() {
+                ui.add(
+                    egui::Label::new(RichText::new(details).size(11.5).color(theme::TEXT_MUTED))
+                        .wrap(),
+                );
+            }
+            if let Some(preview) = current.preview.as_deref() {
+                ui.add_space(2.0);
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(preview)
+                            .monospace()
+                            .size(11.5)
+                            .color(theme::TEXT_BODY),
+                    )
+                    .wrap(),
+                );
+            }
+            if let Some(err) = error {
+                ui.add_space(2.0);
+                ui.add(egui::Label::new(RichText::new(err).size(11.5).color(theme::RED)).wrap());
+            }
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                let mut button = |ui: &mut Ui, label: &str, color, d| {
+                    let btn = ui.add_enabled(
+                        !submitting,
+                        egui::Button::new(RichText::new(label).size(11.5).color(color))
+                            .fill(theme::BG_ELEVATED)
+                            .stroke(Stroke::new(1.0_f32, theme::BORDER))
+                            .corner_radius(CornerRadius::same(theme::RADIUS_PILL)),
+                    );
+                    if btn.hovered() && !submitting {
+                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                    }
+                    if btn.clicked() {
+                        decision = Some(d);
+                    }
+                };
+                button(ui, "Deny", theme::RED, Decision::Deny);
+                button(ui, "Allow once", theme::TEXT_PRIMARY, Decision::Approve);
+                if current.session_grantable {
+                    button(
+                        ui,
+                        "Allow session",
+                        theme::TEXT_PRIMARY,
+                        Decision::ApproveSession,
+                    );
+                }
+            });
+        });
+    ui.add_space(6.0);
+    decision
+}
+
 /// Inline row for one cross-agent delegation. Returns the delegation id when Cancel is clicked.
 fn draw_delegation_card(
     ui: &mut Ui,
@@ -3156,6 +3255,10 @@ fn draw_composer(app: &mut HelmApp, ui: &mut Ui) {
             |ui| {
                 ui.set_width(row_w);
                 ui.set_max_width(row_w);
+
+            if let Some(decision) = draw_approval_card(ui, &app.approvals) {
+                app.answer_approval(decision);
+            }
 
             // Usage-limit banner: offer to continue the chat with another subscription
             if !is_running

@@ -60,6 +60,11 @@ export function ApprovalCard({
         )}
       </div>
       {request.details && <p className="mt-1 text-xs text-amber-100/75">{request.details}</p>}
+      {request.preview && (
+        <pre className="mt-1 max-h-24 overflow-auto whitespace-pre-wrap break-all font-mono text-xs text-amber-50">
+          {request.preview}
+        </pre>
+      )}
       {error && (
         <p role="alert" className="mt-2 text-xs text-red-300">
           {error}
