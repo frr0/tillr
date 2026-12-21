@@ -6,6 +6,18 @@ html, body, #root {
   overscroll-behavior: none;
 }
 
+.approval-actions {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.5rem;
+}
+
+@media (min-width: 400px) {
+  .approval-actions {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
 .safe-top {
   padding-top: env(safe-area-inset-top, 0px);
 }

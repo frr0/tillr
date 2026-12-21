@@ -6,6 +6,7 @@ import type {
   EffortLevel,
   ImageAttachment,
   QueuedMessage,
+  ResolveMcpRequestBody,
   SequencedEvent,
   SubagentInfo,
   TurnInterruption,
@@ -34,6 +35,7 @@ import { agentMeta } from '../agents';
 import { HelmMark } from '../components/HelmLogo';
 import { SubagentsPanel } from '../components/SubagentsPanel';
 import { InterruptedNotice, RESUME_PROMPT } from '../components/InterruptedNotice';
+import { ApprovalCard, type ApprovalRequest } from '../components/ApprovalCard';
 
 interface ChatScreenProps {
   client: ShellGuiClient;
@@ -79,6 +81,31 @@ interface ChatScreenProps {
   onNewChatHere?: () => Promise<void>;
   /** Continue this chat with the other agent/subscription, passing the handoff prompt. */
   onHandoff?: (target: AgentType, prompt: string) => Promise<void>;
+}
+
+interface ApprovalSummary {
+  requestId: string;
+  text: string;
+}
+
+function sortPendingApprovals(requests: Iterable<ApprovalRequest>): ApprovalRequest[] {
+  return [...requests].sort(
+    (a, b) => Date.parse(a.timestamp) - Date.parse(b.timestamp) || a.seq - b.seq,
+  );
+}
+
+function approvalSummaryText(
+  request: ApprovalRequest,
+  outcome: Extract<SequencedEvent['event'], { type: 'mcp_request_resolved' }>,
+): string {
+  const tool = request.tool ?? request.action;
+  if (outcome.outcome === 'approved') {
+    return `✓ ${tool} allowed ${outcome.scope === 'session' ? 'for session' : 'once'}`;
+  }
+  if (outcome.outcome === 'denied') return `✗ ${tool} denied`;
+  if (outcome.outcome === 'timeout') return `⌛ ${tool} timed out`;
+  if (outcome.outcome === 'cancelled') return `${tool} request cancelled`;
+  return `${tool} request answered`;
 }
 
 function normalizeUserTextForDedup(text: string): string {
@@ -176,6 +203,12 @@ export function ChatScreen({
   onHandoff,
 }: ChatScreenProps) {
   const [messages, setMessages] = useState<ChatMessage[]>(initialMessages);
+  const [pendingApprovals, setPendingApprovals] = useState<ApprovalRequest[]>([]);
+  const [approvalSummaries, setApprovalSummaries] = useState<ApprovalSummary[]>([]);
+  const pendingApprovalsRef = useRef(new Map<string, ApprovalRequest>());
+  const resolvedApprovalIdsRef = useRef(new Set<string>());
+  const closedApprovalIdsRef = useRef(new Set<string>());
+  const summarizedApprovalIdsRef = useRef(new Set<string>());
   const [copiedChat, setCopiedChat] = useState(false);
   const [showMenu, setShowMenu] = useState(false);
   const [showUsage, setShowUsage] = useState(false);
@@ -215,6 +248,12 @@ export function ChatScreen({
     queuedRef.current = queuedMessages;
   }, [queuedMessages]);
 
+  const closeApproval = (requestId: string) => {
+    closedApprovalIdsRef.current.add(requestId);
+    pendingApprovalsRef.current.delete(requestId);
+    setPendingApprovals(sortPendingApprovals(pendingApprovalsRef.current.values()));
+  };
+
   useEffect(() => {
     const conn = client.connectStream(sessionId, lastSeqRef.current, {
       onStatus: setStreamStatus,
@@ -241,6 +280,37 @@ export function ChatScreen({
         if (seqEv.seq <= lastSeqRef.current) return;
         lastSeqRef.current = seqEv.seq;
         const ev = seqEv.event;
+        if (ev.type === 'approval_requested') {
+          if (
+            !resolvedApprovalIdsRef.current.has(ev.requestId) &&
+            !closedApprovalIdsRef.current.has(ev.requestId) &&
+            !pendingApprovalsRef.current.has(ev.requestId)
+          ) {
+            pendingApprovalsRef.current.set(ev.requestId, {
+              ...ev,
+              timestamp: seqEv.timestamp,
+              seq: seqEv.seq,
+            });
+          }
+          setPendingApprovals(sortPendingApprovals(pendingApprovalsRef.current.values()));
+          return;
+        }
+        if (ev.type === 'mcp_request_resolved') {
+          const pending = pendingApprovalsRef.current.get(ev.requestId);
+          if (!pending) return;
+          pendingApprovalsRef.current.delete(ev.requestId);
+          resolvedApprovalIdsRef.current.add(ev.requestId);
+          setPendingApprovals(sortPendingApprovals(pendingApprovalsRef.current.values()));
+          if (!summarizedApprovalIdsRef.current.has(ev.requestId)) {
+            summarizedApprovalIdsRef.current.add(ev.requestId);
+            setApprovalSummaries((prev) => [
+              ...prev,
+              { requestId: ev.requestId, text: approvalSummaryText(pending, ev) },
+            ]);
+          }
+          return;
+        }
+        if (ev.type === 'user_question') return;
         if (ev.type === 'user_message') {
           const isRunning = runningRef.current;
           setInterrupted(null);
@@ -450,7 +520,7 @@ export function ChatScreen({
     if (autoScrollRef.current && listRef.current) {
       listRef.current.scrollTop = listRef.current.scrollHeight;
     }
-  }, [messages, running]);
+  }, [messages, running, approvalSummaries]);
 
   const handleScroll = () => {
     const el = listRef.current;
@@ -809,7 +879,7 @@ export function ChatScreen({
         onScroll={handleScroll}
         className="flex-1 overflow-y-auto px-4 py-4 space-y-5 outline-none"
       >
-        {messages.length === 0 && !running ? (
+        {messages.length === 0 && approvalSummaries.length === 0 && !running ? (
           <div className="text-center py-16 text-zinc-500 text-sm">
             Send a prompt to start working with <span className="text-zinc-300">{agent}</span> in{' '}
             <span className="text-zinc-300">{projectName}</span>.
@@ -836,6 +906,15 @@ export function ChatScreen({
                 <span>Thinking...</span>
               </div>
             )}
+            {approvalSummaries.map((summary) => (
+              <div
+                key={summary.requestId}
+                data-testid="approval-summary"
+                className="rounded-xl border border-white/[0.06] bg-[#17171a] px-3.5 py-2 text-xs text-zinc-400"
+              >
+                {summary.text}
+              </div>
+            ))}
           </>
         )}
       </div>
@@ -854,6 +933,18 @@ export function ChatScreen({
             Continue with another subscription
           </button>
         </div>
+      )}
+
+      {pendingApprovals[0] && (
+        <ApprovalCard
+          request={pendingApprovals[0]}
+          position={1}
+          total={pendingApprovals.length}
+          onResolve={(requestId, body: ResolveMcpRequestBody) =>
+            client.resolveMcpRequest(sessionId, requestId, body)
+          }
+          onNotFound={closeApproval}
+        />
       )}
 
       {interrupted && !running && (
