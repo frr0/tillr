@@ -2,7 +2,7 @@
 //! another subscription. Ports the context/prompt builders of `desktop/src/state.rs`
 //! (same output text); no daemon endpoint is involved.
 
-use crate::protocol::{AgentType, ChatMessage, MessageRole};
+use crate::protocol::{AgentType, ChatMessage, MessageRole, ModelOption};
 use ratatui::layout::Rect;
 
 const HANDOFF_MAX_REQUEST_CHARS: usize = 2_000;
@@ -23,9 +23,73 @@ pub struct HandoffModal {
     pub next_request: String,
     /// First visible line of the preview.
     pub scroll: usize,
+    /// Model chosen for the new chat (`None`: the agent default) and its display label.
+    pub model: Option<String>,
+    pub model_label: String,
+    /// Models of the target subscription (without the default entry), once loaded.
+    pub models: Vec<ModelOption>,
+    pub models_loading: bool,
+    pub models_error: Option<String>,
+    /// Inline model list state: open flag, text filter and highlighted row.
+    pub list_open: bool,
+    pub filter: String,
+    pub selected: usize,
 }
 
+/// Label of the "agent default model" entry.
+pub const DEFAULT_MODEL_LABEL: &str = "Default (auto)";
+
 impl HandoffModal {
+    /// Rows of the inline model list: the default entry plus the models matching the filter.
+    /// Each row is `(value, label)`; an empty value means the agent default.
+    pub fn model_rows(&self) -> Vec<(String, String)> {
+        let q = self.filter.trim().to_lowercase();
+        let mut rows = vec![(String::new(), DEFAULT_MODEL_LABEL.to_string())];
+        rows.extend(
+            self.models
+                .iter()
+                .filter(|m| {
+                    q.is_empty()
+                        || m.label.to_lowercase().contains(&q)
+                        || m.value.to_lowercase().contains(&q)
+                })
+                .map(|m| (m.value.clone(), m.label.clone())),
+        );
+        if q.is_empty() || DEFAULT_MODEL_LABEL.to_lowercase().contains(&q) {
+            rows
+        } else {
+            rows.split_off(1)
+        }
+    }
+
+    /// Stores the loaded models; a failure keeps the default model.
+    pub fn set_models(&mut self, res: Result<Vec<ModelOption>, String>) {
+        self.models_loading = false;
+        match res {
+            Ok(models) => {
+                self.models = models;
+                self.models_error = None;
+            }
+            Err(e) => self.models_error = Some(e),
+        }
+    }
+
+    /// Applies the highlighted list row and collapses the list.
+    pub fn pick_selected(&mut self) {
+        let rows = self.model_rows();
+        if let Some((value, label)) = rows.get(self.selected) {
+            self.model = (!value.is_empty()).then(|| value.clone());
+            self.model_label = label.clone();
+        }
+        self.close_list();
+    }
+
+    pub fn close_list(&mut self) {
+        self.list_open = false;
+        self.filter.clear();
+        self.selected = 0;
+    }
+
     /// First message the handoff sends: summary + next request (default if empty).
     pub fn prompt(&self) -> String {
         build_handoff_prompt(
@@ -112,7 +176,7 @@ pub fn geometry(area: Rect, next_request: &str) -> Geometry {
     let input_h = input_lines.clamp(1, 4);
     Geometry {
         inner_w,
-        preview_h: inner_h.saturating_sub(input_h + 2).max(1),
+        preview_h: inner_h.saturating_sub(input_h + 3).max(1),
         input_h,
     }
 }
@@ -360,6 +424,14 @@ mod tests {
             target: AgentType::Codex,
             next_request: String::new(),
             scroll: 0,
+            model: None,
+            model_label: DEFAULT_MODEL_LABEL.into(),
+            models: Vec::new(),
+            models_loading: false,
+            models_error: None,
+            list_open: false,
+            filter: String::new(),
+            selected: 0,
         }
     }
 

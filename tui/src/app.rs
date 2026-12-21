@@ -341,6 +341,11 @@ pub enum AppAction {
         result: Result<Vec<QueuedMessageItem>, String>,
     },
     ModelsLoaded(Result<ModelsResponse, String>),
+    /// Models of the handoff target, fetched when the target is chosen.
+    HandoffModelsLoaded {
+        agent: AgentType,
+        result: Result<ModelsResponse, String>,
+    },
     OptionsLoaded {
         agent: AgentType,
         /// `None` when the models were already cached.
@@ -703,6 +708,7 @@ impl App {
             self.status_banner = "Nothing to hand off yet".to_string();
             return;
         }
+        let cached = self.models_cache.get(&target).cloned();
         self.modal = Some(Modal::Handoff(crate::handoff::HandoffModal {
             source: session.agent,
             cwd: session.cwd.clone(),
@@ -710,7 +716,26 @@ impl App {
             target,
             next_request: self.composer.trim().to_string(),
             scroll: 0,
+            model: None,
+            model_label: crate::handoff::DEFAULT_MODEL_LABEL.to_string(),
+            models: cached.clone().unwrap_or_default(),
+            models_loading: cached.is_none(),
+            models_error: None,
+            list_open: false,
+            filter: String::new(),
+            selected: 0,
         }));
+        if cached.is_none() {
+            let client = self.client.clone();
+            let tx = self.action_tx.clone();
+            tokio::spawn(async move {
+                let result = client.get_models(target).await.map_err(|e| e.to_string());
+                let _ = tx.send(AppAction::HandoffModelsLoaded {
+                    agent: target,
+                    result,
+                });
+            });
+        }
     }
 
     /// Rectangle the handoff modal is drawn in (last frame, or the 80x24 default).
@@ -722,7 +747,32 @@ impl App {
 
     fn handle_handoff_key(&mut self, mut m: crate::handoff::HandoffModal, key: KeyEvent) {
         let area = self.handoff_area();
+        if m.list_open {
+            match (key.code, key.modifiers) {
+                (KeyCode::Esc, _) | (KeyCode::Tab, _) => m.close_list(),
+                (KeyCode::Enter, _) => m.pick_selected(),
+                (KeyCode::Down, _) => {
+                    let n = m.model_rows().len();
+                    m.selected = (m.selected + 1).min(n.saturating_sub(1));
+                }
+                (KeyCode::Up, _) => m.selected = m.selected.saturating_sub(1),
+                (KeyCode::Backspace, _) => {
+                    m.filter.pop();
+                    m.selected = 0;
+                }
+                (KeyCode::Char(c), mods)
+                    if !mods.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+                {
+                    m.filter.push(c);
+                    m.selected = 0;
+                }
+                _ => {}
+            }
+            self.modal = Some(Modal::Handoff(m));
+            return;
+        }
         match (key.code, key.modifiers) {
+            (KeyCode::Tab, _) => m.list_open = true,
             (KeyCode::Esc, _) => {
                 self.close_handoff_to_popup(&m);
                 return;
@@ -772,6 +822,15 @@ impl App {
             .collect();
         self.remember_agent(m.target, false);
         self.start_draft(m.target, m.cwd.clone(), None);
+        // Applied before the first send so the session is created with the chosen model.
+        if m.model.is_some()
+            && let Some(s) = self.active_session.as_mut()
+        {
+            s.apply_update(&UpdateSessionRequest {
+                model: Some(m.model.clone()),
+                ..Default::default()
+            });
+        }
         self.composer.clear();
         self.composer_cursor = 0;
         self.slash_dismissed_for = None;
@@ -1149,6 +1208,11 @@ impl App {
 
     pub fn handle_paste(&mut self, text: String) {
         if let Some(Modal::Handoff(m)) = self.modal.as_mut() {
+            if m.list_open {
+                m.filter.push_str(&text.replace(['\r', '\n'], " "));
+                m.selected = 0;
+                return;
+            }
             m.next_request
                 .push_str(&text.replace("\r\n", "\n").replace('\r', "\n"));
             return;
@@ -2639,6 +2703,17 @@ impl App {
                             picker.error = Some(err);
                         }
                     }
+                }
+            }
+            AppAction::HandoffModelsLoaded { agent, result } => {
+                let result = result.map(|d| {
+                    self.models_cache.insert(d.agent, d.models.clone());
+                    d.models
+                });
+                if let Some(Modal::Handoff(ref mut m)) = self.modal
+                    && m.target == agent
+                {
+                    m.set_models(result);
                 }
             }
             AppAction::NotificationEvent(ev) => {
@@ -6113,6 +6188,85 @@ mod tests {
         app.handle_key(key(KeyCode::Esc));
         assert!(app.modal.is_none());
         assert!(!app.is_draft());
+    }
+
+    fn model_opt(value: &str, label: &str) -> ModelOption {
+        ModelOption {
+            value: value.into(),
+            label: label.into(),
+            description: None,
+            group: String::new(),
+            efforts: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn handoff_chosen_model_reaches_create_request() {
+        let mut app = app_with_started_chat().await;
+        app.execute_helm_command(HelmCommand::Handoff);
+        app.run_popup_action(PopupKind::Handoff, "codex");
+        {
+            let Some(Modal::Handoff(m)) = &mut app.modal else {
+                panic!("expected handoff modal");
+            };
+            assert!(m.models_loading || !m.models.is_empty());
+            assert_eq!(m.model_label, "Default (auto)");
+            m.set_models(Ok(vec![
+                model_opt("gpt-x", "GPT X"),
+                model_opt("gpt-y", "GPT Y"),
+            ]));
+        }
+        app.handle_key(key(KeyCode::Tab));
+        type_text(&mut app, "y");
+        app.handle_key(key(KeyCode::Down));
+        app.handle_key(key(KeyCode::Enter));
+        let Some(Modal::Handoff(m)) = &app.modal else {
+            panic!("list pick keeps the modal open");
+        };
+        assert!(!m.list_open);
+        assert_eq!(m.model.as_deref(), Some("gpt-y"));
+        assert_eq!(m.model_label, "GPT Y");
+        app.handle_key(key(KeyCode::Enter));
+        let s = app.active_session.as_ref().unwrap();
+        assert!(s.draft && s.agent == AgentType::Codex);
+        assert_eq!(s.create_request().model.as_deref(), Some("gpt-y"));
+    }
+
+    #[tokio::test]
+    async fn handoff_model_load_error_keeps_default() {
+        let mut app = app_with_started_chat().await;
+        app.execute_helm_command(HelmCommand::Handoff);
+        app.run_popup_action(PopupKind::Handoff, "agy");
+        app.handle_action(AppAction::HandoffModelsLoaded {
+            agent: AgentType::Agy,
+            result: Err("boom".into()),
+        });
+        let Some(Modal::Handoff(m)) = &app.modal else {
+            panic!("expected handoff modal");
+        };
+        assert!(!m.models_loading);
+        assert_eq!(m.models_error.as_deref(), Some("boom"));
+        assert!(m.model.is_none());
+        app.handle_key(key(KeyCode::Enter));
+        let s = app.active_session.as_ref().unwrap();
+        assert!(s.draft && s.create_request().model.is_none());
+    }
+
+    #[tokio::test]
+    async fn handoff_esc_collapses_model_list_before_closing() {
+        let mut app = app_with_started_chat().await;
+        app.execute_helm_command(HelmCommand::Handoff);
+        app.run_popup_action(PopupKind::Handoff, "agy");
+        app.handle_key(key(KeyCode::Tab));
+        type_text(&mut app, "zz");
+        app.handle_key(key(KeyCode::Esc));
+        let Some(Modal::Handoff(m)) = &app.modal else {
+            panic!("first Esc keeps the handoff modal");
+        };
+        assert!(!m.list_open && m.filter.is_empty());
+        assert!(m.next_request.is_empty());
+        app.handle_key(key(KeyCode::Esc));
+        assert!(matches!(&app.modal, Some(Modal::Popup(_))));
     }
 
     #[test]
