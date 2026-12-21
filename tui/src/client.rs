@@ -114,6 +114,24 @@ impl DaemonClient {
         Self::parse_response(resp).await
     }
 
+    pub async fn list_checkpoints(&self, session_id: &str) -> Result<Vec<Checkpoint>> {
+        let path = format!("/api/sessions/{session_id}/checkpoints");
+        let resp = self.http.get(self.url(&path)).send().await?;
+        let r: CheckpointsResponse = Self::parse_response(resp).await?;
+        Ok(r.checkpoints)
+    }
+
+    pub async fn rewind_session(&self, session_id: &str, seq: u64) -> Result<RewindResponse> {
+        let path = format!("/api/sessions/{session_id}/rewind");
+        let resp = self
+            .http
+            .post(self.url(&path))
+            .json(&RewindRequest { seq })
+            .send()
+            .await?;
+        Self::parse_response(resp).await
+    }
+
     pub async fn update_session(
         &self,
         session_id: &str,

@@ -154,6 +154,10 @@ pub struct ActiveSession {
     pub queue: Vec<QueuedMessageItem>,
     /// Set when the last turn was cut off (agent exit / daemon restart).
     pub interrupted: Option<TurnInterruption>,
+    /// Draft only: create the session in an isolated git worktree (one-shot).
+    pub worktree: bool,
+    /// Branch of the session's isolated worktree, when it has one.
+    pub worktree_branch: Option<String>,
 }
 
 impl ActiveSession {
@@ -190,6 +194,8 @@ impl ActiveSession {
             last_seq: 0,
             queue: Vec::new(),
             interrupted: None,
+            worktree: false,
+            worktree_branch: None,
         }
     }
 
@@ -206,6 +212,7 @@ impl ActiveSession {
             safe_mode: self.safe_mode.then_some(true),
             chrome: self.chrome.then_some(true),
             enabled_mcps: self.enabled_mcps.clone(),
+            worktree: self.worktree.then_some(true),
         }
     }
 
@@ -277,6 +284,16 @@ pub enum PopupKind {
     Quota,
     Settings,
     Queue,
+    Rewind,
+}
+
+/// Confirmation shown before a checkpoint rewind.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RewindModal {
+    pub seq: u64,
+    pub files: Vec<String>,
+    /// Claude rewinds the conversation too; other agents restore files only.
+    pub conversation_rewound: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -294,6 +311,7 @@ pub enum Modal {
     Help,
     Handoff(crate::handoff::HandoffModal),
     Input(InputModal),
+    Rewind(RewindModal),
 }
 
 #[derive(Debug)]
@@ -378,6 +396,16 @@ pub enum AppAction {
         result: Result<ExtensionsResponse, String>,
     },
     NotificationEvent(NotificationStreamEvent),
+    CheckpointsLoaded {
+        session_id: String,
+        req: u64,
+        result: Result<Vec<Checkpoint>, String>,
+    },
+    RewindDone {
+        session_id: String,
+        seq: u64,
+        result: Result<RewindResponse, String>,
+    },
 }
 
 pub struct App {
@@ -454,6 +482,20 @@ pub struct App {
     pub spinner_tick: usize,
     pub unread_notifications: Vec<NotificationItem>,
     pub terminal_focused: bool,
+
+    /// Checkpoints of the active session, ascending by seq (empty: no git repo / none yet).
+    pub checkpoints: Vec<Checkpoint>,
+    /// Stream seq of each user message, by message id (also filled on dedup).
+    msg_seq: HashMap<String, u64>,
+    /// Message id -> checkpoint seq for the user turns that can be rewound.
+    pub msg_checkpoint: HashMap<String, u64>,
+    checkpoints_req: u64,
+    /// A rewind request is in flight.
+    rewind_pending: Option<u64>,
+    /// Seq of the last rewind completed over HTTP, to swallow its WS echo once.
+    rewind_done: Option<u64>,
+    /// Text of the user turn just truncated by a rewind (fallback prompt for the composer).
+    pending_rewind_text: Option<String>,
 }
 
 impl App {
@@ -520,6 +562,13 @@ impl App {
             spinner_tick: 0,
             unread_notifications: Vec::new(),
             terminal_focused: true,
+            checkpoints: Vec::new(),
+            msg_seq: HashMap::new(),
+            msg_checkpoint: HashMap::new(),
+            checkpoints_req: 0,
+            rewind_pending: None,
+            rewind_done: None,
+            pending_rewind_text: None,
         }
     }
 
@@ -635,6 +684,7 @@ impl App {
         }
         self.active_session = Some(ActiveSession::new_draft(agent, cwd, permission_mode));
         self.options_in_flight = false;
+        self.reset_rewind_state();
         self.messages.clear();
         self.reset_item_state();
         self.pending_images.clear();
@@ -1021,6 +1071,7 @@ impl App {
             handle.abort();
         }
         self.active_session = None;
+        self.reset_rewind_state();
         self.messages.clear();
         self.reset_item_state();
         self.start_new_assistant = true;
@@ -1057,6 +1108,7 @@ impl App {
             safe_mode: None,
             chrome: None,
             enabled_mcps: None,
+            worktree: None,
         };
         tokio::spawn(async move {
             let res = client2
@@ -1766,6 +1818,7 @@ impl App {
             HelmCommand::Settings => self.open_settings_popup(),
             HelmCommand::Queue => self.open_queue_popup(),
             HelmCommand::Resume => self.resume_interrupted(),
+            HelmCommand::Rewind => self.open_rewind_popup(),
             HelmCommand::System => {
                 self.fetch_system();
                 self.modal = Some(Modal::SystemDetail);
@@ -1927,6 +1980,16 @@ impl App {
         let Some(session) = self.active_session.as_ref() else {
             return;
         };
+        if id == "worktree" {
+            if self.is_running() || !session.draft {
+                self.status_banner = LOCKED_MSG.to_string();
+            } else if let Some(s) = self.active_session.as_mut() {
+                s.worktree = on;
+                self.status_banner = "Worktree applied when the chat starts".to_string();
+            }
+            self.refresh_options_popup();
+            return;
+        }
         if self.is_running() {
             self.status_banner = LOCKED_MSG.to_string();
             self.refresh_options_popup();
@@ -2261,6 +2324,7 @@ impl App {
             PopupKind::Options => self.run_options_action(id, true),
             PopupKind::Extensions | PopupKind::Quota => {}
             PopupKind::Queue => self.send_queued_now(id),
+            PopupKind::Rewind => self.open_rewind_confirm(id),
             PopupKind::Settings => self.run_settings_action(id),
             PopupKind::Chats => {
                 if let Some(conv) = self.conversations.iter().find(|c| c.id == id).cloned() {
@@ -2367,8 +2431,12 @@ impl App {
             last_seq: since_seq,
             queue: resp.queued_messages,
             interrupted: resp.interrupted,
+            worktree: false,
+            worktree_branch: resp.worktree_branch,
         });
         self.options_in_flight = false;
+        self.reset_rewind_state();
+        self.fetch_checkpoints();
         self.connect_stream(session_id, since_seq);
         self.focus = Focus::Composer;
         self.composer_mode = ComposerMode::Insert;
@@ -2467,6 +2535,7 @@ impl App {
                             self.messages = combined;
                             self.auto_scroll = true;
                         }
+                        self.remap_checkpoints();
                     }
                     Err(err) => {
                         self.status_banner = format!("History error: {err}");
@@ -2684,7 +2753,278 @@ impl App {
                 self.apply_notification_event(ev);
                 self.refresh_settings_popup();
             }
+            AppAction::CheckpointsLoaded {
+                session_id,
+                req,
+                result,
+            } => {
+                if req != self.checkpoints_req || !self.is_active_session(&session_id) {
+                    return;
+                }
+                // A failure (e.g. not a git repo) just hides the rewind controls.
+                let mut list = result.unwrap_or_default();
+                list.sort_by_key(|c| c.seq);
+                self.checkpoints = list;
+                self.remap_checkpoints();
+            }
+            AppAction::RewindDone {
+                session_id,
+                seq,
+                result,
+            } => {
+                if !self.is_active_session(&session_id) {
+                    return;
+                }
+                self.rewind_pending = None;
+                match result {
+                    Ok(resp) => {
+                        self.rewind_done = Some(seq);
+                        self.apply_rewind(
+                            seq,
+                            resp.conversation_rewound,
+                            resp.restored_files.len(),
+                        );
+                        if resp.conversation_rewound {
+                            self.put_prompt_in_composer(&resp.prompt);
+                        }
+                    }
+                    Err(err) => {
+                        self.status_banner = if err.starts_with("HTTP 409") {
+                            REWIND_BUSY_MSG.to_string()
+                        } else {
+                            format!("Rewind failed: {err}")
+                        };
+                    }
+                }
+            }
         }
+    }
+
+    fn is_active_session(&self, session_id: &str) -> bool {
+        self.active_session
+            .as_ref()
+            .is_some_and(|s| !s.draft && s.session_id == session_id)
+    }
+
+    fn reset_rewind_state(&mut self) {
+        self.checkpoints.clear();
+        self.msg_seq.clear();
+        self.msg_checkpoint.clear();
+        self.checkpoints_req = self.checkpoints_req.wrapping_add(1);
+        self.rewind_pending = None;
+        self.rewind_done = None;
+    }
+
+    /// Loads the checkpoint list of the active session (silently empty on failure).
+    fn fetch_checkpoints(&mut self) {
+        let Some(s) = self.active_session.as_ref().filter(|s| !s.draft) else {
+            return;
+        };
+        let session_id = s.session_id.clone();
+        self.checkpoints_req = self.checkpoints_req.wrapping_add(1);
+        let req = self.checkpoints_req;
+        let client = self.client.clone();
+        let tx = self.action_tx.clone();
+        tokio::spawn(async move {
+            let result = client
+                .list_checkpoints(&session_id)
+                .await
+                .map_err(|e| e.to_string());
+            let _ = tx.send(AppAction::CheckpointsLoaded {
+                session_id,
+                req,
+                result,
+            });
+        });
+    }
+
+    fn remap_checkpoints(&mut self) {
+        self.msg_checkpoint = map_checkpoints(&self.messages, &mut self.msg_seq, &self.checkpoints);
+    }
+
+    /// `/rewind`: pick a turn (newest first), then confirm.
+    pub fn open_rewind_popup(&mut self) {
+        if self.rewind_blocked() {
+            return;
+        }
+        if self.checkpoints.is_empty() {
+            self.status_banner = "No checkpoints for this session".to_string();
+            return;
+        }
+        let items = self
+            .checkpoints
+            .iter()
+            .rev()
+            .map(|c| PopupItem::action(checkpoint_row(c), c.seq.to_string()))
+            .collect();
+        let popup = Popup::new("Rewind — pick a turn", items).with_hint("↑↓ select · Enter · Esc");
+        self.modal = Some(Modal::Popup(PopupState {
+            kind: PopupKind::Rewind,
+            popup,
+        }));
+    }
+
+    /// True (with a banner) while a turn or a rewind is running, or on a draft.
+    fn rewind_blocked(&mut self) -> bool {
+        let Some(s) = self.active_session.as_ref() else {
+            self.status_banner = "No checkpoints for this session".to_string();
+            return true;
+        };
+        if s.draft {
+            self.status_banner = "No checkpoints for this session".to_string();
+            return true;
+        }
+        if s.status == SessionStatus::Running {
+            self.status_banner = REWIND_BUSY_MSG.to_string();
+            return true;
+        }
+        if self.rewind_pending.is_some() {
+            self.status_banner = "Rewinding... wait for it to finish".to_string();
+            return true;
+        }
+        false
+    }
+
+    fn open_rewind_confirm(&mut self, id: &str) {
+        let Ok(seq) = id.parse::<u64>() else {
+            return;
+        };
+        let Some(c) = self.checkpoints.iter().find(|c| c.seq == seq) else {
+            return;
+        };
+        let conversation_rewound = self
+            .active_session
+            .as_ref()
+            .is_some_and(|s| s.agent == AgentType::Claude);
+        self.modal = Some(Modal::Rewind(RewindModal {
+            seq,
+            files: c.files_changed.clone().unwrap_or_default(),
+            conversation_rewound,
+        }));
+    }
+
+    fn confirm_rewind(&mut self, seq: u64) {
+        if self.rewind_blocked() {
+            return;
+        }
+        let Some(session_id) = self.active_session.as_ref().map(|s| s.session_id.clone()) else {
+            return;
+        };
+        self.rewind_pending = Some(seq);
+        self.status_banner = "Rewinding…".to_string();
+        let client = self.client.clone();
+        let tx = self.action_tx.clone();
+        tokio::spawn(async move {
+            let result = client
+                .rewind_session(&session_id, seq)
+                .await
+                .map_err(|e| e.to_string());
+            let _ = tx.send(AppAction::RewindDone {
+                session_id,
+                seq,
+                result,
+            });
+        });
+    }
+
+    /// Shared tail of a rewind (own HTTP result or a foreign `rewound` event): truncates
+    /// the chat when the conversation was rewound, shows the notice, reloads checkpoints.
+    fn apply_rewind(&mut self, seq: u64, conversation_rewound: bool, files: usize) {
+        if conversation_rewound && let Some(text) = self.truncate_from_seq(seq) {
+            self.pending_rewind_text = Some(text);
+        }
+        self.status_banner = rewind_notice(seq, conversation_rewound, files);
+        self.fetch_checkpoints();
+    }
+
+    /// Drops the user message of checkpoint `seq` and everything after it; returns its text.
+    fn truncate_from_seq(&mut self, seq: u64) -> Option<String> {
+        let id = self
+            .msg_checkpoint
+            .iter()
+            .find(|(_, s)| **s == seq)
+            .map(|(id, _)| id.clone())?;
+        let idx = self.messages.iter().position(|m| m.id == id)?;
+        let text = self.messages[idx].text.clone();
+        self.messages.truncate(idx);
+        let live: std::collections::HashSet<&str> =
+            self.messages.iter().map(|m| m.id.as_str()).collect();
+        self.msg_seq.retain(|id, _| live.contains(id.as_str()));
+        self.start_new_assistant = true;
+        self.auto_scroll = true;
+        self.remap_checkpoints();
+        Some(text)
+    }
+
+    /// Puts the rewound prompt back in the composer (kept in front of any typed draft).
+    fn put_prompt_in_composer(&mut self, prompt: &str) {
+        let fallback = self.pending_rewind_text.take();
+        let text = if prompt.is_empty() {
+            fallback.unwrap_or_default()
+        } else {
+            prompt.to_string()
+        };
+        if text.is_empty() {
+            return;
+        }
+        if self.composer.is_empty() {
+            self.composer = text;
+        } else {
+            self.composer = format!("{text}\n{}", self.composer);
+        }
+        self.composer_cursor = self.composer.chars().count();
+    }
+
+    /// A `rewound` stream event. Our own rewind is handled via the HTTP response.
+    fn on_rewound_event(&mut self, seq: u64, conversation_rewound: bool) {
+        if self.rewind_pending == Some(seq) {
+            return;
+        }
+        if self.rewind_done == Some(seq) {
+            self.rewind_done = None;
+            return;
+        }
+        let files = self
+            .checkpoints
+            .iter()
+            .find(|c| c.seq == seq)
+            .and_then(|c| c.files_changed.as_ref())
+            .map_or(0, Vec::len);
+        let found = self.msg_checkpoint.values().any(|s| *s == seq);
+        self.apply_rewind(seq, conversation_rewound, files);
+        if conversation_rewound {
+            if found {
+                self.put_prompt_in_composer("");
+            } else {
+                self.reload_history();
+            }
+        }
+    }
+
+    /// Replaces the chat with the conversation as stored by the daemon.
+    fn reload_history(&mut self) {
+        let Some((agent, conv_id)) = self
+            .active_session
+            .as_ref()
+            .and_then(|s| s.conversation_id.clone().map(|c| (s.agent, c)))
+        else {
+            return;
+        };
+        self.open_req_id = self.open_req_id.wrapping_add(1);
+        let req_id = self.open_req_id;
+        self.messages.clear();
+        self.msg_seq.clear();
+        self.msg_checkpoint.clear();
+        self.start_new_assistant = true;
+        let client = self.client.clone();
+        let tx = self.action_tx.clone();
+        tokio::spawn(async move {
+            let result = client
+                .read_conversation(agent, &conv_id)
+                .await
+                .map_err(|e| e.to_string());
+            let _ = tx.send(AppAction::HistoryLoaded { req_id, result });
+        });
     }
 
     fn apply_notification_event(&mut self, ev: NotificationStreamEvent) {
@@ -2735,6 +3075,17 @@ impl App {
                     &event,
                 );
                 self.auto_scroll = true;
+                if matches!(event.event, StreamEventPayload::UserMessage { .. }) {
+                    record_user_seq(&self.messages, &mut self.msg_seq, &event);
+                    self.remap_checkpoints();
+                }
+                if let StreamEventPayload::Rewound {
+                    seq,
+                    conversation_rewound,
+                } = event.event
+                {
+                    self.on_rewound_event(seq, conversation_rewound);
+                }
                 if matches!(event.event, StreamEventPayload::QueueUpdated { .. }) {
                     self.refresh_queue_popup();
                 }
@@ -2744,6 +3095,7 @@ impl App {
                 if refresh_convs {
                     self.status_banner = "Turn complete".to_string();
                     self.fetch_conversations();
+                    self.fetch_checkpoints();
                 }
             }
             StreamSignal::Disconnected { session_id, reason } => {
@@ -3518,6 +3870,11 @@ impl App {
                 }
             }
             Modal::Input(m) => self.handle_input_key(m, key),
+            Modal::Rewind(m) => match key.code {
+                KeyCode::Char('y' | 'Y') | KeyCode::Enter => self.confirm_rewind(m.seq),
+                KeyCode::Char('n' | 'N') | KeyCode::Esc => {}
+                _ => self.modal = Some(Modal::Rewind(m)),
+            },
             Modal::Popup(mut st) => match st.popup.handle_key(key) {
                 PopupOutcome::Close => {}
                 PopupOutcome::Run(id) => {
@@ -3909,6 +4266,9 @@ fn options_popup(s: &ActiveSession, efforts: &[EffortLevel], mcps: &[ExtensionIt
     if s.agent == AgentType::Claude {
         items.push(toggle_item("Chrome", "chrome", s.chrome));
     }
+    if s.draft {
+        items.push(toggle_item("Worktree", "worktree", s.worktree));
+    }
     let preset = detect_preset(s, efforts);
     items.push(submenu_item(
         "Preset",
@@ -4157,6 +4517,109 @@ fn normalize_user_text_for_dedup(text: &str) -> String {
     out.trim().to_string()
 }
 
+const REWIND_BUSY_MSG: &str =
+    "Can't rewind while the agent is working. Wait for the turn to finish.";
+
+/// Checkpoint labels are the first 200 chars of the trimmed prompt.
+fn normalize_checkpoint_prompt(text: &str) -> String {
+    text.trim().chars().take(200).collect()
+}
+
+/// `↺ Rewound to turn N · M file(s) restored`, prefixed for files-only rewinds.
+pub fn rewind_notice(seq: u64, conversation_rewound: bool, files: usize) -> String {
+    format!(
+        "{}↺ Rewound to turn {seq} · {files} {} restored",
+        if conversation_rewound {
+            ""
+        } else {
+            "Files only · "
+        },
+        if files == 1 { "file" } else { "files" }
+    )
+}
+
+/// One `/rewind` list row: `#seq  HH:MM  label  N files`.
+fn checkpoint_row(c: &Checkpoint) -> String {
+    let time = chrono::DateTime::parse_from_rfc3339(&c.created_at)
+        .map(|t| t.with_timezone(&chrono::Local).format("%H:%M").to_string())
+        .unwrap_or_else(|_| "--:--".to_string());
+    let label = c
+        .label
+        .as_deref()
+        .map(|l| l.split_whitespace().collect::<Vec<_>>().join(" "))
+        .filter(|l| !l.is_empty())
+        .map(|l| {
+            if l.chars().count() > 40 {
+                format!("{}…", l.chars().take(40).collect::<String>())
+            } else {
+                l
+            }
+        })
+        .unwrap_or_else(|| "(no label)".to_string());
+    let files = match c.files_changed.as_ref().map_or(0, Vec::len) {
+        0 => "—".to_string(),
+        1 => "1 file".to_string(),
+        n => format!("{n} files"),
+    };
+    format!("#{}  {time}  {label}  {files}", c.seq)
+}
+
+/// Remembers the stream seq of the user message a `user_message` event produced or matched
+/// (the last user message: pushed, deduped against an optimistic one, or a mid-turn replay).
+fn record_user_seq(
+    messages: &[ChatMessage],
+    msg_seq: &mut HashMap<String, u64>,
+    ev: &SequencedEvent,
+) {
+    if let Some(m) = messages.iter().rev().find(|m| m.role == MessageRole::User) {
+        msg_seq.insert(m.id.clone(), ev.seq);
+    }
+}
+
+/// Maps user messages to checkpoints: by known stream seq first, then (history messages
+/// carry no seq) by matching prompt label and a `created_at` within 2 minutes.
+pub fn map_checkpoints(
+    messages: &[ChatMessage],
+    msg_seq: &mut HashMap<String, u64>,
+    checkpoints: &[Checkpoint],
+) -> HashMap<String, u64> {
+    const MAX_DISTANCE_MS: i64 = 2 * 60 * 1000;
+    let mut mapped: HashMap<String, u64> = HashMap::new();
+    for m in messages.iter().filter(|m| m.role == MessageRole::User) {
+        if let Some(seq) = msg_seq.get(&m.id)
+            && checkpoints.iter().any(|c| c.seq == *seq)
+        {
+            mapped.insert(m.id.clone(), *seq);
+        }
+    }
+    let ts = |s: &str| {
+        chrono::DateTime::parse_from_rfc3339(s)
+            .ok()
+            .map(|t| t.timestamp_millis())
+    };
+    for c in checkpoints {
+        if mapped.values().any(|s| *s == c.seq) {
+            continue;
+        }
+        let (Some(label), Some(c_time)) = (c.label.as_deref(), ts(&c.created_at)) else {
+            continue;
+        };
+        let label = normalize_checkpoint_prompt(label);
+        let best = messages
+            .iter()
+            .filter(|m| m.role == MessageRole::User && !mapped.contains_key(&m.id))
+            .filter(|m| normalize_checkpoint_prompt(&m.text) == label)
+            .filter_map(|m| ts(&m.created_at).map(|t| (m, (t - c_time).abs())))
+            .filter(|(_, d)| *d <= MAX_DISTANCE_MS)
+            .min_by_key(|(_, d)| *d);
+        if let Some((m, _)) = best {
+            mapped.insert(m.id.clone(), c.seq);
+            msg_seq.insert(m.id.clone(), c.seq);
+        }
+    }
+    mapped
+}
+
 /// Pure reducer applying a `SequencedEvent` to the chat message list and active session.
 /// Returns `true` when a turn completes (caller should refresh conversation list).
 pub fn apply_stream_event(
@@ -4343,6 +4806,7 @@ pub fn apply_stream_event(
             }
             false
         }
+        StreamEventPayload::Rewound { .. } => false,
         StreamEventPayload::StatusChange { status } => {
             if let Some(s) = session {
                 s.status = *status;
@@ -4396,6 +4860,8 @@ mod tests {
             last_seq: 0,
             queue: Vec::new(),
             interrupted: None,
+            worktree: false,
+            worktree_branch: None,
         }
     }
 
@@ -6548,6 +7014,309 @@ mod tests {
             session_id: "s1".into(),
             event: ev(1, StreamEventPayload::QueueUpdated { queue: vec![] }),
         });
+        assert!(app.modal.is_none());
+    }
+
+    // ---- checkpoint rewind / worktree ----
+
+    fn cp(seq: u64, label: Option<&str>, at: &str, files: &[&str]) -> Checkpoint {
+        Checkpoint {
+            seq,
+            created_at: at.into(),
+            label: label.map(str::to_string),
+            files_changed: Some(files.iter().map(|f| f.to_string()).collect()),
+        }
+    }
+
+    fn umsg(id: &str, text: &str, at: &str) -> ChatMessage {
+        ChatMessage {
+            id: id.into(),
+            role: MessageRole::User,
+            text: text.into(),
+            images: None,
+            thinking: None,
+            tool_calls: None,
+            question_options: None,
+            usage: None,
+            created_at: at.into(),
+        }
+    }
+
+    fn amsg(id: &str, text: &str) -> ChatMessage {
+        ChatMessage {
+            role: MessageRole::Assistant,
+            ..umsg(id, text, "")
+        }
+    }
+
+    const T0: &str = "2026-12-21T10:00:00Z";
+
+    fn rewind_app(agent: AgentType) -> App {
+        let mut app = mk_app();
+        app.active_session = Some(ActiveSession {
+            agent,
+            status: SessionStatus::Idle,
+            session_id: "s1".into(),
+            ..mk_session()
+        });
+        app.messages = vec![
+            umsg("u1", "first", T0),
+            amsg("a1", "ok"),
+            umsg("u2", "second", T0),
+            amsg("a2", "done"),
+        ];
+        app.msg_seq.insert("u1".into(), 5);
+        app.msg_seq.insert("u2".into(), 9);
+        app.checkpoints = vec![
+            cp(5, Some("first"), T0, &["a.rs"]),
+            cp(9, Some("second"), T0, &[]),
+        ];
+        app.remap_checkpoints();
+        app
+    }
+
+    #[test]
+    fn mapping_uses_seq_then_history_label_within_two_minutes() {
+        let msgs = vec![
+            umsg("h1", "refactor the parser", "2026-12-21T10:00:30Z"),
+            umsg("h2", "refactor the parser", "2026-12-21T11:00:00Z"),
+            umsg("h3", "other", T0),
+        ];
+        let mut seqs = HashMap::new();
+        let cps = vec![
+            cp(3, Some("refactor the parser"), T0, &[]),
+            cp(4, Some("no match"), T0, &[]),
+        ];
+        let m = map_checkpoints(&msgs, &mut seqs, &cps);
+        assert_eq!(m.get("h1"), Some(&3));
+        assert!(!m.contains_key("h2") && !m.contains_key("h3"));
+        assert_eq!(seqs.get("h1"), Some(&3));
+
+        // Known seq wins; unknown seq (no checkpoint) is not mapped.
+        let mut seqs = HashMap::from([("h3".to_string(), 7), ("h2".to_string(), 99)]);
+        let m = map_checkpoints(&msgs, &mut seqs, &[cp(7, None, T0, &[])]);
+        assert_eq!(m.get("h3"), Some(&7));
+        assert!(!m.contains_key("h2"));
+    }
+
+    #[test]
+    fn dedup_branch_still_records_seq() {
+        let mut messages = vec![umsg("local-user-1", "hello", T0)];
+        let mut session = mk_session();
+        let mut start = false;
+        let event = ev(
+            42,
+            StreamEventPayload::UserMessage {
+                text: "hello".into(),
+                images: None,
+            },
+        );
+        apply_stream_event(&mut messages, Some(&mut session), &mut start, &event);
+        assert_eq!(messages.len(), 1); // deduped against the optimistic message
+        let mut seqs = HashMap::new();
+        record_user_seq(&messages, &mut seqs, &event);
+        assert_eq!(seqs.get("local-user-1"), Some(&42));
+        let m = map_checkpoints(&messages, &mut seqs, &[cp(42, None, T0, &[])]);
+        assert_eq!(m.get("local-user-1"), Some(&42));
+    }
+
+    #[test]
+    fn create_request_sends_worktree_for_drafts_only() {
+        let mut d = ActiveSession::new_draft(AgentType::Claude, "/tmp/p".into(), None);
+        assert_eq!(d.create_request().worktree, None);
+        d.worktree = true;
+        let req = d.create_request();
+        assert_eq!(req.worktree, Some(true));
+        assert_eq!(serde_json::to_value(&req).unwrap()["worktree"], true);
+        let off = ActiveSession::new_draft(AgentType::Claude, "/tmp/p".into(), None);
+        assert!(
+            serde_json::to_value(off.create_request())
+                .unwrap()
+                .get("worktree")
+                .is_none()
+        );
+    }
+
+    #[tokio::test]
+    async fn worktree_toggle_only_for_drafts_and_resets_after_creation() {
+        let mut app = mk_app();
+        app.start_draft(AgentType::Claude, "/tmp/proj".into(), None);
+        app.open_options_popup();
+        app.run_options_action("worktree", true);
+        assert!(app.active_session.as_ref().unwrap().worktree);
+        let s = app.active_session.clone().unwrap();
+        let p = options_popup(&s, &[], &[]);
+        assert!(p.items().iter().any(|i| i.label == "Worktree"));
+
+        app.composer = "hi".into();
+        app.send_composer_message();
+        let req_id = app.open_req_id;
+        let mut resp = draft_response("claude");
+        resp.worktree_branch = Some("helm/ab12cd".into());
+        app.handle_action(AppAction::DraftCreated {
+            req_id,
+            title: "t".into(),
+            permission_mode: None,
+            result: Ok(resp),
+            text: "hi".into(),
+            images: None,
+        });
+        let s = app.active_session.clone().unwrap();
+        assert!(!s.worktree && !s.draft);
+        assert_eq!(s.worktree_branch.as_deref(), Some("helm/ab12cd"));
+        assert!(
+            !options_popup(&s, &[], &[])
+                .items()
+                .iter()
+                .any(|i| i.label == "Worktree")
+        );
+    }
+
+    #[test]
+    fn rewound_event_parses() {
+        let ev: SequencedEvent = serde_json::from_str(
+            r#"{"seq":3,"timestamp":"t","event":{"type":"rewound","seq":42,"conversationRewound":true}}"#,
+        )
+        .unwrap();
+        assert!(matches!(
+            ev.event,
+            StreamEventPayload::Rewound {
+                seq: 42,
+                conversation_rewound: true
+            }
+        ));
+    }
+
+    #[tokio::test]
+    async fn rewind_result_truncates_for_claude_and_fills_composer() {
+        let mut app = rewind_app(AgentType::Claude);
+        app.rewind_pending = Some(9);
+        app.handle_action(AppAction::RewindDone {
+            session_id: "s1".into(),
+            seq: 9,
+            result: Ok(RewindResponse {
+                restored_files: vec!["a.rs".into(), "b.rs".into()],
+                conversation_rewound: true,
+                prompt: "second".into(),
+            }),
+        });
+        assert_eq!(app.messages.len(), 2);
+        assert_eq!(app.composer, "second");
+        assert_eq!(app.status_banner, "↺ Rewound to turn 9 · 2 files restored");
+        assert!(app.rewind_pending.is_none());
+        assert!(!app.msg_checkpoint.contains_key("u2"));
+    }
+
+    #[tokio::test]
+    async fn rewind_result_files_only_keeps_chat() {
+        let mut app = rewind_app(AgentType::Codex);
+        app.handle_action(AppAction::RewindDone {
+            session_id: "s1".into(),
+            seq: 5,
+            result: Ok(RewindResponse {
+                restored_files: vec!["a.rs".into()],
+                conversation_rewound: false,
+                prompt: "first".into(),
+            }),
+        });
+        assert_eq!(app.messages.len(), 4);
+        assert!(app.composer.is_empty());
+        assert_eq!(
+            app.status_banner,
+            "Files only · ↺ Rewound to turn 5 · 1 file restored"
+        );
+    }
+
+    #[tokio::test]
+    async fn rewind_conflict_shows_busy_message() {
+        let mut app = rewind_app(AgentType::Claude);
+        app.handle_action(AppAction::RewindDone {
+            session_id: "s1".into(),
+            seq: 9,
+            result: Err("HTTP 409: busy".into()),
+        });
+        assert_eq!(app.status_banner, REWIND_BUSY_MSG);
+        assert_eq!(app.messages.len(), 4);
+    }
+
+    #[tokio::test]
+    async fn rewound_event_deduped_against_http_response() {
+        let mut app = rewind_app(AgentType::Claude);
+        // WS echo while our request is pending is ignored.
+        app.rewind_pending = Some(9);
+        app.on_rewound_event(9, true);
+        assert_eq!(app.messages.len(), 4);
+        app.rewind_pending = None;
+        // WS echo after the HTTP response is swallowed exactly once.
+        app.rewind_done = Some(9);
+        app.on_rewound_event(9, true);
+        assert_eq!(app.messages.len(), 4);
+        assert!(app.rewind_done.is_none());
+        // A foreign rewind is applied.
+        app.on_rewound_event(9, true);
+        assert_eq!(app.messages.len(), 2);
+        assert_eq!(app.composer, "second");
+        assert!(app.status_banner.starts_with("↺ Rewound to turn 9"));
+    }
+
+    #[test]
+    fn rewind_command_without_checkpoints_shows_notice_only() {
+        let mut app = rewind_app(AgentType::Claude);
+        app.checkpoints.clear();
+        app.remap_checkpoints();
+        app.execute_helm_command(HelmCommand::Rewind);
+        assert!(app.modal.is_none());
+        assert_eq!(app.status_banner, "No checkpoints for this session");
+        assert!(app.msg_checkpoint.is_empty());
+    }
+
+    #[test]
+    fn rewind_command_refused_while_running() {
+        let mut app = rewind_app(AgentType::Claude);
+        app.active_session.as_mut().unwrap().status = SessionStatus::Running;
+        app.open_rewind_popup();
+        assert!(app.modal.is_none());
+        assert_eq!(app.status_banner, REWIND_BUSY_MSG);
+    }
+
+    #[tokio::test]
+    async fn rewind_popup_flow_list_confirm_cancel() {
+        let mut app = rewind_app(AgentType::Claude);
+        app.open_rewind_popup();
+        let Some(Modal::Popup(st)) = &app.modal else {
+            panic!("expected popup");
+        };
+        assert_eq!(st.kind, PopupKind::Rewind);
+        let labels: Vec<_> = st.popup.items().iter().map(|i| i.label.clone()).collect();
+        assert!(labels[0].starts_with("#9 ") && labels[1].starts_with("#5 "));
+        assert!(labels[1].contains("first") && labels[1].contains("1 file"));
+        assert!(labels[0].ends_with('—'));
+
+        // Down + Enter picks #5 and opens the confirmation.
+        app.handle_key(key(KeyCode::Down));
+        app.handle_key(key(KeyCode::Enter));
+        let Some(Modal::Rewind(m)) = &app.modal else {
+            panic!("expected confirm");
+        };
+        assert_eq!((m.seq, m.conversation_rewound), (5, true));
+        assert_eq!(m.files, vec!["a.rs".to_string()]);
+
+        // Esc cancels without touching anything.
+        app.handle_key(key(KeyCode::Esc));
+        assert!(app.modal.is_none() && app.rewind_pending.is_none());
+        assert_eq!(app.messages.len(), 4);
+
+        // y confirms and marks the rewind pending.
+        app.modal = Some(Modal::Rewind(RewindModal {
+            seq: 5,
+            files: vec![],
+            conversation_rewound: false,
+        }));
+        app.handle_key(key(KeyCode::Char('y')));
+        assert!(app.modal.is_none());
+        assert_eq!(app.rewind_pending, Some(5));
+        // A second rewind is refused while one is pending.
+        app.open_rewind_popup();
         assert!(app.modal.is_none());
     }
 }
