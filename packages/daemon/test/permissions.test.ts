@@ -80,6 +80,36 @@ describe('permission presets', () => {
     },
   );
 
+  it.each(['standard', 'strict', 'bypass'] as const)(
+    '%s denies secret files inside dot directories',
+    (preset) => {
+      for (const secret of [
+        `${home}/.config/keys/id_rsa`,
+        `${cwd}/.secrets/id_ed25519`,
+        `${home}/.local/share/cert.pem`,
+        `${cwd}/.config/.env.production`,
+        `${cwd}/.hidden.pem`,
+      ]) {
+        expect(evaluateCall({ preset }, 'Read', { file_path: secret }).effect).toBe('deny');
+      }
+    },
+  );
+
+  it('applies user ask rules inside dot directories', () => {
+    const policy: PermissionPolicy = { preset: 'bypass', rules: [{ effect: 'ask', path: '**/*.sh' }] };
+    expect(evaluateCall(policy, 'Read', { file_path: `${cwd}/.husky/pre-commit.sh` }).effect).toBe('ask');
+  });
+
+  it('keeps deny patterns that spell out a leading dot inside braces', () => {
+    const policy: PermissionPolicy = { preset: 'bypass', rules: [{ effect: 'deny', path: '**/{.secret,.token}' }] };
+    expect(evaluateCall(policy, 'Read', { file_path: `${cwd}/.secret` }).effect).toBe('deny');
+  });
+
+  it('keeps allow rules from matching inside dot directories', () => {
+    const write = { file_path: `${cwd}/.github/ci.yml`, content: 'x' };
+    expect(evaluateCall({ preset: 'standard' }, 'Write', write).effect).toBe('ask');
+  });
+
   it.each(['LS', 'Glob', 'Grep'])('denies the secret directory itself for %s', (tool) => {
     for (const preset of ['standard', 'strict', 'bypass'] as const) {
       expect(evaluateCall({ preset }, tool, { path: '~/.ssh' }).effect).toBe('deny');
