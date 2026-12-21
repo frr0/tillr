@@ -29,9 +29,17 @@ describe('fs tools', () => {
   });
 
   it('Read caps size and rejects binary and missing files', async () => {
-    await fs.writeFile(path.join(dir, 'big.txt'), 'x'.repeat(MAX_READ_BYTES + 100));
+    const lines = Array.from({ length: 20000 }, (_, i) => `line-${i + 1} ${'y'.repeat(40)}`);
+    await fs.writeFile(path.join(dir, 'big.txt'), lines.join('\n'));
     const big = await runFsTool(dir, 'Read', { file_path: 'big.txt' }, sig());
-    expect(big.output).toContain('truncated');
+    expect(big.output.length).toBeLessThan(MAX_READ_BYTES + 1000);
+    expect(big.output).toContain('more lines follow');
+    const deep = await runFsTool(dir, 'Read', { file_path: 'big.txt', offset: 19990, limit: 3 }, sig());
+    expect(deep.output).toBe(
+      ['19990', '19991', '19992'].map((n) => `${n}\tline-${n} ${'y'.repeat(40)}`).join('\n') + '\n[more lines follow; continue with offset=19993]',
+    );
+    const last = await runFsTool(dir, 'Read', { file_path: 'big.txt', offset: 20000 }, sig());
+    expect(last.output).toBe(`20000\tline-20000 ${'y'.repeat(40)}`);
     await fs.writeFile(path.join(dir, 'b.bin'), Buffer.from([1, 0, 2]));
     expect((await runFsTool(dir, 'Read', { file_path: 'b.bin' }, sig())).isError).toBe(true);
     expect((await runFsTool(dir, 'Read', { file_path: 'nope' }, sig())).isError).toBe(true);
@@ -80,6 +88,13 @@ describe('Bash tool', () => {
     expect((await runBash(dir, { command: 'echo ok' }, sig())).isError).toBe(false);
   });
 
+  it('keeps the real tail of long output and reports the dropped count', async () => {
+    const r = await runBash(dir, { command: 'seq 1 100000; echo THE-END' }, sig());
+    expect(r.output).toContain('THE-END');
+    expect(r.output).toMatch(/\[\.\.\. \d+ characters truncated \.\.\.\]/);
+    expect(r.output).toContain('1\n2\n');
+  });
+
   it('truncates long output', async () => {
     const r = await runBash(dir, { command: 'head -c 100000 /dev/zero | tr "\\0" a' }, sig());
     expect(r.output).toContain('truncated');
@@ -95,6 +110,16 @@ describe('Bash tool', () => {
     setTimeout(() => ac.abort(), 100);
     const a = await p;
     expect(a.output).toContain('Cancelled');
+  });
+});
+
+describe('fs tool edge cases', () => {
+  it('Glob errors on a missing root; Edit/Read refuse a final symlink (O_NOFOLLOW)', async () => {
+    expect((await runFsTool(dir, 'Glob', { pattern: '*', path: 'nope' }, sig())).isError).toBe(true);
+    await fs.writeFile(path.join(dir, 't.txt'), 'x');
+    await fs.symlink(path.join(dir, 't.txt'), path.join(dir, 'l.txt'));
+    expect((await runFsTool(dir, 'Read', { file_path: 'l.txt' }, sig())).isError).toBe(true);
+    expect((await runFsTool(dir, 'Write', { file_path: 'l.txt', content: 'y' }, sig())).isError).toBe(true);
   });
 });
 
@@ -187,6 +212,59 @@ describe('permission gate', () => {
     const again = await ex.call('Bash', { command: 'echo one' }, sig());
     expect(again.isError).toBe(false);
     expect(events.some((e) => e.event.type === 'approval_requested')).toBe(false);
+  });
+
+  it('Grep/Glob skip entries denied by policy and say so', async () => {
+    const ex = setup({ preset: 'standard', rules: [{ effect: 'deny', path: '${workspace}/secret/**', tool: 'Read' }] });
+    await fs.mkdir(path.join(dir, 'secret'));
+    await fs.writeFile(path.join(dir, 'secret/k.txt'), 'TOPSECRET');
+    await fs.writeFile(path.join(dir, '.env'), 'TOPSECRET');
+    await fs.writeFile(path.join(dir, 'ok.txt'), 'TOPSECRET public');
+    const g = await ex.call('Grep', { pattern: 'TOPSECRET' }, sig());
+    expect(g.output).toContain('ok.txt');
+    expect(g.output).not.toContain('secret/k.txt');
+    expect(g.output).not.toContain('.env:');
+    expect(g.output).toMatch(/\d+ entries skipped by permission policy/);
+    const gl = await ex.call('Glob', { pattern: '**/*' }, sig());
+    expect(gl.output).not.toContain('secret/k.txt');
+    expect(gl.output).not.toContain('.env');
+  });
+
+  it('a symlink to a denied file outside the workspace cannot be read', async () => {
+    const outside = await fs.mkdtemp(path.join(os.tmpdir(), 'native-out-'));
+    try {
+      await fs.mkdir(path.join(outside, 'keys'));
+      await fs.writeFile(path.join(outside, 'keys/id_rsa'), 'PRIVATE');
+      await fs.symlink(path.join(outside, 'keys/id_rsa'), path.join(dir, 'innocent.txt'));
+      const ex = setup({ preset: 'standard' });
+      const r = await ex.call('Read', { file_path: 'innocent.txt' }, sig());
+      expect(r.isError).toBe(true);
+      expect(r.output).not.toContain('PRIVATE');
+    } finally {
+      await fs.rm(outside, { recursive: true, force: true });
+    }
+  });
+
+  it('writing through a symlink to outside the workspace requires approval', async () => {
+    const outside = await fs.mkdtemp(path.join(os.tmpdir(), 'native-out-'));
+    try {
+      await fs.symlink(outside, path.join(dir, 'link'));
+      const ex = setup({ preset: 'standard' });
+      const run = ex.call('Write', { file_path: 'link/pwn.txt', content: 'x' }, sig());
+      const req = await pendingApproval();
+      host.registry.resolve('s1', req.requestId, { outcome: 'denied', reason: 'no' });
+      const r = await run;
+      expect(r.isError).toBe(true);
+      await expect(fs.stat(path.join(outside, 'pwn.txt'))).rejects.toThrow();
+    } finally {
+      await fs.rm(outside, { recursive: true, force: true });
+    }
+  });
+
+  it('rejects empty file_path/path and reports validation errors', async () => {
+    const ex = setup({ preset: 'standard' });
+    expect((await ex.call('Read', { file_path: '' }, sig())).output).toContain('non-empty');
+    expect((await ex.call('Grep', { pattern: 'x', path: '' }, sig())).output).toContain('non-empty');
   });
 
   it('composite executor routes by tool name and lists all specs', async () => {

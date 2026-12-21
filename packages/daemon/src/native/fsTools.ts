@@ -1,5 +1,7 @@
+import { constants as fsc } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { StringDecoder } from 'node:string_decoder';
 import type { ToolSpec } from './modelProvider.js';
 
 export interface ToolResult {
@@ -20,6 +22,32 @@ const fail = (output: string): ToolResult => ({ output, isError: true });
 export function resolveToolPath(workspace: string, p: string): string {
   return path.resolve(workspace, p);
 }
+
+/**
+ * Canonical path: symlinks resolved on the target, or on the longest existing ancestor for paths that
+ * do not exist yet. Authorize and operate on this value so a link cannot smuggle a call past the policy.
+ */
+export async function realToolPath(workspace: string, p: string): Promise<string> {
+  const abs = resolveToolPath(workspace, p);
+  const rest: string[] = [];
+  let cur = abs;
+  for (;;) {
+    try {
+      return path.join(await fs.realpath(cur), ...rest.reverse());
+    } catch (err) {
+      const parent = path.dirname(cur);
+      if ((err as NodeJS.ErrnoException).code !== 'ENOENT' || parent === cur) throw err;
+      rest.push(path.basename(cur));
+      cur = parent;
+    }
+  }
+}
+
+const O_NOFOLLOW = fsc.O_NOFOLLOW ?? 0;
+const MAX_SCAN_BYTES = 64 * 1024 * 1024;
+
+/** Returns true when policy denies the entry (non-interactive; never prompts). */
+export type DenyFilter = (absPath: string, isDir: boolean) => boolean;
 
 function str(args: Record<string, unknown>, key: string): string | undefined {
   const v = args[key];
@@ -99,30 +127,85 @@ async function readTool(workspace: string, args: Record<string, unknown>): Promi
   const fp = str(args, 'file_path');
   if (!fp) return fail('file_path is required');
   const abs = resolveToolPath(workspace, fp);
-  const st = await fs.stat(abs);
-  if (st.isDirectory()) return fail(`${abs} is a directory`);
-  const fh = await fs.open(abs, 'r');
-  let buf: Buffer;
-  let n: number;
+  const offset = Math.max(1, Math.floor(num(args, 'offset') ?? 1));
+  const limit = Math.max(1, Math.floor(num(args, 'limit') ?? DEFAULT_READ_LINES));
+  const end = offset + limit; // exclusive line number
+  const fh = await fs.open(abs, fsc.O_RDONLY | O_NOFOLLOW);
+  const out: string[] = [];
+  let outBytes = 0;
+  let more = false;
+  let nextLine = offset;
   try {
-    buf = Buffer.alloc(Math.min(st.size, MAX_READ_BYTES));
-    ({ bytesRead: n } = await fh.read(buf, 0, buf.length, 0));
+    const st = await fh.stat();
+    if (st.isDirectory()) return fail(`${abs} is a directory`);
+    const dec = new StringDecoder('utf8');
+    const buf = Buffer.alloc(64 * 1024);
+    let lineNo = 1;
+    let cur = '';
+    let scanned = 0;
+    let first = true;
+    // Lines are streamed; only lines in [offset, offset+limit) are kept, and returned bytes are capped.
+    const takeLine = (text: string): boolean => {
+      if (lineNo >= offset) {
+        if (lineNo >= end || outBytes >= MAX_READ_BYTES) {
+          more = true;
+          return false;
+        }
+        const shown = text.length > MAX_LINE_CHARS ? `${text.slice(0, MAX_LINE_CHARS)}…` : text;
+        out.push(`${lineNo}\t${shown}`);
+        outBytes += shown.length + 8;
+        nextLine = lineNo + 1;
+      }
+      lineNo++;
+      return true;
+    };
+    let stop = false;
+    while (!stop && scanned < MAX_SCAN_BYTES) {
+      const { bytesRead } = await fh.read(buf, 0, buf.length, null);
+      if (bytesRead === 0) break;
+      scanned += bytesRead;
+      if (first) {
+        first = false;
+        if (buf.subarray(0, bytesRead).includes(0)) return fail(`${abs} looks like a binary file`);
+      }
+      const parts = (cur + dec.write(buf.subarray(0, bytesRead))).split('\n');
+      cur = parts.pop()!;
+      for (const line of parts) {
+        if (!takeLine(line)) {
+          stop = true;
+          break;
+        }
+      }
+      if (!stop && cur.length > MAX_LINE_CHARS) cur = cur.slice(0, MAX_LINE_CHARS + 1); // bound memory on huge lines
+    }
+    if (!stop) {
+      cur += dec.end();
+      if (cur !== '' && !takeLine(cur)) stop = true;
+      if (scanned >= MAX_SCAN_BYTES && !stop) more = true;
+    }
   } finally {
     await fh.close();
   }
-  if (buf.subarray(0, n).includes(0)) return fail(`${abs} looks like a binary file`);
-  const truncatedBytes = st.size > MAX_READ_BYTES;
-  const lines = buf.subarray(0, n).toString('utf8').split('\n');
-  const offset = Math.max(1, Math.floor(num(args, 'offset') ?? 1));
-  const limit = Math.max(1, Math.floor(num(args, 'limit') ?? DEFAULT_READ_LINES));
-  const slice = lines.slice(offset - 1, offset - 1 + limit);
-  const body = slice
-    .map((l, i) => `${offset + i}\t${l.length > MAX_LINE_CHARS ? `${l.slice(0, MAX_LINE_CHARS)}…` : l}`)
-    .join('\n');
-  const notes: string[] = [];
-  if (truncatedBytes) notes.push(`file truncated to the first ${MAX_READ_BYTES} bytes of ${st.size}`);
-  if (offset - 1 + limit < lines.length) notes.push(`more lines follow; continue with offset=${offset + limit}`);
-  return ok(notes.length ? `${body}\n[${notes.join('; ')}]` : body);
+  const note = more ? `\n[more lines follow; continue with offset=${nextLine}]` : '';
+  return ok(out.join('\n') + note);
+}
+
+async function writeNoFollow(abs: string, content: string): Promise<void> {
+  const fh = await fs.open(abs, fsc.O_WRONLY | fsc.O_CREAT | fsc.O_TRUNC | O_NOFOLLOW, 0o644);
+  try {
+    await fh.writeFile(content, 'utf8');
+  } finally {
+    await fh.close();
+  }
+}
+
+async function readNoFollow(abs: string): Promise<string> {
+  const fh = await fs.open(abs, fsc.O_RDONLY | O_NOFOLLOW);
+  try {
+    return await fh.readFile('utf8');
+  } finally {
+    await fh.close();
+  }
 }
 
 async function writeTool(workspace: string, args: Record<string, unknown>): Promise<ToolResult> {
@@ -131,7 +214,7 @@ async function writeTool(workspace: string, args: Record<string, unknown>): Prom
   if (!fp || content === undefined) return fail('file_path and content are required');
   const abs = resolveToolPath(workspace, fp);
   await fs.mkdir(path.dirname(abs), { recursive: true });
-  await fs.writeFile(abs, content, 'utf8');
+  await writeNoFollow(abs, content);
   return ok(`Wrote ${Buffer.byteLength(content)} bytes to ${abs}`);
 }
 
@@ -145,7 +228,7 @@ async function editTool(workspace: string, args: Record<string, unknown>): Promi
   if (oldS === '') return fail('old_string must not be empty');
   if (oldS === newS) return fail('old_string and new_string are identical');
   const abs = resolveToolPath(workspace, fp);
-  const text = await fs.readFile(abs, 'utf8');
+  const text = await readNoFollow(abs);
   const count = text.split(oldS).length - 1;
   if (count === 0) return fail('old_string not found in file');
   const all = args.replace_all === true;
@@ -153,11 +236,20 @@ async function editTool(workspace: string, args: Record<string, unknown>): Promi
     return fail(`old_string matches ${count} times; add context to make it unique or set replace_all`);
   }
   const next = all ? text.split(oldS).join(newS) : text.replace(oldS, () => newS);
-  await fs.writeFile(abs, next, 'utf8');
+  await writeNoFollow(abs, next);
   return ok(`Edited ${abs} (${all ? count : 1} replacement${all && count > 1 ? 's' : ''})`);
 }
 
-async function* walk(root: string, signal: AbortSignal): AsyncGenerator<string> {
+interface WalkStats {
+  skipped: number;
+}
+
+async function* walk(
+  root: string,
+  signal: AbortSignal,
+  isDenied: DenyFilter | undefined,
+  stats: WalkStats,
+): AsyncGenerator<string> {
   const stack = [root];
   while (stack.length > 0) {
     if (signal.aborted) return;
@@ -173,9 +265,12 @@ async function* walk(root: string, signal: AbortSignal): AsyncGenerator<string> 
     for (const e of entries) {
       const full = path.join(dir, e.name);
       if (e.isDirectory()) {
-        if (!SKIP_DIRS.has(e.name)) dirs.push(full);
+        if (SKIP_DIRS.has(e.name)) continue;
+        if (isDenied?.(full, true)) stats.skipped++;
+        else dirs.push(full);
       } else if (e.isFile()) {
-        yield full;
+        if (isDenied?.(full, false)) stats.skipped++;
+        else yield full;
       }
     }
     for (const d of dirs.reverse()) stack.push(d);
@@ -191,22 +286,36 @@ function matchesGlob(rel: string, pattern: string): boolean {
   }
 }
 
-async function globTool(workspace: string, args: Record<string, unknown>, signal: AbortSignal): Promise<ToolResult> {
+async function globTool(
+  workspace: string,
+  args: Record<string, unknown>,
+  signal: AbortSignal,
+  isDenied?: DenyFilter,
+): Promise<ToolResult> {
   const pattern = str(args, 'pattern');
   if (!pattern) return fail('pattern is required');
   const root = resolveToolPath(workspace, str(args, 'path') ?? '.');
+  const rst = await fs.stat(root);
+  if (!rst.isDirectory()) return fail(`${root} is not a directory`);
+  const stats: WalkStats = { skipped: 0 };
   const found: string[] = [];
-  for await (const f of walk(root, signal)) {
+  for await (const f of walk(root, signal, isDenied, stats)) {
     if (matchesGlob(path.relative(root, f), pattern)) {
       found.push(f);
       if (found.length >= MAX_RESULTS) break;
     }
   }
-  if (found.length === 0) return ok('No files matched.');
-  return ok(found.join('\n') + (found.length >= MAX_RESULTS ? `\n[truncated at ${MAX_RESULTS} results]` : ''));
+  const skipNote = stats.skipped > 0 ? `\n[${stats.skipped} entries skipped by permission policy]` : '';
+  if (found.length === 0) return ok(`No files matched.${skipNote}`);
+  return ok(found.join('\n') + (found.length >= MAX_RESULTS ? `\n[truncated at ${MAX_RESULTS} results]` : '') + skipNote);
 }
 
-async function grepTool(workspace: string, args: Record<string, unknown>, signal: AbortSignal): Promise<ToolResult> {
+async function grepTool(
+  workspace: string,
+  args: Record<string, unknown>,
+  signal: AbortSignal,
+  isDenied?: DenyFilter,
+): Promise<ToolResult> {
   const pattern = str(args, 'pattern');
   if (!pattern) return fail('pattern is required');
   let re: RegExp;
@@ -218,7 +327,8 @@ async function grepTool(workspace: string, args: Record<string, unknown>, signal
   const root = resolveToolPath(workspace, str(args, 'path') ?? '.');
   const fileGlob = str(args, 'glob');
   const st = await fs.stat(root);
-  const files = st.isDirectory() ? walk(root, signal) : (async function* () { yield root; })();
+  const stats: WalkStats = { skipped: 0 };
+  const files = st.isDirectory() ? walk(root, signal, isDenied, stats) : (async function* () { yield root; })();
   const hits: string[] = [];
   outer: for await (const f of files) {
     if (fileGlob && !matchesGlob(path.relative(st.isDirectory() ? root : path.dirname(root), f), fileGlob)) continue;
@@ -241,8 +351,9 @@ async function grepTool(workspace: string, args: Record<string, unknown>, signal
       }
     }
   }
-  if (hits.length === 0) return ok('No matches.');
-  return ok(hits.join('\n') + (hits.length >= MAX_RESULTS ? `\n[truncated at ${MAX_RESULTS} matches]` : ''));
+  const skipNote = stats.skipped > 0 ? `\n[${stats.skipped} entries skipped by permission policy]` : '';
+  if (hits.length === 0) return ok(`No matches.${skipNote}`);
+  return ok(hits.join('\n') + (hits.length >= MAX_RESULTS ? `\n[truncated at ${MAX_RESULTS} matches]` : '') + skipNote);
 }
 
 export const FS_TOOL_NAMES = new Set(FS_TOOL_SPECS.map((s) => s.name));
@@ -253,6 +364,7 @@ export async function runFsTool(
   name: string,
   args: Record<string, unknown>,
   signal: AbortSignal,
+  isDenied?: DenyFilter,
 ): Promise<ToolResult> {
   try {
     switch (name) {
@@ -263,9 +375,9 @@ export async function runFsTool(
       case 'Edit':
         return await editTool(workspace, args);
       case 'Glob':
-        return await globTool(workspace, args, signal);
+        return await globTool(workspace, args, signal, isDenied);
       case 'Grep':
-        return await grepTool(workspace, args, signal);
+        return await grepTool(workspace, args, signal, isDenied);
       default:
         return fail(`Unknown tool: ${name}`);
     }

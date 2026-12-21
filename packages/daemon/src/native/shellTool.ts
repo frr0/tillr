@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import { StringDecoder } from 'node:string_decoder';
 import type { ToolSpec } from './modelProvider.js';
 import type { ToolResult } from './fsTools.js';
 
@@ -16,11 +17,40 @@ export const BASH_TOOL_SPEC: ToolSpec = {
   },
 };
 
-/** Keeps the head and tail of long output. */
-export function truncateOutput(s: string, max = MAX_BASH_OUTPUT_CHARS): string {
-  if (s.length <= max) return s;
-  const half = Math.floor(max / 2);
-  return `${s.slice(0, half)}\n[... ${s.length - max} characters truncated ...]\n${s.slice(-half)}`;
+/** Bounded capture: keeps the head and a rolling tail of the stream plus the total length. */
+class OutputBuffer {
+  private head = '';
+  private tail = '';
+  private total = 0;
+  private readonly dec = new StringDecoder('utf8');
+  private readonly half: number;
+
+  constructor(max: number) {
+    this.half = Math.floor(max / 2);
+  }
+
+  write(chunk: Buffer): void {
+    this.push(this.dec.write(chunk));
+  }
+
+  private push(text: string): void {
+    this.total += text.length;
+    let rest = text;
+    if (this.head.length < this.half) {
+      const room = this.half - this.head.length;
+      this.head += rest.slice(0, room);
+      rest = rest.slice(room);
+    }
+    if (rest) this.tail = (this.tail + rest).slice(-this.half);
+  }
+
+  toString(): string {
+    this.push(this.dec.end());
+    const dropped = this.total - this.head.length - this.tail.length;
+    return dropped > 0
+      ? `${this.head}\n[... ${dropped} characters truncated ...]\n${this.tail}`
+      : this.head + this.tail;
+  }
 }
 
 export async function runBash(
@@ -40,17 +70,12 @@ export async function runBash(
       detached: true, // own process group so the whole tree can be killed
       stdio: ['ignore', 'pipe', 'pipe'],
     });
-    let stdout = '';
-    let stderr = '';
+    const stdout = new OutputBuffer(MAX_BASH_OUTPUT_CHARS);
+    const stderr = new OutputBuffer(MAX_BASH_OUTPUT_CHARS);
+    let settled = false;
     let reason: 'timeout' | 'abort' | null = null;
-    // Keep only what we can print; avoids unbounded memory on chatty commands.
-    const cap = MAX_BASH_OUTPUT_CHARS * 4;
-    child.stdout.on('data', (d: Buffer) => {
-      if (stdout.length < cap) stdout += d.toString('utf8');
-    });
-    child.stderr.on('data', (d: Buffer) => {
-      if (stderr.length < cap) stderr += d.toString('utf8');
-    });
+    child.stdout.on('data', (d: Buffer) => stdout.write(d));
+    child.stderr.on('data', (d: Buffer) => stderr.write(d));
     const killGroup = () => {
       try {
         if (child.pid) process.kill(-child.pid, 'SIGKILL');
@@ -68,6 +93,8 @@ export async function runBash(
     };
     signal.addEventListener('abort', onAbort, { once: true });
     const finish = (code: number | null, sig: NodeJS.Signals | null, spawnError?: Error) => {
+      if (settled) return;
+      settled = true;
       clearTimeout(timer);
       signal.removeEventListener('abort', onAbort);
       const parts: string[] = [];
@@ -75,8 +102,10 @@ export async function runBash(
       else if (reason === 'timeout') parts.push(`Timed out after ${timeoutMs}ms and was killed.`);
       else if (reason === 'abort') parts.push('Cancelled; the command was killed.');
       else parts.push(`exit code: ${code ?? `signal ${sig}`}`);
-      if (stdout) parts.push(`stdout:\n${truncateOutput(stdout)}`);
-      if (stderr) parts.push(`stderr:\n${truncateOutput(stderr)}`);
+      const out = stdout.toString();
+      const err = stderr.toString();
+      if (out) parts.push(`stdout:\n${out}`);
+      if (err) parts.push(`stderr:\n${err}`);
       resolve({ output: parts.join('\n'), isError: !!spawnError || reason !== null || code !== 0 });
     };
     child.on('error', (err) => finish(null, null, err));
