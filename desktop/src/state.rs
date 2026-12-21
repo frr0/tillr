@@ -3245,14 +3245,26 @@ impl HelmApp {
 
     /// Opens a native file picker for images and attaches the chosen files.
     pub fn pick_images_dialog(&mut self) {
+        static DIALOG_OPEN: std::sync::atomic::AtomicBool =
+            std::sync::atomic::AtomicBool::new(false);
+        use std::sync::atomic::Ordering;
+        if DIALOG_OPEN.swap(true, Ordering::SeqCst) {
+            return;
+        }
         let tx = self.action_tx.clone();
         let repaint = self.repaint_ctx.clone();
         self.rt.spawn(async move {
             let files = rfd::AsyncFileDialog::new()
                 .set_title("Attach image")
-                .add_filter("Images", &["png", "jpg", "jpeg", "gif", "webp"])
+                .add_filter(
+                    "Images",
+                    &[
+                        "png", "jpg", "jpeg", "gif", "webp", "PNG", "JPG", "JPEG", "GIF", "WEBP",
+                    ],
+                )
                 .pick_files()
                 .await;
+            DIALOG_OPEN.store(false, Ordering::SeqCst);
             if let Some(files) = files {
                 let paths = files.iter().map(|f| f.path().to_path_buf()).collect();
                 Self::send_action(&tx, &repaint, AppAction::ImagesPicked(paths));

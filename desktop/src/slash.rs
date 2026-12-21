@@ -45,7 +45,7 @@ pub const HELM_COMMANDS: [(&str, &str, HelmCommand); 17] = [
     ("chats", "Switch chat", HelmCommand::Chats),
     (
         "options",
-        "Effort, MCP, skills, billing and presets",
+        "Effort, MCP, skills, billing (Ctrl+O)",
         HelmCommand::Options,
     ),
     (
@@ -125,11 +125,12 @@ pub fn is_slash_query(text: &str) -> bool {
     text.starts_with('/') && !text.contains(char::is_whitespace)
 }
 
-/// Filters the registry by composer text (e.g. `/co`): Helm commands first, then the
-/// agent's quick commands. Helm names win on clashes; registry order is kept within a rank.
+/// Filters the registry by composer text (e.g. `/co`). Helm commands come before the
+/// agent's quick commands within the same match rank, and prefix matches are listed
+/// before substring and fuzzy ones across both groups. Helm names win on clashes.
 pub fn filter(agent: Option<AgentType>, text: &str) -> Vec<SlashEntry> {
     let query = text.trim_start_matches('/');
-    let mut helm: Vec<(u8, SlashEntry)> = HELM_COMMANDS
+    let mut all: Vec<(u8, SlashEntry)> = HELM_COMMANDS
         .iter()
         .filter_map(|(name, desc, cmd)| {
             match_rank(name, query).map(|r| {
@@ -144,29 +145,46 @@ pub fn filter(agent: Option<AgentType>, text: &str) -> Vec<SlashEntry> {
             })
         })
         .collect();
-    helm.sort_by_key(|(r, _)| *r);
-    let mut out: Vec<SlashEntry> = helm.into_iter().map(|(_, e)| e).collect();
     if let Some(agent) = agent {
-        let mut ag: Vec<(u8, SlashEntry)> = quick_commands_for_agent(agent)
-            .iter()
-            .filter(|c| !HELM_COMMANDS.iter().any(|(n, _, _)| *n == c.id))
-            .filter_map(|c| {
-                match_rank(c.id, query).map(|r| {
-                    (
-                        r,
-                        SlashEntry {
-                            label: c.label.to_string(),
-                            description: c.description,
-                            action: SlashAction::Agent(c),
-                        },
-                    )
-                })
-            })
-            .collect();
-        ag.sort_by_key(|(r, _)| *r);
-        out.extend(ag.into_iter().map(|(_, e)| e));
+        all.extend(
+            quick_commands_for_agent(agent)
+                .iter()
+                .filter(|c| !HELM_COMMANDS.iter().any(|(n, _, _)| *n == c.id))
+                .filter_map(|c| {
+                    match_rank(c.id, query).map(|r| {
+                        (
+                            r,
+                            SlashEntry {
+                                label: c.label.to_string(),
+                                description: c.description,
+                                action: SlashAction::Agent(c),
+                            },
+                        )
+                    })
+                }),
+        );
     }
-    out
+    all.sort_by_key(|(r, _)| *r); // stable: Helm first, then registry order, within a rank
+    all.into_iter().map(|(_, e)| e).collect()
+}
+
+/// Entries shown by the popup for `text`, or none when it is not a slash query or
+/// was dismissed (Esc, or the text a command just restored into the composer).
+pub fn visible_entries(
+    agent: Option<AgentType>,
+    text: &str,
+    dismissed: Option<&str>,
+) -> Vec<SlashEntry> {
+    if !is_slash_query(text) || dismissed == Some(text) {
+        return Vec::new();
+    }
+    filter(agent, text)
+}
+
+/// Whether Enter should run the selected entry. Only exact or prefix matches take over
+/// Enter; fuzzy/substring hits (and unknown custom commands) are sent literally.
+pub fn enter_takes_over(entry: &SlashEntry, text: &str) -> bool {
+    entry.label.to_lowercase().starts_with(&text.to_lowercase())
 }
 
 #[cfg(test)]
@@ -212,6 +230,37 @@ mod tests {
         let r = filter(Some(AgentType::Claude), "/cpt");
         assert!(labels(&r).contains(&"/compact"));
         assert!(filter(Some(AgentType::Claude), "/zzzz").is_empty());
+    }
+
+    #[test]
+    fn prefix_matches_rank_before_fuzzy_across_groups() {
+        // "/pl" is a prefix of the agent's /plan but only a substring/fuzzy hit of Helm names.
+        let r = filter(Some(AgentType::Claude), "/pl");
+        assert_eq!(r[0].label, "/plan");
+    }
+
+    #[test]
+    fn enter_only_takes_over_prefix_matches() {
+        let r = filter(Some(AgentType::Claude), "/cpt");
+        assert!(!r.is_empty());
+        assert!(!enter_takes_over(&r[0], "/cpt"));
+        let r = filter(Some(AgentType::Claude), "/compact");
+        assert!(enter_takes_over(&r[0], "/compact"));
+        let r = filter(Some(AgentType::Claude), "/mod");
+        assert!(enter_takes_over(&r[0], "/mod"));
+        // custom skill that only fuzzy-matches something must be sent literally
+        let r = filter(Some(AgentType::Claude), "/my-skill");
+        assert!(r.is_empty() || !enter_takes_over(&r[0], "/my-skill"));
+    }
+
+    #[test]
+    fn restored_command_text_is_dismissed_so_it_can_be_sent() {
+        // run_quick_command restores "/compact" on Home / while busy; the popup must stay
+        // closed so Enter sends the composer instead of re-running the entry forever.
+        assert!(!visible_entries(Some(AgentType::Claude), "/compact", None).is_empty());
+        assert!(visible_entries(Some(AgentType::Claude), "/compact", Some("/compact")).is_empty());
+        assert!(!visible_entries(Some(AgentType::Claude), "/compac", Some("/compact")).is_empty());
+        assert!(visible_entries(Some(AgentType::Claude), "hello", None).is_empty());
     }
 
     #[test]

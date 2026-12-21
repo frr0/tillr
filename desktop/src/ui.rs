@@ -217,6 +217,7 @@ fn handle_keyboard(app: &mut HelmApp, ctx: &egui::Context) {
     let mut open_new_here = false;
     let mut open_palette = false;
     let mut open_model = false;
+    let mut open_options = false;
     let mut refresh = false;
     let mut try_paste_img = false;
     let mut pasted_img_from_text: Option<(crate::protocol::ImageAttachment, usize)> = None;
@@ -342,6 +343,9 @@ fn handle_keyboard(app: &mut HelmApp, ctx: &egui::Context) {
         if i.modifiers.command && i.key_pressed(Key::M) {
             open_model = true;
         }
+        if i.modifiers.command && i.key_pressed(Key::O) {
+            open_options = true;
+        }
         if i.modifiers.command && i.key_pressed(Key::R) {
             refresh = true;
         }
@@ -402,6 +406,10 @@ fn handle_keyboard(app: &mut HelmApp, ctx: &egui::Context) {
     }
     if open_model {
         app.open_model_picker();
+        return;
+    }
+    if open_options && app.modal.is_none() {
+        app.open_options_modal(app.active_session.is_none());
         return;
     }
     if refresh && app.modal.is_none() {
@@ -3635,7 +3643,7 @@ fn draw_composer(app: &mut HelmApp, ui: &mut Ui) {
                                             28.0,
                                             theme::BG_ELEVATED,
                                             "Attach image (Ctrl+V or drag & drop)",
-                                            icons::paint_paperclip,
+                                            icons::paint_plus,
                                             theme::TEXT_MUTED,
                                             theme::TEXT_PRIMARY,
                                         )
@@ -3788,6 +3796,18 @@ fn draw_composer(app: &mut HelmApp, ui: &mut Ui) {
                                         if slash.open
                                             && let Some(r) = input_rect
                                         {
+                                            // Keep Tab/arrows inside the composer while the popup is open.
+                                            ui.memory_mut(|m| {
+                                                m.set_focus_lock_filter(
+                                                    composer_id,
+                                                    egui::EventFilter {
+                                                        tab: true,
+                                                        horizontal_arrows: true,
+                                                        vertical_arrows: true,
+                                                        escape: true,
+                                                    },
+                                                )
+                                            });
                                             slash_popup(ui.ctx(), app, &slash, r, card_w);
                                         }
 
@@ -3945,12 +3965,8 @@ fn slash_prepare(ctx: &egui::Context, app: &mut HelmApp, has_focus: bool) -> Sla
         .active_session
         .as_ref()
         .map_or(app.home_agent, |s| s.agent);
-    let entries = if (has_focus || hovered)
-        && app.modal.is_none()
-        && crate::slash::is_slash_query(&app.composer)
-        && dismissed.as_deref() != Some(app.composer.as_str())
-    {
-        crate::slash::filter(Some(agent), &app.composer)
+    let entries = if (has_focus || hovered) && app.modal.is_none() {
+        crate::slash::visible_entries(Some(agent), &app.composer, dismissed.as_deref())
     } else {
         Vec::new()
     };
@@ -3965,42 +3981,51 @@ fn slash_prepare(ctx: &egui::Context, app: &mut HelmApp, has_focus: bool) -> Sla
     }
     let last = entries.len() - 1;
     selected = selected.min(last);
-    if has_focus {
-        let (mut run, mut complete, mut dismiss) = (false, false, false);
-        ctx.input_mut(|i| {
+    let (mut run, mut complete, mut dismiss) = (false, false, false);
+    // Only plain keys: Shift/Alt+Enter stay newline, Shift+Tab never completes.
+    ctx.input_mut(|i| {
+        if !i.modifiers.is_none() {
+            return;
+        }
+        dismiss = i.consume_key(egui::Modifiers::NONE, Key::Escape);
+        if has_focus {
             if i.consume_key(egui::Modifiers::NONE, Key::ArrowDown) {
                 selected = (selected + 1).min(last);
             }
             if i.consume_key(egui::Modifiers::NONE, Key::ArrowUp) {
                 selected = selected.saturating_sub(1);
             }
-            dismiss = i.consume_key(egui::Modifiers::NONE, Key::Escape);
             complete = i.consume_key(egui::Modifiers::NONE, Key::Tab);
-            run = i.consume_key(egui::Modifiers::NONE, Key::Enter);
+            // Enter is only taken over for exact/prefix matches; otherwise it sends the text.
+            if crate::slash::enter_takes_over(&entries[selected], &app.composer) {
+                run = i.consume_key(egui::Modifiers::NONE, Key::Enter);
+            }
+        }
+    });
+    if dismiss {
+        ctx.data_mut(|d| {
+            d.insert_temp(id.with("dismissed"), app.composer.clone());
+            d.insert_temp(id.with("open"), false);
         });
-        if dismiss {
-            ctx.data_mut(|d| d.insert_temp(id.with("dismissed"), app.composer.clone()));
-            ctx.data_mut(|d| d.insert_temp(id.with("open"), false));
-            return SlashFrame {
-                open: false,
-                entries,
-                selected,
-            };
-        }
-        if complete {
-            app.composer = entries[selected].label.clone();
-            app.composer_cursor_to_end = true;
-            selected = 0;
-        } else if run {
-            let entry = entries[selected].clone();
-            ctx.data_mut(|d| d.insert_temp(id.with("sel"), 0usize));
-            run_slash_entry(app, &entry);
-            return SlashFrame {
-                open: false,
-                entries: Vec::new(),
-                selected: 0,
-            };
-        }
+        return SlashFrame {
+            open: false,
+            entries,
+            selected,
+        };
+    }
+    if complete {
+        app.composer = entries[selected].label.clone();
+        app.composer_cursor_to_end = true;
+        selected = 0;
+    } else if run {
+        let entry = entries[selected].clone();
+        ctx.data_mut(|d| d.insert_temp(id.with("sel"), 0usize));
+        run_slash_entry(ctx, app, &entry);
+        return SlashFrame {
+            open: false,
+            entries: Vec::new(),
+            selected: 0,
+        };
     }
     ctx.data_mut(|d| d.insert_temp(id.with("sel"), selected));
     SlashFrame {
@@ -4092,17 +4117,21 @@ fn slash_popup(
     ctx.data_mut(|d| d.insert_temp(id.with("hover"), hovered));
     if let Some(i) = clicked {
         ctx.data_mut(|d| d.insert_temp(id.with("sel"), 0usize));
-        run_slash_entry(app, &slash.entries[i]);
+        run_slash_entry(ctx, app, &slash.entries[i]);
     }
 }
 
 /// Runs a slash entry: Helm commands act on the app, agent commands send or insert.
-fn run_slash_entry(app: &mut HelmApp, entry: &crate::slash::SlashEntry) {
+fn run_slash_entry(ctx: &egui::Context, app: &mut HelmApp, entry: &crate::slash::SlashEntry) {
     app.composer.clear();
     match entry.action {
         crate::slash::SlashAction::Helm(cmd) => run_helm_command(app, cmd),
         crate::slash::SlashAction::Agent(cmd) => app.run_quick_command(cmd),
     }
+    // A command that was restored into the composer (Home / busy chat) must not reopen
+    // the popup, otherwise Enter would re-run it forever instead of sending it.
+    let restored = app.composer.clone();
+    ctx.data_mut(|d| d.insert_temp(slash_id().with("dismissed"), restored));
 }
 
 /// Maps a Helm slash command to its desktop action.
@@ -7994,6 +8023,8 @@ fn draw_modals(app: &mut HelmApp, ctx: &egui::Context) {
                             ("b / Ctrl+B / Alt+E", "Toggle sidebar"),
                             ("f", "Cycle agent filter (All / agy / claude)"),
                             ("m / Ctrl+M", "Switch model"),
+                            ("Ctrl+O", "Options (also /options)"),
+                            ("/ in composer", "Open slash commands"),
                             ("c", "Toggle Claude Chrome"),
                             ("t", "Toggle all thinking & tool details"),
                             ("1..9", "Send quick reply option"),
