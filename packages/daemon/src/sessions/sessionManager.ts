@@ -439,8 +439,10 @@ export class SessionManager {
           pinnedChainId = info.chainId;
         }
         const priorEvents = await this.harnessLog.read(req.agent, resolvedHeadId ?? req.conversationId);
+        // A pinned chain wins even over an empty fork (crash before the `rewound` event flushed).
+        if (pinnedChainId) checkpointChainId = pinnedChainId;
         if (priorEvents.length > 0) {
-          checkpointChainId = pinnedChainId ?? priorEvents[0].sessionId;
+          if (!pinnedChainId) checkpointChainId = priorEvents[0].sessionId;
           initialSeq = priorEvents.reduce((max, event) => Math.max(max, event.sessionSeq ?? 0), 0) + 1;
         }
       } catch (err) {
