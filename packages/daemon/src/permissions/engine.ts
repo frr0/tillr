@@ -56,19 +56,23 @@ function revealDotSegments(value: string): string {
 }
 
 /**
- * `path.matchesGlob` never lets `*` or `**` match dot segments. Deny rules must also
- * cover hidden files and directories (e.g. the any-depth `id_*` rule must match
- * `~/.config/keys/id_rsa`),
- * so they match with dot segments treated as ordinary names. Allow and ask rules
- * keep the stricter default so they never widen into dot directories.
+ * `path.matchesGlob` never lets `*` or `**` match dot segments. Restrictive rules
+ * (deny, ask) must also cover hidden files and directories, e.g. the any-depth
+ * `id_*` rule must match `~/.config/keys/id_rsa`, so they additionally match with
+ * dot segments treated as ordinary names. Allow rules keep the stricter default so
+ * they never widen into dot directories.
  */
 function pathGlobMatches(value: string, pattern: string, matchDotSegments = false): boolean {
   try {
-    if (matchDotSegments) return path.matchesGlob(revealDotSegments(value), revealDotSegments(pattern));
-    return path.matchesGlob(value, pattern);
+    if (path.matchesGlob(value, pattern)) return true;
+    return matchDotSegments && path.matchesGlob(revealDotSegments(value), revealDotSegments(pattern));
   } catch {
     return false;
   }
+}
+
+function isRestrictive(rule: PermissionRule): boolean {
+  return rule.effect === 'deny' || rule.effect === 'ask';
 }
 
 function ruleMatches(rule: PermissionRule, call: NormalizedCall, ctx: EvaluationContext): boolean {
@@ -76,7 +80,7 @@ function ruleMatches(rule: PermissionRule, call: NormalizedCall, ctx: Evaluation
   if (
     rule.path !== undefined &&
     !call.paths.some((candidate) =>
-      pathGlobMatches(candidate, expandPathPattern(rule.path!, ctx), rule.effect === 'deny'),
+      pathGlobMatches(candidate, expandPathPattern(rule.path!, ctx), isRestrictive(rule)),
     )
   ) {
     return false;
@@ -99,7 +103,9 @@ function grantKey(call: NormalizedCall, rule: PermissionRule, ctx: EvaluationCon
   const resource = rule.command
     ? call.commands.find((command) => wildcardMatches(command, rule.command!))
     : rule.path
-      ? call.paths.find((candidate) => pathGlobMatches(candidate, expandPathPattern(rule.path!, ctx)))
+      ? call.paths.find((candidate) =>
+          pathGlobMatches(candidate, expandPathPattern(rule.path!, ctx), isRestrictive(rule)),
+        )
       : rule.network
         ? call.hosts.find((host) => wildcardMatches(host, rule.network!))
         : call.commands[0] || call.paths[0] || call.hosts[0];

@@ -95,6 +95,16 @@ describe('permission presets', () => {
     },
   );
 
+  it('applies user ask rules inside dot directories', () => {
+    const policy: PermissionPolicy = { preset: 'bypass', rules: [{ effect: 'ask', path: '**/*.sh' }] };
+    expect(evaluateCall(policy, 'Read', { file_path: `${cwd}/.husky/pre-commit.sh` }).effect).toBe('ask');
+  });
+
+  it('keeps deny patterns that spell out a leading dot inside braces', () => {
+    const policy: PermissionPolicy = { preset: 'bypass', rules: [{ effect: 'deny', path: '**/{.secret,.token}' }] };
+    expect(evaluateCall(policy, 'Read', { file_path: `${cwd}/.secret` }).effect).toBe('deny');
+  });
+
   it('keeps allow rules from matching inside dot directories', () => {
     const write = { file_path: `${cwd}/.github/ci.yml`, content: 'x' };
     expect(evaluateCall({ preset: 'standard' }, 'Write', write).effect).toBe('ask');
