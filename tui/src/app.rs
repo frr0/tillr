@@ -426,6 +426,8 @@ pub struct App {
     pub launch_cwd: String,
     /// Subscription used for new drafts (the last used one).
     pub last_agent: AgentType,
+    /// Last context window reported per (agent, model); fallback for replies that lack it.
+    pub context_windows: HashMap<(AgentType, String), u64>,
     /// Where the last used subscription is persisted (`None` in tests).
     state_path: Option<std::path::PathBuf>,
     pub status_banner: String,
@@ -521,6 +523,7 @@ impl App {
             projects_root,
             launch_cwd,
             last_agent: AgentType::Agy,
+            context_windows: HashMap::new(),
             state_path: None,
             status_banner: "Connecting to shellgui-daemon...".to_string(),
             projects: Vec::new(),
@@ -653,6 +656,15 @@ impl App {
             .as_ref()
             .map(|s| s.status == SessionStatus::Running)
             .unwrap_or(false)
+    }
+
+    /// Key of the per-(agent, model) context window fallback for the active chat.
+    pub fn context_window_key(&self) -> (AgentType, String) {
+        let s = self.active_session.as_ref();
+        (
+            s.map(|s| s.agent).unwrap_or(self.last_agent),
+            s.and_then(|s| s.model.clone()).unwrap_or_default(),
+        )
     }
 
     pub fn active_cwd(&self) -> String {
@@ -1179,6 +1191,8 @@ impl App {
             tool_calls: None,
             question_options: None,
             usage: None,
+            context_tokens: None,
+            context_window: None,
             created_at: Utc::now().to_rfc3339(),
         });
         self.start_new_assistant = true;
@@ -3098,6 +3112,14 @@ impl App {
                     }
                     s.last_seq = event.seq;
                 }
+                if let StreamEventPayload::TurnComplete {
+                    context_window: Some(w),
+                    ..
+                } = &event.event
+                {
+                    let key = self.context_window_key();
+                    self.context_windows.insert(key, *w);
+                }
                 let refresh_convs = apply_stream_event(
                     &mut self.messages,
                     self.active_session.as_mut(),
@@ -4679,6 +4701,8 @@ pub fn apply_stream_event(
                 tool_calls: None,
                 question_options: None,
                 usage: None,
+                context_tokens: None,
+                context_window: None,
                 created_at: ts.to_string(),
             });
         }
@@ -4731,6 +4755,8 @@ pub fn apply_stream_event(
                 tool_calls: None,
                 question_options: None,
                 usage: None,
+                context_tokens: None,
+                context_window: None,
                 created_at: ev.timestamp.clone(),
             });
             false
@@ -4790,13 +4816,22 @@ pub fn apply_stream_event(
         StreamEventPayload::TurnComplete {
             conversation_id,
             usage,
+            context_tokens,
+            context_window,
             ..
         } => {
-            if let Some(usage) = usage
-                && let Some(last) = messages.last_mut()
+            if let Some(last) = messages.last_mut()
                 && last.role == MessageRole::Assistant
             {
-                last.usage = Some(usage.clone());
+                if let Some(usage) = usage {
+                    last.usage = Some(usage.clone());
+                }
+                if context_tokens.is_some() {
+                    last.context_tokens = *context_tokens;
+                    if context_window.is_some() {
+                        last.context_window = *context_window;
+                    }
+                }
             }
             *start_new_assistant = true;
             if let Some(s) = session {
@@ -5001,6 +5036,8 @@ mod tests {
                     conversation_id: Some("conv-42".into()),
                     cost_usd: None,
                     usage: None,
+                    context_tokens: None,
+                    context_window: None,
                 },
             },
         ];
@@ -5023,6 +5060,40 @@ mod tests {
         assert_eq!(tools.len(), 1);
         assert_eq!(tools[0].status, ToolStatus::Done);
         assert_eq!(tools[0].output.as_deref(), Some("ok"));
+    }
+
+    #[test]
+    fn turn_complete_stores_context_on_last_assistant_reply() {
+        let mk_ev = |seq, event| SequencedEvent {
+            seq,
+            timestamp: String::new(),
+            event,
+        };
+        let mut msgs = Vec::new();
+        let mut start_new = true;
+        apply_stream_event(
+            &mut msgs,
+            None,
+            &mut start_new,
+            &mk_ev(1, StreamEventPayload::TextDelta { text: "hi".into() }),
+        );
+        apply_stream_event(
+            &mut msgs,
+            None,
+            &mut start_new,
+            &mk_ev(
+                2,
+                StreamEventPayload::TurnComplete {
+                    conversation_id: None,
+                    cost_usd: None,
+                    usage: None,
+                    context_tokens: Some(45_000),
+                    context_window: Some(200_000),
+                },
+            ),
+        );
+        assert_eq!(msgs[0].context_tokens, Some(45_000));
+        assert_eq!(msgs[0].context_window, Some(200_000));
     }
 
     #[test]
@@ -5063,6 +5134,8 @@ mod tests {
                     conversation_id: None,
                     cost_usd: None,
                     usage: None,
+                    context_tokens: None,
+                    context_window: None,
                 },
             ),
         );
@@ -5154,6 +5227,8 @@ mod tests {
             }]),
             question_options: None,
             usage: None,
+            context_tokens: None,
+            context_window: None,
             created_at: String::new(),
         }];
         app
@@ -5509,6 +5584,8 @@ mod tests {
             tool_calls: tools,
             question_options: None,
             usage: None,
+            context_tokens: None,
+            context_window: None,
             created_at: String::new(),
         };
         let msgs = vec![
@@ -5733,6 +5810,8 @@ mod tests {
                 tool_calls: None,
                 question_options: None,
                 usage: None,
+                context_tokens: None,
+                context_window: None,
                 created_at: String::new(),
             }]),
         });
@@ -5750,6 +5829,8 @@ mod tests {
                 tool_calls: None,
                 question_options: None,
                 usage: None,
+                context_tokens: None,
+                context_window: None,
                 created_at: String::new(),
             }]),
         });
@@ -5769,6 +5850,8 @@ mod tests {
                 tool_calls: None,
                 question_options: None,
                 usage: None,
+                context_tokens: None,
+                context_window: None,
                 created_at: String::new(),
             },
             ChatMessage {
@@ -5780,6 +5863,8 @@ mod tests {
                 tool_calls: None,
                 question_options: None,
                 usage: None,
+                context_tokens: None,
+                context_window: None,
                 created_at: String::new(),
             },
         ];
@@ -5981,6 +6066,8 @@ mod tests {
             tool_calls: None,
             question_options: None,
             usage: None,
+            context_tokens: None,
+            context_window: None,
             created_at: String::new(),
         });
     }
@@ -7126,6 +7213,8 @@ mod tests {
             tool_calls: None,
             question_options: None,
             usage: None,
+            context_tokens: None,
+            context_window: None,
             created_at: at.into(),
         }
     }

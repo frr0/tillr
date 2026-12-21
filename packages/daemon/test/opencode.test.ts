@@ -105,7 +105,7 @@ describe('OpencodeAdapter', () => {
     expect(evs[6]).toEqual({ type: 'text_delta', text: 'first' });
     expect((evs[7] as { text: string }).text.startsWith('\n\n')).toBe(true);
     expect(evs[8]).toEqual({
-      type: 'turn_complete', conversationId: 'ses_fake1', costUsd: 1, usage: '3K in | 40 out',
+      type: 'turn_complete', conversationId: 'ses_fake1', costUsd: 1, contextTokens: 1500, usage: '3K in | 40 out',
     });
     const argv = argvOf(evs);
     expect(argv.slice(-2)).toEqual(['--', '-rf hello']);
