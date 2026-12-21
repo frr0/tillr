@@ -3,6 +3,7 @@ import type {
   AgentQuota,
   AgentType,
   ChatMessage,
+  CheckpointListItem,
   EffortLevel,
   ImageAttachment,
   QueuedMessage,
@@ -64,6 +65,7 @@ interface ChatScreenProps {
   initialDisableSkills?: boolean;
   initialSafeMode?: boolean;
   initialEnabledMcps?: string[];
+  worktreeBranch?: string;
   quota?: AgentQuota | null;
   unreadCount?: number;
   onTurnComplete?: () => void;
@@ -202,6 +204,7 @@ export function ChatScreen({
   initialDisableSkills = false,
   initialSafeMode = false,
   initialEnabledMcps,
+  worktreeBranch,
   quota = null,
   unreadCount = 0,
   onTurnComplete,
@@ -216,6 +219,15 @@ export function ChatScreen({
 }: ChatScreenProps) {
   const [messages, setMessages] = useState<ChatMessage[]>(initialMessages);
   const messagesRef = useRef(messages);
+  const checkpointsRef = useRef<CheckpointListItem[]>([]);
+  const [messageCheckpoints, setMessageCheckpoints] = useState<Record<string, CheckpointListItem>>({});
+  const messageSeqRef = useRef(new Map<string, number>());
+  const messageForSeqRef = useRef(new Map<number, ChatMessage>());
+  const [rewindTarget, setRewindTarget] = useState<CheckpointListItem | null>(null);
+  const [rewindError, setRewindError] = useState<string | null>(null);
+  const [rewinding, setRewinding] = useState(false);
+  const [rewindNotices, setRewindNotices] = useState<Record<number, { conversationRewound: boolean; restoredFiles: string[] }>>({});
+  const composerInsertSeqRef = useRef(0);
   const [pendingApprovals, setPendingApprovals] = useState<ApprovalRequest[]>([]);
   const [approvalSummaries, setApprovalSummaries] = useState<ApprovalSummary[]>([]);
   const pendingApprovalsRef = useRef(new Map<string, ApprovalRequest>());
@@ -240,6 +252,91 @@ export function ChatScreen({
   const setInterrupted = (value: TurnInterruption | null) => {
     interruptedRef.current = value;
     setInterruptedState(value);
+  };
+  const refreshCheckpoints = async () => {
+    try {
+      const response = await client.listCheckpoints(sessionId);
+      const next = [...response.checkpoints].sort((a, b) => a.seq - b.seq);
+      checkpointsRef.current = next;
+      const mapped: Record<string, CheckpointListItem> = {};
+      for (const [messageId, seq] of messageSeqRef.current) {
+        const checkpoint = next.find((item) => item.seq === seq);
+        if (checkpoint) mapped[messageId] = checkpoint;
+      }
+      const historyUsers = initialMessages.filter((message) => message.role === 'user');
+      const available = next.filter((checkpoint) => !Object.values(mapped).some((item) => item.seq === checkpoint.seq));
+      const availableMessages = historyUsers.filter((message) => !mapped[message.id]);
+      for (const checkpoint of available) {
+        const checkpointTime = Date.parse(checkpoint.createdAt);
+        if (!Number.isFinite(checkpointTime)) continue;
+        let nearestIndex = -1;
+        let nearestDistance = Number.POSITIVE_INFINITY;
+        availableMessages.forEach((message, index) => {
+          const messageTime = Date.parse(message.createdAt);
+          const distance = Math.abs(messageTime - checkpointTime);
+          if (Number.isFinite(messageTime) && distance < nearestDistance) {
+            nearestDistance = distance;
+            nearestIndex = index;
+          }
+        });
+        // History has no stream seq; only attach a checkpoint when timestamps identify a close match.
+        if (nearestIndex === -1 || nearestDistance > 5 * 60 * 1000) continue;
+        const message = availableMessages.splice(nearestIndex, 1)[0];
+        mapped[message.id] = checkpoint;
+        messageSeqRef.current.set(message.id, checkpoint.seq);
+        messageForSeqRef.current.set(checkpoint.seq, message);
+      }
+      setMessageCheckpoints(mapped);
+    } catch {
+      // A non-git workspace has no checkpoints; keep rewind controls hidden.
+    }
+  };
+  const applyRewind = (
+    seq: number,
+    conversationRewound: boolean,
+    restoredFiles: string[],
+    prompt?: string,
+  ) => {
+    const checkpoint = checkpointsRef.current.find((item) => item.seq === seq);
+    const entry = [...messageSeqRef.current.entries()].find(([, messageSeq]) => messageSeq === seq);
+    const message = messageForSeqRef.current.get(seq) ?? (entry ? messagesRef.current.find((item) => item.id === entry[0]) : undefined);
+    if (conversationRewound && message) {
+      const messageIndex = messagesRef.current.findIndex((item) => item.id === message.id);
+      if (messageIndex >= 0) {
+        const truncated = messagesRef.current.slice(0, messageIndex);
+        messagesRef.current = truncated;
+        setMessages(truncated);
+      }
+      setDraftInsert({ text: prompt ?? message.text, seq: ++composerInsertSeqRef.current });
+    }
+    setRewindNotices((prev) => ({
+      ...prev,
+      [seq]: { conversationRewound, restoredFiles: restoredFiles.length ? restoredFiles : checkpoint?.filesChanged ?? [] },
+    }));
+    setRewindTarget(null);
+    setRewindError(null);
+    void refreshCheckpoints();
+  };
+  const confirmRewind = async () => {
+    if (!rewindTarget || runningRef.current || rewinding) return;
+    setRewinding(true);
+    setRewindError(null);
+    try {
+      const response = await client.rewindSession(sessionId, rewindTarget.seq);
+      applyRewind(
+        rewindTarget.seq,
+        response.conversationRewound,
+        response.restoredFiles,
+        response.prompt,
+      );
+    } catch (error) {
+      const status = (error as Error & { status?: number }).status;
+      setRewindError(status === 409
+        ? "Can't rewind while the agent is working. Wait for the turn to finish."
+        : (error as Error).message || 'Failed to rewind this turn.');
+    } finally {
+      setRewinding(false);
+    }
   };
   const [resuming, setResuming] = useState(false);
   const resumingRef = useRef(false);
@@ -270,6 +367,10 @@ export function ChatScreen({
     pendingApprovalsRef.current.delete(requestId);
     setPendingApprovals(sortPendingApprovals(pendingApprovalsRef.current.values()));
   };
+
+  useEffect(() => {
+    void refreshCheckpoints();
+  }, [client, sessionId]);
 
   useEffect(() => {
     const conn = client.connectStream(sessionId, lastSeqRef.current, {
@@ -334,6 +435,11 @@ export function ChatScreen({
           return;
         }
         if (ev.type === 'user_question') return;
+        if (ev.type === 'rewound') {
+          const checkpoint = checkpointsRef.current.find((item) => item.seq === ev.seq);
+          applyRewind(ev.seq, ev.conversationRewound, checkpoint?.filesChanged ?? []);
+          return;
+        }
         if (ev.type === 'user_message') {
           const isRunning = runningRef.current;
           setInterrupted(null);
@@ -341,6 +447,17 @@ export function ChatScreen({
             startNewAssistantRef.current = true;
           }
           const evNorm = normalizeUserTextForDedup(ev.text);
+          const userMessage: ChatMessage = {
+            id: `user-ev-${seqEv.seq}`,
+            role: 'user',
+            text: ev.text,
+            images: ev.images,
+            createdAt: seqEv.timestamp,
+          };
+          messageSeqRef.current.set(userMessage.id, seqEv.seq);
+          messageForSeqRef.current.set(seqEv.seq, userMessage);
+          const checkpoint = checkpointsRef.current.find((item) => item.seq === seqEv.seq);
+          if (checkpoint) setMessageCheckpoints((prev) => ({ ...prev, [userMessage.id]: checkpoint }));
           setMessages((prev) => {
             // Dedup against any trailing run of consecutive user messages
             for (let i = prev.length - 1; i >= 0 && prev[i].role === 'user'; i--) {
@@ -371,16 +488,7 @@ export function ChatScreen({
             ) {
               return prev;
             }
-            return [
-              ...prev,
-              {
-                id: `user-ev-${seqEv.seq}`,
-                role: 'user',
-                text: ev.text,
-                images: ev.images,
-                createdAt: seqEv.timestamp,
-              },
-            ];
+            return [...prev, userMessage];
           });
           return;
         }
@@ -418,6 +526,7 @@ export function ChatScreen({
           setRunning(false);
           startNewAssistantRef.current = true;
           onTurnComplete?.();
+          void refreshCheckpoints();
           // Safety net: settle any still-running tool cards across assistant messages
           const { usage } = ev;
           setMessages((prev) => {
@@ -855,6 +964,9 @@ export function ChatScreen({
               <AgentIcon agent={agent} className="w-4 h-4" />
             </span>
             <span className="text-xs text-zinc-400 truncate">{projectName}</span>
+            {worktreeBranch && (
+              <span className="text-[10px] text-emerald-300/80 truncate">{worktreeBranch}</span>
+            )}
           </div>
           <h2 className="text-sm font-medium text-[#f4f4f5] truncate mt-0.5">{title}</h2>
         </div>
@@ -902,7 +1014,7 @@ export function ChatScreen({
         onScroll={handleScroll}
         className="flex-1 overflow-y-auto px-4 py-4 space-y-5 outline-none"
       >
-        {messages.length === 0 && approvalSummaries.length === 0 && !running ? (
+        {messages.length === 0 && approvalSummaries.length === 0 && Object.keys(rewindNotices).length === 0 && !running ? (
           <div className="text-center py-16 text-zinc-500 text-sm">
             Send a prompt to start working with <span className="text-zinc-300">{agent}</span> in{' '}
             <span className="text-zinc-300">{projectName}</span>.
@@ -918,11 +1030,27 @@ export function ChatScreen({
                   message={msg}
                   onSelectOption={handleSend}
                   onOpenLink={handleOpenLink}
+                  checkpoint={messageCheckpoints[msg.id]}
+                  rewindDisabled={running || rewinding}
+                  onRewind={(checkpoint) => {
+                    setRewindTarget(checkpoint);
+                    setRewindError(null);
+                  }}
                 />
                 {approvalSummaries
                   .filter((summary) => summary.afterMessageCount === index + 1)
                   .map((summary) => <ApprovalSummaryRow key={summary.requestId} summary={summary} />)}
               </Fragment>
+            ))}
+            {Object.entries(rewindNotices).map(([seq, notice]) => (
+              <div
+                key={`rewound-${seq}`}
+                role="status"
+                className="mx-auto w-fit rounded-full border border-violet-400/20 bg-violet-500/10 px-3 py-1.5 text-xs text-violet-200/90"
+              >
+                {notice.conversationRewound ? '' : 'Files only · '}
+                ↺ Rewound to turn {seq} · {notice.restoredFiles.length} files restored
+              </div>
             ))}
             {approvalSummaries
               .filter((summary) => summary.afterMessageCount > messages.length)
@@ -942,6 +1070,39 @@ export function ChatScreen({
           </>
         )}
       </div>
+
+      {rewindTarget && (
+        <div className="fixed inset-0 z-[70] flex items-end sm:items-center justify-center bg-black/70 p-3" onClick={() => setRewindTarget(null)}>
+          <section
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="rewind-title"
+            onClick={(event) => event.stopPropagation()}
+            className="w-full max-w-md rounded-2xl border border-white/[0.1] bg-[#17171a] p-5 shadow-2xl"
+          >
+            <h2 id="rewind-title" className="text-base font-semibold text-zinc-100">Rewind to this turn?</h2>
+            <p className="mt-3 text-xs text-zinc-400">Files to restore</p>
+            {rewindTarget.filesChanged?.length ? (
+              <ul className="mt-1 max-h-32 overflow-y-auto rounded-lg bg-black/20 px-3 py-2 text-xs text-zinc-300">
+                {rewindTarget.filesChanged.map((file) => <li key={file} className="break-all">{file}</li>)}
+              </ul>
+            ) : (
+              <p className="mt-1 text-xs text-zinc-500">No changed files reported.</p>
+            )}
+            <p className="mt-3 text-xs text-zinc-300">
+              {agent === 'claude' ? 'Conversation: rewound too' : 'Files only — the conversation continues'}
+            </p>
+            <p className="mt-1 text-xs text-zinc-500">A safety snapshot is taken first.</p>
+            {rewindError && <p role="alert" className="mt-3 text-xs text-amber-200">{rewindError}</p>}
+            <div className="mt-5 flex justify-end gap-2">
+              <button type="button" onClick={() => setRewindTarget(null)} className="rounded-lg px-3 py-2 text-xs text-zinc-300 hover:bg-white/[0.06]">Cancel</button>
+              <button type="button" onClick={() => void confirmRewind()} disabled={running || rewinding} className="rounded-lg bg-zinc-100 px-4 py-2 text-xs font-semibold text-zinc-900 disabled:opacity-50">
+                {rewinding ? 'Rewinding…' : 'Rewind'}
+              </button>
+            </div>
+          </section>
+        </div>
+      )}
 
       {showLimitBanner && (
         <div className="mx-3 mb-2 flex items-center gap-3 rounded-2xl bg-amber-500/10 border border-amber-500/25 px-3.5 py-2.5">

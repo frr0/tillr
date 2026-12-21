@@ -59,6 +59,8 @@ export interface OptionsContentProps {
 
   safeMode: boolean;
   onToggleSafeMode: () => void;
+  worktree?: boolean;
+  onToggleWorktree?: () => void;
 
   /** Claude active chat only. */
   chrome?: boolean;
@@ -155,6 +157,8 @@ export function OptionsContent({
   onToggleSkills,
   safeMode,
   onToggleSafeMode,
+  worktree = false,
+  onToggleWorktree,
   chrome = false,
   onToggleChrome,
   permissionMode = 'auto',
@@ -206,6 +210,16 @@ export function OptionsContent({
           className="rounded-xl bg-red-500/12 border border-red-500/25 px-3 py-2 text-xs text-red-300"
         >
           {error}
+        </div>
+      )}
+
+      {mode === 'new' && onToggleWorktree && (
+        <div className="flex items-center justify-between gap-3 rounded-xl border border-white/[0.06] bg-[#111113] px-3 py-2.5">
+          <div>
+            <p className="text-xs font-medium text-zinc-200">Isolated worktree</p>
+            <p className="mt-0.5 text-[10px] text-zinc-500">Run this chat in a separate Git worktree.</p>
+          </div>
+          <ToggleSwitch checked={worktree} label="Isolated worktree" disabled={locked} onClick={onToggleWorktree} />
         </div>
       )}
 

@@ -124,6 +124,7 @@ export function NewChatPage({
   const [effort, setEffort] = useState<EffortLevel | undefined>(undefined);
   const [disableSkills, setDisableSkills] = useState(false);
   const [safeMode, setSafeMode] = useState(false);
+  const [worktree, setWorktree] = useState(false);
   // Never remembered: Chrome uses the user's browser logins, so each new chat starts with it off.
   const [chrome, setChrome] = useState(false);
   const [mcpMode, setMcpMode] = useState<McpMode>('default');
@@ -264,6 +265,7 @@ export function NewChatPage({
     if (activeEffort) req.effort = activeEffort;
     if (disableSkills) req.disableSkills = true;
     if (agent !== 'opencode' && safeMode) req.safeMode = true;
+    if (worktree) req.worktree = true;
     if (agent === 'claude' && chrome) req.chrome = true;
     if (mcpMode === 'none') {
       req.enabledMcps = [];
@@ -548,6 +550,8 @@ export function NewChatPage({
         onToggleSkills={() => setDisableSkills((v) => !v)}
         safeMode={safeMode}
         onToggleSafeMode={() => setSafeMode((v) => !v)}
+        worktree={worktree}
+        onToggleWorktree={() => setWorktree((v) => !v)}
         chrome={chrome}
         onToggleChrome={() => setChrome((v) => !v)}
         permissionMode={permissionMode}

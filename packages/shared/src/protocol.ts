@@ -233,6 +233,14 @@ export interface CheckpointListItem {
   filesChanged?: string[];
 }
 
+export interface ListCheckpointsResponse {
+  checkpoints: CheckpointListItem[];
+}
+
+export interface RewindSessionRequest {
+  seq: number;
+}
+
 export interface RewindSessionResponse {
   restoredFiles: string[];
   conversationRewound: boolean;
