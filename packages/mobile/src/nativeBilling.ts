@@ -7,9 +7,24 @@ import type {
 } from '@shellgui/shared';
 
 export const NATIVE_NO_KEY_WARNING = 'No API key — add it in Settings › Models';
+export const NATIVE_MODELS_UNAVAILABLE =
+  'Models unavailable — you can still use the default model.';
 
 export function nativeBillingLabel(mode: NativeBillingMode | undefined): string {
   return mode === 'local' ? 'Local' : 'API key';
+}
+
+/** Drops every cached native model list so the next open reloads for the active billing mode. */
+export function withoutNativeModelCache<T>(cache: Record<string, T>): Record<string, T> {
+  let changed = false;
+  const updated = { ...cache };
+  for (const key of Object.keys(updated)) {
+    if (key.startsWith('native:')) {
+      delete updated[key];
+      changed = true;
+    }
+  }
+  return changed ? updated : cache;
 }
 
 export interface NativeBillingOptions {
@@ -49,17 +64,22 @@ export function useNativeBilling({
   useEffect(() => {
     if (agent !== 'native') return;
     let cancelled = false;
+    let configRequestStarted = false;
+    let configRequestSettled = false;
 
     if (!configRequestedRef.current && getConfigRef.current) {
+      configRequestStarted = true;
       configRequestedRef.current = true;
       getConfigRef.current()
         .then((cfg) => {
+          configRequestSettled = true;
           if (cancelled) return;
           setConfig(cfg);
           if (!touchedRef.current) setBillingMode(cfg.billingMode);
         })
         .catch(() => {
-          configRequestedRef.current = false;
+          configRequestSettled = true;
+          if (!cancelled) configRequestedRef.current = false;
         });
     }
 
@@ -83,6 +103,10 @@ export function useNativeBilling({
 
     return () => {
       cancelled = true;
+      // Allow a later return to Native to retry if config was still in flight.
+      if (configRequestStarted && !configRequestSettled) {
+        configRequestedRef.current = false;
+      }
     };
   }, [agent]);
 

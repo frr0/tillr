@@ -485,8 +485,9 @@ describe('SetupScreen', () => {
     fireEvent.change(within(card).getByLabelText('Native local model'), {
       target: { value: 'new-local-model' },
     });
-    const saveNative = within(card).getByTestId('native-config-local');
-    fireEvent.click(within(saveNative).getByRole('button', { name: 'Salva' }));
+    const saveNative = within(card).getByTestId('native-config-footer');
+    expect(within(within(card).getByTestId('native-config-local')).queryByRole('button', { name: 'Save' })).toBeNull();
+    fireEvent.click(within(saveNative).getByRole('button', { name: 'Save' }));
 
     await waitFor(() => {
       const put = fetchMock.mock.calls.find(

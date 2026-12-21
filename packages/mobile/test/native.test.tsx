@@ -1,5 +1,7 @@
+import React from 'react';
 import { describe, it, expect, vi } from 'vitest';
-import { render, screen, fireEvent, waitFor, within } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor, within, renderHook, act } from '@testing-library/react';
+import { useNativeBilling } from '../src/nativeBilling';
 import type { ProviderKeysResponse } from '@shellgui/shared';
 import type { ShellGuiClient } from '../src/api/client';
 import { NewChatPage } from '../src/screens/NewChatPage';
@@ -263,5 +265,46 @@ describe('native agent UI', () => {
     expect(within(options).queryByRole('switch', { name: 'Chrome' })).not.toBeInTheDocument();
     expect(within(options).queryByRole('group', { name: 'Permission mode' })).not.toBeInTheDocument();
     expect(within(options).getByRole('switch', { name: 'Safe mode' })).toBeInTheDocument();
+  });
+
+  it('ChatSettingsBar shows a friendly message when native models fail to load', async () => {
+    const listModels = vi.fn().mockRejectedValue(new Error('boom 500'));
+    render(
+      <ChatSettingsBar
+        client={{ listModels, updateSession: vi.fn() } as unknown as ShellGuiClient}
+        sessionId="s1"
+        agent="native"
+        initialChrome={false}
+        disabled={false}
+        onError={() => {}}
+        onSelectCommand={() => {}}
+      />,
+    );
+    fireEvent.click(screen.getByRole('button', { name: /^model:/i }));
+    expect(
+      await screen.findByText('Models unavailable — you can still use the default model.'),
+    ).toBeInTheDocument();
+    expect(screen.queryByText('boom 500')).not.toBeInTheDocument();
+  });
+
+  it('useNativeBilling loads config after Native -> other agent -> Native with a pending request', async () => {
+    let resolveFirst: (v: unknown) => void = () => {};
+    const getConfig = vi
+      .fn()
+      .mockImplementationOnce(() => new Promise((r) => (resolveFirst = r)))
+      .mockResolvedValue({ billingMode: 'local' });
+    const { result, rerender } = renderHook(
+      ({ agent }: { agent: 'native' | 'claude' }) =>
+        useNativeBilling({ agent, onGetNativeConfig: getConfig as never }),
+      { initialProps: { agent: 'native' as 'native' | 'claude' } },
+    );
+    rerender({ agent: 'claude' });
+    rerender({ agent: 'native' });
+    await waitFor(() => expect(result.current.billingMode).toBe('local'));
+    expect(getConfig).toHaveBeenCalledTimes(2);
+    await act(async () => {
+      resolveFirst({ billingMode: 'api-key' });
+    });
+    expect(result.current.billingMode).toBe('local');
   });
 });

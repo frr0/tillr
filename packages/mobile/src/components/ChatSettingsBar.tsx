@@ -12,7 +12,7 @@ import type {
 import { Check, ChevronDown, Folder, SlidersHorizontal, Terminal } from 'lucide-react';
 import type { ShellGuiClient } from '../api/client';
 import { agentMeta } from '../agents';
-import { nativeBillingLabel } from '../nativeBilling';
+import { NATIVE_MODELS_UNAVAILABLE, nativeBillingLabel } from '../nativeBilling';
 import { AgentIcon } from './AgentIcon';
 import { cycleEffort, effortsFor } from '../effort';
 import { BottomSheet } from './BottomSheet';
@@ -176,7 +176,11 @@ export function ChatSettingsBar({
     try {
       setAvailable(await listModels());
     } catch (err) {
-      setListError((err as Error).message || 'Failed to load models');
+      setListError(
+        agent === 'native'
+          ? NATIVE_MODELS_UNAVAILABLE
+          : (err as Error).message || 'Failed to load models',
+      );
     }
   };
 

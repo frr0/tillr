@@ -420,7 +420,11 @@ export function App() {
     if (!client || !activeChat) return;
     const from = activeChat;
     // Errors propagate to ChatScreen, which shows them in the chat's error banner.
-    const created = await client.createSession({ agent: from.agent, cwd: from.cwd });
+    const created = await client.createSession({
+      agent: from.agent,
+      cwd: from.cwd,
+      ...(from.agent === 'native' && from.billingMode ? { billingMode: from.billingMode } : {}),
+    });
     const next: ActiveChat = {
       sessionId: created.sessionId,
       agent: created.agent,

@@ -19,9 +19,11 @@ import { ProjectFolderList } from './ProjectFolderList';
 import { AgentIcon } from './AgentIcon';
 import { AGENT_ORDER, agentMeta } from '../agents';
 import {
+  NATIVE_MODELS_UNAVAILABLE,
   NATIVE_NO_KEY_WARNING,
   nativeBillingLabel,
   useNativeBilling,
+  withoutNativeModelCache,
 } from '../nativeBilling';
 import { derivePreset, OptionsContent, type McpMode } from './OptionsSheet';
 
@@ -116,7 +118,7 @@ export function NewChatSheet({
         if (!cancelled) {
           setModelsError(
             agent === 'native'
-              ? 'Models unavailable — you can still use the default model.'
+              ? NATIVE_MODELS_UNAVAILABLE
               : (err as Error).message || 'Failed to load models',
           );
         }
@@ -226,13 +228,7 @@ export function NewChatSheet({
     if (next === nativeBillingMode) return;
     selectBillingMode(next);
     setSelectedModels((prev) => ({ ...prev, native: undefined }));
-    setModelsByAgent((prev) => {
-      const updated = { ...prev };
-      for (const key of Object.keys(updated)) {
-        if (key.startsWith('native:')) delete updated[key];
-      }
-      return updated;
-    });
+    setModelsByAgent(withoutNativeModelCache);
     setModelsError(null);
   };
   const activeEffort = effort && efforts.includes(effort) ? effort : undefined;

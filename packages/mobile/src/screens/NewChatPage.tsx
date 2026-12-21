@@ -46,9 +46,11 @@ import { ProjectFolderList } from '../components/ProjectFolderList';
 import { AgentIcon } from '../components/AgentIcon';
 import { AGENT_ORDER, agentMeta, agentSubscription } from '../agents';
 import {
+  NATIVE_MODELS_UNAVAILABLE,
   NATIVE_NO_KEY_WARNING,
   nativeBillingLabel,
   useNativeBilling,
+  withoutNativeModelCache,
 } from '../nativeBilling';
 import { Composer } from '../components/Composer';
 import { HelmMark, HelmWordmark } from '../components/HelmLogo';
@@ -221,7 +223,7 @@ export function NewChatPage({
         if (!cancelled) {
           setModelsError(
             agent === 'native'
-              ? 'Models unavailable — you can still use the default model.'
+              ? NATIVE_MODELS_UNAVAILABLE
               : (err as Error).message || 'Failed to load models',
           );
         }
@@ -355,13 +357,7 @@ export function NewChatPage({
     if (next === nativeBillingMode) return;
     selectBillingMode(next);
     setSelectedModels((prev) => ({ ...prev, native: undefined }));
-    setModelsByAgent((prev) => {
-      const updated = { ...prev };
-      for (const key of Object.keys(updated)) {
-        if (key.startsWith('native:')) delete updated[key];
-      }
-      return updated;
-    });
+    setModelsByAgent(withoutNativeModelCache);
     setModelsError(null);
   };
 

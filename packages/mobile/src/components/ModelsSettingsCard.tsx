@@ -687,14 +687,19 @@ export function ModelsSettingsCard({ config }: ModelsSettingsCardProps) {
                     className="w-full px-2.5 py-1.5 rounded-md bg-[#17171a] border border-white/[0.1] text-xs text-[#f4f4f5] placeholder:text-zinc-600 focus:outline-none focus:border-white/[0.25] disabled:opacity-50"
                   />
                 </label>
-                <div className="flex justify-end pt-1">
+              </div>
+            )}
+
+            {isConnected && isNative && (
+              <div data-testid="native-config-footer" className="space-y-2">
+                <div className="flex justify-end">
                   <button
                     type="button"
                     onClick={() => void saveNativeConfig()}
                     disabled={nativeControlsDisabled}
                     className="text-[11px] font-medium px-2.5 py-1.5 rounded-md bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-300 border border-emerald-500/30 transition-colors disabled:opacity-50"
                   >
-                    Salva
+                    Save
                   </button>
                 </div>
                 {nativeError && (
