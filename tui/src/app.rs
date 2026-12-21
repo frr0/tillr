@@ -284,7 +284,7 @@ pub enum QueueOp {
     Delete,
     /// Send-now of a queued item (remove, then interrupt-and-send).
     SendNow,
-    /// Alt+Enter interrupt-and-send of the draft.
+    /// Alt+S interrupt-and-send of the draft.
     InterruptSend,
     /// The item was already dispatched by the daemon before we could remove it.
     AlreadySent,
@@ -1166,7 +1166,7 @@ impl App {
         }
         if self.focus == Focus::Composer {
             self.composer_mode = ComposerMode::Insert;
-            for c in text.chars() {
+            for c in text.replace("\r\n", "\n").replace('\r', "\n").chars() {
                 self.insert_composer_char(c);
             }
         }
@@ -1253,7 +1253,7 @@ impl App {
         });
     }
 
-    /// Alt+Enter: cancel the running turn and send the draft (or the first queued item).
+    /// Alt+S: cancel the running turn and send the draft (or the first queued item).
     pub fn interrupt_and_send_now(&mut self) {
         if !self.can_queue() {
             return;
@@ -3445,9 +3445,14 @@ impl App {
                 self.composer.drain(..byte_idx);
                 self.composer_cursor = 0;
             }
-            (KeyCode::Enter, m) if m.contains(KeyModifiers::ALT) && self.can_queue() => {
-                self.interrupt_and_send_now();
+            // Alt+S never types a character: it only acts while a turn can be interrupted.
+            (KeyCode::Char('s'), m) if m.contains(KeyModifiers::ALT) => {
+                if self.can_queue() {
+                    self.interrupt_and_send_now();
+                }
             }
+            (KeyCode::Up, _) => self.move_composer_line(-1),
+            (KeyCode::Down, _) => self.move_composer_line(1),
             (KeyCode::Enter, m)
                 if m.contains(KeyModifiers::ALT) || m.contains(KeyModifiers::SHIFT) =>
             {
@@ -3594,6 +3599,39 @@ impl App {
                 self.send_composer_message();
             }
             _ => {}
+        }
+    }
+
+    /// Move the cursor one logical composer line up/down, keeping the column.
+    /// Stays put on the first/last line.
+    fn move_composer_line(&mut self, delta: i32) {
+        let chars: Vec<char> = self.composer.chars().collect();
+        let cur = self.composer_cursor.min(chars.len());
+        let line_start = chars[..cur]
+            .iter()
+            .rposition(|&c| c == '\n')
+            .map_or(0, |i| i + 1);
+        let col = cur - line_start;
+        if delta < 0 {
+            if line_start == 0 {
+                return;
+            }
+            let prev_end = line_start - 1; // the '\n' ending the previous line
+            let prev_start = chars[..prev_end]
+                .iter()
+                .rposition(|&c| c == '\n')
+                .map_or(0, |i| i + 1);
+            self.composer_cursor = prev_start + col.min(prev_end - prev_start);
+        } else {
+            let Some(rel) = chars[cur..].iter().position(|&c| c == '\n') else {
+                return;
+            };
+            let next_start = cur + rel + 1;
+            let next_end = chars[next_start..]
+                .iter()
+                .position(|&c| c == '\n')
+                .map_or(chars.len(), |i| next_start + i);
+            self.composer_cursor = next_start + col.min(next_end - next_start);
         }
     }
 
@@ -6840,23 +6878,34 @@ mod tests {
         KeyEvent::new(KeyCode::Enter, KeyModifiers::ALT)
     }
 
+    fn alt_s() -> KeyEvent {
+        KeyEvent::new(KeyCode::Char('s'), KeyModifiers::ALT)
+    }
+
     #[tokio::test]
-    async fn alt_enter_newline_when_idle_interrupts_when_running() {
+    async fn alt_enter_is_newline_and_alt_s_interrupts_when_running() {
         let mut app = queue_app(SessionStatus::Idle);
         app.composer = "a".into();
         app.composer_cursor = 1;
         app.handle_key(alt_enter());
+        assert_eq!(app.composer, "a\n");
+        // Idle Alt+S is a no-op: it must not type an 's'.
+        app.handle_key(alt_s());
         assert_eq!(app.composer, "a\n");
 
         let mut app = queue_app(SessionStatus::Running);
         app.composer = "now".into();
         app.composer_cursor = 3;
         app.handle_key(alt_enter());
+        assert_eq!(app.composer, "now\n");
+        app.composer = "now".into();
+        app.composer_cursor = 3;
+        app.handle_key(alt_s());
         assert!(app.composer.is_empty());
         assert_eq!(app.status_banner, "Interrupting turn...");
 
         // Empty draft and empty queue: nothing to send.
-        app.handle_key(alt_enter());
+        app.handle_key(alt_s());
         assert_eq!(app.status_banner, "Nothing to send");
         // Empty draft with a queue flushes its first item.
         app.active_session
@@ -6864,7 +6913,7 @@ mod tests {
             .unwrap()
             .queue
             .push(qitem("q", "z"));
-        app.handle_key(alt_enter());
+        app.handle_key(alt_s());
         assert_eq!(app.status_banner, "Interrupting turn...");
     }
 
@@ -7433,5 +7482,54 @@ mod tests {
         });
         assert_eq!(app.open_req_id, before.wrapping_add(1));
         assert!(app.messages.is_empty());
+    }
+
+    fn alt_key(code: KeyCode, m: KeyModifiers) -> KeyEvent {
+        KeyEvent::new(code, m)
+    }
+
+    #[test]
+    fn shift_and_alt_enter_insert_newline_even_when_busy() {
+        let mut app = rewind_app(AgentType::Claude);
+        app.active_session.as_mut().unwrap().status = SessionStatus::Running;
+        assert!(app.can_queue());
+        app.focus = Focus::Composer;
+        app.composer_mode = ComposerMode::Insert;
+        app.composer.clear();
+        app.composer_cursor = 0;
+        app.handle_key(key(KeyCode::Char('a')));
+        app.handle_key(alt_key(KeyCode::Enter, KeyModifiers::SHIFT));
+        app.handle_key(alt_key(KeyCode::Enter, KeyModifiers::ALT));
+        app.handle_key(key(KeyCode::Char('b')));
+        assert_eq!(app.composer, "a\n\nb");
+    }
+
+    #[test]
+    fn composer_up_down_move_between_lines_keeping_column() {
+        let mut app = mk_app();
+        app.focus = Focus::Composer;
+        app.composer_mode = ComposerMode::Insert;
+        app.composer = "abcd\nef\ngh".into();
+        app.composer_cursor = 9; // col 1 of "gh"
+        app.handle_key(key(KeyCode::Up));
+        assert_eq!(app.composer_cursor, 6); // col 1 of "ef"
+        app.handle_key(key(KeyCode::Up));
+        assert_eq!(app.composer_cursor, 1);
+        app.handle_key(key(KeyCode::Up)); // first line: stays
+        assert_eq!(app.composer_cursor, 1);
+        app.composer_cursor = 4; // end of "abcd"
+        app.handle_key(key(KeyCode::Down));
+        assert_eq!(app.composer_cursor, 7); // clamped to end of "ef"
+        app.handle_key(key(KeyCode::Down));
+        app.handle_key(key(KeyCode::Down)); // last line: stays
+        assert_eq!(app.composer_cursor, 10);
+    }
+
+    #[test]
+    fn composer_paste_normalizes_line_endings() {
+        let mut app = mk_app();
+        app.focus = Focus::Composer;
+        app.handle_paste("a\r\nb\rc".into());
+        assert_eq!(app.composer, "a\nb\nc");
     }
 }
