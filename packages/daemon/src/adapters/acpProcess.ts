@@ -2,6 +2,9 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import readline from 'node:readline';
 import type { ImageAttachment, StreamEventPayload } from '@shellgui/shared';
 import type { AgentProcess, SpawnOptions } from './types.js';
+import { evaluate } from '../permissions/engine.js';
+import { SessionGrants } from '../permissions/grants.js';
+import { normalizeAcpCall } from '../permissions/normalizeAcp.js';
 
 interface RpcMessage {
   id?: number | string;
@@ -34,24 +37,52 @@ function stringifyOutput(value: unknown): string {
   return value == null ? '' : JSON.stringify(value);
 }
 
-function permissionReply(params: Record<string, unknown>): { outcome: Record<string, unknown> } {
+function permissionReply(
+  params: Record<string, unknown>,
+  opts: SpawnOptions,
+  home: string,
+  grants: SessionGrants,
+  processSessionId?: string,
+): { outcome: Record<string, unknown> } {
   const options = Array.isArray(params.options) ? params.options : [];
-  const selected = options.find(
-    (option) => option && typeof option === 'object' &&
-      typeof (option as Record<string, unknown>).kind === 'string' &&
-      ((option as Record<string, unknown>).kind as string).startsWith('allow'),
-  ) as Record<string, unknown> | undefined;
-  if (selected && typeof selected.optionId === 'string') {
-    return { outcome: { outcome: 'selected', optionId: selected.optionId } };
+  const policy = opts.permissionPolicy;
+  const requestSessionId = typeof params.sessionId === 'string' ? params.sessionId : processSessionId;
+  let allow = true;
+  let sessionGrantKey: string | undefined;
+  if (policy) {
+    const decision = evaluate(
+      policy,
+      normalizeAcpCall(params.toolCall, opts.cwd, home),
+      { workspace: opts.cwd, home, sessionId: requestSessionId },
+      grants,
+    );
+    if (decision.effect === 'deny') allow = false;
+    else if (decision.effect === 'ask') {
+      // ACP has no approval UI yet; strict fails closed, while other presets temporarily auto-allow asks.
+      allow = policy.preset !== 'strict';
+      sessionGrantKey = decision.sessionGrantKey;
+    }
   }
-  // Permission-engine seam: this adapter currently mirrors agy's skip-permissions mode.
-  const deny = options.find(
-    (option) => option && typeof option === 'object' &&
-      ((option as Record<string, unknown>).kind === 'reject_once' ||
-        (option as Record<string, unknown>).kind === 'reject_always'),
-  ) as Record<string, unknown> | undefined;
-  if (deny && typeof deny.optionId === 'string') {
-    return { outcome: { outcome: 'selected', optionId: deny.optionId } };
+
+  const optionKind = (option: unknown) => option && typeof option === 'object'
+    ? String((option as Record<string, unknown>).kind)
+    : '';
+  const selected = allow
+    ? options.find((option) => optionKind(option) === 'allow_once') ??
+      options.find((option) => optionKind(option).startsWith('allow'))
+    : options.find((option) => optionKind(option) === 'reject_once') ??
+      options.find((option) => optionKind(option).startsWith('reject'));
+  if (selected && typeof (selected as Record<string, unknown>).optionId === 'string') {
+    if (allow && sessionGrantKey && requestSessionId) grants.add(requestSessionId, sessionGrantKey);
+    return {
+      outcome: { outcome: 'selected', optionId: (selected as Record<string, unknown>).optionId },
+    };
+  }
+  if (allow && !policy) {
+    const reject = options.find((option) => optionKind(option).startsWith('reject')) as Record<string, unknown> | undefined;
+    if (reject && typeof reject.optionId === 'string') {
+      return { outcome: { outcome: 'selected', optionId: reject.optionId } };
+    }
   }
   return { outcome: { outcome: 'cancelled' } };
 }
@@ -107,6 +138,7 @@ export function spawnAcpProcess(
   const pending = new Map<number | string, PendingRequest>();
   const emittedTools = new Set<string>();
   const emittedToolResults = new Set<string>();
+  const grants = new SessionGrants();
   let requestId = 0;
   let sessionId = opts.conversationId;
   let closed = false;
@@ -127,8 +159,11 @@ export function spawnAcpProcess(
   };
 
   let child: ChildProcess;
+  let home = opts.cwd;
   try {
-    child = spawnChild(binary, args, { cwd: opts.cwd, stdio: ['pipe', 'pipe', 'pipe'], env: getEnv() });
+    const env = getEnv();
+    home = env.HOME ?? process.env.HOME ?? opts.cwd;
+    child = spawnChild(binary, args, { cwd: opts.cwd, stdio: ['pipe', 'pipe', 'pipe'], env });
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     queueMicrotask(() => {
@@ -188,7 +223,7 @@ export function spawnAcpProcess(
 
   const handleMessage = (message: RpcMessage) => {
     if (message.method === 'session/request_permission') {
-      respond(message, permissionReply(message.params ?? {}));
+      respond(message, permissionReply(message.params ?? {}, opts, home, grants, sessionId));
       return;
     }
     if (message.method === 'session/update') {

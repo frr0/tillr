@@ -24,6 +24,9 @@ export class AgyAdapter implements AgentAdapter {
       'stream-json',
       '--print=',
     ];
+    if (opts.permissionPolicy?.preset === 'strict' || opts.permissionMode === 'plan') {
+      args.push('--mode', 'plan');
+    }
     if (opts.conversationId) {
       args.push('--conversation', opts.conversationId);
     }

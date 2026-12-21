@@ -38,6 +38,6 @@ Phases 0–2 are infrastructure with no UI. Phases 3, 4 and 6 touch the desktop 
 
 ## Open questions
 
-- agy headless extension points (hooks? MCP-based permissions?): check `agy --help`.
+- agy headless permissions: print mode has `--mode plan` but no per-call permission hook; ACP exposes `session/request_permission`, which Helm maps to the policy engine. ACP has no `--mode`; asks are rejected under `strict` and temporarily allowed for other presets until an ACP approval UI exists. `--sandbox` remains enabled in both modes.
 - Unattended automations: Anthropic currently lets `claude -p` draw from the subscription, but that rule changed and was then paused in June 2026. Keep an API-key fallback in the billing mode.
 - Apps built on the Agent SDK with an end user's login are a greyer area than spawning the CLI the user installed. Stay on the CLI.

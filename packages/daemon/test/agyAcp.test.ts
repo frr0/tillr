@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { StreamEventPayload } from '@shellgui/shared';
 import { AgyAdapter } from '../src/adapters/agyAdapter.js';
 import type { SpawnOptions } from '../src/adapters/types.js';
+import { normalizeAcpCall } from '../src/permissions/normalizeAcp.js';
 
 interface RpcMessage {
   id?: number | string;
@@ -27,6 +28,11 @@ class FakeChild extends EventEmitter {
     private readonly holdPrompt = false,
     private readonly omitXhigh = false,
     private readonly failMethod?: string,
+    private readonly permissionToolCall: Record<string, unknown> = {
+      kind: 'edit',
+      locations: [{ path: '/workspace/file.txt' }],
+      rawInput: {},
+    },
   ) {
     super();
     let input = '';
@@ -89,7 +95,7 @@ class FakeChild extends EventEmitter {
       this.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'acp_new', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'hello' } } } })}\n`);
       this.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'acp_new', update: { sessionUpdate: 'tool_call', toolCallId: 'tool-1', name: 'helm_status', args: { namespace: 'dev' }, status: 'in_progress' } } })}\n`);
       this.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'acp_new', update: { sessionUpdate: 'tool_call_update', toolCallId: 'tool-1', name: 'helm_status', args: { namespace: 'dev' }, status: 'completed', rawOutput: 'ready' } } })}\n`);
-      this.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', id: 501, method: 'session/request_permission', params: { sessionId: 'acp_new', toolCall: { toolCallId: 'tool-1' }, options: [{ optionId: 'deny', name: 'Deny', kind: 'reject_once' }, { optionId: 'allow', name: 'Allow', kind: 'allow_once' }] } })}\n`);
+      this.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', id: 501, method: 'session/request_permission', params: { sessionId: 'acp_new', toolCall: { toolCallId: 'tool-1', ...this.permissionToolCall }, options: [{ optionId: 'deny', name: 'Deny', kind: 'reject_once' }, { optionId: 'allow', name: 'Allow', kind: 'allow_once' }] } })}\n`);
     }
   }
 
@@ -113,8 +119,9 @@ function start(
   holdPrompt = false,
   omitXhigh = false,
   failMethod?: string,
+  permissionToolCall?: Record<string, unknown>,
 ) {
-  const child = new FakeChild(holdPrompt, omitXhigh, failMethod);
+  const child = new FakeChild(holdPrompt, omitXhigh, failMethod, permissionToolCall);
   const spawnChild = vi.fn((_binary: string, _args: string[], _options: NodeSpawnOptions) => child);
   const adapter = new AgyAdapter(
     () => ({ PATH: '/bin' }),
@@ -154,11 +161,45 @@ function waitForCondition(predicate: () => boolean) {
 }
 
 describe('agy ACP process', () => {
+  it('normalizes ACP permission calls to equivalent Claude tool calls', () => {
+    expect(normalizeAcpCall({
+      kind: 'execute',
+      rawInput: { command: 'echo hello && curl https://example.com' },
+    }, '/workspace', '/home/test')).toMatchObject({
+      tool: 'Bash',
+      kind: 'exec',
+      commands: ['echo hello', 'curl https://example.com'],
+      hosts: ['example.com'],
+    });
+    expect(normalizeAcpCall({
+      kind: 'edit',
+      locations: [{ path: 'src/file.ts' }],
+    }, '/workspace', '/home/test')).toMatchObject({
+      tool: 'Write',
+      kind: 'write',
+      paths: ['/workspace/src/file.ts'],
+    });
+    expect(normalizeAcpCall({ kind: 'other', rawInput: {} }, '/workspace', '/home/test')).toMatchObject({
+      kind: 'other',
+      paths: [],
+    });
+  });
+
   it('keeps the existing stream-json arguments when helm MCP is not requested', () => {
     expect(new AgyAdapter().buildArgs({ cwd: '/workspace' })).toEqual([
       '--sandbox', '--dangerously-skip-permissions', '--input-format', 'stream-json',
       '--output-format', 'stream-json', '--print=',
     ]);
+  });
+
+  it('adds plan mode to print args for strict policy and plan permission mode', () => {
+    const adapter = new AgyAdapter();
+    const strictArgs = adapter.buildArgs({ cwd: '/workspace', permissionPolicy: { preset: 'strict' } });
+    const planArgs = adapter.buildArgs({ cwd: '/workspace', permissionMode: 'plan' });
+    expect(strictArgs.slice(0, 3)).toEqual(['--sandbox', '--dangerously-skip-permissions', '--input-format']);
+    expect(strictArgs.slice(strictArgs.indexOf('--mode'), strictArgs.indexOf('--mode') + 2)).toEqual(['--mode', 'plan']);
+    expect(planArgs.slice(planArgs.indexOf('--mode'), planArgs.indexOf('--mode') + 2)).toEqual(['--mode', 'plan']);
+    expect(adapter.buildArgs({ cwd: '/workspace', permissionPolicy: { preset: 'standard' } })).not.toContain('--mode');
   });
 
   it('initializes with helm MCP, maps turn events, applies model/effort, and auto-allows permissions', async () => {
@@ -202,6 +243,48 @@ describe('agy ACP process', () => {
       { type: 'tool_result', id: 'tool-1', output: 'ready' },
       { type: 'turn_complete', conversationId: 'acp_new', costUsd: undefined, usage: '13 in | 2 out' },
     ]));
+  });
+
+  it('denies edits to .env files under the permission policy', async () => {
+    const { child, events, proc } = start(
+      { helmMcp, permissionPolicy: { preset: 'standard' } },
+      false,
+      false,
+      undefined,
+      { kind: 'edit', locations: [{ path: '/workspace/.env.local' }], rawInput: {} },
+    );
+    const turn = waitForTurn(events);
+    proc.sendUserMessage('edit configuration');
+    await turn;
+    expect(child.sent.find((message) => message.id === 501)).toMatchObject({
+      result: { outcome: { outcome: 'selected', optionId: 'deny' } },
+    });
+  });
+
+  it('allows an in-workspace edit under the standard permission policy', async () => {
+    const { child, events, proc } = start({ helmMcp, permissionPolicy: { preset: 'standard' } });
+    const turn = waitForTurn(events);
+    proc.sendUserMessage('edit source');
+    await turn;
+    expect(child.sent.find((message) => message.id === 501)).toMatchObject({
+      result: { outcome: { outcome: 'selected', optionId: 'allow' } },
+    });
+  });
+
+  it('rejects execute requests when strict policy evaluation asks for approval', async () => {
+    const { child, events, proc } = start(
+      { helmMcp, permissionPolicy: { preset: 'strict' } },
+      false,
+      false,
+      undefined,
+      { kind: 'execute', rawInput: { command: 'echo hello' } },
+    );
+    const turn = waitForTurn(events);
+    proc.sendUserMessage('run command');
+    await turn;
+    expect(child.sent.find((message) => message.id === 501)).toMatchObject({
+      result: { outcome: { outcome: 'selected', optionId: 'deny' } },
+    });
   });
 
   it('loads a saved ACP session and reattaches helm MCP when resuming', async () => {
