@@ -135,6 +135,18 @@ pub enum MessageRole {
     Assistant,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "lowercase")]
+pub enum MessagePart {
+    Text {
+        text: String,
+    },
+    Tool {
+        #[serde(rename = "toolId")]
+        tool_id: String,
+    },
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ChatMessage {
@@ -148,6 +160,8 @@ pub struct ChatMessage {
     pub thinking: Option<String>,
     #[serde(default)]
     pub tool_calls: Option<Vec<ToolCallBlock>>,
+    #[serde(default)]
+    pub parts: Option<Vec<MessagePart>>,
     #[serde(default)]
     pub question_options: Option<Vec<QuestionOption>>,
     /// One-line usage summary of the turn that ended with this reply.

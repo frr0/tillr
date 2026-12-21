@@ -291,6 +291,7 @@ mod tests {
             images: None,
             thinking: None,
             tool_calls: None,
+            parts: None,
             question_options: None,
             usage: None,
             context_tokens: None,

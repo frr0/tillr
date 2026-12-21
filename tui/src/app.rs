@@ -1189,6 +1189,7 @@ impl App {
             images: images.clone(),
             thinking: None,
             tool_calls: None,
+            parts: None,
             question_options: None,
             usage: None,
             context_tokens: None,
@@ -4699,6 +4700,7 @@ pub fn apply_stream_event(
                 images: None,
                 thinking: None,
                 tool_calls: None,
+                parts: None,
                 question_options: None,
                 usage: None,
                 context_tokens: None,
@@ -4753,6 +4755,7 @@ pub fn apply_stream_event(
                 images: images.clone(),
                 thinking: None,
                 tool_calls: None,
+                parts: None,
                 question_options: None,
                 usage: None,
                 context_tokens: None,
@@ -4763,7 +4766,31 @@ pub fn apply_stream_event(
         }
         StreamEventPayload::TextDelta { text } => {
             let msg = ensure_assistant_message(messages, start_new_assistant, &ev.timestamp);
-            msg.text.push_str(text);
+            let parts = msg.parts.get_or_insert_with(|| seed_parts(&msg.text));
+            if matches!(parts.last(), Some(MessagePart::Tool { .. })) {
+                if !msg.text.is_empty() && !msg.text.ends_with('\n') && !text.starts_with('\n') {
+                    msg.text.push_str("\n\n");
+                }
+                msg.text.push_str(text);
+                let trimmed = text.trim_start_matches('\n');
+                if !trimmed.is_empty() {
+                    parts.push(MessagePart::Text {
+                        text: trimmed.to_string(),
+                    });
+                }
+            } else {
+                msg.text.push_str(text);
+                if let Some(MessagePart::Text { text: existing }) = parts.last_mut() {
+                    existing.push_str(text);
+                } else {
+                    let trimmed = text.trim_start_matches('\n');
+                    if !trimmed.is_empty() {
+                        parts.push(MessagePart::Text {
+                            text: trimmed.to_string(),
+                        });
+                    }
+                }
+            }
             false
         }
         StreamEventPayload::ThinkingDelta { text } => {
@@ -4781,6 +4808,10 @@ pub fn apply_stream_event(
                     input: input.clone(),
                     output: None,
                     status: ToolStatus::Running,
+                });
+                let parts = msg.parts.get_or_insert_with(|| seed_parts(&msg.text));
+                parts.push(MessagePart::Tool {
+                    tool_id: id.clone(),
                 });
             }
             false
@@ -4884,6 +4915,17 @@ pub fn apply_stream_event(
             }
             false
         }
+    }
+}
+
+/// Initial parts for a message that only has flat text so far.
+fn seed_parts(text: &str) -> Vec<MessagePart> {
+    if text.is_empty() {
+        Vec::new()
+    } else {
+        vec![MessagePart::Text {
+            text: text.to_string(),
+        }]
     }
 }
 
@@ -5063,6 +5105,54 @@ mod tests {
     }
 
     #[test]
+    fn reducer_builds_chronological_parts() {
+        let ev = |seq, event| SequencedEvent {
+            seq,
+            timestamp: "2026-12-14T22:00:00Z".into(),
+            event,
+        };
+        let text = |t: &str| StreamEventPayload::TextDelta { text: t.into() };
+        let tool = |id: &str| StreamEventPayload::ToolUse {
+            id: id.into(),
+            name: "Bash".into(),
+            input: serde_json::json!({}),
+        };
+        let events = vec![
+            ev(1, text("Let me ")),
+            ev(2, text("check.")),
+            ev(3, tool("t1")),
+            ev(4, tool("t1")),
+            ev(5, text("\nDone.")),
+            ev(6, tool("t2")),
+        ];
+        let mut messages = Vec::new();
+        let mut start_new = true;
+        for e in &events {
+            apply_stream_event(&mut messages, None, &mut start_new, e);
+        }
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0].text, "Let me check.\nDone.");
+        assert_eq!(
+            messages[0].parts.as_ref().unwrap(),
+            &vec![
+                MessagePart::Text {
+                    text: "Let me check.".into()
+                },
+                MessagePart::Tool {
+                    tool_id: "t1".into()
+                },
+                MessagePart::Text {
+                    text: "Done.".into()
+                },
+                MessagePart::Tool {
+                    tool_id: "t2".into()
+                },
+            ]
+        );
+        assert_eq!(messages[0].tool_calls.as_ref().unwrap().len(), 2);
+    }
+
+    #[test]
     fn turn_complete_stores_context_on_last_assistant_reply() {
         let mk_ev = |seq, event| SequencedEvent {
             seq,
@@ -5225,6 +5315,7 @@ mod tests {
                 output: Some("out".into()),
                 status: ToolStatus::Done,
             }]),
+            parts: None,
             question_options: None,
             usage: None,
             context_tokens: None,
@@ -5582,6 +5673,7 @@ mod tests {
             images: None,
             thinking: None,
             tool_calls: tools,
+            parts: None,
             question_options: None,
             usage: None,
             context_tokens: None,
@@ -5808,6 +5900,7 @@ mod tests {
                 images: None,
                 thinking: None,
                 tool_calls: None,
+                parts: None,
                 question_options: None,
                 usage: None,
                 context_tokens: None,
@@ -5827,6 +5920,7 @@ mod tests {
                 images: None,
                 thinking: None,
                 tool_calls: None,
+                parts: None,
                 question_options: None,
                 usage: None,
                 context_tokens: None,
@@ -5848,6 +5942,7 @@ mod tests {
                 images: None,
                 thinking: None,
                 tool_calls: None,
+                parts: None,
                 question_options: None,
                 usage: None,
                 context_tokens: None,
@@ -5861,6 +5956,7 @@ mod tests {
                 images: None,
                 thinking: None,
                 tool_calls: None,
+                parts: None,
                 question_options: None,
                 usage: None,
                 context_tokens: None,
@@ -6064,6 +6160,7 @@ mod tests {
             images: None,
             thinking: None,
             tool_calls: None,
+            parts: None,
             question_options: None,
             usage: None,
             context_tokens: None,
@@ -7211,6 +7308,7 @@ mod tests {
             images: None,
             thinking: None,
             tool_calls: None,
+            parts: None,
             question_options: None,
             usage: None,
             context_tokens: None,
