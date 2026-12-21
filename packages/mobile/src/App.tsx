@@ -264,6 +264,8 @@ export function App() {
             safeMode: session.safeMode,
             enabledMcps: session.enabledMcps,
             supervisor: session.supervisor,
+            worktreeBranch: session.worktreeBranch,
+            projectCwd: session.projectCwd,
           });
           c.markNotificationsRead({
             ids: target.notificationId ? [target.notificationId] : undefined,
@@ -503,6 +505,7 @@ export function App() {
       enabledMcps: session.enabledMcps,
       supervisor: session.supervisor,
       worktreeBranch: session.worktreeBranch ?? chat.worktreeBranch,
+      projectCwd: session.projectCwd ?? chat.projectCwd,
     });
     return true;
   };

@@ -39,34 +39,50 @@ export function enabledCommands(verify: ProjectVerifySettings | null): string[] 
   return verify?.checks.filter((c) => c.enabled).map((c) => c.command) ?? [];
 }
 
-/** Loads the project's verification settings while `active` and a path is known. */
+/**
+ * Loads the project's verification settings while `active` and a path is known.
+ * `verify` always belongs to `path`: it is cleared when the path changes and late
+ * responses for an earlier path are ignored.
+ */
 export function useProjectVerify(api: VerifyApi | undefined, path: string | undefined, active: boolean) {
-  const [verify, setVerify] = useState<ProjectVerifySettings | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [state, setState] = useState<{ path?: string; verify: ProjectVerifySettings | null; error: string | null }>({
+    verify: null,
+    error: null,
+  });
+  const [reloadSeq, setReloadSeq] = useState(0);
   // Callers often pass a fresh object each render; only its presence matters.
   const apiRef = useRef(api);
   apiRef.current = api;
   const hasApi = Boolean(api);
 
   useEffect(() => {
+    setState({ path, verify: null, error: null });
     const current = apiRef.current;
     if (!active || !current || !path) return;
     let cancelled = false;
-    setError(null);
     current
       .getProjectVerify(path)
       .then((res) => {
-        if (!cancelled) setVerify(res);
+        if (!cancelled) setState({ path, verify: res, error: null });
       })
       .catch((err: Error) => {
-        if (!cancelled) setError(err.message || 'Failed to load verification checks');
+        if (!cancelled) setState({ path, verify: null, error: err.message || 'Failed to load verification checks' });
       });
     return () => {
       cancelled = true;
     };
-  }, [active, hasApi, path]);
+  }, [active, hasApi, path, reloadSeq]);
 
-  return { verify, error, setVerify };
+  const current = state.path === path;
+  const verify = current ? state.verify : null;
+  const error = current ? state.error : null;
+  return {
+    verify,
+    error,
+    loading: Boolean(active && api && path) && !verify && !error,
+    setVerify: (next: ProjectVerifySettings) => setState({ path, verify: next, error: null }),
+    reload: () => setReloadSeq((n) => n + 1),
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -118,12 +134,17 @@ export interface SupervisorSectionProps {
   api?: VerifyApi;
   verify: ProjectVerifySettings | null;
   verifyError?: string | null;
+  /** True while the project's checks are loading. */
+  verifyLoading?: boolean;
+  onVerifyRetry?: () => void;
   onVerifyChange: (verify: ProjectVerifySettings) => void;
   value: SessionSupervisorSettings;
   onChange: (changes: Partial<SessionSupervisorSettings>) => void;
   /** Disables the controls while a change is being saved. */
   busy?: boolean;
   error?: string | null;
+  /** Shown next to `error` when the session settings failed to load. */
+  onRetryLoad?: () => void;
 }
 
 const selectClass =
@@ -135,13 +156,21 @@ export function SupervisorSection({
   api,
   verify,
   verifyError,
+  verifyLoading = false,
+  onVerifyRetry,
   onVerifyChange,
   value,
   onChange,
   busy = false,
   error,
+  onRetryLoad,
 }: SupervisorSectionProps) {
   const [editing, setEditing] = useState(false);
+  // The editor snapshots `verify`: close it whenever the loaded settings go away.
+  const hasVerify = Boolean(verify);
+  useEffect(() => {
+    if (!hasVerify) setEditing(false);
+  }, [hasVerify, projectPath]);
   if (!api || !projectPath) return null;
 
   const commands = enabledCommands(verify);
@@ -187,28 +216,47 @@ export function SupervisorSection({
       </div>
 
       {error && (
-        <p role="alert" className="px-3.5 py-2 text-xs text-red-300">
-          {error}
-        </p>
+        <div role="alert" className="flex items-center justify-between gap-2 px-3.5 py-2 text-xs text-red-300">
+          <span>{error}</span>
+          {onRetryLoad && (
+            <button
+              type="button"
+              onClick={onRetryLoad}
+              className="shrink-0 min-h-10 px-3 rounded-lg text-xs font-medium text-violet-300 hover:bg-white/[0.06]"
+            >
+              Retry
+            </button>
+          )}
+        </div>
       )}
       {verifyError && (
-        <p role="alert" className="px-3.5 py-2 text-xs text-red-300">
-          {verifyError}
-        </p>
+        <div role="alert" className="flex items-center justify-between gap-2 px-3.5 py-2 text-xs text-red-300">
+          <span>{verifyError}</span>
+          {onVerifyRetry && (
+            <button
+              type="button"
+              onClick={onVerifyRetry}
+              className="shrink-0 min-h-10 px-3 rounded-lg text-xs font-medium text-violet-300 hover:bg-white/[0.06]"
+            >
+              Retry
+            </button>
+          )}
+        </div>
       )}
 
       <div className="flex items-center justify-between gap-3 px-3.5 py-2.5 min-h-[44px]">
         <div className="min-w-0">
           <p className="text-xs font-medium text-zinc-200">Checks (project: {projectName})</p>
           <p className="mt-0.5 text-[11px] text-zinc-500 truncate" data-testid="supervisor-commands">
-            {hasChecks ? commands.join(' · ') : 'No checks configured'}
+            {verifyLoading ? 'Loading…' : hasChecks ? commands.join(' · ') : verify ? 'No checks configured' : '—'}
           </p>
         </div>
         <button
           type="button"
           onClick={() => setEditing(true)}
+          disabled={!verify}
           aria-label={hasChecks ? 'Edit verification checks' : 'Configure checks'}
-          className="shrink-0 inline-flex items-center gap-0.5 min-h-10 px-2 rounded-lg text-xs font-medium text-violet-300 hover:bg-white/[0.06]"
+          className="shrink-0 inline-flex items-center gap-0.5 min-h-10 px-2 rounded-lg text-xs font-medium text-violet-300 hover:bg-white/[0.06] disabled:opacity-40"
         >
           {hasChecks ? 'Edit' : 'Configure checks'}
           <ChevronRight className="w-3.5 h-3.5" />
@@ -259,7 +307,7 @@ export function SupervisorSection({
         )}
       </div>
 
-      {editing &&
+      {editing && verify &&
         createPortal(
           <VerifyChecksSheet
             api={api}
@@ -288,12 +336,13 @@ interface EditorItem extends VerifyCheck {
 function buildItems(verify: ProjectVerifySettings | null): EditorItem[] {
   const saved = verify?.checks ?? [];
   const savedCommands = new Set(saved.map((c) => c.command));
-  return [
+  const items: EditorItem[] = [
     ...saved.map((c) => ({ command: c.command, enabled: c.enabled, suggested: false })),
     ...(verify?.suggestions ?? [])
       .filter((s) => !savedCommands.has(s.command))
       .map((s) => ({ command: s.command, enabled: s.enabled, suggested: true })),
   ];
+  return items.slice(0, MAX_CHECKS);
 }
 
 export function validateNewCommand(raw: string, items: { command: string }[]): string | null {

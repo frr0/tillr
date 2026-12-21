@@ -114,24 +114,31 @@ export function ChatSettingsBar({
   const {
     verify,
     error: verifyError,
+    loading: verifyLoading,
     setVerify,
+    reload: reloadVerify,
   } = useProjectVerify(verifyApi, projectPath, activeSheet === 'options');
 
+  const [supervisorLoadSeq, setSupervisorLoadSeq] = useState(0);
+  const [supervisorLoadError, setSupervisorLoadError] = useState<string | null>(null);
   useEffect(() => {
     if (supervisor || typeof client.getSupervisor !== 'function') return;
     let cancelled = false;
+    setSupervisorLoadError(null);
     client
       .getSupervisor(sessionId)
       .then((res) => {
         if (!cancelled) setSupervisor(res);
       })
-      .catch(() => undefined);
+      .catch((err: Error) => {
+        if (!cancelled) setSupervisorLoadError(err.message || 'Failed to load verification settings');
+      });
     return () => {
       cancelled = true;
     };
-    // Fetch once per session when the initial value is missing.
+    // Fetch once per session (or on retry) when the initial value is missing.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [client, sessionId]);
+  }, [client, sessionId, supervisorLoadSeq]);
 
   // Supervisor changes use their own endpoint: they never restart the CLI process,
   // so they stay available while a turn is running.
@@ -502,6 +509,8 @@ export function ChatSettingsBar({
             api={verifyApi}
             verify={verify}
             verifyError={verifyError}
+            verifyLoading={verifyLoading}
+            onVerifyRetry={reloadVerify}
             onVerifyChange={(next) => {
               setVerify(next);
               // Without enabled checks the supervisor cannot run: keep the daemon flag in sync.
@@ -512,7 +521,8 @@ export function ChatSettingsBar({
             value={supervisor ?? DEFAULT_SUPERVISOR}
             onChange={(changes) => void changeSupervisor(changes)}
             busy={supervisorBusy || !supervisor}
-            error={supervisorError}
+            error={supervisorError ?? supervisorLoadError}
+            onRetryLoad={supervisorLoadError ? () => setSupervisorLoadSeq((n) => n + 1) : undefined}
           />
         }
       />

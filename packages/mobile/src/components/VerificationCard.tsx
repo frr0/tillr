@@ -214,7 +214,7 @@ export function VerificationCard({ entry, sessionId, client }: VerificationCardP
               onClick={() => setExpanded((v) => !v)}
               className="rounded-full border border-white/[0.1] px-3 py-1 text-xs text-zinc-300 hover:bg-white/[0.06]"
             >
-              Show output
+              {expanded ? 'Hide output' : 'Show output'}
             </button>
           )}
         </div>

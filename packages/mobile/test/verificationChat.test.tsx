@@ -74,6 +74,20 @@ describe('ChatScreen verification events', () => {
     expect(screen.getByRole('button', { name: 'Retry now' })).toBeInTheDocument();
   });
 
+  it('auto-scrolls when a verification card is appended or updated', async () => {
+    const spy = vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockReturnValue(500);
+    try {
+      const { emit } = setup();
+      await emit(v('running', 0), 5);
+      const list = document.querySelector('[data-verification-phase]') as HTMLElement;
+      list.scrollTop = 0;
+      await emit(v('failed', 0, [fail]), 6);
+      expect(list.scrollTop).toBe(500);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
   it('exposes the live verification state', async () => {
     const { emit, client } = setup();
     await emit(v('running', 2));

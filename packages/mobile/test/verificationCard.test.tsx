@@ -80,6 +80,7 @@ describe('VerificationCard', () => {
     await waitFor(() => expect(c.runSupervisor).toHaveBeenCalledWith('s1'));
     fireEvent.click(screen.getByRole('button', { name: 'Show output' }));
     expect(screen.getByLabelText('Command output')).toHaveTextContent('FAIL parser');
+    expect(screen.getByRole('button', { name: 'Hide output' })).toHaveAttribute('aria-expanded', 'true');
   });
 
   it('shows a retry error without crashing', async () => {

@@ -724,7 +724,7 @@ export function ChatScreen({
     if (autoScrollRef.current && listRef.current) {
       listRef.current.scrollTop = listRef.current.scrollHeight;
     }
-  }, [messages, running, approvalSummaries]);
+  }, [messages, running, approvalSummaries, verifications]);
 
   const handleScroll = () => {
     const el = listRef.current;

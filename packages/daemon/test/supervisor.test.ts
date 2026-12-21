@@ -230,7 +230,25 @@ describe('Supervisor', () => {
       g.manager.emit({ type: 'user_message', text: 'cancel now', source: 'user' });
       await flush();
       expect(g.manager.events).not.toContainEqual(expect.objectContaining({ type: 'verification', phase: 'failed' }));
+      // The running card is resolved exactly once.
+      expect(g.manager.events.filter((e) => e.type === 'verification' && e.phase === 'gave_up' && e.reason === 'interrupted')).toHaveLength(1);
+      g.manager.emit({ type: 'user_message', text: 'again', source: 'user' });
+      expect(g.manager.events.filter((e) => e.type === 'verification' && e.phase === 'gave_up')).toHaveLength(1);
     } finally { g.supervisor.dispose(); await fs.rm(g.root, { recursive: true, force: true }); }
+  });
+
+  it('runNow refuses when a turn starts during its awaits', async () => {
+    const run = vi.fn(async () => ({ exitCode: 0, durationMs: 1, outputTail: '' }));
+    const f = await setup(run);
+    try {
+      const original = f.manager.getSupervisorContext.bind(f.manager);
+      let calls = 0;
+      f.manager.getSupervisorContext = () => ({ ...original(), running: ++calls > 1 });
+      await expect(f.supervisor.runNow('s1')).rejects.toBeInstanceOf(SupervisorConflictError);
+      await flush();
+      expect(run).not.toHaveBeenCalled();
+      expect(f.manager.events).toEqual([]);
+    } finally { f.supervisor.dispose(); await fs.rm(f.root, { recursive: true, force: true }); }
   });
 
   it('runs checks when change tracking is unavailable (undefined or error)', async () => {

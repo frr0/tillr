@@ -149,7 +149,9 @@ export function NewChatPage({
   const {
     verify,
     error: verifyError,
+    loading: verifyLoading,
     setVerify,
+    reload: reloadVerify,
   } = useProjectVerify(verifyApi, verifyCwd || undefined, true);
   const hasChecks = enabledCommands(verify).length > 0;
   const supervisorValue: SessionSupervisorSettings = {
@@ -600,6 +602,8 @@ export function NewChatPage({
             api={verifyApi}
             verify={verify}
             verifyError={verifyError}
+            verifyLoading={verifyLoading}
+            onVerifyRetry={reloadVerify}
             onVerifyChange={setVerify}
             value={supervisorValue}
             onChange={(changes) => setSupervisorOverrides((prev) => ({ ...prev, ...changes }))}

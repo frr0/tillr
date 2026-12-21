@@ -1,9 +1,9 @@
 import { describe, it, expect, vi } from 'vitest';
-import { render, screen, fireEvent, waitFor, within } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor, within, act } from '@testing-library/react';
 import type { ProjectVerifySettings, SessionSupervisorSettings } from '@shellgui/shared';
 import type { ShellGuiClient } from '../src/api/client';
 import { ChatSettingsBar } from '../src/components/ChatSettingsBar';
-import { VerifyChip } from '../src/components/SupervisorOptions';
+import { useProjectVerify, VerifyChip, VerifyChecksSheet, type VerifyApi } from '../src/components/SupervisorOptions';
 import { NewChatPage } from '../src/screens/NewChatPage';
 
 const PATH = '/home/francesco/Progetti/app1';
@@ -303,5 +303,139 @@ describe('supervisor options (new chat)', () => {
     fireEvent.click(screen.getByRole('button', { name: /launch options/i }));
     await screen.findByRole('button', { name: 'Configure checks' });
     expect(screen.getByRole('switch', { name: 'Verification after each turn' })).toBeDisabled();
+  });
+});
+
+describe('useProjectVerify path handling', () => {
+  function deferred<T>() {
+    let resolve!: (v: T) => void;
+    let reject!: (e: Error) => void;
+    const promise = new Promise<T>((res, rej) => {
+      resolve = res;
+      reject = rej;
+    });
+    return { promise, resolve, reject };
+  }
+
+  function Probe({ api, path }: { api: VerifyApi; path: string }) {
+    const { verify, error, loading, reload } = useProjectVerify(api, path, true);
+    return (
+      <div>
+        <span data-testid="state">{verify ? verify.path : loading ? 'loading' : error ?? 'none'}</span>
+        <button onClick={reload}>reload</button>
+      </div>
+    );
+  }
+
+  it('clears stale settings on path change and ignores late responses', async () => {
+    const a = deferred<ProjectVerifySettings>();
+    const b = deferred<ProjectVerifySettings>();
+    const api: VerifyApi = {
+      getProjectVerify: vi.fn((p: string) => (p === '/a' ? a.promise : b.promise)),
+      putProjectVerify: vi.fn(),
+    };
+    const { rerender } = render(<Probe api={api} path="/a" />);
+    await act(async () => a.resolve(verifySettings({ path: '/a' })));
+    expect(screen.getByTestId('state')).toHaveTextContent('/a');
+    rerender(<Probe api={api} path="/b" />);
+    expect(screen.getByTestId('state')).toHaveTextContent('loading');
+    await act(async () => b.resolve(verifySettings({ path: '/b' })));
+    expect(screen.getByTestId('state')).toHaveTextContent('/b');
+    // A slow response for an earlier path must not replace the current one.
+    const slow = deferred<ProjectVerifySettings>();
+    (api.getProjectVerify as ReturnType<typeof vi.fn>).mockImplementationOnce(() => slow.promise);
+    rerender(<Probe api={api} path="/c" />);
+    rerender(<Probe api={api} path="/b" />);
+    await act(async () => slow.resolve(verifySettings({ path: '/c' })));
+    expect(screen.getByTestId('state')).not.toHaveTextContent('/c');
+  });
+
+  it('shows the error with Retry, disables Edit while loading or failed', async () => {
+    const first = deferred<ProjectVerifySettings>();
+    const getProjectVerify = vi
+      .fn()
+      .mockImplementationOnce(() => first.promise)
+      .mockResolvedValue(verifySettings());
+    const client = {
+      listModels: vi.fn(),
+      getExtensions: vi.fn().mockResolvedValue({ agent: 'claude', mcps: [], plugins: [] }),
+      getProjectVerify,
+      putProjectVerify: vi.fn(),
+      patchSupervisor: vi.fn(),
+    };
+    render(
+      <ChatSettingsBar
+        client={client as unknown as ShellGuiClient}
+        sessionId="s1"
+        agent="claude"
+        initialChrome={false}
+        initialSupervisor={SUP}
+        projectPath={PATH}
+        disabled={false}
+        onError={() => {}}
+      />,
+    );
+    fireEvent.click(screen.getByRole('button', { name: /^Options/ }));
+    await screen.findByTestId('supervisor-section');
+    expect(screen.getByRole('button', { name: /verification checks|Configure checks/i })).toBeDisabled();
+    await act(async () => first.reject(new Error('boom')));
+    expect(await screen.findByText('boom')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /verification checks|Configure checks/i })).toBeDisabled();
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Edit verification checks' })).toBeEnabled());
+    expect(screen.queryByText('boom')).toBeNull();
+  });
+});
+
+describe('session supervisor load failure', () => {
+  it('shows an error with Retry instead of staying disabled', async () => {
+    const getSupervisor = vi.fn().mockRejectedValueOnce(new Error('offline')).mockResolvedValue(SUP);
+    const client = {
+      listModels: vi.fn(),
+      getExtensions: vi.fn().mockResolvedValue({ agent: 'claude', mcps: [], plugins: [] }),
+      getProjectVerify: vi.fn().mockResolvedValue(verifySettings()),
+      putProjectVerify: vi.fn(),
+      getSupervisor,
+    };
+    render(
+      <ChatSettingsBar
+        client={client as unknown as ShellGuiClient}
+        sessionId="s1"
+        agent="claude"
+        initialChrome={false}
+        projectPath={PATH}
+        disabled={false}
+        onError={() => {}}
+      />,
+    );
+    fireEvent.click(screen.getByRole('button', { name: /^Options/ }));
+    expect(await screen.findByText('offline')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    await waitFor(() => expect(getSupervisor).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(screen.queryByText('offline')).toBeNull());
+    await waitFor(() =>
+      expect(screen.getByRole('switch', { name: 'Verification after each turn' })).toBeEnabled(),
+    );
+  });
+});
+
+describe('VerifyChecksSheet item cap', () => {
+  it('never lists more than 20 items even with extra suggestions', () => {
+    const checks = Array.from({ length: 20 }, (_, i) => ({ command: `c${i}`, enabled: true }));
+    const verify = verifySettings({
+      checks,
+      suggestions: [{ command: 'extra', enabled: true, suggested: true }],
+    });
+    render(
+      <VerifyChecksSheet
+        api={{ getProjectVerify: vi.fn(), putProjectVerify: vi.fn() }}
+        projectPath={PATH}
+        verify={verify}
+        onClose={() => {}}
+        onSaved={() => {}}
+      />,
+    );
+    expect(within(screen.getByRole('list', { name: 'Checks' })).getAllByRole('listitem')).toHaveLength(20);
+    expect(screen.queryByText('extra')).toBeNull();
   });
 });

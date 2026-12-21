@@ -197,6 +197,9 @@ export class Supervisor {
     }
     if (!checks.length) throw new SupervisorConflictError('No enabled checks configured');
     if (state.controller) throw new SupervisorConflictError('Checks are already running');
+    // A turn or rewind may have started while the awaits above were pending.
+    const fresh = this.options.manager.getSupervisorContext(sessionId);
+    if (fresh.rewinding || fresh.running) throw new SupervisorConflictError('A turn is in progress');
     this.reset(sessionId);
     const generation = state.generation;
     void this.runChecks(this.contextFor(sessionId), state, settings, checks, generation);
@@ -226,15 +229,23 @@ export class Supervisor {
   private onEvent(ctx: SessionEventContext, event: StreamEventPayload): void {
     const state = this.state(ctx.sessionId);
     if (event.type === 'user_message') {
-      if (event.source !== 'supervisor') this.reset(ctx.sessionId);
+      if (event.source !== 'supervisor') {
+        this.interruptRunning(ctx, state);
+        this.reset(ctx.sessionId);
+      }
       return;
     }
+    // A rewind truncates the cards itself, so no gave_up is emitted for it.
     if (event.type === 'rewound' || ctx.rewinding) {
       this.reset(ctx.sessionId);
       return;
     }
     if (event.type === 'turn_interrupted') {
       if (state.awaitingFix) this.giveUp(ctx, state, 'interrupted', []);
+      else if (state.controller) {
+        this.interruptRunning(ctx, state);
+        this.reset(ctx.sessionId);
+      }
       return;
     }
     if (event.type === 'turn_complete') {
@@ -247,6 +258,13 @@ export class Supervisor {
       return;
     }
     if (state.awaitingFix && event.type !== 'verification') this.armWatchdog(ctx, state);
+  }
+
+  /** Resolves a card left in `running` when checks are aborted by something other than cancelChecks. */
+  private interruptRunning(ctx: SessionEventContext, state: CycleState): void {
+    if (!state.controller || state.controller.signal.aborted) return;
+    const maxRetries = state.settings?.maxRetries ?? DEFAULT_SETTINGS.maxRetries;
+    this.emit(ctx, 'gave_up', state.attempts, maxRetries, [], 'interrupted');
   }
 
   private armWatchdog(ctx: SessionEventContext, state: CycleState): void {
