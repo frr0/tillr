@@ -631,6 +631,12 @@ pub enum AppAction {
     MessageSent(Result<(), String>),
     SessionUpdated(Result<SessionSettingsResponse, String>),
     TurnCancelled(Result<bool, String>),
+    /// Result of answering a permission request (`false` = daemon no longer knows it).
+    ApprovalAnswered {
+        session_id: String,
+        request_id: String,
+        result: Result<bool, String>,
+    },
     /// Result of cancelling a cross-agent delegation.
     DelegationCancelled {
         session_id: String,
@@ -781,6 +787,8 @@ pub struct HelmApp {
     pub subagents: Vec<SubagentInfo>,
     /// Cross-agent delegations of the active chat, built from `delegation_*` events.
     pub delegations: Vec<crate::delegation::DelegationEntry>,
+    /// Permission requests of the active chat awaiting the user's answer.
+    pub approvals: crate::approval::ApprovalState,
     /// Delegation whose cancel request is currently in flight.
     pub delegation_cancel_pending: Option<String>,
     /// Inline cancel error keyed by delegation id.
@@ -892,6 +900,7 @@ impl HelmApp {
             replace_history: false,
             subagents: Vec::new(),
             delegations: Vec::new(),
+            approvals: crate::approval::ApprovalState::default(),
             delegation_cancel_pending: None,
             delegation_cancel_error: None,
             queued_by_conv: HashMap::new(),
@@ -1647,6 +1656,7 @@ impl HelmApp {
             self.queued_messages = self.queued_by_conv.remove(&conv.id).unwrap_or_default();
             self.subagents.clear();
             self.clear_delegations();
+            self.approvals.clear();
             self.last_dispatched_queued = None;
             self.pending_interrupt_send = false;
             self.messages.clear();
@@ -2031,6 +2041,7 @@ impl HelmApp {
         self.queued_messages.clear();
         self.subagents.clear();
         self.clear_delegations();
+        self.approvals.clear();
         self.last_dispatched_queued = None;
         self.pending_interrupt_send = false;
         self.messages.clear();
@@ -2108,6 +2119,7 @@ impl HelmApp {
         self.queued_messages.clear();
         self.subagents.clear();
         self.clear_delegations();
+        self.approvals.clear();
         self.last_dispatched_queued = None;
         self.pending_interrupt_send = false;
         self.messages.clear();
@@ -2853,6 +2865,40 @@ impl HelmApp {
         });
     }
 
+    /// Sends the user's decision for the oldest pending permission request.
+    pub fn answer_approval(&mut self, decision: crate::approval::Decision) {
+        let Some(ref session) = self.active_session else {
+            return;
+        };
+        let session_id = session.session_id.clone();
+        if self.approvals.submitting.is_some() {
+            return;
+        }
+        let Some(request_id) = self.approvals.current().map(|p| p.request_id.clone()) else {
+            return;
+        };
+        self.approvals.submitting = Some(request_id.clone());
+        self.approvals.error = None;
+        let client = self.client.clone();
+        let tx = self.action_tx.clone();
+        let repaint = self.repaint_ctx.clone();
+        self.rt.spawn(async move {
+            let res = client
+                .resolve_mcp_request(&session_id, &request_id, decision.wire())
+                .await
+                .map_err(|e| e.to_string());
+            Self::send_action(
+                &tx,
+                &repaint,
+                AppAction::ApprovalAnswered {
+                    session_id,
+                    request_id,
+                    result: res,
+                },
+            );
+        });
+    }
+
     fn clear_delegations(&mut self) {
         self.delegations.clear();
         self.delegation_cancel_pending = None;
@@ -3502,6 +3548,27 @@ impl HelmApp {
                 self.pending_interrupt_send = false;
                 self.status_text = format!("Cancel failed: {err}");
             }
+            AppAction::ApprovalAnswered {
+                session_id,
+                request_id,
+                result,
+            } => {
+                // A late response for a session the user already left must not touch the new chat.
+                if !self.is_active_session(&session_id) {
+                    return;
+                }
+                match result {
+                    // Stay disabled until `mcp_request_resolved` closes the card.
+                    Ok(true) => {}
+                    Ok(false) => self.approvals.close(&request_id),
+                    Err(err) => {
+                        if self.approvals.submitting.as_deref() == Some(request_id.as_str()) {
+                            self.approvals.submitting = None;
+                        }
+                        self.approvals.error = Some((request_id, err));
+                    }
+                }
+            }
             AppAction::DelegationCancelled {
                 session_id,
                 delegation_id,
@@ -3785,6 +3852,16 @@ impl HelmApp {
                         }
                     }
                 }
+                if let StreamEventPayload::ToolUse { name, input, .. } = &event.event {
+                    self.approvals.note_tool_use(name, input);
+                }
+                if let Some(line) = self.approvals.apply(&event.event, event.seq) {
+                    self.rewind.notices.push(crate::rewind::RewindNotice {
+                        session_id: session_id.clone(),
+                        pos: self.messages.len(),
+                        text: line,
+                    });
+                }
                 // Events replay in order, so a later turn always clears an older notice.
                 match event.event {
                     StreamEventPayload::TurnInterrupted { reason, ref at } => {
@@ -3816,6 +3893,7 @@ impl HelmApp {
                         conversation_rewound,
                     } => {
                         self.clear_delegations();
+                        self.approvals.clear();
                         self.handle_rewound_event(*seq, *conversation_rewound);
                     }
                     _ => {}
@@ -3852,6 +3930,7 @@ impl HelmApp {
                     settle_running_tool_calls(&mut self.messages, ToolStatus::Done);
                     self.subagents.clear();
                     self.clear_delegations();
+                    self.approvals.clear();
                 }
             }
             StreamSignal::SessionLost { session_id, reason } => {
@@ -3864,6 +3943,7 @@ impl HelmApp {
                     settle_running_tool_calls(&mut self.messages, ToolStatus::Done);
                     self.subagents.clear();
                     self.clear_delegations();
+                    self.approvals.clear();
                     self.reopen_lost_session();
                 }
             }
@@ -4276,6 +4356,8 @@ pub fn apply_stream_event(
         | StreamEventPayload::DelegationStarted { .. }
         | StreamEventPayload::DelegationProgress { .. }
         | StreamEventPayload::DelegationFinished { .. }
+        | StreamEventPayload::ApprovalRequested { .. }
+        | StreamEventPayload::McpRequestResolved { .. }
         | StreamEventPayload::Unknown => false,
     }
 }
@@ -6052,6 +6134,135 @@ mod tests {
             },
         );
         assert!(app.delegations.is_empty());
+    }
+
+    #[tokio::test]
+    async fn approval_cards_follow_stream_and_clear_on_reset() {
+        let mut app = interrupted_test_app(None);
+        let send = |app: &mut HelmApp, seq, event| {
+            app.handle_stream_signal(StreamSignal::Event {
+                session_id: "s1".into(),
+                event: SequencedEvent {
+                    seq,
+                    timestamp: String::new(),
+                    event,
+                },
+            });
+        };
+        let requested = |id: &str| StreamEventPayload::ApprovalRequested {
+            request_id: id.into(),
+            action: "run".into(),
+            details: None,
+            tool: Some("Bash".into()),
+            session_grantable: None,
+        };
+        send(
+            &mut app,
+            11,
+            StreamEventPayload::ToolUse {
+                id: "t1".into(),
+                name: "Bash".into(),
+                input: serde_json::json!({"command": "rm -rf build"}),
+            },
+        );
+        send(&mut app, 12, requested("r1"));
+        assert_eq!(app.approvals.pending.len(), 1);
+        assert_eq!(
+            app.approvals.pending[0].preview.as_deref(),
+            Some("rm -rf build")
+        );
+        // Replay of the same seq is dropped by the seq guard; a repeat with a new seq dedups.
+        send(&mut app, 13, requested("r1"));
+        assert_eq!(app.approvals.pending.len(), 1);
+        send(&mut app, 14, requested("r2"));
+        assert_eq!(app.approvals.pending.len(), 2);
+        assert_eq!(app.approvals.current().unwrap().request_id, "r1");
+
+        send(
+            &mut app,
+            15,
+            StreamEventPayload::McpRequestResolved {
+                request_id: "r1".into(),
+                outcome: crate::protocol::McpOutcome::Cancelled,
+                answer: None,
+                reason: None,
+                scope: None,
+            },
+        );
+        assert_eq!(app.approvals.pending.len(), 1);
+        assert_eq!(
+            app.rewind.notices.last().map(|n| n.text.as_str()),
+            Some("Bash · cancelled")
+        );
+        // A replayed request after resolution is not resurrected.
+        send(&mut app, 16, requested("r1"));
+        assert_eq!(app.approvals.pending.len(), 1);
+        assert_eq!(app.approvals.current().unwrap().request_id, "r2");
+
+        send(
+            &mut app,
+            17,
+            StreamEventPayload::Rewound {
+                seq: 1,
+                conversation_rewound: false,
+            },
+        );
+        assert!(app.approvals.pending.is_empty());
+
+        send(&mut app, 18, requested("r3"));
+        app.handle_stream_signal(StreamSignal::Disconnected {
+            session_id: "s1".into(),
+            reason: "gone".into(),
+        });
+        assert!(app.approvals.pending.is_empty());
+
+        send(&mut app, 19, requested("r4"));
+        app.handle_stream_signal(StreamSignal::SessionLost {
+            session_id: "s1".into(),
+            reason: "gone".into(),
+        });
+        assert!(app.approvals.pending.is_empty());
+
+        app.approvals.apply(&requested("r5"), 30);
+        app.new_chat_here();
+        assert!(app.approvals.pending.is_empty());
+    }
+
+    #[tokio::test]
+    async fn approval_answer_results_close_or_report() {
+        let mut app = interrupted_test_app(None);
+        app.approvals.apply(
+            &StreamEventPayload::ApprovalRequested {
+                request_id: "r1".into(),
+                action: "run".into(),
+                details: None,
+                tool: Some("Bash".into()),
+                session_grantable: None,
+            },
+            1,
+        );
+        app.approvals.submitting = Some("r1".into());
+        // Stale response from another session is ignored.
+        app.handle_action(AppAction::ApprovalAnswered {
+            session_id: "other".into(),
+            request_id: "r1".into(),
+            result: Ok(false),
+        });
+        assert_eq!(app.approvals.pending.len(), 1);
+        app.handle_action(AppAction::ApprovalAnswered {
+            session_id: "s1".into(),
+            request_id: "r1".into(),
+            result: Err("HTTP 500: boom".into()),
+        });
+        assert!(app.approvals.submitting.is_none());
+        assert!(app.approvals.error.is_some());
+        app.handle_action(AppAction::ApprovalAnswered {
+            session_id: "s1".into(),
+            request_id: "r1".into(),
+            result: Ok(false),
+        });
+        assert!(app.approvals.pending.is_empty());
+        assert!(app.approvals.error.is_none());
     }
 
     fn interrupted_test_app(conversation_id: Option<&str>) -> HelmApp {
