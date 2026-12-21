@@ -633,6 +633,7 @@ pub enum AppAction {
     TurnCancelled(Result<bool, String>),
     /// Result of cancelling a cross-agent delegation.
     DelegationCancelled {
+        session_id: String,
         delegation_id: String,
         result: Result<bool, String>,
     },
@@ -2844,6 +2845,7 @@ impl HelmApp {
                 &tx,
                 &repaint,
                 AppAction::DelegationCancelled {
+                    session_id,
                     delegation_id,
                     result: res,
                 },
@@ -3501,9 +3503,14 @@ impl HelmApp {
                 self.status_text = format!("Cancel failed: {err}");
             }
             AppAction::DelegationCancelled {
+                session_id,
                 delegation_id,
                 result,
             } => {
+                // A late response for a session the user already left must not touch the new chat.
+                if !self.is_active_session(&session_id) {
+                    return;
+                }
                 if self.delegation_cancel_pending.as_deref() == Some(delegation_id.as_str()) {
                     self.delegation_cancel_pending = None;
                 }
@@ -5994,6 +6001,7 @@ mod tests {
 
         // Cancel result is surfaced inline on the card.
         app.handle_action(AppAction::DelegationCancelled {
+            session_id: "s1".into(),
             delegation_id: "d1".into(),
             result: Err("network down".into()),
         });
@@ -6002,10 +6010,19 @@ mod tests {
             Some(("d1".into(), "network down".into()))
         );
         app.handle_action(AppAction::DelegationCancelled {
+            session_id: "s1".into(),
             delegation_id: "d1".into(),
             result: Ok(true),
         });
         assert!(app.delegation_cancel_pending.is_none());
+
+        // A late cancel response for another session is ignored.
+        app.handle_action(AppAction::DelegationCancelled {
+            session_id: "other".into(),
+            delegation_id: "d1".into(),
+            result: Err("stale".into()),
+        });
+        assert!(app.delegation_cancel_error.is_none());
 
         app.handle_stream_signal(StreamSignal::Disconnected {
             session_id: "s1".into(),

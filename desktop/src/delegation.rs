@@ -136,7 +136,7 @@ pub fn is_delegate_tool_covered(tool: &ToolCallBlock, entries: &[DelegationEntry
     };
     entries
         .iter()
-        .any(|entry| entry.agent.label() == agent && entry.task == task)
+        .any(|entry| entry.agent.as_str() == agent && entry.task == task)
 }
 
 /// Formats a duration in milliseconds as `mm:ss` (clamped at zero, NaN treated as zero).
