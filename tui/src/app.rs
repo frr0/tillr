@@ -19,7 +19,6 @@ use tokio::task::JoinHandle;
 #[derive(Debug, Clone, Default)]
 pub struct LayoutAreas {
     pub header: Rect,
-    pub sidebar: Rect,
     pub session_bar: Rect,
     pub chat: Rect,
     pub composer: Rect,
@@ -28,7 +27,6 @@ pub struct LayoutAreas {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Focus {
-    Sidebar,
     Chat,
     Composer,
 }
@@ -37,47 +35,6 @@ pub enum Focus {
 pub enum ComposerMode {
     Normal,
     Insert,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum AgentFilter {
-    All,
-    Agy,
-    Claude,
-    Opencode,
-    Codex,
-}
-
-impl AgentFilter {
-    pub fn next(self) -> Self {
-        match self {
-            AgentFilter::All => AgentFilter::Agy,
-            AgentFilter::Agy => AgentFilter::Claude,
-            AgentFilter::Claude => AgentFilter::Opencode,
-            AgentFilter::Opencode => AgentFilter::Codex,
-            AgentFilter::Codex => AgentFilter::All,
-        }
-    }
-
-    pub fn label(self) -> &'static str {
-        match self {
-            AgentFilter::All => "All",
-            AgentFilter::Agy => "agy",
-            AgentFilter::Claude => "claude",
-            AgentFilter::Opencode => "opencode",
-            AgentFilter::Codex => "codex",
-        }
-    }
-
-    pub fn matches(self, agent: AgentType) -> bool {
-        match self {
-            AgentFilter::All => true,
-            AgentFilter::Agy => agent == AgentType::Agy,
-            AgentFilter::Claude => agent == AgentType::Claude,
-            AgentFilter::Opencode => agent == AgentType::Opencode,
-            AgentFilter::Codex => agent == AgentType::Codex,
-        }
-    }
 }
 
 /// Prompt sent by `/resume` after an interrupted turn (same text as the desktop client).
@@ -416,7 +373,6 @@ pub struct App {
 
     pub should_quit: bool,
     pub mouse_captured: bool,
-    pub show_sidebar: bool,
     pub focus: Focus,
     pub modal: Option<Modal>,
 
@@ -434,10 +390,6 @@ pub struct App {
 
     pub projects: Vec<ProjectInfo>,
     pub conversations: Vec<ConversationSummary>,
-    pub agent_filter: AgentFilter,
-    pub show_all_history: bool,
-    pub selected_conv_idx: usize,
-    pub sidebar_offset: usize,
 
     pub active_session: Option<ActiveSession>,
     models_cache: HashMap<AgentType, Vec<ModelOption>>,
@@ -469,8 +421,6 @@ pub struct App {
     /// Monotonic counter for optimistic queue item ids.
     pending_seq: u64,
 
-    pub search_query: String,
-    pub searching: bool,
     pending_key: Option<char>,
 
     pub layout: LayoutAreas,
@@ -515,7 +465,6 @@ impl App {
             stream_handle: None,
             should_quit: false,
             mouse_captured: true,
-            show_sidebar: false,
             focus: Focus::Composer,
             modal: None,
             daemon_online: false,
@@ -528,10 +477,6 @@ impl App {
             status_banner: "Connecting to shellgui-daemon...".to_string(),
             projects: Vec::new(),
             conversations: Vec::new(),
-            agent_filter: AgentFilter::All,
-            show_all_history: false,
-            selected_conv_idx: 0,
-            sidebar_offset: 0,
             active_session: None,
             open_req_id: 0,
             messages: Vec::new(),
@@ -553,8 +498,6 @@ impl App {
             slash_dismissed_for: None,
             pending_images: Vec::new(),
             pending_seq: 0,
-            search_query: String::new(),
-            searching: false,
             pending_key: None,
             layout: LayoutAreas::default(),
             quota: None,
@@ -575,68 +518,16 @@ impl App {
         }
     }
 
-    pub const RECENT_CONVERSATIONS_LIMIT: usize = 15;
-
     /// Chats started by automation are left out of the list (the TUI has no collapsible
-    /// group), except while searching, or when running or open.
+    /// group), except when running or open.
     fn is_hidden_automated(&self, c: &ConversationSummary) -> bool {
         c.automated
             && !c.running
-            && self.search_query.trim().is_empty()
             && self
                 .active_session
                 .as_ref()
                 .and_then(|s| s.conversation_id.as_deref())
                 != Some(c.id.as_str())
-    }
-
-    fn matched_conversations(&self) -> Vec<&ConversationSummary> {
-        let q = self.search_query.trim().to_lowercase();
-        self.conversations
-            .iter()
-            .filter(|c| !self.is_hidden_automated(c))
-            .filter(|c| self.agent_filter.matches(c.agent))
-            .filter(|c| {
-                q.is_empty()
-                    || c.title.to_lowercase().contains(&q)
-                    || c.cwd.to_lowercase().contains(&q)
-            })
-            .collect()
-    }
-
-    pub fn is_filtering_conversations(&self) -> bool {
-        !self.search_query.trim().is_empty() || self.agent_filter != AgentFilter::All
-    }
-
-    pub fn filtered_conversations(&self) -> Vec<&ConversationSummary> {
-        let matched = self.matched_conversations();
-        if self.is_filtering_conversations() || self.show_all_history {
-            matched
-        } else {
-            matched
-                .into_iter()
-                .take(Self::RECENT_CONVERSATIONS_LIMIT)
-                .collect()
-        }
-    }
-
-    pub fn hidden_conversations_count(&self) -> usize {
-        if self.is_filtering_conversations() || self.show_all_history {
-            0
-        } else {
-            self.matched_conversations()
-                .len()
-                .saturating_sub(Self::RECENT_CONVERSATIONS_LIMIT)
-        }
-    }
-
-    pub fn sidebar_item_count(&self) -> usize {
-        let visible = self.filtered_conversations().len();
-        if self.hidden_conversations_count() > 0 {
-            visible + 1
-        } else {
-            visible
-        }
     }
 
     pub fn filtered_projects(&self, query: &str) -> Vec<&ProjectInfo> {
@@ -936,12 +827,6 @@ impl App {
         });
     }
 
-    pub fn has_unread_conversation(&self, conv_id: &str) -> bool {
-        self.unread_notifications
-            .iter()
-            .any(|n| !n.read && n.conversation_id.as_deref() == Some(conv_id))
-    }
-
     pub fn set_terminal_focused(&mut self, focused: bool) {
         let regained = !self.terminal_focused && focused;
         self.terminal_focused = focused;
@@ -985,6 +870,13 @@ impl App {
             conversation_id: s.conversation_id.clone(),
             ..Default::default()
         });
+    }
+
+    /// True when a chat has an unread notification (shown as ✉ in the Chats popup).
+    pub fn has_unread_conversation(&self, conv_id: &str) -> bool {
+        self.unread_notifications
+            .iter()
+            .any(|n| !n.read && n.conversation_id.as_deref() == Some(conv_id))
     }
 
     pub fn mark_notifications_read(&mut self, req: MarkNotificationsReadRequest) {
@@ -1053,23 +945,6 @@ impl App {
             let res = client.get_system().await.map_err(|e| e.to_string());
             let _ = tx.send(AppAction::SystemLoaded(res));
         });
-    }
-
-    pub fn activate_selected_sidebar_item(&mut self) {
-        let visible_len = self.filtered_conversations().len();
-        if self.selected_conv_idx == visible_len && self.hidden_conversations_count() > 0 {
-            self.show_all_history = true;
-            return;
-        }
-        self.open_selected_conversation();
-    }
-
-    pub fn open_selected_conversation(&mut self) {
-        let filtered = self.filtered_conversations();
-        let Some(conv) = filtered.get(self.selected_conv_idx).cloned().cloned() else {
-            return;
-        };
-        self.open_conversation(&conv);
     }
 
     pub fn open_conversation(&mut self, conv: &ConversationSummary) {
@@ -1294,15 +1169,6 @@ impl App {
             for c in text.chars() {
                 self.insert_composer_char(c);
             }
-        }
-    }
-
-    pub fn toggle_sidebar(&mut self) {
-        self.show_sidebar = !self.show_sidebar;
-        if self.show_sidebar {
-            self.focus = Focus::Sidebar;
-        } else if self.focus == Focus::Sidebar {
-            self.focus = Focus::Chat;
         }
     }
 
@@ -1858,31 +1724,41 @@ impl App {
     /// Recent conversations, those in the current folder first.
     pub fn open_chats_popup(&mut self) {
         let cwd = self.active_cwd();
-        let visible: Vec<&ConversationSummary> = self
+        let (here, other): (Vec<&ConversationSummary>, Vec<&ConversationSummary>) = self
             .conversations
             .iter()
-            .filter(|c| !self.is_hidden_automated(c))
-            .collect();
-        let (here, other): (Vec<_>, Vec<_>) = visible
-            .into_iter()
             .partition(|c| is_same_or_subpath(&c.cwd, &cwd));
+        // All chats stay searchable; only the rendered rows are capped by the popup.
         let items: Vec<PopupItem> = here
             .into_iter()
             .chain(other)
-            .take(Self::CHATS_POPUP_LIMIT)
             .map(|c| {
                 let folder = c.cwd.rsplit('/').find(|p| !p.is_empty()).unwrap_or("");
-                PopupItem::action(c.title.clone(), c.id.clone())
+                let label = if c.running {
+                    format!("● {}", c.title)
+                } else if self.has_unread_conversation(&c.id) {
+                    format!("✉ {}", c.title)
+                } else {
+                    c.title.clone()
+                };
+                let mut item = PopupItem::action(label, c.id.clone())
                     .with_value(format!("{} · {folder}", c.agent.label()))
+                    .with_search(c.cwd.clone());
+                if self.is_hidden_automated(c) {
+                    item = item.hidden_unless_filtered();
+                }
+                item
             })
             .collect();
-        if items.is_empty() {
+        if items.iter().all(|i| i.hidden_unfiltered) {
             self.status_banner = "No chats yet".to_string();
             return;
         }
         self.modal = Some(Modal::Popup(PopupState {
             kind: PopupKind::Chats,
-            popup: Popup::new("Chats", items),
+            popup: Popup::new("Chats", items)
+                .with_filter()
+                .with_hint("↑↓ move · Enter open · Esc close"),
         }));
     }
 
@@ -2320,8 +2196,6 @@ impl App {
         }
     }
 
-    const CHATS_POPUP_LIMIT: usize = 50;
-
     fn run_popup_action(&mut self, kind: PopupKind, id: &str) {
         match kind {
             PopupKind::Copy => match id {
@@ -2497,10 +2371,6 @@ impl App {
                     sync_session_title(s, &convs);
                 }
                 self.conversations = convs;
-                let max_idx = self.sidebar_item_count().saturating_sub(1);
-                if self.selected_conv_idx > max_idx {
-                    self.selected_conv_idx = max_idx;
-                }
             }
             AppAction::ConversationsLoaded(Err(err)) => {
                 self.status_banner = format!("Conversations error: {err}");
@@ -3231,24 +3101,6 @@ impl App {
                 } else if self.layout.header.contains(pos) {
                     self.fetch_system();
                     self.modal = Some(Modal::SystemDetail);
-                } else if self.layout.sidebar.contains(pos) {
-                    self.focus = Focus::Sidebar;
-                    let inner_top = self.layout.sidebar.y.saturating_add(1);
-                    let inner_bottom = self
-                        .layout
-                        .sidebar
-                        .y
-                        .saturating_add(self.layout.sidebar.height);
-                    if mouse.row >= inner_top && mouse.row < inner_bottom {
-                        let rel_row = (mouse.row - inner_top) as usize;
-                        // Each conversation item takes 2 rows in the sidebar list
-                        let idx = self.sidebar_offset + (rel_row / 2);
-                        let len = self.sidebar_item_count();
-                        if idx < len {
-                            self.selected_conv_idx = idx;
-                            self.activate_selected_sidebar_item();
-                        }
-                    }
                 } else if self.layout.chat.contains(pos) {
                     self.focus = Focus::Chat;
                 } else if self.layout.composer.contains(pos) {
@@ -3257,24 +3109,13 @@ impl App {
                     self.composer_cursor = self.composer.chars().count();
                 }
             }
-            MouseEventKind::ScrollDown => {
-                if self.layout.sidebar.contains(pos) {
-                    let len = self.sidebar_item_count();
-                    if len > 0 {
-                        self.selected_conv_idx = (self.selected_conv_idx + 1).min(len - 1);
-                    }
-                } else if self.layout.chat.contains(pos) {
-                    self.chat_scroll = self.chat_scroll.saturating_add(3).min(self.chat_max_scroll);
-                    self.auto_scroll = self.chat_scroll >= self.chat_max_scroll;
-                }
+            MouseEventKind::ScrollDown if self.layout.chat.contains(pos) => {
+                self.chat_scroll = self.chat_scroll.saturating_add(3).min(self.chat_max_scroll);
+                self.auto_scroll = self.chat_scroll >= self.chat_max_scroll;
             }
-            MouseEventKind::ScrollUp => {
-                if self.layout.sidebar.contains(pos) {
-                    self.selected_conv_idx = self.selected_conv_idx.saturating_sub(1);
-                } else if self.layout.chat.contains(pos) {
-                    self.auto_scroll = false;
-                    self.chat_scroll = self.chat_scroll.saturating_sub(3);
-                }
+            MouseEventKind::ScrollUp if self.layout.chat.contains(pos) => {
+                self.auto_scroll = false;
+                self.chat_scroll = self.chat_scroll.saturating_sub(3);
             }
             _ => {}
         }
@@ -3309,18 +3150,12 @@ impl App {
             return;
         }
 
-        // Global Alt+e: toggle sidebar from any pane/mode (including Composer INSERT)
+        // Global Alt+e: open the chat switcher from any pane/mode (including Composer INSERT)
         if key.modifiers.contains(KeyModifiers::ALT)
             && matches!(key.code, KeyCode::Char('e') | KeyCode::Char('E'))
         {
             self.pending_key = None;
-            self.searching = false;
-            self.toggle_sidebar();
-            return;
-        }
-
-        if self.searching {
-            self.handle_search_key(key);
+            self.open_chats_popup();
             return;
         }
 
@@ -3328,9 +3163,7 @@ impl App {
         if self.pending_key == Some('w') {
             self.pending_key = None;
             match key.code {
-                KeyCode::Char('h') | KeyCode::Left if self.show_sidebar => {
-                    self.focus = Focus::Sidebar
-                }
+                KeyCode::Char('h') | KeyCode::Left => {}
                 KeyCode::Char('l') | KeyCode::Right => self.focus = Focus::Chat,
                 KeyCode::Char('j') | KeyCode::Down => {
                     self.focus = Focus::Composer;
@@ -3339,9 +3172,7 @@ impl App {
                 KeyCode::Char('k') | KeyCode::Up => self.focus = Focus::Chat,
                 KeyCode::Char('w') => {
                     self.focus = match self.focus {
-                        Focus::Sidebar => Focus::Chat,
                         Focus::Chat => Focus::Composer,
-                        Focus::Composer if self.show_sidebar => Focus::Sidebar,
                         Focus::Composer => Focus::Chat,
                     };
                 }
@@ -3373,6 +3204,12 @@ impl App {
             }
         }
 
+        // Outside composer INSERT mode `/` opens the chat switcher with search.
+        if !in_insert && key.code == KeyCode::Char('/') && key.modifiers == KeyModifiers::NONE {
+            self.open_chats_popup();
+            return;
+        }
+
         if self.focus == Focus::Composer {
             self.handle_composer_key(key);
             return;
@@ -3383,7 +3220,6 @@ impl App {
             self.pending_key = None;
             if key.code == KeyCode::Char('g') {
                 match self.focus {
-                    Focus::Sidebar => self.selected_conv_idx = 0,
                     Focus::Chat => {
                         self.auto_scroll = false;
                         self.chat_scroll = 0;
@@ -3399,33 +3235,17 @@ impl App {
             (KeyCode::Char('?'), _) => self.modal = Some(Modal::Help),
             (KeyCode::Tab, _) => {
                 self.focus = match self.focus {
-                    Focus::Sidebar => Focus::Chat,
                     Focus::Chat => Focus::Composer,
-                    Focus::Composer => {
-                        if self.show_sidebar {
-                            Focus::Sidebar
-                        } else {
-                            Focus::Chat
-                        }
-                    }
+                    Focus::Composer => Focus::Chat,
                 };
             }
             (KeyCode::BackTab, _) => {
                 self.focus = match self.focus {
-                    Focus::Sidebar => Focus::Composer,
-                    Focus::Chat => {
-                        if self.show_sidebar {
-                            Focus::Sidebar
-                        } else {
-                            Focus::Composer
-                        }
-                    }
+                    Focus::Chat => Focus::Composer,
                     Focus::Composer => Focus::Chat,
                 };
             }
-            (KeyCode::Char('b'), KeyModifiers::NONE) => {
-                self.toggle_sidebar();
-            }
+            (KeyCode::Char('b'), KeyModifiers::NONE) => self.open_chats_popup(),
             // Vim insert-mode entry into Composer
             (KeyCode::Char('i'), KeyModifiers::NONE) => {
                 self.focus = Focus::Composer;
@@ -3455,29 +3275,14 @@ impl App {
                 }
                 self.composer_cursor = self.composer.chars().count();
             }
-            (KeyCode::Char('/'), _) => {
-                self.show_sidebar = true;
-                self.searching = true;
-                self.focus = Focus::Sidebar;
-            }
             (KeyCode::Esc, _) if self.focus == Focus::Chat && self.item_cursor.is_some() => {
                 self.item_cursor = None;
-            }
-            (KeyCode::Esc, _) => {
-                if !self.search_query.is_empty() {
-                    self.search_query.clear();
-                    self.selected_conv_idx = 0;
-                }
             }
             (KeyCode::Char('r'), KeyModifiers::NONE) => {
                 self.status_banner = "Refreshing...".to_string();
                 self.fetch_conversations();
                 self.fetch_quota(true);
                 self.fetch_system();
-            }
-            (KeyCode::Char('f'), KeyModifiers::NONE) => {
-                self.agent_filter = self.agent_filter.next();
-                self.selected_conv_idx = 0;
             }
             (KeyCode::Char('t'), KeyModifiers::NONE) => {
                 self.show_details = !self.show_details;
@@ -3511,72 +3316,9 @@ impl App {
                 }
             }
             _ => match self.focus {
-                Focus::Sidebar => self.handle_sidebar_key(key),
                 Focus::Chat => self.handle_chat_key(key),
                 Focus::Composer => {}
             },
-        }
-    }
-
-    fn handle_search_key(&mut self, key: KeyEvent) {
-        match (key.code, key.modifiers) {
-            (KeyCode::Esc, _) => {
-                self.searching = false;
-                self.search_query.clear();
-                self.selected_conv_idx = 0;
-            }
-            (KeyCode::Enter, _) => {
-                self.searching = false;
-                self.selected_conv_idx = 0;
-            }
-            (KeyCode::Backspace, _) => {
-                self.search_query.pop();
-                self.selected_conv_idx = 0;
-            }
-            (KeyCode::Char('u'), m) if m.contains(KeyModifiers::CONTROL) => {
-                self.search_query.clear();
-                self.selected_conv_idx = 0;
-            }
-            (KeyCode::Char(c), m) if !m.contains(KeyModifiers::CONTROL) => {
-                self.search_query.push(c);
-                self.selected_conv_idx = 0;
-            }
-            _ => {}
-        }
-    }
-
-    fn handle_sidebar_key(&mut self, key: KeyEvent) {
-        let len = self.sidebar_item_count();
-        match (key.code, key.modifiers) {
-            (KeyCode::Down, _) | (KeyCode::Char('j'), KeyModifiers::NONE) => {
-                if len > 0 {
-                    self.selected_conv_idx = (self.selected_conv_idx + 1).min(len - 1);
-                }
-            }
-            (KeyCode::Up, _) | (KeyCode::Char('k'), KeyModifiers::NONE) => {
-                self.selected_conv_idx = self.selected_conv_idx.saturating_sub(1);
-            }
-            (KeyCode::Char('d'), m) if m.contains(KeyModifiers::CONTROL) => {
-                if len > 0 {
-                    self.selected_conv_idx = (self.selected_conv_idx + 10).min(len - 1);
-                }
-            }
-            (KeyCode::Char('u'), m) if m.contains(KeyModifiers::CONTROL) => {
-                self.selected_conv_idx = self.selected_conv_idx.saturating_sub(10);
-            }
-            (KeyCode::Char('g'), KeyModifiers::NONE) => {
-                self.pending_key = Some('g');
-            }
-            (KeyCode::Char('G'), _) => {
-                if len > 0 {
-                    self.selected_conv_idx = len - 1;
-                }
-            }
-            (KeyCode::Char('l'), KeyModifiers::NONE) | (KeyCode::Right, _) => {
-                self.focus = Focus::Chat;
-            }
-            (KeyCode::Enter, _) => self.activate_selected_sidebar_item(),
-            _ => {}
         }
     }
 
@@ -3611,11 +3353,6 @@ impl App {
             }
             (KeyCode::Char('g'), KeyModifiers::NONE) => {
                 self.pending_key = Some('g');
-            }
-            (KeyCode::Char('h'), KeyModifiers::NONE) | (KeyCode::Left, _) => {
-                if self.show_sidebar {
-                    self.focus = Focus::Sidebar;
-                }
             }
             (KeyCode::Char('l'), KeyModifiers::NONE) | (KeyCode::Right, _) => {
                 self.focus = Focus::Composer;
@@ -3695,11 +3432,7 @@ impl App {
                 self.composer_cursor = self.composer_cursor.saturating_sub(1);
             }
             (KeyCode::Tab, _) => {
-                self.focus = if self.show_sidebar {
-                    Focus::Sidebar
-                } else {
-                    Focus::Chat
-                };
+                self.focus = Focus::Chat;
             }
             (KeyCode::Char('s'), m) if m.contains(KeyModifiers::CONTROL) => {
                 self.send_composer_message();
@@ -3784,8 +3517,7 @@ impl App {
             (KeyCode::Esc, _) | (KeyCode::Char('k'), KeyModifiers::NONE) => {
                 self.focus = Focus::Chat;
             }
-            (KeyCode::Tab, _) => self.focus = Focus::Sidebar,
-            (KeyCode::BackTab, _) => self.focus = Focus::Chat,
+            (KeyCode::Tab, _) => self.focus = Focus::Chat,
             (KeyCode::Char('i'), KeyModifiers::NONE) => {
                 self.composer_mode = ComposerMode::Insert;
             }
@@ -4246,6 +3978,8 @@ fn toggle_mcp_id(
 fn toggle_item(label: &str, id: &str, on: bool) -> PopupItem {
     PopupItem {
         label: label.to_string(),
+        search: None,
+        hidden_unfiltered: false,
         value: None,
         kind: ItemKind::Toggle {
             id: id.to_string(),
@@ -4266,6 +4000,8 @@ fn current_marker(item: PopupItem, active: bool) -> PopupItem {
 fn submenu_item(label: &str, value: String, children: Vec<PopupItem>) -> PopupItem {
     PopupItem {
         label: label.to_string(),
+        search: None,
+        hidden_unfiltered: false,
         value: Some(value),
         kind: ItemKind::Submenu(children),
     }
@@ -5404,9 +5140,7 @@ mod tests {
             launch_cwd.to_string(),
             projects_root.map(str::to_string),
         );
-        // Legacy layout assumed by most tests; the real default hides the sidebar.
-        app.show_sidebar = true;
-        app.focus = Focus::Sidebar;
+        app.focus = Focus::Chat;
         app
     }
 
@@ -5516,7 +5250,6 @@ mod tests {
             String::new(),
             None,
         );
-        assert!(!app.show_sidebar);
         assert_eq!(app.focus, Focus::Composer);
         assert_eq!(app.composer_mode, ComposerMode::Insert);
     }
@@ -5602,6 +5335,31 @@ mod tests {
         };
         let titles: Vec<_> = st.popup.items().iter().map(|i| i.label.as_str()).collect();
         assert_eq!(titles, vec!["chat 2", "chat 4", "chat 1", "chat 3"]);
+    }
+
+    #[test]
+    fn chats_popup_marks_unread_conversations() {
+        let mut app = mk_app_with_cwd("/work/a", None);
+        app.conversations = vec![mk_conv("1", "/work/a"), mk_conv("2", "/work/a")];
+        app.unread_notifications = vec![crate::protocol::NotificationItem {
+            id: "n1".into(),
+            session_id: "s1".into(),
+            conversation_id: Some("2".into()),
+            agent: crate::protocol::AgentType::Claude,
+            project_name: "a".into(),
+            cwd: "/work/a".into(),
+            preview: String::new(),
+            kind: crate::protocol::NotificationKind::TurnComplete,
+            created_at: String::new(),
+            read: false,
+        }];
+        app.open_chats_popup();
+        let Some(Modal::Popup(st)) = &app.modal else {
+            panic!("expected popup");
+        };
+        let labels: Vec<_> = st.popup.items().iter().map(|i| i.label.as_str()).collect();
+        assert!(labels.contains(&"✉ chat 2"));
+        assert!(labels.contains(&"chat 1"));
     }
 
     #[test]
@@ -5725,18 +5483,16 @@ mod tests {
             });
         }
 
-        // G jumps to bottom, gg jumps to top
-        app.handle_key(KeyEvent::new(KeyCode::Char('G'), KeyModifiers::SHIFT));
-        assert_eq!(app.selected_conv_idx, 4);
-        app.handle_key(key(KeyCode::Char('g')));
-        app.handle_key(key(KeyCode::Char('g')));
-        assert_eq!(app.selected_conv_idx, 0);
-
-        // l moves to Chat, h returns to Sidebar
-        app.handle_key(key(KeyCode::Char('l')));
+        // Tab cycles Chat -> Composer -> Chat
         assert_eq!(app.focus, Focus::Chat);
-        app.handle_key(key(KeyCode::Char('h')));
-        assert_eq!(app.focus, Focus::Sidebar);
+        app.handle_key(key(KeyCode::Tab));
+        assert_eq!(app.focus, Focus::Composer);
+        app.composer_mode = ComposerMode::Normal;
+        app.handle_key(key(KeyCode::Tab));
+        assert_eq!(app.focus, Focus::Chat);
+        app.handle_key(key(KeyCode::BackTab));
+        assert_eq!(app.focus, Focus::Composer);
+        app.focus = Focus::Chat;
 
         // Ctrl+w j moves to Composer (Normal)
         app.handle_key(ctrl('w'));
@@ -5796,15 +5552,12 @@ mod tests {
         assert!(!app.should_quit);
         assert_eq!(app.composer, "ZZ");
 
-        // Alt+e toggles sidebar even from Composer INSERT mode without typing 'e'
-        assert!(app.show_sidebar);
+        // Alt+e opens the Chats popup even from Composer INSERT mode without typing 'e'
+        app.conversations.push(sample_conv("c1", "Alpha", "/tmp/a"));
+        app.focus = Focus::Composer;
         app.handle_key(KeyEvent::new(KeyCode::Char('e'), KeyModifiers::ALT));
-        assert!(!app.show_sidebar);
-        assert_eq!(app.focus, Focus::Composer);
+        assert!(matches!(&app.modal, Some(Modal::Popup(st)) if st.kind == PopupKind::Chats));
         assert_eq!(app.composer, "ZZ");
-        app.handle_key(KeyEvent::new(KeyCode::Char('e'), KeyModifiers::ALT));
-        assert!(app.show_sidebar);
-        assert_eq!(app.focus, Focus::Sidebar);
     }
 
     #[test]
@@ -5812,7 +5565,6 @@ mod tests {
         let mut app = mk_app();
         app.layout = LayoutAreas {
             header: Rect::new(0, 0, 100, 3),
-            sidebar: Rect::new(0, 3, 34, 20),
             session_bar: Rect::new(34, 3, 66, 3),
             chat: Rect::new(34, 6, 66, 12),
             composer: Rect::new(34, 18, 66, 5),
@@ -6499,106 +6251,108 @@ mod tests {
         assert!(app.modal.is_none());
     }
 
-    #[test]
-    fn leaves_automated_conversations_out_of_the_list_unless_searching_or_running() {
-        let mut app = mk_app_with_cwd("", None);
-        let mk = |id: &str, automated: bool, running: bool| ConversationSummary {
+    fn sample_conv(id: &str, title: &str, cwd: &str) -> ConversationSummary {
+        ConversationSummary {
             id: id.into(),
             agent: AgentType::Claude,
-            title: format!("Probe {id}"),
-            cwd: "/tmp/cap".into(),
+            title: title.into(),
+            cwd: cwd.into(),
             updated_at: "2026-12-15T09:00:00Z".into(),
-            running,
-            automated,
-        };
-        app.conversations = vec![
-            mk("a", false, false),
-            mk("b", true, false),
-            mk("c", true, true),
-        ];
-        let ids = |app: &App| -> Vec<String> {
-            app.filtered_conversations()
-                .iter()
-                .map(|c| c.id.clone())
-                .collect()
-        };
-        assert_eq!(ids(&app), ["a", "c"]);
-        app.search_query = "probe".into();
-        assert_eq!(ids(&app), ["a", "b", "c"]);
-    }
-
-    #[test]
-    fn limits_sidebar_conversations_to_15_and_expands_on_show_older() {
-        let mut app = mk_app_with_cwd("", None);
-        app.conversations = (0..22)
-            .map(|i| ConversationSummary {
-                id: format!("c{i}"),
-                agent: if i % 2 == 0 {
-                    AgentType::Agy
-                } else {
-                    AgentType::Claude
-                },
-                title: format!("Chat {i}"),
-                cwd: "/home/francesco/Progetti/shellgui".into(),
-                updated_at: "2026-12-15T09:00:00Z".into(),
-                running: false,
-                automated: false,
-            })
-            .collect();
-
-        // Only 15 recent conversations shown + 1 "Show older" row
-        assert_eq!(app.filtered_conversations().len(), 15);
-        assert_eq!(app.hidden_conversations_count(), 7);
-        assert_eq!(app.sidebar_item_count(), 16);
-
-        // Search bypasses the limit
-        app.search_query = "Chat 20".into();
-        assert_eq!(app.filtered_conversations().len(), 1);
-        assert_eq!(app.hidden_conversations_count(), 0);
-        assert_eq!(app.sidebar_item_count(), 1);
-        app.search_query.clear();
-
-        // Agent filter bypasses the limit
-        app.agent_filter = AgentFilter::Claude;
-        assert_eq!(app.filtered_conversations().len(), 11);
-        assert_eq!(app.hidden_conversations_count(), 0);
-        app.agent_filter = AgentFilter::All;
-
-        // Pressing G jumps to the "Show older" row (index 15), Enter expands all 22
-        app.handle_key(key(KeyCode::Char('G')));
-        assert_eq!(app.selected_conv_idx, 15);
-        app.handle_key(key(KeyCode::Enter));
-        assert!(app.show_all_history);
-        assert_eq!(app.filtered_conversations().len(), 22);
-        assert_eq!(app.hidden_conversations_count(), 0);
-        assert_eq!(app.sidebar_item_count(), 22);
-    }
-
-    #[test]
-    fn agent_filter_cycles_through_opencode_and_matches_it() {
-        let mut f = AgentFilter::All;
-        let mut seen = Vec::new();
-        for _ in 0..5 {
-            f = f.next();
-            seen.push(f);
+            running: false,
+            automated: false,
         }
-        assert_eq!(
-            seen,
-            [
-                AgentFilter::Agy,
-                AgentFilter::Claude,
-                AgentFilter::Opencode,
-                AgentFilter::Codex,
-                AgentFilter::All
-            ]
-        );
-        assert!(AgentFilter::Opencode.matches(AgentType::Opencode));
-        assert!(!AgentFilter::Opencode.matches(AgentType::Claude));
-        assert!(!AgentFilter::Claude.matches(AgentType::Opencode));
-        assert!(AgentFilter::Codex.matches(AgentType::Codex));
-        assert!(!AgentFilter::Codex.matches(AgentType::Claude));
-        assert_eq!(AgentFilter::Opencode.label(), "opencode");
-        assert_eq!(AgentFilter::Codex.label(), "codex");
+    }
+
+    fn chats_popup(app: &App) -> &Popup {
+        match &app.modal {
+            Some(Modal::Popup(st)) if st.kind == PopupKind::Chats => &st.popup,
+            other => panic!("expected Chats popup, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn leaves_automated_conversations_out_of_the_chats_popup_unless_running() {
+        let mut app = mk_app_with_cwd("", None);
+        let mut b = sample_conv("b", "Probe b", "/tmp/cap");
+        b.automated = true;
+        let mut c = sample_conv("c", "Probe c", "/tmp/cap");
+        c.automated = true;
+        c.running = true;
+        app.conversations = vec![sample_conv("a", "Probe a", "/tmp/cap"), b, c];
+        app.open_chats_popup();
+        let labels: Vec<_> = chats_popup(&app)
+            .visible_items()
+            .iter()
+            .map(|i| i.label.clone())
+            .collect();
+        assert_eq!(labels, ["Probe a", "● Probe c"]);
+    }
+
+    #[test]
+    fn filter_reaches_automated_chats_and_matches_the_full_cwd() {
+        let mut app = mk_app_with_cwd("", None);
+        let mut b = sample_conv("b", "Probe b", "/tmp/cap");
+        b.automated = true;
+        app.conversations = vec![sample_conv("a", "Other", "/srv/x"), b];
+        app.open_chats_popup();
+        assert_eq!(chats_popup(&app).visible_items().len(), 1);
+        type_text(&mut app, "probe");
+        assert_eq!(chats_popup(&app).visible_items().len(), 1);
+        type_text(&mut app, "x");
+        assert_eq!(chats_popup(&app).visible_items().len(), 0);
+    }
+
+    #[test]
+    fn slash_outside_insert_opens_chats_popup_with_live_filter() {
+        let mut app = mk_app_with_cwd("", None);
+        app.conversations = vec![
+            sample_conv("c1", "Alpha work", "/tmp/alpha"),
+            sample_conv("c2", "Beta work", "/tmp/beta"),
+        ];
+        app.focus = Focus::Chat;
+        app.handle_key(key(KeyCode::Char('/')));
+        assert_eq!(chats_popup(&app).visible_items().len(), 2);
+        assert_eq!(chats_popup(&app).filter(), Some(""));
+        // j/k are typeable, matching is case-insensitive on title/folder/agent
+        type_text(&mut app, "BETA");
+        assert_eq!(chats_popup(&app).visible_items().len(), 1);
+        app.handle_key(key(KeyCode::Backspace));
+        app.handle_key(key(KeyCode::Backspace));
+        app.handle_key(key(KeyCode::Backspace));
+        app.handle_key(key(KeyCode::Backspace));
+        type_text(&mut app, "claude");
+        assert_eq!(chats_popup(&app).visible_items().len(), 2);
+        type_text(&mut app, "zzz");
+        assert!(chats_popup(&app).visible_items().is_empty());
+        app.handle_key(key(KeyCode::Esc));
+        assert!(app.modal.is_none());
+    }
+
+    #[test]
+    fn enter_in_chats_popup_opens_filtered_selection() {
+        let mut app = mk_app_with_cwd("", None);
+        app.conversations = vec![
+            sample_conv("c1", "Alpha work", "/tmp/alpha"),
+            sample_conv("c2", "Beta work", "/tmp/beta"),
+        ];
+        app.handle_key(key(KeyCode::Char('b')));
+        type_text(&mut app, "beta");
+        let outcome = match &mut app.modal {
+            Some(Modal::Popup(st)) => st.popup.handle_key(key(KeyCode::Enter)),
+            _ => panic!("expected popup"),
+        };
+        assert_eq!(outcome, PopupOutcome::Run("c2".into()));
+    }
+
+    #[test]
+    fn slash_in_composer_insert_does_not_open_chats_popup() {
+        let mut app = mk_app_with_cwd("", None);
+        app.conversations = vec![sample_conv("c1", "Alpha", "/tmp/alpha")];
+        app.focus = Focus::Composer;
+        app.composer_mode = ComposerMode::Insert;
+        app.handle_key(key(KeyCode::Char('/')));
+        assert!(app.modal.is_none());
+        assert_eq!(app.composer, "/");
     }
 
     #[test]
