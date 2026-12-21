@@ -10,14 +10,16 @@ pub enum AgentType {
     Claude,
     Opencode,
     Codex,
+    Native,
 }
 
 /// All harnesses in the order shown in pickers.
-pub const AGENT_ORDER: [AgentType; 4] = [
+pub const AGENT_ORDER: [AgentType; 5] = [
     AgentType::Agy,
     AgentType::Claude,
     AgentType::Opencode,
     AgentType::Codex,
+    AgentType::Native,
 ];
 
 impl AgentType {
@@ -27,6 +29,7 @@ impl AgentType {
             AgentType::Claude => "claude",
             AgentType::Opencode => "opencode",
             AgentType::Codex => "codex",
+            AgentType::Native => "native",
         }
     }
 
@@ -36,6 +39,7 @@ impl AgentType {
             AgentType::Claude => "claude",
             AgentType::Opencode => "opencode",
             AgentType::Codex => "codex",
+            AgentType::Native => "native",
         }
     }
 
@@ -54,6 +58,7 @@ impl AgentType {
             AgentType::Claude => "Claude subscription · Claude Code",
             AgentType::Opencode => "OpenCode free · GitHub Copilot",
             AgentType::Codex => "ChatGPT / OpenAI",
+            AgentType::Native => "API key or local model",
         }
     }
 }
@@ -1134,11 +1139,23 @@ mod tests {
         let json = r#"[
             {"id":"a","agent":"agy","title":"t","cwd":"/x","updatedAt":"2026-12-15T09:00:00Z"},
             {"id":"b","agent":"opencode","title":"t","cwd":"/x","updatedAt":"2026-12-15T09:00:00Z"},
-            {"id":"c","agent":"codex","title":"t","cwd":"/x","updatedAt":"2026-12-15T09:00:00Z"}
+            {"id":"c","agent":"codex","title":"t","cwd":"/x","updatedAt":"2026-12-15T09:00:00Z"},
+            {"id":"d","agent":"native","title":"t","cwd":"/x","updatedAt":"2026-12-15T09:00:00Z"}
         ]"#;
         let convs: Vec<ConversationSummary> = serde_json::from_str(json).unwrap();
         assert_eq!(convs[1].agent, AgentType::Opencode);
         assert_eq!(convs[2].agent, AgentType::Codex);
+        assert_eq!(convs[3].agent, AgentType::Native);
+        assert_eq!(AgentType::Native.as_str(), "native");
+        assert_eq!(AgentType::Native.label(), "native");
+        assert_eq!(
+            AgentType::Native.subscription_subtitle(),
+            "API key or local model"
+        );
+        assert_eq!(
+            serde_json::to_string(&AgentType::Native).unwrap(),
+            "\"native\""
+        );
         assert_eq!(AgentType::Opencode.as_str(), "opencode");
         assert_eq!(AgentType::Codex.as_str(), "codex");
         assert_eq!(AgentType::Codex.subscription_subtitle(), "ChatGPT / OpenAI");
@@ -1156,7 +1173,8 @@ mod tests {
                 AgentType::Agy,
                 AgentType::Claude,
                 AgentType::Opencode,
-                AgentType::Codex
+                AgentType::Codex,
+                AgentType::Native
             ]
         );
     }
@@ -1165,19 +1183,48 @@ mod tests {
     fn handoff_targets_are_ordered_and_exclude_source() {
         assert_eq!(
             AgentType::handoff_targets(AgentType::Agy),
-            vec![AgentType::Claude, AgentType::Opencode, AgentType::Codex]
+            vec![
+                AgentType::Claude,
+                AgentType::Opencode,
+                AgentType::Codex,
+                AgentType::Native
+            ]
         );
         assert_eq!(
             AgentType::handoff_targets(AgentType::Claude),
-            vec![AgentType::Agy, AgentType::Opencode, AgentType::Codex]
+            vec![
+                AgentType::Agy,
+                AgentType::Opencode,
+                AgentType::Codex,
+                AgentType::Native
+            ]
         );
         assert_eq!(
             AgentType::handoff_targets(AgentType::Opencode),
-            vec![AgentType::Agy, AgentType::Claude, AgentType::Codex]
+            vec![
+                AgentType::Agy,
+                AgentType::Claude,
+                AgentType::Codex,
+                AgentType::Native
+            ]
         );
         assert_eq!(
             AgentType::handoff_targets(AgentType::Codex),
-            vec![AgentType::Agy, AgentType::Claude, AgentType::Opencode]
+            vec![
+                AgentType::Agy,
+                AgentType::Claude,
+                AgentType::Opencode,
+                AgentType::Native
+            ]
+        );
+        assert_eq!(
+            AgentType::handoff_targets(AgentType::Native),
+            vec![
+                AgentType::Agy,
+                AgentType::Claude,
+                AgentType::Opencode,
+                AgentType::Codex
+            ]
         );
     }
 

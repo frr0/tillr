@@ -1036,6 +1036,7 @@ fn draw_sidebar(app: &mut HelmApp, ui: &mut Ui) {
             (AgentFilter::Claude, "claude", "Filter: Claude Code"),
             (AgentFilter::Opencode, "opencode", "Filter: OpenCode"),
             (AgentFilter::Codex, "codex", "Filter: OpenAI Codex"),
+            (AgentFilter::Native, "native", "Filter: Native"),
         ] {
             let selected = app.agent_filter == filter;
             let chip_id = ui.make_persistent_id(("agent_chip", label));
@@ -1100,6 +1101,14 @@ fn draw_sidebar(app: &mut HelmApp, ui: &mut Ui) {
                             theme::CODEX
                         };
                         icons::draw_icon(ui, 14.0, col, icons::paint_codex_logo);
+                    }
+                    AgentFilter::Native => {
+                        let col = if selected {
+                            theme::BG_BASE
+                        } else {
+                            theme::NATIVE
+                        };
+                        icons::draw_icon(ui, 14.0, col, icons::paint_native_logo);
                     }
                 })
                 .response
@@ -1645,6 +1654,7 @@ fn agent_accent(agent: AgentType) -> Color32 {
         AgentType::Claude => theme::CLAUDE,
         AgentType::Opencode => theme::OPENCODE,
         AgentType::Codex => theme::CODEX,
+        AgentType::Native => theme::NATIVE,
     }
 }
 
@@ -1734,6 +1744,7 @@ fn draw_session_header(app: &mut HelmApp, ui: &mut Ui) {
                 AgentType::Claude => theme::CLAUDE,
                 AgentType::Opencode => theme::OPENCODE,
                 AgentType::Codex => theme::CODEX,
+                AgentType::Native => theme::NATIVE,
             };
             icons::draw_icon(ui, 16.0, badge_fg, |p, r, c| {
                 icons::paint_agent_logo(s.agent, p, r, c);
@@ -4371,6 +4382,7 @@ fn home_agent_short_label(ag: AgentType) -> &'static str {
         AgentType::Claude => "Claude",
         AgentType::Opencode => "OpenCode",
         AgentType::Codex => "Codex",
+        AgentType::Native => "Native",
     }
 }
 
@@ -5095,6 +5107,7 @@ fn agent_meta(ag: AgentType) -> (&'static str, &'static str, Color32, Color32) {
         AgentType::Claude => ("claude", "Claude Code", theme::CLAUDE, theme::CLAUDE_BG),
         AgentType::Opencode => ("opencode", "OpenCode", theme::OPENCODE, theme::OPENCODE_BG),
         AgentType::Codex => ("codex", "OpenAI Codex", theme::CODEX, theme::CODEX_BG),
+        AgentType::Native => ("native", "Native", theme::NATIVE, theme::NATIVE_BG),
     }
 }
 
@@ -5463,9 +5476,10 @@ fn draw_modals(app: &mut HelmApp, ctx: &egui::Context) {
                                                                         );
                                                                     });
                                                                 }
-                                                                // No quota is reported for OpenCode or Codex.
+                                                                // No quota is reported for OpenCode, Codex or Native.
                                                                 AgentType::Opencode
-                                                                | AgentType::Codex => {}
+                                                                | AgentType::Codex
+                                                                | AgentType::Native => {}
                                                             }
                                                         }
                                                     })
@@ -5500,7 +5514,7 @@ fn draw_modals(app: &mut HelmApp, ctx: &egui::Context) {
                                             app.claude_extensions.as_ref(),
                                             app.extensions_error_claude.as_deref(),
                                         ),
-                                        AgentType::Opencode => (None, None),
+                                        AgentType::Opencode | AgentType::Native => (None, None),
                                         AgentType::Codex => (
                                             app.codex_extensions.as_ref(),
                                             app.extensions_error_codex.as_deref(),
@@ -5627,17 +5641,19 @@ fn draw_modals(app: &mut HelmApp, ctx: &egui::Context) {
                                         if i.key_pressed(Key::Tab) {
                                             m.agent = if i.modifiers.shift {
                                                 match m.agent {
-                                                    AgentType::Agy => AgentType::Codex,
+                                                    AgentType::Agy => AgentType::Native,
                                                     AgentType::Claude => AgentType::Agy,
                                                     AgentType::Opencode => AgentType::Claude,
                                                     AgentType::Codex => AgentType::Opencode,
+                                                    AgentType::Native => AgentType::Codex,
                                                 }
                                             } else {
                                                 match m.agent {
                                                     AgentType::Agy => AgentType::Claude,
                                                     AgentType::Claude => AgentType::Opencode,
                                                     AgentType::Opencode => AgentType::Codex,
-                                                    AgentType::Codex => AgentType::Agy,
+                                                    AgentType::Codex => AgentType::Native,
+                                                    AgentType::Native => AgentType::Agy,
                                                 }
                                             };
                                         }
@@ -5673,17 +5689,19 @@ fn draw_modals(app: &mut HelmApp, ctx: &egui::Context) {
                                                 AgentType::Agy => AgentType::Claude,
                                                 AgentType::Claude => AgentType::Opencode,
                                                 AgentType::Opencode => AgentType::Codex,
-                                                AgentType::Codex => AgentType::Agy,
+                                                AgentType::Codex => AgentType::Native,
+                                                AgentType::Native => AgentType::Agy,
                                             };
                                         }
                                         if !search_focused
                                             && i.key_pressed(Key::H)
                                         {
                                             m.agent = match m.agent {
-                                                AgentType::Agy => AgentType::Codex,
+                                                AgentType::Agy => AgentType::Native,
                                                 AgentType::Claude => AgentType::Agy,
                                                 AgentType::Opencode => AgentType::Claude,
                                                 AgentType::Codex => AgentType::Opencode,
+                                                AgentType::Native => AgentType::Codex,
                                             };
                                         }
                                         if i.key_pressed(Key::Enter)
@@ -6066,6 +6084,7 @@ fn draw_modals(app: &mut HelmApp, ctx: &egui::Context) {
                                                         AgentType::Claude => theme::CLAUDE,
                                                         AgentType::Opencode => theme::OPENCODE,
                                                         AgentType::Codex => theme::CODEX,
+                                                        AgentType::Native => theme::NATIVE,
                                                     }),
                                             );
                                             ui.add(
@@ -6563,6 +6582,7 @@ fn draw_modals(app: &mut HelmApp, ctx: &egui::Context) {
                 AgentType::Claude => app.extensions_error_claude.as_deref(),
                 AgentType::Opencode => app.extensions_error_opencode.as_deref(),
                 AgentType::Codex => app.extensions_error_codex.as_deref(),
+                AgentType::Native => app.extensions_error_native.as_deref(),
             };
 
             let mut pending_session_action: Option<SessionOptionsAction> = None;
@@ -6959,6 +6979,7 @@ fn draw_modals(app: &mut HelmApp, ctx: &egui::Context) {
                         AgentType::Claude => app.extensions_error_claude.as_deref(),
                         AgentType::Opencode => app.extensions_error_opencode.as_deref(),
                         AgentType::Codex => app.extensions_error_codex.as_deref(),
+                        AgentType::Native => app.extensions_error_native.as_deref(),
                     });
                     let active_toggling = ext
                         .toggling_id
@@ -9546,6 +9567,7 @@ fn provider_display_name(agent: AgentType) -> &'static str {
         AgentType::Claude => "Claude",
         AgentType::Opencode => "OpenCode",
         AgentType::Codex => "Codex",
+        AgentType::Native => "Native",
     }
 }
 
@@ -9867,7 +9889,10 @@ fn draw_settings_models_section(
                                 }
                             });
                     }
-                } else if matches!(agent, AgentType::Opencode | AgentType::Codex) {
+                } else if matches!(
+                    agent,
+                    AgentType::Opencode | AgentType::Codex | AgentType::Native
+                ) {
                     ui.label(
                         RichText::new("No subscription quota limit.")
                             .size(10.5)
@@ -11578,11 +11603,12 @@ mod tests {
     }
 
     #[test]
-    fn agent_grid_rows_chunks_all_agents_into_two_by_two() {
+    fn agent_grid_rows_chunks_all_agents_into_pairs() {
         let rows = agent_grid_rows(&AGENT_ORDER);
-        assert_eq!(rows.len(), 2);
+        assert_eq!(rows.len(), 3);
         assert_eq!(rows[0].len(), 2);
         assert_eq!(rows[1].len(), 2);
+        assert_eq!(rows[2], vec![AgentType::Native]);
         let flat: Vec<AgentType> = rows.into_iter().flatten().collect();
         assert_eq!(flat, AGENT_ORDER);
 

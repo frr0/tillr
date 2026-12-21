@@ -117,9 +117,9 @@ pub fn files_line(n: usize) -> String {
     format!("{n} file(s) restored")
 }
 
-/// Whether the agent keeps its conversation in sync with a rewind (Claude only).
+/// Whether the agent keeps its conversation in sync with a rewind (Claude and native).
 pub fn rewinds_conversation(agent: AgentType) -> bool {
-    agent == AgentType::Claude
+    matches!(agent, AgentType::Claude | AgentType::Native)
 }
 
 pub fn conversation_line(agent: AgentType) -> &'static str {
@@ -342,6 +342,13 @@ mod tests {
         assert_eq!(
             conversation_line(AgentType::Codex),
             "Files only — the conversation continues"
+        );
+        assert!(rewinds_conversation(AgentType::Native));
+        assert!(rewinds_conversation(AgentType::Claude));
+        assert!(!rewinds_conversation(AgentType::Opencode));
+        assert_eq!(
+            conversation_line(AgentType::Native),
+            "Conversation: rewound too"
         );
     }
 

@@ -683,6 +683,24 @@ pub fn paint_codex_logo(p: &egui::Painter, r: Rect, color: Color32) {
     }
 }
 
+/// Simple diamond with a center dot for the native (API key / local model) agent.
+pub fn paint_native_logo(p: &egui::Painter, r: Rect, color: Color32) {
+    let c = r.center();
+    let size = r.width().min(r.height());
+    let d = size * 0.44;
+    let stroke = Stroke::new((size * 0.11).clamp(1.15, 2.0), color);
+    let pts = [
+        pos2(c.x, c.y - d),
+        pos2(c.x + d, c.y),
+        pos2(c.x, c.y + d),
+        pos2(c.x - d, c.y),
+    ];
+    for i in 0..4 {
+        p.line_segment([pts[i], pts[(i + 1) % 4]], stroke);
+    }
+    p.circle_filled(c, size * 0.09, color);
+}
+
 /// Dispatches the brand icon for an agent
 pub fn paint_agent_logo(
     agent: crate::protocol::AgentType,
@@ -695,6 +713,7 @@ pub fn paint_agent_logo(
         crate::protocol::AgentType::Claude => paint_claude_logo(p, r, color),
         crate::protocol::AgentType::Opencode => paint_opencode_logo(p, r, color),
         crate::protocol::AgentType::Codex => paint_codex_logo(p, r, color),
+        crate::protocol::AgentType::Native => paint_native_logo(p, r, color),
     }
 }
 
