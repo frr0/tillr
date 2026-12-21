@@ -3833,14 +3833,22 @@ struct SlashFrame {
 fn slash_prepare(ctx: &egui::Context, app: &mut HelmApp, has_focus: bool) -> SlashFrame {
     let id = slash_id();
     let hovered = ctx.data(|d| d.get_temp::<bool>(id.with("hover")).unwrap_or(false));
-    let dismissed: Option<String> = ctx.data(|d| d.get_temp(id.with("dismissed")));
+    let stored_dismissed: Option<String> = ctx.data(|d| d.get_temp(id.with("dismissed")));
     let last_text: Option<String> = ctx.data(|d| d.get_temp(id.with("last_text")));
+    let dismissed =
+        crate::slash::next_dismissed(stored_dismissed, last_text.as_deref(), &app.composer);
     let mut selected = ctx.data(|d| d.get_temp::<usize>(id.with("sel")).unwrap_or(0));
     if last_text.as_deref() != Some(app.composer.as_str()) {
         selected = 0;
         ctx.data_mut(|d| {
             d.insert_temp(id.with("last_text"), app.composer.clone());
             d.insert_temp(id.with("moved"), false);
+            match &dismissed {
+                Some(s) => d.insert_temp(id.with("dismissed"), s.clone()),
+                None => {
+                    d.remove_temp::<String>(id.with("dismissed"));
+                }
+            }
         });
     }
     let agent = app
@@ -3966,10 +3974,14 @@ fn slash_popup(
                 .show(ui, |ui| {
                     ui.set_width(width);
                     ui.spacing_mut().item_spacing.y = 2.0;
+                    // Explicit height: the Area remembers its previous size, so don't
+                    // rely on auto-shrink after the list was filtered down.
+                    let list_h = crate::slash::popup_list_height(slash.entries.len());
                     ScrollArea::vertical()
                         .id_salt("helm_slash_scroll")
-                        .max_height(280.0)
-                        .auto_shrink([false, true])
+                        .min_scrolled_height(list_h)
+                        .max_height(list_h)
+                        .auto_shrink([false, false])
                         .show(ui, |ui| {
                             for (i, e) in slash.entries.iter().enumerate() {
                                 let sel = i == slash.selected;
@@ -4066,7 +4078,13 @@ fn run_slash_entry(ctx: &egui::Context, app: &mut HelmApp, entry: &crate::slash:
     // A command that was restored into the composer (Home / busy chat) must not reopen
     // the popup, otherwise Enter would re-run it forever instead of sending it.
     let restored = app.composer.clone();
-    ctx.data_mut(|d| d.insert_temp(slash_id().with("dismissed"), restored));
+    ctx.data_mut(|d| {
+        let id = slash_id();
+        // Sync last_text so the restored text counts as unchanged (stays dismissed)
+        // until the user actually edits it.
+        d.insert_temp(id.with("last_text"), restored.clone());
+        d.insert_temp(id.with("dismissed"), restored);
+    });
 }
 
 /// Maps a Helm slash command to its desktop action.
