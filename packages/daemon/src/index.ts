@@ -56,6 +56,7 @@ async function main() {
       harnessLog,
       helmChats: new HelmChatRegistry(),
       helmMcp,
+      permissions: config.permissions,
     },
   );
 

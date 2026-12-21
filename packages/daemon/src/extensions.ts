@@ -56,6 +56,29 @@ function connectorsEnabled(settings: Record<string, unknown>): boolean {
   return ['true', '1'].includes(String(value).toLowerCase());
 }
 
+function claudeHookSettings(helmHookUrl: string): Record<string, unknown> {
+  return {
+    hooks: {
+      PreToolUse: [{
+        matcher: '*',
+        hooks: [{
+          type: 'http',
+          url: helmHookUrl,
+          timeout: 30,
+          onFailure: 'block',
+          headers: { Authorization: 'Bearer $HELM_HOOK_TOKEN' },
+          allowedEnvVars: ['HELM_HOOK_TOKEN'],
+        }],
+      }],
+    },
+    httpHookAllowedEnvVars: ['HELM_HOOK_TOKEN'],
+  };
+}
+
+export function buildClaudeHooksOnlySettings(helmHookUrl: string): string {
+  return JSON.stringify(claudeHookSettings(helmHookUrl));
+}
+
 /**
  * Value for `claude --settings` that keeps the fixed context of a chat small: no claude.ai
  * connectors and no skills/plugins synced from claude.ai, unless the user enabled them in
@@ -64,6 +87,7 @@ function connectorsEnabled(settings: Record<string, unknown>): boolean {
 export function buildClaudeSessionSettings(
   enabledMcps?: string[],
   homeDir: string = os.homedir(),
+  helmHookUrl?: string,
 ): string {
   const settings = readJsonSync(claudeSettingsPath(homeDir));
   const connectors = enabledMcps
@@ -79,6 +103,7 @@ export function buildClaudeSessionSettings(
       .filter((mcp) => !enabledMcps.includes(mcp.id))
       .map((mcp) => ({ serverName: mcp.id }));
   }
+  if (helmHookUrl) Object.assign(out, claudeHookSettings(helmHookUrl));
   return JSON.stringify(out);
 }
 

@@ -18,7 +18,7 @@ export interface SpawnOptions {
   enabledMcps?: string[];
   binary?: string;
   /** Claude, Codex, OpenCode, and agy: connection details of the daemon-hosted `helm` MCP server for this session. */
-  helmMcp?: { sessionId: string; url: string; token: string };
+  helmMcp?: { sessionId: string; url: string; token: string; hookUrl?: string };
 }
 
 export interface AgentProcess {

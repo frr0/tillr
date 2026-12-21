@@ -70,6 +70,43 @@ describe('SessionManager', () => {
     await fs.rm(tmpDir, { recursive: true, force: true });
   });
 
+  it('derives Claude mode from the effective policy and preserves custom bypass rules', async () => {
+    const adapter = new FakeAdapter();
+    const registerSession = vi.fn((sessionId: string) => ({
+      url: `http://127.0.0.1/${sessionId}`,
+      token: `token-${sessionId}`,
+    }));
+    const customRules = [{ effect: 'deny' as const, command: 'rm -rf*' }];
+    const sm = new SessionManager(
+      { claude: adapter },
+      {
+        permissions: { preset: 'strict', rules: customRules },
+        helmMcp: { registerSession, unregisterSession: vi.fn(), cancelPending: vi.fn() },
+      },
+    );
+    const explicitBypass = await sm.createSession({ agent: 'claude', cwd: tmpDir, permissionMode: 'bypassPermissions' });
+    sm.sendMessage(explicitBypass.sessionId, 'hello');
+    expect(adapter.spawnCalls[0].permissionMode).toBe('bypassPermissions');
+    expect(registerSession).toHaveBeenLastCalledWith(explicitBypass.sessionId, {
+      policy: { preset: 'bypass', rules: customRules },
+      workspace: tmpDir,
+    });
+
+    const configuredAdapter = new FakeAdapter();
+    const configuredBypassManager = new SessionManager(
+      { claude: configuredAdapter },
+      {
+        permissions: { preset: 'bypass' },
+        helmMcp: { registerSession, unregisterSession: vi.fn(), cancelPending: vi.fn() },
+      },
+    );
+    const configuredBypass = await configuredBypassManager.createSession({ agent: 'claude', cwd: tmpDir });
+    configuredBypassManager.sendMessage(configuredBypass.sessionId, 'hello');
+    expect(configuredAdapter.spawnCalls[0].permissionMode).toBe('bypassPermissions');
+    sm.shutdownAll();
+    configuredBypassManager.shutdownAll();
+  });
+
   it('passes helm MCP to Claude, Codex, OpenCode, and agy sessions', async () => {
     const adapter = new FakeAdapter();
     const registerSession = vi.fn((sessionId: string) => ({

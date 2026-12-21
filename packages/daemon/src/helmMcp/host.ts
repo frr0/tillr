@@ -1,11 +1,14 @@
 import crypto from 'node:crypto';
 import http from 'node:http';
+import os from 'node:os';
 import type { AddressInfo } from 'node:net';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
-import type { StreamEventPayload } from '@shellgui/shared';
+import type { PermissionPolicy, StreamEventPayload } from '@shellgui/shared';
+import { DEFAULT_PERMISSION_POLICY } from '@shellgui/shared';
+import { normalizeClaudeCall, evaluate, SessionGrants } from '../permissions/index.js';
 import { PendingRequestRegistry, type McpResolution } from './requestRegistry.js';
 import { removeHelmMcpConfig } from './config.js';
 
@@ -15,6 +18,7 @@ export interface HelmMcpHostOptions {
   /** Pushes an event into a session (logged and broadcast). */
   emit: (sessionId: string, event: StreamEventPayload) => void;
   requestTimeoutMs?: number;
+  interactiveApprovals?: boolean;
 }
 
 export interface HelmMcpRegistration {
@@ -36,11 +40,16 @@ export class HelmMcpHost {
   private readonly tokens = new Map<string, string>(); // sessionId -> token
   private readonly bySessionToken = new Map<string, string>(); // sha256(token) hex -> sessionId
   private readonly timeoutMs: number;
+  private readonly interactiveApprovals: boolean;
+  private readonly policies = new Map<string, PermissionPolicy>();
+  private readonly workspaces = new Map<string, string>();
+  private readonly grants = new SessionGrants();
   private server: http.Server | null = null;
   private port = 0;
 
   constructor(private readonly opts: HelmMcpHostOptions) {
     this.timeoutMs = opts.requestTimeoutMs ?? HELM_MCP_TIMEOUT_MS;
+    this.interactiveApprovals = opts.interactiveApprovals ?? false;
   }
 
   async start(): Promise<void> {
@@ -76,9 +85,19 @@ export class HelmMcpHost {
     return `http://127.0.0.1:${this.port}/mcp`;
   }
 
-  /** Idempotent: a session keeps its token across respawns. */
-  registerSession(sessionId: string): HelmMcpRegistration {
+  get hookUrl(): string {
     if (!this.port) throw new Error('HelmMcpHost is not started');
+    return `http://127.0.0.1:${this.port}/hooks/pre-tool-use`;
+  }
+
+  /** Idempotent: a session keeps its token across respawns. */
+  registerSession(
+    sessionId: string,
+    options?: { policy?: PermissionPolicy; workspace?: string },
+  ): HelmMcpRegistration {
+    if (!this.port) throw new Error('HelmMcpHost is not started');
+    if (options?.policy) this.policies.set(sessionId, options.policy);
+    if (options?.workspace) this.workspaces.set(sessionId, options.workspace);
     let token = this.tokens.get(sessionId);
     if (!token) {
       token = crypto.randomBytes(32).toString('hex');
@@ -99,6 +118,9 @@ export class HelmMcpHost {
       this.tokens.delete(sessionId);
       this.bySessionToken.delete(this.digest(token));
     }
+    this.policies.delete(sessionId);
+    this.workspaces.delete(sessionId);
+    this.grants.clear(sessionId);
     this.registry.cancelSession(sessionId);
     try {
       removeHelmMcpConfig(sessionId);
@@ -125,7 +147,7 @@ export class HelmMcpHost {
 
   private async handle(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
     const pathname = (req.url ?? '').split('?')[0];
-    if (pathname !== '/mcp') {
+    if (pathname !== '/mcp' && pathname !== '/hooks/pre-tool-use') {
       res.writeHead(404).end();
       return;
     }
@@ -135,8 +157,11 @@ export class HelmMcpHost {
       return;
     }
     if (req.method !== 'POST') {
-      // Stateless server: no standalone SSE stream or session teardown.
       res.writeHead(405, { Allow: 'POST' }).end();
+      return;
+    }
+    if (pathname === '/hooks/pre-tool-use') {
+      await this.handlePreToolUse(sessionId, req, res);
       return;
     }
     const server = this.createMcpServer(sessionId);
@@ -147,6 +172,53 @@ export class HelmMcpHost {
     });
     await server.connect(transport);
     await transport.handleRequest(req, res);
+  }
+
+  private evaluateSession(sessionId: string, toolName: string, input: unknown, cwd?: string) {
+    const policy = this.policies.get(sessionId) ?? DEFAULT_PERMISSION_POLICY;
+    const workspace = this.workspaces.get(sessionId) ?? cwd ?? process.cwd();
+    const home = os.homedir();
+    const call = normalizeClaudeCall(toolName, input, cwd ?? workspace, home);
+    return evaluate(policy, call, { workspace, home, sessionId }, this.grants);
+  }
+
+  private emitPermissionDecision(sessionId: string, tool: string, effect: 'ask' | 'deny', reason: string, source: 'policy' | 'user' | 'fallback') {
+    this.opts.emit(sessionId, { type: 'permission_decided', tool, effect, reason, source });
+  }
+
+  private async handlePreToolUse(sessionId: string, req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
+    const chunks: Buffer[] = [];
+    for await (const chunk of req) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+    let body: unknown;
+    try {
+      body = JSON.parse(Buffer.concat(chunks).toString('utf8')) as unknown;
+    } catch {
+      res.writeHead(400, { 'content-type': 'application/json' }).end(JSON.stringify({ error: 'invalid JSON' }));
+      return;
+    }
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+      res.writeHead(400, { 'content-type': 'application/json' }).end(JSON.stringify({ error: 'invalid request body' }));
+      return;
+    }
+    const data = body as Record<string, unknown>;
+    const toolName = typeof data.tool_name === 'string' ? data.tool_name : '';
+    if (!toolName.trim()) {
+      res.writeHead(400, { 'content-type': 'application/json' }).end(JSON.stringify({ error: 'tool_name is required' }));
+      return;
+    }
+    const input = data.tool_input && typeof data.tool_input === 'object' ? data.tool_input : {};
+    const cwd = typeof data.cwd === 'string' ? data.cwd : undefined;
+    const decision = this.evaluateSession(sessionId, toolName, input, cwd);
+    if (decision.effect !== 'allow') {
+      this.emitPermissionDecision(sessionId, toolName, decision.effect, decision.reason, 'policy');
+    }
+    res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({
+      hookSpecificOutput: {
+        hookEventName: 'PreToolUse',
+        permissionDecision: decision.effect,
+        permissionDecisionReason: decision.reason,
+      },
+    }));
   }
 
   private async ask(
@@ -170,6 +242,53 @@ export class HelmMcpHost {
 
   private createMcpServer(sessionId: string): McpServer {
     const server = new McpServer({ name: 'helm', version: '0.1.0' });
+
+    server.registerTool(
+      'approve',
+      {
+        description: 'Resolve a Claude tool permission decision through Helm policy.',
+        inputSchema: {
+          tool_name: z.string(),
+          input: z.record(z.string(), z.unknown()),
+          tool_use_id: z.string().optional(),
+        },
+      },
+      async ({ tool_name, input }, extra): Promise<CallToolResult> => {
+        const decision = this.evaluateSession(sessionId, tool_name, input);
+        if (decision.effect === 'allow') {
+          return { content: [{ type: 'text', text: JSON.stringify({ behavior: 'allow', updatedInput: input }) }] };
+        }
+        if (decision.effect === 'deny') {
+          this.emitPermissionDecision(sessionId, tool_name, 'deny', decision.reason, 'policy');
+          return { content: [{ type: 'text', text: JSON.stringify({ behavior: 'deny', message: decision.reason }) }] };
+        }
+        if (!this.interactiveApprovals) {
+          const reason = `Helm policy requires approval for ${tool_name}: ${decision.reason}. Interactive approvals are not available yet.`;
+          this.emitPermissionDecision(sessionId, tool_name, 'deny', reason, 'fallback');
+          return { content: [{ type: 'text', text: JSON.stringify({ behavior: 'deny', message: reason }) }] };
+        }
+        const r = await this.ask(
+          sessionId,
+          'approval',
+          {
+            type: 'approval_requested',
+            requestId: crypto.randomUUID(),
+            action: `Approve ${tool_name}`,
+            details: decision.reason,
+          },
+          extra.signal,
+        );
+        if (r.outcome === 'approved') {
+          if (decision.sessionGrantKey) {
+            this.grants.add(sessionId, decision.sessionGrantKey);
+          }
+          return { content: [{ type: 'text', text: JSON.stringify({ behavior: 'allow', updatedInput: input }) }] };
+        }
+        const reason = r.reason ?? (r.outcome === 'cancelled' ? 'cancelled' : 'Denied by the user');
+        this.emitPermissionDecision(sessionId, tool_name, 'deny', reason, 'user');
+        return { content: [{ type: 'text', text: JSON.stringify({ behavior: 'deny', message: reason }) }] };
+      },
+    );
 
     server.registerTool(
       'request_approval',

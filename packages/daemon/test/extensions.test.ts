@@ -135,6 +135,20 @@ describe('extensions service', () => {
       ENABLE_CLAUDEAI_MCP_SERVERS: 'true',
     });
 
+    const withHook = JSON.parse(buildClaudeSessionSettings(undefined, home, 'http://127.0.0.1:1234/hooks/pre-tool-use'));
+    expect(withHook.hooks.PreToolUse).toEqual([{
+      matcher: '*',
+      hooks: [{
+        type: 'http',
+        url: 'http://127.0.0.1:1234/hooks/pre-tool-use',
+        timeout: 30,
+        onFailure: 'block',
+        headers: { Authorization: 'Bearer $HELM_HOOK_TOKEN' },
+        allowedEnvVars: ['HELM_HOOK_TOKEN'],
+      }],
+    }]);
+    expect(withHook.httpHookAllowedEnvVars).toEqual(['HELM_HOOK_TOKEN']);
+
     const args = new ClaudeAdapter().buildArgs({ cwd: '/tmp', enabledMcps: ['claude.ai'] });
     expect(args).toContain('--settings');
     expect(args).not.toContain('--strict-mcp-config');
