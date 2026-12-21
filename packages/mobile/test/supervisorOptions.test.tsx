@@ -229,10 +229,12 @@ describe('verify chip', () => {
 
   it('shows a plain chip in Options when idle', async () => {
     bar();
-    // Footer status plus the copy inside Options; both are non-interactive.
-    const chips = await screen.findAllByRole('img', { name: 'Verification on' });
-    expect(chips.length).toBeGreaterThan(0);
-    expect(chips[0]).toHaveTextContent('Verify');
+    // One footer status plus one copy inside the Options sheet; both are non-interactive.
+    const dialog = await screen.findByRole('dialog', { name: 'Options' });
+    const inSheet = within(dialog).getAllByRole('img', { name: 'Verification on' });
+    expect(inSheet).toHaveLength(1);
+    expect(inSheet[0]).toHaveTextContent('Verify');
+    expect(screen.getAllByRole('img', { name: 'Verification on' })).toHaveLength(2);
     expect(screen.queryByRole('button', { name: 'Verification on' })).toBeNull();
   });
 
@@ -250,7 +252,9 @@ describe('verify chip', () => {
 
   it('shows the live phase in the Options sheet', async () => {
     bar({ live: { phase: 'failed', attempt: 0, maxRetries: 3 } });
-    expect((await screen.findAllByRole('img', { name: 'Verification: failed 1/3' })).length).toBeGreaterThan(0);
+    const dialog = await screen.findByRole('dialog', { name: 'Options' });
+    expect(within(dialog).getAllByRole('img', { name: 'Verification: failed 1/3' })).toHaveLength(1);
+    expect(screen.getAllByRole('img', { name: 'Verification: failed 1/3' })).toHaveLength(2);
     expect(screen.queryByRole('button', { name: /^Verification/ })).toBeNull();
     expect(await screen.findByTestId('supervisor-section')).toBeInTheDocument();
   });
