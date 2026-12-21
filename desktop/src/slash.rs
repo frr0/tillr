@@ -181,6 +181,34 @@ pub fn visible_entries(
     filter(agent, text)
 }
 
+/// Row height and spacing of the popup list, and its maximum visible height.
+pub const POPUP_ROW_H: f32 = 30.0;
+pub const POPUP_ROW_GAP: f32 = 2.0;
+pub const POPUP_MAX_H: f32 = 280.0;
+
+/// Height the popup list needs for `n` entries, capped at [`POPUP_MAX_H`].
+pub fn popup_list_height(n: usize) -> f32 {
+    if n == 0 {
+        return 0.0;
+    }
+    let n = n as f32;
+    (n * POPUP_ROW_H + (n - 1.0) * POPUP_ROW_GAP).min(POPUP_MAX_H)
+}
+
+/// The dismissed text to keep for this frame: it only applies to the exact text it was
+/// set for, so any edit (even retyping the same text later) clears it.
+pub fn next_dismissed(
+    dismissed: Option<String>,
+    last_text: Option<&str>,
+    text: &str,
+) -> Option<String> {
+    if last_text == Some(text) {
+        dismissed
+    } else {
+        None
+    }
+}
+
 /// Whether Enter should run the selected entry. Exact or prefix matches take over Enter,
 /// and so does any entry the user explicitly selected (arrow keys); otherwise the text is
 /// sent literally (fuzzy hits, unknown custom commands).
@@ -194,6 +222,23 @@ mod tests {
 
     fn labels(v: &[SlashEntry]) -> Vec<&str> {
         v.iter().map(|e| e.label.as_str()).collect()
+    }
+
+    #[test]
+    fn dismissed_clears_when_text_changes() {
+        let d = Some("/mo".to_string());
+        assert_eq!(next_dismissed(d.clone(), Some("/mo"), "/mo"), d);
+        assert_eq!(next_dismissed(d.clone(), Some("/mo"), "/m"), None);
+        assert_eq!(next_dismissed(d.clone(), Some("/mo"), ""), None);
+        assert_eq!(next_dismissed(d, None, "/mo"), None);
+    }
+
+    #[test]
+    fn popup_height_grows_with_entries_and_is_capped() {
+        assert_eq!(popup_list_height(0), 0.0);
+        assert_eq!(popup_list_height(1), POPUP_ROW_H);
+        assert!(popup_list_height(3) > popup_list_height(2));
+        assert_eq!(popup_list_height(100), POPUP_MAX_H);
     }
 
     #[test]
