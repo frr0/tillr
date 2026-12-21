@@ -18,40 +18,6 @@ pub enum Focus {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum AgentFilter {
-    All,
-    Agy,
-    Claude,
-    Opencode,
-    Codex,
-    Native,
-}
-
-impl AgentFilter {
-    pub fn next(self) -> Self {
-        match self {
-            AgentFilter::All => AgentFilter::Agy,
-            AgentFilter::Agy => AgentFilter::Claude,
-            AgentFilter::Claude => AgentFilter::Opencode,
-            AgentFilter::Opencode => AgentFilter::Codex,
-            AgentFilter::Codex => AgentFilter::Native,
-            AgentFilter::Native => AgentFilter::All,
-        }
-    }
-
-    pub fn matches(self, agent: AgentType) -> bool {
-        match self {
-            AgentFilter::All => true,
-            AgentFilter::Agy => agent == AgentType::Agy,
-            AgentFilter::Claude => agent == AgentType::Claude,
-            AgentFilter::Opencode => agent == AgentType::Opencode,
-            AgentFilter::Codex => agent == AgentType::Codex,
-            AgentFilter::Native => agent == AgentType::Native,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LaunchPreset {
     Full,
     Lite,
@@ -828,7 +794,6 @@ pub struct HelmApp {
     pub right_sidebar: SettingsSidebarState,
     pub sidebar_search: String,
     pub focus_sidebar_search: bool,
-    pub agent_filter: AgentFilter,
     pub show_all_history: bool,
     /// The collapsed "Automated" group of the sidebar is expanded.
     pub show_automated: bool,
@@ -963,7 +928,6 @@ impl HelmApp {
             right_sidebar: SettingsSidebarState::default(),
             sidebar_search: String::new(),
             focus_sidebar_search: false,
-            agent_filter: AgentFilter::All,
             show_all_history: false,
             show_automated: false,
             show_all_automated: false,
@@ -1128,7 +1092,6 @@ impl HelmApp {
         let q = self.sidebar_search.trim().to_lowercase();
         self.conversations
             .iter()
-            .filter(|c| self.agent_filter.matches(c.agent))
             .filter(|c| {
                 q.is_empty()
                     || c.title.to_lowercase().contains(&q)
@@ -1138,7 +1101,7 @@ impl HelmApp {
     }
 
     pub fn is_filtering_conversations(&self) -> bool {
-        !self.sidebar_search.trim().is_empty() || self.agent_filter != AgentFilter::All
+        !self.sidebar_search.trim().is_empty()
     }
 
     /// Id of the open chat, which never moves into the Automated group.
@@ -4946,37 +4909,6 @@ fn open_external_uri(uri: &str) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn agent_filter_cycles_through_all_agents() {
-        let mut f = AgentFilter::All;
-        let mut seen = Vec::new();
-        for _ in 0..6 {
-            f = f.next();
-            seen.push(f);
-        }
-        assert_eq!(
-            seen,
-            [
-                AgentFilter::Agy,
-                AgentFilter::Claude,
-                AgentFilter::Opencode,
-                AgentFilter::Codex,
-                AgentFilter::Native,
-                AgentFilter::All
-            ]
-        );
-        assert!(AgentFilter::Native.matches(AgentType::Native));
-        assert!(!AgentFilter::Native.matches(AgentType::Codex));
-        assert!(!AgentFilter::Codex.matches(AgentType::Native));
-        assert!(AgentFilter::All.matches(AgentType::Native));
-        assert!(AgentFilter::Opencode.matches(AgentType::Opencode));
-        assert!(!AgentFilter::Opencode.matches(AgentType::Claude));
-        assert!(AgentFilter::Codex.matches(AgentType::Codex));
-        assert!(!AgentFilter::Codex.matches(AgentType::Claude));
-        assert!(AgentFilter::All.matches(AgentType::Opencode));
-        assert!(AgentFilter::All.matches(AgentType::Codex));
-    }
-
-    #[test]
     fn opencode_has_no_effort_levels() {
         let mut opts = LaunchOptions::default();
         opts.set_model_for(
@@ -5833,12 +5765,6 @@ mod tests {
         assert_eq!(app.filtered_conversations()[0].id, "c20");
         assert_eq!(app.hidden_conversations_count(), 0);
         app.sidebar_search.clear();
-
-        // Agent filter bypasses the 15-item limit
-        app.agent_filter = AgentFilter::Agy;
-        assert_eq!(app.filtered_conversations().len(), 11);
-        assert_eq!(app.hidden_conversations_count(), 0);
-        app.agent_filter = AgentFilter::All;
 
         // Expanding history shows all conversations
         app.show_all_history = true;

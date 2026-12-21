@@ -12,9 +12,9 @@ use crate::protocol::{
     UpdateEnergySettingsRequest, UpdateSessionRequest,
 };
 use crate::state::{
-    ActiveSession, AgentFilter, Focus, HandoffStep, HelmApp, LaunchOptions, LaunchPreset,
-    McpSelectionMode, Modal, NATIVE_NO_KEY_WARNING, SettingsSection, detect_launch_preset_for,
-    parse_handoff_context, toggle_mcp_id,
+    ActiveSession, Focus, HandoffStep, HelmApp, LaunchOptions, LaunchPreset, McpSelectionMode,
+    Modal, NATIVE_NO_KEY_WARNING, SettingsSection, detect_launch_preset_for, parse_handoff_context,
+    toggle_mcp_id,
 };
 use crate::theme;
 use egui::{
@@ -684,11 +684,6 @@ fn handle_normal_key(app: &mut HelmApp, key: Key, mods: egui::Modifiers) {
                 app.fetch_system();
                 return;
             }
-            Key::F => {
-                app.agent_filter = app.agent_filter.next();
-                app.selected_conv_idx = 0;
-                return;
-            }
             Key::T => {
                 app.show_all_details = !app.show_all_details;
                 app.status_text = if app.show_all_details {
@@ -1027,106 +1022,6 @@ fn draw_sidebar(app: &mut HelmApp, ui: &mut Ui) {
 
     ui.add_space(8.0);
 
-    // Agent Filter Chips (All + brand icons)
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 6.0;
-        for (filter, label, tip) in [
-            (AgentFilter::All, "All", "Show all conversations"),
-            (AgentFilter::Agy, "agy", "Filter: Antigravity (agy)"),
-            (AgentFilter::Claude, "claude", "Filter: Claude Code"),
-            (AgentFilter::Opencode, "opencode", "Filter: OpenCode"),
-            (AgentFilter::Codex, "codex", "Filter: OpenAI Codex"),
-            (AgentFilter::Native, "native", "Filter: Native"),
-        ] {
-            let selected = app.agent_filter == filter;
-            let chip_id = ui.make_persistent_id(("agent_chip", label));
-            let hovered = ui.rect_contains_pointer(
-                ui.ctx()
-                    .data(|d| d.get_temp::<egui::Rect>(chip_id))
-                    .unwrap_or(egui::Rect::NOTHING),
-            );
-            let resp = egui::Frame::new()
-                .fill(if selected {
-                    if hovered {
-                        theme::ACCENT_HOVER
-                    } else {
-                        theme::ACCENT
-                    }
-                } else if hovered {
-                    theme::BG_ELEVATED
-                } else {
-                    theme::BG_SURFACE
-                })
-                .stroke(if selected {
-                    Stroke::NONE
-                } else {
-                    Stroke::new(1.0_f32, theme::BORDER)
-                })
-                .corner_radius(CornerRadius::same(theme::RADIUS_MD))
-                .inner_margin(Margin::symmetric(11, 5))
-                .show(ui, |ui| match filter {
-                    AgentFilter::All => {
-                        ui.label(RichText::new("All").size(11.5).strong().color(if selected {
-                            theme::BG_BASE
-                        } else if hovered {
-                            theme::TEXT_PRIMARY
-                        } else {
-                            theme::TEXT_MUTED
-                        }));
-                    }
-                    AgentFilter::Agy => {
-                        let col = if selected { theme::BG_BASE } else { theme::AGY };
-                        icons::draw_icon(ui, 14.0, col, icons::paint_agy_logo);
-                    }
-                    AgentFilter::Claude => {
-                        let col = if selected {
-                            theme::BG_BASE
-                        } else {
-                            theme::CLAUDE
-                        };
-                        icons::draw_icon(ui, 14.0, col, icons::paint_claude_logo);
-                    }
-                    AgentFilter::Opencode => {
-                        let col = if selected {
-                            theme::BG_BASE
-                        } else {
-                            theme::OPENCODE
-                        };
-                        icons::draw_icon(ui, 14.0, col, icons::paint_opencode_logo);
-                    }
-                    AgentFilter::Codex => {
-                        let col = if selected {
-                            theme::BG_BASE
-                        } else {
-                            theme::CODEX
-                        };
-                        icons::draw_icon(ui, 14.0, col, icons::paint_codex_logo);
-                    }
-                    AgentFilter::Native => {
-                        let col = if selected {
-                            theme::BG_BASE
-                        } else {
-                            theme::NATIVE
-                        };
-                        icons::draw_icon(ui, 14.0, col, icons::paint_native_logo);
-                    }
-                })
-                .response
-                .interact(Sense::click())
-                .on_hover_text(tip);
-            ui.ctx().data_mut(|d| d.insert_temp(chip_id, resp.rect));
-            if resp.hovered() {
-                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-            }
-            if resp.clicked() {
-                app.agent_filter = filter;
-                app.selected_conv_idx = 0;
-            }
-        }
-    });
-
-    ui.add_space(8.0);
-
     // Conversations list
     let active_cid = app
         .active_session
@@ -1217,18 +1112,11 @@ fn draw_sidebar(app: &mut HelmApp, ui: &mut Ui) {
                             egui::StrokeKind::Inside,
                         );
                     }
-                    let badge = egui::Rect::from_center_size(
+                    let icon_rect = egui::Rect::from_center_size(
                         pos2(rect.left() + 18.0, rect.center().y),
-                        Vec2::splat(18.0),
+                        Vec2::splat(15.0),
                     );
-                    p.rect_filled(badge, CornerRadius::same(5), theme::BORDER);
-                    p.text(
-                        badge.center(),
-                        egui::Align2::CENTER_CENTER,
-                        conv_badge_letter(&conv.cwd),
-                        egui::FontId::proportional(10.5),
-                        theme::TEXT_MUTED,
-                    );
+                    icons::paint_agent_logo(conv.agent, p, icon_rect, agent_accent(conv.agent));
                     let running = conv.running || conv.running_subagents > 0;
                     let has_dot = running || unread;
                     let text_left = rect.left() + 34.0;
@@ -1626,16 +1514,6 @@ fn elide_to_width(
     p.layout_no_wrap(cand, font.clone(), color)
 }
 
-/// Uppercase first letter of the project folder name for the sidebar badge ("?" if none).
-fn conv_badge_letter(cwd: &str) -> String {
-    folder_display_name(cwd)
-        .trim_start_matches('/')
-        .chars()
-        .find(|c| c.is_alphanumeric())
-        .map(|c| c.to_uppercase().collect())
-        .unwrap_or_else(|| "?".to_string())
-}
-
 /// Compact "5m ago" style age of an RFC 3339 timestamp.
 fn relative_time(ts: &str) -> Option<String> {
     let t = chrono::DateTime::parse_from_rfc3339(ts).ok()?;
@@ -1739,13 +1617,7 @@ fn draw_session_header(app: &mut HelmApp, ui: &mut Ui) {
         }
 
         if let Some(ref s) = app.active_session.clone() {
-            let badge_fg = match s.agent {
-                AgentType::Agy => theme::AGY,
-                AgentType::Claude => theme::CLAUDE,
-                AgentType::Opencode => theme::OPENCODE,
-                AgentType::Codex => theme::CODEX,
-                AgentType::Native => theme::NATIVE,
-            };
+            let badge_fg = agent_accent(s.agent);
             icons::draw_icon(ui, 16.0, badge_fg, |p, r, c| {
                 icons::paint_agent_logo(s.agent, p, r, c);
             });
@@ -6161,13 +6033,7 @@ fn draw_modals(app: &mut HelmApp, ctx: &egui::Context) {
                                                 RichText::new(c.agent.label())
                                                     .size(11.0)
                                                     .strong()
-                                                    .color(match c.agent {
-                                                        AgentType::Agy => theme::AGY,
-                                                        AgentType::Claude => theme::CLAUDE,
-                                                        AgentType::Opencode => theme::OPENCODE,
-                                                        AgentType::Codex => theme::CODEX,
-                                                        AgentType::Native => theme::NATIVE,
-                                                    }),
+                                                    .color(agent_accent(c.agent)),
                                             );
                                             ui.add(
                                                 egui::Label::new(
@@ -7841,7 +7707,6 @@ fn draw_modals(app: &mut HelmApp, ctx: &egui::Context) {
                             ("N / Ctrl+Shift+N", "New chat in the current folder"),
                             ("Ctrl+K / Ctrl+P", "Quick command palette"),
                             ("b / Ctrl+B / Alt+E", "Toggle sidebar"),
-                            ("f", "Cycle agent filter (All / agy / claude)"),
                             ("m / Ctrl+M", "Switch model"),
                             ("c", "Toggle Claude Chrome"),
                             ("t", "Toggle all thinking & tool details"),
@@ -11736,14 +11601,6 @@ mod tests {
         assert!(commands_send_will_insert(false, true, 0, false));
         assert!(commands_send_will_insert(false, false, 1, false));
         assert!(commands_send_will_insert(false, false, 0, true));
-    }
-
-    #[test]
-    fn conv_badge_letter_uses_project_folder_initial() {
-        assert_eq!(conv_badge_letter("/home/u/shellgui"), "S");
-        assert_eq!(conv_badge_letter("/home/u/épsilon"), "É");
-        assert_eq!(conv_badge_letter(""), "?");
-        assert_eq!(conv_badge_letter("/"), "?");
     }
 
     #[test]
