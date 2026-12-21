@@ -31,7 +31,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         ])
         .split(frame.area());
 
-    // No top bar any more: an empty rect never matches a mouse click.
+    // Set by `draw_statusline` to the model/effort/permission block.
     app.layout.session_bar = Rect::default();
 
     if app.show_sidebar {
@@ -49,7 +49,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     }
 
     app.layout.header = root[1];
-    draw_statusline(frame, app, root[1]);
+    app.layout.session_bar = draw_statusline(frame, app, root[1]);
 
     app.layout.modal = None;
     if let Some(modal) = app.modal.clone() {
@@ -388,7 +388,7 @@ fn build_chat_lines(v: &ChatView) -> (Vec<Line<'static>>, Option<usize>) {
     let mut lines: Vec<Line<'static>> = Vec::new();
     let mut selected_line: Option<usize> = None;
     let user_style = Style::default().fg(theme::TEXT_MUTED);
-    let marker = || Span::styled(" › ", Style::default().fg(theme::TEXT_PRIMARY));
+    let marker = || Span::styled(" › ", Style::default().fg(theme::TEXT_DIM));
     let indent = || Span::raw("   ");
 
     for msg in v.messages {
@@ -404,6 +404,7 @@ fn build_chat_lines(v: &ChatView) -> (Vec<Line<'static>>, Option<usize>) {
                         indent()
                     }
                 };
+                let has_checkpoint = v.checkpoints.contains_key(&msg.id);
                 if let Some(ref imgs) = msg.images
                     && !imgs.is_empty()
                 {
@@ -415,9 +416,15 @@ fn build_chat_lines(v: &ChatView) -> (Vec<Line<'static>>, Option<usize>) {
                         ));
                         spans.push(Span::raw(" "));
                     }
+                    if has_checkpoint && msg.text.trim().is_empty() {
+                        spans.push(Span::styled(" ↺", Style::default().fg(theme::TEXT_DIM)));
+                    }
                     lines.push(Line::from(spans));
                 }
-                let user_wrap_width = width.saturating_sub(4).max(10);
+                // Leave room for the trailing " ↺" checkpoint mark.
+                let user_wrap_width = width
+                    .saturating_sub(if has_checkpoint { 6 } else { 4 })
+                    .max(10);
                 let mut text_lines: Vec<Line<'static>> = Vec::new();
                 for l in msg.text.lines() {
                     let trimmed = l.trim();
@@ -445,7 +452,8 @@ fn build_chat_lines(v: &ChatView) -> (Vec<Line<'static>>, Option<usize>) {
                 if text_lines.is_empty() && first {
                     text_lines.push(Line::from(marker()));
                 }
-                if v.checkpoints.contains_key(&msg.id)
+                if has_checkpoint
+                    && !text_lines.is_empty()
                     && let Some(last) = text_lines.last_mut()
                 {
                     last.spans
@@ -490,6 +498,8 @@ fn build_chat_lines(v: &ChatView) -> (Vec<Line<'static>>, Option<usize>) {
                                     selected,
                                     width,
                                 );
+                            } else if selected {
+                                lines.push(Line::from(with_bg(spans, theme::BG_ELEVATED, width)));
                             } else {
                                 lines.push(Line::from(spans));
                             }
@@ -531,6 +541,9 @@ fn build_chat_lines(v: &ChatView) -> (Vec<Line<'static>>, Option<usize>) {
                                 format!("  {preview}"),
                                 Style::default().fg(theme::TEXT_DIM),
                             ));
+                        }
+                        if collapsible && !expanded {
+                            spans.push(Span::styled(" …", Style::default().fg(theme::TEXT_DIM)));
                         }
                         push_item_line(&mut lines, &mut selected_line, spans, selected, width);
                         if expanded {
@@ -575,7 +588,13 @@ fn build_chat_lines(v: &ChatView) -> (Vec<Line<'static>>, Option<usize>) {
                     let wrap_w = width.saturating_sub(4).max(10);
                     let mut first = true;
                     for l in err.lines() {
-                        for w in wrap_line(l, wrap_w) {
+                        // The first row also carries the " Error: " lead.
+                        let w_here = if first {
+                            width.saturating_sub(9).max(10)
+                        } else {
+                            wrap_w
+                        };
+                        for w in wrap_line(l, w_here) {
                             let lead = if first { " Error: " } else { "   " };
                             first = false;
                             lines.push(Line::from(Span::styled(format!("{lead}{w}"), red)));
@@ -796,6 +815,10 @@ fn draw_messages(frame: &mut Frame, app: &mut App, area: Rect) {
 struct StatusInfo {
     /// Working directory, already shortened with `~`.
     folder: String,
+    /// Chat title ("new chat" for drafts, "no chat — press n" without a session).
+    title: String,
+    /// Claude Chrome integration enabled for the session.
+    chrome: bool,
     /// Daemon connection state; offline is always shown.
     online: bool,
     /// Branch of the session's isolated worktree.
@@ -820,6 +843,7 @@ struct StatusInfo {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum StatusItem {
+    Title,
     Keys,
     Folder,
     Quota,
@@ -829,7 +853,8 @@ enum StatusItem {
 }
 
 /// Items dropped on narrow terminals, in this order. The model is never dropped.
-const STATUS_DROP_ORDER: [StatusItem; 6] = [
+const STATUS_DROP_ORDER: [StatusItem; 7] = [
+    StatusItem::Title,
     StatusItem::Keys,
     StatusItem::Folder,
     StatusItem::Quota,
@@ -840,8 +865,11 @@ const STATUS_DROP_ORDER: [StatusItem; 6] = [
 
 #[derive(Debug, Clone, Copy)]
 struct StatusShow {
+    title: bool,
     keys: bool,
     folder: bool,
+    /// Max columns the folder may take (it is shortened before being dropped).
+    folder_cap: usize,
     quota: bool,
     branch: bool,
     permission: bool,
@@ -878,9 +906,13 @@ fn status_left(info: &StatusInfo, show: StatusShow) -> Vec<Span<'static>> {
     if show.folder && !info.folder.is_empty() {
         push_sep(&mut spans);
         spans.push(Span::styled(
-            info.folder.clone(),
+            cut_start(&info.folder, show.folder_cap),
             Style::default().fg(theme::TEXT_MUTED),
         ));
+    }
+    if show.title && !info.title.is_empty() {
+        push_sep(&mut spans);
+        spans.push(Span::styled(cut_end(&info.title, 32), dim));
     }
     if !info.online {
         push_sep(&mut spans);
@@ -957,6 +989,10 @@ fn status_right(info: &StatusInfo, show: StatusShow) -> Vec<Span<'static>> {
         Span::styled(" · ", dim),
         Span::styled(info.model.clone(), Style::default().fg(theme::TEXT_MUTED)),
     ];
+    if info.chrome && info.agent == AgentType::Claude {
+        spans.push(Span::styled(" · ", dim));
+        spans.push(Span::styled("chrome", dim));
+    }
     if show.effort
         && let Some(e) = &info.effort
     {
@@ -982,22 +1018,38 @@ fn status_right(info: &StatusInfo, show: StatusShow) -> Vec<Span<'static>> {
     spans
 }
 
+/// Minimum columns the folder is shortened to before it is dropped.
+const MIN_FOLDER_COLS: usize = 12;
+
+#[cfg(test)]
 fn build_statusline(info: &StatusInfo, width: usize) -> Line<'static> {
+    build_statusline_parts(info, width).0
+}
+
+/// The statusline plus the (x offset, width) of its right-hand model block.
+fn build_statusline_parts(info: &StatusInfo, width: usize) -> (Line<'static>, (usize, usize)) {
     let mut show = StatusShow {
+        title: true,
         keys: true,
         folder: true,
+        folder_cap: usize::MAX,
         quota: true,
         branch: true,
         permission: true,
         effort: true,
     };
-    let mut drops = STATUS_DROP_ORDER.iter();
+    let mut next_drop = 0;
     loop {
         let left = status_left(info, show);
         let right = status_right(info, show);
         let (lw, rw) = (text_width(&left), text_width(&right));
         let fits = lw + rw < width;
-        let Some(next) = (if fits { None } else { drops.next() }) else {
+        let item = if fits {
+            None
+        } else {
+            STATUS_DROP_ORDER.get(next_drop).copied()
+        };
+        let Some(item) = item else {
             let mut spans = left;
             let gap = width.saturating_sub(lw + rw).max(1);
             if gap >= 8 && !info.banner.is_empty() {
@@ -1011,10 +1063,21 @@ fn build_statusline(info: &StatusInfo, width: usize) -> Line<'static> {
             } else {
                 spans.push(Span::raw(" ".repeat(gap)));
             }
+            let right_x = text_width(&spans);
             spans.extend(right);
-            return Line::from(spans);
+            return (Line::from(spans), (right_x, rw));
         };
-        match next {
+        if item == StatusItem::Folder && show.folder {
+            let cur = info.folder.chars().count().min(show.folder_cap);
+            if !info.folder.is_empty() && cur > MIN_FOLDER_COLS {
+                let overflow = (lw + rw + 1).saturating_sub(width).max(1);
+                show.folder_cap = cur.saturating_sub(overflow).max(MIN_FOLDER_COLS);
+                continue;
+            }
+        }
+        next_drop += 1;
+        match item {
+            StatusItem::Title => show.title = false,
             StatusItem::Keys => show.keys = false,
             StatusItem::Folder => show.folder = false,
             StatusItem::Quota => show.quota = false,
@@ -1025,7 +1088,8 @@ fn build_statusline(info: &StatusInfo, width: usize) -> Line<'static> {
     }
 }
 
-fn draw_statusline(frame: &mut Frame, app: &App, area: Rect) {
+/// Draws the statusline and returns the screen rect of its model block.
+fn draw_statusline(frame: &mut Frame, app: &App, area: Rect) -> Rect {
     let mode_badge = if app.searching {
         Some((" SEARCH ", theme::AMBER))
     } else if !app.mouse_captured {
@@ -1046,6 +1110,12 @@ fn draw_statusline(frame: &mut Frame, app: &App, area: Rect) {
     }
     let info = StatusInfo {
         folder: shorten_home(&app.active_cwd()),
+        title: match session {
+            Some(s) if s.draft => "new chat".to_string(),
+            Some(s) => s.title.clone(),
+            None => "no chat — press n".to_string(),
+        },
+        chrome: session.is_some_and(|s| s.chrome),
         online: app.daemon_online,
         branch: session.and_then(|s| s.worktree_branch.clone()),
         mode_badge,
@@ -1067,11 +1137,14 @@ fn draw_statusline(frame: &mut Frame, app: &App, area: Rect) {
         extras,
         banner: app.status_banner.clone(),
     };
+    let (line, (right_x, right_w)) = build_statusline_parts(&info, area.width as usize);
     frame.render_widget(
-        Paragraph::new(build_statusline(&info, area.width as usize))
-            .style(Style::default().bg(theme::BG_BASE)),
+        Paragraph::new(line).style(Style::default().bg(theme::BG_BASE)),
         area,
     );
+    let x = area.x.saturating_add(right_x.min(u16::MAX as usize) as u16);
+    let w = (right_w.min(u16::MAX as usize) as u16).min(area.right().saturating_sub(x));
+    Rect::new(x, area.y, w, area.height)
 }
 
 fn build_composer_paragraph(app: &App, width: u16) -> (Paragraph<'static>, usize) {
@@ -2130,6 +2203,8 @@ mod tests {
     fn status(running: bool) -> StatusInfo {
         StatusInfo {
             folder: "~/Progetti/shellgui".into(),
+            title: String::new(),
+            chrome: false,
             online: true,
             branch: None,
             mode_badge: None,
@@ -2211,7 +2286,10 @@ mod tests {
             app.focus = focus;
             app.composer_mode = mode;
             let mut term = Terminal::new(TestBackend::new(80, 1)).unwrap();
-            term.draw(|f| draw_statusline(f, &app, f.area())).unwrap();
+            term.draw(|f| {
+                draw_statusline(f, &app, f.area());
+            })
+            .unwrap();
             let line = row(term.backend().buffer(), 0);
             for forbidden in ["INSERT", "NORMAL", "CHAT", "SIDEBAR"] {
                 assert!(
@@ -2316,8 +2394,10 @@ mod tests {
             text_width(&status_left(&info, show)) + text_width(&status_right(&info, show))
         };
         let mut show = StatusShow {
+            title: true,
             keys: true,
             folder: true,
+            folder_cap: usize::MAX,
             quota: true,
             branch: true,
             permission: true,
@@ -2350,6 +2430,73 @@ mod tests {
             !r.contains("high") && r.contains("claude · Opus 5.5") && r.contains("idle"),
             "{r:?}"
         );
+    }
+
+    #[test]
+    fn statusline_shows_chrome_only_for_claude() {
+        let mut info = status(false);
+        info.chrome = true;
+        assert!(render_line(build_statusline(&info, 100), 100).contains("Opus 5.5 · chrome"));
+        info.agent = AgentType::Agy;
+        assert!(!render_line(build_statusline(&info, 100), 100).contains("chrome"));
+    }
+
+    #[test]
+    fn statusline_title_is_first_dropped_and_shown_after_folder() {
+        let mut info = status(false);
+        info.title = "my chat".into();
+        let r = render_line(build_statusline(&info, 120), 120);
+        assert!(r.contains("~/Progetti/shellgui · my chat"), "{r:?}");
+        let (_, (x, w)) = build_statusline_parts(&info, 120);
+        let full = text_width(&status_left(
+            &info,
+            StatusShow {
+                title: true,
+                keys: true,
+                folder: true,
+                folder_cap: usize::MAX,
+                quota: true,
+                branch: true,
+                permission: true,
+                effort: true,
+            },
+        )) + w;
+        let r = render_line(build_statusline(&info, full - 1), (full - 1) as u16);
+        assert!(!r.contains("my chat") && r.contains("~/Progetti"), "{r:?}");
+        assert!(x > 0);
+    }
+
+    #[test]
+    fn statusline_shortens_folder_before_dropping_it() {
+        let mut info = status(false);
+        info.folder = "~/Progetti/a-very-long-project-name".into();
+        let show = StatusShow {
+            title: true,
+            keys: false,
+            folder: true,
+            folder_cap: usize::MAX,
+            quota: true,
+            branch: true,
+            permission: true,
+            effort: true,
+        };
+        let full = text_width(&status_left(&info, show)) + text_width(&status_right(&info, show));
+        let r = render_line(build_statusline(&info, full - 5), (full - 5) as u16);
+        assert!(r.contains('…') && r.contains("project-name"), "{r:?}");
+        assert!(r.contains("5h"), "{r:?}");
+        // Far too narrow: the folder is dropped entirely.
+        let r = render_line(build_statusline(&info, 50), 50);
+        assert!(!r.contains("project-name"), "{r:?}");
+    }
+
+    #[test]
+    fn statusline_right_block_rect_covers_model() {
+        let info = status(false);
+        let (line, (x, w)) = build_statusline_parts(&info, 100);
+        let r = render_line(line, 100);
+        let block: String = r.chars().skip(x).take(w).collect();
+        assert!(block.starts_with("claude · Opus 5.5"), "{block:?}");
+        assert_eq!(x + w, 100);
     }
 
     #[test]
@@ -2452,8 +2599,8 @@ mod tests {
         assert!(rows[1].starts_with(" xxx") && rows[1].ends_with(" …"));
         assert_eq!(rows[2], "");
         assert_eq!(rows[3], " ✓ Read  desktop/src/ui.rs");
-        assert_eq!(rows[4], " ✓ Edit  desktop/src/ui.rs");
-        assert_eq!(rows[5], " ✗ Bash  cargo test");
+        assert_eq!(rows[4], " ✓ Edit  desktop/src/ui.rs …");
+        assert_eq!(rows[5], " ✗ Bash  cargo test …");
         assert!(!rows.iter().any(|r| r.contains('◆') || r.contains('▸')));
         assert!(rows.iter().any(|r| r.contains("I fixed")));
         assert!(
@@ -2485,7 +2632,7 @@ mod tests {
         assert_eq!(rows[4], " ✓ Edit  desktop/src/ui.rs");
         assert_eq!(rows[5], "   - draw_header(ui);");
         assert_eq!(rows[6], "   + // once");
-        assert_eq!(rows[7], " ✗ Bash  cargo test");
+        assert_eq!(rows[7], " ✗ Bash  cargo test …");
         assert!(!rows.iter().any(|r| r.contains('│')));
         assert_eq!(
             lines[4].spans.last().unwrap().style.bg,
@@ -2644,6 +2791,9 @@ mod tests {
         };
         let rows = render_chat(&view, 78, 3);
         assert_eq!(rows[0], " › hello there");
+        let (lines, _) = build_chat_lines(&view);
+        assert_eq!(lines[0].spans[0].content, " › ");
+        assert_eq!(lines[0].spans[0].style.fg, Some(theme::TEXT_DIM));
         assert!(!rows.iter().any(|r| r.contains("You") || r.contains('▌')));
         let (lines, _) = build_chat_lines(&view);
         assert!(lines[0].spans.iter().all(|s| s.style.bg.is_none()));
