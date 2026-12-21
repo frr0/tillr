@@ -780,9 +780,9 @@ fn build_chat_lines(v: &ChatView) -> (Vec<Line<'static>>, Option<usize>) {
     (lines, selected_line)
 }
 
-/// 5-row Unicode block-art `"Helm"` wordmark with a terracotta `H` crossbar.
-const EMPTY_WORDMARK_WIDTH: usize = 19;
-const EMPTY_WORDMARK_HEIGHT: usize = 5;
+/// 7-row Unicode block-art `"Helm"` wordmark with a terracotta `H` crossbar.
+const EMPTY_WORDMARK_WIDTH: usize = 36;
+const EMPTY_WORDMARK_HEIGHT: usize = 7;
 
 fn empty_wordmark_lines(width: usize, height: usize) -> Vec<Line<'static>> {
     let dim = Style::default().fg(theme::TEXT_DIM);
@@ -804,29 +804,30 @@ fn empty_wordmark_lines(width: usize, height: usize) -> Vec<Line<'static>> {
     let left_pad = width.saturating_sub(EMPTY_WORDMARK_WIDTH) / 2;
     let pad = || Span::raw(" ".repeat(left_pad));
 
+    // H (10) + 2 + e (8) + 2 + l (2) + 2 + m (10) = 36 columns.
+    const ROWS: [&str; EMPTY_WORDMARK_HEIGHT] = [
+        "██      ██            ██            ",
+        "██      ██            ██            ",
+        "██      ██   ██████   ██  ██████████",
+        "", // crossbar row, built below
+        "██      ██  ████████  ██  ██  ██  ██",
+        "██      ██  ██        ██  ██  ██  ██",
+        "██      ██   ██████   ██  ██  ██  ██",
+    ];
+
     let mut lines = vec![Line::from(""); top_pad];
-    lines.push(Line::from(vec![
-        pad(),
-        Span::styled("█   █      █       ", dim),
-    ]));
-    lines.push(Line::from(vec![
-        pad(),
-        Span::styled("█   █      █       ", dim),
-    ]));
-    lines.push(Line::from(vec![
-        pad(),
-        Span::styled("█", dim),
-        Span::styled("▀▀▀", terra),
-        Span::styled("█  ██  █  █▀█▀█", dim),
-    ]));
-    lines.push(Line::from(vec![
-        pad(),
-        Span::styled("█   █ █▄▄█ █  █ █ █", dim),
-    ]));
-    lines.push(Line::from(vec![
-        pad(),
-        Span::styled("▀   ▀  ▀▀▀ ▀  ▀   ▀", dim),
-    ]));
+    for (i, row) in ROWS.iter().enumerate() {
+        if i == 3 {
+            lines.push(Line::from(vec![
+                pad(),
+                Span::styled("██", dim),
+                Span::styled("██████", terra),
+                Span::styled("██  ██    ██  ██  ██  ██  ██", dim),
+            ]));
+        } else {
+            lines.push(Line::from(vec![pad(), Span::styled(*row, dim)]));
+        }
+    }
     lines
 }
 
@@ -2282,16 +2283,19 @@ mod tests {
             lines.iter().any(|l| l
                 .spans
                 .iter()
-                .any(|s| s.content == "▀▀▀" && s.style.fg == Some(theme::BRAND_TERRACOTTA))),
+                .any(|s| s.content == "██████" && s.style.fg == Some(theme::BRAND_TERRACOTTA))),
             "missing terracotta H crossbar"
         );
         let mut term = Terminal::new(TestBackend::new(60, 15)).unwrap();
         term.draw(|f| draw_empty_wordmark(f, f.area())).unwrap();
         let buf = term.backend().buffer();
         let mid_row = row(buf, 7);
-        assert!(mid_row.contains("█▀▀▀█  ██  █  █▀█▀█"), "{mid_row:?}");
-        let start_col = mid_row.find("█▀▀▀█").unwrap();
-        assert!((18..=22).contains(&start_col), "not centered: {start_col}");
+        assert!(
+            mid_row.contains("██████████  ██    ██  ██  ██  ██  ██"),
+            "{mid_row:?}"
+        );
+        let start_col = mid_row.find("██████████").unwrap();
+        assert!((10..=14).contains(&start_col), "not centered: {start_col}");
     }
 
     #[test]
