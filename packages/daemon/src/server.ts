@@ -88,6 +88,8 @@ export interface ServerDeps {
   codexSessionsDir?: string;
   /** Antigravity `conversation_summaries.db`, which records subagent parentage. */
   agySummariesDbPath?: string;
+  /** Home directory whose agent configs back `/api/extensions`. Defaults to os.homedir(). */
+  extensionsHomeDir?: string;
   /** Chats whose cwd is inside it count as automated probes. Defaults to os.tmpdir(). */
   tmpDir?: string;
   maxAuthFailuresPerMin?: number;
@@ -119,7 +121,7 @@ export function buildInteractiveShellScript(shellPath: string): string {
 export function buildServer(deps: ServerDeps): FastifyInstance {
   const { config, sessionManager, harnessLog, brainDir, claudeProjectsDir, opencodeDbPath, codexSessionsDir } = deps;
   const configPath = deps.configPath ?? defaultConfigPath();
-  const { agySummariesDbPath, tmpDir } = deps;
+  const { agySummariesDbPath, tmpDir, extensionsHomeDir } = deps;
   const validateCwd = (cwd: string) =>
     validateProjectCwd(cwd, config.projectsRoot, config.generalDir);
   const maxAuthFailures = deps.maxAuthFailuresPerMin ?? 20;
@@ -422,7 +424,7 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
     if (!isAgentType(agent)) {
       return reply.code(400).send({ error: 'Invalid agent' });
     }
-    return listExtensions(agent, undefined, buildProviderEnv(agent, config));
+    return listExtensions(agent, extensionsHomeDir, buildProviderEnv(agent, config));
   });
 
   app.post('/api/extensions/toggle', async (request, reply) => {
@@ -445,7 +447,7 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
           id: body.id,
           enabled: body.enabled,
         },
-        undefined,
+        extensionsHomeDir,
         buildProviderEnv(body.agent, config),
       );
     } catch (err) {

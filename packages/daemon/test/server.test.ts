@@ -87,6 +87,8 @@ describe('daemon HTTP/WS server', () => {
       opencodeDbPath: path.join(tmpDir, 'opencode.db'),
       codexSessionsDir: path.join(tmpDir, 'codex-sessions'),
       agySummariesDbPath: path.join(tmpDir, 'agy-summaries.db'),
+      // Keeps /api/extensions from reading the developer's real agent configs.
+      extensionsHomeDir: path.join(tmpDir, 'home'),
       // Plain sh keeps PTY tests hermetic (login rc files may exec tmux or print banners).
       terminalManager: new TerminalManager({ shell: '/bin/sh', login: false }),
     });
