@@ -65,3 +65,18 @@ Claude chats start without the claude.ai account connectors (Notion, Calendar, .
 
 - Connectors: turn on **claude.ai connectors** in the MCP list, for every chat (global toggle) or for one chat (custom MCP selection).
 - Synced skills/plugins: set `"syncClaudeAiSkills": true` / `"syncClaudeAiPlugins": true` in `~/.claude/settings.json`.
+
+## 4. Authentication, Billing & Provider Terms
+
+ShellGUI is a control plane, not a model client: it never calls the Anthropic, OpenAI or Google model APIs itself. Each chat runs the **official CLI** (`claude`, `codex`, `agy`, `opencode`) as a local subprocess, and that CLI signs in and talks to its provider.
+
+- **No credential handling.** ShellGUI does not read, copy, proxy or redistribute OAuth tokens or session cookies from any CLI. Sign in to each CLI yourself, on your own machine (`claude`, `codex login`, `agy`, `opencode auth login`).
+- **Optional API keys (BYOK).** You can save a provider API key per agent (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`, `OPENCODE_API_KEY`). The key is stored in `~/.config/shellgui/config.json` and only passed to that agent's CLI as an environment variable. With a key set, usage is billed per token to your provider account.
+- **Subscriptions.** Whether a consumer plan (Claude Pro/Max, ChatGPT Plus/Pro, Google AI Pro/Ultra) covers a session is decided by the provider for its own CLI, not by ShellGUI. These rules change often. Check them before you rely on a plan, especially for headless or automated use (`claude -p`, scheduled automations):
+  - Anthropic: [Consumer Terms](https://www.anthropic.com/legal/consumer-terms) and [using the Agent SDK / `claude -p` with your Claude plan](https://support.claude.com/en/articles/15036540-use-the-claude-agent-sdk-with-your-claude-plan)
+  - Google: [Google AI Ultra in eligible coding agents](https://blog.google/innovation-and-ai/technology/developers-tools/google-ai-ultra-eligible-coding-agents/)
+  - OpenAI: [Codex](https://developers.openai.com/codex) and ChatGPT plan documentation
+- **Permission modes are your responsibility.** Modes such as `bypassPermissions`, `--dangerously-skip-permissions` and OpenCode's auto-approved tools let agents edit files and run commands without asking. Use them only in projects you trust.
+- **Rate limits stay in force.** The quota views (`/quota`) only read what the CLIs report. ShellGUI does not bypass, pool or share provider limits across accounts.
+
+ShellGUI is an independent project and is not affiliated with or endorsed by Anthropic, OpenAI or Google.
