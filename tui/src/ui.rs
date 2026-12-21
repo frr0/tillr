@@ -1567,7 +1567,8 @@ fn draw_popup_modal(frame: &mut Frame, popup: &crate::popup::Popup) -> Rect {
     };
     frame.render_widget(Clear, area);
     let inner_w = width.saturating_sub(2) as usize;
-    let visible = (height as usize).saturating_sub(4 + filter_rows);
+    // Always keep at least one item row, even on very short terminals.
+    let visible = (height as usize).saturating_sub(4 + filter_rows).max(1);
     let sel = popup.selected.min(items.len().saturating_sub(1));
     let offset = (sel + 1).saturating_sub(visible);
     let mut lines: Vec<Line> = Vec::new();

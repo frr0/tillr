@@ -872,6 +872,13 @@ impl App {
         });
     }
 
+    /// True when a chat has an unread notification (shown as ✉ in the Chats popup).
+    pub fn has_unread_conversation(&self, conv_id: &str) -> bool {
+        self.unread_notifications
+            .iter()
+            .any(|n| !n.read && n.conversation_id.as_deref() == Some(conv_id))
+    }
+
     pub fn mark_notifications_read(&mut self, req: MarkNotificationsReadRequest) {
         self.unread_notifications.retain(|n| {
             let matches = req.all.unwrap_or(false)
@@ -1729,6 +1736,8 @@ impl App {
                 let folder = c.cwd.rsplit('/').find(|p| !p.is_empty()).unwrap_or("");
                 let label = if c.running {
                     format!("● {}", c.title)
+                } else if self.has_unread_conversation(&c.id) {
+                    format!("✉ {}", c.title)
                 } else {
                     c.title.clone()
                 };
@@ -5326,6 +5335,31 @@ mod tests {
         };
         let titles: Vec<_> = st.popup.items().iter().map(|i| i.label.as_str()).collect();
         assert_eq!(titles, vec!["chat 2", "chat 4", "chat 1", "chat 3"]);
+    }
+
+    #[test]
+    fn chats_popup_marks_unread_conversations() {
+        let mut app = mk_app_with_cwd("/work/a", None);
+        app.conversations = vec![mk_conv("1", "/work/a"), mk_conv("2", "/work/a")];
+        app.unread_notifications = vec![crate::protocol::NotificationItem {
+            id: "n1".into(),
+            session_id: "s1".into(),
+            conversation_id: Some("2".into()),
+            agent: crate::protocol::AgentType::Claude,
+            project_name: "a".into(),
+            cwd: "/work/a".into(),
+            preview: String::new(),
+            kind: crate::protocol::NotificationKind::TurnComplete,
+            created_at: String::new(),
+            read: false,
+        }];
+        app.open_chats_popup();
+        let Some(Modal::Popup(st)) = &app.modal else {
+            panic!("expected popup");
+        };
+        let labels: Vec<_> = st.popup.items().iter().map(|i| i.label.as_str()).collect();
+        assert!(labels.contains(&"✉ chat 2"));
+        assert!(labels.contains(&"chat 1"));
     }
 
     #[test]
