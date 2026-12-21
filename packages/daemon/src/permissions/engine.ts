@@ -37,7 +37,7 @@ function expandPathPattern(pattern: string, ctx: EvaluationContext): string {
 
 function wildcardMatches(value: string, pattern: string): boolean {
   const escaped = pattern.replace(/[.+^${}()|[\]\\]/g, '\\$&');
-  const expression = new RegExp(`^${escaped.replaceAll('*', '.*').replaceAll('?', '.')}$`);
+  const expression = new RegExp(`^${escaped.replaceAll('*', '.*').replaceAll('?', '.')}$`, 's');
   return expression.test(value);
 }
 
@@ -101,11 +101,21 @@ export function evaluate(
   const preset = presetFor(policy.preset);
   const rules = [...preset.rules, ...(policy.rules ?? [])];
   const units: NormalizedCall[] = [
-    ...call.paths.map((candidate) => ({ ...call, paths: [candidate], commands: [], hosts: [] })),
-    ...call.commands.map((command) => ({ ...call, paths: [], commands: [command], hosts: [] })),
-    ...call.hosts.map((host) => ({ ...call, paths: [], commands: [], hosts: [host] })),
+    ...call.paths.map((candidate) => ({ ...call, paths: [candidate], commands: [], hosts: [], segments: [] })),
+    ...call.segments.flatMap((segment) => segment.hosts.length > 0
+      ? segment.hosts.map((host) => ({
+          ...call,
+          paths: [],
+          commands: [segment.command],
+          hosts: [host],
+          segments: [{ ...segment, hosts: [host] }],
+        }))
+      : [{ ...call, paths: [], commands: [segment.command], hosts: [], segments: [segment] }]),
+    ...(call.commands.length === 0
+      ? call.hosts.map((host) => ({ ...call, paths: [], commands: [], hosts: [host], segments: [] }))
+      : []),
   ];
-  if (units.length === 0) units.push({ ...call, paths: [], commands: [], hosts: [] });
+  if (units.length === 0) units.push({ ...call, paths: [], commands: [], hosts: [], segments: [] });
 
   const decisions = units.map((unit): PermissionDecision => {
     const matchingRules = rules.filter((rule) => ruleMatches(rule, unit, ctx));
@@ -149,7 +159,12 @@ export function evaluate(
   const rank = { allow: 0, ask: 2, deny: 3 };
   return decisions.reduce((mostRestrictive, decision) => {
     if (rank[decision.effect] > rank[mostRestrictive.effect]) return decision;
-    if (rank[decision.effect] === rank[mostRestrictive.effect] && !mostRestrictive.sessionGrantKey) {
+    if (
+      decision.effect === 'ask' &&
+      mostRestrictive.effect === 'ask' &&
+      mostRestrictive.sessionGrantKey &&
+      !decision.sessionGrantKey
+    ) {
       return decision;
     }
     return mostRestrictive;

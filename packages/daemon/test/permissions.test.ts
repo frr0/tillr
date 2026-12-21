@@ -99,6 +99,7 @@ describe('Claude call normalization', () => {
     const normalized = call('Bash', { command: `ls && rm -rf /; echo 'a|b'\nprintf "x; y" & cat file 2>&1 &>out >&2` });
     expect(normalized.kind).toBe('exec');
     expect(normalized.commands).toEqual(['ls', 'rm -rf /', "echo 'a|b'", 'printf "x; y"', 'cat file 2>&1 &>out >&2']);
+    expect(call('Bash', { command: 'cat <&0 && rm -rf /' }).commands).toEqual(['cat <&0', 'rm -rf /']);
   });
 
   it('extracts top-level MultiEdit paths as well as per-edit paths', () => {
@@ -112,8 +113,12 @@ describe('Claude call normalization', () => {
   });
 
   it('extracts command URLs and web tool hosts', () => {
-    expect(call('Bash', { command: 'curl https://api.example.com/v1 && curl https://host.example/path' }).hosts)
-      .toEqual(['api.example.com', 'host.example']);
+    const commands = call('Bash', { command: 'curl https://api.example.com/v1 && curl https://host.example/path' });
+    expect(commands.hosts).toEqual(['api.example.com', 'host.example']);
+    expect(commands.segments).toEqual([
+      { command: 'curl https://api.example.com/v1', hosts: ['api.example.com'] },
+      { command: 'curl https://host.example/path', hosts: ['host.example'] },
+    ]);
     expect(call('WebFetch', { url: 'https://docs.example.com/page' }).hosts).toEqual([
       'docs.example.com',
     ]);
@@ -177,6 +182,53 @@ describe('permission evaluation', () => {
     expect(evaluateCall(allowFirstCommand, 'Bash', {
       command: 'npm test && curl x.com',
     }).effect).toBe('ask');
+  });
+
+  it('matches command and host fields on the same Bash segment', () => {
+    const combinedDeny: PermissionPolicy = {
+      preset: 'bypass',
+      rules: [{ effect: 'deny', tool: 'Bash', command: 'curl*', network: '*.evil.com' }],
+    };
+    expect(evaluateCall(combinedDeny, 'Bash', {
+      command: 'curl https://x.evil.com/a',
+    }).effect).toBe('deny');
+
+    const cloneAllow: PermissionPolicy = {
+      preset: 'standard',
+      rules: [{ effect: 'allow', tool: 'Bash', command: 'git clone https://github.com/org/*' }],
+    };
+    expect(evaluateCall(cloneAllow, 'Bash', {
+      command: 'git clone https://github.com/org/repo',
+    }).effect).toBe('allow');
+    expect(evaluateCall(cloneAllow, 'Bash', {
+      command: 'curl https://github.com',
+    }).effect).toBe('ask');
+    expect(evaluateCall({ preset: 'standard' }, 'Bash', {
+      command: 'ls && curl https://a.com',
+    }).effect).toBe('ask');
+  });
+
+  it('matches command wildcards across quoted newlines', () => {
+    expect(evaluateCall(
+      { preset: 'bypass', rules: [{ effect: 'deny', command: 'rm -rf*' }] },
+      'Bash',
+      { command: 'rm -rf "/tmp/a\nb"' },
+    ).effect).toBe('deny');
+  });
+
+  it('prefers an ungrantable ask when equally restrictive to a session grant ask', () => {
+    const decision = evaluate(
+      {
+        preset: 'standard',
+        rules: [{ effect: 'allow_session', tool: 'Bash', command: 'npm test*' }],
+      },
+      call('Bash', { command: 'curl x.com && npm test' }),
+      ctx,
+      new SessionGrants(),
+    );
+    expect(decision.effect).toBe('ask');
+    expect(decision.reason).toBe('Network access requires approval.');
+    expect(decision.sessionGrantKey).toBeUndefined();
   });
 
   it('takes the most restrictive result across multiple paths and commands', () => {

@@ -6,6 +6,7 @@ export interface NormalizedCall {
   paths: string[];
   commands: string[];
   hosts: string[];
+  segments: Array<{ command: string; hosts: string[] }>;
 }
 
 const READ_TOOLS = new Set(['Read', 'Glob', 'Grep', 'LS', 'NotebookRead']);
@@ -66,7 +67,7 @@ function splitCommands(command: string): string[] {
       char === '|' ||
       char === '\n' ||
       char === '\r' ||
-      (char === '&' && command[i + 1] !== '&' && command[i + 1] !== '>' && command[i - 1] !== '>')
+      (char === '&' && command[i + 1] !== '&' && command[i + 1] !== '>' && command[i - 1] !== '>' && command[i - 1] !== '<')
     ) {
       const segment = current.trim();
       if (segment) segments.push(segment);
@@ -124,11 +125,12 @@ export function normalizeClaudeCall(
 
   const commandValue = stringValue(data.command);
   const commands = toolName === 'Bash' && commandValue ? splitCommands(commandValue) : [];
+  const segments = commands.map((command) => ({ command, hosts: extractHosts([command]) }));
   const hosts = toolName === 'WebSearch'
     ? ['*']
     : toolName === 'WebFetch'
       ? extractHosts([stringValue(data.url) ?? ''])
-      : extractHosts(commands);
+      : [...new Set(segments.flatMap((segment) => segment.hosts))];
 
   return {
     tool: toolName,
@@ -136,6 +138,7 @@ export function normalizeClaudeCall(
     paths: [...new Set(paths)],
     commands,
     hosts,
+    segments,
   };
 }
 
