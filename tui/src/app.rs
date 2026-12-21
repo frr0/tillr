@@ -3445,8 +3445,11 @@ impl App {
                 self.composer.drain(..byte_idx);
                 self.composer_cursor = 0;
             }
-            (KeyCode::Char('s'), m) if m.contains(KeyModifiers::ALT) && self.can_queue() => {
-                self.interrupt_and_send_now();
+            // Alt+S never types a character: it only acts while a turn can be interrupted.
+            (KeyCode::Char('s'), m) if m.contains(KeyModifiers::ALT) => {
+                if self.can_queue() {
+                    self.interrupt_and_send_now();
+                }
             }
             (KeyCode::Up, _) => self.move_composer_line(-1),
             (KeyCode::Down, _) => self.move_composer_line(1),
@@ -6885,6 +6888,9 @@ mod tests {
         app.composer = "a".into();
         app.composer_cursor = 1;
         app.handle_key(alt_enter());
+        assert_eq!(app.composer, "a\n");
+        // Idle Alt+S is a no-op: it must not type an 's'.
+        app.handle_key(alt_s());
         assert_eq!(app.composer, "a\n");
 
         let mut app = queue_app(SessionStatus::Running);
