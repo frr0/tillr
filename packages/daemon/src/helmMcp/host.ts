@@ -338,6 +338,35 @@ export class HelmMcpHost {
     }
   }
 
+  /** Non-interactive policy lookup (no prompt, no event); used to filter directory walks. */
+  checkPolicy(sessionId: string, toolName: string, input: Record<string, unknown>): 'allow' | 'ask' | 'deny' {
+    try {
+      return this.evaluateSession(sessionId, toolName, input).effect;
+    } catch {
+      return 'deny';
+    }
+  }
+
+  /**
+   * Permission check for in-process (native) tools: same policy, grants, approval flow and
+   * `permission_decided` events as the Claude `approve` tool. Never throws.
+   */
+  async authorizeTool(
+    sessionId: string,
+    toolName: string,
+    input: Record<string, unknown>,
+    signal: AbortSignal,
+  ): Promise<{ allowed: boolean; reason?: string }> {
+    try {
+      const r = await runHelmTool(this.toolDeps(sessionId), 'approve', { tool_name: toolName, input }, signal);
+      if (r.isError) return { allowed: false, reason: r.text };
+      const parsed = JSON.parse(r.text) as { behavior?: string; message?: string };
+      return parsed.behavior === 'allow' ? { allowed: true } : { allowed: false, reason: parsed.message };
+    } catch (err) {
+      return { allowed: false, reason: (err as Error).message };
+    }
+  }
+
   private createMcpServer(sessionId: string): McpServer {
     const server = new McpServer({ name: 'helm', version: '0.1.0' });
     const deps = this.toolDeps(sessionId);
