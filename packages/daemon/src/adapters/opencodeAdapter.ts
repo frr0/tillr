@@ -207,6 +207,7 @@ export function spawnOpencodeProcess(
       serveChild = null;
       serveUrl = null;
       sharedFallback = true;
+      return undefined;
     }
     if (serveChild && serveUrl) return serveUrl;
     if (serveStartup) return serveStartup;
