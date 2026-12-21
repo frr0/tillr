@@ -336,6 +336,8 @@ describe('listAllConversations automation flag', () => {
     await claude('c-new-helm', 'Hi there', '/home/u/p', 'sdk-cli', '2026-12-10T00:00:00Z');
     await claude('c-tmp', 'Reply OK only.', '/tmp/cap', 'sdk-cli', '2026-11-01T00:00:00Z');
     await claude('c-cli', 'Hello from terminal', '/home/u/p', 'cli', '2026-12-10T00:00:00Z');
+    // OpenCode's claude-agent provider mirrors its sessions here; they are listed as OpenCode chats.
+    await claude('c-opencode', 'risolvi issue 115', '/home/u/p', 'opencode', '2026-12-10T00:00:00Z');
   });
   afterEach(() => fs.rm(tmp, { recursive: true, force: true }));
 
