@@ -2478,6 +2478,9 @@ impl App {
                 self.status_banner = format!("Projects error: {err}");
             }
             AppAction::ConversationsLoaded(Ok(convs)) => {
+                if let Some(s) = self.active_session.as_mut() {
+                    sync_session_title(s, &convs);
+                }
                 self.conversations = convs;
                 let max_idx = self.sidebar_item_count().saturating_sub(1);
                 if self.selected_conv_idx > max_idx {
@@ -4860,9 +4863,44 @@ fn settle_running_tool_calls(messages: &mut [ChatMessage], final_status: ToolSta
     }
 }
 
+/// Replace a stale draft title with the one the daemon generated for the conversation.
+fn sync_session_title(s: &mut ActiveSession, convs: &[ConversationSummary]) {
+    let Some(cid) = s.conversation_id.as_deref() else {
+        return;
+    };
+    if let Some(c) = convs.iter().find(|c| c.id == cid)
+        && !c.title.is_empty()
+        && c.title != s.title
+    {
+        s.title = c.title.clone();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sync_title_from_conversation_list() {
+        let mut s = mk_session();
+        s.title = "New (shellgui)".to_string();
+        let conv = |id: &str, title: &str| ConversationSummary {
+            id: id.to_string(),
+            agent: AgentType::Agy,
+            title: title.to_string(),
+            cwd: String::new(),
+            updated_at: String::new(),
+            running: false,
+            automated: false,
+        };
+        sync_session_title(&mut s, &[conv("c1", "Real title")]);
+        assert_eq!(s.title, "New (shellgui)");
+        s.conversation_id = Some("c1".to_string());
+        sync_session_title(&mut s, &[conv("c1", "")]);
+        assert_eq!(s.title, "New (shellgui)");
+        sync_session_title(&mut s, &[conv("c1", "Real title")]);
+        assert_eq!(s.title, "Real title");
+    }
 
     fn mk_session() -> ActiveSession {
         ActiveSession {
