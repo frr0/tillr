@@ -75,10 +75,12 @@ async function main() {
     adapters,
     quota: quotaService,
     getParentCwd: (sessionId) => sessionManager.getSessionCwd(sessionId),
+    getParentPermissions: (sessionId) => sessionManager.getSessionPermissions(sessionId),
     reserveProcess: () => sessionManager.reserveExternalProcess(),
     emit: (sessionId, event) => sessionManager.emitSessionEvent(sessionId, event),
-    updateSubagent: (sessionId, subagent) => sessionManager.updateExternalSubagent(sessionId, subagent),
+    updateSubagent: (sessionId, id, subagent) => sessionManager.updateExternalSubagent(sessionId, id, subagent),
   });
+  sessionManager.onSessionRemoved((sessionId) => delegationManager?.forgetSession(sessionId));
 
   const systemMonitor = new SystemMonitor();
   systemMonitor.start();
@@ -100,6 +102,7 @@ async function main() {
   }
 
   const shutdown = async () => {
+    delegationManager?.cancelAll();
     await server.close();
     await helmMcp?.close();
     await harnessLog.flush();

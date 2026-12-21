@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { TerminalManager } from './terminals.js';
-import Fastify, { type FastifyInstance } from 'fastify';
+import Fastify, { type FastifyInstance, type FastifyReply } from 'fastify';
 import cors from '@fastify/cors';
 import websocket from '@fastify/websocket';
 import type {
@@ -1154,38 +1154,43 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
   const validRouteId = (id: string) => /^[A-Za-z0-9._-]{1,128}$/.test(id);
   const validDelegationId = (id: string) => /^[a-f0-9]{12}$/.test(id);
 
-  app.post('/api/sessions/:id/delegations/:delegationId/cancel', async (request, reply) => {
+  const delegationRoute = async (
+    request: { params: unknown },
+    reply: FastifyReply,
+    run: (manager: NonNullable<ServerDeps['delegationManager']>, id: string, delegationId: string) => Promise<unknown>,
+  ) => {
     const { id, delegationId } = request.params as { id: string; delegationId: string };
     if (!validRouteId(id) || !validDelegationId(delegationId)) return reply.code(400).send({ error: 'Invalid session or delegation id' });
     if (!sessionManager.getSessionCwd(id)) return reply.code(404).send({ error: 'Session not found' });
-    if (!deps.delegationManager) return reply.code(503).send({ error: 'Delegation is unavailable' });
-    return { cancelled: await deps.delegationManager.cancel(id, delegationId) };
-  });
+    const manager = deps.delegationManager;
+    if (!manager) return reply.code(503).send({ error: 'Delegation is unavailable' });
+    try {
+      return await run(manager, id, delegationId);
+    } catch (error) {
+      return reply.code(409).send({ error: `Delegation worktree unavailable: ${(error as Error).message}` });
+    }
+  };
 
-  app.get('/api/sessions/:id/delegations/:delegationId/log', async (request, reply) => {
-    const { id, delegationId } = request.params as { id: string; delegationId: string };
-    if (!validRouteId(id) || !validDelegationId(delegationId)) return reply.code(400).send({ error: 'Invalid session or delegation id' });
-    if (!sessionManager.getSessionCwd(id)) return reply.code(404).send({ error: 'Session not found' });
-    const events = await deps.delegationManager?.log(id, delegationId);
-    return events ? { events } : reply.code(404).send({ error: 'Delegation not found' });
-  });
+  app.post('/api/sessions/:id/delegations/:delegationId/cancel', (request, reply) =>
+    delegationRoute(request, reply, async (m, id, d) => ({ cancelled: await m.cancel(id, d) })));
 
-  app.get('/api/sessions/:id/delegations/:delegationId/diff', async (request, reply) => {
-    const { id, delegationId } = request.params as { id: string; delegationId: string };
-    if (!validRouteId(id) || !validDelegationId(delegationId)) return reply.code(400).send({ error: 'Invalid session or delegation id' });
-    if (!sessionManager.getSessionCwd(id)) return reply.code(404).send({ error: 'Session not found' });
-    const diff = await deps.delegationManager?.diff(id, delegationId);
-    return diff !== null && diff !== undefined ? { diff } : reply.code(404).send({ error: 'Delegation not found' });
-  });
+  app.get('/api/sessions/:id/delegations/:delegationId/log', (request, reply) =>
+    delegationRoute(request, reply, async (m, id, d) => {
+      const events = await m.log(id, d);
+      return events ? { events } : reply.code(404).send({ error: 'Delegation not found' });
+    }));
 
-  app.delete('/api/sessions/:id/delegations/:delegationId/worktree', async (request, reply) => {
-    const { id, delegationId } = request.params as { id: string; delegationId: string };
-    if (!validRouteId(id) || !validDelegationId(delegationId)) return reply.code(400).send({ error: 'Invalid session or delegation id' });
-    if (!sessionManager.getSessionCwd(id)) return reply.code(404).send({ error: 'Session not found' });
-    if (!deps.delegationManager) return reply.code(503).send({ error: 'Delegation is unavailable' });
-    const discarded = await deps.delegationManager.discard(id, delegationId);
-    return discarded ? { discarded: true } : reply.code(404).send({ error: 'Finished delegation not found' });
-  });
+  app.get('/api/sessions/:id/delegations/:delegationId/diff', (request, reply) =>
+    delegationRoute(request, reply, async (m, id, d) => {
+      const diff = await m.diff(id, d);
+      return diff !== null && diff !== undefined ? { diff } : reply.code(404).send({ error: 'Delegation not found' });
+    }));
+
+  app.delete('/api/sessions/:id/delegations/:delegationId/worktree', (request, reply) =>
+    delegationRoute(request, reply, async (m, id, d) => {
+      const discarded = await m.discard(id, d);
+      return discarded ? { discarded: true } : reply.code(404).send({ error: 'Finished delegation not found' });
+    }));
 
   app.post('/api/sessions/:id/mcp-requests/:requestId', async (request, reply) => {
     const { id, requestId } = request.params as { id: string; requestId: string };

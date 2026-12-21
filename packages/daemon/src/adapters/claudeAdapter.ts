@@ -23,7 +23,9 @@ export class ClaudeAdapter implements AgentAdapter {
       ? 'bypassPermissions'
       : opts.permissionMode === 'plan'
         ? 'plan'
-        : 'default';
+        : opts.permissionMode === 'acceptEdits'
+          ? 'acceptEdits'
+          : 'default';
     const args = [
       '--print',
       '--input-format',

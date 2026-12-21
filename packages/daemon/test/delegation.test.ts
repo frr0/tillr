@@ -12,7 +12,9 @@ class FakeAdapter implements AgentAdapter {
   processes: FakeProcess[] = [];
   constructor(agent: AgentAdapter['agent']) { this.agent = agent; }
   buildArgs(): string[] { return []; }
-  spawn(): AgentProcess {
+  spawnOptions: Parameters<AgentAdapter['spawn']>[0][] = [];
+  spawn(opts: Parameters<AgentAdapter['spawn']>[0]): AgentProcess {
+    this.spawnOptions.push(opts);
     const proc = new FakeProcess();
     this.processes.push(proc);
     return proc;
@@ -54,7 +56,7 @@ async function makeRepo(): Promise<{ dir: string; root: string }> {
 const makeManager = (
   root: string,
   adapters: Record<'agy' | 'claude' | 'codex', FakeAdapter>,
-  options: { quota?: { claude: { fiveHourRemaining: number | null; weeklyRemaining: number | null }; agy: { fiveHourRemaining: number | null; weeklyRemaining: number | null } }; timeoutMs?: number; capacityAvailable?: boolean } = {},
+  options: { quota?: { claude: { fiveHourRemaining: number | null; weeklyRemaining: number | null }; agy: { fiveHourRemaining: number | null; weeklyRemaining: number | null } }; timeoutMs?: number; capacityAvailable?: boolean; parent?: { permissionMode?: 'auto' | 'bypassPermissions' | 'plan'; safeMode: boolean } } = {},
 ) => {
   const events: StreamEventPayload[] = [];
   const manager = new DelegationManager({
@@ -66,6 +68,7 @@ const makeManager = (
     worktreesRoot: path.join(path.dirname(root), 'worktrees'),
     getParentCwd: () => root,
     reserveProcess: () => options.capacityAvailable === false ? null : () => undefined,
+    getParentPermissions: () => options.parent ?? null,
     emit: (_parentId, event) => events.push(event),
     updateSubagent: () => undefined,
     timeoutMs: options.timeoutMs ?? 1000,
@@ -85,13 +88,13 @@ describe('DelegationManager', () => {
     const child = adapters.codex;
     const run = manager.delegate('parent', 'codex', 'implement task', new AbortController().signal);
     await waitFor(() => child.processes[0]);
-    child.processes[0].onSend = undefined;
     child.processes[0].emit({ type: 'tool_use', id: 'tool-1', name: 'command_execution', input: { command: 'secret command' } });
     child.processes[0].emit({ type: 'tool_result', id: 'tool-1', output: 'Private transcript' });
     child.processes[0].emit({ type: 'text_delta', text: 'Final summary' });
-    child.processes[0].exit();
+    child.processes[0].emit({ type: 'turn_complete' });
     const result = await run;
-    expect(result.summary).toContain('Final summary');
+    expect(child.processes[0].killed).toBe(true);
+    expect(result.summary).toBe('Final summary');
     expect(result.status).toBe('done');
     expect(JSON.stringify(result)).not.toContain('Private transcript');
     expect(events.map((event) => event.type)).toEqual(['delegation_started', 'delegation_progress', 'delegation_finished']);
@@ -108,7 +111,7 @@ describe('DelegationManager', () => {
     expect(started.worktreePath).not.toBe(root);
     await fs.writeFile(path.join(started.worktreePath, 'new-file.txt'), 'delegated result\n');
     adapters.claude.processes[0].emit({ type: 'text_delta', text: 'done' });
-    adapters.claude.processes[0].exit();
+    adapters.claude.processes[0].emit({ type: 'turn_complete' });
     const result = await run;
     expect(result.branch).toMatch(/^helm\/delegate-/);
     expect(result.changedFiles).toContain('new-file.txt');
@@ -144,20 +147,19 @@ describe('DelegationManager', () => {
     const run = manager.delegate('parent', 'codex', 'first', new AbortController().signal);
     await waitFor(() => adapters.codex.processes[0]);
     await expect(manager.delegate('parent', 'claude', 'second', new AbortController().signal)).rejects.toThrow(/active delegation/i);
-    adapters.codex.processes[0].exit();
+    adapters.codex.processes[0].emit({ type: 'turn_complete' });
     await run;
   });
 
   it('serializes agy delegations globally', async () => {
-    const first = await makeRepo(); const second = await makeRepo(); dirs.push(first.dir, second.dir);
+    const first = await makeRepo(); dirs.push(first.dir);
     const adapters = { claude: new FakeAdapter('claude'), codex: new FakeAdapter('codex'), agy: new FakeAdapter('agy') };
     const { manager } = makeManager(first.root, adapters);
     const run = manager.delegate('parent-1', 'agy', 'first', new AbortController().signal);
     await waitFor(() => adapters.agy.processes[0]);
     await expect(manager.delegate('parent-2', 'agy', 'second', new AbortController().signal)).rejects.toThrow(/agy.*active|active.*agy/i);
-    adapters.agy.processes[0].exit();
+    adapters.agy.processes[0].emit({ type: 'turn_complete' });
     await run;
-    expect(second.root).toBeTruthy();
   });
 
   it('kills the child on MCP cancellation and timeout', async () => {
@@ -174,5 +176,74 @@ describe('DelegationManager', () => {
     await waitFor(() => adapters.claude.processes[0]);
     expect((await timedOut).status).toBe('failed');
     expect(adapters.claude.processes[0].killed).toBe(true);
+  });
+
+  it('fails on error events before turn_complete and when the child exits early', async () => {
+    const { dir, root } = await makeRepo(); dirs.push(dir);
+    const adapters = { claude: new FakeAdapter('claude'), codex: new FakeAdapter('codex'), agy: new FakeAdapter('agy') };
+    const { manager } = makeManager(root, adapters);
+    const first = manager.delegate('parent', 'codex', 'task', new AbortController().signal);
+    await waitFor(() => adapters.codex.processes[0]);
+    adapters.codex.processes[0].emit({ type: 'error', message: 'codex: ENOENT' });
+    adapters.codex.processes[0].emit({ type: 'turn_complete' });
+    const failed = await first;
+    expect(failed.status).toBe('failed');
+    expect(failed.error).toContain('ENOENT');
+    const second = manager.delegate('parent', 'claude', 'task', new AbortController().signal);
+    await waitFor(() => adapters.claude.processes[0]);
+    adapters.claude.processes[0].exit(0);
+    expect((await second).status).toBe('failed');
+  });
+
+  it('computes changed files and diff against the base commit including commits and odd names', async () => {
+    const { dir, root } = await makeRepo(); dirs.push(dir);
+    const adapters = { claude: new FakeAdapter('claude'), codex: new FakeAdapter('codex'), agy: new FakeAdapter('agy') };
+    const { manager } = makeManager(root, adapters);
+    const run = manager.delegate('parent', 'codex', 'task', new AbortController().signal);
+    await waitFor(() => adapters.codex.processes[0]);
+    const info = await waitFor(() => manager.list('parent')[0]);
+    await fs.writeFile(path.join(info.worktreePath, 'committed file.txt'), 'committed\n');
+    execFileSync('git', ['add', '-A'], { cwd: info.worktreePath });
+    execFileSync('git', ['-c', 'user.name=T', '-c', 'user.email=t@example.com', 'commit', '-qm', 'child'], { cwd: info.worktreePath });
+    await fs.writeFile(path.join(info.worktreePath, 'ünï untracked.txt'), 'untracked\n');
+    adapters.codex.processes[0].emit({ type: 'turn_complete' });
+    const result = await run;
+    expect(result.changedFiles.sort()).toEqual(['committed file.txt', 'ünï untracked.txt']);
+    const diff = await manager.diff('parent', result.delegationId);
+    expect(diff).toContain('committed');
+    expect(diff).toContain('untracked');
+  });
+
+  it('inherits parent permissions, using acceptEdits instead of interactive default and never escalating', async () => {
+    const { dir, root } = await makeRepo(); dirs.push(dir);
+    const adapters = { claude: new FakeAdapter('claude'), codex: new FakeAdapter('codex'), agy: new FakeAdapter('agy') };
+    const run = async (parent: { permissionMode?: 'auto' | 'bypassPermissions' | 'plan'; safeMode: boolean }, agent: 'claude' | 'codex', id: string) => {
+      const { manager } = makeManager(root, adapters, { parent });
+      const pending = manager.delegate(id, agent, 'task', new AbortController().signal);
+      await waitFor(() => adapters[agent].processes.at(-1));
+      adapters[agent].processes.at(-1)!.emit({ type: 'turn_complete' });
+      await pending;
+    };
+    await run({ permissionMode: 'auto', safeMode: true }, 'claude', 'p1');
+    await run({ permissionMode: 'plan', safeMode: false }, 'claude', 'p2');
+    await run({ permissionMode: 'bypassPermissions', safeMode: false }, 'claude', 'p3');
+    await run({ permissionMode: 'auto', safeMode: true }, 'codex', 'p4');
+    expect(adapters.claude.spawnOptions.map((o) => o.permissionMode)).toEqual(['acceptEdits', 'plan', 'bypassPermissions']);
+    expect(adapters.claude.spawnOptions[0].safeMode).toBe(true);
+    expect(adapters.claude.spawnOptions.every((o) => o.helmMcp === undefined)).toBe(true);
+    expect(adapters.codex.spawnOptions[0]).toMatchObject({ permissionMode: 'auto', safeMode: true });
+  });
+
+  it('cancels all active delegations and forgets a removed parent session', async () => {
+    const { dir, root } = await makeRepo(); dirs.push(dir);
+    const adapters = { claude: new FakeAdapter('claude'), codex: new FakeAdapter('codex'), agy: new FakeAdapter('agy') };
+    const { manager } = makeManager(root, adapters);
+    const run = manager.delegate('parent', 'codex', 'task', new AbortController().signal);
+    await waitFor(() => adapters.codex.processes[0]);
+    manager.cancelAll();
+    expect((await run).status).toBe('cancelled');
+    expect(adapters.codex.processes[0].killed).toBe(true);
+    manager.forgetSession('parent');
+    expect(manager.list('parent')).toHaveLength(0);
   });
 });

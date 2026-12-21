@@ -1,8 +1,10 @@
 import crypto from 'node:crypto';
 import path from 'node:path';
-import type { AgentType, StreamEventPayload, SubagentInfo } from '@shellgui/shared';
+import type { AgentType, ClaudePermissionMode, StreamEventPayload, SubagentInfo } from '@shellgui/shared';
 import type { AgentAdapter, AgentProcess } from '../adapters/types.js';
-import { createSessionWorktree, delegationChangedFiles, delegationDiff, defaultWorktreesRoot, removeDelegationWorktree } from '../checkpoints.js';
+import {
+  createSessionWorktree, defaultWorktreesRoot, delegationChangedFiles, delegationDiff, removeDelegationWorktree, worktreeHeadSha,
+} from '../checkpoints.js';
 import type { QuotaService } from '../quota.js';
 
 export type DelegationAgent = 'claude' | 'codex' | 'agy';
@@ -16,6 +18,7 @@ export interface DelegationInfo {
   status: DelegationStatus;
   branch: string;
   worktreePath: string;
+  baseSha: string;
   startedAt: string;
   endedAt?: string;
   summary?: string;
@@ -42,11 +45,14 @@ export interface DelegationManagerOptions {
   quota: Pick<QuotaService, 'getQuota'>;
   worktreesRoot?: string;
   getParentCwd: (sessionId: string) => string | null;
+  getParentPermissions?: (sessionId: string) => { permissionMode?: ClaudePermissionMode; safeMode: boolean } | null;
   reserveProcess: () => (() => void) | null;
   emit: (sessionId: string, event: StreamEventPayload) => void;
-  updateSubagent: (sessionId: string, subagent: SubagentInfo | null) => void;
+  updateSubagent: (sessionId: string, id: string, subagent: SubagentInfo | null) => void;
   timeoutMs?: number;
   progressThrottleMs?: number;
+  maxLogEntries?: number;
+  maxFinishedRecords?: number;
 }
 
 export class DelegationManager {
@@ -55,12 +61,17 @@ export class DelegationManager {
   private readonly root: string;
   private readonly timeoutMs: number;
   private readonly progressThrottleMs: number;
+  private readonly maxLogEntries: number;
+  private readonly maxFinishedRecords: number;
+  // Note: serializes delegated agy calls only; interactive agy sessions are out of scope for this brake.
   private agyActive = false;
 
   constructor(private readonly options: DelegationManagerOptions) {
     this.root = options.worktreesRoot ?? defaultWorktreesRoot();
     this.timeoutMs = options.timeoutMs ?? 10 * 60 * 1000;
     this.progressThrottleMs = options.progressThrottleMs ?? 1000;
+    this.maxLogEntries = options.maxLogEntries ?? 500;
+    this.maxFinishedRecords = options.maxFinishedRecords ?? 50;
   }
 
   async delegate(parentSessionId: string, agent: DelegationAgent, task: string, signal: AbortSignal) {
@@ -105,6 +116,15 @@ export class DelegationManager {
         throw new Error('Delegation cancelled');
       }
 
+      let baseSha: string;
+      try {
+        baseSha = await worktreeHeadSha(createdPath);
+      } catch (error) {
+        releaseProcess();
+        await removeDelegationWorktree(createdPath, branch).catch(() => undefined);
+        throw error;
+      }
+
       const info: DelegationInfo = {
         delegationId,
         parentSessionId,
@@ -113,6 +133,7 @@ export class DelegationManager {
         status: 'running',
         branch,
         worktreePath: createdPath,
+        baseSha,
         startedAt: new Date().toISOString(),
         changedFiles: [],
       };
@@ -121,16 +142,17 @@ export class DelegationManager {
       this.options.emit(parentSessionId, {
         type: 'delegation_started', delegationId, agent, task, branch, worktreePath: createdPath, startedAt: info.startedAt,
       });
-      this.options.updateSubagent(parentSessionId, {
+      this.options.updateSubagent(parentSessionId, delegationId, {
         id: delegationId, name: `delegate ${agent}`, status: 'running', activity: 'Starting delegated task', startedAt: info.startedAt,
       });
 
       return await new Promise<{
         delegationId: string; status: 'done' | 'failed' | 'cancelled'; summary?: string; error?: string;
         branch: string; worktreePath: string; changedFiles: string[];
-      }>((resolve, reject) => {
+      }>((resolve) => {
         let summary = '';
         let afterBreak = false;
+        let lastError: string | undefined;
         let lastProgressAt = 0;
         let timeout: ReturnType<typeof setTimeout>;
         let process: AgentProcess;
@@ -139,7 +161,8 @@ export class DelegationManager {
           record.settled = true;
           clearTimeout(timeout);
           signal.removeEventListener('abort', onAbort);
-          if (record.process && status !== 'done') record.process.kill();
+          // Always stop the child: adapters keep it alive after a turn completes.
+          try { record.process?.kill(); } catch { /* already gone */ }
           record.cancel = undefined;
           record.releaseProcess?.();
           record.releaseProcess = undefined;
@@ -147,15 +170,12 @@ export class DelegationManager {
           info.endedAt = new Date().toISOString();
           info.summary = summary.trim() || undefined;
           info.error = error;
-          try { info.changedFiles = await delegationChangedFiles(createdPath); } catch { info.changedFiles = []; }
+          try { info.changedFiles = await delegationChangedFiles(createdPath, baseSha); } catch { info.changedFiles = []; }
           this.options.emit(parentSessionId, {
             type: 'delegation_finished', delegationId, status, ...(info.summary ? { summary: info.summary } : {}),
             ...(error ? { error } : {}), changedFiles: info.changedFiles, endedAt: info.endedAt,
           });
-          this.options.updateSubagent(parentSessionId, {
-            id: delegationId, name: `delegate ${agent}`, status: status === 'done' ? 'done' : 'error',
-            ...(error ? { activity: error.slice(0, 120) } : {}), startedAt: info.startedAt, endedAt: info.endedAt,
-          });
+          this.options.updateSubagent(parentSessionId, delegationId, null);
           this.activeByParent.delete(parentSessionId);
           if (agent === 'agy') this.agyActive = false;
           const result: {
@@ -165,6 +185,7 @@ export class DelegationManager {
             delegationId, status, ...(info.summary ? { summary: info.summary } : {}), ...(error ? { error } : {}),
             branch, worktreePath: createdPath, changedFiles: [...info.changedFiles],
           };
+          this.evictFinished();
           resolve(result);
         };
         const onAbort = () => { void finish('cancelled', 'Delegation cancelled'); };
@@ -172,7 +193,12 @@ export class DelegationManager {
         record.process = undefined;
         const adapter = this.options.adapters[agent];
         try {
-          process = adapter.spawn({ cwd: createdPath });
+          const parent = this.options.getParentPermissions?.(parentSessionId);
+          process = adapter.spawn({
+            cwd: createdPath,
+            permissionMode: agent === 'claude' ? headlessClaudeMode(parent?.permissionMode) : parent?.permissionMode,
+            safeMode: parent?.safeMode ?? false,
+          });
         } catch (error) {
           void finish('failed', (error as Error).message);
           return;
@@ -181,13 +207,18 @@ export class DelegationManager {
         process.onEvent((event) => {
           if (record.settled) return;
           record.log.push({ timestamp: new Date().toISOString(), event });
-          // Only the last assistant message is the summary: restart after any non-text activity.
+          if (record.log.length > this.maxLogEntries) record.log.splice(0, record.log.length - this.maxLogEntries);
           if (event.type === 'text_delta') {
             if (afterBreak) summary = '';
             afterBreak = false;
             summary += event.text;
-          } else if (event.type !== 'thinking_delta') {
+          } else if (event.type === 'tool_use' || event.type === 'tool_result') {
             afterBreak = true;
+          }
+          if (event.type === 'error') lastError = event.message;
+          if (event.type === 'turn_complete') {
+            void finish(lastError ? 'failed' : 'done', lastError);
+            return;
           }
           if (event.type === 'tool_use') {
             const activity = `Using ${event.name}`.slice(0, 120);
@@ -195,7 +226,7 @@ export class DelegationManager {
             if (now - lastProgressAt >= this.progressThrottleMs) {
               lastProgressAt = now;
               this.options.emit(parentSessionId, { type: 'delegation_progress', delegationId, activity });
-              this.options.updateSubagent(parentSessionId, {
+              this.options.updateSubagent(parentSessionId, delegationId, {
                 id: delegationId, name: `delegate ${agent}`, status: 'running', activity, startedAt: info.startedAt,
               });
             }
@@ -203,8 +234,8 @@ export class DelegationManager {
         });
         process.onExit((code, signalName) => {
           if (record.settled) return;
-          if (code === 0 && !signalName) void finish('done');
-          else void finish('failed', `Delegated ${agent} process exited ${signalName ? `with ${signalName}` : `with code ${code}`}`);
+          // Exiting before turn_complete is never a success.
+          void finish('failed', lastError ?? `Delegated ${agent} process exited ${signalName ? `with ${signalName}` : `with code ${code}`}`);
         });
         timeout = setTimeout(() => record.cancel?.('Delegation timeout'), this.timeoutMs);
         timeout.unref?.();
@@ -236,6 +267,25 @@ export class DelegationManager {
     return true;
   }
 
+  /** Cancels every active delegation (daemon shutdown). */
+  cancelAll(): void {
+    for (const record of this.records.values()) if (!record.settled) record.cancel?.('Delegation cancelled');
+  }
+
+  /** The parent session is gone: stop its delegation and forget its records. Worktrees stay on disk. */
+  forgetSession(parentSessionId: string): void {
+    for (const [id, record] of this.records) {
+      if (record.info.parentSessionId !== parentSessionId) continue;
+      if (!record.settled) record.cancel?.('Parent session closed');
+      this.records.delete(id);
+    }
+  }
+
+  private evictFinished(): void {
+    const finished = [...this.records.entries()].filter(([, record]) => record.settled);
+    for (const [id] of finished.slice(0, Math.max(0, finished.length - this.maxFinishedRecords))) this.records.delete(id);
+  }
+
   async log(parentSessionId: string, delegationId: string): Promise<DelegationLogEntry[] | null> {
     const record = this.records.get(delegationId);
     return !record || record.info.parentSessionId !== parentSessionId
@@ -246,7 +296,7 @@ export class DelegationManager {
   async diff(parentSessionId: string, delegationId: string): Promise<string | null> {
     const record = this.records.get(delegationId);
     if (!record || record.info.parentSessionId !== parentSessionId) return null;
-    return delegationDiff(record.info.worktreePath);
+    return delegationDiff(record.info.worktreePath, record.info.baseSha);
   }
 
   async discard(parentSessionId: string, delegationId: string): Promise<boolean> {
@@ -256,4 +306,12 @@ export class DelegationManager {
     this.records.delete(delegationId);
     return true;
   }
+}
+
+/**
+ * Headless children cannot prompt: the interactive default (undefined/auto) becomes `acceptEdits`
+ * so edits in the worktree work and unapproved tools are denied. Bypass only if the parent uses it.
+ */
+export function headlessClaudeMode(parent: ClaudePermissionMode | undefined): ClaudePermissionMode | 'acceptEdits' {
+  return parent === 'bypassPermissions' || parent === 'plan' ? parent : 'acceptEdits';
 }

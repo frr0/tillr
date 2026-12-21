@@ -170,6 +170,7 @@ export class SessionManager {
   private readonly idleTtlMs: number;
   private readonly maxRunningProcesses: number;
   private externalProcessCount = 0;
+  private readonly externalSubagentIds = new Set<string>();
   private readonly pruneTimer: ReturnType<typeof setInterval>;
   private readonly eventHooks = new Set<SessionEventHook>();
   private readonly sessionRemovedHooks = new Set<(sessionId: string) => void>();
@@ -569,7 +570,13 @@ export class SessionManager {
       }
       if (ev.type === 'error') session.turnErrors++;
       if (ev.type === 'subagents_updated') {
-        session.subagents = ev.subagents.map((a) => ({ ...a }));
+        // Keep running delegation entries: they are owned by the DelegationManager, not the agent.
+        const external = session.subagents.filter((a) => this.externalSubagentIds.has(a.id));
+        const reported = new Set(ev.subagents.map((a) => a.id));
+        session.subagents = [
+          ...ev.subagents.map((a) => ({ ...a })),
+          ...external.filter((a) => !reported.has(a.id)),
+        ];
       }
       if (ev.type === 'session_started' && ev.conversationId) {
         if (
@@ -765,6 +772,16 @@ export class SessionManager {
     if (session) this.pushEvent(session, event);
   }
 
+  onSessionRemoved(hook: (sessionId: string) => void): void {
+    this.addSessionRemovedHook(hook);
+  }
+
+  /** Permission settings of a session, inherited by delegated children. */
+  getSessionPermissions(sessionId: string): { permissionMode?: ClaudePermissionMode; safeMode: boolean } | null {
+    const session = this.sessions.get(sessionId);
+    return session ? { permissionMode: session.permissionMode, safeMode: session.safeMode } : null;
+  }
+
   getSessionCwd(sessionId: string): string | null {
     return this.sessions.get(sessionId)?.cwd ?? null;
   }
@@ -782,12 +799,18 @@ export class SessionManager {
     };
   }
 
-  updateExternalSubagent(sessionId: string, subagent: SubagentInfo | null): void {
+  /** Adds/updates a running external (delegation) subagent; `null` or a non-running state removes it. */
+  updateExternalSubagent(sessionId: string, id: string, subagent: SubagentInfo | null): void {
     const session = this.sessions.get(sessionId);
     if (!session) return;
-    session.subagents = subagent
-      ? [...session.subagents.filter((item) => item.id !== subagent.id), { ...subagent }]
-      : session.subagents;
+    // Finished state is carried by delegation_finished: drop the entry instead of keeping it.
+    session.subagents = session.subagents.filter((item) => item.id !== id);
+    if (subagent && subagent.status === 'running') {
+      this.externalSubagentIds.add(id);
+      session.subagents.push({ ...subagent });
+    } else {
+      this.externalSubagentIds.delete(id);
+    }
     this.pushEvent(session, { type: 'subagents_updated', subagents: session.subagents.map((item) => ({ ...item })) });
   }
 

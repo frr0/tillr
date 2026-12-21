@@ -14,7 +14,8 @@ export interface SpawnOptions {
   resumeAtMessageId?: string;
   /** Claude only: fork the resumed conversation so the original history remains untouched. */
   forkSession?: boolean;
-  permissionMode?: ClaudePermissionMode;
+  /** `acceptEdits` is Claude-only and used for headless delegated children that cannot prompt. */
+  permissionMode?: ClaudePermissionMode | 'acceptEdits';
   /**
    * Effective Helm permission policy for this session (preset already forced to `bypass` when
    * `permissionMode` is `bypassPermissions`). Claude enforces it via helm-mcp; Codex, OpenCode
