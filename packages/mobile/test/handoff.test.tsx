@@ -21,11 +21,12 @@ const msg = (role: 'user' | 'assistant', text: string, id = `${role}-${text.leng
   createdAt: '2026-12-16T09:00:00Z',
 });
 
-function mockClient() {
+function mockClient(listModels?: ReturnType<typeof vi.fn>) {
   const sendMessage = vi.fn().mockResolvedValue({ ok: true });
   const client = {
     sendMessage,
     cancelTurn: vi.fn(),
+    listModels: listModels ?? vi.fn().mockResolvedValue({ agent: 'agy', models: [] }),
     connectStream: vi.fn((_s: string, _n: number, h: { onStatus?: (s: string) => void }) => {
       h.onStatus?.('connected');
       return { close: vi.fn() };
@@ -276,5 +277,93 @@ describe('ChatScreen handoff', () => {
     );
     await waitFor(() => expect(sendMessage).toHaveBeenCalledWith('s2', '[Handoff] hello'));
     expect(sendMessage).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('HandoffSheet model choice', () => {
+  const renderChat = (client: ShellGuiClient, onHandoff: ReturnType<typeof vi.fn>) =>
+    render(
+      <ChatScreen
+        client={client}
+        sessionId="s1"
+        agent="claude"
+        cwd="/home/me/proj"
+        projectName="proj"
+        title="t"
+        initialMessages={[msg('user', 'fix'), msg('assistant', 'done')]}
+        onBack={() => {}}
+        onHandoff={onHandoff}
+      />,
+    );
+  const openTarget = () => {
+    fireEvent.click(screen.getByRole('button', { name: 'More options' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Continue with…' }));
+    fireEvent.click(screen.getByRole('button', { name: /^Antigravity,/ }));
+  };
+
+  it('lists the target models, filters them and passes the chosen one to onHandoff', async () => {
+    const listModels = vi.fn().mockResolvedValue({
+      agent: 'agy',
+      models: [
+        { value: 'm-pro', label: 'Model Pro', group: 'g' },
+        { value: 'm-flash', label: 'Model Flash', group: 'g' },
+      ],
+    });
+    const { client } = mockClient(listModels);
+    const onHandoff = vi.fn().mockResolvedValue(undefined);
+    renderChat(client, onHandoff);
+    openTarget();
+    await waitFor(() => expect(listModels).toHaveBeenCalledWith('agy'));
+    const row = screen.getByRole('button', { name: 'Model: Default (auto)' });
+    await waitFor(() => expect(screen.queryByText('Loading models...')).not.toBeInTheDocument());
+    fireEvent.click(row);
+    expect(screen.getByText('Model Pro')).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText('Filter models'), { target: { value: 'flash' } });
+    expect(screen.queryByText('Model Pro')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByText('Model Flash'));
+    expect(screen.getByRole('button', { name: 'Model: Model Flash' })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Continue with Antigravity' }));
+    await waitFor(() => expect(onHandoff).toHaveBeenCalledTimes(1));
+    expect(onHandoff.mock.calls[0][2]).toBe('m-flash');
+  });
+
+  it('shows the error and keeps the default model when loading fails', async () => {
+    const listModels = vi.fn().mockRejectedValue(new Error('boom'));
+    const { client } = mockClient(listModels);
+    const onHandoff = vi.fn().mockResolvedValue(undefined);
+    renderChat(client, onHandoff);
+    openTarget();
+    expect(await screen.findByText('boom')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Model: Default (auto)' })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Continue with Antigravity' }));
+    await waitFor(() => expect(onHandoff).toHaveBeenCalledTimes(1));
+    expect(onHandoff.mock.calls[0][2]).toBeUndefined();
+  });
+
+  it('goes back from the picker keeping target and request, and Default resets the model', async () => {
+    const listModels = vi.fn().mockResolvedValue({
+      agent: 'agy',
+      models: [{ value: 'm-pro', label: 'Model Pro', group: 'g' }],
+    });
+    const { client } = mockClient(listModels);
+    const onHandoff = vi.fn().mockResolvedValue(undefined);
+    renderChat(client, onHandoff);
+    openTarget();
+    fireEvent.change(screen.getByLabelText(/Your next request/i), { target: { value: 'go on' } });
+    await waitFor(() => expect(listModels).toHaveBeenCalled());
+    fireEvent.click(screen.getByRole('button', { name: 'Model: Default (auto)' }));
+    expect(screen.getByText('Choose model')).toBeInTheDocument();
+    expect(screen.getByText('Model for Antigravity')).toBeInTheDocument();
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Back' }));
+    expect(screen.getByLabelText(/Your next request/i)).toHaveValue('go on');
+    expect(screen.getByRole('button', { name: 'Continue with Antigravity' })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Model: Default (auto)' }));
+    fireEvent.click(await screen.findByText('Model Pro'));
+    fireEvent.click(screen.getByRole('button', { name: 'Model: Model Pro' }));
+    fireEvent.click(screen.getByText('Default (auto)'));
+    fireEvent.click(screen.getByRole('button', { name: 'Continue with Antigravity' }));
+    await waitFor(() => expect(onHandoff).toHaveBeenCalledTimes(1));
+    expect(onHandoff.mock.calls[0][2]).toBeUndefined();
   });
 });

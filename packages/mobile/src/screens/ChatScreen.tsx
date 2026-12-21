@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useRef, useState } from 'react';
+import { Fragment, useCallback, useEffect, useRef, useState } from 'react';
 import type {
   AgentQuota,
   AgentType,
@@ -108,7 +108,12 @@ interface ChatScreenProps {
   /** Starts an empty chat with the same agent in the same folder. */
   onNewChatHere?: () => Promise<void>;
   /** Continue this chat with the other agent/subscription, passing the handoff prompt. */
-  onHandoff?: (target: AgentType, prompt: string) => Promise<void>;
+  onHandoff?: (
+    target: AgentType,
+    prompt: string,
+    model?: string,
+    billingMode?: NativeBillingMode,
+  ) => Promise<void>;
 }
 
 interface ApprovalSummary {
@@ -862,12 +867,30 @@ export function ChatScreen({
     setHandoffContext(context);
     setHandoffOpen(true);
   };
-  const confirmHandoff = async (target: AgentType, nextRequest: string) => {
+  // Native sessions bill per mode: list models for the same mode the new session will use.
+  const handoffBillingRef = useRef<NativeBillingMode | undefined>(undefined);
+  const listHandoffModels = useCallback(
+    async (target: AgentType) => {
+      handoffBillingRef.current = undefined;
+      if (target !== 'native') return client.listModels(target);
+      const cfg = await client.getNativeConfig().catch(() => null);
+      const billingMode: NativeBillingMode = cfg?.billingMode ?? 'api-key';
+      handoffBillingRef.current = billingMode;
+      return client.listModels(target, { billingMode });
+    },
+    [client],
+  );
+  const confirmHandoff = async (target: AgentType, nextRequest: string, model?: string) => {
     if (!onHandoff || handoffBusy) return;
     setHandoffBusy(true);
     setErrorBanner(null);
     try {
-      await onHandoff(target, buildHandoffPrompt(agent, cwd ?? projectName, handoffContext, nextRequest));
+      await onHandoff(
+        target,
+        buildHandoffPrompt(agent, cwd ?? projectName, handoffContext, nextRequest),
+        model,
+        target === 'native' ? handoffBillingRef.current : undefined,
+      );
       setHandoffOpen(false);
     } catch (err) {
       setHandoffOpen(false);
@@ -1411,6 +1434,7 @@ export function ChatScreen({
         context={handoffContext}
         busy={handoffBusy}
         onConfirm={confirmHandoff}
+        onListModels={listHandoffModels}
       />
 
       {showTerminal && (
