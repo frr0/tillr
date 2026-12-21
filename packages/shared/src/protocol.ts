@@ -1,4 +1,12 @@
-export type AgentType = 'agy' | 'claude' | 'opencode' | 'codex';
+export type AgentType = 'agy' | 'claude' | 'opencode' | 'codex' | 'native';
+
+/**
+ * How the native agent loop is paid for: `api-key` = OpenAI-compatible API with the user's own key,
+ * `local` = a local endpoint (Ollama/vLLM) with no key. CLI OAuth tokens are never used.
+ */
+export type NativeBillingMode = 'api-key' | 'local';
+
+export const NATIVE_BILLING_MODES: readonly NativeBillingMode[] = ['api-key', 'local'];
 
 export type ProviderKeySource = 'config' | 'env' | 'none';
 
@@ -271,6 +279,8 @@ export interface CreateSessionRequest {
   worktree?: boolean;
   /** Initial supervisor (post-turn verification) settings; unset fields use the project defaults. */
   supervisor?: Partial<SessionSupervisorSettings>;
+  /** Native agent only: billing mode for this session. Undefined = the daemon's configured default. */
+  billingMode?: NativeBillingMode;
 }
 
 export interface CheckpointListItem {
@@ -310,6 +320,7 @@ export interface CreateSessionResponse {
   effort?: EffortLevel;
   disableSkills?: boolean;
   safeMode?: boolean;
+  billingMode?: NativeBillingMode;
   enabledMcps?: string[];
   worktreePath?: string;
   worktreeBranch?: string;

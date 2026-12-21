@@ -224,16 +224,24 @@ function fetchClaudeModels(
   });
 }
 
+const NATIVE_MODEL_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,199}$/;
+
 export type ModelFetchers = Record<AgentType, () => Promise<ModelsResponse>>;
 
 export function createDefaultModelFetchers(
   getEnv: EnvForAgent = defaultEnvForAgent,
+  /** Model ids of the native agent's provider (provider listing, else the configured model). */
+  nativeModels: () => Promise<string[]> = async () => [],
 ): ModelFetchers {
   return {
     agy: () => fetchAgyModels(getEnv),
     claude: () => fetchClaudeModels(getEnv),
     opencode: () => fetchOpencodeModels(getEnv),
     codex: fetchCodexModels,
+    native: async () => ({
+      agent: 'native',
+      models: (await nativeModels()).map((id) => ({ value: id, label: id, group: 'Native' })),
+    }),
   };
 }
 
@@ -286,6 +294,9 @@ export class ModelService {
   }
 
   async isAvailable(agent: AgentType, model: string): Promise<boolean> {
+    // Native models depend on the per-session billing mode and on whatever the (possibly
+    // self-hosted) endpoint serves, so a single cached list cannot gate them: accept any safe id.
+    if (agent === 'native') return NATIVE_MODEL_ID_RE.test(model);
     const { models } = await this.getModels(agent);
     return models.some((m) => m.value === model);
   }

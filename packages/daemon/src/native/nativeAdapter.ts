@@ -1,0 +1,122 @@
+import type { NativeBillingMode } from '@shellgui/shared';
+import type { AgentAdapter, AgentProcess, SpawnOptions } from '../adapters/types.js';
+import type { DaemonConfig } from '../config.js';
+import type { HelmMcpHost } from '../helmMcp/host.js';
+import type { ModelProvider } from './modelProvider.js';
+import { NativeAgentProcess, helmToolExecutor } from './nativeProcess.js';
+import { OpenAICompatProvider } from './openaiCompatProvider.js';
+
+export const DEFAULT_API_BASE_URL = 'https://api.openai.com/v1';
+export const DEFAULT_LOCAL_BASE_URL = 'http://localhost:11434/v1';
+export const DEFAULT_API_MODEL = 'gpt-4o';
+export const DEFAULT_LOCAL_MODEL = 'qwen2.5-coder';
+
+export class NativeConfigError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'NativeConfigError';
+  }
+}
+
+export interface ResolvedNativeConfig {
+  billingMode: NativeBillingMode;
+  baseUrl: string;
+  model: string;
+  /** Present only in `api-key` mode. Never log or serialize this. */
+  apiKey?: string;
+}
+
+type NativeSource = Pick<DaemonConfig, 'native' | 'providerKeys'>;
+
+/**
+ * Resolves provider settings for one session. `api-key` needs a key from config (`providerKeys.native`)
+ * or the environment (SHELLGUI_NATIVE_API_KEY, then OPENAI_API_KEY); `local` never sends a key.
+ * CLI OAuth credentials are deliberately never read.
+ */
+export function resolveNativeConfig(
+  source: NativeSource,
+  requestedMode?: NativeBillingMode,
+  requestedModel?: string,
+  env: NodeJS.ProcessEnv = process.env,
+): ResolvedNativeConfig {
+  const cfg = source.native ?? {};
+  const billingMode: NativeBillingMode = requestedMode ?? cfg.billingMode ?? 'api-key';
+  if (billingMode === 'local') {
+    return {
+      billingMode,
+      baseUrl: cfg.localBaseUrl ?? DEFAULT_LOCAL_BASE_URL,
+      model: requestedModel ?? cfg.localModel ?? DEFAULT_LOCAL_MODEL,
+    };
+  }
+  const apiKey =
+    source.providerKeys?.native?.trim() ||
+    env.SHELLGUI_NATIVE_API_KEY?.trim() ||
+    env.OPENAI_API_KEY?.trim();
+  if (!apiKey) {
+    throw new NativeConfigError(
+      'Native agent (api-key mode) has no API key. Set one in Settings, or export SHELLGUI_NATIVE_API_KEY (or OPENAI_API_KEY); alternatively use local billing mode.',
+    );
+  }
+  return {
+    billingMode,
+    baseUrl: cfg.baseUrl ?? DEFAULT_API_BASE_URL,
+    model: requestedModel ?? cfg.model ?? DEFAULT_API_MODEL,
+    apiKey,
+  };
+}
+
+export const NATIVE_SYSTEM_PROMPT =
+  'You are a coding agent running inside ShellGUI. Use the provided helm tools to inspect and change the workspace, and keep answers concise.';
+
+export type NativeProviderFactory = (resolved: ResolvedNativeConfig) => ModelProvider;
+
+const defaultProviderFactory: NativeProviderFactory = (r) =>
+  new OpenAICompatProvider({
+    id: r.billingMode === 'local' ? 'native-local' : 'native-api',
+    baseUrl: r.baseUrl,
+    apiKey: r.apiKey,
+  });
+
+export class NativeAdapter implements AgentAdapter {
+  readonly agent = 'native' as const;
+
+  constructor(
+    private readonly getConfig: () => NativeSource,
+    private readonly getHost: () => HelmMcpHost | undefined,
+    private readonly providerFactory: NativeProviderFactory = defaultProviderFactory,
+  ) {}
+
+  buildArgs(_opts: SpawnOptions): string[] {
+    return [];
+  }
+
+  /** Models offered for the native agent: provider listing when available, else the configured one. */
+  async listModels(billingMode?: NativeBillingMode): Promise<string[]> {
+    let resolved: ResolvedNativeConfig;
+    try {
+      resolved = resolveNativeConfig(this.getConfig(), billingMode);
+    } catch {
+      const cfg = this.getConfig().native;
+      return [cfg?.model ?? DEFAULT_API_MODEL];
+    }
+    try {
+      const listed = await this.providerFactory(resolved).listModels?.();
+      if (listed && listed.length > 0) return listed;
+    } catch {
+      // Fall through to the configured model.
+    }
+    return [resolved.model];
+  }
+
+  spawn(opts: SpawnOptions): AgentProcess {
+    const resolved = resolveNativeConfig(this.getConfig(), opts.billingMode, opts.model);
+    const host = this.getHost();
+    const sessionId = opts.helmMcp?.sessionId;
+    return new NativeAgentProcess({
+      provider: this.providerFactory(resolved),
+      model: resolved.model,
+      systemPrompt: NATIVE_SYSTEM_PROMPT,
+      ...(host && sessionId ? { tools: helmToolExecutor(host, sessionId) } : {}),
+    });
+  }
+}

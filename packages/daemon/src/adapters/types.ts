@@ -1,5 +1,6 @@
 import type {
   AgentType,
+  NativeBillingMode,
   ClaudePermissionMode,
   EffortLevel,
   ImageAttachment,
@@ -29,7 +30,9 @@ export interface SpawnOptions {
   safeMode?: boolean;
   enabledMcps?: string[];
   binary?: string;
-  /** Claude, Codex, OpenCode, and agy: connection details of the daemon-hosted `helm` MCP server for this session. */
+  /** Native agent only: billing mode resolved for this session. */
+  billingMode?: NativeBillingMode;
+  /** Claude, Codex, OpenCode, agy and native: connection details of the daemon-hosted `helm` MCP server for this session. */
   helmMcp?: { sessionId: string; url: string; token: string; hookUrl?: string };
 }
 

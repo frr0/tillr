@@ -33,6 +33,7 @@ import type {
   UpdateSessionRequest,
   SessionSupervisorSettings,
 } from '@shellgui/shared';
+import { NATIVE_BILLING_MODES } from '@shellgui/shared';
 import { defaultConfigPath, saveConfigAtomic, type DaemonConfig } from './config.js';
 import { isAllowedOrigin, TicketStore, verifyBearerToken } from './auth.js';
 import { isValidExtensionId, listExtensions, toggleExtension } from './extensions.js';
@@ -56,6 +57,7 @@ import { ProjectPinStore } from './projectPins.js';
 import { VerifyStore } from './verifyStore.js';
 import { Supervisor, SupervisorConflictError } from './supervisor.js';
 import { isAgentType } from './agents.js';
+import { NativeConfigError, resolveNativeConfig } from './native/nativeAdapter.js';
 import { createDefaultModelFetchers, ModelService, ModelsUnavailableError } from './models.js';
 import { NotificationStore } from './notifications.js';
 import {
@@ -860,6 +862,12 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
     if (body.safeMode !== undefined && typeof body.safeMode !== 'boolean') {
       return reply.code(400).send({ error: 'Invalid safeMode' });
     }
+    if (
+      body.billingMode !== undefined &&
+      (!NATIVE_BILLING_MODES.includes(body.billingMode) || body.agent !== 'native')
+    ) {
+      return reply.code(400).send({ error: 'Invalid billingMode (native agent only: api-key | local)' });
+    }
     if (body.chrome !== undefined && typeof body.chrome !== 'boolean') {
       return reply.code(400).send({ error: 'Invalid chrome setting' });
     }
@@ -875,6 +883,15 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
         body.enabledMcps.some((m) => typeof m !== 'string' || !isValidExtensionId(m)))
     ) {
       return reply.code(400).send({ error: 'Invalid enabledMcps' });
+    }
+    if (body.agent === 'native') {
+      // Fail fast: surface a missing API key now instead of on the first message.
+      try {
+        resolveNativeConfig(config, body.billingMode);
+      } catch (err) {
+        if (err instanceof NativeConfigError) return reply.code(400).send({ error: err.message });
+        throw err;
+      }
     }
     try {
       const validCwd = await validateCwd(body.cwd);
@@ -1078,6 +1095,7 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
       if (err instanceof TooManySessionsError) {
         return reply.code(429).send({ error: err.message });
       }
+      if (err instanceof NativeConfigError) return reply.code(400).send({ error: err.message });
       if (err instanceof SessionBusyError) return reply.code(409).send({ error: err.message });
       throw err;
     }
@@ -1103,6 +1121,7 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
       if (err instanceof TooManySessionsError) {
         return reply.code(429).send({ error: err.message });
       }
+      if (err instanceof NativeConfigError) return reply.code(400).send({ error: err.message });
       if (err instanceof SessionBusyError) return reply.code(409).send({ error: err.message });
       throw err;
     }
@@ -1140,6 +1159,7 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
       if (err instanceof TooManySessionsError) {
         return reply.code(429).send({ error: err.message });
       }
+      if (err instanceof NativeConfigError) return reply.code(400).send({ error: err.message });
       if (err instanceof SessionBusyError) return reply.code(409).send({ error: err.message });
       throw err;
     }
