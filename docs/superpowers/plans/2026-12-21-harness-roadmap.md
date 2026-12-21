@@ -20,19 +20,19 @@ When a session runs on a consumer subscription, the model loop stays inside the 
 
 ## Phases (one PR each, in order)
 
-0. **Canonical event log**: extend `turnStore.ts` into an append-only `HarnessEvent` log shared by all CLIs. Clients render only `HarnessEvent`. Enables replay, fork and audit.
-1. **`helm-mcp`**: a daemon-hosted MCP server injected into every CLI (`--mcp-config` for Claude, config for the others). Tools: `request_approval`, `checkpoint`, `ask_user`, `delegate`.
-2. **Unified permission engine**: one policy (`allow` / `ask` / `deny` / `allow_session`, by path, command, network) translated per CLI:
+0. (#68) **Canonical event log**: extend `turnStore.ts` into an append-only `HarnessEvent` log shared by all CLIs. Clients render only `HarnessEvent`. Enables replay, fork and audit.
+1. (#69) **`helm-mcp`**: a daemon-hosted MCP server injected into every CLI (`--mcp-config` for Claude, config for the others). Tools: `request_approval`, `checkpoint`, `ask_user`, `delegate`.
+2. (#70) **Unified permission engine**: one policy (`allow` / `ask` / `deny` / `allow_session`, by path, command, network) translated per CLI:
    - Claude: `--permission-prompt-tool mcp__helm__approve` + `PreToolUse` hooks via `--settings`.
    - OpenCode: permission config (`opencodePermissions.ts`).
    - Codex: sandbox / approval modes.
    - agy: `--sandbox` only (coarse) until its headless extension points are known.
    Ship Claude first and the other CLIs later (phase 5).
-3. **Checkpoints and rewind**: a git worktree per session, a snapshot on a hidden ref before every turn that changes files, and a rewind that restores disk and conversation together (`--resume` at the right turn).
-4. **Supervisor outer loop**: post-turn verification (tests, lint, build). On failure, resume the same session with the errors, with a max retry count, a quota-aware budget and stall detection.
-5. **Permission engine for Codex, OpenCode and agy**.
-6. **Cross-agent delegation**: the `delegate` tool spawns `codex exec` / `agy -p` / `claude -p` headless in its own worktree, each on the user's own login, and returns only the summary to the caller.
-7. **Native loop (BYOK)**: a `ModelProvider` interface plus `AgentLoop` that reuse the event log and the `helm-mcp` tools. Each session gets a billing mode, so switching from subscription to API key is a setting, not a rewrite.
+3. (#71) **Checkpoints and rewind**: a git worktree per session, a snapshot on a hidden ref before every turn that changes files, and a rewind that restores disk and conversation together (`--resume` at the right turn).
+4. (#72) **Supervisor outer loop**: post-turn verification (tests, lint, build). On failure, resume the same session with the errors, with a max retry count, a quota-aware budget and stall detection.
+5. (#73) **Permission engine for Codex, OpenCode and agy**.
+6. (#74) **Cross-agent delegation**: the `delegate` tool spawns `codex exec` / `agy -p` / `claude -p` headless in its own worktree, each on the user's own login, and returns only the summary to the caller.
+7. (#75) **Native loop (BYOK)**: a `ModelProvider` interface plus `AgentLoop` that reuse the event log and the `helm-mcp` tools. Each session gets a billing mode, so switching from subscription to API key is a setting, not a rewrite.
 
 Phases 0–2 are infrastructure with no UI. Phases 3, 4 and 6 touch the desktop app, the TUI and the APK: agree on mockups and acceptance criteria before implementing them.
 
