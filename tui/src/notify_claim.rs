@@ -15,8 +15,13 @@ fn claim_dir() -> PathBuf {
     let base = std::env::var_os("XDG_RUNTIME_DIR")
         .map(PathBuf::from)
         .filter(|p| p.is_dir())
-        .unwrap_or_else(std::env::temp_dir);
-    base.join("helm-notify")
+        .map(|p| p.join("helm-notify"));
+    // Without XDG_RUNTIME_DIR, fall back to a per-user directory in the shared temp dir so
+    // another user cannot own it (or pre-create claims) and silence our notifications.
+    base.unwrap_or_else(|| {
+        let user = std::env::var("USER").unwrap_or_else(|_| "unknown".into());
+        std::env::temp_dir().join(format!("helm-notify-{}", sanitize(&user)))
+    })
 }
 
 fn sanitize(id: &str) -> String {
