@@ -1768,6 +1768,7 @@ fn draw_handoff_modal(frame: &mut Frame, m: &crate::handoff::HandoffModal) -> Re
             Constraint::Length(1),
             Constraint::Length(g.input_h as u16),
             Constraint::Length(1),
+            Constraint::Length(1),
         ])
         .split(inner);
 
@@ -1794,7 +1795,11 @@ fn draw_handoff_modal(frame: &mut Frame, m: &crate::handoff::HandoffModal) -> Re
             }
         })
         .collect();
-    frame.render_widget(Paragraph::new(lines), chunks[0]);
+    if m.list_open {
+        draw_handoff_model_list(frame, m, chunks[0]);
+    } else {
+        frame.render_widget(Paragraph::new(lines), chunks[0]);
+    }
 
     frame.render_widget(
         Paragraph::new(Span::styled(
@@ -1818,14 +1823,69 @@ fn draw_handoff_modal(frame: &mut Frame, m: &crate::handoff::HandoffModal) -> Re
         Paragraph::new(shown).style(Style::default().fg(theme::TEXT_PRIMARY)),
         chunks[2],
     );
-    frame.render_widget(
-        Paragraph::new(Span::styled(
-            "Enter send · Shift/Alt+Enter newline · PgUp/PgDn scroll · Esc back",
+    let mut model_row = vec![
+        Span::styled("Model: ", Style::default().fg(theme::TEXT_DIM)),
+        Span::styled(
+            format!("{} ▾", m.model_label),
+            Style::default()
+                .fg(theme::ACCENT)
+                .add_modifier(Modifier::BOLD),
+        ),
+    ];
+    if m.models_loading {
+        model_row.push(Span::styled(
+            "  Loading models…",
             Style::default().fg(theme::TEXT_DIM),
-        )),
-        chunks[3],
+        ));
+    } else if let Some(ref err) = m.models_error {
+        model_row.push(Span::styled(
+            format!("  Models error: {err} (using default)"),
+            Style::default().fg(theme::RED),
+        ));
+    }
+    frame.render_widget(Paragraph::new(Line::from(model_row)), chunks[3]);
+    let hint = if m.list_open {
+        "Type to filter · ↑/↓ select · Enter choose · Esc/Tab close list"
+    } else {
+        "Enter send · Tab model · Shift/Alt+Enter newline · PgUp/PgDn scroll · Esc back"
+    };
+    frame.render_widget(
+        Paragraph::new(Span::styled(hint, Style::default().fg(theme::TEXT_DIM))),
+        chunks[4],
     );
     area
+}
+
+/// Inline model list of the handoff modal: filter line + scrolling rows.
+fn draw_handoff_model_list(frame: &mut Frame, m: &crate::handoff::HandoffModal, area: Rect) {
+    let rows = m.model_rows();
+    let mut lines = vec![Line::from(vec![
+        Span::styled("Filter: ", Style::default().fg(theme::TEXT_DIM)),
+        Span::styled(
+            format!("{}▏", m.filter),
+            Style::default().fg(theme::TEXT_PRIMARY),
+        ),
+    ])];
+    if m.models_loading {
+        lines.push(Line::from(Span::styled(
+            "Loading models…",
+            Style::default().fg(theme::TEXT_DIM),
+        )));
+    }
+    let visible = (area.height as usize).saturating_sub(lines.len()).max(1);
+    let sel = m.selected.min(rows.len().saturating_sub(1));
+    let start = sel.saturating_sub(visible - 1);
+    for (i, (_, label)) in rows.iter().enumerate().skip(start).take(visible) {
+        let style = if i == sel {
+            Style::default()
+                .fg(theme::TEXT_PRIMARY)
+                .bg(theme::BG_SURFACE)
+        } else {
+            Style::default().fg(theme::TEXT_MUTED)
+        };
+        lines.push(Line::from(Span::styled(format!(" {label}"), style)));
+    }
+    frame.render_widget(Paragraph::new(lines), area);
 }
 
 fn draw_rewind_modal(frame: &mut Frame, m: &crate::app::RewindModal) -> Rect {
