@@ -18,7 +18,20 @@ export function QuestionCard({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [text, setText] = useState('');
+  const [selected, setSelected] = useState<string[]>([]);
   const busyRef = useRef(false);
+  const multi = request.multiSelect === true;
+
+  const toggle = (option: string) =>
+    setSelected((prev) => (prev.includes(option) ? prev.filter((o) => o !== option) : [...prev, option]));
+
+  const submit = () => {
+    if (!multi) return answer(text);
+    const labels = (request.options ?? []).filter((o) => selected.includes(o));
+    const other = text.trim();
+    return answer([...labels, ...(other ? [other] : [])].join(', '));
+  };
+  const canSend = multi ? selected.length > 0 || text.trim().length > 0 : text.trim().length > 0;
 
   const answer = async (value: string) => {
     const trimmed = value.trim();
@@ -61,10 +74,16 @@ export function QuestionCard({
             <button
               key={option}
               type="button"
-              onClick={() => void answer(option)}
+              onClick={() => (multi ? toggle(option) : void answer(option))}
               disabled={busy}
-              className="min-h-11 rounded-xl border border-white/[0.06] bg-white/[0.04] px-3 text-left text-sm font-medium text-[#f4f4f5] transition-colors hover:bg-white/[0.08] disabled:opacity-60"
+              {...(multi ? { 'aria-pressed': selected.includes(option) } : {})}
+              className={`min-h-11 rounded-xl border px-3 text-left text-sm font-medium text-[#f4f4f5] transition-colors disabled:opacity-60 ${
+                multi && selected.includes(option)
+                  ? 'border-white/30 bg-white/[0.14] hover:bg-white/[0.18]'
+                  : 'border-white/[0.06] bg-white/[0.04] hover:bg-white/[0.08]'
+              }`}
             >
+              {multi && <span aria-hidden="true" className="mr-2">{selected.includes(option) ? '✓' : '○'}</span>}
               {option}
             </button>
           ))}
@@ -74,7 +93,7 @@ export function QuestionCard({
         className="mt-3 flex gap-2"
         onSubmit={(e) => {
           e.preventDefault();
-          void answer(text);
+          void submit();
         }}
       >
         <input
@@ -89,7 +108,7 @@ export function QuestionCard({
         <button
           type="submit"
           aria-label="Send answer"
-          disabled={busy || !text.trim()}
+          disabled={busy || !canSend}
           className="min-h-11 shrink-0 rounded-xl border border-white/[0.06] bg-white/[0.04] px-4 text-sm font-medium text-[#f4f4f5] transition-colors hover:bg-white/[0.08] disabled:opacity-60"
         >
           Send

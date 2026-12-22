@@ -322,12 +322,13 @@ export class HelmMcpHost {
     const answers: Record<string, string> = {};
     for (const q of questions) {
       if (abort.signal.aborted) return;
-      const text = `${q.header ? `${q.header}: ` : ''}${q.question}${q.multiSelect ? ' (multiple choice allowed, comma-separated)' : ''}`;
+      const text = `${q.header ? `${q.header}: ` : ''}${q.question}`;
       const r = await this.ask(sessionId, 'question', {
         type: 'user_question',
         requestId: crypto.randomUUID(),
         question: text,
         ...(q.options.length > 0 ? { options: q.options } : {}),
+        ...(q.multiSelect ? { multiSelect: true } : {}),
       }, abort.signal);
       if (r.outcome !== 'answered') {
         reply('deny', `User did not answer the question (${r.outcome})`);
