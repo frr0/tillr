@@ -23,6 +23,7 @@ import type {
   HandoffConfig,
   HandoffConfigResponse,
   HandoffRequest,
+  HandoffResponse,
   HealthResponse,
   ProjectInfo,
   ProviderKeysResponse,
@@ -1108,13 +1109,26 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
       return reply.code(400).send({ error: 'Invalid note' });
     }
     try {
-      sessionManager.getSupervisorContext(id);
-      return reply.code(200).send(await handoffManager.handoff(id, body));
+      const info = sessionManager.getHandoffInfo(id);
+      const agent = body.agent ?? info.agent;
+      if (body.billingMode !== undefined && agent !== 'native') {
+        return reply.code(400).send({ error: 'Invalid billingMode (native agent only: api-key | local)' });
+      }
+      if (body.model !== undefined && !(await modelService.isAvailable(agent, body.model))) {
+        return reply.code(400).send({ error: `Model not available for ${agent}` });
+      }
+      // Presets set an effort regardless of the model: fall back to its default when unsupported.
+      const dropEffort =
+        body.model !== undefined &&
+        body.effort !== undefined &&
+        !(await modelService.supportsEffort(agent, body.model, body.effort));
+      handoffManager.start(id, { ...body, ...(dropEffort ? { effort: undefined } : {}) });
+      return reply.code(202).send({ status: 'started' } satisfies HandoffResponse);
     } catch (err) {
       if (err instanceof SessionNotFoundError) return reply.code(404).send({ error: err.message });
+      if (err instanceof ModelsUnavailableError) return reply.code(503).send({ error: err.message });
       if (err instanceof HandoffConflictError) return reply.code(409).send({ error: err.message });
-      if (err instanceof SessionBusyError) return reply.code(409).send({ error: err.message });
-      return reply.code(500).send({ error: (err as Error).message });
+      throw err;
     }
   });
 

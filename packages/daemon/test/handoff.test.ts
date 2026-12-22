@@ -6,7 +6,7 @@ import type { CreateSessionRequest, StreamEventPayload } from '@helm/shared';
 import type { SessionEventContext, SessionManager } from '../src/sessions/sessionManager.js';
 import { SessionNotFoundError } from '../src/sessions/sessionManager.js';
 import { buildServer } from '../src/server.js';
-import { HANDOFF_NOTE_PROMPT, HandoffConflictError, HandoffManager, noteTitle } from '../src/handoff.js';
+import { HANDOFF_NOTE_PROMPT, HandoffConflictError, HandoffManager, noteTitle, sanitizeProjectName } from '../src/handoff.js';
 
 type Hook = (ctx: SessionEventContext, event: StreamEventPayload) => void;
 
@@ -25,6 +25,10 @@ class FakeManager {
   addEventHook(h: Hook) { this.hooks.add(h); return () => this.hooks.delete(h); }
   addSessionRemovedHook(h: (id: string) => void) { this.removed.add(h); return () => this.removed.delete(h); }
   emitSessionEvent(id: string, event: StreamEventPayload) { this.events.push({ id, event }); }
+  removedQueue: string[] = [];
+  removeResult = true;
+  info = { agent: 'claude' as const, cwd: '/x/proj', projectCwd: '/x/proj', model: 'opus', effort: 'high' as const };
+  removeQueuedMessage(_id: string, qid: string) { this.removedQueue.push(qid); return { removed: this.removeResult }; }
   enqueueMessage(_id: string, text: string, _i?: undefined, source?: string) {
     this.enqueued.push({ text, source });
     if (this.autoAnswer && source === 'handoff') {
@@ -34,6 +38,7 @@ class FakeManager {
         this.fire({ type: 'turn_complete' });
       });
     }
+    return { queued: true, item: { id: 'q1' } };
   }
   sendMessage(id: string, text: string) { this.sent.push({ id, text }); }
   async createSession(req: CreateSessionRequest) {
@@ -42,7 +47,7 @@ class FakeManager {
   }
   getHandoffInfo(id: string) {
     if (id !== 's1') throw new SessionNotFoundError(id);
-    return { agent: 'claude' as const, cwd: '/x/proj', projectCwd: '/x/proj', model: 'opus', effort: 'high' as const };
+    return this.info;
   }
   fire(event: StreamEventPayload) {
     const ctx = { ...this.ctx, lastAssistantText: this.lastText };
@@ -103,10 +108,21 @@ describe('HandoffManager thresholds', () => {
     await flush();
     expect(f.manager.created).toHaveLength(1);
     expect(f.manager.kinds()).toEqual(['handoff_completed']);
-    // State resets after a handoff: a new threshold crossing is handled again.
+    // A handed-off session never suggests or hands off again.
     f.manager.fire(complete(80));
+    f.manager.fire(complete(90));
     await flush();
-    expect(f.manager.created).toHaveLength(2);
+    expect(f.manager.created).toHaveLength(1);
+    expect(f.manager.kinds()).toEqual(['handoff_completed']);
+  });
+
+  it('does not suggest again after an ask-mode handoff', async () => {
+    const f = await setup();
+    f.manager.fire(complete(80));
+    await f.hm.handoff('s1', { note: 'n' });
+    f.manager.events.length = 0;
+    f.manager.fire(complete(90));
+    expect(f.manager.events).toEqual([]);
   });
 });
 
@@ -182,12 +198,54 @@ describe('HandoffManager.handoff', () => {
     await expect(f.hm.handoff('s1', { note: 'n' })).resolves.toBeDefined();
   });
 
+  it('removes the queued note prompt on timeout', async () => {
+    const f = await setup(undefined, 20);
+    f.manager.autoAnswer = false;
+    await expect(f.hm.handoff('s1', {})).rejects.toThrow(/Timed out/);
+    expect(f.manager.removedQueue).toEqual(['q1']);
+    // Nothing left to swallow: the next ordinary turn is handled normally.
+    f.manager.fire(complete(90));
+    expect(f.manager.kinds()).toEqual(['handoff_failed', 'handoff_suggested']);
+  });
+
+  it('swallows a late note turn after timeout', async () => {
+    const f = await setup(undefined, 20);
+    f.manager.autoAnswer = false;
+    f.manager.removeResult = false;
+    await expect(f.hm.handoff('s1', {})).rejects.toThrow(/Timed out/);
+    f.manager.fire({ type: 'user_message', text: 'x', source: 'handoff' });
+    f.manager.lastText = 'late note';
+    f.manager.fire(complete(95));
+    expect(f.manager.kinds()).toEqual(['handoff_failed']);
+    f.manager.fire(complete(95));
+    expect(f.manager.kinds()).toEqual(['handoff_failed', 'handoff_suggested']);
+  });
+
+  it('creates the new session in the main project folder for worktree sessions', async () => {
+    const f = await setup();
+    f.manager.info = { ...f.manager.info, cwd: '/wt/abc', projectCwd: '/x/proj' };
+    const res = await f.hm.handoff('s1', { note: '# n' });
+    expect(f.manager.created[0].cwd).toBe('/x/proj');
+    expect(res.notePath).toContain(path.join('Progetti', 'proj'));
+  });
+
   it('forgets state when the session is removed', async () => {
     const f = await setup();
     await f.hm.recordNote('s1', 'n');
     for (const h of f.manager.removed) h('s1');
     await f.hm.handoff('s1', {});
     expect(f.manager.enqueued).toHaveLength(1);
+  });
+});
+
+describe('sanitizeProjectName', () => {
+  it('never yields traversal or empty names', () => {
+    expect(sanitizeProjectName('..')).toBe('project');
+    expect(sanitizeProjectName('.')).toBe('project');
+    expect(sanitizeProjectName('')).toBe('project');
+    expect(sanitizeProjectName('   ')).toBe('project');
+    expect(sanitizeProjectName('a/b')).toBe('a_b');
+    expect(sanitizeProjectName('.hidden')).toBe('hidden');
   });
 });
 
@@ -205,8 +263,8 @@ describe('handoff REST', () => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'helm-handoff-rest-'));
     dirs.push(dir);
     const config: Parameters<typeof buildServer>[0]['config'] = { host: '127.0.0.1', port: 0, authToken: token, projectsRoot: dir, obsidianVaultPath: path.join(dir, 'vault') };
-    const sessionManager = { getSupervisorContext: (id: string) => { if (id !== 's1') throw new SessionNotFoundError(id); return {}; }, shutdownAll: () => undefined, addEventHook: () => () => undefined, addSessionRemovedHook: () => () => undefined } as unknown as SessionManager;
-    const app = buildServer({ config, configPath: path.join(dir, 'config.json'), sessionManager, handoffManager });
+    const sessionManager = { getSupervisorContext: (id: string) => { if (id !== 's1') throw new SessionNotFoundError(id); return {}; }, shutdownAll: () => undefined, getHandoffInfo: (id: string) => { if (id !== 's1') throw new SessionNotFoundError(id); return { agent: 'claude', cwd: '/x', projectCwd: '/x' }; }, addEventHook: () => () => undefined, addSessionRemovedHook: () => () => undefined } as unknown as SessionManager;
+    const app = buildServer({ config, configPath: path.join(dir, 'config.json'), sessionManager, handoffManager, modelService: { isAvailable: async () => true, supportsEffort: async () => true, invalidate: () => undefined } as never });
     await app.ready();
     return { app, dir, config };
   }
@@ -236,17 +294,28 @@ describe('handoff REST', () => {
       getConfig: () => ({ mode: 'ask', thresholdPct: 60 }),
       getVaultPath: () => '/v',
       dispose: () => undefined,
-      handoff: async () => { if (mode === 'busy') throw new HandoffConflictError(); return { sessionId: 'n', notePath: '/v/handoff.md' }; },
+      start: () => { if (mode === 'busy') throw new HandoffConflictError(); },
     } as unknown as HandoffManager;
     const { app } = await build(stub);
     const post = (id: string, payload: unknown = {}) => app.inject({ method: 'POST', url: `/api/sessions/${id}/handoff`, headers, payload: payload as object });
     const ok = await post('s1', { agent: 'codex' });
-    expect(ok.statusCode).toBe(200);
-    expect(ok.json()).toEqual({ sessionId: 'n', notePath: '/v/handoff.md' });
+    expect(ok.statusCode).toBe(202);
+    expect(ok.json()).toEqual({ status: 'started' });
     expect((await post('nope')).statusCode).toBe(404);
     expect((await post('s1', { agent: 'bogus' })).statusCode).toBe(400);
+    expect((await post('s1', { billingMode: 'local' })).statusCode).toBe(400);
     mode = 'busy';
     expect((await post('s1')).statusCode).toBe(409);
+    await app.close();
+  });
+
+  it('POST handoff returns 202 and later emits handoff_completed', async () => {
+    const f = await setup();
+    const { app } = await build(f.hm);
+    const res = await app.inject({ method: 'POST', url: '/api/sessions/s1/handoff', headers, payload: { note: '# hi' } });
+    expect(res.statusCode).toBe(202);
+    await flush();
+    expect(f.manager.kinds()).toEqual(['handoff_completed']);
     await app.close();
   });
 });

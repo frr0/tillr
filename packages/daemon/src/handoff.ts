@@ -8,7 +8,6 @@ import type {
   EffortLevel,
   HandoffConfig,
   HandoffRequest,
-  HandoffResponse,
   NativeBillingMode,
   StreamEventPayload,
 } from '@helm/shared';
@@ -19,6 +18,11 @@ export const HANDOFF_NOTE_PROMPT =
   "Write a handoff note of at most 25 lines for a fresh session continuing this work: goal, current state, decisions taken, open points, next step, files touched. Plain Markdown, start with a one-line '# <title>' heading, no code.";
 
 const NOTE_TIMEOUT_MS = 5 * 60_000;
+
+export interface HandoffResult {
+  sessionId: string;
+  notePath: string;
+}
 
 export class HandoffConflictError extends Error {
   constructor(message = 'A handoff is already in progress for this session') {
@@ -41,6 +45,7 @@ export interface HandoffManagerSessions {
   addSessionRemovedHook?(hook: (sessionId: string) => void): () => void;
   emitSessionEvent(sessionId: string, event: StreamEventPayload): void;
   enqueueMessage(sessionId: string, text: string, images?: undefined, source?: 'user' | 'supervisor' | 'handoff'): unknown;
+  removeQueuedMessage(sessionId: string, queueId: string): { removed: boolean };
   sendMessage(sessionId: string, text: string, images?: undefined, source?: 'user' | 'supervisor' | 'handoff'): void;
   createSession(req: CreateSessionRequest): Promise<CreateSessionResponse>;
   getHandoffInfo(sessionId: string): HandoffSessionInfo;
@@ -67,6 +72,10 @@ interface SessionState {
   pendingNote?: string;
   waiter?: NoteWaiter;
   inProgress: boolean;
+  /** A handoff completed: never suggest or start another one for this session. */
+  handedOff: boolean;
+  /** A note turn outlived its timeout: `expected` = not started yet, `active` = running. Swallowed when it completes. */
+  lateNoteTurn?: 'expected' | 'active';
 }
 
 export function resolveVaultPath(config: Pick<DaemonConfig, 'obsidianVaultPath'>, homeDir = os.homedir()): string {
@@ -117,7 +126,7 @@ export class HandoffManager {
   private state(sessionId: string): SessionState {
     let state = this.states.get(sessionId);
     if (!state) {
-      state = { suggested: false, suggestedNote: false, inProgress: false };
+      state = { suggested: false, suggestedNote: false, inProgress: false, handedOff: false };
       this.states.set(sessionId, state);
     }
     return state;
@@ -139,15 +148,27 @@ export class HandoffManager {
   }
 
   private onEvent(ctx: SessionEventContext, event: StreamEventPayload): void {
-    const state = this.state(ctx.sessionId);
+    let state = this.states.get(ctx.sessionId);
+    if (!state) {
+      // Only a turn_complete can start anything; never create state for other events.
+      if (event.type !== 'turn_complete') return;
+      state = this.state(ctx.sessionId);
+    }
     const waiter = state.waiter;
+    if (!waiter && state.lateNoteTurn) {
+      if (event.type === 'user_message' && event.source === 'handoff') state.lateNoteTurn = 'active';
+      else if (state.lateNoteTurn === 'active' && (event.type === 'turn_complete' || event.type === 'turn_interrupted')) {
+        state.lateNoteTurn = undefined;
+        return;
+      }
+    }
     if (waiter) {
       if (event.type === 'user_message' && event.source === 'handoff') waiter.started = true;
       else if (waiter.started && event.type === 'turn_complete') waiter.resolve(ctx.lastAssistantText);
       else if (waiter.started && event.type === 'turn_interrupted') waiter.reject(new Error('Note turn was interrupted'));
       return;
     }
-    if (event.type !== 'turn_complete' || ctx.rewinding || state.inProgress) return;
+    if (event.type !== 'turn_complete' || ctx.rewinding || state.inProgress || state.handedOff) return;
     const config = this.getConfig();
     if (config.mode === 'off') return;
     if (state.pendingNote !== undefined) {
@@ -169,6 +190,7 @@ export class HandoffManager {
 
   private runAuto(sessionId: string, opts: HandoffRequest): void {
     this.handoff(sessionId, opts).catch((err) => {
+      if (err instanceof HandoffConflictError) return;
       console.warn(`[handoff] ${sessionId}: auto handoff failed:`, (err as Error).message);
     });
   }
@@ -176,8 +198,19 @@ export class HandoffManager {
   private awaitNote(sessionId: string, state: SessionState): Promise<string> {
     return new Promise<string>((resolve, reject) => {
       const timeoutMs = this.options.noteTimeoutMs ?? NOTE_TIMEOUT_MS;
+      let queueId: string | undefined;
       const timer = setTimeout(() => {
+        const started = state.waiter?.started ?? false;
         state.waiter = undefined;
+        let removed = false;
+        if (!started && queueId) {
+          try {
+            removed = this.options.manager.removeQueuedMessage(sessionId, queueId).removed;
+          } catch {
+            removed = false;
+          }
+        }
+        if (!removed) state.lateNoteTurn = started ? 'active' : 'expected';
         reject(new Error('Timed out waiting for the handoff note'));
       }, timeoutMs);
       timer.unref?.();
@@ -195,18 +228,38 @@ export class HandoffManager {
         },
       };
       try {
-        this.options.manager.enqueueMessage(sessionId, HANDOFF_NOTE_PROMPT, undefined, 'handoff');
+        const res = this.options.manager.enqueueMessage(sessionId, HANDOFF_NOTE_PROMPT, undefined, 'handoff') as
+          | { queued?: boolean; item?: { id: string } }
+          | undefined;
+        queueId = res?.queued ? res.item?.id : undefined;
       } catch (err) {
         state.waiter.reject(err as Error);
       }
     });
   }
 
-  async handoff(sessionId: string, opts: HandoffRequest = {}): Promise<HandoffResponse> {
+  /** Validates synchronously (unknown session, conflict) then runs the handoff in the background. */
+  start(sessionId: string, opts: HandoffRequest = {}): void {
+    const { info, state } = this.begin(sessionId);
+    this.execute(sessionId, info, state, opts).catch((err) => {
+      console.warn(`[handoff] ${sessionId}: handoff failed:`, (err as Error).message);
+    });
+  }
+
+  async handoff(sessionId: string, opts: HandoffRequest = {}): Promise<HandoffResult> {
+    const { info, state } = this.begin(sessionId);
+    return this.execute(sessionId, info, state, opts);
+  }
+
+  private begin(sessionId: string): { info: HandoffSessionInfo; state: SessionState } {
     const info = this.options.manager.getHandoffInfo(sessionId);
     const state = this.state(sessionId);
     if (state.inProgress) throw new HandoffConflictError();
     state.inProgress = true;
+    return { info, state };
+  }
+
+  private async execute(sessionId: string, info: HandoffSessionInfo, state: SessionState, opts: HandoffRequest): Promise<HandoffResult> {
     try {
       let note = (opts.note ?? state.pendingNote)?.trim();
       if (!note) {
@@ -219,7 +272,7 @@ export class HandoffManager {
       const billingMode = opts.billingMode ?? (agent === 'native' ? info.billingMode : undefined);
       const created = await this.options.manager.createSession({
         agent,
-        cwd: info.cwd,
+        cwd: info.projectCwd || info.cwd,
         handoffFromSessionId: sessionId,
         ...((opts.model ?? (sameAgent ? info.model : undefined)) ? { model: opts.model ?? info.model } : {}),
         ...((opts.effort ?? (sameAgent ? info.effort : undefined)) ? { effort: opts.effort ?? info.effort } : {}),
@@ -230,8 +283,7 @@ export class HandoffManager {
         `${note}\n\n---\nContinue from here. (Handoff from a previous Helm session; full note saved at ${notePath}.)`,
       );
       state.pendingNote = undefined;
-      state.suggested = false;
-      state.suggestedNote = false;
+      state.handedOff = true;
       this.options.manager.emitSessionEvent(sessionId, { type: 'handoff_completed', newSessionId: created.sessionId, notePath });
       return { sessionId: created.sessionId, notePath };
     } catch (err) {

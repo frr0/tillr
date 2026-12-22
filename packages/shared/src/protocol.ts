@@ -347,9 +347,9 @@ export interface HandoffRequest {
   note?: string;
 }
 
+/** The handoff runs in the background; the result arrives as `handoff_completed` / `handoff_failed` on the session. */
 export interface HandoffResponse {
-  sessionId: string;
-  notePath: string;
+  status: 'started';
 }
 
 export interface CheckpointListItem {
