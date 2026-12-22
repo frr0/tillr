@@ -189,6 +189,16 @@ struct ChatView<'a> {
     checkpoints: &'a std::collections::HashMap<String, u64>,
 }
 
+/// Longest input preview shown on a collapsed tool row; keeps the row short.
+const TOOL_PREVIEW_MAX: usize = 40;
+
+/// Columns available for a collapsed tool row's input preview: whatever is left
+/// after the `used` prefix, with room for the " …" marker, capped well before
+/// the right edge.
+fn tool_preview_budget(width: usize, used: usize) -> usize {
+    width.saturating_sub(used + 4).min(TOOL_PREVIEW_MAX)
+}
+
 /// Renders one tool-call row (plus its expanded body) for tool `i` of message `msg_id`.
 fn render_tool_item(
     lines: &mut Vec<Line<'static>>,
@@ -220,8 +230,9 @@ fn render_tool_item(
         ),
     ];
     let used = text_width(&spans) + 2;
-    if let Some(preview) = summarize_tool_input(&tool.input, width.saturating_sub(used))
-        && width.saturating_sub(used) >= 6
+    let budget = tool_preview_budget(width, used);
+    if budget >= 6
+        && let Some(preview) = summarize_tool_input(&tool.input, budget)
     {
         spans.push(Span::styled(
             format!("  {preview}"),
@@ -613,11 +624,11 @@ fn empty_wordmark_lines(width: usize, height: usize) -> Vec<Line<'static>> {
     const ROWS: [&str; EMPTY_WORDMARK_HEIGHT] = [
         "██      ██            ██            ",
         "██      ██            ██            ",
-        "██      ██   ██████   ██  ██████████",
+        "██      ██  ████████  ██  ██████████",
         "", // crossbar row, built below
         "██      ██  ████████  ██  ██  ██  ██",
         "██      ██  ██        ██  ██  ██  ██",
-        "██      ██   ██████   ██  ██  ██  ██",
+        "██      ██  ████████  ██  ██  ██  ██",
     ];
 
     let mut lines = vec![Line::from(""); top_pad];
@@ -2541,6 +2552,21 @@ mod tests {
     }
 
     #[test]
+    fn empty_chat_wordmark_e_has_square_corners() {
+        let text: Vec<String> = empty_wordmark_lines(36, 7)
+            .iter()
+            .map(|l| l.spans.iter().map(|s| s.content.as_ref()).collect())
+            .collect();
+        // The "e" occupies columns 12..20; top, crossbar and bottom rows are full.
+        let e = |i: usize| text[i].chars().skip(12).take(8).collect::<String>();
+        assert_eq!(e(2), "████████");
+        assert_eq!(e(3), "██    ██");
+        assert_eq!(e(4), "████████");
+        assert_eq!(e(5), "██      ");
+        assert_eq!(e(6), "████████");
+    }
+
+    #[test]
     fn empty_chat_wordmark_falls_back_on_small_terminal() {
         let lines = empty_wordmark_lines(16, 3);
         let mut term = Terminal::new(TestBackend::new(16, 3)).unwrap();
@@ -2798,6 +2824,44 @@ mod tests {
         (0..h)
             .map(|y| row(&buf, y).trim_end().to_string())
             .collect()
+    }
+
+    #[test]
+    fn tool_preview_budget_is_capped_well_before_right_edge() {
+        assert_eq!(tool_preview_budget(200, 10), TOOL_PREVIEW_MAX);
+        assert_eq!(tool_preview_budget(30, 10), 16);
+        assert_eq!(tool_preview_budget(10, 10), 0);
+    }
+
+    #[test]
+    fn collapsed_tool_row_is_one_short_line_for_long_input() {
+        let mut msg = assistant_with_tools();
+        msg.thinking = None;
+        let long = format!("cargo test {}", "very-long-argument ".repeat(20));
+        msg.tool_calls.as_mut().unwrap()[2].input = json!({ "command": long });
+        let msgs = vec![msg];
+        let toggled = HashSet::new();
+        let view = ChatView {
+            messages: &msgs,
+            width: 120,
+            show_all: false,
+            toggled: &toggled,
+            cursor: None,
+            running: false,
+            spinner: 0,
+            checkpoints: &std::collections::HashMap::new(),
+        };
+        let (lines, _) = build_chat_lines(&view);
+        let row_text: Vec<String> = lines
+            .iter()
+            .map(|l| l.spans.iter().map(|s| s.content.as_ref()).collect())
+            .collect();
+        let bash = row_text
+            .iter()
+            .find(|t| t.contains("✗ Bash"))
+            .expect("bash row");
+        assert!(bash.chars().count() <= 60, "too long: {bash:?}");
+        assert!(bash.contains('…'));
     }
 
     #[test]
