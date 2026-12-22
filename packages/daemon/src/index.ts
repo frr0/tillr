@@ -1,5 +1,6 @@
 import { formatPairingUri } from '@helm/shared';
 import { defaultGeneralDir, loadOrCreateConfigWithStatus } from './config.js';
+import { migrateLegacyConfigDir } from './legacy.js';
 import { ensureGeneralDir } from './projects.js';
 import { AgyAdapter } from './adapters/agyAdapter.js';
 import { ClaudeAdapter } from './adapters/claudeAdapter.js';
@@ -21,6 +22,7 @@ import { SystemMonitor } from './systemMonitor.js';
 import { buildServer } from './server.js';
 
 async function main() {
+  migrateLegacyConfigDir();
   const { config, created, configPath } = await loadOrCreateConfigWithStatus();
   try {
     config.generalDir = await ensureGeneralDir(config.generalDir ?? defaultGeneralDir());

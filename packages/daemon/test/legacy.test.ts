@@ -2,12 +2,23 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { helmConfigDir, helmDataDir, helmEnv, remapLegacyDataPath } from '../src/legacy.js';
+import { loadOrCreateConfigWithStatus, defaultConfigPath, defaultGeneralDir } from '../src/config.js';
+import { defaultWorktreesRoot } from '../src/checkpoints.js';
+import {
+  helmConfigDir,
+  helmDataDir,
+  helmEnv,
+  helmWorktreesDir,
+  migrateLegacyConfigDir,
+} from '../src/legacy.js';
 
 describe('legacy shellgui compatibility', () => {
   let home: string;
+  const legacyCfg = () => path.join(home, '.config', 'shellgui');
+  const newCfg = () => path.join(home, '.config', 'helm');
   beforeEach(() => {
     home = fs.mkdtempSync(path.join(os.tmpdir(), 'helm-legacy-'));
+    vi.spyOn(os, 'homedir').mockReturnValue(home);
   });
   afterEach(() => {
     fs.rmSync(home, { recursive: true, force: true });
@@ -20,40 +31,59 @@ describe('legacy shellgui compatibility', () => {
     expect(helmEnv('X', {})).toBeUndefined();
   });
 
-  it('moves the legacy config dir to the new one once', () => {
-    const legacy = path.join(home, '.config', 'shellgui');
-    fs.mkdirSync(legacy, { recursive: true });
-    fs.writeFileSync(path.join(legacy, 'config.json'), '{"a":1}');
-    const dir = helmConfigDir(home);
-    expect(dir).toBe(path.join(home, '.config', 'helm'));
-    expect(fs.readFileSync(path.join(dir, 'config.json'), 'utf8')).toBe('{"a":1}');
-    expect(fs.existsSync(legacy)).toBe(false);
+  it('loadConfig and default path helpers never move or create directories', async () => {
+    fs.mkdirSync(path.join(legacyCfg(), 'worktrees'), { recursive: true });
+    fs.mkdirSync(path.join(home, '.local', 'share', 'shellgui', 'General'), { recursive: true });
+    fs.writeFileSync(path.join(legacyCfg(), 'config.json'), '{"x":1}');
+    const snapshot = () => fs.readdirSync(path.join(home, '.config')).sort().join(',');
+    const before = snapshot();
+    defaultConfigPath();
+    defaultGeneralDir();
+    defaultWorktreesRoot();
+    helmConfigDir();
+    // Legacy config is invalid -> a fresh one is written, but into the fallback (legacy) dir only.
+    await loadOrCreateConfigWithStatus();
+    expect(snapshot()).toBe(before);
+    expect(fs.existsSync(newCfg())).toBe(false);
+    expect(fs.existsSync(path.join(home, '.local', 'share', 'helm'))).toBe(false);
   });
 
-  it('keeps the new dir when both exist and does not create anything when neither does', () => {
-    expect(helmConfigDir(home)).toBe(path.join(home, '.config', 'helm'));
-    expect(fs.existsSync(path.join(home, '.config', 'helm'))).toBe(false);
-    fs.mkdirSync(path.join(home, '.config', 'helm'), { recursive: true });
-    fs.mkdirSync(path.join(home, '.config', 'shellgui'), { recursive: true });
-    expect(helmConfigDir(home)).toBe(path.join(home, '.config', 'helm'));
-    expect(fs.existsSync(path.join(home, '.config', 'shellgui'))).toBe(true);
+  it('migration moves legacy entries into a missing new dir, except worktrees', () => {
+    fs.mkdirSync(path.join(legacyCfg(), 'worktrees'), { recursive: true });
+    fs.writeFileSync(path.join(legacyCfg(), 'config.json'), '{"a":1}');
+    const res = migrateLegacyConfigDir(home);
+    expect(res.moved).toEqual(['config.json']);
+    expect(fs.readFileSync(path.join(newCfg(), 'config.json'), 'utf8')).toBe('{"a":1}');
+    expect(fs.existsSync(path.join(legacyCfg(), 'worktrees'))).toBe(true);
+    expect(fs.existsSync(path.join(newCfg(), 'worktrees'))).toBe(false);
   });
 
-  it('falls back to the legacy path when the rename fails', () => {
-    const legacy = path.join(home, '.local', 'share', 'shellgui');
-    fs.mkdirSync(legacy, { recursive: true });
-    vi.spyOn(console, 'warn').mockImplementation(() => {});
-    vi.spyOn(fs, 'renameSync').mockImplementation(() => {
-      throw new Error('EXDEV');
-    });
-    expect(helmDataDir(home)).toBe(legacy);
+  it('with both dirs present, moves missing entries and warns about conflicts', () => {
+    fs.mkdirSync(legacyCfg(), { recursive: true });
+    fs.mkdirSync(newCfg(), { recursive: true });
+    fs.writeFileSync(path.join(legacyCfg(), 'config.json'), 'old');
+    fs.writeFileSync(path.join(newCfg(), 'config.json'), 'new');
+    fs.writeFileSync(path.join(legacyCfg(), 'pins.json'), 'pins');
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const res = migrateLegacyConfigDir(home);
+    expect(res.moved).toEqual(['pins.json']);
+    expect(res.leftBehind).toEqual(['config.json']);
+    expect(fs.readFileSync(path.join(newCfg(), 'config.json'), 'utf8')).toBe('new');
+    expect(fs.readFileSync(path.join(legacyCfg(), 'config.json'), 'utf8')).toBe('old');
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('config.json'));
   });
 
-  it('remaps stored legacy data paths only once the legacy dir is gone', () => {
-    const legacyGeneral = path.join(home, '.local', 'share', 'shellgui', 'General');
-    expect(remapLegacyDataPath(legacyGeneral, home)).toBe(path.join(home, '.local', 'share', 'helm', 'General'));
-    fs.mkdirSync(legacyGeneral, { recursive: true });
-    expect(remapLegacyDataPath(legacyGeneral, home)).toBe(legacyGeneral);
-    expect(remapLegacyDataPath('/other/path', home)).toBe('/other/path');
+  it('is a no-op without a legacy dir', () => {
+    expect(migrateLegacyConfigDir(home)).toEqual({ moved: [], leftBehind: [] });
+    expect(fs.existsSync(newCfg())).toBe(false);
+  });
+
+  it('worktrees and data dir resolve to the legacy location when it exists', () => {
+    expect(helmWorktreesDir(home)).toBe(path.join(newCfg(), 'worktrees'));
+    expect(helmDataDir(home)).toBe(path.join(home, '.local', 'share', 'helm'));
+    fs.mkdirSync(path.join(legacyCfg(), 'worktrees'), { recursive: true });
+    fs.mkdirSync(path.join(home, '.local', 'share', 'shellgui'), { recursive: true });
+    expect(helmWorktreesDir(home)).toBe(path.join(legacyCfg(), 'worktrees'));
+    expect(helmDataDir(home)).toBe(path.join(home, '.local', 'share', 'shellgui'));
   });
 });

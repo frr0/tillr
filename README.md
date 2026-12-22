@@ -24,7 +24,7 @@ systemctl --user daemon-reload
 systemctl --user enable --now helm-daemon
 ```
 
-**Migrating from `shellgui-daemon.service`:** disable the old unit first (`systemctl --user disable --now shellgui-daemon`), then install and enable `helm-daemon` as above. The daemon moves `~/.config/shellgui` and `~/.local/share/shellgui` to `~/.config/helm` and `~/.local/share/helm` automatically on first start. Legacy `SHELLGUI_*` environment variables and `shellgui://` pairing URIs are still accepted.
+**Migrating from `shellgui-daemon.service`:** stop and disable the old unit first (`systemctl --user disable --now shellgui-daemon`), then install and enable `helm-daemon` as above. On start the daemon moves the contents of `~/.config/shellgui` into `~/.config/helm` (entries already present in the new dir are left behind with a warning). `~/.config/shellgui/worktrees` and `~/.local/share/shellgui` (the General folder) stay where they are, because session history and git worktrees are keyed by path. Legacy `SHELLGUI_*` environment variables and `shellgui://` pairing URIs are still accepted.
 
 ## 2. Build & Install the Android APK
 

@@ -6,7 +6,7 @@ import path from 'node:path';
 import type { AgentType, NativeBillingMode, PermissionPolicy } from '@helm/shared';
 import { DEFAULT_PERMISSION_POLICY, NATIVE_BILLING_MODES } from '@helm/shared';
 import { isAgentType } from './agents.js';
-import { helmConfigDir, helmDataDir, helmEnv, remapLegacyDataPath } from './legacy.js';
+import { helmConfigDir, helmDataDir, helmEnv } from './legacy.js';
 
 export interface DaemonConfig {
   host: string;
@@ -205,7 +205,7 @@ export async function loadOrCreateConfigWithStatus(
           authToken: parsed.authToken,
           projectsRoot: parsed.projectsRoot,
           ...(typeof parsed.generalDir === 'string' && parsed.generalDir.trim()
-            ? { generalDir: remapLegacyDataPath(parsed.generalDir) }
+            ? { generalDir: parsed.generalDir }
             : {}),
           ...readObsidianConfigOverrides(parsed),
           ...(providerKeys ? { providerKeys } : {}),

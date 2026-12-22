@@ -3,7 +3,7 @@ import { promisify } from 'node:util';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { helmConfigDir } from './legacy.js';
+import { helmWorktreesDir } from './legacy.js';
 import { isAgentType } from './agents.js';
 
 const execFile = promisify(execFileCallback);
@@ -31,7 +31,7 @@ export interface RestoreResult {
 }
 
 export function defaultWorktreesRoot(): string {
-  return path.join(helmConfigDir(), 'worktrees');
+  return helmWorktreesDir();
 }
 
 export class UnbornGitRepositoryError extends Error {
