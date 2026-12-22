@@ -246,6 +246,10 @@ impl Vim {
             }
             'p' | 'P' => {
                 if let Some(reg) = self.register.clone() {
+                    if ch.is_empty() {
+                        ch = reg.chars().collect();
+                        return (s(&ch), 0);
+                    }
                     if key == 'p' {
                         let e = line_end(&ch, cur);
                         let ins: Vec<char> = std::iter::once('\n').chain(reg.chars()).collect();
@@ -377,6 +381,8 @@ mod tests {
             ("two\none".into(), 4, Mode::Normal)
         );
         assert_eq!(run("one", 0, "p").0, "one");
+        assert_eq!(run("one", 0, "ddp"), ("one".into(), 0, Mode::Normal));
+        assert_eq!(run("one", 0, "ddP").0, "one");
     }
 
     #[test]

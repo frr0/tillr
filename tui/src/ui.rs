@@ -1061,6 +1061,8 @@ fn build_statusline_parts(info: &StatusInfo, width: usize) -> (Line<'static>, (u
 fn draw_statusline(frame: &mut Frame, app: &App, area: Rect) -> (Rect, Rect) {
     let mode_badge = if !app.mouse_captured {
         Some((" SELECT ", theme::AMBER_SOFT))
+    } else if app.composer_insert_active() {
+        Some((" mouse: select ", theme::AMBER_SOFT))
     } else {
         None
     };

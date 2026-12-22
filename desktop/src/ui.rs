@@ -3181,8 +3181,13 @@ fn composer_normal_input(ctx: &egui::Context, app: &mut HelmApp, id: egui::Id) {
                 chars.push_str(t);
                 false
             }
+            egui::Event::Paste(_) | egui::Event::Cut | egui::Event::Ime(_) => false,
             egui::Event::Key {
-                key: Key::Backspace | Key::Delete | Key::Enter,
+                key: Key::Backspace | Key::Delete,
+                ..
+            } => false,
+            egui::Event::Key {
+                key: Key::Enter,
                 modifiers,
                 ..
             } => modifiers.command || modifiers.ctrl || modifiers.alt,
@@ -3598,6 +3603,27 @@ fn draw_composer(app: &mut HelmApp, ui: &mut Ui) {
                                         // - Shift+Enter or Alt+Enter inserts newline
                                         // Slash-command autocomplete (keys are consumed before the
                                         // text edit and the send logic see them).
+                                        if !has_focus {
+                                            app.composer_vim.enter_insert();
+                                        }
+                                        if has_focus && app.composer_vim.is_normal() {
+                                            composer_normal_input(ui.ctx(), app, composer_id);
+                                        }
+                                        if has_focus {
+                                            // Keep Esc (and arrows) for the composer so the first
+                                            // Esc enters vim NORMAL mode instead of dropping focus.
+                                            ui.memory_mut(|m| {
+                                                m.set_focus_lock_filter(
+                                                    composer_id,
+                                                    egui::EventFilter {
+                                                        tab: false,
+                                                        horizontal_arrows: true,
+                                                        vertical_arrows: true,
+                                                        escape: true,
+                                                    },
+                                                )
+                                            });
+                                        }
                                         let slash = slash_prepare(ui.ctx(), app, has_focus);
                                         let ctrl_enter = ui.input(|i| {
                                             i.key_pressed(Key::Enter) && i.modifiers.command
@@ -3666,12 +3692,6 @@ fn draw_composer(app: &mut HelmApp, ui: &mut Ui) {
                                             ((desired_rows as f32) * 20.0 + 4.0)
                                                 .min(MAX_COMPOSER_H)
                                         };
-                                        if !has_focus {
-                                            app.composer_vim.enter_insert();
-                                        }
-                                        if has_focus && app.composer_vim.is_normal() {
-                                            composer_normal_input(ui.ctx(), app, composer_id);
-                                        }
                                         let mut resp_opt = None;
                                         ui.allocate_ui_with_layout(
                                             Vec2::new(input_w, prev_row_h),
