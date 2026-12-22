@@ -161,7 +161,9 @@ describe('HelmMcpHost', () => {
       const all = c.events.filter((e) => e.event.type === 'user_question').map((e) => e.event as never as Record<string, unknown>);
       return all[1];
     });
-    expect(String(q2.question)).toContain('multiple choice allowed');
+    expect(q2.multiSelect).toBe(true);
+    expect(String(q2.question)).not.toContain('multiple choice allowed');
+    expect(q1.multiSelect).toBeUndefined();
     c.host.registry.resolve('s1', q2.requestId as string, { outcome: 'answered', answer: 'a, b' });
     const out = (await (await resp).json()).hookSpecificOutput;
     expect(out.permissionDecision).toBe('allow');
