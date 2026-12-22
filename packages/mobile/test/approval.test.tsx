@@ -121,12 +121,43 @@ describe('approval requests', () => {
     expect(screen.getByTestId('approval-summary')).toHaveTextContent(summary);
   });
 
-  it('ignores user questions because approval questions are out of scope', () => {
-    const { emit } = setup();
-    emit(1, { type: 'user_question', requestId: 'question-1', question: 'Choose an option?' });
+  it('shows a question card and answers with an option', async () => {
+    const { emit, resolveMcpRequest } = setup();
+    emit(1, { type: 'user_question', requestId: 'q1', question: 'Choose an option?', options: ['Alpha', 'Beta'] });
 
-    expect(screen.getByText(/Send a prompt to start working/)).toBeInTheDocument();
-    expect(screen.queryByText('Choose an option?')).not.toBeInTheDocument();
+    expect(screen.getByTestId('question-card')).toBeInTheDocument();
+    expect(screen.getByText('❓ Question from the agent')).toBeInTheDocument();
+    expect(screen.getByText('Choose an option?')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Beta' }));
+    await waitFor(() => expect(resolveMcpRequest).toHaveBeenCalledWith('session-1', 'q1', { answer: 'Beta' }));
+  });
+
+  it('sends a free-text answer', async () => {
+    const { emit, resolveMcpRequest } = setup();
+    emit(1, { type: 'user_question', requestId: 'q1', question: 'Name?' });
+
+    expect(screen.getByRole('button', { name: 'Send answer' })).toBeDisabled();
+    fireEvent.change(screen.getByPlaceholderText('Other answer…'), { target: { value: ' custom ' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Send answer' }));
+    await waitFor(() => expect(resolveMcpRequest).toHaveBeenCalledWith('session-1', 'q1', { answer: 'custom' }));
+  });
+
+  it('dismisses the question card on mcp_request_resolved', () => {
+    const { emit } = setup();
+    emit(1, { type: 'user_question', requestId: 'q1', question: 'Name?' });
+    emit(2, { type: 'mcp_request_resolved', requestId: 'q1', outcome: 'answered', answer: 'x' });
+
+    expect(screen.queryByTestId('question-card')).not.toBeInTheDocument();
+  });
+
+  it('closes the question card when the answer returns 404', async () => {
+    const { emit } = setup(async () => {
+      throw Object.assign(new Error('HTTP 404'), { status: 404 });
+    });
+    emit(1, { type: 'user_question', requestId: 'q1', question: 'Name?', options: ['Yes'] });
+    fireEvent.click(screen.getByRole('button', { name: 'Yes' }));
+
+    await waitFor(() => expect(screen.queryByTestId('question-card')).not.toBeInTheDocument());
   });
 
   it('ignores resolutions for requests that are not approvals', () => {
