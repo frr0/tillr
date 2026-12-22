@@ -1406,7 +1406,7 @@ fn subagent_elapsed_secs(a: &SubagentInfo, now: chrono::DateTime<chrono::Utc>) -
     Some((end - start.with_timezone(&chrono::Utc)).num_seconds())
 }
 
-/// Collapsible panel listing background subagents, drawn in place of "Thinking...".
+/// Collapsible panel listing background subagents, drawn in place of "Thinking…".
 fn draw_subagents_panel(ui: &mut Ui, agents: &[SubagentInfo], time_secs: f64) {
     let running = agents
         .iter()
@@ -2632,7 +2632,7 @@ fn draw_chat_messages(app: &mut HelmApp, ui: &mut Ui) {
                                     icons::paint_spinner_arc(p, r, c, time_secs)
                                 });
                                 ui.label(
-                                    RichText::new("Thinking...")
+                                    RichText::new("Thinking…")
                                         .size(12.5)
                                         .color(theme::TEXT_MUTED),
                                 );
@@ -4828,7 +4828,8 @@ fn draw_home_model_chip(
         false,
         false,
         None,
-        cur.is_some(),
+        // Reset lives in the picker ("Default model (auto)"), so no clear (x) pill here.
+        false,
         ChipKind::Menu,
         "Select model (m)",
     );

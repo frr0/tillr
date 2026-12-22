@@ -568,8 +568,8 @@ export function NewChatPage({
                     aria-label={`Model: ${selectedModelLabel}`}
                     className={`${CHIP} min-w-0 shrink max-w-[10.5rem] overflow-hidden ${
                       selectedModel
-                        ? 'bg-white/[0.1] text-[#f4f4f5]'
-                        : 'text-zinc-400 hover:bg-white/[0.06] hover:text-zinc-100'
+                        ? 'text-[#f4f4f5] hover:text-white'
+                        : 'text-zinc-400 hover:text-zinc-100'
                     }`}
                   >
                     <span className="truncate">{selectedModelLabel}</span>

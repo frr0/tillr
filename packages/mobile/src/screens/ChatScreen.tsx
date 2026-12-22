@@ -19,6 +19,7 @@ import {
   ArrowRightLeft,
   Check,
   Copy,
+  Loader2,
   MoreVertical,
   Plus,
   SlidersHorizontal,
@@ -1278,12 +1279,8 @@ export function ChatScreen({
               <SubagentsPanel subagents={subagents} />
             ) : running && (
               <div className="inline-flex items-center gap-2.5 px-3.5 py-2 rounded-full bg-[#17171a] border border-white/[0.06] text-xs text-zinc-300">
-                <span className="inline-flex items-center gap-1">
-                  <span className="w-1.5 h-1.5 rounded-full bg-zinc-200 animate-bounce [animation-delay:-0.3s]" />
-                  <span className="w-1.5 h-1.5 rounded-full bg-zinc-200 animate-bounce [animation-delay:-0.15s]" />
-                  <span className="w-1.5 h-1.5 rounded-full bg-zinc-200 animate-bounce" />
-                </span>
-                <span>Thinking...</span>
+                <Loader2 data-testid="thinking-spinner" aria-hidden="true" className="w-[13px] h-[13px] text-zinc-200 animate-spin shrink-0" />
+                <span>Thinking…</span>
               </div>
             )}
           </>

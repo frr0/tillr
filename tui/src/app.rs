@@ -110,6 +110,8 @@ pub struct ActiveSession {
     pub last_seq: u64,
     /// Messages waiting for the running turn to finish (daemon-owned, mirrored here).
     pub queue: Vec<QueuedMessageItem>,
+    /// Background subagents of this chat (replaced on every update).
+    pub subagents: Vec<SubagentInfo>,
     /// Set when the last turn was cut off (agent exit / daemon restart).
     pub interrupted: Option<TurnInterruption>,
     /// Draft only: create the session in an isolated git worktree (one-shot).
@@ -151,6 +153,7 @@ impl ActiveSession {
             },
             last_seq: 0,
             queue: Vec::new(),
+            subagents: Vec::new(),
             interrupted: None,
             worktree: false,
             worktree_branch: None,
@@ -2597,6 +2600,7 @@ impl App {
             permission_mode,
             last_seq: since_seq,
             queue: resp.queued_messages,
+            subagents: resp.subagents.unwrap_or_default(),
             interrupted: resp.interrupted,
             worktree: false,
             worktree_branch: resp.worktree_branch,
@@ -5290,6 +5294,12 @@ pub fn apply_stream_event(
             msg.text.push_str(&format!("[Error: {message}]"));
             false
         }
+        StreamEventPayload::SubagentsUpdated { subagents } => {
+            if let Some(s) = session {
+                s.subagents = subagents.clone();
+            }
+            false
+        }
         StreamEventPayload::QueueUpdated { queue } => {
             if let Some(s) = session {
                 s.queue = queue.clone();
@@ -5375,6 +5385,7 @@ mod tests {
             cwd: String::new(),
             updated_at: String::new(),
             running: false,
+            running_subagents: 0,
             automated: false,
         };
         sync_session_title(&mut s, &[conv("c1", "Real title")]);
@@ -5404,6 +5415,7 @@ mod tests {
             permission_mode: None,
             last_seq: 0,
             queue: Vec::new(),
+            subagents: Vec::new(),
             interrupted: None,
             worktree: false,
             worktree_branch: None,
@@ -5979,6 +5991,7 @@ mod tests {
             cwd: cwd.into(),
             updated_at: String::new(),
             running: false,
+            running_subagents: 0,
             automated: false,
         }
     }
@@ -6146,6 +6159,7 @@ mod tests {
                 cwd: "/tmp".into(),
                 updated_at: String::new(),
                 running: false,
+                running_subagents: 0,
                 automated: false,
             });
         }
@@ -7064,6 +7078,7 @@ mod tests {
             cwd: cwd.into(),
             updated_at: "2026-12-15T09:00:00Z".into(),
             running: false,
+            running_subagents: 0,
             automated: false,
         }
     }

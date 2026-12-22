@@ -26,12 +26,12 @@ function statusText(agent: SubagentInfo): string {
 }
 
 function StatusIcon({ status }: { status: SubagentInfo['status'] }) {
-  if (status === 'running') return <Loader2 aria-label="running" className="w-3.5 h-3.5 text-zinc-300 animate-spin shrink-0" />;
+  if (status === 'running') return <Loader2 aria-label="running" className="w-3.5 h-3.5 text-zinc-200 animate-spin shrink-0" />;
   if (status === 'error') return <AlertTriangle aria-label="failed" className="w-3.5 h-3.5 text-red-400 shrink-0" />;
   return <Check aria-label="done" className="w-3.5 h-3.5 text-emerald-400 shrink-0" />;
 }
 
-/** Replaces the "Thinking..." pill while background subagents are running. */
+/** Replaces the "Thinking…" pill while background subagents are running. */
 export function SubagentsPanel({ subagents }: { subagents: SubagentInfo[] }) {
   const runningCount = subagents.filter((a) => a.status === 'running').length;
   const hasRunning = runningCount > 0;
@@ -55,7 +55,7 @@ export function SubagentsPanel({ subagents }: { subagents: SubagentInfo[] }) {
         onClick={() => setExpanded((v) => !v)}
         className="w-full flex items-center gap-2.5 px-3.5 py-2 text-left hover:bg-white/[0.03] transition-colors"
       >
-        <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse shrink-0" />
+        <Loader2 aria-hidden="true" className="w-[13px] h-[13px] text-zinc-200 animate-spin shrink-0" />
         <span className="flex-1 min-w-0 truncate">
           {runningCount} {runningCount === 1 ? 'subagent' : 'subagents'} working
         </span>

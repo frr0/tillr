@@ -5,8 +5,8 @@ use crate::items::{
 };
 use crate::markdown::render_markdown;
 use crate::protocol::{
-    AgentType, ChatMessage, ClaudePermissionMode, MessageRole, SessionStatus, ToolCallBlock,
-    ToolStatus,
+    AgentType, ChatMessage, ClaudePermissionMode, MessageRole, SessionStatus, SubagentInfo,
+    SubagentStatus, ToolCallBlock, ToolStatus,
 };
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Direction, Layout, Position, Rect};
@@ -100,16 +100,26 @@ fn draw_chat_area(frame: &mut Frame, app: &mut App, area: Rect) {
     let spare = area.height.saturating_sub(4 + composer_height) as usize;
     banner.truncate(spare);
     let banner_height = banner.len() as u16;
+    let bar = app.active_session.as_ref().and_then(|s| {
+        subagents_bar_line(
+            &s.subagents,
+            chrono::Utc::now(),
+            app.spinner_tick,
+            area.width as usize,
+        )
+    });
+    let bar_height = u16::from(bar.is_some() && area.height > 4 + composer_height + banner_height);
 
     let chunks = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
             Constraint::Min(4),                  // Messages stream
             Constraint::Length(banner_height),   // Queued / interrupted banners
+            Constraint::Length(bar_height),      // Running subagents (hidden when none)
             Constraint::Length(composer_height), // Dynamic 1-line -> auto-growing command input
         ])
         .split(area);
-    let chunks = [chunks[0], chunks[1], chunks[2]];
+    let chunks = [chunks[0], chunks[1], chunks[3], chunks[2]];
 
     app.layout.chat = chunks[0];
     app.layout.composer = chunks[2];
@@ -119,6 +129,14 @@ fn draw_chat_area(frame: &mut Frame, app: &mut App, area: Rect) {
         frame.render_widget(
             Paragraph::new(banner).style(Style::default().bg(theme::BG_BASE)),
             chunks[1],
+        );
+    }
+    if bar_height > 0
+        && let Some(line) = bar
+    {
+        frame.render_widget(
+            Paragraph::new(line).style(Style::default().bg(theme::BG_BASE)),
+            chunks[3],
         );
     }
     let scroll_y = composer_scroll.min(u16::MAX as usize) as u16;
@@ -575,10 +593,20 @@ fn build_chat_lines(v: &ChatView) -> (Vec<Line<'static>>, Option<usize>) {
             .and_then(|m| m.tool_calls.as_ref())
             .and_then(|t| t.iter().rev().find(|t| t.status == ToolStatus::Running));
         push_block_gap(&mut lines);
-        let mut spans = vec![Span::styled(
-            format!(" {} running", spinner_frame(v.spinner)),
-            Style::default().fg(theme::ACCENT),
-        )];
+        let mut spans = if current.is_some() {
+            vec![Span::styled(
+                format!(" {} running", spinner_frame(v.spinner)),
+                Style::default().fg(theme::ACCENT),
+            )]
+        } else {
+            vec![
+                Span::styled(
+                    format!(" {}", spinner_frame(v.spinner)),
+                    Style::default().fg(theme::ACCENT),
+                ),
+                Span::styled(" Thinking…", Style::default().fg(theme::TEXT_MUTED)),
+            ]
+        };
         if let Some(tool) = current {
             spans.push(Span::styled(
                 format!(" · {}", tool.name),
@@ -1689,11 +1717,19 @@ fn draw_popup_modal(frame: &mut Frame, popup: &crate::popup::Popup) -> Rect {
         let mut label: String = it.label.chars().take(label_w).collect();
         let pad = label_w.saturating_sub(label.chars().count());
         label.push_str(&" ".repeat(pad));
-        lines.push(Line::from(vec![
-            Span::styled(if is_sel { " ▶ " } else { "   " }, style),
-            Span::styled(label, style),
-            Span::styled(format!("  {right}"), Style::default().fg(theme::TEXT_DIM)),
-        ]));
+        let mut spans = vec![Span::styled(if is_sel { " ▶ " } else { "   " }, style)];
+        // Running chats carry a leading `● `: paint the dot emerald.
+        if let Some(rest) = label.strip_prefix("● ") {
+            spans.push(Span::styled("●", style.fg(theme::EMERALD)));
+            spans.push(Span::styled(format!(" {rest}"), style));
+        } else {
+            spans.push(Span::styled(label, style));
+        }
+        spans.push(Span::styled(
+            format!("  {right}"),
+            Style::default().fg(theme::TEXT_DIM),
+        ));
+        lines.push(Line::from(spans));
     }
     lines.push(Line::from(""));
     lines.push(Line::from(Span::styled(
@@ -1714,6 +1750,101 @@ fn draw_popup_modal(frame: &mut Frame, popup: &crate::popup::Popup) -> Rect {
         area,
     );
     area
+}
+
+/// Compact elapsed time: `45s`, `3m 12s`, `1h 02m`.
+fn format_elapsed(secs: i64) -> String {
+    let secs = secs.max(0);
+    if secs < 60 {
+        format!("{secs}s")
+    } else if secs < 3600 {
+        format!("{}m {:02}s", secs / 60, secs % 60)
+    } else {
+        format!("{}h {:02}m", secs / 3600, (secs % 3600) / 60)
+    }
+}
+
+/// Seconds a subagent has been running (`None` when its start time is unparseable).
+fn subagent_elapsed_secs(a: &SubagentInfo, now: chrono::DateTime<chrono::Utc>) -> Option<i64> {
+    let start = chrono::DateTime::parse_from_rfc3339(&a.started_at).ok()?;
+    Some((now - start.with_timezone(&chrono::Utc)).num_seconds())
+}
+
+/// "1 subagent" / "N subagents".
+fn subagents_label(running: usize) -> String {
+    if running == 1 {
+        "1 subagent".to_string()
+    } else {
+        format!("{running} subagents")
+    }
+}
+
+/// One-line bar above the composer: `⠋ 2 subagents · Explore 12s · executor 4s`.
+/// `None` when no subagent is running. Entries that do not fit collapse into `+N`.
+fn subagents_bar_line(
+    agents: &[SubagentInfo],
+    now: chrono::DateTime<chrono::Utc>,
+    spinner: usize,
+    width: usize,
+) -> Option<Line<'static>> {
+    let running: Vec<&SubagentInfo> = agents
+        .iter()
+        .filter(|a| a.status == SubagentStatus::Running)
+        .collect();
+    if running.is_empty() || width < 4 {
+        return None;
+    }
+    let muted = Style::default().fg(theme::TEXT_MUTED);
+    let dim = Style::default().fg(theme::TEXT_DIM);
+    let body = Style::default().fg(theme::TEXT_BODY);
+    let mut spans = vec![
+        Span::styled(
+            format!(" {}", spinner_frame(spinner)),
+            Style::default().fg(theme::ACCENT),
+        ),
+        Span::styled(format!(" {}", subagents_label(running.len())), muted),
+    ];
+    let mut used = text_width(&spans);
+    let total = running.len();
+    for (i, a) in running.iter().enumerate() {
+        let left = total - i;
+        // Reserve room for a trailing ` · +N` when more entries follow.
+        let reserve = if left > 1 {
+            format!(" · +{}", left - 1).chars().count()
+        } else {
+            0
+        };
+        let elapsed = subagent_elapsed_secs(a, now)
+            .map(|s| format!(" {}", format_elapsed(s)))
+            .unwrap_or_default();
+        let sep = " · ";
+        let fixed = sep.chars().count() + elapsed.chars().count();
+        let avail = width.saturating_sub(used + fixed + reserve);
+        let name_len = a.name.chars().count();
+        if avail < 4.min(name_len) {
+            spans.push(Span::styled(format!(" · +{left}"), dim));
+            return Some(Line::from(spans));
+        }
+        let name = if name_len <= avail {
+            a.name.clone()
+        } else {
+            let mut n: String = a.name.chars().take(avail.saturating_sub(1)).collect();
+            n.push('…');
+            n
+        };
+        spans.push(Span::styled(sep, muted));
+        spans.push(Span::styled(name, body));
+        spans.push(Span::styled(elapsed.clone(), dim));
+        used += fixed + a.name.chars().count().min(avail);
+        if name_len > avail {
+            // Truncated: nothing else fits.
+            if left > 1 {
+                spans.push(Span::styled(format!(" · +{}", left - 1), dim));
+            }
+            return Some(Line::from(spans));
+        }
+    }
+    Some(Line::from(spans))
 }
 
 fn truncate_one_line(s: &str, max: usize) -> String {
@@ -2431,6 +2562,93 @@ mod tests {
             .map(|y| row(&buf, y))
             .collect();
         assert!(text.contains("No matches"));
+    }
+
+    fn sub(name: &str, status: SubagentStatus, start: &str) -> SubagentInfo {
+        SubagentInfo {
+            id: name.into(),
+            name: name.into(),
+            status,
+            activity: None,
+            started_at: start.into(),
+            ended_at: None,
+        }
+    }
+
+    fn sub_now() -> chrono::DateTime<chrono::Utc> {
+        chrono::DateTime::parse_from_rfc3339("2026-01-01T00:00:12Z")
+            .unwrap()
+            .with_timezone(&chrono::Utc)
+    }
+
+    #[test]
+    fn subagents_bar_hidden_without_running() {
+        let none: Vec<SubagentInfo> = vec![];
+        assert!(subagents_bar_line(&none, sub_now(), 0, 80).is_none());
+        let done = vec![sub("a", SubagentStatus::Done, "2026-01-01T00:00:00Z")];
+        assert!(subagents_bar_line(&done, sub_now(), 0, 80).is_none());
+    }
+
+    #[test]
+    fn subagents_bar_lists_only_running_with_elapsed() {
+        let list = vec![
+            sub("Explore", SubagentStatus::Running, "2026-01-01T00:00:00Z"),
+            sub("old", SubagentStatus::Done, "2026-01-01T00:00:00Z"),
+            sub("executor", SubagentStatus::Running, "2026-01-01T00:00:08Z"),
+        ];
+        let line = subagents_bar_line(&list, sub_now(), 0, 80).unwrap();
+        assert_eq!(
+            render_line(line, 80).trim_end(),
+            " ⠋ 2 subagents · Explore 12s · executor 4s"
+        );
+        let one = vec![sub("x", SubagentStatus::Running, "2026-01-01T00:00:00Z")];
+        let line = subagents_bar_line(&one, sub_now(), 1, 80).unwrap();
+        assert!(render_line(line, 80).contains("1 subagent · x 12s"));
+    }
+
+    #[test]
+    fn subagents_bar_truncates_to_width() {
+        let list = vec![
+            sub("Explore", SubagentStatus::Running, "2026-01-01T00:00:00Z"),
+            sub("executor", SubagentStatus::Running, "2026-01-01T00:00:08Z"),
+        ];
+        for w in [20u16, 30, 40, 44] {
+            let line = subagents_bar_line(&list, sub_now(), 0, w as usize).unwrap();
+            let text: String = line.spans.iter().map(|s| s.content.as_ref()).collect();
+            assert!(text.chars().count() <= w as usize, "{w}: {text:?}");
+        }
+        let line = subagents_bar_line(&list, sub_now(), 0, 40).unwrap();
+        let text: String = line.spans.iter().map(|s| s.content.as_ref()).collect();
+        assert!(text.contains('…'), "{text:?}");
+        let line = subagents_bar_line(&list, sub_now(), 0, 36).unwrap();
+        let text: String = line.spans.iter().map(|s| s.content.as_ref()).collect();
+        assert!(text.ends_with("+1"), "{text:?}");
+    }
+
+    #[test]
+    fn format_elapsed_values() {
+        assert_eq!(format_elapsed(-5), "0s");
+        assert_eq!(format_elapsed(192), "3m 12s");
+        assert_eq!(format_elapsed(3720), "1h 02m");
+    }
+
+    #[test]
+    fn busy_without_tool_shows_thinking() {
+        let msgs: Vec<ChatMessage> = vec![];
+        let toggled = HashSet::new();
+        let view = ChatView {
+            messages: &msgs,
+            width: 78,
+            show_all: false,
+            toggled: &toggled,
+            cursor: None,
+            running: true,
+            quick_replies: true,
+            spinner: 2,
+            checkpoints: &std::collections::HashMap::new(),
+        };
+        let rows = render_chat(&view, 78, 6);
+        assert!(rows.iter().any(|r| r == " ⠹ Thinking…"), "{rows:#?}");
     }
 
     fn render_line(line: Line<'static>, width: u16) -> String {

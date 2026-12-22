@@ -88,9 +88,34 @@ pub struct ConversationSummary {
     pub updated_at: String,
     #[serde(default)]
     pub running: bool,
+    /// Number of background subagents currently running in this chat.
+    #[serde(default)]
+    pub running_subagents: u32,
     /// Started by automation (subagent, automated review, headless probe), not by the user.
     #[serde(default)]
     pub automated: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SubagentStatus {
+    Running,
+    Done,
+    Error,
+}
+
+/// A background agent started by the main agent of a session.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SubagentInfo {
+    pub id: String,
+    pub name: String,
+    pub status: SubagentStatus,
+    #[serde(default)]
+    pub activity: Option<String>,
+    pub started_at: String,
+    #[serde(default)]
+    pub ended_at: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -253,6 +278,9 @@ pub enum StreamEventPayload {
     Error { message: String },
     #[serde(rename = "status_change")]
     StatusChange { status: SessionStatus },
+    /// Full list of subagents, replacing the previous one; empty clears it.
+    #[serde(rename = "subagents_updated")]
+    SubagentsUpdated { subagents: Vec<SubagentInfo> },
     #[serde(rename = "queue_updated")]
     QueueUpdated {
         #[serde(default)]
@@ -489,6 +517,8 @@ pub struct CreateSessionResponse {
     pub queued_messages: Vec<QueuedMessageItem>,
     #[serde(default)]
     pub interrupted: Option<TurnInterruption>,
+    #[serde(default)]
+    pub subagents: Option<Vec<SubagentInfo>>,
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -969,5 +999,39 @@ mod tests {
         assert!(
             matches!(r, StreamEventPayload::McpRequestResolved { ref request_id, .. } if request_id == "r1")
         );
+    }
+
+    #[test]
+    fn subagents_updated_event_parses() {
+        let ev: StreamEventPayload = serde_json::from_str(
+            r#"{"type":"subagents_updated","subagents":[
+            {"id":"a","name":"Explore","status":"running","activity":"x","startedAt":"2026-01-01T00:00:00Z"},
+            {"id":"b","name":"n","status":"error","startedAt":"s","endedAt":"e"}]}"#,
+        )
+        .unwrap();
+        match ev {
+            StreamEventPayload::SubagentsUpdated { subagents } => {
+                assert_eq!(subagents.len(), 2);
+                assert_eq!(subagents[0].status, SubagentStatus::Running);
+                assert_eq!(subagents[0].activity.as_deref(), Some("x"));
+                assert!(subagents[0].ended_at.is_none());
+                assert_eq!(subagents[1].status, SubagentStatus::Error);
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+
+    #[test]
+    fn conversation_summary_running_subagents_defaults_to_zero() {
+        let a: ConversationSummary = serde_json::from_str(
+            r#"{"id":"1","agent":"claude","title":"t","cwd":"/x","updatedAt":"u","runningSubagents":2}"#,
+        )
+        .unwrap();
+        assert_eq!(a.running_subagents, 2);
+        let b: ConversationSummary = serde_json::from_str(
+            r#"{"id":"1","agent":"claude","title":"t","cwd":"/x","updatedAt":"u"}"#,
+        )
+        .unwrap();
+        assert_eq!(b.running_subagents, 0);
     }
 }
