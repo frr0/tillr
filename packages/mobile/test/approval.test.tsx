@@ -150,6 +150,24 @@ describe('approval requests', () => {
     expect(screen.queryByTestId('question-card')).not.toBeInTheDocument();
   });
 
+  it('clears pending questions when the session is lost', () => {
+    const { emit, loseSession } = setup();
+    emit(1, { type: 'user_question', requestId: 'q1', question: 'Name?' });
+    loseSession();
+
+    expect(screen.queryByTestId('question-card')).not.toBeInTheDocument();
+  });
+
+  it('does not post a second answer after a successful one', async () => {
+    const { emit, resolveMcpRequest } = setup();
+    emit(1, { type: 'user_question', requestId: 'q1', question: 'Name?', options: ['Yes'] });
+    const button = screen.getByRole('button', { name: 'Yes' });
+    fireEvent.click(button);
+    await waitFor(() => expect(resolveMcpRequest).toHaveBeenCalledTimes(1));
+    fireEvent.click(button);
+    expect(resolveMcpRequest).toHaveBeenCalledTimes(1);
+  });
+
   it('closes the question card when the answer returns 404', async () => {
     const { emit } = setup(async () => {
       throw Object.assign(new Error('HTTP 404'), { status: 404 });

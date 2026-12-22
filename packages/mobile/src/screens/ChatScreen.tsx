@@ -476,6 +476,8 @@ export function ChatScreen({
         setSubagents([]);
         pendingApprovalsRef.current.clear();
         setPendingApprovals([]);
+        pendingQuestionsRef.current.clear();
+        setPendingQuestions([]);
         runningRef.current = false;
         setRunning(false);
         setMessages((prev) => settleRunningToolCalls(prev, 'done'));

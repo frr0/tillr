@@ -28,6 +28,8 @@ export function QuestionCard({
     setError(null);
     try {
       await onResolve(request.requestId, { answer: trimmed });
+      // Stay busy on success: the card closes on mcp_request_resolved.
+      return;
     } catch (err) {
       const status = (err as { status?: number } | null)?.status;
       if (status === 404 || (err instanceof Error && err.message === 'HTTP 404')) {
@@ -35,7 +37,6 @@ export function QuestionCard({
       } else {
         setError(err instanceof Error ? err.message : 'Unable to send answer.');
       }
-    } finally {
       busyRef.current = false;
       setBusy(false);
     }
