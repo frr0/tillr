@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import type { StreamEventPayload } from '@shellgui/shared';
+import type { StreamEventPayload } from '@helm/shared';
 import { OpencodeAdapter, OPENCODE_FALLBACK_MODEL } from '../src/adapters/opencodeAdapter.js';
 import { buildOpencodeRules, buildPolicyRules, mcpNamespace, stripOwnedRules, wantsRestrictions } from '../src/adapters/opencodePermissions.js';
 import { parseOpencodeModels, pickOpencodeDefaultModel } from '../src/models.js';
@@ -738,13 +738,13 @@ describe('OpencodeAdapter session restrictions', () => {
   it('strips previously stored helm rules on resume and stores the new set in metadata', async () => {
     const stale = { action: 'read', resource: '/old/**', effect: 'allow' };
     const foreign = { action: 'bash', resource: 'rm *', effect: 'deny' };
-    put('session.json', { id: 'ses_1', permissions: [stale, foreign], metadata: { shellguiHelmRules: [stale] } });
+    put('session.json', { id: 'ses_1', permissions: [stale, foreign], metadata: { helmRules: [stale] } });
     const { turn } = go({ conversationId: 'ses_1', permissionPolicy: { preset: 'bypass' } });
     await turn();
     const patch = calls().find((call) => call.method === 'PATCH');
     expect(patch.body.permissions).toContainEqual(foreign);
     expect(patch.body.permissions).not.toContainEqual(stale);
-    expect(patch.body.metadata.shellguiHelmRules.length).toBeGreaterThan(0);
+    expect(patch.body.metadata.helmRules.length).toBeGreaterThan(0);
   });
 
   it('creates a session with translated permission-policy rules before running', async () => {

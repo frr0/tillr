@@ -1,20 +1,20 @@
 {
-  "name": "shellgui",
+  "name": "helm",
   "private": true,
   "version": "0.1.0",
   "workspaces": [
     "packages/*"
   ],
   "scripts": {
-    "build": "npm --workspace=@shellgui/shared run build && npm --workspace=@shellgui/daemon run build && npm --workspace=@shellgui/mobile run build",
-    "build:apk": "npm run build && npm --workspace=@shellgui/mobile exec -- cap sync android && (cd packages/mobile/android && ./gradlew assembleDebug)",
+    "build": "npm --workspace=@helm/shared run build && npm --workspace=@helm/daemon run build && npm --workspace=@helm/mobile run build",
+    "build:apk": "npm run build && npm --workspace=@helm/mobile exec -- cap sync android && (cd packages/mobile/android && ./gradlew assembleDebug)",
     "build:tui": "cargo build --release --manifest-path tui/Cargo.toml",
     "install:tui": "cargo build --release --manifest-path tui/Cargo.toml && install -Dm755 tui/target/release/lazyhelm ~/.local/bin/lazyhelm",
     "build:desktop": "cargo build --release --manifest-path desktop/Cargo.toml",
     "install:desktop": "cargo build --release --manifest-path desktop/Cargo.toml && install -Dm755 desktop/target/release/helm ~/.local/bin/helm",
-    "test": "npm --workspace=@shellgui/shared test && npm --workspace=@shellgui/daemon test && npm --workspace=@shellgui/mobile test",
-    "dev:daemon": "npm --workspace=@shellgui/daemon run dev",
-    "dev:mobile": "npm --workspace=@shellgui/mobile run dev",
+    "test": "npm --workspace=@helm/shared test && npm --workspace=@helm/daemon test && npm --workspace=@helm/mobile test",
+    "dev:daemon": "npm --workspace=@helm/daemon run dev",
+    "dev:mobile": "npm --workspace=@helm/mobile run dev",
     "restart:daemon": "./scripts/restart-daemon.sh"
   },
   "devDependencies": {

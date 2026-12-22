@@ -17,7 +17,7 @@ describe('conversation history readers', () => {
   let claudeDir: string;
 
   beforeEach(async () => {
-    tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'shellgui-hist-'));
+    tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'helm-hist-'));
     brainDir = path.join(tmpDir, 'brain');
     claudeDir = path.join(tmpDir, 'claude-projects');
 

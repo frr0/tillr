@@ -12,7 +12,7 @@ import type {
   ConversationSummary,
   ProjectInfo,
   ToggleExtensionRequest,
-} from '@shellgui/shared';
+} from '@helm/shared';
 import { cycleEffort, effortsFor } from '../effort';
 import { X, FolderPlus, Check, ChevronLeft, ChevronDown } from 'lucide-react';
 import { ProjectFolderList } from './ProjectFolderList';

@@ -38,7 +38,7 @@ use tokio::sync::mpsc;
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    let args = CliArgs::parse();
+    let args = CliArgs::parse().with_legacy_env();
     let cfg = load_config(&args)?;
     let launch_cwd = resolve_launch_cwd(args.path.as_deref());
     let projects_root = cfg.projects_root.clone();

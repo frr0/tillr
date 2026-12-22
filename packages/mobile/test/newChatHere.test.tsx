@@ -1,11 +1,11 @@
 import { describe, it, expect, vi } from 'vitest';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
-import type { ShellGuiClient } from '../src/api/client';
+import type { HelmClient } from '../src/api/client';
 import { ChatScreen } from '../src/screens/ChatScreen';
 
 const client = {
   connectStream: vi.fn(() => ({ close: vi.fn() })),
-} as unknown as ShellGuiClient;
+} as unknown as HelmClient;
 
 describe('New chat here', () => {
   it('starts once per tap, and shows the error and re-enables the button on failure', async () => {

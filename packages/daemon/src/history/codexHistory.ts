@@ -1,7 +1,7 @@
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import type { ChatMessage, ConversationSummary, MessagePart, ToolCallBlock } from '@shellgui/shared';
+import type { ChatMessage, ConversationSummary, MessagePart, ToolCallBlock } from '@helm/shared';
 import { isValidConversationId } from './agyHistory.js';
 
 const LIST_LIMIT = 200;

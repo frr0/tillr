@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import type { StreamEventPayload } from '@shellgui/shared';
+import type { StreamEventPayload } from '@helm/shared';
 import type { AgentAdapter, AgentProcess, SpawnOptions } from '../src/adapters/types.js';
 import { ChromeChatStore } from '../src/chromeChats.js';
 import { SessionManager } from '../src/sessions/sessionManager.js';
@@ -39,7 +39,7 @@ describe('ChromeChatStore', () => {
   let dir: string;
   let file: string;
   beforeEach(async () => {
-    dir = await fs.mkdtemp(path.join(os.tmpdir(), 'shellgui-chrome-'));
+    dir = await fs.mkdtemp(path.join(os.tmpdir(), 'helm-chrome-'));
     file = path.join(dir, 'nested', 'chrome-chats.json');
   });
   afterEach(() => fs.rm(dir, { recursive: true, force: true }));
@@ -83,7 +83,7 @@ describe('SessionManager chrome persistence', () => {
     vi.waitFor(async () => expect(await chatsOnDisk()).toEqual(chats), { timeout: 5000, interval: 20 });
 
   beforeEach(async () => {
-    dir = await fs.mkdtemp(path.join(os.tmpdir(), 'shellgui-chrome-sm-'));
+    dir = await fs.mkdtemp(path.join(os.tmpdir(), 'helm-chrome-sm-'));
     file = path.join(dir, 'chrome-chats.json');
   });
   afterEach(() => fs.rm(dir, { recursive: true, force: true }));

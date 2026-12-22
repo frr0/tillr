@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import type { StreamEventPayload } from '@shellgui/shared';
+import type { StreamEventPayload } from '@helm/shared';
 import { spawnStreamJsonProcess } from '../src/adapters/streamJsonProcess.js';
 
 interface Exit {
@@ -14,7 +14,7 @@ interface Exit {
 describe('spawnStreamJsonProcess exit handling', () => {
   let dir: string;
   beforeEach(async () => {
-    dir = await fs.mkdtemp(path.join(os.tmpdir(), 'shellgui-exit-'));
+    dir = await fs.mkdtemp(path.join(os.tmpdir(), 'helm-exit-'));
   });
   afterEach(() => fs.rm(dir, { recursive: true, force: true }));
 

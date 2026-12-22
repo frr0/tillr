@@ -5,13 +5,13 @@ import path from 'node:path';
 import { createProject, ensureGeneralDir, listProjects, validateProjectCwd, InvalidCwdError } from '../src/projects.js';
 
 // Nonexistent home: disables the home allowance so tests don't depend on where TMPDIR lives.
-const NO_HOME = '/nonexistent-shellgui-home';
+const NO_HOME = '/nonexistent-helm-home';
 
 describe('projects', () => {
   let tmpDir: string;
 
   beforeEach(async () => {
-    tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'shellgui-proj-'));
+    tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'helm-proj-'));
     await fs.mkdir(path.join(tmpDir, 'zeta'));
     await fs.mkdir(path.join(tmpDir, 'alpha'));
     await fs.mkdir(path.join(tmpDir, '.hidden'));
@@ -52,7 +52,7 @@ describe('projects', () => {
   });
 
   it('accepts the General folder outside projectsRoot without listing it', async () => {
-    const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'shellgui-data-'));
+    const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'helm-data-'));
     try {
       const general = await ensureGeneralDir(path.join(dataDir, 'shellgui', 'General'));
       expect(await validateProjectCwd(general, tmpDir, general)).toBe(general);
@@ -69,7 +69,7 @@ describe('projects', () => {
   });
 
   it('confines cwd within projectsRoot and blocks symlink escapes', async () => {
-    const outsideDir = await fs.mkdtemp(path.join(os.tmpdir(), 'shellgui-outside-'));
+    const outsideDir = await fs.mkdtemp(path.join(os.tmpdir(), 'helm-outside-'));
     try {
       await expect(validateProjectCwd(outsideDir, tmpDir, undefined, undefined, NO_HOME)).rejects.toThrow(InvalidCwdError);
       await expect(validateProjectCwd(path.dirname(tmpDir), tmpDir, undefined, undefined, NO_HOME)).rejects.toThrow(InvalidCwdError);
@@ -83,7 +83,7 @@ describe('projects', () => {
   });
 
   it('accepts any directory under home, even outside projectsRoot', async () => {
-    const home = await fs.mkdtemp(path.join(os.tmpdir(), 'shellgui-home-'));
+    const home = await fs.mkdtemp(path.join(os.tmpdir(), 'helm-home-'));
     try {
       const sub = path.join(home, 'work', 'thing');
       await fs.mkdir(sub, { recursive: true });
@@ -97,8 +97,8 @@ describe('projects', () => {
   });
 
   it('rejects paths outside home and roots, escaping symlinks, and missing dirs', async () => {
-    const home = await fs.mkdtemp(path.join(os.tmpdir(), 'shellgui-home-'));
-    const outside = await fs.mkdtemp(path.join(os.tmpdir(), 'shellgui-outside-'));
+    const home = await fs.mkdtemp(path.join(os.tmpdir(), 'helm-home-'));
+    const outside = await fs.mkdtemp(path.join(os.tmpdir(), 'helm-outside-'));
     try {
       await expect(validateProjectCwd(outside, tmpDir, undefined, undefined, home)).rejects.toThrow(
         /home directory/,

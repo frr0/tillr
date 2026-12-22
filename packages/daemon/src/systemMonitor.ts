@@ -1,11 +1,12 @@
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { helmConfigDir } from './legacy.js';
 import type {
   PowerReadingSource,
   SystemMetricsResponse,
   UpdateEnergySettingsRequest,
-} from '@shellgui/shared';
+} from '@helm/shared';
 
 export interface CpuTimes {
   total: number;
@@ -73,7 +74,7 @@ const DEFAULT_OVERHEAD_WATTS = 6;
 const DEFAULT_FALLBACK_COMPUTE_WATTS = 10;
 
 export function defaultEnergyStatePath(): string {
-  return path.join(os.homedir(), '.config', 'shellgui', 'energy.json');
+  return path.join(helmConfigDir(), 'energy.json');
 }
 
 export function parseCpuStatLine(line: string): CpuTimes | null {

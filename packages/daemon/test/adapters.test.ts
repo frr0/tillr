@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import type { StreamEventPayload } from '@shellgui/shared';
+import type { StreamEventPayload } from '@helm/shared';
 import { NdjsonLineSplitter } from '../src/adapters/ndjsonLineSplitter.js';
 import { AgyAdapter } from '../src/adapters/agyAdapter.js';
 import { ClaudeAdapter } from '../src/adapters/claudeAdapter.js';
@@ -119,7 +119,7 @@ describe('AgentAdapter live streaming with fake CLIs', () => {
   let tmpDir: string;
 
   beforeEach(async () => {
-    tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'shellgui-fake-cli-'));
+    tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'helm-fake-cli-'));
   });
 
   afterEach(async () => {

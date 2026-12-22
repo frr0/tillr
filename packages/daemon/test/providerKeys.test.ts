@@ -3,7 +3,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import type { FastifyInstance } from 'fastify';
-import type { ProviderKeysResponse } from '@shellgui/shared';
+import type { ProviderKeysResponse } from '@helm/shared';
 import {
   applyProviderKey,
   buildProviderEnv,
@@ -59,7 +59,7 @@ describe('providerKeys helpers', () => {
       claude: 'ANTHROPIC_API_KEY',
       opencode: 'OPENCODE_API_KEY',
       codex: 'OPENAI_API_KEY',
-      native: 'SHELLGUI_NATIVE_API_KEY',
+      native: 'HELM_NATIVE_API_KEY',
     });
 
     const baseEnv = { OPENAI_API_KEY: 'sk-envkey-9999', PATH: '/usr/bin' };
@@ -114,7 +114,7 @@ describe('GET/PUT /api/providers/keys', () => {
       savedEnv[v] = process.env[v];
       delete process.env[v];
     }
-    tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'shellgui-keys-'));
+    tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'helm-keys-'));
     configPath = path.join(tmpDir, 'nested', 'config.json');
     config = {
       host: '127.0.0.1',

@@ -3,6 +3,7 @@ import { promisify } from 'node:util';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { helmWorktreesDir } from './legacy.js';
 import { isAgentType } from './agents.js';
 
 const execFile = promisify(execFileCallback);
@@ -30,7 +31,7 @@ export interface RestoreResult {
 }
 
 export function defaultWorktreesRoot(): string {
-  return path.join(os.homedir(), '.config', 'shellgui', 'worktrees');
+  return helmWorktreesDir();
 }
 
 export class UnbornGitRepositoryError extends Error {
@@ -146,7 +147,7 @@ export class CheckpointStore {
   }
 
   private async withIndex<T>(task: (index: string) => Promise<T>): Promise<T> {
-    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'shellgui-checkpoint-index-'));
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'helm-checkpoint-index-'));
     const index = path.join(dir, 'index');
     try {
       return await task(index);

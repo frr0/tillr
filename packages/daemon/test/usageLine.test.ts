@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import type { StreamEventPayload } from '@shellgui/shared';
+import type { StreamEventPayload } from '@helm/shared';
 import { spawnStreamJsonProcess } from '../src/adapters/streamJsonProcess.js';
 import { readClaudeConversation } from '../src/history/claudeHistory.js';
 import { parseStopHookUsage, recordClaudeLimits } from '../src/usageLine.js';
@@ -14,7 +14,7 @@ describe('usage line', () => {
   const saved = { bin: process.env.USAGE_LINE_BIN, cache: process.env.XDG_CACHE_HOME };
 
   beforeEach(async () => {
-    tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'shellgui-usage-'));
+    tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'helm-usage-'));
     process.env.XDG_CACHE_HOME = tmp;
     process.env.USAGE_LINE_BIN = path.join(tmp, 'usage-line');
     await fs.writeFile(

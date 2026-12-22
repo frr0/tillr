@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import path from 'node:path';
-import type { AgentType, ClaudePermissionMode, PermissionPolicy, StreamEventPayload, SubagentInfo } from '@shellgui/shared';
+import type { AgentType, ClaudePermissionMode, PermissionPolicy, StreamEventPayload, SubagentInfo } from '@helm/shared';
 import type { AgentAdapter, AgentProcess } from '../adapters/types.js';
 import {
   createSessionWorktree, defaultWorktreesRoot, delegationChangedFiles, delegationDiff, removeDelegationWorktree, worktreeHeadSha,

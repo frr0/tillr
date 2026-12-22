@@ -6,7 +6,7 @@ import type {
   ProviderKeyInfo,
   QuotaResponse,
   SystemMetricsResponse,
-} from '@shellgui/shared';
+} from '@helm/shared';
 import { SetupScreen } from '../src/screens/SetupScreen';
 
 const sampleMetrics: SystemMetricsResponse = {
@@ -86,7 +86,7 @@ function makeInitialKeys(): ProviderKeyInfo[] {
     { agent: 'codex', envVar: 'OPENAI_API_KEY', configured: false, source: 'none' },
     {
       agent: 'native',
-      envVar: 'SHELLGUI_NATIVE_API_KEY',
+      envVar: 'HELM_NATIVE_API_KEY',
       configured: false,
       source: 'none',
     },

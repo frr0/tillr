@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import type { SequencedEvent, StreamEventPayload } from '@shellgui/shared';
+import type { SequencedEvent, StreamEventPayload } from '@helm/shared';
 import type { AgentAdapter, AgentProcess, SpawnOptions } from '../src/adapters/types.js';
 import { SessionManager } from '../src/sessions/sessionManager.js';
 import { HarnessEventLog } from '../src/harnessLog.js';
@@ -53,7 +53,7 @@ describe('interrupted turns', () => {
   let file: string;
   beforeEach(async () => {
     stores.length = 0;
-    dir = await fs.mkdtemp(path.join(os.tmpdir(), 'shellgui-turns-'));
+    dir = await fs.mkdtemp(path.join(os.tmpdir(), 'helm-turns-'));
     file = path.join(dir, 'turn-state.json');
   });
   afterEach(async () => {
@@ -222,7 +222,7 @@ describe('interrupted turns', () => {
 
 describe('harness log wiring', () => {
   it('logs events in order under the conversation id, including pre-session_started ones', async () => {
-    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'shellgui-hl-'));
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'helm-hl-'));
     try {
       const log = new HarnessEventLog(dir);
       const adapter = new Adapter();

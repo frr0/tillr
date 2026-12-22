@@ -13,7 +13,7 @@ import {
 const tempDirs: string[] = [];
 
 async function makeTempDir(): Promise<string> {
-  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'shellgui-sysmon-'));
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'helm-sysmon-'));
   tempDirs.push(dir);
   return dir;
 }

@@ -9,19 +9,19 @@ use std::path::{Path, PathBuf};
 #[command(
     name = "lazyhelm",
     version,
-    about = "LazyHelm — Terminal UI for ShellGUI daemon"
+    about = "LazyHelm — Terminal UI for the Helm daemon"
 )]
 pub struct CliArgs {
     /// Daemon base URL (e.g. http://127.0.0.1:7890)
-    #[arg(long, env = "SHELLGUI_URL")]
+    #[arg(long, env = "HELM_URL")]
     pub url: Option<String>,
 
     /// Bearer auth token
-    #[arg(long, env = "SHELLGUI_TOKEN")]
+    #[arg(long, env = "HELM_TOKEN")]
     pub token: Option<String>,
 
-    /// Path to daemon config.json (defaults to ~/.config/shellgui/config.json)
-    #[arg(long, env = "SHELLGUI_CONFIG")]
+    /// Path to daemon config.json (defaults to ~/.config/helm/config.json)
+    #[arg(long, env = "HELM_CONFIG")]
     pub config: Option<PathBuf>,
 
     /// Subscription for the initial draft chat (agy, claude, opencode, codex);
@@ -93,8 +93,39 @@ pub struct TuiConfig {
     pub projects_root: Option<String>,
 }
 
+impl CliArgs {
+    /// Fills unset options from the pre-rename `SHELLGUI_*` env vars (`HELM_*` wins via clap).
+    pub fn with_legacy_env(mut self) -> Self {
+        self.apply_legacy_env(|k| std::env::var(k).ok());
+        self
+    }
+
+    fn apply_legacy_env(&mut self, get: impl Fn(&str) -> Option<String>) {
+        if self.url.is_none() {
+            self.url = get("SHELLGUI_URL");
+        }
+        if self.token.is_none() {
+            self.token = get("SHELLGUI_TOKEN");
+        }
+        if self.config.is_none() {
+            self.config = get("SHELLGUI_CONFIG").map(PathBuf::from);
+        }
+    }
+}
+
+/// `~/.config/helm/config.json`, or the legacy `~/.config/shellgui/config.json` when only that exists.
+fn daemon_config_path_in(home: &Path) -> PathBuf {
+    let new = home.join(".config").join("helm").join("config.json");
+    let legacy = home.join(".config").join("shellgui").join("config.json");
+    if !new.exists() && legacy.exists() {
+        legacy
+    } else {
+        new
+    }
+}
+
 pub fn default_daemon_config_path() -> Option<PathBuf> {
-    dirs::home_dir().map(|h| h.join(".config").join("shellgui").join("config.json"))
+    dirs::home_dir().map(|h| daemon_config_path_in(&h))
 }
 
 pub fn resolve_launch_cwd(path_arg: Option<&Path>) -> String {
@@ -157,7 +188,7 @@ pub fn load_config_from_path(
         format!("http://{}:{}", host, cfg.port)
     } else {
         bail!(
-            "No daemon URL provided and ~/.config/shellgui/config.json not found. Pass --url and --token."
+            "No daemon URL provided and ~/.config/helm/config.json not found. Pass --url and --token."
         );
     };
 
@@ -166,7 +197,7 @@ pub fn load_config_from_path(
     } else if let Some(ref cfg) = file_cfg {
         cfg.auth_token.clone()
     } else {
-        bail!("No auth token provided and ~/.config/shellgui/config.json not found. Pass --token.");
+        bail!("No auth token provided and ~/.config/helm/config.json not found. Pass --token.");
     };
 
     if auth_token.trim().is_empty() {
@@ -182,6 +213,31 @@ pub fn load_config_from_path(
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn legacy_env_fills_only_unset_options() {
+        let mut a = CliArgs::try_parse_from(["x", "--url", "http://a"]).unwrap();
+        a.apply_legacy_env(|k| Some(format!("legacy-{k}")));
+        assert_eq!(a.url.as_deref(), Some("http://a"));
+        assert_eq!(a.token.as_deref(), Some("legacy-SHELLGUI_TOKEN"));
+        assert_eq!(a.config, Some(PathBuf::from("legacy-SHELLGUI_CONFIG")));
+    }
+
+    #[test]
+    fn config_path_prefers_new_dir_and_falls_back_to_legacy() {
+        let home = std::env::temp_dir().join(format!("helm-cfg-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&home);
+        let new = home.join(".config/helm/config.json");
+        let legacy = home.join(".config/shellgui/config.json");
+        assert_eq!(daemon_config_path_in(&home), new);
+        fs::create_dir_all(legacy.parent().unwrap()).unwrap();
+        fs::write(&legacy, "{}").unwrap();
+        assert_eq!(daemon_config_path_in(&home), legacy);
+        fs::create_dir_all(new.parent().unwrap()).unwrap();
+        fs::write(&new, "{}").unwrap();
+        assert_eq!(daemon_config_path_in(&home), new);
+        let _ = fs::remove_dir_all(&home);
+    }
     #[test]
     fn agent_flag_is_validated() {
         let a = CliArgs::try_parse_from(["lazyhelm", "-a", "Claude"]).unwrap();
@@ -221,7 +277,7 @@ mod tests {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let path = std::env::temp_dir().join(format!("shellgui-tui-test-{nanos}.json"));
+        let path = std::env::temp_dir().join(format!("helm-tui-test-{nanos}.json"));
         fs::write(&path, contents).unwrap();
         path
     }

@@ -1,5 +1,5 @@
 import path from 'node:path';
-import type { PermissionEffect, PermissionPolicy, PermissionRule } from '@shellgui/shared';
+import type { PermissionEffect, PermissionPolicy, PermissionRule } from '@helm/shared';
 import { presetFor } from './presets.js';
 import type { NormalizedCall } from './normalize.js';
 import { SessionGrants } from './grants.js';

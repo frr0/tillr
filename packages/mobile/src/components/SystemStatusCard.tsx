@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import type { SystemMetricsResponse } from '@shellgui/shared';
+import type { SystemMetricsResponse } from '@helm/shared';
 import {
   Activity,
   BatteryCharging,
@@ -13,7 +13,7 @@ import {
   Wind,
   Zap,
 } from 'lucide-react';
-import { ShellGuiClient, type ConnectionConfig } from '../api/client';
+import { HelmClient, type ConnectionConfig } from '../api/client';
 
 interface SystemStatusCardProps {
   config: ConnectionConfig;
@@ -62,7 +62,7 @@ export function SystemStatusCard({ config }: SystemStatusCardProps) {
   const fetchMetrics = useCallback(async () => {
     setLoading(true);
     try {
-      const client = new ShellGuiClient(config);
+      const client = new HelmClient(config);
       const data = await client.getSystemMetrics();
       setMetrics(data);
       setError(null);
@@ -101,7 +101,7 @@ export function SystemStatusCard({ config }: SystemStatusCardProps) {
     }
     setSaving(true);
     try {
-      const client = new ShellGuiClient(config);
+      const client = new HelmClient(config);
       const updated = await client.updateEnergySettings({
         pricePerKwh: price,
         overheadWatts: overhead,
@@ -119,7 +119,7 @@ export function SystemStatusCard({ config }: SystemStatusCardProps) {
   const handleReset = async (scope: 'today' | 'month') => {
     setSaving(true);
     try {
-      const client = new ShellGuiClient(config);
+      const client = new HelmClient(config);
       const updated = await client.updateEnergySettings({ reset: scope });
       setMetrics(updated);
       setError(null);

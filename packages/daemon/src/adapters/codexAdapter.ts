@@ -2,7 +2,8 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import type { ImageAttachment, StreamEventPayload } from '@shellgui/shared';
+import type { ImageAttachment, StreamEventPayload } from '@helm/shared';
+import { helmEnv } from '../legacy.js';
 import { NdjsonLineSplitter } from './ndjsonLineSplitter.js';
 import type { AgentAdapter, AgentProcess, SpawnOptions } from './types.js';
 
@@ -11,7 +12,7 @@ export type EnvProvider = () => Record<string, string | undefined>;
 const defaultEnv: EnvProvider = () => ({ ...process.env, FORCE_COLOR: '0' });
 
 export function resolveCodexBinary(): string {
-  const fromEnv = process.env.SHELLGUI_CODEX_BIN?.trim();
+  const fromEnv = helmEnv('CODEX_BIN')?.trim();
   return fromEnv || 'codex';
 }
 
@@ -24,7 +25,7 @@ function assertSafeArg(name: string, value: string): void {
 }
 
 function saveImagesToTmp(images: ImageAttachment[]): { dir: string; paths: string[] } {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'shellgui-codex-'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'helm-codex-'));
   try {
     const paths = images.map((img, idx) => {
       const ext = img.mimeType.includes('png') ? '.png' : img.mimeType.includes('webp') ? '.webp' : '.jpg';
@@ -404,7 +405,7 @@ export function spawnCodexProcess(
           const errCode = (spawnError as NodeJS.ErrnoException).code;
           const msg =
             errCode === 'ENOENT'
-              ? `Codex CLI not found (${binary}). Install it or set SHELLGUI_CODEX_BIN.`
+              ? `Codex CLI not found (${binary}). Install it or set HELM_CODEX_BIN.`
               : `Failed to start codex: ${spawnError.message}`;
           emitError(msg);
         } else if (code !== 0 && !signal) {

@@ -13,7 +13,7 @@ import type {
   SessionSupervisorSettings,
   SubagentInfo,
   TurnInterruption,
-} from '@shellgui/shared';
+} from '@helm/shared';
 import {
   ArrowLeft,
   ArrowRightLeft,
@@ -26,7 +26,7 @@ import {
   Terminal,
   WifiOff,
 } from 'lucide-react';
-import type { ShellGuiClient, StreamConnectionStatus } from '../api/client';
+import type { HelmClient, StreamConnectionStatus } from '../api/client';
 import { MessageBubble, copyText, isLocalMarkdownLink } from '../components/MessageBubble';
 import { Composer, type ComposerDraft, type QueuedComposerMessage } from '../components/Composer';
 import { filterSlashCommands, type HelmAction, type SlashEntry } from '../slashCommands';
@@ -61,7 +61,7 @@ import {
 export type { LiveVerification } from '../components/VerificationCard';
 
 interface ChatScreenProps {
-  client: ShellGuiClient;
+  client: HelmClient;
   sessionId: string;
   agent: AgentType;
   cwd?: string;

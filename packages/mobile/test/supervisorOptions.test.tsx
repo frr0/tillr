@@ -1,8 +1,8 @@
 import { describe, it, expect, vi } from 'vitest';
 import { render, screen, fireEvent, waitFor, within, act } from '@testing-library/react';
 import { runSlash } from './slashHelpers';
-import type { ProjectVerifySettings, SessionSupervisorSettings } from '@shellgui/shared';
-import type { ShellGuiClient } from '../src/api/client';
+import type { ProjectVerifySettings, SessionSupervisorSettings } from '@helm/shared';
+import type { HelmClient } from '../src/api/client';
 import { ChatSettingsBar } from '../src/components/ChatSettingsBar';
 import { useProjectVerify, VerifyChip, VerifyChecksSheet, type VerifyApi } from '../src/components/SupervisorOptions';
 import { NewChatPage } from '../src/screens/NewChatPage';
@@ -51,7 +51,7 @@ function bar(opts: {
   };
   render(
     <ChatSettingsBar
-      client={client as unknown as ShellGuiClient}
+      client={client as unknown as HelmClient}
       sessionId="s1"
       agent={opts.agent ?? 'claude'}
       initialChrome={false}
@@ -376,7 +376,7 @@ describe('useProjectVerify path handling', () => {
     };
     render(
       <ChatSettingsBar
-        client={client as unknown as ShellGuiClient}
+        client={client as unknown as HelmClient}
         sessionId="s1"
         agent="claude"
         initialChrome={false}
@@ -410,7 +410,7 @@ describe('session supervisor load failure', () => {
     };
     render(
       <ChatSettingsBar
-        client={client as unknown as ShellGuiClient}
+        client={client as unknown as HelmClient}
         sessionId="s1"
         agent="claude"
         initialChrome={false}

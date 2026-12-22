@@ -6,7 +6,7 @@ import { VerifyStore } from '../src/verifyStore.js';
 
 describe('VerifyStore', () => {
   it('persists project checks and suggests existing package scripts', async () => {
-    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'shellgui-verify-'));
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'helm-verify-'));
     try {
       const project = path.join(root, 'project');
       await fs.mkdir(project);
@@ -34,7 +34,7 @@ describe('VerifyStore', () => {
   });
 
   it('rethrows non-ENOENT read errors instead of overwriting the file', async () => {
-    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'shellgui-verify-'));
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'helm-verify-'));
     try {
       const file = path.join(root, 'verify.json');
       await fs.mkdir(file);

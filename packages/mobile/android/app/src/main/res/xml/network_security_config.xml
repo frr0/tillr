@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <network-security-config>
     <!-- Android XML does not support CIDR masks (100.64.0.0/10 for Tailscale).
-         Client-side host validation in ShellGuiClient restricts all connections to
+         Client-side host validation in HelmClient restricts all connections to
          Tailscale IPv4 (100.64.0.0/10), *.ts.net MagicDNS, or localhost. -->
     <base-config cleartextTrafficPermitted="true" />
 </network-security-config>

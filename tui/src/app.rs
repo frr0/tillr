@@ -516,7 +516,7 @@ impl App {
             last_agent: AgentType::Agy,
             context_windows: HashMap::new(),
             state_path: None,
-            status_banner: "Connecting to shellgui-daemon...".to_string(),
+            status_banner: "Connecting to helm-daemon...".to_string(),
             projects: Vec::new(),
             conversations: Vec::new(),
             pending_question: None,

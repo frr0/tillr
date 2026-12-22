@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 import os from 'node:os';
-import type { PermissionPolicy, PermissionRule } from '@shellgui/shared';
+import type { PermissionPolicy, PermissionRule } from '@helm/shared';
 import { DESTRUCTIVE_COMMANDS, presetFor } from '../permissions/presets.js';
 
 /**
@@ -28,7 +28,9 @@ const API_TIMEOUT_MS = 15_000;
 const MCP_READY_TIMEOUT_MS = 15_000;
 const MCP_READY_POLL_MS = 500;
 /** Session metadata key holding the Helm-owned rules last applied. */
-const HELM_RULES_KEY = 'shellguiHelmRules';
+const HELM_RULES_KEY = 'helmRules';
+// Pre-rename metadata key; still read so rules applied by older versions get cleaned up.
+const LEGACY_HELM_RULES_KEY = 'shellguiHelmRules';
 const SKILL_RULE: OpencodeRule = { action: 'skill', resource: '*', effect: 'deny' };
 
 /** opencode prefixes the tools of a server with its name, every unusual character becoming "_". */
@@ -364,7 +366,7 @@ export async function prepareOpencodeSession(input: PrepareSessionInput): Promis
     ? session.data.permissions
     : [];
   // Exact set of Helm rules applied last time (metadata), else the bare presets as a fallback.
-  const stored = session?.data?.metadata?.[HELM_RULES_KEY];
+  const stored = session?.data?.metadata?.[HELM_RULES_KEY] ?? session?.data?.metadata?.[LEGACY_HELM_RULES_KEY];
   const ownedPolicyRules: OpencodeRule[] = Array.isArray(stored)
     ? [...(stored as OpencodeRule[]), ...policyRules]
     : fallbackOwned;

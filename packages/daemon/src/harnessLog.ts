@@ -1,12 +1,12 @@
 import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
-import os from 'node:os';
 import path from 'node:path';
-import type { AgentType, HarnessEvent, HarnessEventPayload, ImageAttachment } from '@shellgui/shared';
+import { helmConfigDir } from './legacy.js';
+import type { AgentType, HarnessEvent, HarnessEventPayload, ImageAttachment } from '@helm/shared';
 import { isAgentType } from './agents.js';
 
 export function defaultHarnessLogDir(): string {
-  return path.join(os.homedir(), '.config', 'shellgui', 'events');
+  return path.join(helmConfigDir(), 'events');
 }
 
 const SAFE_ID = /^[A-Za-z0-9._-]+$/;

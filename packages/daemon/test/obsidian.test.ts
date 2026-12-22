@@ -36,7 +36,7 @@ describe('obsidian path normalization & vault resolution', () => {
   let vaultDir: string;
 
   beforeEach(async () => {
-    tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'shellgui-obs-'));
+    tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'helm-obs-'));
     fakeHome = path.join(tmpDir, 'home');
     projectsRoot = path.join(fakeHome, 'Progetti');
     vaultDir = path.join(fakeHome, 'MyVault');
@@ -324,7 +324,7 @@ describe('obsidian path normalization & vault resolution', () => {
     ).rejects.toBeInstanceOf(ObsidianFileNotFoundError);
 
     // Markdown file outside homedir, vault, and projectsRoot
-    const outsideDir = await fs.mkdtemp(path.join(os.tmpdir(), 'shellgui-outside-'));
+    const outsideDir = await fs.mkdtemp(path.join(os.tmpdir(), 'helm-outside-'));
     try {
       const outsideMd = path.join(outsideDir, 'secret.md');
       await fs.writeFile(outsideMd, '# Outside');
@@ -345,7 +345,7 @@ describe('POST /api/obsidian/open route', () => {
   const token = 'obsidian-test-token';
 
   beforeEach(async () => {
-    tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'shellgui-obs-srv-'));
+    tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'helm-obs-srv-'));
     vaultDir = path.join(tmpDir, 'vault');
     await fs.mkdir(vaultDir, { recursive: true });
     const sessionManager = new SessionManager({ claude: dummyAdapter, agy: dummyAdapter });

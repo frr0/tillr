@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 import { fireEvent, render, screen, within } from '@testing-library/react';
-import type { ConversationSummary } from '@shellgui/shared';
+import type { ConversationSummary } from '@helm/shared';
 import { NewChatPage } from '../src/screens/NewChatPage';
 import { Composer } from '../src/components/Composer';
 import { filterSlashCommands } from '../src/slashCommands';

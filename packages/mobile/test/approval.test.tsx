@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import type { SequencedEvent } from '@shellgui/shared';
-import type { ShellGuiClient, StreamHandlers } from '../src/api/client';
+import type { SequencedEvent } from '@helm/shared';
+import type { HelmClient, StreamHandlers } from '../src/api/client';
 import { ChatScreen } from '../src/screens/ChatScreen';
 
 function setup(resolveImpl?: (...args: unknown[]) => Promise<unknown>) {
@@ -14,7 +14,7 @@ function setup(resolveImpl?: (...args: unknown[]) => Promise<unknown>) {
       streamHandlers.onStatus?.('connected');
       return { close: vi.fn() };
     }),
-  } as unknown as ShellGuiClient;
+  } as unknown as HelmClient;
 
   const { container } = render(
     <ChatScreen

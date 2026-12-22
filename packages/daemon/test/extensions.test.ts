@@ -15,7 +15,7 @@ import {
 const tmpDirs: string[] = [];
 
 function makeTempHome(): string {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'shellgui-ext-test-'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'helm-ext-test-'));
   tmpDirs.push(dir);
   return dir;
 }

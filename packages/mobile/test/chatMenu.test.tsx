@@ -1,8 +1,8 @@
 import { describe, it, expect, vi } from 'vitest';
 import { render, screen, fireEvent, within, act } from '@testing-library/react';
 import { runSlash } from './slashHelpers';
-import type { ChatMessage } from '@shellgui/shared';
-import type { ShellGuiClient } from '../src/api/client';
+import type { ChatMessage } from '@helm/shared';
+import type { HelmClient } from '../src/api/client';
 import { ChatScreen } from '../src/screens/ChatScreen';
 import { HelmWordmark } from '../src/components/HelmLogo';
 
@@ -14,7 +14,7 @@ const client = {
   connectStream: vi.fn(() => ({ close: vi.fn() })),
   listModels: vi.fn().mockResolvedValue({ agent: 'claude', models: [] }),
   updateSession: vi.fn(),
-} as unknown as ShellGuiClient;
+} as unknown as HelmClient;
 
 const msgs = [
   { id: '1', role: 'user', text: 'hello' },
@@ -186,7 +186,7 @@ describe('ChatScreen composer footer', () => {
         handlers = h;
         return { close: vi.fn() };
       }),
-    } as unknown as ShellGuiClient;
+    } as unknown as HelmClient;
     renderChat({ client: c });
     expect(screen.getByRole('button', { name: /^Model:/ })).toBeEnabled();
     act(() =>

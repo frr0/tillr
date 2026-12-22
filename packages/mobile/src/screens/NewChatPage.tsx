@@ -15,7 +15,7 @@ import type {
   QuotaResponse,
   ToggleExtensionRequest,
   SessionSupervisorSettings,
-} from '@shellgui/shared';
+} from '@helm/shared';
 import {
   Check,
   ChevronDown,

@@ -36,8 +36,8 @@ import type {
   UpdateNativeConfigRequest,
   UpdateSessionRequest,
   SessionSupervisorSettings,
-} from '@shellgui/shared';
-import { NATIVE_BILLING_MODES } from '@shellgui/shared';
+} from '@helm/shared';
+import { NATIVE_BILLING_MODES } from '@helm/shared';
 import { defaultConfigPath, saveConfigAtomic, type DaemonConfig, type NativeConfig } from './config.js';
 import { isAllowedOrigin, TicketStore, verifyBearerToken } from './auth.js';
 import { isValidExtensionId, listExtensions, toggleExtension } from './extensions.js';

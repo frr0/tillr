@@ -1,4 +1,4 @@
-import type { AgentType } from '@shellgui/shared';
+import type { AgentType } from '@helm/shared';
 
 export const AGENT_TYPES: readonly AgentType[] = ['agy', 'claude', 'opencode', 'codex', 'native'];
 

@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { parsePairingUri, type AgentType } from '@shellgui/shared';
+import { parsePairingUri, type AgentType } from '@helm/shared';
 import {
   Activity,
   AlertCircle,
@@ -14,7 +14,7 @@ import {
   X,
 } from 'lucide-react';
 import { AGENT_META } from '../agents';
-import { ShellGuiClient, type ConnectionConfig } from '../api/client';
+import { HelmClient, type ConnectionConfig } from '../api/client';
 import { HelmWordmark } from '../components/HelmLogo';
 import { ModelsSettingsCard } from '../components/ModelsSettingsCard';
 import { SystemStatusCard } from '../components/SystemStatusCard';
@@ -66,7 +66,7 @@ export function SetupScreen({ initialConfig, onConnected, onClose }: SetupScreen
     if (!initialConfig?.host || !initialConfig?.token) return;
     let cancelled = false;
     try {
-      const client = new ShellGuiClient(initialConfig);
+      const client = new HelmClient(initialConfig);
       client
         .health()
         .then((res) => {
@@ -91,7 +91,7 @@ export function SetupScreen({ initialConfig, onConnected, onClose }: SetupScreen
 
   const handlePairingPaste = (value: string) => {
     setPairingUri(value);
-    if (value.trim().startsWith('shellgui://')) {
+    if (/^(helm|shellgui):\/\//.test(value.trim())) {
       try {
         const parsed = parsePairingUri(value);
         setHost(parsed.host);
@@ -114,7 +114,7 @@ export function SetupScreen({ initialConfig, onConnected, onClose }: SetupScreen
         port: Number(port) || 7890,
         token: token.trim(),
       };
-      const client = new ShellGuiClient(cfg);
+      const client = new HelmClient(cfg);
       const res = await client.health();
       setDaemonVersion(res.version);
       setStatus({ ok: true, message: `Connected (v${res.version})` });
@@ -130,7 +130,7 @@ export function SetupScreen({ initialConfig, onConnected, onClose }: SetupScreen
     setDownloadingApk(true);
     setApkError(null);
     try {
-      const client = new ShellGuiClient({
+      const client = new HelmClient({
         host: host.trim(),
         port: Number(port) || 7890,
         token: token.trim(),
@@ -258,13 +258,13 @@ export function SetupScreen({ initialConfig, onConnected, onClose }: SetupScreen
             <form onSubmit={handleConnect} className="space-y-4">
               <div>
                 <label className="block text-xs font-medium text-zinc-400 mb-1.5">
-                  Quick Pair (paste shellgui:// URI from PC terminal)
+                  Quick Pair (paste helm:// URI from PC terminal)
                 </label>
                 <input
                   type="text"
                   value={pairingUri}
                   onChange={(e) => handlePairingPaste(e.target.value)}
-                  placeholder="shellgui://100.x.y.z:7890?token=..."
+                  placeholder="helm://100.x.y.z:7890?token=..."
                   className="w-full rounded-xl bg-[#141417] border border-zinc-800 px-3.5 py-3 text-sm text-zinc-100 placeholder:text-zinc-600 focus:outline-none focus:border-white/[0.2]"
                 />
               </div>
@@ -302,7 +302,7 @@ export function SetupScreen({ initialConfig, onConnected, onClose }: SetupScreen
                   required
                   value={token}
                   onChange={(e) => setToken(e.target.value)}
-                  placeholder="64-char token from ~/.config/shellgui/config.json"
+                  placeholder="64-char token from ~/.config/helm/config.json"
                   className="w-full rounded-xl bg-[#141417] border border-zinc-800 px-3.5 py-3 text-sm text-zinc-100 placeholder:text-zinc-600 focus:outline-none focus:border-white/[0.2]"
                 />
               </div>

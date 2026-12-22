@@ -1,5 +1,5 @@
-import type { ChatMessage, CreateSessionResponse, AgentType } from '@shellgui/shared';
-import type { ShellGuiClient } from './api/client';
+import type { ChatMessage, CreateSessionResponse, AgentType } from '@helm/shared';
+import type { HelmClient } from './api/client';
 
 export interface ReopenedChat {
   history: ChatMessage[];
@@ -19,7 +19,7 @@ export interface ReopenOptions {
  * retrying while the daemon comes back. Returns null when it gave up or was cancelled.
  */
 export async function reopenConversation(
-  client: ShellGuiClient,
+  client: HelmClient,
   chat: { agent: AgentType; cwd: string; conversationId: string },
   options: ReopenOptions = {},
 ): Promise<ReopenedChat | null> {

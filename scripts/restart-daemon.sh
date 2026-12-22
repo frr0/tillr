@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-DELAY="${SHELLGUI_RESTART_DELAY:-3}"
-SERVICE="${SHELLGUI_DAEMON_SERVICE:-shellgui-daemon.service}"
-UNIT_NAME="shellgui-daemon-restart-$$"
+DELAY="${HELM_RESTART_DELAY:-${SHELLGUI_RESTART_DELAY:-3}}"
+SERVICE="${HELM_DAEMON_SERVICE:-${SHELLGUI_DAEMON_SERVICE:-helm-daemon.service}}"
+UNIT_NAME="helm-daemon-restart-$$"
 
 if ! [[ "$DELAY" =~ ^[0-9]+$ ]]; then
-  echo "Invalid SHELLGUI_RESTART_DELAY: $DELAY (must be a non-negative integer)" >&2
+  echo "Invalid HELM_RESTART_DELAY: $DELAY (must be a non-negative integer)" >&2
   exit 1
 fi
 

@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import type { ConversationSummary } from '@shellgui/shared';
+import type { ConversationSummary } from '@helm/shared';
 import {
   ChevronDown,
   ChevronRight,
