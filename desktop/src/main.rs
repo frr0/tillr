@@ -14,6 +14,7 @@ mod state;
 mod terminal;
 mod theme;
 mod ui;
+mod vim;
 
 use crate::client::DaemonClient;
 use crate::config::{CliArgs, load_config, resolve_launch_cwd};

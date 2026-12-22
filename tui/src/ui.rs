@@ -1167,8 +1167,39 @@ fn build_composer_paragraph(app: &App, width: u16) -> (Paragraph<'static>, usize
             theme::TEXT_BODY
         };
         let inner_w = (width as usize).saturating_sub(2).max(1);
-        for l in composer_layout(&app.composer, inner_w).rows {
-            content.push(Line::from(Span::styled(l, Style::default().fg(text_color))));
+        let base = Style::default().fg(text_color);
+        let layout = composer_layout(&app.composer, inner_w);
+        let sel = if is_focused {
+            app.composer_selection()
+        } else {
+            None
+        };
+        // Char index of the first char of each row (rows hold exactly their chars,
+        // separated by one char for a hard newline).
+        let mut idx = 0usize;
+        for (r, l) in layout.rows.iter().enumerate() {
+            let n = l.chars().count();
+            match sel {
+                Some((s, e)) if s < idx + n.max(1) && e > idx => {
+                    let a = s.saturating_sub(idx).min(n);
+                    let b = e.saturating_sub(idx).min(n);
+                    let part =
+                        |x: usize, y: usize| -> String { l.chars().skip(x).take(y - x).collect() };
+                    content.push(Line::from(vec![
+                        Span::styled(part(0, a), base),
+                        Span::styled(part(a, b), base.add_modifier(Modifier::REVERSED)),
+                        Span::styled(part(b, n), base),
+                    ]));
+                }
+                _ => content.push(Line::from(Span::styled(l.clone(), base))),
+            }
+            idx += n;
+            // Hard newline consumes one char index if the next row starts a new line.
+            if r + 1 < layout.rows.len()
+                && layout.positions.get(idx).is_some_and(|&(pr, _)| pr == r)
+            {
+                idx += 1;
+            }
         }
     }
 

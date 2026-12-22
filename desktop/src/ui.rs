@@ -435,6 +435,17 @@ fn handle_keyboard(app: &mut HelmApp, ctx: &egui::Context) {
         ctx.data(|d| d.get_temp::<bool>(slash_id().with("open")).unwrap_or(false));
     if escape && app.modal.is_none() && !app.home_folder_popup_was_open && !slash_popup_open {
         app.pending_key = None;
+        // First Esc in the focused composer enters vim normal mode; a second Esc
+        // (already in normal mode) falls through to the usual unfocus behaviour.
+        if wants_text && app.focus == Focus::Composer && !app.composer_vim.is_normal() {
+            let id = ctx.data(|d| d.get_temp::<egui::Id>(egui::Id::new("helm_composer_id")));
+            if id.is_some_and(|id| ctx.memory(|m| m.has_focus(id))) {
+                let cursor = composer_cursor(ctx, id.unwrap(), &app.composer);
+                let new_cur = app.composer_vim.enter_normal(&app.composer, cursor);
+                set_composer_cursor(ctx, id.unwrap(), new_cur);
+                return;
+            }
+        }
         if wants_text {
             ctx.memory_mut(|m| {
                 if let Some(id) = m.focused() {
@@ -3142,6 +3153,55 @@ fn draw_tool_call_card(
     }
 }
 
+/// Char-index cursor of the composer `TextEdit` (end of text when unknown).
+fn composer_cursor(ctx: &egui::Context, id: egui::Id, text: &str) -> usize {
+    egui::text_edit::TextEditState::load(ctx, id)
+        .and_then(|s| s.cursor.char_range())
+        .map_or_else(|| text.chars().count(), |r| r.primary.index)
+}
+
+fn set_composer_cursor(ctx: &egui::Context, id: egui::Id, idx: usize) {
+    let mut state = egui::text_edit::TextEditState::load(ctx, id).unwrap_or_default();
+    state
+        .cursor
+        .set_char_range(Some(egui::text::CCursorRange::one(
+            egui::text::CCursor::new(idx),
+        )));
+    state.store(ctx, id);
+}
+
+/// Feeds typed characters to the composer vim normal mode and hides them (and
+/// text-mutating keys) from the `TextEdit`. Navigation keys, Ctrl/Cmd chords and
+/// Enter-to-send (consumed earlier) are untouched.
+fn composer_normal_input(ctx: &egui::Context, app: &mut HelmApp, id: egui::Id) {
+    let mut chars = String::new();
+    ctx.input_mut(|i| {
+        i.events.retain(|ev| match ev {
+            egui::Event::Text(t) => {
+                chars.push_str(t);
+                false
+            }
+            egui::Event::Key {
+                key: Key::Backspace | Key::Delete | Key::Enter,
+                modifiers,
+                ..
+            } => modifiers.command || modifiers.ctrl || modifiers.alt,
+            _ => true,
+        });
+    });
+    if chars.is_empty() {
+        return;
+    }
+    let mut cursor = composer_cursor(ctx, id, &app.composer);
+    for c in chars.chars() {
+        let (text, cur) = app.composer_vim.apply(c, &app.composer, cursor);
+        app.composer = text;
+        cursor = cur;
+    }
+    set_composer_cursor(ctx, id, cursor);
+    ctx.request_repaint();
+}
+
 /// Width of the composer card: the full column, never narrower than 180px.
 /// The New Chat button lives inside the card, so it no longer reserves width.
 fn composer_card_width(col_w: f32) -> f32 {
@@ -3471,6 +3531,7 @@ fn draw_composer(app: &mut HelmApp, ui: &mut Ui) {
             const MAX_COMPOSER_H: f32 = 160.0;
             let composer_id = ui.make_persistent_id("helm_composer_input");
             let composer_row_h_id = ui.make_persistent_id("helm_composer_row_h");
+            ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("helm_composer_id"), composer_id));
             let has_focus = ui.memory(|m| m.has_focus(composer_id));
             if has_focus {
                 app.focus = Focus::Composer;
@@ -3605,6 +3666,12 @@ fn draw_composer(app: &mut HelmApp, ui: &mut Ui) {
                                             ((desired_rows as f32) * 20.0 + 4.0)
                                                 .min(MAX_COMPOSER_H)
                                         };
+                                        if !has_focus {
+                                            app.composer_vim.enter_insert();
+                                        }
+                                        if has_focus && app.composer_vim.is_normal() {
+                                            composer_normal_input(ui.ctx(), app, composer_id);
+                                        }
                                         let mut resp_opt = None;
                                         ui.allocate_ui_with_layout(
                                             Vec2::new(input_w, prev_row_h),
@@ -3669,6 +3736,20 @@ fn draw_composer(app: &mut HelmApp, ui: &mut Ui) {
                                             if app.unfocus_composer {
                                                 resp.surrender_focus();
                                                 app.unfocus_composer = false;
+                                            }
+                                            if has_focus {
+                                                let normal = app.composer_vim.is_normal();
+                                                ui.painter().text(
+                                                    resp.rect.right_top() + vec2(0.0, -2.0),
+                                                    egui::Align2::RIGHT_BOTTOM,
+                                                    app.composer_vim.mode.label(),
+                                                    egui::FontId::monospace(9.0),
+                                                    if normal {
+                                                        Color32::from_rgb(217, 160, 80)
+                                                    } else {
+                                                        Color32::from_rgb(120, 119, 114)
+                                                    },
+                                                );
                                             }
                                         }
 
