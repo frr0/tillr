@@ -322,4 +322,29 @@ describe('NewChatPage bottom sheets', () => {
     fireEvent.keyDown(input, { key: 'Enter' });
     expect(screen.queryByRole('dialog', { name: 'Launch options' })).not.toBeInTheDocument();
   });
+
+  it('tags Helm-managed MCP servers and offers no global toggle for them', async () => {
+    const onGetExtensions = vi.fn().mockResolvedValue({
+      agent: 'agy',
+      mcps: [{ id: 'pw', name: 'pw', enabled: true, managed: true, summary: 'npx pw' }],
+      plugins: [],
+    });
+    render(
+      <NewChatPage
+        projects={projects}
+        loading={false}
+        onOpenDrawer={() => {}}
+        onRefresh={() => {}}
+        onOpenSettings={() => {}}
+        onStartChat={() => {}}
+        onGetExtensions={onGetExtensions}
+        onToggleExtension={vi.fn()}
+      />,
+    );
+    runSlash('options');
+    const dialog = screen.getByRole('dialog', { name: 'Launch options' });
+    expect(await within(dialog).findByRole('button', { name: /pw/ })).toHaveTextContent('Helm');
+    fireEvent.click(within(dialog).getByRole('button', { name: /global defaults/i }));
+    expect(within(dialog).queryByRole('switch', { name: 'Global MCP pw' })).not.toBeInTheDocument();
+  });
 });

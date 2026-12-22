@@ -1,4 +1,4 @@
-import { redactManagedMcp, validateManagedMcp } from './managedMcp.js';
+import { MANAGED_MCP_ENGINES, maskUrl, redactManagedMcp, resolveManagedMcp, validateManagedMcp } from './managedMcp.js';
 import { execFile } from 'node:child_process';
 import fs from 'node:fs/promises';
 import os from 'node:os';
@@ -38,7 +38,7 @@ import type {
   UpdateSessionRequest,
   SessionSupervisorSettings,
 } from '@helm/shared';
-import { NATIVE_BILLING_MODES } from '@helm/shared';
+import { NATIVE_BILLING_MODES, type ExtensionItem } from '@helm/shared';
 import { defaultConfigPath, saveConfigAtomic, type DaemonConfig, type NativeConfig } from './config.js';
 import { isAllowedOrigin, TicketStore, verifyBearerToken } from './auth.js';
 import { isValidExtensionId, listExtensions, toggleExtension } from './extensions.js';
@@ -616,7 +616,18 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
     if (!isAgentType(agent)) {
       return reply.code(400).send({ error: 'Invalid agent' });
     }
-    return listExtensions(agent, extensionsHomeDir, buildProviderEnv(agent, config));
+    const result = await listExtensions(agent, extensionsHomeDir, buildProviderEnv(agent, config));
+    const managed = MANAGED_MCP_ENGINES.includes(agent) ? resolveManagedMcp(config.mcpServers, agent) : {};
+    if (Object.keys(managed).length === 0) return result;
+    const mcps: ExtensionItem[] = Object.entries(managed).map(([id, server]) => ({
+      id,
+      name: id,
+      enabled: true,
+      // maskUrl hides userinfo and query values only; tokens embedded in the path are not masked (use headers/query).
+      summary: server.type === 'http' ? maskUrl(server.url) : [server.command, ...(server.args ?? [])].join(' '),
+      managed: true,
+    }));
+    return { ...result, mcps };
   });
 
   app.post('/api/extensions/toggle', async (request, reply) => {

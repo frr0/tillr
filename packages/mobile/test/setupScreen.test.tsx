@@ -198,7 +198,7 @@ describe('SetupScreen', () => {
     const nav = screen.getByRole('navigation', { name: 'Settings sections' });
     expect(nav).toBeInTheDocument();
 
-    for (const label of ['Modelli', 'Sistema', 'Connessione', 'Notifiche', 'App']) {
+    for (const label of ['Models', 'System', 'Connection', 'Notifications', 'App']) {
       expect(screen.getByRole('button', { name: label })).toBeInTheDocument();
     }
 
@@ -209,11 +209,11 @@ describe('SetupScreen', () => {
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
-  it('starts directly on Connessione for first-time onboarding when onClose is omitted', () => {
+  it('starts directly on Connection for first-time onboarding when onClose is omitted', () => {
     render(<SetupScreen initialConfig={null} onConnected={() => {}} />);
 
     expect(screen.getByRole('button', { name: 'Back to settings' })).toHaveTextContent(
-      'Connessione',
+      'Connection',
     );
     expect(screen.getByRole('button', { name: 'Test & Connect' })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Close settings' })).not.toBeInTheDocument();
@@ -229,8 +229,8 @@ describe('SetupScreen', () => {
       <SetupScreen initialConfig={connectedConfig} onConnected={() => {}} onClose={() => {}} />,
     );
 
-    fireEvent.click(screen.getByRole('button', { name: 'Modelli' }));
-    expect(screen.getByRole('button', { name: 'Back to settings' })).toHaveTextContent('Modelli');
+    fireEvent.click(screen.getByRole('button', { name: 'Models' }));
+    expect(screen.getByRole('button', { name: 'Back to settings' })).toHaveTextContent('Models');
 
     const agyRow = await screen.findByTestId('provider-row-agy');
     const claudeRow = screen.getByTestId('provider-row-claude');
@@ -271,7 +271,7 @@ describe('SetupScreen', () => {
       expect(agyCard).toHaveTextContent('62%');
     });
 
-    const toggle = within(agyCard).getByRole('button', { name: 'Modelli' });
+    const toggle = within(agyCard).getByRole('button', { name: 'Models' });
     expect(toggle).toHaveAttribute('aria-expanded', 'false');
     expect(within(agyCard).queryByText('Gemini 3 Pro')).not.toBeInTheDocument();
     fireEvent.click(toggle);
@@ -286,7 +286,7 @@ describe('SetupScreen', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Back to subscriptions' }));
     fireEvent.click(screen.getByTestId('provider-row-agy'));
     expect(
-      within(screen.getByTestId('provider-card-agy')).getByRole('button', { name: 'Modelli' }),
+      within(screen.getByTestId('provider-card-agy')).getByRole('button', { name: 'Models' }),
     ).toHaveAttribute('aria-expanded', 'false');
 
     fireEvent.click(screen.getByRole('button', { name: 'Back to subscriptions' }));
@@ -294,14 +294,14 @@ describe('SetupScreen', () => {
     expect(screen.getByRole('navigation', { name: 'Settings sections' })).toBeInTheDocument();
   });
 
-  it('adds, saves, masks, and removes an API key for Codex in Modelli', async () => {
+  it('adds, saves, masks, and removes an API key for Codex in Models', async () => {
     const fetchMock = stubConnectedFetch();
 
     render(
       <SetupScreen initialConfig={connectedConfig} onConnected={() => {}} onClose={() => {}} />,
     );
 
-    fireEvent.click(screen.getByRole('button', { name: 'Modelli' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Models' }));
     fireEvent.click(await screen.findByTestId('provider-row-claude'));
     const claudeCard = screen.getByTestId('provider-card-claude');
     await waitFor(() => {
@@ -330,7 +330,7 @@ describe('SetupScreen', () => {
     const input = within(codexCard).getByLabelText('Codex API key') as HTMLInputElement;
     expect(input.type).toBe('password');
     fireEvent.change(input, { target: { value: 'sk-proj-secret1234' } });
-    fireEvent.click(within(codexCard).getByRole('button', { name: 'Salva' }));
+    fireEvent.click(within(codexCard).getByRole('button', { name: 'Save' }));
 
     await waitFor(() => {
       expect(within(codexCard).getByTestId('provider-key-status-codex')).toHaveTextContent(
@@ -345,7 +345,7 @@ describe('SetupScreen', () => {
     expect(putCall).toBeDefined();
     expect(JSON.parse(String(putCall![1]?.body))).toEqual({ apiKey: 'sk-proj-secret1234' });
 
-    fireEvent.click(within(codexCard).getByRole('button', { name: 'Rimuovi' }));
+    fireEvent.click(within(codexCard).getByRole('button', { name: 'Remove' }));
 
     await waitFor(() => {
       expect(within(codexCard).getByTestId('provider-key-status-codex')).toHaveTextContent(
@@ -373,7 +373,7 @@ describe('SetupScreen', () => {
       <SetupScreen initialConfig={connectedConfig} onConnected={() => {}} onClose={() => {}} />,
     );
 
-    fireEvent.click(screen.getByRole('button', { name: 'Modelli' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Models' }));
     fireEvent.click(await screen.findByTestId('provider-row-codex'));
     await waitFor(() => {
       expect(
@@ -437,14 +437,14 @@ describe('SetupScreen', () => {
       <SetupScreen initialConfig={connectedConfig} onConnected={() => {}} onClose={() => {}} />,
     );
 
-    fireEvent.click(screen.getByRole('button', { name: 'Modelli' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Models' }));
     fireEvent.click(await screen.findByTestId('provider-row-codex'));
     const codexCard = screen.getByTestId('provider-card-codex');
 
     fireEvent.click(within(codexCard).getByRole('button', { name: 'Aggiungi API key' }));
     const input = within(codexCard).getByLabelText('Codex API key');
     fireEvent.change(input, { target: { value: 'sk-newkey5678' } });
-    fireEvent.click(within(codexCard).getByRole('button', { name: 'Salva' }));
+    fireEvent.click(within(codexCard).getByRole('button', { name: 'Save' }));
 
     await waitFor(() => {
       expect(within(codexCard).getByTestId('provider-key-status-codex')).toHaveTextContent(
@@ -461,11 +461,11 @@ describe('SetupScreen', () => {
     );
   });
 
-  it('shows offline fallback in Modelli when not connected', () => {
+  it('shows offline fallback in Models when not connected', () => {
     render(<SetupScreen initialConfig={null} onConnected={() => {}} />);
 
     fireEvent.click(screen.getByRole('button', { name: 'Back to settings' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Modelli' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Models' }));
 
     expect(screen.getByTestId('models-settings-card')).toHaveTextContent(
       'Connect to your daemon to view live quota and available models.',
@@ -473,20 +473,20 @@ describe('SetupScreen', () => {
     expect(screen.queryByTestId('provider-card-agy')).not.toBeInTheDocument();
     fireEvent.click(screen.getByTestId('provider-row-agy'));
     const card = screen.getByTestId('provider-card-agy');
-    const toggle = within(card).getByRole('button', { name: 'Modelli' });
+    const toggle = within(card).getByRole('button', { name: 'Models' });
     expect(toggle).toHaveAttribute('aria-expanded', 'false');
     fireEvent.click(toggle);
     expect(card).toHaveTextContent('Offline');
   });
 
-  it('displays PC status and energy costs in Sistema section and allows updating tariff', async () => {
+  it('displays PC status and energy costs in System section and allows updating tariff', async () => {
     stubConnectedFetch();
 
     render(
       <SetupScreen initialConfig={connectedConfig} onConnected={() => {}} onClose={() => {}} />,
     );
 
-    fireEvent.click(screen.getByRole('button', { name: 'Sistema' }));
+    fireEvent.click(screen.getByRole('button', { name: 'System' }));
     const card = await screen.findByTestId('system-status-card');
     await waitFor(() => {
       expect(card).toHaveTextContent('17.5 W');
@@ -521,7 +521,7 @@ describe('SetupScreen', () => {
     render(
       <SetupScreen initialConfig={connectedConfig} onConnected={() => {}} onClose={() => {}} />,
     );
-    fireEvent.click(screen.getByRole('button', { name: 'Modelli' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Models' }));
     fireEvent.click(await screen.findByTestId('provider-row-native'));
     const card = screen.getByTestId('provider-card-native');
 
@@ -530,8 +530,8 @@ describe('SetupScreen', () => {
         'https://api.example.test/v1',
       ),
     );
-    // Model fields live only inside the collapsed-by-default Modelli section.
-    const modelsToggle = within(card).getByRole('button', { name: 'Modelli' });
+    // Model fields live only inside the collapsed-by-default Models section.
+    const modelsToggle = within(card).getByRole('button', { name: 'Models' });
     expect(modelsToggle).toHaveAttribute('aria-expanded', 'false');
     expect(within(card).queryByLabelText('Native API model')).not.toBeInTheDocument();
     expect(within(card).queryByLabelText('Native local model')).not.toBeInTheDocument();
@@ -567,7 +567,7 @@ describe('SetupScreen', () => {
       target: { value: 'new-local-model' },
     });
     const saveNative = within(card).getByTestId('native-config-footer');
-    // Save sits after the Modelli section so edited model fields are saved from the same view.
+    // Save sits after the Models section so edited model fields are saved from the same view.
     expect(
       within(card).getByTestId('models-section-native').compareDocumentPosition(saveNative) &
         Node.DOCUMENT_POSITION_FOLLOWING,
@@ -603,7 +603,7 @@ describe('SetupScreen', () => {
     fireEvent.change(within(keySection).getByLabelText('Native API key'), {
       target: { value: 'sk-proj-secret9999' },
     });
-    fireEvent.click(within(keySection).getByRole('button', { name: 'Salva' }));
+    fireEvent.click(within(keySection).getByRole('button', { name: 'Save' }));
     await waitFor(() =>
       expect(within(keySection).getByTestId('provider-key-status-native')).toHaveTextContent(
         'API Key: sk-pro…9999',
@@ -616,19 +616,19 @@ describe('SetupScreen', () => {
     expect(JSON.parse(String(keyPut![1]?.body))).toEqual({ apiKey: 'sk-proj-secret9999' });
   });
 
-  it('opens Connessione, Notifiche, and App sections and returns to the list', async () => {
+  it('opens Connection, Notifications, and App sections and returns to the list', async () => {
     stubConnectedFetch();
 
     render(
       <SetupScreen initialConfig={connectedConfig} onConnected={() => {}} onClose={() => {}} />,
     );
 
-    fireEvent.click(screen.getByRole('button', { name: 'Connessione' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Connection' }));
     expect(screen.getByRole('button', { name: 'Test & Connect' })).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Back to settings' }));
 
-    fireEvent.click(screen.getByRole('button', { name: 'Notifiche' }));
-    expect(screen.getByText('Notifications')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Notifications' }));
+    expect(screen.getByRole('button', { name: 'Back to settings' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Test (3s)' })).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Back to settings' }));
 
