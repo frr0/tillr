@@ -253,6 +253,10 @@ export class HelmMcpHost {
     }
     const input = data.tool_input && typeof data.tool_input === 'object' ? data.tool_input : {};
     const cwd = typeof data.cwd === 'string' ? data.cwd : undefined;
+    if (toolName === 'AskUserQuestion') {
+      await this.handleAskUserQuestion(sessionId, input as Record<string, unknown>, req, res);
+      return;
+    }
     const decision = this.evaluateSession(sessionId, toolName, input, cwd);
     if (decision.effect !== 'allow') {
       this.emitPermissionDecision(sessionId, toolName, decision.effect, decision.reason, 'policy');
@@ -264,6 +268,70 @@ export class HelmMcpHost {
         permissionDecisionReason: decision.reason,
       },
     }));
+  }
+
+  /** Bridges Claude's built-in AskUserQuestion to client question cards via the PreToolUse hook. */
+  private async handleAskUserQuestion(
+    sessionId: string,
+    input: Record<string, unknown>,
+    req: http.IncomingMessage,
+    res: http.ServerResponse,
+  ): Promise<void> {
+    const reply = (decision: 'allow' | 'deny', reason: string, updatedInput?: Record<string, unknown>) => {
+      if (res.writableEnded || res.destroyed) return;
+      res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({
+        hookSpecificOutput: {
+          hookEventName: 'PreToolUse',
+          permissionDecision: decision,
+          permissionDecisionReason: reason,
+          ...(updatedInput ? { updatedInput } : {}),
+        },
+      }));
+    };
+    const rawQuestions = input.questions;
+    if (!Array.isArray(rawQuestions) || rawQuestions.length === 0) {
+      reply('deny', 'AskUserQuestion requires a non-empty "questions" array');
+      return;
+    }
+    const questions: Array<{ question: string; header?: string; multiSelect: boolean; options: string[] }> = [];
+    for (const raw of rawQuestions) {
+      const q = raw && typeof raw === 'object' ? raw as Record<string, unknown> : {};
+      if (typeof q.question !== 'string' || !q.question.trim()) {
+        reply('deny', 'AskUserQuestion has an invalid question entry');
+        return;
+      }
+      const options = Array.isArray(q.options)
+        ? q.options.flatMap((o) => {
+          const label = typeof o === 'string' ? o : (o as { label?: unknown } | null)?.label;
+          return typeof label === 'string' && label ? [label] : [];
+        })
+        : [];
+      questions.push({
+        question: q.question,
+        ...(typeof q.header === 'string' && q.header.trim() ? { header: q.header } : {}),
+        multiSelect: q.multiSelect === true,
+        options,
+      });
+    }
+    const abort = new AbortController();
+    res.on('close', () => abort.abort());
+    const answers: Record<string, string> = {};
+    for (const q of questions) {
+      if (abort.signal.aborted) return;
+      const text = `${q.header ? `${q.header}: ` : ''}${q.question}${q.multiSelect ? ' (multiple choice allowed, comma-separated)' : ''}`;
+      const r = await this.ask(sessionId, 'question', {
+        type: 'user_question',
+        requestId: crypto.randomUUID(),
+        question: text,
+        ...(q.options.length > 0 ? { options: q.options } : {}),
+      }, abort.signal);
+      if (r.outcome !== 'answered') {
+        reply('deny', `User did not answer the question (${r.outcome})`);
+        return;
+      }
+      answers[q.question] = r.answer ?? '';
+    }
+    reply('allow', 'Answered via ShellGUI', { ...input, answers });
   }
 
   private async ask(

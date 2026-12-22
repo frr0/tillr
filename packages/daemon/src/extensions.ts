@@ -57,19 +57,22 @@ function connectorsEnabled(settings: Record<string, unknown>): boolean {
 }
 
 function claudeHookSettings(helmHookUrl: string): Record<string, unknown> {
+  const hook = (timeout: number) => ({
+    type: 'http',
+    url: helmHookUrl,
+    timeout,
+    onFailure: 'block',
+    headers: { Authorization: 'Bearer $HELM_HOOK_TOKEN' },
+    allowedEnvVars: ['HELM_HOOK_TOKEN'],
+  });
   return {
     hooks: {
-      PreToolUse: [{
-        matcher: '*',
-        hooks: [{
-          type: 'http',
-          url: helmHookUrl,
-          timeout: 30,
-          onFailure: 'block',
-          headers: { Authorization: 'Bearer $HELM_HOOK_TOKEN' },
-          allowedEnvVars: ['HELM_HOOK_TOKEN'],
-        }],
-      }],
+      PreToolUse: [
+        // Every tool except AskUserQuestion: a quick policy decision.
+        { matcher: '^(?!AskUserQuestion$).*', hooks: [hook(30)] },
+        // AskUserQuestion blocks on a human answer, so it needs a long timeout (> HELM_MCP_TIMEOUT_MS).
+        { matcher: 'AskUserQuestion', hooks: [hook(3600)] },
+      ],
     },
     httpHookAllowedEnvVars: ['HELM_HOOK_TOKEN'],
   };

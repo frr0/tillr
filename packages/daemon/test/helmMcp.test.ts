@@ -137,6 +137,58 @@ describe('HelmMcpHost', () => {
     await client.close();
   });
 
+  it('bridges AskUserQuestion hook calls to user_question cards', async () => {
+    const { token } = c.host.registerSession('s1');
+    const post = (body: unknown) => fetch(c.host.hookUrl, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
+      body: JSON.stringify(body),
+    });
+    const resp = post({
+      tool_name: 'AskUserQuestion',
+      tool_input: {
+        questions: [
+          { question: 'Which DB?', header: 'DB', options: [{ label: 'pg', description: 'x' }, { label: 'sqlite', description: 'y' }] },
+          { question: 'Which features?', header: 'Feat', multiSelect: true, options: [{ label: 'a', description: '' }, { label: 'b', description: '' }] },
+        ],
+      },
+    });
+    const q1 = await waitFor(() => find('user_question'));
+    expect(q1).toMatchObject({ options: ['pg', 'sqlite'] });
+    expect(String(q1.question)).toContain('Which DB?');
+    c.host.registry.resolve('s1', q1.requestId as string, { outcome: 'answered', answer: 'pg' });
+    const q2 = await waitFor(() => {
+      const all = c.events.filter((e) => e.event.type === 'user_question').map((e) => e.event as never as Record<string, unknown>);
+      return all[1];
+    });
+    expect(String(q2.question)).toContain('multiple choice allowed');
+    c.host.registry.resolve('s1', q2.requestId as string, { outcome: 'answered', answer: 'a, b' });
+    const out = (await (await resp).json()).hookSpecificOutput;
+    expect(out.permissionDecision).toBe('allow');
+    expect(out.updatedInput.answers).toEqual({ 'Which DB?': 'pg', 'Which features?': 'a, b' });
+    expect(out.updatedInput.questions).toHaveLength(2);
+  });
+
+  it('denies AskUserQuestion when cancelled or malformed', async () => {
+    const { token } = c.host.registerSession('s1');
+    const post = (body: unknown) => fetch(c.host.hookUrl, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
+      body: JSON.stringify(body),
+    });
+    const bad = await (await post({ tool_name: 'AskUserQuestion', tool_input: {} })).json();
+    expect(bad.hookSpecificOutput.permissionDecision).toBe('deny');
+    const resp = post({
+      tool_name: 'AskUserQuestion',
+      tool_input: { questions: [{ question: 'Q?', header: 'H', options: [{ label: 'a', description: '' }] }] },
+    });
+    const q = await waitFor(() => find('user_question'));
+    c.host.registry.cancelRequest('s1', q.requestId as string);
+    const out = (await (await resp).json()).hookSpecificOutput;
+    expect(out.permissionDecision).toBe('deny');
+    expect(out.permissionDecisionReason).toContain('did not answer');
+  });
+
   it('authenticates hook route and returns allow, deny, and ask decisions', async () => {
     const { token } = c.host.registerSession('s1', {
       policy: { preset: 'standard' },
@@ -496,11 +548,21 @@ describe('ClaudeAdapter helm MCP injection', () => {
     expect(settings).toEqual({
       hooks: {
         PreToolUse: [{
-          matcher: '*',
+          matcher: '^(?!AskUserQuestion$).*',
           hooks: [{
             type: 'http',
             url: safeHelmMcp.hookUrl,
             timeout: 30,
+            onFailure: 'block',
+            headers: { Authorization: 'Bearer $HELM_HOOK_TOKEN' },
+            allowedEnvVars: ['HELM_HOOK_TOKEN'],
+          }],
+        }, {
+          matcher: 'AskUserQuestion',
+          hooks: [{
+            type: 'http',
+            url: safeHelmMcp.hookUrl,
+            timeout: 3600,
             onFailure: 'block',
             headers: { Authorization: 'Bearer $HELM_HOOK_TOKEN' },
             allowedEnvVars: ['HELM_HOOK_TOKEN'],
