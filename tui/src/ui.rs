@@ -44,6 +44,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     app.layout.modal = None;
     if let Some(modal) = app.modal.clone() {
         let modal_rect = match modal {
+            Modal::Question(ref m) => draw_question_overlay(frame, app, m),
             Modal::NewChat(ref m) => draw_new_chat_modal(frame, app, m),
             Modal::ModelPicker(ref m) => draw_model_picker_modal(frame, m),
             Modal::Popup(ref st) => draw_popup_modal(frame, &st.popup),
@@ -1725,6 +1726,83 @@ fn truncate_one_line(s: &str, max: usize) -> String {
 }
 
 /// Single-line input (energy price, extra watts, provider key).
+/// Selectable agent-question overlay anchored just above the composer.
+fn draw_question_overlay(frame: &mut Frame, app: &App, m: &crate::app::QuestionModal) -> Rect {
+    let screen = frame.area();
+    let comp = app.layout.composer;
+    let Some(q) = app.pending_question.as_ref() else {
+        return Rect::default();
+    };
+    let width = comp.width.clamp(20.min(screen.width), screen.width);
+    let rows = q.options.len() + 1;
+    let want = rows as u16 + 3 + u16::from(m.typing.is_some());
+    let avail = comp.y.saturating_sub(screen.y).max(3);
+    let height = want.min(avail).min(screen.height);
+    let area = Rect {
+        x: comp.x.min(screen.x + screen.width.saturating_sub(width)),
+        y: comp.y.saturating_sub(height).max(screen.y),
+        width,
+        height,
+    };
+    frame.render_widget(Clear, area);
+    let inner = (width as usize).saturating_sub(4);
+    let mut lines: Vec<Line> = Vec::new();
+    let row = |selected: bool, text: String| {
+        let (mark, style) = if selected {
+            (
+                "▶ ",
+                Style::default()
+                    .fg(theme::ACCENT)
+                    .add_modifier(Modifier::BOLD),
+            )
+        } else {
+            ("  ", Style::default().fg(theme::TEXT_BODY))
+        };
+        Line::from(Span::styled(format!(" {mark}{text}"), style))
+    };
+    for (i, opt) in q.options.iter().enumerate() {
+        let label = if i < 9 {
+            format!("{}. {opt}", i + 1)
+        } else {
+            opt.clone()
+        };
+        lines.push(row(
+            m.selected == i && m.typing.is_none(),
+            truncate_one_line(&label, inner),
+        ));
+    }
+    lines.push(row(
+        m.selected == q.options.len() && m.typing.is_none(),
+        "✎ free answer (Tab)".to_string(),
+    ));
+    if let Some(buf) = &m.typing {
+        let n = buf.chars().count();
+        let tail: String = buf
+            .chars()
+            .skip(n.saturating_sub(inner.saturating_sub(4)))
+            .collect();
+        lines.push(Line::from(vec![
+            Span::styled(" > ", Style::default().fg(theme::ACCENT)),
+            Span::styled(tail, Style::default().fg(theme::TEXT_BODY)),
+            Span::styled("▏", Style::default().fg(theme::ACCENT)),
+        ]));
+    }
+    let hint = if m.typing.is_some() {
+        " ⏎ send  Esc back "
+    } else {
+        " j/k·1-9 choose  ⏎ send  Esc later (Q reopens) "
+    };
+    let title = truncate_one_line(&format!(" ? {} ", q.question), inner);
+    let block = Block::default()
+        .title(title)
+        .title_bottom(hint)
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(theme::ACCENT))
+        .style(Style::default().bg(theme::BG_POPUP).fg(theme::TEXT_BODY));
+    frame.render_widget(Paragraph::new(lines).block(block), area);
+    area
+}
+
 fn draw_input_modal(frame: &mut Frame, m: &crate::settings::InputModal) -> Rect {
     let screen = frame.area();
     let width = 60
@@ -3151,6 +3229,33 @@ mod tests {
         let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
         let (stx, _srx) = tokio::sync::mpsc::unbounded_channel();
         crate::app::App::new(client, tx, stx, String::new(), None)
+    }
+
+    #[test]
+    fn question_overlay_renders_options_and_free_row_above_composer() {
+        let mut app = test_app();
+        app.layout.composer = Rect::new(0, 30, 80, 6);
+        app.pending_question = Some(crate::app::PendingQuestion {
+            session_id: "s".into(),
+            request_id: "r".into(),
+            question: "Which branch?".into(),
+            options: vec!["feat/a".into(), "main".into()],
+        });
+        let m = crate::app::QuestionModal::default();
+        let mut term = Terminal::new(TestBackend::new(80, 40)).unwrap();
+        let mut area = Rect::default();
+        term.draw(|f| area = draw_question_overlay(f, &app, &m))
+            .unwrap();
+        assert_eq!(area.y + area.height, 30);
+        let buf = term.backend().buffer().clone();
+        let text: String = (area.y..area.y + area.height)
+            .map(|y| row(&buf, y))
+            .collect();
+        assert!(text.contains("? Which branch?"));
+        assert!(text.contains("▶ 1. feat/a"));
+        assert!(text.contains("2. main"));
+        assert!(text.contains("free answer"));
+        assert!(text.contains("Esc later"));
     }
 
     #[test]
