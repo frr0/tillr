@@ -1242,7 +1242,7 @@ fn build_composer_paragraph(app: &App, width: u16) -> (Paragraph<'static>, usize
     } else if app.composer_mode == ComposerMode::Insert {
         theme::ACCENT
     } else {
-        theme::AMBER
+        theme::AMBER_MUTED
     };
     // Rows are pre-wrapped by `composer_layout`, so one `Line` is one screen row.
     let content_lines = content.len().max(1);

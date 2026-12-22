@@ -3675,10 +3675,12 @@ fn draw_composer(app: &mut HelmApp, ui: &mut Ui) {
                             .fill(theme::BG_SURFACE)
                             .stroke(Stroke::new(
                                 1.0_f32,
-                                if has_focus {
-                                    theme::ACCENT
-                                } else {
+                                if !has_focus {
                                     theme::BORDER_STRONG
+                                } else if app.composer_vim.is_normal() {
+                                    theme::AMBER_MUTED
+                                } else {
+                                    theme::ACCENT
                                 },
                             ))
                             .corner_radius(CornerRadius::same(theme::RADIUS_CARD))
