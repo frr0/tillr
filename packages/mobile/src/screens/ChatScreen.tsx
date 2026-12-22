@@ -1353,6 +1353,7 @@ export function ChatScreen({
             disabled={running}
             onError={setErrorBanner}
             openRequest={settingsRequest}
+            onChangeSubscription={hasHandoffRow ? openHandoff : undefined}
           />
         }
       />

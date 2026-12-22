@@ -178,6 +178,50 @@ describe('ChatScreen handoff', () => {
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
   });
 
+  it('opens the same picker from the subscription button in the composer footer', () => {
+    const { client } = mockClient();
+    const onHandoff = vi.fn().mockResolvedValue(undefined);
+    render(
+      <ChatScreen
+        client={client}
+        sessionId="s1"
+        agent="claude"
+        projectName="proj"
+        title="t"
+        initialMessages={[msg('user', 'fix the bug'), msg('assistant', 'Edited foo.ts.')]}
+        onBack={() => {}}
+        onHandoff={onHandoff}
+      />,
+    );
+
+    expect(screen.queryByRole('img', { name: 'Agent: claude' })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /^Subscription: Claude Code$/ }));
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+    expect(screen.getByText('Choose the harness that will continue this chat')).toBeInTheDocument();
+    expect(onHandoff).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: /^Antigravity,/ }));
+    expect(screen.getByRole('heading', { name: 'Continue with Antigravity' })).toBeInTheDocument();
+    expect(screen.getByLabelText(/Your next request/i)).toBeInTheDocument();
+    expect(onHandoff).not.toHaveBeenCalled();
+  });
+
+  it('keeps the agent icon non-interactive without a handoff row', () => {
+    const { client } = mockClient();
+    render(
+      <ChatScreen
+        client={client}
+        sessionId="s1"
+        agent="claude"
+        projectName="proj"
+        title="t"
+        initialMessages={[msg('user', 'hi'), msg('assistant', 'hello')]}
+        onBack={() => {}}
+      />,
+    );
+    expect(screen.getByRole('img', { name: 'Agent: claude' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /^Subscription:/ })).not.toBeInTheDocument();
+  });
+
   it('opens the same picker from the limit banner without sending immediately', () => {
     const { client } = mockClient();
     const onHandoff = vi.fn().mockResolvedValue(undefined);

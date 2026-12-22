@@ -20,6 +20,7 @@ use tokio::task::JoinHandle;
 pub struct LayoutAreas {
     pub header: Rect,
     pub session_bar: Rect,
+    pub session_agent: Rect,
     pub chat: Rect,
     pub composer: Rect,
     pub modal: Option<Rect>,
@@ -633,7 +634,19 @@ impl App {
         self.active_session.as_ref().is_some_and(|s| s.draft)
     }
 
-    /// `/sub`: only drafts can change subscription.
+    /// `/sub` and statusline agent click: subscription picker in a draft,
+    /// handoff target picker in a started chat.
+    pub fn open_subscription_change(&mut self) {
+        if self.active_session.is_none() {
+            self.status_banner = "Start a chat first (press 'n')".to_string();
+        } else if self.is_draft() {
+            self.open_sub_popup();
+        } else {
+            self.open_handoff_popup();
+        }
+    }
+
+    /// Subscription picker: only drafts can change subscription.
     pub fn open_sub_popup(&mut self) {
         if self.is_draft() && self.is_running() {
             self.status_banner = LOCKED_MSG.to_string();
@@ -1748,7 +1761,7 @@ impl App {
     pub fn execute_helm_command(&mut self, cmd: HelmCommand) {
         match cmd {
             HelmCommand::Model => self.open_model_picker(),
-            HelmCommand::Sub => self.open_sub_popup(),
+            HelmCommand::Sub => self.open_subscription_change(),
             HelmCommand::Handoff => self.open_handoff_popup(),
             HelmCommand::Copy => self.open_copy_popup(),
             HelmCommand::Chats => self.open_chats_popup(),
@@ -3169,7 +3182,9 @@ impl App {
 
         match mouse.kind {
             MouseEventKind::Down(MouseButton::Left) => {
-                if self.layout.session_bar.contains(pos) {
+                if self.layout.session_agent.contains(pos) {
+                    self.open_subscription_change();
+                } else if self.layout.session_bar.contains(pos) {
                     if self.active_session.is_some() {
                         self.open_model_picker();
                     }
@@ -5679,6 +5694,7 @@ mod tests {
         app.layout = LayoutAreas {
             header: Rect::new(0, 0, 100, 3),
             session_bar: Rect::new(34, 3, 66, 3),
+            session_agent: Rect::default(),
             chat: Rect::new(34, 6, 66, 12),
             composer: Rect::new(34, 18, 66, 5),
             modal: None,
@@ -5743,11 +5759,30 @@ mod tests {
                 modifiers: KeyModifiers::NONE,
             });
         };
-        click(&mut app, bar.x + 1);
+        let agent = app.layout.session_agent;
+        assert!(agent.width > 0 && agent.x == bar.x && agent.width < bar.width);
+        click(&mut app, bar.right() - 1);
         assert!(matches!(app.modal, Some(Modal::ModelPicker(_))));
         app.modal = None;
         click(&mut app, 1);
         assert!(matches!(app.modal, Some(Modal::SystemDetail)));
+        app.modal = None;
+
+        // Agent block in a draft opens the subscription picker.
+        app.start_draft(AgentType::Claude, "/tmp/proj".into(), None);
+        term.draw(|f| crate::ui::draw(f, &mut app)).unwrap();
+        let agent = app.layout.session_agent;
+        assert!(agent.width > 0);
+        click(&mut app, agent.x + 1);
+        assert!(matches!(&app.modal, Some(Modal::Popup(st)) if st.kind == PopupKind::Sub));
+        app.modal = None;
+
+        // Agent block in a started chat opens the handoff picker.
+        let mut app = app_with_started_chat().await;
+        term.draw(|f| crate::ui::draw(f, &mut app)).unwrap();
+        let agent = app.layout.session_agent;
+        click(&mut app, agent.x + 1);
+        assert!(matches!(&app.modal, Some(Modal::Popup(st)) if st.kind == PopupKind::Handoff));
     }
 
     #[test]
@@ -6358,6 +6393,24 @@ mod tests {
         assert!(app.status_banner.contains("locked"));
         app.set_draft_agent(AgentType::Codex);
         assert_eq!(app.active_session.as_ref().unwrap().agent, AgentType::Agy);
+    }
+
+    #[tokio::test]
+    async fn sub_command_in_started_chat_opens_handoff_picker() {
+        let mut app = app_with_started_chat().await;
+        app.execute_helm_command(HelmCommand::Sub);
+        let Some(Modal::Popup(st)) = &app.modal else {
+            panic!("expected popup, got {:?}", app.modal.is_some());
+        };
+        assert_eq!(st.kind, PopupKind::Handoff);
+        assert!(!st.popup.items().is_empty());
+        app.run_popup_action(PopupKind::Handoff, "codex");
+        assert!(matches!(app.modal, Some(Modal::Handoff(_))));
+
+        let mut app = mk_app();
+        app.execute_helm_command(HelmCommand::Sub);
+        assert!(app.modal.is_none());
+        assert!(app.status_banner.contains("Start a chat first"));
     }
 
     #[test]
