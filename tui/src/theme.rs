@@ -25,6 +25,7 @@ pub const EMERALD: Color = Color::Rgb(52, 211, 153); // emerald-400
 pub const EMERALD_SOFT: Color = Color::Rgb(110, 231, 183); // emerald-300
 pub const AMBER: Color = Color::Rgb(251, 191, 36); // amber-400
 pub const AMBER_SOFT: Color = Color::Rgb(252, 211, 77); // amber-300
+pub const AMBER_MUTED: Color = Color::Rgb(138, 110, 48); // #8a6e30 subdued amber, vim NORMAL composer border
 pub const RED: Color = Color::Rgb(248, 113, 113); // red-400
 
 use crate::protocol::AgentType;

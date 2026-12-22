@@ -45,6 +45,7 @@ pub const EMERALD: Color32 = Color32::from_rgb(52, 211, 153);
 pub const EMERALD_SOFT: Color32 = Color32::from_rgb(110, 231, 183);
 pub const AMBER: Color32 = Color32::from_rgb(251, 191, 36);
 pub const AMBER_SOFT: Color32 = Color32::from_rgb(252, 211, 77);
+pub const AMBER_MUTED: Color32 = Color32::from_rgb(138, 110, 48); // #8a6e30 vim NORMAL composer border
 pub const SKY: Color32 = Color32::from_rgb(0x7d, 0xd3, 0xfc); // #7dd3fc sky-300
 pub const VIOLET: Color32 = Color32::from_rgb(0xa7, 0x8b, 0xfa); // #a78bfa violet-400
 pub const VIOLET_SOFT: Color32 = Color32::from_rgb(0xdd, 0xd6, 0xfe); // #ddd6fe violet-200
