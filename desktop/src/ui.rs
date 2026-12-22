@@ -984,85 +984,91 @@ fn draw_sidebar(app: &mut HelmApp, ui: &mut Ui) {
     let search_w = (ui.available_width() - bar_h - gap).max(60.0);
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = gap;
-        ui.allocate_ui_with_layout(vec2(search_w, bar_h), Layout::top_down(Align::Min), |ui| {
-            egui::Frame::new()
-                .fill(theme::BG_SURFACE)
-                .stroke(Stroke::new(
-                    1.0_f32,
-                    if search_focused {
-                        theme::ACCENT
-                    } else {
-                        theme::BORDER
-                    },
-                ))
-                .corner_radius(CornerRadius::same(theme::RADIUS_LG))
-                .inner_margin(Margin::symmetric(10, 6))
-                .show(ui, |ui| {
-                    ui.allocate_ui_with_layout(
-                        vec2(ui.available_width(), row_h),
-                        Layout::left_to_right(Align::Center),
-                        |ui| {
-                            ui.spacing_mut().item_spacing.x = 7.0;
-                            icons::draw_icon(ui, 13.0, theme::TEXT_DIM, icons::paint_search);
-                            let has_clear = !app.sidebar_search.is_empty();
-                            // Reserve exactly the clear button + its spacing, otherwise the
-                            // row overflows and the resizable SidePanel grows every frame.
-                            let clear_w = if has_clear {
-                                18.0 + ui.spacing().item_spacing.x
-                            } else {
-                                0.0
-                            };
-                            let w = (ui.available_width() - clear_w).max(40.0);
-                            let resp = ui.add_sized(
-                                vec2(w, row_h),
-                                TextEdit::singleline(&mut app.sidebar_search)
-                                    .id(search_id)
-                                    .frame(false)
-                                    .vertical_align(Align::Center)
-                                    .hint_text(
-                                        RichText::new("Search chats or projects...")
-                                            .color(theme::TEXT_DIM),
-                                    ),
-                            );
-                            if app.focus_sidebar_search {
-                                resp.request_focus();
-                                app.focus_sidebar_search = false;
-                            }
-                            if resp.changed() {
-                                app.selected_conv_idx = 0;
-                            }
-                            if resp.has_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
-                                resp.surrender_focus();
-                                app.focus = Focus::Sidebar;
-                            }
-                            if has_clear
-                                && icons::icon_button(
-                                    ui,
-                                    18.0,
-                                    theme::BG_ELEVATED,
-                                    "Clear",
-                                    icons::paint_close,
-                                    theme::TEXT_DIM,
-                                    theme::TEXT_PRIMARY,
-                                )
-                                .clicked()
-                            {
-                                app.sidebar_search.clear();
-                                app.selected_conv_idx = 0;
-                            }
+        let search_rect = ui
+            .allocate_ui_with_layout(vec2(search_w, bar_h), Layout::top_down(Align::Min), |ui| {
+                egui::Frame::new()
+                    .fill(theme::BG_SURFACE)
+                    .stroke(Stroke::new(
+                        1.0_f32,
+                        if search_focused {
+                            theme::ACCENT
+                        } else {
+                            theme::BORDER
                         },
-                    );
-                });
-        });
-        let (rect, new_btn) = ui.allocate_exact_size(Vec2::splat(bar_h), Sense::click());
+                    ))
+                    .corner_radius(CornerRadius::same(theme::RADIUS_LG))
+                    .inner_margin(Margin::symmetric(10, 6))
+                    .show(ui, |ui| {
+                        ui.allocate_ui_with_layout(
+                            vec2(ui.available_width(), row_h),
+                            Layout::left_to_right(Align::Center),
+                            |ui| {
+                                ui.spacing_mut().item_spacing.x = 7.0;
+                                icons::draw_icon(ui, 13.0, theme::TEXT_DIM, icons::paint_search);
+                                let has_clear = !app.sidebar_search.is_empty();
+                                // Reserve exactly the clear button + its spacing, otherwise the
+                                // row overflows and the resizable SidePanel grows every frame.
+                                let clear_w = if has_clear {
+                                    18.0 + ui.spacing().item_spacing.x
+                                } else {
+                                    0.0
+                                };
+                                let w = (ui.available_width() - clear_w).max(40.0);
+                                let resp = ui.add_sized(
+                                    vec2(w, row_h),
+                                    TextEdit::singleline(&mut app.sidebar_search)
+                                        .id(search_id)
+                                        .frame(false)
+                                        .vertical_align(Align::Center)
+                                        .hint_text(
+                                            RichText::new("Search chats or projects...")
+                                                .color(theme::TEXT_DIM),
+                                        ),
+                                );
+                                if app.focus_sidebar_search {
+                                    resp.request_focus();
+                                    app.focus_sidebar_search = false;
+                                }
+                                if resp.changed() {
+                                    app.selected_conv_idx = 0;
+                                }
+                                if resp.has_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+                                    resp.surrender_focus();
+                                    app.focus = Focus::Sidebar;
+                                }
+                                if has_clear
+                                    && icons::icon_button(
+                                        ui,
+                                        18.0,
+                                        theme::BG_ELEVATED,
+                                        "Clear",
+                                        icons::paint_close,
+                                        theme::TEXT_DIM,
+                                        theme::TEXT_PRIMARY,
+                                    )
+                                    .clicked()
+                                {
+                                    app.sidebar_search.clear();
+                                    app.selected_conv_idx = 0;
+                                }
+                            },
+                        );
+                    })
+                    .response
+                    .rect
+            })
+            .inner;
+        // Match the rendered search bar height exactly (the estimate above can overshoot).
+        let btn_h = search_rect.height().min(bar_h);
+        let (rect, new_btn) = ui.allocate_exact_size(Vec2::splat(btn_h), Sense::click());
         if ui.is_rect_visible(rect) {
             let fill = if new_btn.hovered() {
                 theme::ACCENT_HOVER
             } else {
                 theme::ACCENT
             };
-            ui.painter().circle_filled(rect.center(), bar_h * 0.5, fill);
-            icons::paint_plus(ui.painter(), rect.shrink(bar_h * 0.3), theme::BG_BASE);
+            ui.painter().circle_filled(rect.center(), btn_h * 0.5, fill);
+            icons::paint_plus(ui.painter(), rect.shrink(btn_h * 0.3), theme::BG_BASE);
         }
         if new_btn.hovered() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -3850,18 +3856,14 @@ fn draw_composer(app: &mut HelmApp, ui: &mut Ui) {
                                                 resp.surrender_focus();
                                                 app.unfocus_composer = false;
                                             }
-                                            if has_focus {
-                                                let normal = app.composer_vim.is_normal();
+                                            // Only NORMAL is worth flagging; INSERT is the default.
+                                            if has_focus && app.composer_vim.is_normal() {
                                                 ui.painter().text(
                                                     resp.rect.right_top() + vec2(0.0, -2.0),
                                                     egui::Align2::RIGHT_BOTTOM,
                                                     app.composer_vim.mode.label(),
                                                     egui::FontId::monospace(9.0),
-                                                    if normal {
-                                                        Color32::from_rgb(217, 160, 80)
-                                                    } else {
-                                                        Color32::from_rgb(120, 119, 114)
-                                                    },
+                                                    Color32::from_rgb(217, 160, 80),
                                                 );
                                             }
                                             if resp.has_focus() {
