@@ -10141,6 +10141,10 @@ fn draw_native_api_fields(app: &mut HelmApp, ui: &mut Ui) {
                 .clicked()
             {
                 app.right_sidebar.native_draft.billing_mode = Some(mode);
+                if mode == NativeBillingMode::Local {
+                    // Local mode needs the endpoint fields in the "Modelli" section.
+                    app.settings_models_open = true;
+                }
             }
         }
     });
@@ -10521,7 +10525,6 @@ fn draw_subscription_detail(
                 if agent == AgentType::Native {
                     ui.add_space(8.0);
                     draw_native_api_fields(app, ui);
-                    draw_native_save(app, ui);
                 }
 
                 // API Key management
@@ -10739,7 +10742,6 @@ fn draw_subscription_detail(
                     ui.add_space(6.0);
                     if agent == AgentType::Native {
                         draw_native_local_fields(app, ui);
-                        draw_native_save(app, ui);
                         ui.add_space(8.0);
                     }
                     if models_loading {
@@ -10768,6 +10770,12 @@ fn draw_subscription_detail(
                                 .color(theme::TEXT_DIM),
                         );
                     }
+                }
+
+                // Single Save footer for all native fields (API + local).
+                if agent == AgentType::Native {
+                    ui.add_space(8.0);
+                    draw_native_save(app, ui);
                 }
             });
     }
