@@ -269,13 +269,16 @@ export class HandoffManager {
       const agent = opts.agent ?? info.agent;
       const notePath = await this.persistNote(info, agent, note);
       const sameAgent = agent === info.agent;
+      const model = opts.model ?? (sameAgent ? info.model : undefined);
+      // Inherit the old effort only when the model is inherited too: a new model may not support it.
+      const effort = opts.effort ?? (sameAgent && opts.model === undefined ? info.effort : undefined);
       const billingMode = opts.billingMode ?? (agent === 'native' ? info.billingMode : undefined);
       const created = await this.options.manager.createSession({
         agent,
         cwd: info.projectCwd || info.cwd,
         handoffFromSessionId: sessionId,
-        ...((opts.model ?? (sameAgent ? info.model : undefined)) ? { model: opts.model ?? info.model } : {}),
-        ...((opts.effort ?? (sameAgent ? info.effort : undefined)) ? { effort: opts.effort ?? info.effort } : {}),
+        ...(model ? { model } : {}),
+        ...(effort ? { effort } : {}),
         ...(billingMode && agent === 'native' ? { billingMode } : {}),
       });
       this.options.manager.sendMessage(

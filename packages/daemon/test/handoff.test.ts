@@ -148,6 +148,11 @@ describe('HandoffManager.handoff', () => {
     expect((await fs.readFile(path.join(dir, 'handoff-log.md'), 'utf8')).split('\n').filter(Boolean)).toHaveLength(2);
     expect(f.manager.created[1]).toMatchObject({ agent: 'codex', model: 'gpt' });
     expect(f.manager.created[1].effort).toBeUndefined();
+
+    // Same agent with a different model must not inherit the old effort.
+    await f.hm.handoff('s1', { model: 'sonnet' });
+    expect(f.manager.created[2]).toMatchObject({ agent: 'claude', model: 'sonnet' });
+    expect(f.manager.created[2].effort).toBeUndefined();
   });
 
   it('uses an explicit or MCP-recorded note without prompting', async () => {
