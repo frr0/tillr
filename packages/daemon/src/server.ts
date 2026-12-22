@@ -623,6 +623,7 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
       id,
       name: id,
       enabled: true,
+      // maskUrl hides userinfo and query values only; tokens embedded in the path are not masked (use headers/query).
       summary: server.type === 'http' ? maskUrl(server.url) : [server.command, ...(server.args ?? [])].join(' '),
       managed: true,
     }));

@@ -35,7 +35,7 @@ const SETTINGS_SECTIONS: ReadonlyArray<{
   { id: 'mcp', label: 'MCP servers', icon: Plug },
   { id: 'system', label: 'System', icon: Activity },
   { id: 'connection', label: 'Connection', icon: Wifi },
-  { id: 'notifications', label: 'Notifiche', icon: Bell },
+  { id: 'notifications', label: 'Notifications', icon: Bell },
   { id: 'app', label: 'App', icon: Smartphone },
 ];
 

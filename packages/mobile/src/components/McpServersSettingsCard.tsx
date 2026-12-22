@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   MANAGED_MCP_ENGINES,
+  MANAGED_MCP_REDACTED,
   type AgentType,
   type ManagedMcpConfig,
   type ManagedMcpServer,
@@ -132,6 +133,8 @@ function PairEditor({
   onChange: (next: Pair[]) => void;
   disabled: boolean;
 }) {
+  // Index of a masked value cleared on focus; restored on blur if left empty.
+  const clearedMask = useRef<number | null>(null);
   return (
     <div>
       <span className={LABEL}>{label}</span>
@@ -150,6 +153,18 @@ function PairEditor({
             <input
               type="password"
               value={p.value}
+              onFocus={() => {
+                if (p.value === MANAGED_MCP_REDACTED) {
+                  clearedMask.current = i;
+                  onChange(pairs.map((q, j) => (j === i ? { ...q, value: '' } : q)));
+                }
+              }}
+              onBlur={() => {
+                if (clearedMask.current === i && p.value === '') {
+                  onChange(pairs.map((q, j) => (j === i ? { ...q, value: MANAGED_MCP_REDACTED } : q)));
+                }
+                clearedMask.current = null;
+              }}
               onChange={(e) =>
                 onChange(pairs.map((q, j) => (j === i ? { ...q, value: e.target.value } : q)))
               }
@@ -479,7 +494,7 @@ export function McpServersSettingsCard({ config, onCountChange }: McpServersSett
                 >
                   Confirm delete
                 </button>
-                <button type="button" onClick={() => setConfirmingDelete(false)} className={GHOST_BTN}>
+                <button type="button" onClick={() => setConfirmingDelete(false)} disabled={saving} className={GHOST_BTN}>
                   Keep
                 </button>
               </span>
@@ -546,15 +561,14 @@ export function McpServersSettingsCard({ config, onCountChange }: McpServersSett
         total > 0 &&
         groups.map((g) => {
           const items = entriesForScope(cfg, g.scope);
-          if (g.scope !== 'common' && items.length === 0) return null;
           if (g.scope === 'common' && items.length === 0) return null;
           return (
             <section key={g.scope} aria-label={g.label} className="space-y-1.5">
               <h2 className="flex items-center gap-1.5 text-[11px] font-medium uppercase tracking-wider text-zinc-500">
                 {g.agent && <AgentIcon agent={g.agent} />}
-                {g.label}
+                {items.length === 0 ? `${g.label} (none)` : g.label}
               </h2>
-              <ul className="rounded-xl bg-[#17171a] border border-white/[0.06] divide-y divide-white/[0.06]">
+              {items.length > 0 && <ul className="rounded-xl bg-[#17171a] border border-white/[0.06] divide-y divide-white/[0.06]">
                 {items.map((e) => (
                   <li key={e.id}>
                     <button
@@ -582,7 +596,7 @@ export function McpServersSettingsCard({ config, onCountChange }: McpServersSett
                     </button>
                   </li>
                 ))}
-              </ul>
+              </ul>}
             </section>
           );
         })}

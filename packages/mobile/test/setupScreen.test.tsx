@@ -198,7 +198,7 @@ describe('SetupScreen', () => {
     const nav = screen.getByRole('navigation', { name: 'Settings sections' });
     expect(nav).toBeInTheDocument();
 
-    for (const label of ['Models', 'System', 'Connection', 'Notifiche', 'App']) {
+    for (const label of ['Models', 'System', 'Connection', 'Notifications', 'App']) {
       expect(screen.getByRole('button', { name: label })).toBeInTheDocument();
     }
 
@@ -616,7 +616,7 @@ describe('SetupScreen', () => {
     expect(JSON.parse(String(keyPut![1]?.body))).toEqual({ apiKey: 'sk-proj-secret9999' });
   });
 
-  it('opens Connection, Notifiche, and App sections and returns to the list', async () => {
+  it('opens Connection, Notifications, and App sections and returns to the list', async () => {
     stubConnectedFetch();
 
     render(
@@ -627,8 +627,8 @@ describe('SetupScreen', () => {
     expect(screen.getByRole('button', { name: 'Test & Connect' })).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Back to settings' }));
 
-    fireEvent.click(screen.getByRole('button', { name: 'Notifiche' }));
-    expect(screen.getByText('Notifiche')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Notifications' }));
+    expect(screen.getByRole('button', { name: 'Back to settings' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Test (3s)' })).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Back to settings' }));
 

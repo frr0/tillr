@@ -83,6 +83,24 @@ describe('McpServersSettingsCard', () => {
     expect(puts[0].engines?.claude?.playwright).toEqual(INITIAL.common?.playwright);
   });
 
+  it('replaces the mask on first edit and restores it when left empty', async () => {
+    const puts = stubFetch(INITIAL);
+    render(<McpServersSettingsCard config={CONFIG} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit playwright' }));
+    const input = screen.getByLabelText('Env value 1') as HTMLInputElement;
+    fireEvent.focus(input);
+    expect(input.value).toBe('');
+    fireEvent.blur(input);
+    expect(input.value).toBe('********');
+    fireEvent.focus(input);
+    fireEvent.change(input, { target: { value: 'abc' } });
+    fireEvent.blur(input);
+    expect(input.value).toBe('abc');
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(puts).toHaveLength(1));
+    expect(puts[0].common?.playwright).toMatchObject({ env: { API_KEY: 'abc' } });
+  });
+
   it('deletes after confirmation', async () => {
     const puts = stubFetch(INITIAL);
     render(<McpServersSettingsCard config={CONFIG} />);

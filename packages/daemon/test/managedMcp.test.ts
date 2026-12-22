@@ -81,6 +81,21 @@ describe('URL masking', () => {
   });
 });
 
+describe('moving a server between scopes', () => {
+  it('keeps stored secrets for masked env and URL values', () => {
+    const cfg: ManagedMcpConfig = {
+      common: {
+        a: { type: 'stdio', command: 'x', env: { TOKEN: 's3cret' } },
+        d: { type: 'http', url: 'https://h.example/mcp?key=abc' },
+      },
+    };
+    const redacted = redactManagedMcp(cfg);
+    const moved = { engines: { claude: redacted.common } };
+    expect(validateManagedMcp(moved, cfg)).toEqual({ ok: true, value: { engines: { claude: cfg.common } } });
+    expect(validateManagedMcp(moved).ok).toBe(false);
+  });
+});
+
 describe('claude replace mode', () => {
   it('is unchanged without managed servers', () => {
     const adapter = new ClaudeAdapter();

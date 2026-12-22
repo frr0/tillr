@@ -122,7 +122,7 @@ function validateStringRecord(value: unknown, label: string): Result<Record<stri
   return { ok: true, value: out };
 }
 
-function validateServers(value: unknown, label: string, previous: ManagedMcpServers | undefined): Result<ManagedMcpServers> {
+function validateServers(value: unknown, label: string, previous: ManagedMcpServers[]): Result<ManagedMcpServers> {
   if (value === undefined) return { ok: true, value: {} };
   if (!value || typeof value !== 'object' || Array.isArray(value)) return { ok: false, error: `${label} must be an object` };
   const out: ManagedMcpServers = {};
@@ -134,7 +134,8 @@ function validateServers(value: unknown, label: string, previous: ManagedMcpServ
       return { ok: false, error: `${label}.${id}.autoAllow must be a boolean` };
     }
     const autoAllow = entry.autoAllow === true ? { autoAllow: true } : {};
-    const prev = previous?.[id];
+    // Same scope first, then other scopes, so moving a server keeps its stored secrets.
+    const prev = previous.map((scope) => scope[id]).find((entry) => entry !== undefined);
     // Redacted placeholders keep the stored secret for that key.
     const restore = (record: Record<string, string> | undefined, stored?: Record<string, string>) => {
       if (!record) return { value: undefined };
@@ -187,12 +188,20 @@ function validateServers(value: unknown, label: string, previous: ManagedMcpServ
   return { ok: true, value: out };
 }
 
+/** Previous scopes ordered by lookup priority: the scope itself, then common, then each engine. */
+function scopesFor(previous: ManagedMcpConfig | undefined, agent: AgentType | undefined): ManagedMcpServers[] {
+  if (!previous) return [];
+  const own = agent ? previous.engines?.[agent] : previous.common;
+  const others = [previous.common, ...Object.entries(previous.engines ?? {}).filter(([a]) => a !== agent).map(([, s]) => s)];
+  return [own, ...others].filter((s): s is ManagedMcpServers => !!s);
+}
+
 /** Validates an API/config payload; `previous` lets redacted placeholders keep stored secrets. */
 export function validateManagedMcp(value: unknown, previous?: ManagedMcpConfig): Result<ManagedMcpConfig | undefined> {
   if (value === undefined || value === null) return { ok: true, value: undefined };
   if (typeof value !== 'object' || Array.isArray(value)) return { ok: false, error: 'mcpServers must be an object' };
   const body = value as Record<string, unknown>;
-  const common = validateServers(body.common, 'common', previous?.common);
+  const common = validateServers(body.common, 'common', scopesFor(previous, undefined));
   if (!common.ok) return common;
   const engines: Partial<Record<AgentType, ManagedMcpServers>> = {};
   if (body.engines !== undefined) {
@@ -201,7 +210,7 @@ export function validateManagedMcp(value: unknown, previous?: ManagedMcpConfig):
     }
     for (const [agent, servers] of Object.entries(body.engines)) {
       if (!isAgentType(agent)) return { ok: false, error: `engines: unknown agent ${agent}` };
-      const result = validateServers(servers, `engines.${agent}`, previous?.engines?.[agent]);
+      const result = validateServers(servers, `engines.${agent}`, scopesFor(previous, agent));
       if (!result.ok) return result;
       if (Object.keys(result.value).length > 0) engines[agent] = result.value;
     }
