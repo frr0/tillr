@@ -13,6 +13,12 @@ export interface CliRunResult {
 export type CliRunner = (binary: string, args: string[], timeoutMs?: number) => Promise<CliRunResult>;
 
 const DEFAULT_TIMEOUT_MS = 8_000;
+const MAX_OUTPUT_BYTES = 64 * 1024;
+
+function appendCapped(current: string, chunk: unknown): string {
+  if (current.length >= MAX_OUTPUT_BYTES) return current;
+  return (current + String(chunk)).slice(0, MAX_OUTPUT_BYTES);
+}
 
 /** Runs a CLI status command without ever reading credential files. */
 export const defaultCliRunner: CliRunner = (binary, args, timeoutMs = DEFAULT_TIMEOUT_MS) =>
@@ -51,10 +57,10 @@ export const defaultCliRunner: CliRunner = (binary, args, timeoutMs = DEFAULT_TI
     }, timeoutMs);
 
     child.stdout?.on('data', (chunk) => {
-      stdout += String(chunk);
+      stdout = appendCapped(stdout, chunk);
     });
     child.stderr?.on('data', (chunk) => {
-      stderr += String(chunk);
+      stderr = appendCapped(stderr, chunk);
     });
     child.on('error', (err) => {
       finish({
@@ -104,17 +110,20 @@ export function parseOpencodeAuthList(result: CliRunResult): CliLoginStatus {
   if (!result.stdout.trim()) return 'logged-out';
   const count = /(\d+)\s+credentials?\b/i.exec(result.stdout);
   if (count) return Number(count[1]) > 0 ? 'logged-in' : 'logged-out';
-  if (/\b0\s+credentials?\b/i.test(result.stdout)) return 'logged-out';
   if (/\bstored\b/i.test(result.stdout)) return 'logged-in';
   return 'unknown';
 }
 
 export function parseAgyLoginStatus(result: CliRunResult): CliLoginStatus {
   if (result.spawnError) return 'unknown';
-  if (result.exitCode === 0) return 'logged-in';
+  const text = `${result.stdout}\n${result.stderr}`;
+  // Verified against agy: `--status` prints "Signed in as <email> ..." and exits 0;
+  // it exits 1 with a sign-in message otherwise.
+  if (result.exitCode === 0) {
+    return /signed in|logged in/i.test(text) ? 'logged-in' : 'unknown';
+  }
   if (result.exitCode === 1) {
-    const text = `${result.stdout}\n${result.stderr}`;
-    return /not signed in|signed out|sign in|log in|login/i.test(text)
+    return /not signed in|not logged in|signed out|please (?:log|sign) in/i.test(text)
       ? 'logged-out'
       : 'unknown';
   }

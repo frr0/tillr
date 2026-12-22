@@ -33,14 +33,31 @@ describe('cli login parsers', () => {
 
   it('reads opencode auth list', () => {
     expect(
+      parseOpencodeAuthList({
+        stdout: [
+          '┌ Credentials ~/.local/share/opencode/auth.json',
+          '│ Claude Agent    Claude Agent    stored',
+          '│ GitHub Copilot  GitHub Copilot  stored',
+          '└ 2 credentials',
+          '',
+        ].join('\n'),
+        stderr: '',
+        exitCode: 0,
+      }),
+    ).toBe('logged-in');
+    expect(
+      parseOpencodeAuthList({
+        stdout: '┌ Credentials ~/.local/share/opencode/auth.json\n└ 0 credentials\n',
+        stderr: '',
+        exitCode: 0,
+      }),
+    ).toBe('logged-out');
+    expect(
       parseOpencodeAuthList({ stdout: 'OpenAI  OpenAI  stored\n', stderr: '', exitCode: 0 }),
     ).toBe('logged-in');
     expect(
       parseOpencodeAuthList({ stdout: '1 credential\n', stderr: '', exitCode: 0 }),
     ).toBe('logged-in');
-    expect(
-      parseOpencodeAuthList({ stdout: '0 credentials\n', stderr: '', exitCode: 0 }),
-    ).toBe('logged-out');
     expect(parseOpencodeAuthList({ stdout: '  \n', stderr: '', exitCode: 0 })).toBe('logged-out');
     expect(
       parseOpencodeAuthList({
@@ -59,11 +76,23 @@ describe('cli login parsers', () => {
 
   it('reads agy login --status exit code and message', () => {
     expect(
-      parseAgyLoginStatus({ stdout: 'Signed in as user@example.com\n', stderr: '', exitCode: 0 }),
+      parseAgyLoginStatus({
+        stdout: 'Signed in as user@example.com (Google OAuth).\n',
+        stderr: '',
+        exitCode: 0,
+      }),
     ).toBe('logged-in');
+    expect(parseAgyLoginStatus({ stdout: '', stderr: '', exitCode: 0 })).toBe('unknown');
     expect(
       parseAgyLoginStatus({ stdout: '', stderr: 'Not signed in\n', exitCode: 1 }),
     ).toBe('logged-out');
+    expect(
+      parseAgyLoginStatus({
+        stdout: '',
+        stderr: "error: unknown option '--status'\nUsage: agy login [flags]\n",
+        exitCode: 1,
+      }),
+    ).toBe('unknown');
     expect(parseAgyLoginStatus({ stdout: '', stderr: '', exitCode: 1 })).toBe('unknown');
     expect(
       parseAgyLoginStatus({ stdout: '', stderr: '', exitCode: 1, spawnError: 'ENOENT' }),
@@ -80,7 +109,7 @@ describe('detectCliLogin', () => {
         return { stdout: '{"loggedIn":true}', stderr: '', exitCode: 0 };
       }
       if (binary === 'codex') return { stdout: 'Logged in using ChatGPT', stderr: '', exitCode: 0 };
-      if (binary === 'agy') return { stdout: '', stderr: '', exitCode: 0 };
+      if (binary === 'agy') return { stdout: 'Signed in as user@example.com\n', stderr: '', exitCode: 0 };
       return { stdout: 'OpenAI  OpenAI  stored\n', stderr: '', exitCode: 0 };
     };
 
@@ -108,7 +137,7 @@ describe('CliLoginService', () => {
     const runner = vi.fn<CliRunner>(async (binary) => {
       if (binary === 'claude') return { stdout: '{"loggedIn":true}', stderr: '', exitCode: 0 };
       if (binary === 'codex') return { stdout: '', stderr: 'Not logged in', exitCode: 1 };
-      if (binary === 'agy') return { stdout: '', stderr: '', exitCode: 0 };
+      if (binary === 'agy') return { stdout: 'Signed in as user@example.com\n', stderr: '', exitCode: 0 };
       return { stdout: '', stderr: '', exitCode: 0 };
     });
     const service = new CliLoginService(60_000, runner);
@@ -137,9 +166,16 @@ describe('CliLoginService', () => {
       release = resolve;
     });
     let call = 0;
-    const runner = vi.fn<CliRunner>(async () => {
+    const runner = vi.fn<CliRunner>(async (binary) => {
       call += 1;
-      if (call <= 4) await gate;
+      const isStale = call <= 4;
+      if (isStale) await gate;
+      if (binary === 'claude') {
+        return { stdout: `{"loggedIn":${isStale ? 'false' : 'true'}}`, stderr: '', exitCode: 0 };
+      }
+      if (binary === 'agy' && !isStale) {
+        return { stdout: 'Signed in as user@example.com\n', stderr: '', exitCode: 0 };
+      }
       return { stdout: '', stderr: 'Not signed in', exitCode: 1 };
     });
     const service = new CliLoginService(60_000, runner);
@@ -148,11 +184,16 @@ describe('CliLoginService', () => {
     service.invalidate();
     const fresh = service.getStatuses();
     release();
-    await Promise.all([stale, fresh]);
+    const [staleResult, freshResult] = await Promise.all([stale, fresh]);
+    expect(staleResult.claude).toBe('logged-out');
+    expect(freshResult.claude).toBe('logged-in');
+    expect(freshResult.agy).toBe('logged-in');
 
     const callsAfter = runner.mock.calls.length;
     expect(callsAfter).toBe(8);
-    await service.getStatuses();
+    const cached = await service.getStatuses();
+    expect(cached.claude).toBe('logged-in');
+    expect(cached.agy).toBe('logged-in');
     expect(runner.mock.calls.length).toBe(callsAfter);
   });
 });

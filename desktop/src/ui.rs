@@ -10505,7 +10505,7 @@ fn draw_settings_models_section(
                             ui.label(RichText::new(status_text).size(10.5).color(status_color));
                             let hint = match info.source.as_str() {
                                 "config" | "env" => {
-                                    "Con una API key l’utilizzo è fatturato a consumo."
+                                    "Con una API key l'utilizzo è fatturato a consumo."
                                 }
                                 _ if agent == AgentType::Native => {
                                     "Senza API key salva una key o passa a Local."
