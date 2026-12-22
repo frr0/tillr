@@ -222,7 +222,7 @@ describe('SetupScreen', () => {
     expect(screen.getByRole('navigation', { name: 'Settings sections' })).toBeInTheDocument();
   });
 
-  it('opens Modelli section, displays providers, quota, and models, and navigates back', async () => {
+  it('lists subscriptions without models, opens a page with collapsed models, and navigates back', async () => {
     stubConnectedFetch();
 
     render(
@@ -232,41 +232,64 @@ describe('SetupScreen', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Modelli' }));
     expect(screen.getByRole('button', { name: 'Back to settings' })).toHaveTextContent('Modelli');
 
-    const agyCard = await screen.findByTestId('provider-card-agy');
-    const claudeCard = screen.getByTestId('provider-card-claude');
-    const opencodeCard = screen.getByTestId('provider-card-opencode');
-    const codexCard = screen.getByTestId('provider-card-codex');
+    const agyRow = await screen.findByTestId('provider-row-agy');
+    const claudeRow = screen.getByTestId('provider-row-claude');
+    const opencodeRow = screen.getByTestId('provider-row-opencode');
+    const codexRow = screen.getByTestId('provider-row-codex');
 
-    expect(agyCard).toHaveTextContent('Antigravity');
-    expect(agyCard).toHaveTextContent('Google Antigravity · Gemini subscription');
-    expect(claudeCard).toHaveTextContent('Claude Code');
-    expect(opencodeCard).toHaveTextContent('OpenCode');
-    expect(codexCard).toHaveTextContent('Codex');
-    expect(codexCard).toHaveTextContent('ChatGPT / OpenAI');
+    expect(agyRow).toHaveTextContent('Antigravity');
+    expect(agyRow).toHaveTextContent('Google Antigravity · Gemini subscription');
+    expect(claudeRow).toHaveTextContent('Claude Code');
+    expect(opencodeRow).toHaveTextContent('OpenCode');
+    expect(codexRow).toHaveTextContent('Codex');
+    expect(codexRow).toHaveTextContent('ChatGPT / OpenAI');
+    expect(screen.getByRole('button', { name: 'Aggiorna' })).toBeInTheDocument();
 
-    // Settings → Modelli keeps provider icons monochrome (no brand colors)
-    for (const [card, forbiddenClass] of [
-      [agyCard, 'text-sky-300'],
-      [claudeCard, 'text-[#e8967a]'],
-      [opencodeCard, 'text-emerald-300'],
-      [codexCard, 'text-[#10A37F]'],
+    for (const [row, forbiddenClass] of [
+      [agyRow, 'text-sky-300'],
+      [claudeRow, 'text-[#e8967a]'],
+      [opencodeRow, 'text-emerald-300'],
+      [codexRow, 'text-[#10A37F]'],
     ] as const) {
-      const iconBox = card.querySelector('svg')?.parentElement;
+      const iconBox = row.querySelector('svg')?.parentElement;
       expect(iconBox?.className).toContain('text-zinc-200');
       expect(iconBox?.className).not.toContain(forbiddenClass);
     }
 
+    await waitFor(() => expect(agyRow).toHaveTextContent('Ultra'));
+    expect(screen.queryByText('Gemini 3 Pro')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('provider-card-agy')).not.toBeInTheDocument();
+
+    fireEvent.click(agyRow);
+    const agyCard = screen.getByTestId('provider-card-agy');
+    expect(screen.getByRole('button', { name: 'Back to subscriptions' })).toHaveTextContent(
+      'Antigravity',
+    );
+    expect(screen.queryByTestId('provider-row-claude')).not.toBeInTheDocument();
     await waitFor(() => {
       expect(agyCard).toHaveTextContent('80%');
       expect(agyCard).toHaveTextContent('62%');
-      expect(agyCard).toHaveTextContent('Gemini 3 Pro');
-      expect(agyCard).toHaveTextContent('Ultra');
-      expect(claudeCard).toHaveTextContent('35%');
-      expect(claudeCard).toHaveTextContent('Claude Sonnet 4');
-      expect(opencodeCard).toHaveTextContent('GPT-5');
-      expect(codexCard).toHaveTextContent('GPT-5 Codex');
     });
 
+    const toggle = within(agyCard).getByRole('button', { name: 'Modelli' });
+    expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    expect(within(agyCard).queryByText('Gemini 3 Pro')).not.toBeInTheDocument();
+    fireEvent.click(toggle);
+    expect(toggle).toHaveAttribute('aria-expanded', 'true');
+    expect(within(agyCard).getByText('Gemini 3 Pro')).toBeInTheDocument();
+    fireEvent.click(toggle);
+    expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    expect(within(agyCard).queryByText('Gemini 3 Pro')).not.toBeInTheDocument();
+
+    // Open state is not persisted across navigation.
+    fireEvent.click(toggle);
+    fireEvent.click(screen.getByRole('button', { name: 'Back to subscriptions' }));
+    fireEvent.click(screen.getByTestId('provider-row-agy'));
+    expect(
+      within(screen.getByTestId('provider-card-agy')).getByRole('button', { name: 'Modelli' }),
+    ).toHaveAttribute('aria-expanded', 'false');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Back to subscriptions' }));
     fireEvent.click(screen.getByRole('button', { name: 'Back to settings' }));
     expect(screen.getByRole('navigation', { name: 'Settings sections' })).toBeInTheDocument();
   });
@@ -279,9 +302,20 @@ describe('SetupScreen', () => {
     );
 
     fireEvent.click(screen.getByRole('button', { name: 'Modelli' }));
-    const codexCard = await screen.findByTestId('provider-card-codex');
+    fireEvent.click(await screen.findByTestId('provider-row-claude'));
     const claudeCard = screen.getByTestId('provider-card-claude');
+    await waitFor(() => {
+      expect(within(claudeCard).getByTestId('provider-key-status-claude')).toHaveTextContent(
+        'Env: sk-ant-…9999',
+      );
+      expect(within(claudeCard).getByTestId('provider-key-hint-claude')).toHaveTextContent(
+        'fatturato a consumo',
+      );
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Back to subscriptions' }));
 
+    fireEvent.click(screen.getByTestId('provider-row-codex'));
+    const codexCard = screen.getByTestId('provider-card-codex');
     await waitFor(() => {
       expect(within(codexCard).getByTestId('provider-key-status-codex')).toHaveTextContent(
         'Abbonamento / CLI',
@@ -290,12 +324,6 @@ describe('SetupScreen', () => {
         'login / abbonamento della CLI',
       );
       expect(codexCard).toHaveTextContent('OPENAI_API_KEY');
-      expect(within(claudeCard).getByTestId('provider-key-status-claude')).toHaveTextContent(
-        'Env: sk-ant-…9999',
-      );
-      expect(within(claudeCard).getByTestId('provider-key-hint-claude')).toHaveTextContent(
-        'fatturato a consumo',
-      );
     });
 
     fireEvent.click(within(codexCard).getByRole('button', { name: 'Aggiungi API key' }));
@@ -346,15 +374,18 @@ describe('SetupScreen', () => {
     );
 
     fireEvent.click(screen.getByRole('button', { name: 'Modelli' }));
-    const codexCard = await screen.findByTestId('provider-card-codex');
-    const agyCard = screen.getByTestId('provider-card-agy');
+    fireEvent.click(await screen.findByTestId('provider-row-codex'));
     await waitFor(() => {
-      expect(within(codexCard).getByTestId('provider-key-hint-codex')).toHaveTextContent(
-        'abbonamento connesso',
-      );
-      expect(within(agyCard).getByTestId('provider-key-hint-agy')).toHaveTextContent(
-        'non connessa, accedi dalla CLI',
-      );
+      expect(
+        within(screen.getByTestId('provider-card-codex')).getByTestId('provider-key-hint-codex'),
+      ).toHaveTextContent('abbonamento connesso');
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Back to subscriptions' }));
+    fireEvent.click(screen.getByTestId('provider-row-agy'));
+    await waitFor(() => {
+      expect(
+        within(screen.getByTestId('provider-card-agy')).getByTestId('provider-key-hint-agy'),
+      ).toHaveTextContent('non connessa, accedi dalla CLI');
     });
   });
 
@@ -407,7 +438,8 @@ describe('SetupScreen', () => {
     );
 
     fireEvent.click(screen.getByRole('button', { name: 'Modelli' }));
-    const codexCard = await screen.findByTestId('provider-card-codex');
+    fireEvent.click(await screen.findByTestId('provider-row-codex'));
+    const codexCard = screen.getByTestId('provider-card-codex');
 
     fireEvent.click(within(codexCard).getByRole('button', { name: 'Aggiungi API key' }));
     const input = within(codexCard).getByLabelText('Codex API key');
@@ -438,7 +470,13 @@ describe('SetupScreen', () => {
     expect(screen.getByTestId('models-settings-card')).toHaveTextContent(
       'Connect to your daemon to view live quota and available models.',
     );
-    expect(screen.getByTestId('provider-card-agy')).toHaveTextContent('Offline');
+    expect(screen.queryByTestId('provider-card-agy')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('provider-row-agy'));
+    const card = screen.getByTestId('provider-card-agy');
+    const toggle = within(card).getByRole('button', { name: 'Modelli' });
+    expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    fireEvent.click(toggle);
+    expect(card).toHaveTextContent('Offline');
   });
 
   it('displays PC status and energy costs in Sistema section and allows updating tariff', async () => {
@@ -484,14 +522,24 @@ describe('SetupScreen', () => {
       <SetupScreen initialConfig={connectedConfig} onConnected={() => {}} onClose={() => {}} />,
     );
     fireEvent.click(screen.getByRole('button', { name: 'Modelli' }));
-    const card = await screen.findByTestId('provider-card-native');
+    fireEvent.click(await screen.findByTestId('provider-row-native'));
+    const card = screen.getByTestId('provider-card-native');
 
     await waitFor(() =>
       expect(within(card).getByLabelText('Native API base URL')).toHaveValue(
         'https://api.example.test/v1',
       ),
     );
-    expect(within(card).getByLabelText('Native API model')).toHaveValue('gpt-custom');
+    // Model fields live only inside the collapsed-by-default Modelli section.
+    const modelsToggle = within(card).getByRole('button', { name: 'Modelli' });
+    expect(modelsToggle).toHaveAttribute('aria-expanded', 'false');
+    expect(within(card).queryByLabelText('Native API model')).not.toBeInTheDocument();
+    expect(within(card).queryByLabelText('Native local model')).not.toBeInTheDocument();
+    fireEvent.click(modelsToggle);
+    expect(modelsToggle).toHaveAttribute('aria-expanded', 'true');
+    expect(
+      within(within(card).getByTestId('models-section-native')).getByLabelText('Native API model'),
+    ).toHaveValue('gpt-custom');
     expect(within(card).getByLabelText('Native local base URL')).toHaveValue(
       'http://localhost:11434/v1',
     );
