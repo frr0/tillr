@@ -189,6 +189,37 @@ describe('HelmMcpHost', () => {
     expect(out.permissionDecisionReason).toContain('did not answer');
   });
 
+  it('cancels the pending question when the hook request is aborted', async () => {
+    const { token } = c.host.registerSession('s1');
+    const ac = new AbortController();
+    const resp = fetch(c.host.hookUrl, {
+      method: 'POST',
+      signal: ac.signal,
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
+      body: JSON.stringify({
+        tool_name: 'AskUserQuestion',
+        tool_input: { questions: [{ question: 'Q?', header: 'H', options: [{ label: 'a', description: '' }] }] },
+      }),
+    }).catch(() => undefined);
+    const q = await waitFor(() => find('user_question'));
+    ac.abort();
+    await resp;
+    const resolved = await waitFor(() => find('mcp_request_resolved'));
+    expect(resolved).toMatchObject({ requestId: q.requestId, outcome: 'cancelled' });
+    expect(c.host.registry.kindOf('s1', q.requestId as string)).toBeUndefined();
+  });
+
+  it('denies AskUserQuestion with duplicate question text', async () => {
+    const { token } = c.host.registerSession('s1');
+    const r = await fetch(c.host.hookUrl, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
+      body: JSON.stringify({ tool_name: 'AskUserQuestion', tool_input: { questions: [{ question: 'Q?', options: [] }, { question: 'Q?', options: [] }] } }),
+    });
+    expect((await r.json()).hookSpecificOutput.permissionDecision).toBe('deny');
+    expect(find('user_question')).toBeUndefined();
+  });
+
   it('authenticates hook route and returns allow, deny, and ask decisions', async () => {
     const { token } = c.host.registerSession('s1', {
       policy: { preset: 'standard' },

@@ -254,7 +254,8 @@ export class HelmMcpHost {
     const input = data.tool_input && typeof data.tool_input === 'object' ? data.tool_input : {};
     const cwd = typeof data.cwd === 'string' ? data.cwd : undefined;
     if (toolName === 'AskUserQuestion') {
-      await this.handleAskUserQuestion(sessionId, input as Record<string, unknown>, req, res);
+      // Intentionally bypasses policy evaluation: asking the user is not a side-effecting action.
+      await this.handleAskUserQuestion(sessionId, input as Record<string, unknown>, res);
       return;
     }
     const decision = this.evaluateSession(sessionId, toolName, input, cwd);
@@ -274,7 +275,6 @@ export class HelmMcpHost {
   private async handleAskUserQuestion(
     sessionId: string,
     input: Record<string, unknown>,
-    req: http.IncomingMessage,
     res: http.ServerResponse,
   ): Promise<void> {
     const reply = (decision: 'allow' | 'deny', reason: string, updatedInput?: Record<string, unknown>) => {
@@ -312,6 +312,10 @@ export class HelmMcpHost {
         multiSelect: q.multiSelect === true,
         options,
       });
+    }
+    if (new Set(questions.map((q) => q.question)).size !== questions.length) {
+      reply('deny', 'AskUserQuestion questions must have unique text');
+      return;
     }
     const abort = new AbortController();
     res.on('close', () => abort.abort());

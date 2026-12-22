@@ -70,7 +70,7 @@ function claudeHookSettings(helmHookUrl: string): Record<string, unknown> {
       PreToolUse: [
         // Every tool except AskUserQuestion: a quick policy decision.
         { matcher: '^(?!AskUserQuestion$).*', hooks: [hook(30)] },
-        // AskUserQuestion blocks on a human answer, so it needs a long timeout (> HELM_MCP_TIMEOUT_MS).
+        // AskUserQuestion blocks on a human answer, so the timeout must cover up to 4 questions x HELM_MCP_TIMEOUT_MS.
         { matcher: 'AskUserQuestion', hooks: [hook(3600)] },
       ],
     },
