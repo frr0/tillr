@@ -61,7 +61,7 @@ describe('OpenAICompatProvider image parts', () => {
 describe('validateImages', () => {
   it('accepts allowed images and normalizes mime', () => {
     const r = validateImages([{ ...png, mimeType: 'IMAGE/PNG' }]);
-    expect(r).toEqual({ ok: true, images: [{ type: 'image', mimeType: 'image/png', dataBase64: 'aGVsbG8=' }] });
+    expect(r).toEqual({ ok: true, images: [{ type: 'image', mimeType: 'image/png', dataBase64: 'aGVsbG8=', name: 'a.png' }] });
   });
   it('rejects bad mime, too many and oversized images', () => {
     expect(validateImages([{ ...png, mimeType: 'image/svg+xml' }])).toMatchObject({ ok: false });
@@ -86,7 +86,7 @@ describe('validateImages', () => {
     });
     expect(provider.requests[0].messages.at(-1)).toEqual({
       role: 'user',
-      content: [{ type: 'image', mimeType: 'image/png', dataBase64: 'aGVsbG8=' }],
+      content: [{ type: 'image', mimeType: 'image/png', dataBase64: 'aGVsbG8=', name: 'a.png' }],
     });
   });
   it('orders a rejection after a running turn', async () => {
@@ -127,7 +127,7 @@ describe('NativeAgentProcess images', () => {
     });
     expect(provider.requests[0].messages.at(-1)).toEqual({
       role: 'user',
-      content: [{ type: 'text', text: 'see' }, { type: 'image', mimeType: 'image/png', dataBase64: 'aGVsbG8=' }],
+      content: [{ type: 'text', text: 'see' }, { type: 'image', mimeType: 'image/png', dataBase64: 'aGVsbG8=', name: 'a.png' }],
     });
   });
 });
@@ -265,5 +265,38 @@ describe('native resume end-to-end', () => {
     const ev = await new Promise<StreamEventPayload>((resolve) => proc.onEvent(resolve));
     expect(ev).toMatchObject({ type: 'session_started' });
     expect((ev as { conversationId?: string }).conversationId).toMatch(/^[0-9a-f-]{36}$/);
+  });
+});
+
+describe('live vs resumed image history parity', () => {
+  it('replaces image payloads with the resume placeholder after the turn', async () => {
+    const { AgentLoop } = await import('../src/native/agentLoop.js');
+    const provider = scripted([reply('ok'), reply('again')]);
+    const loop = new AgentLoop({ provider, model: 'm', onEvent: () => {} });
+    const v = validateImages([png]);
+    if (!v.ok) throw new Error('invalid');
+    await loop.runTurn('look', new AbortController().signal, v.images);
+    expect(JSON.stringify(provider.requests[0].messages)).toContain('aGVsbG8=');
+    await loop.runTurn('next', new AbortController().signal);
+    expect(JSON.stringify(provider.requests[1].messages)).not.toContain('aGVsbG8=');
+    const live = loop.getMessages();
+    const resumed = historyFromLog([
+      rec({ type: 'user_message', text: 'look', images: [png] }),
+      rec({ type: 'text_delta', text: 'ok' }),
+      rec({ type: 'user_message', text: 'next' }),
+      rec({ type: 'text_delta', text: 'again' }),
+    ]);
+    expect(live).toEqual(resumed);
+  });
+});
+
+describe('historyFromLog with unhydrated images', () => {
+  it('keeps image names from metadata-only events', () => {
+    const stored = { name: 'a.png', mimeType: 'image/png', blobHash: 'f'.repeat(64) } as unknown as ImageAttachment;
+    const msgs = historyFromLog([
+      rec({ type: 'user_message', text: 'look', images: [stored] }),
+      rec({ type: 'text_delta', text: 'ok' }),
+    ]);
+    expect(msgs[0]).toEqual({ role: 'user', content: 'look\n[1 image attached earlier, not re-sent: a.png]' });
   });
 });

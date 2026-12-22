@@ -123,7 +123,7 @@ export class NativeAdapter implements AgentAdapter {
     return new NativeAgentProcess({
       conversationId,
       ...(log && historyId
-        ? { loadHistory: async () => historyFromLog(await log.read('native', historyId)) }
+        ? { loadHistory: async () => historyFromLog(await log.read('native', historyId, { hydrateImages: false })) }
         : {}),
       provider: this.providerFactory(resolved),
       model: resolved.model,

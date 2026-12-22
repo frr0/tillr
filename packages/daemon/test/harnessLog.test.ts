@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -148,5 +148,95 @@ describe('HarnessEventLog', () => {
       await expect(log.setHead('native', 'c1', 'f1')).rejects.toThrow();
       expect((await fs.readdir(path.join(dir, 'native'))).filter((f) => f.endsWith('.tmp'))).toEqual([]);
     });
+  });
+});
+
+describe('HarnessEventLog image blobs', () => {
+  let dir: string;
+  let log: HarnessEventLog;
+  beforeEach(async () => {
+    dir = await fs.mkdtemp(path.join(os.tmpdir(), 'shellgui-hblob-'));
+    log = new HarnessEventLog(dir);
+  });
+  afterEach(async () => {
+    await log.flush();
+    await fs.rm(dir, { recursive: true, force: true, maxRetries: 5 });
+  });
+  const img = { name: 'a.png', mimeType: 'image/png', dataBase64: 'aGVsbG8=' };
+  const msg = (text: string) => ({ type: 'user_message' as const, text, images: [img] });
+
+  it('stores a repeated image once and keeps base64 out of the log file', async () => {
+    log.append('native', 'c1', 's1', msg('one'));
+    log.append('native', 'c1', 's1', msg('two'));
+    await log.flush();
+    expect(await fs.readdir(path.join(dir, 'blobs'))).toHaveLength(1);
+    const raw = await fs.readFile(path.join(dir, 'native', 'c1.jsonl'), 'utf8').catch(async () => {
+      const found: string[] = [];
+      const walk = async (d: string) => {
+        for (const e of await fs.readdir(d, { withFileTypes: true })) {
+          if (e.isDirectory()) await walk(path.join(d, e.name));
+          else if (e.name.endsWith('.jsonl')) found.push(await fs.readFile(path.join(d, e.name), 'utf8'));
+        }
+      };
+      await walk(dir);
+      return found.join('\n');
+    });
+    expect(raw).not.toContain('aGVsbG8=');
+    const events = await log.read('native', 'c1');
+    expect((events[1].event as any).images).toEqual([img]);
+    const meta = await log.read('native', 'c1', { hydrateImages: false });
+    expect((meta[0].event as any).images[0].dataBase64).toBeUndefined();
+  });
+
+  it('forks reference the same blobs and still hydrate', async () => {
+    log.append('native', 'c1', 's1', msg('one'));
+    await log.flush();
+    await log.fork('native', 'c1', 1, 'c2');
+    expect(await fs.readdir(path.join(dir, 'blobs'))).toHaveLength(1);
+    expect(((await log.read('native', 'c2'))[0].event as any).images).toEqual([img]);
+    const raw = await log.read('native', 'c2', { hydrateImages: false });
+    const stored = (raw[0].event as any).images[0];
+    expect(stored.blobHash).toMatch(/^[a-f0-9]{64}$/);
+    expect(stored.dataBase64).toBeUndefined();
+    expect(JSON.stringify(raw)).not.toContain('aGVsbG8=');
+  });
+
+  it('writes blobs 0600 in a 0700 directory', async () => {
+    log.append('native', 'c1', 's1', msg('one'));
+    await log.flush();
+    const [name] = await fs.readdir(path.join(dir, 'blobs'));
+    expect((await fs.stat(path.join(dir, 'blobs', name))).mode & 0o777).toBe(0o600);
+    expect((await fs.stat(path.join(dir, 'blobs'))).mode & 0o777).toBe(0o700);
+  });
+
+  it('warns and returns empty data for missing blobs, and mixes legacy inline with blob events', async () => {
+    log.append('native', 'c1', 's1', { type: 'user_message', text: 'new', images: [img] });
+    await log.flush();
+    const file = (log as any).filePath('native', 'c1');
+    const legacyRec = { v: 1, id: 'y', seq: 2, ts: 0, agent: 'native', conversationId: 'c1', sessionId: 's1', event: msg('old') };
+    await fs.appendFile(file, JSON.stringify(legacyRec) + '\n');
+    const mixed = await new HarnessEventLog(dir).read('native', 'c1');
+    expect(mixed.map((e) => (e.event as any).images[0].dataBase64)).toEqual(['aGVsbG8=', 'aGVsbG8=']);
+
+    await fs.rm(path.join(dir, 'blobs'), { recursive: true });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const after = await new HarnessEventLog(dir).read('native', 'c1');
+      expect((after[0].event as any).images[0]).toEqual({ name: 'a.png', mimeType: 'image/png', dataBase64: '' });
+      expect((after[1].event as any).images[0].dataBase64).toBe('aGVsbG8=');
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(String(warn.mock.calls[0][0])).toContain('native/c1');
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('reads legacy logs with inline base64', async () => {
+    const legacy = new HarnessEventLog(dir);
+    const file = (legacy as any).filePath('native', 'old');
+    await fs.mkdir(path.dirname(file), { recursive: true });
+    const rec = { v: 1, id: 'x', seq: 1, ts: 0, agent: 'native', conversationId: 'old', sessionId: 's', event: msg('hi') };
+    await fs.writeFile(file, JSON.stringify(rec) + '\n');
+    expect(((await legacy.read('native', 'old'))[0].event as any).images).toEqual([img]);
   });
 });

@@ -8,6 +8,7 @@ import {
   type ToolCall,
   type ToolSpec,
 } from './modelProvider.js';
+import { imagePlaceholder } from './historyFromLog.js';
 import { DEFAULT_HISTORY_BUDGET_TOKENS, fitHistory } from './historyBudget.js';
 
 export interface ToolExecutor {
@@ -183,8 +184,22 @@ export class AgentLoop {
     // Keep history alternating: drop the user message if the turn produced no assistant reply.
     if (this.messages.length === turnStart + 1) this.messages.pop();
 
+    this.dropImagePayloads();
+
     const usage = sawUsage ? formatUsage(total) : undefined;
     emit({ type: 'turn_complete', ...(usage ? { usage } : {}) });
+  }
+
+  /** Once a turn is over, old image payloads become the same text placeholder a resumed history uses. */
+  private dropImagePayloads(): void {
+    this.messages = this.messages.map((m) => {
+      if (m.role !== 'user' || typeof m.content === 'string') return m;
+      const images = m.content.filter((p): p is ImagePart => p.type === 'image');
+      if (images.length === 0) return m;
+      const text = m.content.filter((p) => p.type === 'text').map((p) => (p as { text: string }).text).join('');
+      const content = [text, imagePlaceholder(images.map((i) => i.name ?? ''))].filter(Boolean).join('\n');
+      return { role: 'user', content };
+    });
   }
 
   private pushToolResult(id: string, content: string): void {
