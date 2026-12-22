@@ -422,12 +422,12 @@ describe('daemon HTTP/WS server', () => {
     const secondApkUse = await app.inject({ method: 'GET', url: `/api/apk?ticket=${apkTicket}` });
     expect(secondApkUse.statusCode).toBe(401);
 
-    // Reject cwd outside projectsRoot on both /api/exec and /api/sessions
+    // Reject cwd outside projectsRoot and home on both /api/exec and /api/sessions
     const outsideExec = await app.inject({
       method: 'POST',
       url: '/api/exec',
       headers: { authorization: `Bearer ${token}` },
-      payload: { cwd: os.tmpdir(), command: 'pwd' },
+      payload: { cwd: '/etc', command: 'pwd' },
     });
     expect(outsideExec.statusCode).toBe(400);
 
@@ -435,7 +435,7 @@ describe('daemon HTTP/WS server', () => {
       method: 'POST',
       url: '/api/sessions',
       headers: { authorization: `Bearer ${token}` },
-      payload: { agent: 'claude', cwd: os.tmpdir() },
+      payload: { agent: 'claude', cwd: '/etc' },
     });
     expect(outsideSession.statusCode).toBe(400);
 

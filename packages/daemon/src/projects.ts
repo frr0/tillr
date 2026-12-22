@@ -89,7 +89,9 @@ export async function validateProjectCwd(
   }
 
   const realHome = await fs.realpath(path.resolve(homeDir ?? os.homedir())).catch(() => null);
-  if (realHome && isInside(realCwd, realHome)) return realCwd;
+  // A home that resolves to the filesystem root (unset HOME, service users) would allow everything.
+  const homeAllowed = realHome !== null && realHome !== path.parse(realHome).root;
+  if (homeAllowed && isInside(realCwd, realHome)) return realCwd;
 
   // Legacy: with no projectsRoot configured, no confinement applies.
   if (!projectsRoot) return realCwd;
