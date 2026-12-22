@@ -109,6 +109,7 @@ interface ManagedSession {
   forkSession?: boolean;
   worktreePath?: string;
   worktreeBranch?: string;
+  handoffFromSessionId?: string;
 }
 
 export interface SessionManagerOptions {
@@ -420,6 +421,7 @@ export class SessionManager {
             worktreePath: existing.worktreePath,
             worktreeBranch: existing.worktreeBranch,
             projectCwd: existing.projectCwd,
+            ...(existing.handoffFromSessionId ? { handoffFromSessionId: existing.handoffFromSessionId } : {}),
             queuedMessages: this.cloneQueue(existing),
             subagents: existing.subagents.map((a) => ({ ...a })),
             ...this.interruptedFor(existing.agent, existing.conversationId, existing.status),
@@ -499,6 +501,7 @@ export class SessionManager {
       checkpointHarnessSeq: new Map(),
       turnToken: 0,
       ...(worktreePath ? { worktreePath, worktreeBranch } : {}),
+      ...(req.handoffFromSessionId ? { handoffFromSessionId: req.handoffFromSessionId } : {}),
     };
 
     this.sessions.set(sessionId, session);
@@ -523,6 +526,7 @@ export class SessionManager {
       worktreePath: session.worktreePath,
       worktreeBranch: session.worktreeBranch,
       projectCwd: session.projectCwd,
+      ...(session.handoffFromSessionId ? { handoffFromSessionId: session.handoffFromSessionId } : {}),
       queuedMessages: [],
       subagents: [],
       ...this.interruptedFor(session.agent, session.conversationId, session.status),
@@ -1043,7 +1047,7 @@ export class SessionManager {
     sessionId: string,
     text: string,
     images?: ImageAttachment[],
-    source: 'user' | 'supervisor' = 'user',
+    source: 'user' | 'supervisor' | 'handoff' = 'user',
   ): EnqueueMessageResponse {
     const session = this.sessions.get(sessionId);
     if (!session) throw new SessionNotFoundError(sessionId);
@@ -1339,7 +1343,7 @@ export class SessionManager {
     };
   }
 
-  sendMessage(sessionId: string, text: string, images?: ImageAttachment[], source: 'user' | 'supervisor' = 'user'): void {
+  sendMessage(sessionId: string, text: string, images?: ImageAttachment[], source: 'user' | 'supervisor' | 'handoff' = 'user'): void {
     const session = this.sessions.get(sessionId);
     if (!session) throw new SessionNotFoundError(sessionId);
     if (session.rewinding) throw new SessionBusyError();
@@ -1359,7 +1363,7 @@ export class SessionManager {
       type: 'user_message',
       text,
       ...(images && images.length > 0 ? { images } : {}),
-      ...(source === 'supervisor' ? { source } : {}),
+      ...(source !== 'user' ? { source } : {}),
     });
     session.checkpointPrompts.set(session.currentTurnStartSeq, text);
     this.pushEvent(session, { type: 'status_change', status: 'running' });
@@ -1390,6 +1394,19 @@ export class SessionManager {
     // No snapshot for this turn (non-git cwd or failed snapshot): change tracking is unavailable.
     if (!session.lastCompletedCheckpoint) return undefined;
     return this.checkpoints.changedFilesSinceTree(session.cwd, session.lastCompletedCheckpoint.tree);
+  }
+
+  getHandoffInfo(sessionId: string): { agent: AgentType; cwd: string; projectCwd: string; model?: string; effort?: EffortLevel; billingMode?: NativeBillingMode } {
+    const session = this.sessions.get(sessionId);
+    if (!session) throw new SessionNotFoundError(sessionId);
+    return {
+      agent: session.agent,
+      cwd: session.cwd,
+      projectCwd: session.projectCwd,
+      model: session.model,
+      effort: session.effort,
+      billingMode: session.billingMode,
+    };
   }
 
   getLaunchSettings(sessionId: string): Pick<ManagedSession, 'agent' | 'model' | 'effort'> {

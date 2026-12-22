@@ -20,6 +20,10 @@ import type {
   ExecPromptResponse,
   ExecRequest,
   ExecResponse,
+  HandoffConfig,
+  HandoffConfigResponse,
+  HandoffRequest,
+  HandoffResponse,
   HealthResponse,
   ProjectInfo,
   ProviderKeysResponse,
@@ -39,7 +43,7 @@ import type {
   SessionSupervisorSettings,
 } from '@helm/shared';
 import { NATIVE_BILLING_MODES, type ExtensionItem } from '@helm/shared';
-import { defaultConfigPath, saveConfigAtomic, type DaemonConfig, type NativeConfig } from './config.js';
+import { defaultConfigPath, normalizeHandoffConfig, saveConfigAtomic, type DaemonConfig, type NativeConfig } from './config.js';
 import { isAllowedOrigin, TicketStore, verifyBearerToken } from './auth.js';
 import { isValidExtensionId, listExtensions, toggleExtension } from './extensions.js';
 import { InvalidCwdError, createProject, listProjects, validateProjectCwd } from './projects.js';
@@ -62,6 +66,7 @@ import {
 import { ProjectPinStore } from './projectPins.js';
 import { VerifyStore } from './verifyStore.js';
 import { Supervisor, SupervisorConflictError } from './supervisor.js';
+import { HandoffConflictError, HandoffManager } from './handoff.js';
 import { isAgentType } from './agents.js';
 import { NativeConfigError, resolveNativeConfig } from './native/nativeAdapter.js';
 import { createDefaultModelFetchers, ModelService, ModelsUnavailableError, NATIVE_MODEL_ID_RE } from './models.js';
@@ -118,6 +123,7 @@ export interface ServerDeps {
   quotaService?: QuotaService;
   cliLoginService?: Pick<CliLoginService, 'getStatuses' | 'invalidate'>;
   delegationManager?: Pick<DelegationManager, 'cancel' | 'log' | 'diff' | 'discard'>;
+  handoffManager?: HandoffManager;
 }
 
 /**
@@ -191,8 +197,12 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
       kind: 'turn_complete',
     }),
   });
+  const handoffManager = deps.handoffManager ?? new HandoffManager({ manager: sessionManager, getConfig: () => config });
   const ticketStore = new TicketStore();
-  app.addHook('onClose', async () => supervisor.dispose());
+  app.addHook('onClose', async () => {
+    supervisor.dispose();
+    if (!deps.handoffManager) handoffManager.dispose();
+  });
   const terminalManager = deps.terminalManager ?? new TerminalManager();
 
   const removeSessionHook = sessionManager.addEventHook((ctx, ev) => {
@@ -502,6 +512,35 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
   };
 
   app.get('/api/native/config', async () => nativeConfigInfo());
+
+  const handoffConfigInfo = (): HandoffConfigResponse => ({
+    ...handoffManager.getConfig(),
+    vaultPath: handoffManager.getVaultPath(),
+  });
+
+  app.get('/api/handoff/config', async () => handoffConfigInfo());
+
+  app.put('/api/handoff/config', async (request, reply) => {
+    const body = request.body as Partial<HandoffConfig> | undefined;
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+      return reply.code(400).send({ error: 'Body must be an object' });
+    }
+    const unknown = Object.keys(body).filter((k) => k !== 'mode' && k !== 'thresholdPct');
+    if (unknown.length > 0) return reply.code(400).send({ error: `Unknown field: ${unknown[0]}` });
+    if (body.mode !== undefined && body.mode !== 'off' && body.mode !== 'ask' && body.mode !== 'auto') {
+      return reply.code(400).send({ error: 'Invalid mode (off | ask | auto)' });
+    }
+    if (
+      body.thresholdPct !== undefined &&
+      (typeof body.thresholdPct !== 'number' || !Number.isFinite(body.thresholdPct) || body.thresholdPct < 10 || body.thresholdPct > 95)
+    ) {
+      return reply.code(400).send({ error: 'Invalid thresholdPct (10-95)' });
+    }
+    const next = normalizeHandoffConfig({ ...handoffManager.getConfig(), ...body });
+    saveConfigAtomic(configPath, { ...config, handoff: next });
+    config.handoff = next;
+    return handoffConfigInfo();
+  });
 
   app.put('/api/native/config', async (request, reply) => {
     const body = request.body as Partial<UpdateNativeConfigRequest> | undefined;
@@ -1004,6 +1043,9 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
     ) {
       return reply.code(400).send({ error: 'Invalid billingMode (native agent only: api-key | local)' });
     }
+    if (body.handoffFromSessionId !== undefined && typeof body.handoffFromSessionId !== 'string') {
+      return reply.code(400).send({ error: 'Invalid handoffFromSessionId' });
+    }
     if (body.chrome !== undefined && typeof body.chrome !== 'boolean') {
       return reply.code(400).send({ error: 'Invalid chrome setting' });
     }
@@ -1056,6 +1098,47 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
       if (err instanceof InvalidCwdError || err instanceof UnbornGitRepositoryError) {
         return reply.code(400).send({ error: err.message });
       }
+      throw err;
+    }
+  });
+
+  app.post('/api/sessions/:id/handoff', async (request, reply) => {
+    const { id } = request.params as { id: string };
+    const body = (request.body ?? {}) as Partial<HandoffRequest>;
+    if (typeof body !== 'object' || Array.isArray(body)) return reply.code(400).send({ error: 'Body must be an object' });
+    if (body.agent !== undefined && !isAgentType(body.agent)) return reply.code(400).send({ error: 'Invalid agent' });
+    if (body.model !== undefined && (typeof body.model !== 'string' || body.model.startsWith('-') || !body.model.trim())) {
+      return reply.code(400).send({ error: 'Invalid model' });
+    }
+    if (body.effort !== undefined && !['low', 'medium', 'high', 'xhigh', 'max'].includes(body.effort)) {
+      return reply.code(400).send({ error: 'Invalid effort' });
+    }
+    if (body.billingMode !== undefined && !NATIVE_BILLING_MODES.includes(body.billingMode)) {
+      return reply.code(400).send({ error: 'Invalid billingMode' });
+    }
+    if (body.note !== undefined && (typeof body.note !== 'string' || body.note.length > 20_000)) {
+      return reply.code(400).send({ error: 'Invalid note' });
+    }
+    try {
+      const info = sessionManager.getHandoffInfo(id);
+      const agent = body.agent ?? info.agent;
+      if (body.billingMode !== undefined && agent !== 'native') {
+        return reply.code(400).send({ error: 'Invalid billingMode (native agent only: api-key | local)' });
+      }
+      if (body.model !== undefined && !(await modelService.isAvailable(agent, body.model))) {
+        return reply.code(400).send({ error: `Model not available for ${agent}` });
+      }
+      // Presets set an effort regardless of the model: fall back to its default when unsupported.
+      const dropEffort =
+        body.model !== undefined &&
+        body.effort !== undefined &&
+        !(await modelService.supportsEffort(agent, body.model, body.effort));
+      handoffManager.start(id, { ...body, ...(dropEffort ? { effort: undefined } : {}) });
+      return reply.code(202).send({ status: 'started' } satisfies HandoffResponse);
+    } catch (err) {
+      if (err instanceof SessionNotFoundError) return reply.code(404).send({ error: err.message });
+      if (err instanceof ModelsUnavailableError) return reply.code(503).send({ error: err.message });
+      if (err instanceof HandoffConflictError) return reply.code(409).send({ error: err.message });
       throw err;
     }
   });

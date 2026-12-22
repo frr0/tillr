@@ -183,7 +183,7 @@ describe('helm toolbox', () => {
   it('lists native specs without approve/delegate and with JSON Schema', () => {
     const host = new HelmMcpHost({ emit: () => {} });
     const specs = host.listToolSpecs();
-    expect(specs.map((s) => s.name).sort()).toEqual(['ask_user', 'checkpoint', 'request_approval']);
+    expect(specs.map((s) => s.name).sort()).toEqual(['ask_user', 'checkpoint', 'handoff', 'request_approval']);
     const ask = specs.find((s) => s.name === 'ask_user')!;
     expect(ask.parameters).toMatchObject({ type: 'object', required: ['question'] });
     expect(ask.parameters).not.toHaveProperty('$schema');
@@ -277,7 +277,7 @@ describe('NativeAgentProcess', () => {
   it('bridges to the helm toolbox', async () => {
     const host = new HelmMcpHost({ emit: () => {}, checkpoint: async () => ({ ref: 'r', seq: 1 }) });
     const ex = helmToolExecutor(host, 's1');
-    expect(ex.specs().length).toBe(3);
+    expect(ex.specs().length).toBe(4);
     expect((await ex.call('checkpoint', {}, new AbortController().signal)).output).toContain('r at seq 1');
   });
 });
