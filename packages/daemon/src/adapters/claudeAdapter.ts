@@ -26,6 +26,11 @@ export class ClaudeAdapter implements AgentAdapter {
         : opts.permissionMode === 'acceptEdits'
           ? 'acceptEdits'
           : 'default';
+    // Managed servers ride in the helm config file, so they need a helm registration and no safe mode.
+    const managed = opts.helmMcp && !opts.safeMode ? opts.managedMcp : undefined;
+    if (opts.managedMcp && !managed) {
+      console.warn('[helm] Helm-managed MCP servers skipped for claude: no helm MCP session or safe mode is on');
+    }
     const args = [
       '--print',
       '--input-format',
@@ -62,7 +67,10 @@ export class ClaudeAdapter implements AgentAdapter {
         args.push('--disable-slash-commands');
       }
       args.push('--settings', buildClaudeSessionSettings(opts.enabledMcps, undefined, opts.helmMcp?.hookUrl));
-      if (opts.enabledMcps && !opts.enabledMcps.includes(CLAUDE_AI_CONNECTORS_ID)) {
+      if (managed) {
+        // Replace mode: the user's MCP config is ignored; managed servers live in the helm config file.
+        args.push('--strict-mcp-config');
+      } else if (opts.enabledMcps && !opts.enabledMcps.includes(CLAUDE_AI_CONNECTORS_ID)) {
         args.push('--strict-mcp-config');
         if (opts.enabledMcps.length > 0) {
           const overridePath = writeSessionMcpOverride('claude', opts.enabledMcps);
@@ -76,6 +84,7 @@ export class ClaudeAdapter implements AgentAdapter {
       // Injected regardless of safeMode/enabledMcps; keep Claude on Helm's approval tool.
       args.push('--mcp-config', helmMcpConfigPath(opts.helmMcp.sessionId));
       args.push('--allowedTools', 'mcp__helm');
+      // autoAllow is enforced by the Helm policy via mcp__helm__approve, so Helm deny rules still win.
       args.push('--permission-prompt-tool', 'mcp__helm__approve');
     }
     return args;
@@ -83,7 +92,7 @@ export class ClaudeAdapter implements AgentAdapter {
 
   spawn(opts: SpawnOptions): AgentProcess {
     if (opts.helmMcp) {
-      writeHelmMcpConfig(opts.helmMcp.sessionId, opts.helmMcp.url, opts.helmMcp.token);
+      writeHelmMcpConfig(opts.helmMcp.sessionId, opts.helmMcp.url, opts.helmMcp.token, !opts.safeMode ? opts.managedMcp : undefined);
     }
     return spawnStreamJsonProcess(
       opts.binary ?? 'claude',

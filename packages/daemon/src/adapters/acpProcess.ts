@@ -2,6 +2,7 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import readline from 'node:readline';
 import type { ImageAttachment, StreamEventPayload } from '@helm/shared';
 import type { AgentProcess, SpawnOptions } from './types.js';
+import { toAcpMcpEntry } from '../managedMcp.js';
 import { evaluate } from '../permissions/engine.js';
 import { SessionGrants } from '../permissions/grants.js';
 import { normalizeAcpCall } from '../permissions/normalizeAcp.js';
@@ -300,12 +301,15 @@ export function spawnAcpProcess(
   });
 
   const mcpServers = opts.helmMcp
-    ? [{
-        type: 'http',
-        name: 'helm',
-        url: opts.helmMcp.url,
-        headers: [{ name: 'Authorization', value: `Bearer ${opts.helmMcp.token}` }],
-      }]
+    ? [
+        ...Object.entries(opts.safeMode ? {} : opts.managedMcp ?? {}).map(([id, server]) => toAcpMcpEntry(id, server)),
+        {
+          type: 'http',
+          name: 'helm',
+          url: opts.helmMcp.url,
+          headers: [{ name: 'Authorization', value: `Bearer ${opts.helmMcp.token}` }],
+        },
+      ]
     : [];
 
   const startup = (async () => {

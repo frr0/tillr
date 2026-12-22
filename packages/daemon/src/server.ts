@@ -1,3 +1,4 @@
+import { redactManagedMcp, validateManagedMcp } from './managedMcp.js';
 import { execFile } from 'node:child_process';
 import fs from 'node:fs/promises';
 import os from 'node:os';
@@ -594,6 +595,20 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
       quotaService.invalidate();
     }
     return providerKeysResponse();
+  });
+
+  app.get('/api/mcp/servers', async () => redactManagedMcp(config.mcpServers));
+
+  app.put('/api/mcp/servers', async (request, reply) => {
+    const validated = validateManagedMcp(request.body, config.mcpServers);
+    if (!validated.ok) return reply.code(400).send({ error: validated.error });
+    const nextConfig: DaemonConfig = { ...config };
+    if (validated.value) nextConfig.mcpServers = validated.value;
+    else delete nextConfig.mcpServers;
+    saveConfigAtomic(configPath, nextConfig);
+    if (validated.value) config.mcpServers = validated.value;
+    else delete config.mcpServers;
+    return redactManagedMcp(config.mcpServers);
   });
 
   app.get('/api/extensions', async (request, reply) => {

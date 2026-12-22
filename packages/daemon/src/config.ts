@@ -6,6 +6,7 @@ import path from 'node:path';
 import type { AgentType, NativeBillingMode, PermissionPolicy } from '@helm/shared';
 import { DEFAULT_PERMISSION_POLICY, NATIVE_BILLING_MODES } from '@helm/shared';
 import { isAgentType } from './agents.js';
+import { validateManagedMcp, type ManagedMcpConfig } from './managedMcp.js';
 import { helmConfigDir, helmDataDir, helmEnv } from './legacy.js';
 
 export interface DaemonConfig {
@@ -24,6 +25,8 @@ export interface DaemonConfig {
   permissions?: PermissionPolicy;
   /** Native agent loop settings. The API key lives in `providerKeys.native` (or HELM_NATIVE_API_KEY / OPENAI_API_KEY). */
   native?: NativeConfig;
+  /** Helm-managed MCP servers; when non-empty for an engine they replace the user's MCP config. */
+  mcpServers?: ManagedMcpConfig;
 }
 
 export interface NativeConfig {
@@ -198,6 +201,10 @@ export async function loadOrCreateConfigWithStatus(
     ) {
       const providerKeys = readProviderKeys(parsed.providerKeys);
       const native = readNativeConfig(parsed.native);
+      const mcpServers = validateManagedMcp(parsed.mcpServers);
+      if (parsed.mcpServers !== undefined && !mcpServers.ok) {
+        console.warn(`[helm] Ignoring invalid mcpServers config: ${mcpServers.error}`);
+      }
       return {
         config: {
           host: parsed.host,
@@ -210,6 +217,7 @@ export async function loadOrCreateConfigWithStatus(
           ...readObsidianConfigOverrides(parsed),
           ...(providerKeys ? { providerKeys } : {}),
           ...(native ? { native } : {}),
+          ...(mcpServers.ok && mcpServers.value ? { mcpServers: mcpServers.value } : {}),
           permissions: readPermissions(parsed.permissions),
         },
         created: false,
