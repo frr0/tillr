@@ -306,6 +306,27 @@ impl DaemonClient {
         Ok(true)
     }
 
+    /// Answers a pending agent question. `Ok(false)` means the daemon no longer knows it (404).
+    pub async fn answer_user_question(
+        &self,
+        session_id: &str,
+        request_id: &str,
+        answer: &str,
+    ) -> Result<bool> {
+        let path = format!("/api/sessions/{session_id}/mcp-requests/{request_id}");
+        let resp = self
+            .http
+            .post(self.url(&path))
+            .json(&serde_json::json!({ "answer": answer }))
+            .send()
+            .await?;
+        if resp.status() == reqwest::StatusCode::NOT_FOUND {
+            return Ok(false);
+        }
+        let _: serde_json::Value = Self::parse_response(resp).await?;
+        Ok(true)
+    }
+
     pub async fn enqueue_message(
         &self,
         session_id: &str,

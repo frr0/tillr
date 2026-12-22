@@ -8,6 +8,7 @@ mod icons;
 mod markdown;
 mod notify_claim;
 mod protocol;
+mod question;
 mod rewind;
 mod slash;
 mod state;

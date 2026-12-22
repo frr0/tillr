@@ -436,6 +436,15 @@ pub enum StreamEventPayload {
         #[serde(default)]
         preview: Option<String>,
     },
+    /// The agent asked the user a question and is blocked until it is answered.
+    #[serde(rename = "user_question", rename_all = "camelCase")]
+    UserQuestion {
+        request_id: String,
+        #[serde(default)]
+        question: String,
+        #[serde(default)]
+        options: Option<Vec<String>>,
+    },
     /// A pending request was closed (answered anywhere, timed out or cancelled).
     #[serde(rename = "mcp_request_resolved", rename_all = "camelCase")]
     McpRequestResolved {
@@ -1048,6 +1057,26 @@ mod tests {
         )
         .unwrap();
         assert!(matches!(event.event, StreamEventPayload::Unknown));
+    }
+
+    #[test]
+    fn deserializes_user_question() {
+        let event: SequencedEvent = serde_json::from_str(
+            r#"{"seq":9,"timestamp":"t","event":{"type":"user_question","requestId":"q1","question":"Which?","options":["A","B"]}}"#,
+        )
+        .unwrap();
+        match event.event {
+            StreamEventPayload::UserQuestion {
+                request_id,
+                question,
+                options,
+            } => {
+                assert_eq!(request_id, "q1");
+                assert_eq!(question, "Which?");
+                assert_eq!(options, Some(vec!["A".to_string(), "B".to_string()]));
+            }
+            other => panic!("unexpected {other:?}"),
+        }
     }
 
     #[test]

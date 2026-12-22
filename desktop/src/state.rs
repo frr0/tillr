@@ -722,6 +722,12 @@ pub enum AppAction {
         request_id: String,
         result: Result<bool, String>,
     },
+    /// Result of answering an agent question (`false` = daemon no longer knows it).
+    QuestionAnswered {
+        session_id: String,
+        request_id: String,
+        result: Result<bool, String>,
+    },
     /// Result of cancelling a cross-agent delegation.
     DelegationCancelled {
         session_id: String,
@@ -889,6 +895,7 @@ pub struct HelmApp {
     pub delegations: Vec<crate::delegation::DelegationEntry>,
     /// Permission requests of the active chat awaiting the user's answer.
     pub approvals: crate::approval::ApprovalState,
+    pub questions: crate::question::QuestionState,
     /// Delegation whose cancel request is currently in flight.
     pub delegation_cancel_pending: Option<String>,
     /// Inline cancel error keyed by delegation id.
@@ -1015,6 +1022,7 @@ impl HelmApp {
             subagents: Vec::new(),
             delegations: Vec::new(),
             approvals: crate::approval::ApprovalState::default(),
+            questions: crate::question::QuestionState::default(),
             delegation_cancel_pending: None,
             delegation_cancel_error: None,
             queued_by_conv: HashMap::new(),
@@ -1832,6 +1840,7 @@ impl HelmApp {
             self.subagents.clear();
             self.clear_delegations();
             self.approvals.clear();
+            self.questions.clear();
             self.last_dispatched_queued = None;
             self.pending_interrupt_send = false;
             self.messages.clear();
@@ -2313,6 +2322,7 @@ impl HelmApp {
         self.subagents.clear();
         self.clear_delegations();
         self.approvals.clear();
+        self.questions.clear();
         self.last_dispatched_queued = None;
         self.pending_interrupt_send = false;
         self.messages.clear();
@@ -2391,6 +2401,7 @@ impl HelmApp {
         self.subagents.clear();
         self.clear_delegations();
         self.approvals.clear();
+        self.questions.clear();
         self.last_dispatched_queued = None;
         self.pending_interrupt_send = false;
         self.messages.clear();
@@ -3198,6 +3209,41 @@ impl HelmApp {
         });
     }
 
+    /// Sends `answer` for the oldest pending agent question.
+    pub fn answer_question(&mut self, answer: String) {
+        let Some(ref session) = self.active_session else {
+            return;
+        };
+        let session_id = session.session_id.clone();
+        let answer = answer.trim().to_string();
+        if self.questions.submitting.is_some() || answer.is_empty() {
+            return;
+        }
+        let Some(request_id) = self.questions.current().map(|p| p.request_id.clone()) else {
+            return;
+        };
+        self.questions.submitting = Some(request_id.clone());
+        self.questions.error = None;
+        let client = self.client.clone();
+        let tx = self.action_tx.clone();
+        let repaint = self.repaint_ctx.clone();
+        self.rt.spawn(async move {
+            let res = client
+                .answer_user_question(&session_id, &request_id, &answer)
+                .await
+                .map_err(|e| e.to_string());
+            Self::send_action(
+                &tx,
+                &repaint,
+                AppAction::QuestionAnswered {
+                    session_id,
+                    request_id,
+                    result: res,
+                },
+            );
+        });
+    }
+
     fn clear_delegations(&mut self) {
         self.delegations.clear();
         self.delegation_cancel_pending = None;
@@ -3951,6 +3997,25 @@ impl HelmApp {
                     }
                 }
             }
+            AppAction::QuestionAnswered {
+                session_id,
+                request_id,
+                result,
+            } => {
+                if !self.is_active_session(&session_id) {
+                    return;
+                }
+                match result {
+                    // Answered here, or already resolved elsewhere (404): either way close the card.
+                    Ok(_) => self.questions.close(&request_id),
+                    Err(err) => {
+                        if self.questions.submitting.as_deref() == Some(request_id.as_str()) {
+                            self.questions.submitting = None;
+                        }
+                        self.questions.error = Some((request_id, err));
+                    }
+                }
+            }
             AppAction::DelegationCancelled {
                 session_id,
                 delegation_id,
@@ -4278,6 +4343,7 @@ impl HelmApp {
                         }
                     }
                 }
+                self.questions.apply(&event.event, event.seq);
                 if let Some(line) = self.approvals.apply(&event.event, event.seq) {
                     // Summary rows reuse the rewind notices: they are the existing per-session
                     // inline separators, already anchored to a message position and reset on chat
@@ -4320,6 +4386,7 @@ impl HelmApp {
                     } => {
                         self.clear_delegations();
                         self.approvals.clear();
+                        self.questions.clear();
                         self.handle_rewound_event(*seq, *conversation_rewound);
                     }
                     _ => {}
@@ -4357,6 +4424,7 @@ impl HelmApp {
                     self.subagents.clear();
                     self.clear_delegations();
                     self.approvals.clear();
+                    self.questions.clear();
                 }
             }
             StreamSignal::SessionLost { session_id, reason } => {
@@ -4370,6 +4438,7 @@ impl HelmApp {
                     self.subagents.clear();
                     self.clear_delegations();
                     self.approvals.clear();
+                    self.questions.clear();
                     self.reopen_lost_session();
                 }
             }
@@ -4784,6 +4853,7 @@ pub fn apply_stream_event(
         | StreamEventPayload::DelegationFinished { .. }
         | StreamEventPayload::ApprovalRequested { .. }
         | StreamEventPayload::McpRequestResolved { .. }
+        | StreamEventPayload::UserQuestion { .. }
         | StreamEventPayload::Unknown => false,
     }
 }
@@ -6720,6 +6790,77 @@ mod tests {
         app.approvals.apply(&requested("r5"), 30);
         app.new_chat_here();
         assert!(app.approvals.pending.is_empty());
+    }
+
+    #[tokio::test]
+    async fn question_cards_follow_stream_answer_and_clear() {
+        let mut app = interrupted_test_app(None);
+        let send = |app: &mut HelmApp, seq, event| {
+            app.handle_stream_signal(StreamSignal::Event {
+                session_id: "s1".into(),
+                event: SequencedEvent {
+                    seq,
+                    timestamp: String::new(),
+                    event,
+                },
+            });
+        };
+        send(
+            &mut app,
+            3,
+            StreamEventPayload::UserQuestion {
+                request_id: "q1".into(),
+                question: "Pick".into(),
+                options: Some(vec!["A".into(), "B".into()]),
+            },
+        );
+        assert_eq!(app.questions.pending.len(), 1);
+        // Empty answers are not dispatched.
+        app.answer_question("  ".into());
+        assert!(app.questions.submitting.is_none());
+        app.questions.submitting = Some("q1".into());
+        app.handle_action(AppAction::QuestionAnswered {
+            session_id: "other".into(),
+            request_id: "q1".into(),
+            result: Ok(true),
+        });
+        assert_eq!(app.questions.pending.len(), 1);
+        app.handle_action(AppAction::QuestionAnswered {
+            session_id: "s1".into(),
+            request_id: "q1".into(),
+            result: Err("boom".into()),
+        });
+        assert!(app.questions.submitting.is_none());
+        assert!(app.questions.error.is_some());
+        app.handle_action(AppAction::QuestionAnswered {
+            session_id: "s1".into(),
+            request_id: "q1".into(),
+            result: Ok(false),
+        });
+        assert!(app.questions.pending.is_empty());
+        assert!(app.questions.error.is_none());
+        // Resolved elsewhere closes the card; rewind clears everything.
+        send(
+            &mut app,
+            4,
+            StreamEventPayload::UserQuestion {
+                request_id: "q2".into(),
+                question: "Again".into(),
+                options: None,
+            },
+        );
+        send(
+            &mut app,
+            5,
+            StreamEventPayload::McpRequestResolved {
+                request_id: "q2".into(),
+                outcome: Default::default(),
+                answer: Some("x".into()),
+                reason: None,
+                scope: None,
+            },
+        );
+        assert!(app.questions.pending.is_empty());
     }
 
     #[tokio::test]

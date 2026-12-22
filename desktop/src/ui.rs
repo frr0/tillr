@@ -2879,6 +2879,96 @@ fn draw_approval_card(
     decision
 }
 
+/// Agent question above the composer; returns the answer when an option or Send is clicked.
+fn draw_question_card(
+    ui: &mut Ui,
+    questions: &mut crate::question::QuestionState,
+) -> Option<String> {
+    let current = questions.current()?.clone();
+    let submitting = questions.submitting.is_some();
+    let error = questions
+        .error
+        .as_ref()
+        .filter(|(id, _)| id == &current.request_id)
+        .map(|(_, e)| e.clone());
+    let mut answer = None;
+
+    egui::Frame::new()
+        .fill(theme::AMBER.gamma_multiply(0.08))
+        .stroke(Stroke::new(1.0_f32, theme::AMBER))
+        .corner_radius(CornerRadius::same(theme::RADIUS_CARD))
+        .inner_margin(Margin::symmetric(12, 8))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.add(
+                egui::Label::new(
+                    RichText::new("❓ Question from the agent")
+                        .size(12.5)
+                        .strong()
+                        .color(theme::AMBER_SOFT),
+                )
+                .truncate(),
+            );
+            ui.add(
+                egui::Label::new(
+                    RichText::new(&current.question)
+                        .size(12.5)
+                        .color(theme::TEXT_BODY),
+                )
+                .wrap(),
+            );
+            if let Some(err) = error {
+                ui.add_space(2.0);
+                ui.add(egui::Label::new(RichText::new(err).size(11.5).color(theme::RED)).wrap());
+            }
+            ui.add_space(4.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                for option in &current.options {
+                    let btn = ui.add_enabled(
+                        !submitting,
+                        egui::Button::new(
+                            RichText::new(option).size(11.5).color(theme::TEXT_PRIMARY),
+                        )
+                        .fill(theme::BG_ELEVATED)
+                        .stroke(Stroke::new(1.0_f32, theme::BORDER))
+                        .corner_radius(CornerRadius::same(theme::RADIUS_PILL)),
+                    );
+                    if btn.hovered() && !submitting {
+                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                    }
+                    if btn.clicked() {
+                        answer = Some(option.clone());
+                    }
+                }
+            });
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                let edit = ui.add_enabled(
+                    !submitting,
+                    egui::TextEdit::singleline(&mut questions.input)
+                        .hint_text("Other answer…")
+                        .desired_width((ui.available_width() - 64.0).max(80.0)),
+                );
+                let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                let can_send = !submitting && !questions.input.trim().is_empty();
+                let send = ui.add_enabled(
+                    can_send,
+                    egui::Button::new(RichText::new("Send").size(11.5).color(theme::TEXT_PRIMARY))
+                        .fill(theme::BG_ELEVATED)
+                        .stroke(Stroke::new(1.0_f32, theme::BORDER))
+                        .corner_radius(CornerRadius::same(theme::RADIUS_PILL)),
+                );
+                if can_send && (send.clicked() || enter) {
+                    answer = Some(questions.input.trim().to_string());
+                }
+            });
+        });
+    ui.add_space(6.0);
+    answer
+}
+
 /// Inline row for one cross-agent delegation. Returns the delegation id when Cancel is clicked.
 fn draw_delegation_card(
     ui: &mut Ui,
@@ -3245,6 +3335,9 @@ fn draw_composer(app: &mut HelmApp, ui: &mut Ui) {
 
             if let Some(decision) = draw_approval_card(ui, &app.approvals) {
                 app.answer_approval(decision);
+            }
+            if let Some(answer) = draw_question_card(ui, &mut app.questions) {
+                app.answer_question(answer);
             }
 
             // Usage-limit banner: offer to continue the chat with another subscription
