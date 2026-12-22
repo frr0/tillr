@@ -5770,6 +5770,9 @@ mod tests {
 
         // Agent block in a draft opens the subscription picker.
         app.start_draft(AgentType::Claude, "/tmp/proj".into(), None);
+        term.draw(|f| crate::ui::draw(f, &mut app)).unwrap();
+        let agent = app.layout.session_agent;
+        assert!(agent.width > 0);
         click(&mut app, agent.x + 1);
         assert!(matches!(&app.modal, Some(Modal::Popup(st)) if st.kind == PopupKind::Sub));
         app.modal = None;

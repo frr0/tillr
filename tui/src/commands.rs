@@ -30,7 +30,7 @@ pub const HELM_COMMANDS: [(&str, &str, HelmCommand); 18] = [
     ("model", "Change model", HelmCommand::Model),
     (
         "sub",
-        "Change subscription (new chats only)",
+        "Change subscription or hand off chat",
         HelmCommand::Sub,
     ),
     (
