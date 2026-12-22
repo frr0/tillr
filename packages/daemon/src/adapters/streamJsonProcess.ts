@@ -24,6 +24,9 @@ function stringifyContent(content: unknown): string {
 
 function extractQuestionOptions(name: string, input: unknown): QuestionOption[] | null {
   if (!input || typeof input !== 'object') return null;
+  // Claude's AskUserQuestion is bridged to question cards and already answered by the time the
+  // turn ends; its options must never resurface as quick replies.
+  if (name === 'AskUserQuestion') return null;
   const lower = name.toLowerCase();
   if (!lower.includes('question')) return null;
 

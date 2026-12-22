@@ -358,7 +358,7 @@ readline.createInterface({ input: process.stdin }).on('line', async () => {
       message: { content: [{ type: 'tool_use', id: `t-${name}`, name, input }] },
     });
     const { events } = await playClaude('fake-claude-q.mjs', [
-      [0, tool('AskUserQuestion', { questions: [{ options: ['a', 'b'] }] })],
+      [0, tool('ask_question', { questions: [{ options: ['a', 'b'] }] })],
       [0, tool('Bash', { command: 'ls' })],
       [0, tool('Bash', { command: 'pwd' })],
       [0, result],
@@ -368,6 +368,21 @@ readline.createInterface({ input: process.stdin }).on('line', async () => {
       { type: 'question_options', options: [{ label: 'a', value: 'a' }, { label: 'b', value: 'b' }] },
       { type: 'question_options', options: [] },
     ]);
+  });
+
+  it('does not derive quick replies from Claude AskUserQuestion (answered via question cards)', async () => {
+    const tool = (name: string, input: unknown) => ({
+      type: 'assistant',
+      parent_tool_use_id: null,
+      message: { content: [{ type: 'tool_use', id: `t-${name}`, name, input }] },
+    });
+    const { events } = await playClaude('fake-claude-q.mjs', [
+      [0, tool('AskUserQuestion', { questions: [{ options: [{ label: 'Rosso' }, { label: 'Verde' }] }] })],
+      [0, tool('Bash', { command: 'ls' })],
+      [0, say('done')],
+      [0, result],
+    ]);
+    expect(events.filter((e) => e.type === 'question_options')).toEqual([]);
   });
 
   it('completes the turn only after background agents have reported', async () => {
