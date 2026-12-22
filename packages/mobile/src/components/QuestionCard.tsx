@@ -46,10 +46,10 @@ export function QuestionCard({
     <section
       data-testid="question-card"
       aria-label="Question from the agent"
-      className="mx-3 mb-2 rounded-2xl border border-sky-400/30 bg-sky-500/10 px-3.5 py-3"
+      className="mx-3 mb-2 rounded-2xl border border-white/[0.06] bg-[#222226] px-3.5 py-3"
     >
-      <h2 className="text-sm font-medium text-sky-100">❓ Question from the agent</h2>
-      <p className="mt-1 whitespace-pre-wrap text-sm text-zinc-100">{request.question}</p>
+      <h2 className="text-sm font-medium text-[#f4f4f5]">❓ Question from the agent</h2>
+      <p className="mt-1 whitespace-pre-wrap text-sm text-[#f4f4f5]">{request.question}</p>
       {error && (
         <p role="alert" className="mt-2 text-xs text-red-300">
           {error}
@@ -63,7 +63,7 @@ export function QuestionCard({
               type="button"
               onClick={() => void answer(option)}
               disabled={busy}
-              className="min-h-11 rounded-xl border border-white/15 bg-white/10 px-3 text-left text-sm font-medium text-zinc-100 transition-colors hover:bg-white/15 disabled:opacity-60"
+              className="min-h-11 rounded-xl border border-white/[0.06] bg-white/[0.04] px-3 text-left text-sm font-medium text-[#f4f4f5] transition-colors hover:bg-white/[0.08] disabled:opacity-60"
             >
               {option}
             </button>
@@ -84,13 +84,13 @@ export function QuestionCard({
           placeholder="Other answer…"
           aria-label="Other answer"
           disabled={busy}
-          className="min-h-11 min-w-0 flex-1 rounded-xl border border-white/15 bg-black/20 px-3 text-sm text-zinc-100 placeholder:text-zinc-500 disabled:opacity-60"
+          className="min-h-11 min-w-0 flex-1 rounded-xl border border-white/[0.06] bg-black/20 px-3 text-sm text-[#f4f4f5] placeholder:text-zinc-500 disabled:opacity-60"
         />
         <button
           type="submit"
           aria-label="Send answer"
           disabled={busy || !text.trim()}
-          className="min-h-11 shrink-0 rounded-xl bg-zinc-100 px-4 text-sm font-medium text-[#0a0a0b] transition-opacity hover:opacity-90 disabled:opacity-60"
+          className="min-h-11 shrink-0 rounded-xl border border-white/[0.06] bg-white/[0.04] px-4 text-sm font-medium text-[#f4f4f5] transition-colors hover:bg-white/[0.08] disabled:opacity-60"
         >
           Send
         </button>

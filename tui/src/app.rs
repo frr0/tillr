@@ -1316,8 +1316,9 @@ impl App {
             options,
             draft: None,
         });
-        let inserting = self.focus == Focus::Composer && self.composer_mode == ComposerMode::Insert;
-        if self.modal.is_none() && !inserting {
+        if self.modal.is_none() {
+            // Keys must reach the overlay, not the composer.
+            self.composer_mode = ComposerMode::Normal;
             self.open_question_modal();
         } else {
             self.status_banner = "Agent question pending (Esc, then Q to answer)".to_string();
@@ -8628,20 +8629,31 @@ mod tests {
         assert!(matches!(&app.modal, Some(Modal::Question(m)) if m.typing.is_none()));
     }
 
-    #[test]
-    fn question_not_opened_while_composer_inserting() {
+    #[tokio::test]
+    async fn question_opens_overlay_while_composer_inserting() {
         let mut app = mk_app();
         app.start_default_draft();
         app.active_session.as_mut().unwrap().session_id = "s1".into();
         app.focus = Focus::Composer;
         app.composer_mode = ComposerMode::Insert;
-        app.on_user_question("s1", "r1".into(), "?".into(), vec!["a".into()]);
+        app.on_user_question("s1", "r1".into(), "?".into(), vec!["a".into(), "b".into()]);
+        assert!(matches!(app.modal, Some(Modal::Question(_))));
+        assert_eq!(app.composer_mode, ComposerMode::Normal);
+        app.handle_key(key(KeyCode::Char('2')));
+        assert!(app.pending_question.is_none());
         assert!(app.modal.is_none());
+    }
+
+    #[test]
+    fn question_keeps_other_modal_and_shows_banner() {
+        let mut app = mk_app();
+        app.start_default_draft();
+        app.active_session.as_mut().unwrap().session_id = "s1".into();
+        app.modal = Some(Modal::Help);
+        app.on_user_question("s1", "r1".into(), "?".into(), vec!["a".into()]);
+        assert!(matches!(app.modal, Some(Modal::Help)));
         assert!(app.pending_question.is_some());
         assert!(app.status_banner.contains("Q"));
-        app.composer_mode = ComposerMode::Normal;
-        app.handle_key(KeyEvent::new(KeyCode::Char('Q'), KeyModifiers::SHIFT));
-        assert!(matches!(app.modal, Some(Modal::Question(_))));
     }
 
     #[test]
