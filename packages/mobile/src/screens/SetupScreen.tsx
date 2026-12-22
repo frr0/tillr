@@ -9,6 +9,7 @@ import {
   ChevronRight,
   Cpu,
   Download,
+  Plug,
   Smartphone,
   Wifi,
   X,
@@ -16,21 +17,24 @@ import {
 import { AGENT_META } from '../agents';
 import { HelmClient, type ConnectionConfig } from '../api/client';
 import { HelmWordmark } from '../components/HelmLogo';
+import { McpServersSettingsCard } from '../components/McpServersSettingsCard';
 import { ModelsSettingsCard } from '../components/ModelsSettingsCard';
 import { SystemStatusCard } from '../components/SystemStatusCard';
 import { getNotificationPermission, sendTestNotification } from '../notifications';
+import { countServers } from '../mcpServers';
 import { formatAppVersion } from '../version';
 
-type SettingsSection = 'models' | 'system' | 'connection' | 'notifications' | 'app';
+type SettingsSection = 'models' | 'mcp' | 'system' | 'connection' | 'notifications' | 'app';
 
 const SETTINGS_SECTIONS: ReadonlyArray<{
   id: SettingsSection;
   label: string;
   icon: typeof Cpu;
 }> = [
-  { id: 'models', label: 'Modelli', icon: Cpu },
-  { id: 'system', label: 'Sistema', icon: Activity },
-  { id: 'connection', label: 'Connessione', icon: Wifi },
+  { id: 'models', label: 'Models', icon: Cpu },
+  { id: 'mcp', label: 'MCP servers', icon: Plug },
+  { id: 'system', label: 'System', icon: Activity },
+  { id: 'connection', label: 'Connection', icon: Wifi },
   { id: 'notifications', label: 'Notifiche', icon: Bell },
   { id: 'app', label: 'App', icon: Smartphone },
 ];
@@ -57,6 +61,7 @@ export function SetupScreen({ initialConfig, onConnected, onClose }: SetupScreen
   const [notifPerm, setNotifPerm] = useState<string>('...');
   const [notifStatus, setNotifStatus] = useState<{ ok: boolean; message: string } | null>(null);
   const [daemonVersion, setDaemonVersion] = useState<string | null>(null);
+  const [mcpCount, setMcpCount] = useState<number | null>(null);
 
   useEffect(() => {
     getNotificationPermission().then(setNotifPerm);
@@ -74,6 +79,14 @@ export function SetupScreen({ initialConfig, onConnected, onClose }: SetupScreen
         })
         .catch(() => {
           if (!cancelled) setDaemonVersion(null);
+        });
+      client
+        .getMcpServers()
+        .then((cfg) => {
+          if (!cancelled) setMcpCount(countServers(cfg));
+        })
+        .catch(() => {
+          if (!cancelled) setMcpCount(null);
         });
     } catch {
       // Ignore invalid host until user connects
@@ -212,7 +225,17 @@ export function SetupScreen({ initialConfig, onConnected, onClose }: SetupScreen
                   </span>
                   <span className="text-sm font-medium text-[#f4f4f5] truncate">{label}</span>
                 </span>
-                <ChevronRight className="w-4 h-4 text-zinc-500 shrink-0" />
+                <span className="flex items-center gap-2 shrink-0">
+                  {id === 'mcp' && mcpCount !== null && (
+                    <span
+                      aria-label={`${mcpCount} servers`}
+                      className="text-[11px] px-1.5 py-0.5 rounded-full bg-white/[0.08] text-zinc-300"
+                    >
+                      {mcpCount}
+                    </span>
+                  )}
+                  <ChevronRight className="w-4 h-4 text-zinc-500" />
+                </span>
               </button>
             ))}
           </nav>
@@ -224,6 +247,10 @@ export function SetupScreen({ initialConfig, onConnected, onClose }: SetupScreen
             selectedAgent={modelsAgent}
             onSelectedAgentChange={setModelsAgent}
           />
+        )}
+
+        {activeSection === 'mcp' && (
+          <McpServersSettingsCard config={initialConfig} onCountChange={setMcpCount} />
         )}
 
         {activeSection === 'system' &&

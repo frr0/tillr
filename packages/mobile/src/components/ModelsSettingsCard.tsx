@@ -661,7 +661,7 @@ export function ModelsSettingsCard({
                           disabled={isSaving}
                           className="text-[11px] px-2 py-1 rounded-md bg-red-500/15 hover:bg-red-500/25 text-red-300 transition-colors disabled:opacity-50"
                         >
-                          Rimuovi
+                          Remove
                         </button>
                       )}
                     </div>
@@ -691,7 +691,7 @@ export function ModelsSettingsCard({
                         disabled={isSaving || !keyDraft.trim()}
                         className="text-[11px] font-medium px-2.5 py-1.5 rounded-md bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-300 border border-emerald-500/30 transition-colors disabled:opacity-50"
                       >
-                        Salva
+                        Save
                       </button>
                       <button
                         type="button"
@@ -699,7 +699,7 @@ export function ModelsSettingsCard({
                         disabled={isSaving}
                         className="text-[11px] px-2.5 py-1.5 rounded-md bg-white/[0.06] hover:bg-white/[0.1] text-zinc-300 transition-colors disabled:opacity-50"
                       >
-                        Annulla
+                        Cancel
                       </button>
                     </div>
                   </form>
@@ -743,7 +743,7 @@ export function ModelsSettingsCard({
                 onClick={() => setModelsOpen((open) => !open)}
                 className="w-full flex items-center justify-between gap-2 text-[11px] font-medium text-zinc-500 uppercase tracking-wide hover:text-zinc-300 transition-colors"
               >
-                <span>Modelli</span>
+                <span>Models</span>
                 {modelsOpen ? (
                   <ChevronDown className="w-4 h-4 shrink-0" />
                 ) : (
