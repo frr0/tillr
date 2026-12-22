@@ -67,6 +67,28 @@ fn last_col(ch: &[char], cur: usize) -> usize {
     if e > s { e - 1 } else { s }
 }
 
+/// Moves one line up/down keeping the column (clamped to the target line's
+/// last column). Returns `cur` unchanged on the first/last line.
+fn vertical(ch: &[char], cur: usize, delta: i32) -> usize {
+    let cur = cur.min(ch.len());
+    let s = line_start(ch, cur);
+    let col = cur - s;
+    let (ts, te) = if delta < 0 {
+        if s == 0 {
+            return cur;
+        }
+        (line_start(ch, s - 1), s - 1)
+    } else {
+        let e = line_end(ch, cur);
+        if e >= ch.len() {
+            return cur;
+        }
+        (e + 1, line_end(ch, e + 1))
+    };
+    let max = if te > ts { te - 1 } else { ts };
+    (ts + col).min(max)
+}
+
 fn first_non_blank(ch: &[char], cur: usize) -> usize {
     let s = line_start(ch, cur);
     let e = line_end(ch, cur);
@@ -180,13 +202,14 @@ impl Vim {
                 self.register = Some(current_line(&ch, cur));
                 return (s(&ch), cur);
             }
+            (Some('g'), 'g') => return (s(&ch), 0),
             (Some(_), _) => return (s(&ch), cur), // cancelled
             _ => {}
         }
 
         let mut new_cur = cur;
         match key {
-            'd' | 'y' => self.pending = Some(key),
+            'd' | 'y' | 'g' => self.pending = Some(key),
             'i' => self.mode = Mode::Insert,
             'a' => {
                 if cur < line_end(&ch, cur) {
@@ -224,7 +247,11 @@ impl Vim {
                     new_cur = cur + 1;
                 }
             }
+            'j' => new_cur = vertical(&ch, cur, 1),
+            'k' => new_cur = vertical(&ch, cur, -1),
+            'G' => new_cur = line_start(&ch, ch.len()),
             '0' => new_cur = line_start(&ch, cur),
+            '^' => new_cur = first_non_blank(&ch, cur),
             '$' => new_cur = last_col(&ch, cur),
             'w' => new_cur = next_word_start(&ch, cur),
             'b' => new_cur = prev_word_start(&ch, cur),
@@ -318,6 +345,37 @@ mod tests {
         assert_eq!(run("abc\nd", 1, "A"), ("abc\nd".into(), 3, Mode::Insert));
         assert_eq!(run("ab\ncd", 1, "o"), ("ab\n\ncd".into(), 3, Mode::Insert));
         assert_eq!(run("ab\ncd", 4, "O"), ("ab\n\ncd".into(), 3, Mode::Insert));
+    }
+
+    #[test]
+    fn vertical_motions_keep_column() {
+        let t = "abcd\nef\ngh";
+        assert_eq!(run(t, 3, "j").1, 6); // clamped to last char of "ef"
+        assert_eq!(run(t, 3, "jj").1, 9);
+        assert_eq!(run(t, 3, "jjj").1, 9); // last line: no-op
+        assert_eq!(run(t, 10, "k").1, 6);
+        assert_eq!(run(t, 10, "kk").1, 1);
+        assert_eq!(run(t, 1, "k").1, 0); // first line: no-op
+        assert_eq!(run("ab\n\ncd", 1, "jj").1, 4);
+    }
+
+    #[test]
+    fn g_and_big_g() {
+        let t = "abc\ndef\nghi";
+        assert_eq!(run(t, 10, "gg").1, 0);
+        assert_eq!(run(t, 1, "G").1, 8);
+        assert_eq!(run(t, 5, "gx").1, 4); // cancelled
+        assert_eq!(run(t, 5, "gxG").1, 8);
+    }
+
+    #[test]
+    fn line_bounded_horizontal_and_line_anchors() {
+        let t = "ab\ncd";
+        assert_eq!(run(t, 1, "l").1, 1);
+        assert_eq!(run(t, 3, "h").1, 3);
+        assert_eq!(run(t, 4, "0").1, 3);
+        assert_eq!(run(t, 3, "$").1, 4);
+        assert_eq!(run("ab\n  cd", 6, "^").1, 5);
     }
 
     #[test]

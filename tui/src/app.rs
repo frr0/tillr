@@ -3837,6 +3837,10 @@ impl App {
                     self.yank_register = Some(line);
                     return;
                 }
+                ('g', KeyCode::Char('g')) => {
+                    self.composer_cursor = 0;
+                    return;
+                }
                 _ => {}
             }
         }
@@ -3846,8 +3850,22 @@ impl App {
             (KeyCode::Char('q'), KeyModifiers::NONE) => {
                 self.should_quit = true;
             }
-            (KeyCode::Esc, _) | (KeyCode::Char('k'), KeyModifiers::NONE) => {
+            (KeyCode::Esc, _) => {
                 self.focus = Focus::Chat;
+            }
+            (KeyCode::Char('g'), KeyModifiers::NONE) => {
+                self.pending_key = Some('g');
+            }
+            (KeyCode::Char('G'), _) => {
+                self.composer_cursor = line_bounds(&self.composer, len).0;
+            }
+            (KeyCode::Char('j'), KeyModifiers::NONE) | (KeyCode::Down, _) => {
+                self.move_composer_line(1);
+                self.clamp_normal_cursor();
+            }
+            (KeyCode::Char('k'), KeyModifiers::NONE) | (KeyCode::Up, _) => {
+                self.move_composer_line(-1);
+                self.clamp_normal_cursor();
             }
             (KeyCode::Tab, _) => self.focus = Focus::Chat,
             (KeyCode::Char('i'), KeyModifiers::NONE) => {
@@ -3885,20 +3903,35 @@ impl App {
             (KeyCode::Char('p'), KeyModifiers::NONE) => self.put_register(false),
             (KeyCode::Char('P'), _) => self.put_register(true),
             (KeyCode::Char('h'), KeyModifiers::NONE) | (KeyCode::Left, _) => {
-                self.composer_cursor = self.composer_cursor.saturating_sub(1);
-            }
-            (KeyCode::Char('l'), KeyModifiers::NONE) | (KeyCode::Right, _) => {
-                if len > 0 {
-                    self.composer_cursor = (self.composer_cursor + 1).min(len - 1);
+                let (s, _) = self.current_line_bounds();
+                if self.composer_cursor > s {
+                    self.composer_cursor -= 1;
                 }
             }
-            (KeyCode::Char('0'), KeyModifiers::NONE)
-            | (KeyCode::Char('^'), _)
-            | (KeyCode::Home, _) => {
-                self.composer_cursor = 0;
+            (KeyCode::Char('l'), KeyModifiers::NONE) | (KeyCode::Right, _) => {
+                let (s, e) = self.current_line_bounds();
+                let last = if e > s { e - 1 } else { s };
+                if self.composer_cursor < last {
+                    self.composer_cursor += 1;
+                }
+            }
+            (KeyCode::Char('0'), KeyModifiers::NONE) | (KeyCode::Home, _) => {
+                self.composer_cursor = self.current_line_bounds().0;
+            }
+            (KeyCode::Char('^'), _) => {
+                let (s, e) = self.current_line_bounds();
+                self.composer_cursor = self
+                    .composer
+                    .chars()
+                    .enumerate()
+                    .skip(s)
+                    .take(e - s)
+                    .find(|(_, c)| !c.is_whitespace())
+                    .map_or(s, |(i, _)| i);
             }
             (KeyCode::Char('$'), _) | (KeyCode::End, _) => {
-                self.composer_cursor = len.saturating_sub(1);
+                let (s, e) = self.current_line_bounds();
+                self.composer_cursor = if e > s { e - 1 } else { s };
             }
             (KeyCode::Char('w'), KeyModifiers::NONE) => {
                 self.composer_cursor = next_word_start(&self.composer, self.composer_cursor);
@@ -3971,6 +4004,15 @@ impl App {
                 .position(|&c| c == '\n')
                 .map_or(chars.len(), |i| next_start + i);
             self.composer_cursor = next_start + col.min(next_end - next_start);
+        }
+    }
+
+    /// Normal mode keeps the cursor on a character: pull it back from the
+    /// end-of-line position onto the last char of a non-empty line.
+    fn clamp_normal_cursor(&mut self) {
+        let (s, e) = self.current_line_bounds();
+        if e > s && self.composer_cursor >= e {
+            self.composer_cursor = e - 1;
         }
     }
 
@@ -8238,6 +8280,65 @@ mod tests {
 
     fn keym(code: KeyCode, m: KeyModifiers) -> KeyEvent {
         KeyEvent::new(code, m)
+    }
+
+    fn normal_at(text: &str, cursor: usize) -> App {
+        let mut app = composer_app(text, ComposerMode::Normal);
+        app.composer_cursor = cursor;
+        app
+    }
+
+    #[test]
+    fn normal_jk_move_lines_keep_column_and_stay_in_composer() {
+        let mut app = normal_at("abcd\nef\ngh", 3);
+        type_text(&mut app, "j");
+        assert_eq!(app.composer_cursor, 6);
+        type_text(&mut app, "jj");
+        assert_eq!(app.composer_cursor, 9);
+        type_text(&mut app, "k");
+        assert_eq!(app.composer_cursor, 6);
+        type_text(&mut app, "kk");
+        assert_eq!(app.composer_cursor, 1);
+        assert_eq!(app.focus, Focus::Composer);
+        app.handle_key(key(KeyCode::Down));
+        assert_eq!(app.composer_cursor, 6);
+        app.handle_key(key(KeyCode::Up));
+        assert_eq!(app.composer_cursor, 1);
+    }
+
+    #[test]
+    fn normal_gg_and_big_g() {
+        let mut app = normal_at("abc\ndef\nghi", 5);
+        type_text(&mut app, "G");
+        assert_eq!(app.composer_cursor, 8);
+        type_text(&mut app, "gg");
+        assert_eq!(app.composer_cursor, 0);
+        app.composer_cursor = 5;
+        type_text(&mut app, "gx");
+        assert_eq!(app.composer_cursor, 5);
+        assert_eq!(app.pending_key, None);
+    }
+
+    #[test]
+    fn normal_h_l_and_line_anchors_are_line_bounded() {
+        let mut app = normal_at("ab\n  cd", 1);
+        type_text(&mut app, "l");
+        assert_eq!(app.composer_cursor, 1);
+        app.composer_cursor = 3;
+        type_text(&mut app, "h");
+        assert_eq!(app.composer_cursor, 3);
+        app.composer_cursor = 6;
+        type_text(&mut app, "0");
+        assert_eq!(app.composer_cursor, 3);
+        type_text(&mut app, "$");
+        assert_eq!(app.composer_cursor, 6);
+        type_text(&mut app, "^");
+        assert_eq!(app.composer_cursor, 5);
+        app.composer_cursor = 0;
+        type_text(&mut app, "$");
+        assert_eq!(app.composer_cursor, 1);
+        app.handle_key(key(KeyCode::Home));
+        assert_eq!(app.composer_cursor, 0);
     }
 
     #[test]
