@@ -60,4 +60,24 @@ describe('loadOrCreateConfig', () => {
     });
     expect(cfg.host).toBe('127.0.0.1');
   });
+
+  it('tightens an existing config file to 0600 on load', async () => {
+    const configPath = path.join(tmpDir, 'config.json');
+    await fs.writeFile(
+      configPath,
+      JSON.stringify({
+        host: '127.0.0.1',
+        port: 7890,
+        authToken: 'a'.repeat(64),
+        projectsRoot: tmpDir,
+        providerKeys: { codex: 'sk-existing-secret' },
+      }),
+      { mode: 0o644 },
+    );
+    await fs.chmod(configPath, 0o644);
+    expect((await fs.stat(configPath)).mode & 0o777).toBe(0o644);
+
+    await loadOrCreateConfig({ configPath, detectTailscaleIp: () => null });
+    expect((await fs.stat(configPath)).mode & 0o777).toBe(0o600);
+  });
 });

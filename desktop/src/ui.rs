@@ -10500,6 +10500,22 @@ fn draw_settings_models_section(
                                 _ => ("Abbonamento / CLI".to_string(), theme::TEXT_DIM),
                             };
                             ui.label(RichText::new(status_text).size(10.5).color(status_color));
+                            let hint = match info.source.as_str() {
+                                "config" | "env" => "With an API key, usage is billed per token.",
+                                _ if agent == AgentType::Native => {
+                                    "No API key: save one or switch billing to Local."
+                                }
+                                _ => match info.cli_login.as_deref() {
+                                    Some("logged-in") => {
+                                        "No API key: uses the CLI login (subscription signed in)."
+                                    }
+                                    Some("logged-out") => {
+                                        "No API key: CLI not signed in, log in from the CLI."
+                                    }
+                                    _ => "No API key: uses the CLI login / subscription.",
+                                },
+                            };
+                            ui.label(RichText::new(hint).size(9.5).color(theme::TEXT_DIM));
                             ui.add_space(4.0);
                             ui.horizontal(|ui| {
                                 ui.spacing_mut().item_spacing.x = 6.0;
@@ -10545,11 +10561,23 @@ fn draw_settings_models_section(
                             );
                         } else {
                             ui.horizontal(|ui| {
-                                ui.label(
-                                    RichText::new("Abbonamento / CLI")
-                                        .size(10.5)
-                                        .color(theme::TEXT_DIM),
-                                );
+                                let unknown_hint = if agent == AgentType::Native {
+                                    "No API key: save one or switch billing to Local."
+                                } else {
+                                    "No API key: uses the CLI login / subscription."
+                                };
+                                ui.vertical(|ui| {
+                                    ui.label(
+                                        RichText::new("Abbonamento / CLI")
+                                            .size(10.5)
+                                            .color(theme::TEXT_DIM),
+                                    );
+                                    ui.label(
+                                        RichText::new(unknown_hint)
+                                            .size(9.5)
+                                            .color(theme::TEXT_DIM),
+                                    );
+                                });
                                 if ui
                                     .add_enabled(
                                         !key_saving,

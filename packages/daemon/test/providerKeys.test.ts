@@ -90,6 +90,13 @@ describe('providerKeys helpers', () => {
       maskedKey: 'sk-…9999',
     });
   });
+
+  it('attaches CLI login status when provided and omits it otherwise', () => {
+    const withLogin = getProviderKeysResponse({}, {}, { codex: 'logged-in', claude: 'logged-out' });
+    expect(withLogin.keys.find((k) => k.agent === 'codex')?.cliLogin).toBe('logged-in');
+    expect(withLogin.keys.find((k) => k.agent === 'claude')?.cliLogin).toBe('logged-out');
+    expect(withLogin.keys.find((k) => k.agent === 'agy')?.cliLogin).toBeUndefined();
+  });
 });
 
 describe('GET/PUT /api/providers/keys', () => {
@@ -128,6 +135,7 @@ describe('GET/PUT /api/providers/keys', () => {
         opencode: async () => ({ agent: 'opencode', models: [{ value: 'o', label: 'O', group: 'O' }] }),
         codex: async () => ({ agent: 'codex', models: [{ value: 'gpt-5.3-codex', label: 'GPT-5.3 Codex', group: 'Codex' }] }),
       }),
+      cliLoginService: { getStatuses: async () => ({}), invalidate: () => {} },
     });
     await app.ready();
   });
@@ -235,6 +243,7 @@ describe('GET/PUT /api/providers/keys', () => {
       }),
       systemMonitor: new SystemMonitor({ statePath: path.join(tmpDir, 'energy2.json') }),
       projectPinStore: new ProjectPinStore(path.join(tmpDir, 'pins2.json')),
+      cliLoginService: { getStatuses: async () => ({}), invalidate: () => {} },
     });
     await failingApp.ready();
     try {

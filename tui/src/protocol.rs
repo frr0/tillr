@@ -712,6 +712,9 @@ pub struct ProviderKeyInfo {
     pub source: String,
     #[serde(default)]
     pub masked_key: Option<String>,
+    /// CLI login state reported by the daemon: `logged-in`, `logged-out` or `unknown`.
+    #[serde(default)]
+    pub cli_login: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]

@@ -1,4 +1,9 @@
-import type { AgentType, ProviderKeyInfo, ProviderKeysResponse } from '@shellgui/shared';
+import type {
+  AgentType,
+  CliLoginStatus,
+  ProviderKeyInfo,
+  ProviderKeysResponse,
+} from '@shellgui/shared';
 import { AGENT_TYPES } from './agents.js';
 import type { DaemonConfig } from './config.js';
 
@@ -51,9 +56,12 @@ export function buildProviderEnv(
 export function getProviderKeysResponse(
   config: Pick<DaemonConfig, 'providerKeys'>,
   baseEnv: NodeJS.ProcessEnv = process.env,
+  cliLogin?: Partial<Record<AgentType, CliLoginStatus>>,
 ): ProviderKeysResponse {
   const keys: ProviderKeyInfo[] = AGENT_TYPES.map((agent) => {
     const envVar = PROVIDER_KEY_ENV_VARS[agent];
+    const login = cliLogin?.[agent];
+    const loginField = login ? { cliLogin: login } : {};
     const saved = config.providerKeys?.[agent]?.trim();
     if (saved) {
       return {
@@ -62,6 +70,7 @@ export function getProviderKeysResponse(
         configured: true,
         source: 'config',
         maskedKey: maskApiKey(saved),
+        ...loginField,
       };
     }
     const fromEnv = baseEnv[envVar]?.trim();
@@ -72,6 +81,7 @@ export function getProviderKeysResponse(
         configured: true,
         source: 'env',
         maskedKey: maskApiKey(fromEnv),
+        ...loginField,
       };
     }
     return {
@@ -79,6 +89,7 @@ export function getProviderKeysResponse(
       envVar,
       configured: false,
       source: 'none',
+      ...loginField,
     };
   });
   return { keys };

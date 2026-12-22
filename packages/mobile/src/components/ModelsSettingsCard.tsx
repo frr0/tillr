@@ -463,7 +463,19 @@ export function ModelsSettingsCard({ config }: ModelsSettingsCardProps) {
             ? `API Key: ${keyInfo?.maskedKey ?? '••••'}`
             : source === 'env'
               ? `Env: ${keyInfo?.maskedKey ?? '••••'}`
-              : 'Abbonamento / CLI';
+              : isNative
+                ? 'API key / Local'
+                : 'Abbonamento / CLI';
+        const keyHintText =
+          source === 'config' || source === 'env'
+            ? 'Con API key l’utilizzo è fatturato a consumo.'
+            : isNative
+              ? 'Senza API key il loop nativo non parte: salva una key o passa a Local.'
+              : keyInfo?.cliLogin === 'logged-in'
+                ? 'Senza API key usa il login della CLI: abbonamento connesso.'
+                : keyInfo?.cliLogin === 'logged-out'
+                  ? 'Senza API key usa il login della CLI: non connessa, accedi dalla CLI.'
+                  : 'Senza API key usa il login / abbonamento della CLI.';
 
         return (
           <div
@@ -581,6 +593,12 @@ export function ModelsSettingsCard({ config }: ModelsSettingsCardProps) {
                       className="text-xs font-mono text-zinc-300 truncate mt-0.5"
                     >
                       {keyStatusText}
+                    </p>
+                    <p
+                      data-testid={`provider-key-hint-${agent}`}
+                      className="text-[11px] text-zinc-500 leading-snug mt-0.5"
+                    >
+                      {keyHintText}
                     </p>
                   </div>
 

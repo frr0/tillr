@@ -83,7 +83,11 @@ fn key_status(k: &ProviderKeyInfo) -> String {
     match k.source.as_str() {
         "config" => format!("configured {masked}").trim().to_string(),
         "env" => format!("env {masked}").trim().to_string(),
-        _ => "none".to_string(),
+        _ => match k.cli_login.as_deref() {
+            Some("logged-in") => "subscription, CLI signed in".to_string(),
+            Some("logged-out") => "CLI signed out".to_string(),
+            _ => "subscription / CLI".to_string(),
+        },
     }
 }
 
@@ -384,6 +388,7 @@ mod tests {
                 configured: true,
                 source: "config".into(),
                 masked_key: Some("sk-…abcd".into()),
+                cli_login: None,
             },
             ProviderKeyInfo {
                 agent: "codex".into(),
@@ -391,6 +396,7 @@ mod tests {
                 configured: false,
                 source: "none".into(),
                 masked_key: None,
+                cli_login: None,
             },
         ];
         let p = settings_popup(&SettingsData {
@@ -412,7 +418,7 @@ mod tests {
             panic!("keys submenu");
         };
         assert_eq!(agents[0].value.as_deref(), Some("configured sk-…abcd"));
-        assert_eq!(agents[1].value.as_deref(), Some("none"));
+        assert_eq!(agents[1].value.as_deref(), Some("subscription / CLI"));
         let ItemKind::Submenu(acts) = &agents[0].kind else {
             panic!("agent submenu");
         };
@@ -430,11 +436,28 @@ mod tests {
             configured: true,
             source: "env".into(),
             masked_key: None,
+            cli_login: None,
         };
         let acts = provider_key_actions(&env);
         assert_eq!(acts.len(), 2);
         assert_eq!(acts[1].label, "From env (AGY_KEY)");
         assert!(matches!(&acts[1].kind, ItemKind::Action(id) if id == NOOP));
+
+        // Keyless providers surface the CLI login state.
+        let signed_in = ProviderKeyInfo {
+            agent: "codex".into(),
+            env_var: "OPENAI_API_KEY".into(),
+            configured: false,
+            source: "none".into(),
+            masked_key: None,
+            cli_login: Some("logged-in".into()),
+        };
+        assert_eq!(key_status(&signed_in), "subscription, CLI signed in");
+        let signed_out = ProviderKeyInfo {
+            cli_login: Some("logged-out".into()),
+            ..signed_in
+        };
+        assert_eq!(key_status(&signed_out), "CLI signed out");
     }
 
     #[test]

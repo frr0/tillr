@@ -21,6 +21,7 @@ import type {
   ExecResponse,
   HealthResponse,
   ProjectInfo,
+  ProviderKeysResponse,
   SetProjectPinnedRequest,
   ImageAttachment,
   MarkNotificationsReadRequest,
@@ -77,6 +78,7 @@ import {
   validateProviderKey,
 } from './providerKeys.js';
 import { createDefaultQuotaFetchers, QuotaService } from './quota.js';
+import { CliLoginService } from './cliLogin.js';
 import { SystemMonitor } from './systemMonitor.js';
 import type { HarnessEventLog } from './harnessLog.js';
 import { defaultWorktreesRoot, UnbornGitRepositoryError } from './checkpoints.js';
@@ -113,6 +115,7 @@ export interface ServerDeps {
   /** Daemon-hosted `helm` MCP server; its pending requests are resolved through the REST API. */
   helmMcp?: Pick<HelmMcpHost, 'registry'>;
   quotaService?: QuotaService;
+  cliLoginService?: Pick<CliLoginService, 'getStatuses' | 'invalidate'>;
   delegationManager?: Pick<DelegationManager, 'cancel' | 'log' | 'diff' | 'discard'>;
 }
 
@@ -147,6 +150,16 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
     60_000,
     createDefaultQuotaFetchers((agent) => buildProviderEnv(agent, config)),
   );
+  const cliLoginService = deps.cliLoginService ?? new CliLoginService();
+  const providerKeysResponse = async (): Promise<ProviderKeysResponse> => {
+    let statuses: Awaited<ReturnType<CliLoginService['getStatuses']>> = {};
+    try {
+      statuses = await cliLoginService.getStatuses();
+    } catch {
+      // Login detection is informational only; never fail the key listing because of it.
+    }
+    return getProviderKeysResponse(config, process.env, statuses);
+  };
   const systemMonitor = deps.systemMonitor ?? new SystemMonitor();
   const modelService =
     deps.modelService ??
@@ -540,9 +553,7 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
     return nativeConfigInfo();
   });
 
-  app.get('/api/providers/keys', async () => {
-    return getProviderKeysResponse(config);
-  });
+  app.get('/api/providers/keys', async () => providerKeysResponse());
 
   app.put('/api/providers/keys/:agent', async (request, reply) => {
     const { agent } = request.params as { agent: string };
@@ -572,7 +583,8 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
     if (agent === 'agy' || agent === 'claude') {
       quotaService.invalidate();
     }
-    return getProviderKeysResponse(config);
+    cliLoginService.invalidate();
+    return providerKeysResponse();
   });
 
   app.get('/api/extensions', async (request, reply) => {
