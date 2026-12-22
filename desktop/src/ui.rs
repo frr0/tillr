@@ -2900,8 +2900,8 @@ fn draw_question_card(
     let mut answer = None;
 
     egui::Frame::new()
-        .fill(theme::AMBER.gamma_multiply(0.08))
-        .stroke(Stroke::new(1.0_f32, theme::AMBER))
+        .fill(theme::BG_ELEVATED)
+        .stroke(Stroke::new(1.0_f32, theme::BORDER))
         .corner_radius(CornerRadius::same(theme::RADIUS_CARD))
         .inner_margin(Margin::symmetric(12, 8))
         .show(ui, |ui| {
@@ -2911,7 +2911,7 @@ fn draw_question_card(
                     RichText::new("❓ Question from the agent")
                         .size(12.5)
                         .strong()
-                        .color(theme::AMBER_SOFT),
+                        .color(theme::TEXT_BODY),
                 )
                 .truncate(),
             );
@@ -2928,17 +2928,24 @@ fn draw_question_card(
                 ui.add(egui::Label::new(RichText::new(err).size(11.5).color(theme::RED)).wrap());
             }
             ui.add_space(4.0);
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing.x = 6.0;
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 4.0;
+                {
+                    // Neutral option buttons: subtle hover, no accent on press.
+                    let w = &mut ui.visuals_mut().widgets;
+                    w.inactive.weak_bg_fill = theme::BG_SURFACE;
+                    w.inactive.bg_stroke = Stroke::new(1.0_f32, theme::BORDER);
+                    w.hovered.weak_bg_fill = theme::BG_SUBTLE;
+                    w.hovered.bg_stroke = Stroke::new(1.0_f32, theme::BORDER_STRONG);
+                    w.active.weak_bg_fill = theme::BG_SUBTLE;
+                    w.active.bg_stroke = Stroke::new(1.0_f32, theme::BORDER_STRONG);
+                }
                 for option in &current.options {
                     let btn = ui.add_enabled(
                         !submitting,
-                        egui::Button::new(
-                            RichText::new(option).size(11.5).color(theme::TEXT_PRIMARY),
-                        )
-                        .fill(theme::BG_ELEVATED)
-                        .stroke(Stroke::new(1.0_f32, theme::BORDER))
-                        .corner_radius(CornerRadius::same(theme::RADIUS_PILL)),
+                        egui::Button::new(RichText::new(option).size(11.5).color(theme::TEXT_BODY))
+                            .corner_radius(CornerRadius::same(theme::RADIUS_CARD))
+                            .min_size(egui::vec2(ui.available_width(), 26.0)),
                     );
                     if btn.hovered() && !submitting {
                         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -2961,7 +2968,7 @@ fn draw_question_card(
                 let can_send = !submitting && !questions.input.trim().is_empty();
                 let send = ui.add_enabled(
                     can_send,
-                    egui::Button::new(RichText::new("Send").size(11.5).color(theme::TEXT_PRIMARY))
+                    egui::Button::new(RichText::new("Send").size(11.5).color(theme::TEXT_BODY))
                         .fill(theme::BG_ELEVATED)
                         .stroke(Stroke::new(1.0_f32, theme::BORDER))
                         .corner_radius(CornerRadius::same(theme::RADIUS_PILL)),
