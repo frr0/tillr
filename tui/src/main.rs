@@ -163,7 +163,7 @@ async fn run_loop(
             Some(sig) = stream_rx.recv() => {
                 app.handle_stream_signal(sig);
             }
-            _ = anim_tick.tick(), if app.is_running() => {
+            _ = anim_tick.tick(), if app.is_animating() => {
                 app.spinner_tick = app.spinner_tick.wrapping_add(1);
             }
             _ = sys_tick.tick() => {

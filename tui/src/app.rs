@@ -594,6 +594,16 @@ impl App {
             .unwrap_or(false)
     }
 
+    /// True while something on screen animates: the main turn or any running subagent.
+    pub fn is_animating(&self) -> bool {
+        self.is_running()
+            || self.active_session.as_ref().is_some_and(|s| {
+                s.subagents
+                    .iter()
+                    .any(|a| a.status == SubagentStatus::Running)
+            })
+    }
+
     /// Key of the per-(agent, model) context window fallback for the active chat.
     pub fn context_window_key(&self) -> (AgentType, String) {
         let s = self.active_session.as_ref();
@@ -6602,6 +6612,25 @@ mod tests {
         assert!(app.modal.is_none());
         assert!(app.status_banner.contains("/handoff"));
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[tokio::test]
+    async fn animates_while_a_subagent_runs_after_the_turn() {
+        let mut app = mk_app();
+        app.start_draft(AgentType::Agy, "/tmp/proj".into(), None);
+        assert!(!app.is_animating());
+        app.active_session.as_mut().unwrap().subagents.push(SubagentInfo {
+            id: "s1".into(),
+            name: "Explore".into(),
+            status: SubagentStatus::Running,
+            activity: None,
+            started_at: "2026-12-22T10:00:00Z".into(),
+            ended_at: None,
+        });
+        assert!(!app.is_running());
+        assert!(app.is_animating());
+        app.active_session.as_mut().unwrap().subagents[0].status = SubagentStatus::Done;
+        assert!(!app.is_animating());
     }
 
     #[tokio::test]
