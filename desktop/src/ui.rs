@@ -3609,21 +3609,6 @@ fn draw_composer(app: &mut HelmApp, ui: &mut Ui) {
                                         if has_focus && app.composer_vim.is_normal() {
                                             composer_normal_input(ui.ctx(), app, composer_id);
                                         }
-                                        if has_focus {
-                                            // Keep Esc (and arrows) for the composer so the first
-                                            // Esc enters vim NORMAL mode instead of dropping focus.
-                                            ui.memory_mut(|m| {
-                                                m.set_focus_lock_filter(
-                                                    composer_id,
-                                                    egui::EventFilter {
-                                                        tab: false,
-                                                        horizontal_arrows: true,
-                                                        vertical_arrows: true,
-                                                        escape: true,
-                                                    },
-                                                )
-                                            });
-                                        }
                                         let slash = slash_prepare(ui.ctx(), app, has_focus);
                                         let ctrl_enter = ui.input(|i| {
                                             i.key_pressed(Key::Enter) && i.modifiers.command
@@ -3770,6 +3755,22 @@ fn draw_composer(app: &mut HelmApp, ui: &mut Ui) {
                                                         Color32::from_rgb(120, 119, 114)
                                                     },
                                                 );
+                                            }
+                                            if resp.has_focus() {
+                                                // Must run after the TextEdit is shown: it resets the
+                                                // focus filter (escape: false) every frame. Keeping Esc
+                                                // here lets the first Esc enter vim NORMAL mode.
+                                                ui.memory_mut(|m| {
+                                                    m.set_focus_lock_filter(
+                                                        composer_id,
+                                                        egui::EventFilter {
+                                                            tab: false,
+                                                            horizontal_arrows: true,
+                                                            vertical_arrows: true,
+                                                            escape: true,
+                                                        },
+                                                    )
+                                                });
                                             }
                                         }
 
