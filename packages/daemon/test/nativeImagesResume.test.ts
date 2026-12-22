@@ -289,3 +289,14 @@ describe('live vs resumed image history parity', () => {
     expect(live).toEqual(resumed);
   });
 });
+
+describe('historyFromLog with unhydrated images', () => {
+  it('keeps image names from metadata-only events', () => {
+    const stored = { name: 'a.png', mimeType: 'image/png', blobHash: 'f'.repeat(64) } as unknown as ImageAttachment;
+    const msgs = historyFromLog([
+      rec({ type: 'user_message', text: 'look', images: [stored] }),
+      rec({ type: 'text_delta', text: 'ok' }),
+    ]);
+    expect(msgs[0]).toEqual({ role: 'user', content: 'look\n[1 image attached earlier, not re-sent: a.png]' });
+  });
+});

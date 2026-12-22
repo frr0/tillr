@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -194,6 +194,41 @@ describe('HarnessEventLog image blobs', () => {
     await log.fork('native', 'c1', 1, 'c2');
     expect(await fs.readdir(path.join(dir, 'blobs'))).toHaveLength(1);
     expect(((await log.read('native', 'c2'))[0].event as any).images).toEqual([img]);
+    const raw = await log.read('native', 'c2', { hydrateImages: false });
+    const stored = (raw[0].event as any).images[0];
+    expect(stored.blobHash).toMatch(/^[a-f0-9]{64}$/);
+    expect(stored.dataBase64).toBeUndefined();
+    expect(JSON.stringify(raw)).not.toContain('aGVsbG8=');
+  });
+
+  it('writes blobs 0600 in a 0700 directory', async () => {
+    log.append('native', 'c1', 's1', msg('one'));
+    await log.flush();
+    const [name] = await fs.readdir(path.join(dir, 'blobs'));
+    expect((await fs.stat(path.join(dir, 'blobs', name))).mode & 0o777).toBe(0o600);
+    expect((await fs.stat(path.join(dir, 'blobs'))).mode & 0o777).toBe(0o700);
+  });
+
+  it('warns and returns empty data for missing blobs, and mixes legacy inline with blob events', async () => {
+    log.append('native', 'c1', 's1', { type: 'user_message', text: 'new', images: [img] });
+    await log.flush();
+    const file = (log as any).filePath('native', 'c1');
+    const legacyRec = { v: 1, id: 'y', seq: 2, ts: 0, agent: 'native', conversationId: 'c1', sessionId: 's1', event: msg('old') };
+    await fs.appendFile(file, JSON.stringify(legacyRec) + '\n');
+    const mixed = await new HarnessEventLog(dir).read('native', 'c1');
+    expect(mixed.map((e) => (e.event as any).images[0].dataBase64)).toEqual(['aGVsbG8=', 'aGVsbG8=']);
+
+    await fs.rm(path.join(dir, 'blobs'), { recursive: true });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const after = await new HarnessEventLog(dir).read('native', 'c1');
+      expect((after[0].event as any).images[0]).toEqual({ name: 'a.png', mimeType: 'image/png', dataBase64: '' });
+      expect((after[1].event as any).images[0].dataBase64).toBe('aGVsbG8=');
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(String(warn.mock.calls[0][0])).toContain('native/c1');
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   it('reads legacy logs with inline base64', async () => {

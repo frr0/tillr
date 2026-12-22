@@ -24,6 +24,15 @@ interface StoredImage {
   blobHash: string;
 }
 
+/**
+ * Contract: only `dehydrate` produces `StoredImage` entries and only `hydrate` (or a caller passing
+ * `hydrateImages: false`, which accepts metadata-only images) consumes them. The shared event type keeps
+ * `ImageAttachment[]`, so unhydrated reads expose entries with a `blobHash` and no `dataBase64`.
+ */
+function asLoggedImages(images: Array<ImageAttachment | StoredImage>): ImageAttachment[] {
+  return images as unknown as ImageAttachment[];
+}
+
 function parseLine(line: string): HarnessEvent | null {
   try {
     const r = JSON.parse(line) as Partial<HarnessEvent> | null;
@@ -83,8 +92,13 @@ export class HarnessEventLog {
     }
     await fs.mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
     const tmp = `${file}.${randomUUID()}.tmp`;
-    await fs.writeFile(tmp, bytes, { mode: 0o600 });
-    await fs.rename(tmp, file);
+    try {
+      await fs.writeFile(tmp, bytes, { mode: 0o600 });
+      await fs.rename(tmp, file);
+    } catch (err) {
+      await fs.unlink(tmp).catch(() => {});
+      throw err;
+    }
     return hash;
   }
 
@@ -103,7 +117,7 @@ export class HarnessEventLog {
         }
       }),
     );
-    return { ...event, images: images as unknown as ImageAttachment[] };
+    return { ...event, images: asLoggedImages(images) };
   }
 
   /** Inverse of `dehydrate`; legacy events that inline `dataBase64` pass through unchanged. */
@@ -114,12 +128,15 @@ export class HarnessEventLog {
       (ev.images as Array<ImageAttachment | StoredImage>).map(async (img) => {
         if (!('blobHash' in img) || typeof img.blobHash !== 'string') return img as ImageAttachment;
         let dataBase64 = '';
+        const where = `${rec.agent}/${rec.conversationId} seq ${rec.seq}`;
         if (BLOB_HASH.test(img.blobHash)) {
           try {
             dataBase64 = (await fs.readFile(this.blobPath(img.blobHash))).toString('base64');
-          } catch {
-            /* missing blob: keep the entry without data */
+          } catch (err) {
+            console.warn(`[harness-log] ${where}: image blob ${img.blobHash} unreadable, returning empty data:`, (err as Error).message);
           }
+        } else {
+          console.warn(`[harness-log] ${where}: invalid image blob hash, returning empty data`);
         }
         return { name: img.name, mimeType: img.mimeType, dataBase64 };
       }),

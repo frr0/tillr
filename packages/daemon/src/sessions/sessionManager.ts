@@ -768,7 +768,7 @@ export class SessionManager {
     void (async () => {
       try {
         await log.flush?.();
-        const records = await log.read!(session.agent, source);
+        const records = await log.read!(session.agent, source, { hydrateImages: false });
         if (records.length > 0) {
           await log.fork!(session.agent, source, records[records.length - 1].seq, destination);
         }
