@@ -1237,12 +1237,13 @@ fn build_composer_paragraph(app: &App, width: u16) -> (Paragraph<'static>, usize
         }
     }
 
+    // Three vim modes, three colors: chat focus (j/k scroll), NORMAL, INSERT.
     let border_color = if !is_focused {
-        theme::BORDER
+        theme::SLATE_MUTED
     } else if app.composer_mode == ComposerMode::Insert {
-        theme::ACCENT
-    } else {
         theme::AMBER_MUTED
+    } else {
+        theme::GRAY_MODE
     };
     // Rows are pre-wrapped by `composer_layout`, so one `Line` is one screen row.
     let content_lines = content.len().max(1);

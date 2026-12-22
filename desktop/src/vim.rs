@@ -11,15 +11,6 @@ pub enum Mode {
     Normal,
 }
 
-impl Mode {
-    pub fn label(self) -> &'static str {
-        match self {
-            Mode::Insert => "INSERT",
-            Mode::Normal => "NORMAL",
-        }
-    }
-}
-
 #[derive(Clone, Debug, Default)]
 pub struct Vim {
     pub mode: Mode,
