@@ -124,8 +124,7 @@ export function ModelsSettingsCard({
   const selectedAgent = controlledAgent === undefined ? internalAgent : controlledAgent;
   const [modelsOpen, setModelsOpen] = useState(false);
   const selectAgent = (agent: AgentType | null) => {
-    setModelsOpen(false);
-    setInternalAgent(agent);
+    if (controlledAgent === undefined) setInternalAgent(agent);
     onSelectedAgentChange?.(agent);
   };
 
@@ -737,26 +736,6 @@ export function ModelsSettingsCard({
               </div>
             )}
 
-            {isConnected && isNative && (
-              <div data-testid="native-config-footer" className="space-y-2">
-                <div className="flex justify-end">
-                  <button
-                    type="button"
-                    onClick={() => void saveNativeConfig()}
-                    disabled={nativeControlsDisabled}
-                    className="text-[11px] font-medium px-2.5 py-1.5 rounded-md bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-300 border border-emerald-500/30 transition-colors disabled:opacity-50"
-                  >
-                    Save
-                  </button>
-                </div>
-                {nativeError && (
-                  <p role="alert" className="text-[11px] text-red-400">
-                    {nativeError}
-                  </p>
-                )}
-              </div>
-            )}
-
             <div data-testid={`models-section-${agent}`} className="space-y-1.5">
               <button
                 type="button"
@@ -832,6 +811,26 @@ export function ModelsSettingsCard({
                 </div>
               )}
             </div>
+
+            {isConnected && isNative && (
+              <div data-testid="native-config-footer" className="space-y-2">
+                <div className="flex justify-end">
+                  <button
+                    type="button"
+                    onClick={() => void saveNativeConfig()}
+                    disabled={nativeControlsDisabled}
+                    className="text-[11px] font-medium px-2.5 py-1.5 rounded-md bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-300 border border-emerald-500/30 transition-colors disabled:opacity-50"
+                  >
+                    Save
+                  </button>
+                </div>
+                {nativeError && (
+                  <p role="alert" className="text-[11px] text-red-400">
+                    {nativeError}
+                  </p>
+                )}
+              </div>
+            )}
           </div>
         );
       })}

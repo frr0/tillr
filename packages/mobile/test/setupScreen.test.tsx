@@ -567,6 +567,11 @@ describe('SetupScreen', () => {
       target: { value: 'new-local-model' },
     });
     const saveNative = within(card).getByTestId('native-config-footer');
+    // Save sits after the Modelli section so edited model fields are saved from the same view.
+    expect(
+      within(card).getByTestId('models-section-native').compareDocumentPosition(saveNative) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
     expect(within(within(card).getByTestId('native-config-local')).queryByRole('button', { name: 'Save' })).toBeNull();
     fireEvent.click(within(saveNative).getByRole('button', { name: 'Save' }));
 

@@ -148,6 +148,8 @@ export function SetupScreen({ initialConfig, onConnected, onClose }: SetupScreen
     ? SETTINGS_SECTIONS.find((s) => s.id === activeSection) ?? null
     : null;
 
+  const inSubscriptionPage = activeSection === 'models' && modelsAgent !== null;
+
   return (
     <div className="h-full overflow-y-auto px-5 py-6 safe-top safe-bottom bg-[#0a0a0b]">
       <div className="max-w-md w-full mx-auto space-y-5">
@@ -156,19 +158,18 @@ export function SetupScreen({ initialConfig, onConnected, onClose }: SetupScreen
             <button
               type="button"
               onClick={() => {
-                if (activeSection === 'models' && modelsAgent) {
+                if (inSubscriptionPage) {
                   setModelsAgent(null);
                 } else {
                   setActiveSection(null);
                 }
               }}
-              aria-label={
-                activeSection === 'models' && modelsAgent ? 'Back to subscriptions' : 'Back to settings'
-              }
+              aria-label={inSubscriptionPage ? 'Back to subscriptions' : 'Back to settings'}
               className="inline-flex items-center gap-2 -ml-1.5 px-1.5 py-1 rounded-lg text-[#f4f4f5] hover:bg-white/[0.06] active:scale-[0.98] transition-all"
             >
               <ArrowLeft className="w-5 h-5 text-zinc-300" />
-              <span className="text-lg font-semibold">{activeSection === 'models' && modelsAgent
+              <span className="text-lg font-semibold">
+                {inSubscriptionPage && modelsAgent
                   ? AGENT_META[modelsAgent].label
                   : currentSectionMeta.label}
               </span>
