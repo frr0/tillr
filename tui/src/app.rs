@@ -110,6 +110,8 @@ pub struct ActiveSession {
     pub last_seq: u64,
     /// Messages waiting for the running turn to finish (daemon-owned, mirrored here).
     pub queue: Vec<QueuedMessageItem>,
+    /// Background subagents of this chat (replaced on every update).
+    pub subagents: Vec<SubagentInfo>,
     /// Set when the last turn was cut off (agent exit / daemon restart).
     pub interrupted: Option<TurnInterruption>,
     /// Draft only: create the session in an isolated git worktree (one-shot).
@@ -151,6 +153,7 @@ impl ActiveSession {
             },
             last_seq: 0,
             queue: Vec::new(),
+            subagents: Vec::new(),
             interrupted: None,
             worktree: false,
             worktree_branch: None,
@@ -589,6 +592,16 @@ impl App {
             .as_ref()
             .map(|s| s.status == SessionStatus::Running)
             .unwrap_or(false)
+    }
+
+    /// True while something on screen animates: the main turn or any running subagent.
+    pub fn is_animating(&self) -> bool {
+        self.is_running()
+            || self.active_session.as_ref().is_some_and(|s| {
+                s.subagents
+                    .iter()
+                    .any(|a| a.status == SubagentStatus::Running)
+            })
     }
 
     /// Key of the per-(agent, model) context window fallback for the active chat.
@@ -2597,6 +2610,7 @@ impl App {
             permission_mode,
             last_seq: since_seq,
             queue: resp.queued_messages,
+            subagents: resp.subagents.unwrap_or_default(),
             interrupted: resp.interrupted,
             worktree: false,
             worktree_branch: resp.worktree_branch,
@@ -5290,6 +5304,12 @@ pub fn apply_stream_event(
             msg.text.push_str(&format!("[Error: {message}]"));
             false
         }
+        StreamEventPayload::SubagentsUpdated { subagents } => {
+            if let Some(s) = session {
+                s.subagents = subagents.clone();
+            }
+            false
+        }
         StreamEventPayload::QueueUpdated { queue } => {
             if let Some(s) = session {
                 s.queue = queue.clone();
@@ -5375,6 +5395,7 @@ mod tests {
             cwd: String::new(),
             updated_at: String::new(),
             running: false,
+            running_subagents: 0,
             automated: false,
         };
         sync_session_title(&mut s, &[conv("c1", "Real title")]);
@@ -5404,6 +5425,7 @@ mod tests {
             permission_mode: None,
             last_seq: 0,
             queue: Vec::new(),
+            subagents: Vec::new(),
             interrupted: None,
             worktree: false,
             worktree_branch: None,
@@ -5979,6 +6001,7 @@ mod tests {
             cwd: cwd.into(),
             updated_at: String::new(),
             running: false,
+            running_subagents: 0,
             automated: false,
         }
     }
@@ -6146,6 +6169,7 @@ mod tests {
                 cwd: "/tmp".into(),
                 updated_at: String::new(),
                 running: false,
+                running_subagents: 0,
                 automated: false,
             });
         }
@@ -6588,6 +6612,29 @@ mod tests {
         assert!(app.modal.is_none());
         assert!(app.status_banner.contains("/handoff"));
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[tokio::test]
+    async fn animates_while_a_subagent_runs_after_the_turn() {
+        let mut app = mk_app();
+        app.start_draft(AgentType::Agy, "/tmp/proj".into(), None);
+        assert!(!app.is_animating());
+        app.active_session
+            .as_mut()
+            .unwrap()
+            .subagents
+            .push(SubagentInfo {
+                id: "s1".into(),
+                name: "Explore".into(),
+                status: SubagentStatus::Running,
+                activity: None,
+                started_at: "2026-12-22T10:00:00Z".into(),
+                ended_at: None,
+            });
+        assert!(!app.is_running());
+        assert!(app.is_animating());
+        app.active_session.as_mut().unwrap().subagents[0].status = SubagentStatus::Done;
+        assert!(!app.is_animating());
     }
 
     #[tokio::test]
@@ -7064,6 +7111,7 @@ mod tests {
             cwd: cwd.into(),
             updated_at: "2026-12-15T09:00:00Z".into(),
             running: false,
+            running_subagents: 0,
             automated: false,
         }
     }

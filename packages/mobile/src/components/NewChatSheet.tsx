@@ -444,7 +444,7 @@ export function NewChatSheet({
                 onClick={() => setShowModelPicker(true)}
                 className={`w-full flex items-center justify-between gap-2 rounded-xl px-3.5 py-2.5 text-sm border transition-colors ${
                   selectedModel
-                    ? 'bg-zinc-200/12 border-white/[0.2] text-[#f4f4f5]'
+                    ? 'bg-[#0a0a0b] border-white/[0.08] text-[#f4f4f5]'
                     : 'bg-[#0a0a0b] border-white/[0.08] text-zinc-300 hover:text-zinc-100'
                 }`}
               >

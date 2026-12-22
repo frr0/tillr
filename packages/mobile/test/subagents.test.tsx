@@ -105,15 +105,15 @@ describe('ChatScreen subagents', () => {
   it('replaces the Thinking pill while subagents run and restores it when cleared', () => {
     const { emit } = setupChat();
     emit({ type: 'status_change', status: 'running' });
-    expect(screen.getByText(/thinking\.\.\./i)).toBeInTheDocument();
+    expect(screen.getByText(/thinking…/i)).toBeInTheDocument();
     emit({ type: 'subagents_updated', subagents: [agent({})] });
-    expect(screen.queryByText(/thinking\.\.\./i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/thinking…/i)).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: /1 subagent working/ })).toBeInTheDocument();
     emit({ type: 'subagents_updated', subagents: [agent({}), agent({ id: 'a2', name: 'Other' })] });
     expect(screen.getByRole('button', { name: /2 subagents working/ })).toBeInTheDocument();
     emit({ type: 'subagents_updated', subagents: [] });
     expect(screen.queryByRole('button', { name: /subagents? working/ })).not.toBeInTheDocument();
-    expect(screen.getByText(/thinking\.\.\./i)).toBeInTheDocument();
+    expect(screen.getByText(/thinking…/i)).toBeInTheDocument();
   });
 
   it('removes the panel when the session is lost, e.g. after a daemon restart', () => {

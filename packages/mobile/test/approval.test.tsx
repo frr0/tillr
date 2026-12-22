@@ -253,7 +253,7 @@ describe('approval requests', () => {
     const children = Array.from(container.querySelector('.space-y-5')!.children);
     const summaryIndex = children.findIndex((child) => child.matches('[data-testid="approval-summary"]'));
     const laterMessageIndex = children.findIndex((child) => child.textContent?.includes('Later message'));
-    const thinkingIndex = children.findIndex((child) => child.textContent?.includes('Thinking...'));
+    const thinkingIndex = children.findIndex((child) => child.textContent?.includes('Thinking…'));
     expect(summaryIndex).toBeGreaterThanOrEqual(0);
     expect(summaryIndex).toBeLessThan(laterMessageIndex);
     expect(summaryIndex).toBeLessThan(thinkingIndex);

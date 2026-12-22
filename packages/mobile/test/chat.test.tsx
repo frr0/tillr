@@ -63,7 +63,7 @@ describe('ChatScreen', () => {
     // Emit running status + streaming markdown + tool_use + tool_result + question_options
     mock.emit({ seq: 1, timestamp: '2026-12-14T10:00:00Z', event: { type: 'status_change', status: 'running' } });
     expect(screen.getByRole('button', { name: /stop/i })).toBeInTheDocument();
-    expect(screen.getByText(/thinking\.\.\./i)).toBeInTheDocument();
+    expect(screen.getByText(/thinking…/i)).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: /stop/i }));
     expect(mock.cancelTurn).toHaveBeenCalledWith('sess-1');
@@ -98,7 +98,7 @@ describe('ChatScreen', () => {
     });
 
     // Code block copy button present and not nested inside an outer <pre>
-    expect(screen.queryByText(/thinking\.\.\./i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/thinking…/i)).not.toBeInTheDocument();
     const copyBtn = screen.getByRole('button', { name: /copy code/i });
     expect(copyBtn).toBeInTheDocument();
     expect(copyBtn.closest('pre')).toBeNull();
@@ -690,7 +690,7 @@ describe('ChatScreen', () => {
       event: { type: 'tool_result', id: 'task-94', output: 'https://github.com/org/repo/pull/18' },
     });
 
-    expect(container.querySelector('.animate-spin')).toBeNull();
+    expect(container.querySelector('.animate-spin:not([data-testid="thinking-spinner"])')).toBeNull();
     fireEvent.click(screen.getByText('run_command'));
     expect(screen.getByText('https://github.com/org/repo/pull/18')).toBeInTheDocument();
   });
