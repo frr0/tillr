@@ -411,6 +411,7 @@ export function OptionsContent({
                         <Check className="w-3 h-3 shrink-0" />
                       )}
                       <span>{m.name}</span>
+                      {m.managed && <span className="text-[10px] text-zinc-500">Helm</span>}
                       {globallyOff && (
                         <span className="text-[10px] text-zinc-500">
                           {m.summary || 'Disabled globally'}
@@ -512,6 +513,9 @@ export function OptionsContent({
                             <div className="min-w-0">
                               <p className="text-xs font-medium text-zinc-200 truncate">
                                 {item.name}
+                                {item.managed && (
+                                  <span className="ml-1.5 text-[10px] text-zinc-500">Helm</span>
+                                )}
                               </p>
                               {item.summary && (
                                 <p className="text-[11px] text-zinc-500 truncate">
@@ -519,7 +523,7 @@ export function OptionsContent({
                                 </p>
                               )}
                             </div>
-                            {onToggleGlobalExtension && (
+                            {onToggleGlobalExtension && !item.managed && (
                               <ToggleSwitch
                                 checked={item.enabled}
                                 label={`Global MCP ${item.name}`}

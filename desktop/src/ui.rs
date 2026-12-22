@@ -3675,12 +3675,16 @@ fn draw_composer(app: &mut HelmApp, ui: &mut Ui) {
                             .fill(theme::BG_SURFACE)
                             .stroke(Stroke::new(
                                 1.0_f32,
-                                if !has_focus {
-                                    theme::BORDER_STRONG
-                                } else if app.composer_vim.is_normal() {
+                                // Three vim modes, three colors: chat focus
+                                // (j/k scroll), NORMAL, INSERT.
+                                if has_focus && app.composer_vim.is_normal() {
+                                    theme::GRAY_MODE
+                                } else if has_focus {
                                     theme::AMBER_MUTED
+                                } else if app.focus == Focus::Chat {
+                                    theme::SLATE_MUTED
                                 } else {
-                                    theme::ACCENT
+                                    theme::BORDER_STRONG
                                 },
                             ))
                             .corner_radius(CornerRadius::same(theme::RADIUS_CARD))
@@ -3857,16 +3861,6 @@ fn draw_composer(app: &mut HelmApp, ui: &mut Ui) {
                                             if app.unfocus_composer {
                                                 resp.surrender_focus();
                                                 app.unfocus_composer = false;
-                                            }
-                                            // Only NORMAL is worth flagging; INSERT is the default.
-                                            if has_focus && app.composer_vim.is_normal() {
-                                                ui.painter().text(
-                                                    resp.rect.right_top() + vec2(0.0, -2.0),
-                                                    egui::Align2::RIGHT_BOTTOM,
-                                                    app.composer_vim.mode.label(),
-                                                    egui::FontId::monospace(9.0),
-                                                    Color32::from_rgb(217, 160, 80),
-                                                );
                                             }
                                             if resp.has_focus() {
                                                 // Must run after the TextEdit is shown: it resets the

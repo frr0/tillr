@@ -23,6 +23,7 @@ import type {
   SessionSupervisorSettings,
   VerifyCheck,
   ProviderKeysResponse,
+  ManagedMcpConfig,
   QuotaResponse,
   RemoveQueuedResponse,
   ResolveMcpRequestBody,
@@ -342,6 +343,17 @@ export class HelmClient {
     return this.request<ProviderKeysResponse>(`/api/providers/keys/${agent}`, {
       method: 'PUT',
       body: JSON.stringify(body),
+    });
+  }
+
+  getMcpServers(): Promise<ManagedMcpConfig> {
+    return this.request<ManagedMcpConfig>('/api/mcp/servers');
+  }
+
+  setMcpServers(cfg: ManagedMcpConfig): Promise<ManagedMcpConfig> {
+    return this.request<ManagedMcpConfig>('/api/mcp/servers', {
+      method: 'PUT',
+      body: JSON.stringify(cfg),
     });
   }
 

@@ -58,6 +58,8 @@ export interface ExtensionItem {
   name: string;
   enabled: boolean;
   summary?: string;
+  /** True for Helm-managed MCP servers (configured in Helm, not in the engine's own config). */
+  managed?: boolean;
 }
 
 export interface ExtensionsResponse {
@@ -650,3 +652,33 @@ export interface OpenObsidianResponse {
   vaultFile: string;
   imported: boolean;
 }
+
+export interface ManagedMcpStdio {
+  type: 'stdio';
+  command: string;
+  args?: string[];
+  env?: Record<string, string>;
+  /** Allow every tool of this server (`mcp__<id>__*`) without prompting. */
+  autoAllow?: boolean;
+}
+
+export interface ManagedMcpHttp {
+  type: 'http';
+  url: string;
+  headers?: Record<string, string>;
+  autoAllow?: boolean;
+}
+
+export type ManagedMcpServer = ManagedMcpStdio | ManagedMcpHttp;
+export type ManagedMcpServers = Record<string, ManagedMcpServer>;
+
+/** Helm-managed MCP servers: a common set plus per-engine overrides (same id wins). */
+export interface ManagedMcpConfig {
+  common?: ManagedMcpServers;
+  engines?: Partial<Record<AgentType, ManagedMcpServers>>;
+}
+
+/** Engines with a per-session MCP injection path. */
+export const MANAGED_MCP_ENGINES: readonly AgentType[] = ['claude', 'agy'];
+/** Placeholder returned in place of secret values by `GET /api/mcp/servers`. */
+export const MANAGED_MCP_REDACTED = '********';
