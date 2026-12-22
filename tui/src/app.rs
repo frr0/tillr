@@ -910,7 +910,20 @@ impl App {
         self.status_banner = format!("Subscription: {}", agent.label());
     }
 
+    /// Quick replies are only valid while the agent is idle and no structured
+    /// `user_question` is waiting for an answer.
+    pub fn quick_replies_available(&self) -> bool {
+        self.pending_question.is_none()
+            && self
+                .active_session
+                .as_ref()
+                .is_some_and(|s| s.status != SessionStatus::Running && s.queue.is_empty())
+    }
+
     pub fn latest_question_options(&self) -> Option<&[QuestionOption]> {
+        if !self.quick_replies_available() {
+            return None;
+        }
         self.messages
             .last()
             .filter(|m| m.role == MessageRole::Assistant)
@@ -1156,6 +1169,9 @@ impl App {
         }
         if !session.draft && (session.status == SessionStatus::Running || !session.queue.is_empty())
         {
+            if let Some(last) = self.messages.last_mut() {
+                last.question_options = None;
+            }
             self.enqueue_message(text, images);
             return;
         }
@@ -3618,6 +3634,13 @@ impl App {
                 self.modal = Some(Modal::SystemDetail);
             }
             (KeyCode::Char(d), KeyModifiers::NONE) if ('1'..='9').contains(&d) => {
+                if self.pending_question.is_some() {
+                    // A structured question owns the digit keys; never fall through.
+                    if self.modal.is_none() {
+                        self.open_question_modal();
+                    }
+                    return;
+                }
                 let idx = (d as u8 - b'1') as usize;
                 if let Some(opt) = self.latest_question_options().and_then(|o| o.get(idx)) {
                     let value = opt.value.clone();
@@ -5167,6 +5190,13 @@ pub fn apply_stream_event(
         }
         // Handled by the app (overlay state), not part of the message list.
         StreamEventPayload::UserQuestion { .. } | StreamEventPayload::McpRequestResolved { .. } => {
+            false
+        }
+        StreamEventPayload::QuestionOptions { options } if options.is_empty() => {
+            // Empty list retires stale quick replies from an earlier question tool.
+            for m in messages.iter_mut().rev().take(8) {
+                m.question_options = None;
+            }
             false
         }
         StreamEventPayload::QuestionOptions { options } => {
@@ -8537,5 +8567,67 @@ mod tests {
         app.handle_key(KeyEvent::new(KeyCode::Char('Q'), KeyModifiers::SHIFT));
         app.handle_key(key(KeyCode::Tab));
         assert!(matches!(&app.modal, Some(Modal::Question(m)) if m.typing.as_deref() == Some("h")));
+    }
+    fn app_with_quick_replies() -> App {
+        let mut app = mk_app();
+        app.start_default_draft();
+        {
+            let s = app.active_session.as_mut().unwrap();
+            s.session_id = "s1".into();
+            s.draft = false;
+            s.status = SessionStatus::Idle;
+        }
+        app.messages.push(ChatMessage {
+            id: "a1".into(),
+            role: MessageRole::Assistant,
+            text: "Pick".into(),
+            images: None,
+            thinking: None,
+            tool_calls: None,
+            parts: None,
+            question_options: Some(vec![QuestionOption {
+                label: "Yes".into(),
+                value: "yes".into(),
+            }]),
+            usage: None,
+            context_tokens: None,
+            context_window: None,
+            created_at: Utc::now().to_rfc3339(),
+        });
+        app.focus = Focus::Chat;
+        app
+    }
+
+    #[test]
+    fn quick_replies_hidden_while_running_and_digit_never_queues() {
+        let mut app = app_with_quick_replies();
+        assert!(app.latest_question_options().is_some());
+        app.active_session.as_mut().unwrap().status = SessionStatus::Running;
+        assert!(app.latest_question_options().is_none());
+        app.handle_key(key(KeyCode::Char('1')));
+        assert!(app.active_session.as_ref().unwrap().queue.is_empty());
+        assert_eq!(app.messages.len(), 1);
+    }
+
+    #[test]
+    fn quick_replies_hidden_while_user_question_pending() {
+        let mut app = app_with_quick_replies();
+        app.on_user_question("s1", "r1".into(), "?".into(), vec!["a".into()]);
+        assert!(app.latest_question_options().is_none());
+        app.modal = None;
+        let before = app.messages.len();
+        app.handle_key(key(KeyCode::Char('1')));
+        assert_eq!(app.messages.len(), before);
+        assert!(matches!(app.modal, Some(Modal::Question(_))));
+    }
+
+    #[tokio::test]
+    async fn queueing_a_message_clears_quick_replies() {
+        let mut app = app_with_quick_replies();
+        app.active_session.as_mut().unwrap().status = SessionStatus::Running;
+        app.send_text_message("later".into());
+        app.active_session.as_mut().unwrap().status = SessionStatus::Idle;
+        app.active_session.as_mut().unwrap().queue.clear();
+        assert!(app.messages[0].question_options.is_none());
     }
 }

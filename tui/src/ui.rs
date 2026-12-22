@@ -185,6 +185,8 @@ struct ChatView<'a> {
     toggled: &'a HashSet<ItemKey>,
     cursor: Option<&'a ItemKey>,
     running: bool,
+    /// Whether the last message's quick-reply list may be shown.
+    quick_replies: bool,
     spinner: usize,
     /// Message id -> checkpoint seq of the user turns that can be rewound.
     checkpoints: &'a std::collections::HashMap<String, u64>,
@@ -535,6 +537,7 @@ fn build_chat_lines(v: &ChatView) -> (Vec<Line<'static>>, Option<usize>) {
                 }
 
                 if let Some(ref opts) = msg.question_options
+                    && v.quick_replies
                     && !opts.is_empty()
                 {
                     push_block_gap(&mut lines);
@@ -682,6 +685,7 @@ fn draw_messages(frame: &mut Frame, app: &mut App, area: Rect) {
             .active_session
             .as_ref()
             .is_some_and(|s| s.status == SessionStatus::Running),
+        quick_replies: app.quick_replies_available(),
         spinner: app.spinner_tick,
         checkpoints: &app.msg_checkpoint,
     };
@@ -2947,6 +2951,7 @@ mod tests {
             toggled: &toggled,
             cursor: None,
             running: false,
+            quick_replies: true,
             spinner: 0,
             checkpoints: &std::collections::HashMap::new(),
         };
@@ -2975,6 +2980,7 @@ mod tests {
             toggled: &toggled,
             cursor: None,
             running: false,
+            quick_replies: true,
             spinner: 0,
             checkpoints: &std::collections::HashMap::new(),
         };
@@ -3008,6 +3014,7 @@ mod tests {
             toggled: &toggled,
             cursor: Some(&key),
             running: false,
+            quick_replies: true,
             spinner: 0,
             checkpoints: &std::collections::HashMap::new(),
         };
@@ -3035,6 +3042,7 @@ mod tests {
             toggled: &toggled,
             cursor: None,
             running: false,
+            quick_replies: true,
             spinner: 0,
             checkpoints: &std::collections::HashMap::new(),
         };
@@ -3125,6 +3133,7 @@ mod tests {
             toggled: &toggled,
             cursor: None,
             running: true,
+            quick_replies: true,
             spinner: 2,
             checkpoints: &std::collections::HashMap::new(),
         };
@@ -3152,6 +3161,7 @@ mod tests {
             toggled: &toggled,
             cursor: None,
             running: false,
+            quick_replies: true,
             spinner: 0,
             checkpoints: &std::collections::HashMap::new(),
         };
@@ -3173,6 +3183,7 @@ mod tests {
             toggled: &toggled,
             cursor: None,
             running: false,
+            quick_replies: true,
             spinner: 0,
             checkpoints: &std::collections::HashMap::new(),
         };
@@ -3209,6 +3220,7 @@ mod tests {
             toggled: &toggled,
             cursor: None,
             running: false,
+            quick_replies: true,
             spinner: 0,
             checkpoints: &cps,
         };
@@ -3317,6 +3329,7 @@ mod tests {
             toggled: &toggled,
             cursor: None,
             running: false,
+            quick_replies: true,
             spinner: 0,
             checkpoints: &std::collections::HashMap::new(),
         };

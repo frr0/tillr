@@ -351,6 +351,25 @@ readline.createInterface({ input: process.stdin }).on('line', async () => {
   const init = { type: 'system', subtype: 'init', session_id: 'c' };
   const result = { type: 'result', subtype: 'success', session_id: 'c' };
 
+  it('retires legacy question options when the turn continues with another tool', async () => {
+    const tool = (name: string, input: unknown) => ({
+      type: 'assistant',
+      parent_tool_use_id: null,
+      message: { content: [{ type: 'tool_use', id: `t-${name}`, name, input }] },
+    });
+    const { events } = await playClaude('fake-claude-q.mjs', [
+      [0, tool('AskUserQuestion', { questions: [{ options: ['a', 'b'] }] })],
+      [0, tool('Bash', { command: 'ls' })],
+      [0, tool('Bash', { command: 'pwd' })],
+      [0, result],
+    ]);
+    const opts = events.filter((e) => e.type === 'question_options');
+    expect(opts).toEqual([
+      { type: 'question_options', options: [{ label: 'a', value: 'a' }, { label: 'b', value: 'b' }] },
+      { type: 'question_options', options: [] },
+    ]);
+  });
+
   it('completes the turn only after background agents have reported', async () => {
     const { text, completions } = await playClaude('fake-claude-bg.mjs', [
       [0, tasks('local_agent', 'local_agent')],
