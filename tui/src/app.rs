@@ -6619,14 +6619,18 @@ mod tests {
         let mut app = mk_app();
         app.start_draft(AgentType::Agy, "/tmp/proj".into(), None);
         assert!(!app.is_animating());
-        app.active_session.as_mut().unwrap().subagents.push(SubagentInfo {
-            id: "s1".into(),
-            name: "Explore".into(),
-            status: SubagentStatus::Running,
-            activity: None,
-            started_at: "2026-12-22T10:00:00Z".into(),
-            ended_at: None,
-        });
+        app.active_session
+            .as_mut()
+            .unwrap()
+            .subagents
+            .push(SubagentInfo {
+                id: "s1".into(),
+                name: "Explore".into(),
+                status: SubagentStatus::Running,
+                activity: None,
+                started_at: "2026-12-22T10:00:00Z".into(),
+                ended_at: None,
+            });
         assert!(!app.is_running());
         assert!(app.is_animating());
         app.active_session.as_mut().unwrap().subagents[0].status = SubagentStatus::Done;
