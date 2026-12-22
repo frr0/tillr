@@ -227,4 +227,24 @@ describe('HelmClient', () => {
     expect(onSessionLost).toHaveBeenCalledTimes(1);
     expect(statuses[statuses.length - 1]).toBe('closed');
   });
+
+  it('gets and sets managed MCP servers and surfaces the daemon validation error', async () => {
+    const cfg = { common: { pw: { type: 'stdio' as const, command: 'npx' } } };
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce({ ok: true, json: async () => cfg })
+      .mockResolvedValueOnce({ ok: true, json: async () => cfg })
+      .mockResolvedValueOnce({ ok: false, status: 400, json: async () => ({ error: 'Reserved id' }) });
+    const client = new HelmClient(
+      { host: '100.64.0.12', port: 7890, token: 'tok' },
+      { fetchImpl: fetchMock as unknown as typeof fetch },
+    );
+    expect(await client.getMcpServers()).toEqual(cfg);
+    expect(await client.setMcpServers(cfg)).toEqual(cfg);
+    expect(fetchMock).toHaveBeenLastCalledWith(
+      'http://100.64.0.12:7890/api/mcp/servers',
+      expect.objectContaining({ method: 'PUT', body: JSON.stringify(cfg) }),
+    );
+    await expect(client.setMcpServers(cfg)).rejects.toThrow('Reserved id');
+  });
 });

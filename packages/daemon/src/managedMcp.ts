@@ -1,34 +1,19 @@
-import type { AgentType, PermissionPolicy } from '@helm/shared';
+import {
+  MANAGED_MCP_ENGINES,
+  MANAGED_MCP_REDACTED,
+  type AgentType,
+  type ManagedMcpConfig,
+  type ManagedMcpHttp,
+  type ManagedMcpServer,
+  type ManagedMcpServers,
+  type ManagedMcpStdio,
+  type PermissionPolicy,
+} from '@helm/shared';
 import { isAgentType } from './agents.js';
 
-export interface ManagedMcpStdio {
-  type: 'stdio';
-  command: string;
-  args?: string[];
-  env?: Record<string, string>;
-  /** Allow every tool of this server (`mcp__<id>__*`) without prompting. */
-  autoAllow?: boolean;
-}
-
-export interface ManagedMcpHttp {
-  type: 'http';
-  url: string;
-  headers?: Record<string, string>;
-  autoAllow?: boolean;
-}
-
-export type ManagedMcpServer = ManagedMcpStdio | ManagedMcpHttp;
-export type ManagedMcpServers = Record<string, ManagedMcpServer>;
-
-/** Helm-managed MCP servers: a common set plus per-engine overrides (same id wins). */
-export interface ManagedMcpConfig {
-  common?: ManagedMcpServers;
-  engines?: Partial<Record<AgentType, ManagedMcpServers>>;
-}
-
-/** Engines with a per-session MCP injection path. */
-export const MANAGED_MCP_ENGINES: readonly AgentType[] = ['claude', 'agy'];
-export const REDACTED = '********';
+export { MANAGED_MCP_ENGINES };
+export type { ManagedMcpStdio, ManagedMcpHttp, ManagedMcpServer, ManagedMcpServers, ManagedMcpConfig };
+export const REDACTED = MANAGED_MCP_REDACTED;
 
 const ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
 

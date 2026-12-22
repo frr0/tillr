@@ -731,6 +731,33 @@ describe('daemon HTTP/WS server', () => {
     expect(rewind.json().safetyRef).toContain('/safety-');
   });
 
+  it('lists Helm-managed MCP servers as extensions for managed engines only', async () => {
+    const headers = { authorization: `Bearer ${token}` };
+    const before = await app.inject({ method: 'GET', url: '/api/extensions?agent=claude', headers });
+    expect(before.json().mcps.some((m: { managed?: boolean }) => m.managed)).toBe(false);
+    const payload = {
+      common: {
+        pw: { type: 'stdio', command: 'npx', args: ['-y', 'pw'], env: { K: 'topsecret' } },
+        web: { type: 'http', url: 'https://u:pass@example.com/mcp?token=abc', headers: { A: 'topsecret' } },
+      },
+    };
+    expect((await app.inject({ method: 'PUT', url: '/api/mcp/servers', headers, payload })).statusCode).toBe(200);
+    const res = await app.inject({ method: 'GET', url: '/api/extensions?agent=claude', headers });
+    expect(res.body).not.toContain('topsecret');
+    expect(res.body).not.toContain('pass@');
+    expect(res.body).not.toContain('abc');
+    const mcps = res.json().mcps;
+    expect(mcps.map((m: { id: string }) => m.id).sort()).toEqual(['pw', 'web']);
+    expect(mcps.find((m: { id: string }) => m.id === 'pw')).toMatchObject({
+      name: 'pw',
+      enabled: true,
+      managed: true,
+      summary: 'npx -y pw',
+    });
+    const other = await app.inject({ method: 'GET', url: '/api/extensions?agent=opencode', headers });
+    expect(other.json().mcps).toEqual([]);
+  });
+
   it('serves opencode models, empty extensions and rejects its extension toggles', async () => {
     const headers = { authorization: `Bearer ${token}` };
     const models = await app.inject({ method: 'GET', url: '/api/models?agent=opencode', headers });
