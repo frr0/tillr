@@ -428,6 +428,10 @@ pub struct App {
     pending_seq: u64,
 
     pending_key: Option<char>,
+    /// Selection anchor (char index) in the composer; the cursor is the other end.
+    pub composer_anchor: Option<usize>,
+    /// Linewise vim register (yy / dd / p / P).
+    yank_register: Option<String>,
 
     pub layout: LayoutAreas,
 
@@ -505,6 +509,8 @@ impl App {
             pending_images: Vec::new(),
             pending_seq: 0,
             pending_key: None,
+            composer_anchor: None,
+            yank_register: None,
             layout: LayoutAreas::default(),
             quota: None,
             system: None,
@@ -1243,6 +1249,7 @@ impl App {
         }
         if self.focus == Focus::Composer {
             self.composer_mode = ComposerMode::Insert;
+            self.delete_composer_selection();
             for c in text.replace("\r\n", "\n").replace('\r', "\n").chars() {
                 self.insert_composer_char(c);
             }
@@ -3496,6 +3503,13 @@ impl App {
         true
     }
 
+    /// True while the user is typing in the composer (no modal open).
+    pub fn composer_insert_active(&self) -> bool {
+        self.focus == Focus::Composer
+            && self.composer_mode == ComposerMode::Insert
+            && self.modal.is_none()
+    }
+
     fn handle_composer_key(&mut self, key: KeyEvent) {
         match self.composer_mode {
             ComposerMode::Insert => self.handle_composer_insert_key(key),
@@ -3516,6 +3530,9 @@ impl App {
     }
 
     fn handle_composer_insert_key_inner(&mut self, key: KeyEvent) {
+        if self.handle_composer_edit_key(key) {
+            return;
+        }
         match (key.code, key.modifiers) {
             (KeyCode::Esc, _) => {
                 self.composer_mode = ComposerMode::Normal;
@@ -3595,12 +3612,20 @@ impl App {
     }
 
     fn handle_composer_normal_key(&mut self, key: KeyEvent) {
-        if self.pending_key == Some('d') {
-            self.pending_key = None;
-            if key.code == KeyCode::Char('d') {
-                self.composer.clear();
-                self.composer_cursor = 0;
-                return;
+        self.composer_anchor = None;
+        if let Some(p) = self.pending_key.take() {
+            match (p, key.code) {
+                ('d', KeyCode::Char('d')) => {
+                    self.delete_current_line();
+                    return;
+                }
+                ('y', KeyCode::Char('y')) => {
+                    let (s, e) = self.current_line_bounds();
+                    let line: String = self.composer.chars().skip(s).take(e - s).collect();
+                    self.yank_register = Some(line);
+                    return;
+                }
+                _ => {}
             }
         }
 
@@ -3629,12 +3654,24 @@ impl App {
                 self.composer_mode = ComposerMode::Insert;
             }
             (KeyCode::Char('o'), KeyModifiers::NONE) => {
-                if !self.composer.is_empty() && !self.composer.ends_with('\n') {
-                    self.composer.push('\n');
-                }
-                self.composer_cursor = self.composer.chars().count();
+                let (_, e) = self.current_line_bounds();
+                let b = char_to_byte_idx(&self.composer, e);
+                self.composer.insert(b, '\n');
+                self.composer_cursor = e + 1;
                 self.composer_mode = ComposerMode::Insert;
             }
+            (KeyCode::Char('O'), _) => {
+                let (s, _) = self.current_line_bounds();
+                let b = char_to_byte_idx(&self.composer, s);
+                self.composer.insert(b, '\n');
+                self.composer_cursor = s;
+                self.composer_mode = ComposerMode::Insert;
+            }
+            (KeyCode::Char('y'), KeyModifiers::NONE) => {
+                self.pending_key = Some('y');
+            }
+            (KeyCode::Char('p'), KeyModifiers::NONE) => self.put_register(false),
+            (KeyCode::Char('P'), _) => self.put_register(true),
             (KeyCode::Char('h'), KeyModifiers::NONE) | (KeyCode::Left, _) => {
                 self.composer_cursor = self.composer_cursor.saturating_sub(1);
             }
@@ -3722,6 +3759,167 @@ impl App {
                 .position(|&c| c == '\n')
                 .map_or(chars.len(), |i| next_start + i);
             self.composer_cursor = next_start + col.min(next_end - next_start);
+        }
+    }
+
+    /// Char range `[start, end)` of the logical composer line holding the cursor.
+    fn current_line_bounds(&self) -> (usize, usize) {
+        line_bounds(&self.composer, self.composer_cursor)
+    }
+
+    /// `dd`: delete the current logical line into the register.
+    fn delete_current_line(&mut self) {
+        let (s, e) = self.current_line_bounds();
+        let total = self.composer.chars().count();
+        let line: String = self.composer.chars().skip(s).take(e - s).collect();
+        self.yank_register = Some(line);
+        // Remove the line plus one adjoining newline.
+        let (from, to) = if e < total {
+            (s, e + 1)
+        } else if s > 0 {
+            (s - 1, e)
+        } else {
+            (s, e)
+        };
+        let fb = char_to_byte_idx(&self.composer, from);
+        let tb = char_to_byte_idx(&self.composer, to);
+        self.composer.drain(fb..tb);
+        let new_total = self.composer.chars().count();
+        // Last line removed: land on the new last line, not past its end.
+        let target = if e < total || s == 0 {
+            s
+        } else {
+            line_bounds(&self.composer, new_total).0
+        };
+        self.composer_cursor = first_non_blank(&self.composer, target.min(new_total));
+    }
+
+    /// `p` / `P`: put the linewise register below / above the current line.
+    fn put_register(&mut self, above: bool) {
+        let Some(reg) = self.yank_register.clone() else {
+            return;
+        };
+        if self.composer.is_empty() {
+            self.composer = reg;
+            self.composer_cursor = first_non_blank(&self.composer, 0);
+            return;
+        }
+        let (s, e) = self.current_line_bounds();
+        if above {
+            let b = char_to_byte_idx(&self.composer, s);
+            self.composer.insert_str(b, &format!("{reg}\n"));
+            self.composer_cursor = first_non_blank(&self.composer, s);
+        } else {
+            let b = char_to_byte_idx(&self.composer, e);
+            self.composer.insert_str(b, &format!("\n{reg}"));
+            self.composer_cursor = first_non_blank(&self.composer, e + 1);
+        }
+    }
+
+    /// Ordered selection range `[start, end)` in chars, if non-empty.
+    pub fn composer_selection(&self) -> Option<(usize, usize)> {
+        let a = self.composer_anchor?;
+        let len = self.composer.chars().count();
+        let (a, c) = (a.min(len), self.composer_cursor.min(len));
+        (a != c).then(|| (a.min(c), a.max(c)))
+    }
+
+    fn delete_composer_selection(&mut self) -> bool {
+        let sel = self.composer_selection();
+        self.composer_anchor = None;
+        let Some((s, e)) = sel else {
+            return false;
+        };
+        let sb = char_to_byte_idx(&self.composer, s);
+        let eb = char_to_byte_idx(&self.composer, e);
+        self.composer.drain(sb..eb);
+        self.composer_cursor = s;
+        true
+    }
+
+    /// Insert-mode navigation/selection/word-delete keys. Returns true if consumed.
+    fn handle_composer_edit_key(&mut self, key: KeyEvent) -> bool {
+        let m = key.modifiers;
+        let shift = m.contains(KeyModifiers::SHIFT);
+        let word = m.contains(KeyModifiers::CONTROL) || m.contains(KeyModifiers::ALT);
+        let len = self.composer.chars().count();
+        let cur = self.composer_cursor.min(len);
+        let target = match key.code {
+            KeyCode::Left if word => Some(prev_word_start(&self.composer, cur)),
+            KeyCode::Right if word => Some(word_right(&self.composer, cur)),
+            KeyCode::Left => Some(match self.composer_selection() {
+                Some((s, _)) if !shift => s,
+                _ => cur.saturating_sub(1),
+            }),
+            KeyCode::Right => Some(match self.composer_selection() {
+                Some((_, e)) if !shift => e,
+                _ => (cur + 1).min(len),
+            }),
+            KeyCode::Home => Some(line_bounds(&self.composer, cur).0),
+            KeyCode::End => Some(line_bounds(&self.composer, cur).1),
+            KeyCode::Up | KeyCode::Down => None,
+            _ => {
+                return self.handle_composer_delete_key(key);
+            }
+        };
+        if shift {
+            self.composer_anchor.get_or_insert(cur);
+        } else {
+            self.composer_anchor = None;
+        }
+        match (key.code, target) {
+            (KeyCode::Up, _) => self.move_composer_line(-1),
+            (KeyCode::Down, _) => self.move_composer_line(1),
+            (_, Some(t)) => self.composer_cursor = t,
+            _ => {}
+        }
+        true
+    }
+
+    fn handle_composer_delete_key(&mut self, key: KeyEvent) -> bool {
+        let m = key.modifiers;
+        let word = m.contains(KeyModifiers::CONTROL) || m.contains(KeyModifiers::ALT);
+        match key.code {
+            KeyCode::Backspace | KeyCode::Delete => {
+                if self.delete_composer_selection() {
+                    return true;
+                }
+                if word && key.code == KeyCode::Backspace {
+                    self.delete_word_before_cursor();
+                    return true;
+                }
+                if m.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Delete {
+                    let cur = self.composer_cursor;
+                    let t = word_right(&self.composer, cur);
+                    let sb = char_to_byte_idx(&self.composer, cur);
+                    let eb = char_to_byte_idx(&self.composer, t);
+                    self.composer.drain(sb..eb);
+                    return true;
+                }
+                false
+            }
+            KeyCode::Char(_)
+                if !m.contains(KeyModifiers::CONTROL) && !m.contains(KeyModifiers::ALT) =>
+            {
+                self.delete_composer_selection();
+                false
+            }
+            KeyCode::Enter if m.contains(KeyModifiers::ALT) || m.contains(KeyModifiers::SHIFT) => {
+                self.delete_composer_selection();
+                false
+            }
+            KeyCode::Char('w' | 'u') if m.contains(KeyModifiers::CONTROL) => {
+                // With a selection these delete just the selection.
+                self.delete_composer_selection()
+            }
+            KeyCode::Char('j') if m.contains(KeyModifiers::CONTROL) => {
+                self.delete_composer_selection();
+                false
+            }
+            _ => {
+                self.composer_anchor = None;
+                false
+            }
         }
     }
 
@@ -4369,6 +4567,53 @@ pub fn is_same_or_subpath(child: &str, parent: &str) -> bool {
         return c.starts_with('/');
     }
     c.starts_with(&format!("{p}/"))
+}
+
+/// Char range `[start, end)` of the logical line containing `cursor`.
+fn line_bounds(s: &str, cursor: usize) -> (usize, usize) {
+    let chars: Vec<char> = s.chars().collect();
+    let cur = cursor.min(chars.len());
+    let start = chars[..cur]
+        .iter()
+        .rposition(|&c| c == '\n')
+        .map_or(0, |i| i + 1);
+    let end = chars[cur..]
+        .iter()
+        .position(|&c| c == '\n')
+        .map_or(chars.len(), |i| cur + i);
+    (start, end)
+}
+
+/// Index of the first non-blank char on the line starting at `line_start`.
+fn first_non_blank(s: &str, line_start: usize) -> usize {
+    let mut i = line_start;
+    for c in s.chars().skip(line_start) {
+        if c == '\n' || !c.is_whitespace() {
+            break;
+        }
+        i += 1;
+    }
+    i
+}
+
+/// Insert-mode word jump right: end of the current word plus trailing blanks.
+fn word_right(s: &str, cursor: usize) -> usize {
+    let chars: Vec<char> = s.chars().collect();
+    let len = chars.len();
+    let mut i = cursor.min(len);
+    while i < len && chars[i].is_whitespace() {
+        i += 1;
+    }
+    while i < len && !chars[i].is_whitespace() {
+        i += 1;
+    }
+    i
+}
+
+/// Mouse capture actually wanted: the user toggle, suspended while typing in the
+/// composer so the terminal's native text selection works.
+pub fn effective_mouse_capture(user_toggle: bool, composer_insert: bool) -> bool {
+    user_toggle && !composer_insert
 }
 
 fn next_word_start(s: &str, cursor: usize) -> usize {
@@ -7738,5 +7983,185 @@ mod tests {
         app.focus = Focus::Composer;
         app.handle_paste("a\r\nb\rc".into());
         assert_eq!(app.composer, "a\nb\nc");
+    }
+
+    fn composer_app(text: &str, mode: ComposerMode) -> App {
+        let mut app = mk_app();
+        app.focus = Focus::Composer;
+        app.composer_mode = mode;
+        app.composer = text.to_string();
+        app.composer_cursor = 0;
+        app
+    }
+
+    fn keym(code: KeyCode, m: KeyModifiers) -> KeyEvent {
+        KeyEvent::new(code, m)
+    }
+
+    #[test]
+    fn normal_yy_p_and_big_p() {
+        let mut app = composer_app("one\ntwo", ComposerMode::Normal);
+        type_text(&mut app, "yyp");
+        assert_eq!(app.composer, "one\none\ntwo");
+        assert_eq!(app.composer_cursor, 4);
+        type_text(&mut app, "P");
+        assert_eq!(app.composer, "one\none\none\ntwo");
+    }
+
+    #[test]
+    fn normal_dd_fills_register_and_deletes_line() {
+        let mut app = composer_app("one\ntwo\nthree", ComposerMode::Normal);
+        app.composer_cursor = 5;
+        type_text(&mut app, "dd");
+        assert_eq!(app.composer, "one\nthree");
+        type_text(&mut app, "p");
+        assert_eq!(app.composer, "one\nthree\ntwo");
+        let mut app = composer_app("only", ComposerMode::Normal);
+        type_text(&mut app, "dd");
+        assert_eq!(app.composer, "");
+        type_text(&mut app, "p");
+        assert_eq!(app.composer, "only");
+    }
+
+    #[test]
+    fn normal_open_lines() {
+        let mut app = composer_app("a\nb", ComposerMode::Normal);
+        type_text(&mut app, "O");
+        assert_eq!(app.composer, "\na\nb");
+        assert_eq!(app.composer_mode, ComposerMode::Insert);
+        let mut app = composer_app("a\nb", ComposerMode::Normal);
+        type_text(&mut app, "o");
+        assert_eq!(app.composer, "a\n\nb");
+        assert_eq!(app.composer_cursor, 2);
+        assert_eq!(app.composer_mode, ComposerMode::Insert);
+    }
+
+    #[test]
+    fn normal_core_motions_and_edits() {
+        let mut app = composer_app("foo bar baz", ComposerMode::Normal);
+        type_text(&mut app, "w");
+        assert_eq!(app.composer_cursor, 4);
+        type_text(&mut app, "e");
+        assert_eq!(app.composer_cursor, 6);
+        type_text(&mut app, "b");
+        assert_eq!(app.composer_cursor, 4);
+        type_text(&mut app, "$");
+        assert_eq!(app.composer_cursor, 10);
+        type_text(&mut app, "0x");
+        assert_eq!(app.composer, "oo bar baz");
+        type_text(&mut app, "D");
+        assert_eq!(app.composer, "");
+    }
+
+    #[test]
+    fn insert_word_jump_and_select() {
+        let mut app = composer_app("foo bar baz", ComposerMode::Insert);
+        app.handle_key(keym(KeyCode::Right, KeyModifiers::CONTROL));
+        assert_eq!(app.composer_cursor, 3);
+        app.handle_key(keym(KeyCode::Right, KeyModifiers::CONTROL));
+        assert_eq!(app.composer_cursor, 7);
+        app.handle_key(keym(KeyCode::Left, KeyModifiers::CONTROL));
+        assert_eq!(app.composer_cursor, 4);
+        app.handle_key(keym(
+            KeyCode::Right,
+            KeyModifiers::CONTROL | KeyModifiers::SHIFT,
+        ));
+        assert_eq!(app.composer_selection(), Some((4, 7)));
+        app.handle_key(keym(KeyCode::Left, KeyModifiers::NONE));
+        assert_eq!(app.composer_selection(), None);
+        assert_eq!(app.composer_cursor, 4);
+    }
+
+    #[test]
+    fn insert_selection_replace_and_delete() {
+        let mut app = composer_app("hello world", ComposerMode::Insert);
+        for _ in 0..5 {
+            app.handle_key(keym(KeyCode::Right, KeyModifiers::SHIFT));
+        }
+        assert_eq!(app.composer_selection(), Some((0, 5)));
+        app.handle_key(key(KeyCode::Char('X')));
+        assert_eq!(app.composer, "X world");
+        assert_eq!(app.composer_cursor, 1);
+        app.handle_key(keym(KeyCode::End, KeyModifiers::SHIFT));
+        app.handle_key(key(KeyCode::Backspace));
+        assert_eq!(app.composer, "X");
+        assert_eq!(app.composer_selection(), None);
+    }
+
+    #[test]
+    fn insert_home_end_and_word_delete() {
+        let mut app = composer_app("ab cd\nef gh", ComposerMode::Insert);
+        app.composer_cursor = 8;
+        app.handle_key(key(KeyCode::Home));
+        assert_eq!(app.composer_cursor, 6);
+        app.handle_key(key(KeyCode::End));
+        assert_eq!(app.composer_cursor, 11);
+        app.handle_key(keym(KeyCode::Backspace, KeyModifiers::CONTROL));
+        assert_eq!(app.composer, "ab cd\nef ");
+        app.composer_cursor = 0;
+        app.handle_key(keym(KeyCode::Delete, KeyModifiers::CONTROL));
+        assert_eq!(app.composer, " cd\nef ");
+        app.composer_cursor = 3;
+        app.handle_key(keym(KeyCode::Backspace, KeyModifiers::ALT));
+        assert_eq!(app.composer, " \nef ");
+    }
+
+    #[test]
+    fn mouse_capture_decision() {
+        assert!(effective_mouse_capture(true, false));
+        assert!(!effective_mouse_capture(true, true));
+        assert!(!effective_mouse_capture(false, false));
+        assert!(!effective_mouse_capture(false, true));
+        let mut app = composer_app("", ComposerMode::Insert);
+        assert!(app.composer_insert_active());
+        app.composer_mode = ComposerMode::Normal;
+        assert!(!app.composer_insert_active());
+        app.composer_mode = ComposerMode::Insert;
+        app.focus = Focus::Chat;
+        assert!(!app.composer_insert_active());
+    }
+
+    #[test]
+    fn stale_selection_never_deletes_unselected_text() {
+        let mut app = composer_app("hello world", ComposerMode::Insert);
+        for _ in 0..5 {
+            app.handle_key(keym(KeyCode::Right, KeyModifiers::SHIFT));
+        }
+        app.handle_paste("YY".into());
+        assert_eq!(app.composer, "YY world");
+        app.handle_key(key(KeyCode::Char('z')));
+        assert_eq!(app.composer, "YYz world");
+        let mut app = composer_app("abc def", ComposerMode::Insert);
+        for _ in 0..3 {
+            app.handle_key(keym(KeyCode::Right, KeyModifiers::SHIFT));
+        }
+        app.handle_key(ctrl('j'));
+        assert_eq!(app.composer, "\n def");
+        app.handle_key(key(KeyCode::Char('q')));
+        assert_eq!(app.composer, "\nq def");
+        let mut app = composer_app("abc def", ComposerMode::Insert);
+        app.composer_cursor = 3;
+        for _ in 0..2 {
+            app.handle_key(keym(KeyCode::Right, KeyModifiers::SHIFT));
+        }
+        app.handle_key(ctrl('w'));
+        assert_eq!(app.composer, "abcef");
+        app.handle_key(key(KeyCode::Char('x')));
+        assert_eq!(app.composer, "abcxef");
+    }
+
+    #[test]
+    fn dd_last_line_and_put_cursor_placement() {
+        let mut app = composer_app("one\ntwo", ComposerMode::Normal);
+        app.composer_cursor = 4;
+        type_text(&mut app, "dd");
+        assert_eq!(app.composer, "one");
+        assert_eq!(app.composer_cursor, 0);
+        let mut app = composer_app("a\n  b", ComposerMode::Normal);
+        app.composer_cursor = 2;
+        type_text(&mut app, "yy");
+        type_text(&mut app, "P");
+        assert_eq!(app.composer, "a\n  b\n  b");
+        assert_eq!(app.composer_cursor, 4);
     }
 }

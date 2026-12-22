@@ -112,12 +112,14 @@ async fn run_loop(
     quota_tick.tick().await;
     anim_tick.tick().await;
 
-    let mut mouse_enabled = app.mouse_captured;
+    let mut mouse_enabled = true;
     let mut cursor_is_bar: Option<bool> = None;
 
     loop {
-        if app.mouse_captured != mouse_enabled {
-            mouse_enabled = app.mouse_captured;
+        let want_mouse =
+            crate::app::effective_mouse_capture(app.mouse_captured, app.composer_insert_active());
+        if want_mouse != mouse_enabled {
+            mouse_enabled = want_mouse;
             if mouse_enabled {
                 let _ = execute!(terminal.backend_mut(), EnableMouseCapture);
             } else {
