@@ -2602,7 +2602,7 @@ impl App {
                 }
             }
             AppAction::MessageSent(Ok(())) => {
-                self.status_banner = "Agent running...".to_string();
+                self.status_banner.clear();
             }
             AppAction::MessageSent(Err(err)) => {
                 if let Some(ref mut s) = self.active_session {

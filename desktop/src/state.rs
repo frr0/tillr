@@ -3068,7 +3068,7 @@ impl HelmApp {
         session.status = SessionStatus::Running;
         self.interrupted_before_send = self.interrupted.take();
         self.scroll_to_bottom = true;
-        self.status_text = "Agent running...".to_string();
+        self.status_text.clear();
 
         let session_id = session.session_id.clone();
         let client = self.client.clone();
@@ -3812,7 +3812,7 @@ impl HelmApp {
             AppAction::MessageSent(Ok(())) => {
                 self.interrupted_before_send = None;
                 self.last_dispatched_queued = None;
-                self.status_text = "Agent running...".to_string();
+                self.status_text.clear();
             }
             AppAction::MessageSent(Err(err)) => {
                 if let Some(ref mut s) = self.active_session {

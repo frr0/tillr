@@ -802,7 +802,6 @@ struct StatusInfo {
     running: bool,
     /// Messages waiting in the daemon queue.
     queued: usize,
-    spinner: usize,
     unread: usize,
     /// Small never-dropped notes after the left block (e.g. attached images).
     extras: Vec<(String, Color)>,
@@ -898,24 +897,14 @@ fn status_left(info: &StatusInfo, show: StatusShow) -> Vec<Span<'static>> {
             Style::default().fg(theme::EMERALD_SOFT),
         ));
     }
-    push_sep(&mut spans);
-    if info.running {
-        spans.push(Span::styled(
-            spinner_frame(info.spinner),
-            Style::default().fg(theme::ACCENT),
-        ));
-        if info.queued > 0 {
-            spans.push(Span::styled(
-                format!(" · ⏸ {}", info.queued),
-                Style::default().fg(theme::AMBER),
-            ));
-        }
-    } else if info.queued > 0 {
+    if info.queued > 0 {
+        push_sep(&mut spans);
         spans.push(Span::styled(
             format!("⏸ {} queued", info.queued),
             Style::default().fg(theme::AMBER),
         ));
-    } else {
+    } else if !info.running {
+        push_sep(&mut spans);
         spans.push(Span::styled("idle", Style::default().fg(theme::TEXT_DIM)));
     }
     if show.quota
@@ -1061,8 +1050,6 @@ fn build_statusline_parts(info: &StatusInfo, width: usize) -> (Line<'static>, (u
 fn draw_statusline(frame: &mut Frame, app: &App, area: Rect) -> (Rect, Rect) {
     let mode_badge = if !app.mouse_captured {
         Some((" SELECT ", theme::AMBER_SOFT))
-    } else if app.composer_insert_active() {
-        Some((" mouse: select ", theme::AMBER_SOFT))
     } else {
         None
     };
@@ -1107,7 +1094,6 @@ fn draw_statusline(frame: &mut Frame, app: &App, area: Rect) -> (Rect, Rect) {
         quota,
         running: session.is_some_and(|s| s.status == SessionStatus::Running),
         queued: session.map_or(0, |s| s.queue.len()),
-        spinner: app.spinner_tick,
         unread: app.unread_notifications.len(),
         extras,
         banner: app.status_banner.clone(),
@@ -2367,7 +2353,6 @@ mod tests {
             quota: Some((Some(42.0), Some(18.0))),
             running,
             queued: 0,
-            spinner: 2,
             unread: 0,
             extras: vec![],
             banner: String::new(),
@@ -2494,7 +2479,8 @@ mod tests {
         running.queued = 3;
         for w in [80, 160] {
             let r = render_line(build_statusline(&running, w), w as u16);
-            assert!(r.contains("⠹ · ⏸ 3"), "{r:?}");
+            assert!(r.contains("⏸ 3 queued"), "{r:?}");
+            assert!(!r.contains("⠹"), "{r:?}");
         }
     }
 
@@ -2615,7 +2601,7 @@ mod tests {
         let r = render_line(build_statusline(&info, 160), 160);
         assert_eq!(r.chars().count(), 160);
         assert!(r.contains("Copied last reply"), "{r:?}");
-        assert!(r.contains("⠹") && r.contains("✉ 3"), "{r:?}");
+        assert!(!r.contains("⠹") && r.contains("✉ 3"), "{r:?}");
         assert!(r.trim_end().ends_with("auto   ? keys"), "{r:?}");
     }
 
