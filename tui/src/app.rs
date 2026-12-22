@@ -2602,7 +2602,7 @@ impl App {
                 }
             }
             AppAction::MessageSent(Ok(())) => {
-                self.status_banner = "Agent running...".to_string();
+                self.status_banner.clear();
             }
             AppAction::MessageSent(Err(err)) => {
                 if let Some(ref mut s) = self.active_session {
@@ -5872,6 +5872,27 @@ mod tests {
         app.handle_key(key(KeyCode::Char('j')));
         assert_eq!(app.focus, Focus::Composer);
         assert_eq!(app.composer_mode, ComposerMode::Normal);
+    }
+
+    #[test]
+    fn chat_transcript_scroll_keys() {
+        let mut app = mk_app();
+        app.focus = Focus::Chat;
+        app.chat_scroll = 100;
+        app.handle_key(key(KeyCode::Char('j')));
+        assert_eq!(app.chat_scroll, 102);
+        app.handle_key(key(KeyCode::Char('k')));
+        assert_eq!(app.chat_scroll, 100);
+        app.handle_key(key(KeyCode::PageDown));
+        assert_eq!(app.chat_scroll, 124);
+        app.handle_key(key(KeyCode::PageUp));
+        assert_eq!(app.chat_scroll, 100);
+        app.handle_key(key(KeyCode::Char('g')));
+        app.handle_key(key(KeyCode::Char('g')));
+        assert_eq!(app.chat_scroll, 0);
+        assert!(!app.auto_scroll);
+        app.handle_key(key(KeyCode::Char('G')));
+        assert!(app.auto_scroll);
     }
 
     #[test]

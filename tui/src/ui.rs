@@ -189,6 +189,16 @@ struct ChatView<'a> {
     checkpoints: &'a std::collections::HashMap<String, u64>,
 }
 
+/// Longest input preview shown on a collapsed tool row; keeps the row short.
+const TOOL_PREVIEW_MAX: usize = 40;
+
+/// Columns available for a collapsed tool row's input preview: whatever is left
+/// after the `used` prefix, with room for the " …" marker, capped well before
+/// the right edge.
+fn tool_preview_budget(width: usize, used: usize) -> usize {
+    width.saturating_sub(used + 4).min(TOOL_PREVIEW_MAX)
+}
+
 /// Renders one tool-call row (plus its expanded body) for tool `i` of message `msg_id`.
 fn render_tool_item(
     lines: &mut Vec<Line<'static>>,
@@ -220,15 +230,18 @@ fn render_tool_item(
         ),
     ];
     let used = text_width(&spans) + 2;
-    if let Some(preview) = summarize_tool_input(&tool.input, width.saturating_sub(used))
-        && width.saturating_sub(used) >= 6
+    let budget = tool_preview_budget(width, used);
+    let mut preview_cut = false;
+    if budget >= 6
+        && let Some(preview) = summarize_tool_input(&tool.input, budget)
     {
+        preview_cut = preview.ends_with('…');
         spans.push(Span::styled(
             format!("  {preview}"),
             Style::default().fg(theme::TEXT_DIM),
         ));
     }
-    if collapsible && !expanded {
+    if collapsible && !expanded && !preview_cut {
         spans.push(Span::styled(" …", Style::default().fg(theme::TEXT_DIM)));
     }
     push_item_line(lines, selected_line, spans, selected, width);
@@ -613,11 +626,11 @@ fn empty_wordmark_lines(width: usize, height: usize) -> Vec<Line<'static>> {
     const ROWS: [&str; EMPTY_WORDMARK_HEIGHT] = [
         "██      ██            ██            ",
         "██      ██            ██            ",
-        "██      ██   ██████   ██  ██████████",
+        "██      ██  ████████  ██  ██████████",
         "", // crossbar row, built below
         "██      ██  ████████  ██  ██  ██  ██",
         "██      ██  ██        ██  ██  ██  ██",
-        "██      ██   ██████   ██  ██  ██  ██",
+        "██      ██  ████████  ██  ██  ██  ██",
     ];
 
     let mut lines = vec![Line::from(""); top_pad];
@@ -802,7 +815,6 @@ struct StatusInfo {
     running: bool,
     /// Messages waiting in the daemon queue.
     queued: usize,
-    spinner: usize,
     unread: usize,
     /// Small never-dropped notes after the left block (e.g. attached images).
     extras: Vec<(String, Color)>,
@@ -898,37 +910,27 @@ fn status_left(info: &StatusInfo, show: StatusShow) -> Vec<Span<'static>> {
             Style::default().fg(theme::EMERALD_SOFT),
         ));
     }
-    push_sep(&mut spans);
-    if info.running {
-        spans.push(Span::styled(
-            spinner_frame(info.spinner),
-            Style::default().fg(theme::ACCENT),
-        ));
-        if info.queued > 0 {
-            spans.push(Span::styled(
-                format!(" · ⏸ {}", info.queued),
-                Style::default().fg(theme::AMBER),
-            ));
-        }
-    } else if info.queued > 0 {
+    if info.queued > 0 {
+        push_sep(&mut spans);
         spans.push(Span::styled(
             format!("⏸ {} queued", info.queued),
             Style::default().fg(theme::AMBER),
         ));
-    } else {
+    } else if !info.running {
+        push_sep(&mut spans);
         spans.push(Span::styled("idle", Style::default().fg(theme::TEXT_DIM)));
     }
     if show.quota
         && let Some((five_h, weekly)) = info.quota
     {
-        spans.push(sep());
+        push_sep(&mut spans);
         spans.push(Span::styled("5h ", dim));
         spans.push(pct(five_h));
         spans.push(Span::styled(" · wk ", dim));
         spans.push(pct(weekly));
     }
     if info.unread > 0 {
-        spans.push(sep());
+        push_sep(&mut spans);
         spans.push(Span::styled(
             format!("✉ {}", info.unread),
             Style::default()
@@ -1061,8 +1063,6 @@ fn build_statusline_parts(info: &StatusInfo, width: usize) -> (Line<'static>, (u
 fn draw_statusline(frame: &mut Frame, app: &App, area: Rect) -> (Rect, Rect) {
     let mode_badge = if !app.mouse_captured {
         Some((" SELECT ", theme::AMBER_SOFT))
-    } else if app.composer_insert_active() {
-        Some((" mouse: select ", theme::AMBER_SOFT))
     } else {
         None
     };
@@ -1107,7 +1107,6 @@ fn draw_statusline(frame: &mut Frame, app: &App, area: Rect) -> (Rect, Rect) {
         quota,
         running: session.is_some_and(|s| s.status == SessionStatus::Running),
         queued: session.map_or(0, |s| s.queue.len()),
-        spinner: app.spinner_tick,
         unread: app.unread_notifications.len(),
         extras,
         banner: app.status_banner.clone(),
@@ -2367,7 +2366,6 @@ mod tests {
             quota: Some((Some(42.0), Some(18.0))),
             running,
             queued: 0,
-            spinner: 2,
             unread: 0,
             extras: vec![],
             banner: String::new(),
@@ -2482,6 +2480,18 @@ mod tests {
     }
 
     #[test]
+    fn statusline_running_without_folder_has_no_leading_separator() {
+        let mut info = status(true);
+        info.folder = String::new();
+        info.unread = 2;
+        let r = render_line(build_statusline(&info, 120), 120);
+        assert!(r.starts_with(" 5h 42%"), "{r:?}");
+        info.quota = None;
+        let r = render_line(build_statusline(&info, 120), 120);
+        assert!(r.starts_with(" ✉ 2"), "{r:?}");
+    }
+
+    #[test]
     fn statusline_shows_queued_count_at_80_and_160_cols() {
         let mut idle = status(false);
         idle.queued = 2;
@@ -2494,7 +2504,8 @@ mod tests {
         running.queued = 3;
         for w in [80, 160] {
             let r = render_line(build_statusline(&running, w), w as u16);
-            assert!(r.contains("⠹ · ⏸ 3"), "{r:?}");
+            assert!(r.contains("⏸ 3 queued"), "{r:?}");
+            assert!(!r.contains("⠹"), "{r:?}");
         }
     }
 
@@ -2552,6 +2563,21 @@ mod tests {
         );
         let start_col = mid_row.find("██████████").unwrap();
         assert!((10..=14).contains(&start_col), "not centered: {start_col}");
+    }
+
+    #[test]
+    fn empty_chat_wordmark_e_has_square_corners() {
+        let text: Vec<String> = empty_wordmark_lines(36, 7)
+            .iter()
+            .map(|l| l.spans.iter().map(|s| s.content.as_ref()).collect())
+            .collect();
+        // The "e" occupies columns 12..20; top, crossbar and bottom rows are full.
+        let e = |i: usize| text[i].chars().skip(12).take(8).collect::<String>();
+        assert_eq!(e(2), "████████");
+        assert_eq!(e(3), "██    ██");
+        assert_eq!(e(4), "████████");
+        assert_eq!(e(5), "██      ");
+        assert_eq!(e(6), "████████");
     }
 
     #[test]
@@ -2615,7 +2641,7 @@ mod tests {
         let r = render_line(build_statusline(&info, 160), 160);
         assert_eq!(r.chars().count(), 160);
         assert!(r.contains("Copied last reply"), "{r:?}");
-        assert!(r.contains("⠹") && r.contains("✉ 3"), "{r:?}");
+        assert!(!r.contains("⠹") && r.contains("✉ 3"), "{r:?}");
         assert!(r.trim_end().ends_with("auto   ? keys"), "{r:?}");
     }
 
@@ -2812,6 +2838,45 @@ mod tests {
         (0..h)
             .map(|y| row(&buf, y).trim_end().to_string())
             .collect()
+    }
+
+    #[test]
+    fn tool_preview_budget_is_capped_well_before_right_edge() {
+        assert_eq!(tool_preview_budget(200, 10), TOOL_PREVIEW_MAX);
+        assert_eq!(tool_preview_budget(30, 10), 16);
+        assert_eq!(tool_preview_budget(10, 10), 0);
+    }
+
+    #[test]
+    fn collapsed_tool_row_is_one_short_line_for_long_input() {
+        let mut msg = assistant_with_tools();
+        msg.thinking = None;
+        let long = format!("cargo test {}", "very-long-argument ".repeat(20));
+        msg.tool_calls.as_mut().unwrap()[2].input = json!({ "command": long });
+        let msgs = vec![msg];
+        let toggled = HashSet::new();
+        let view = ChatView {
+            messages: &msgs,
+            width: 120,
+            show_all: false,
+            toggled: &toggled,
+            cursor: None,
+            running: false,
+            spinner: 0,
+            checkpoints: &std::collections::HashMap::new(),
+        };
+        let (lines, _) = build_chat_lines(&view);
+        let row_text: Vec<String> = lines
+            .iter()
+            .map(|l| l.spans.iter().map(|s| s.content.as_ref()).collect())
+            .collect();
+        let bash = row_text
+            .iter()
+            .find(|t| t.contains("✗ Bash"))
+            .expect("bash row");
+        assert!(bash.chars().count() <= 60, "too long: {bash:?}");
+        assert!(bash.trim_end().ends_with('…'), "{bash:?}");
+        assert!(!bash.contains("… …"), "double ellipsis: {bash:?}");
     }
 
     #[test]

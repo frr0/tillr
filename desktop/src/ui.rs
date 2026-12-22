@@ -12134,6 +12134,40 @@ fn draw_right_sidebar(app: &mut HelmApp, ui: &mut Ui) {
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn chat_focus_vim_scroll_keys() {
+        use super::{Focus, handle_normal_key};
+        use egui::{Key, Modifiers};
+        let cfg = crate::config::AppConfig {
+            base_url: "http://127.0.0.1:7890".into(),
+            auth_token: "test".into(),
+            projects_root: None,
+        };
+        let client = crate::client::DaemonClient::new(&cfg).unwrap();
+        let mut app = super::HelmApp::new(
+            tokio::runtime::Handle::current(),
+            client,
+            "/tmp".into(),
+            None,
+            None,
+        );
+        app.focus = Focus::Chat;
+        let none = Modifiers::NONE;
+        handle_normal_key(&mut app, Key::J, none);
+        assert_eq!(app.chat_scroll_delta, 64.0);
+        handle_normal_key(&mut app, Key::K, none);
+        assert_eq!(app.chat_scroll_delta, 0.0);
+        handle_normal_key(&mut app, Key::PageDown, none);
+        assert_eq!(app.chat_scroll_delta, 520.0);
+        handle_normal_key(&mut app, Key::PageUp, none);
+        assert_eq!(app.chat_scroll_delta, 0.0);
+        handle_normal_key(&mut app, Key::G, none);
+        handle_normal_key(&mut app, Key::G, none);
+        assert!(app.scroll_to_top);
+        handle_normal_key(&mut app, Key::G, Modifiers::SHIFT);
+        assert!(app.scroll_to_bottom);
+    }
+
     #[test]
     fn composer_card_takes_full_column_width() {
         assert_eq!(super::composer_card_width(700.0), 700.0);
