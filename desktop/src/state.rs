@@ -2899,6 +2899,9 @@ impl HelmApp {
             } else {
                 Some(images)
             };
+            if let Some(last) = self.messages.last_mut() {
+                last.question_options = None;
+            }
             let pending_id = format!("pending-{}", Utc::now().timestamp_millis());
             self.composer.clear();
             self.queued_messages.push(QueuedMessage {
@@ -3271,7 +3274,21 @@ impl HelmApp {
         }
     }
 
+    /// Quick replies are only valid while the agent is idle and no structured
+    /// `user_question` is waiting for an answer.
+    pub fn quick_replies_available(&self) -> bool {
+        self.questions.current().is_none()
+            && self.queued_messages.is_empty()
+            && self
+                .active_session
+                .as_ref()
+                .is_some_and(|s| s.status != SessionStatus::Running)
+    }
+
     pub fn latest_question_options(&self) -> Option<&[QuestionOption]> {
+        if !self.quick_replies_available() {
+            return None;
+        }
         self.messages
             .last()
             .filter(|m| m.role == MessageRole::Assistant)
@@ -4789,6 +4806,13 @@ pub fn apply_stream_event(
             }
             false
         }
+        StreamEventPayload::QuestionOptions { options } if options.is_empty() => {
+            // Empty list retires stale quick replies from an earlier question tool.
+            for m in messages.iter_mut().rev().take(8) {
+                m.question_options = None;
+            }
+            false
+        }
         StreamEventPayload::QuestionOptions { options } => {
             let msg = ensure_assistant_message(messages, start_new_assistant, &ev.timestamp);
             msg.question_options = Some(options.clone());
@@ -5138,6 +5162,90 @@ fn open_external_uri(uri: &str) -> std::io::Result<()> {
 
 #[cfg(test)]
 mod tests {
+    fn quick_reply_app() -> HelmApp {
+        let cfg = crate::config::AppConfig {
+            base_url: "http://127.0.0.1:7890".into(),
+            auth_token: "test".into(),
+            projects_root: None,
+        };
+        let client = DaemonClient::new(&cfg).unwrap();
+        let mut app = HelmApp::new(
+            tokio::runtime::Handle::current(),
+            client,
+            "/tmp".into(),
+            None,
+            None,
+        );
+        app.active_session = Some(ActiveSession {
+            session_id: "s1".into(),
+            agent: AgentType::Claude,
+            cwd: "/tmp".into(),
+            conversation_id: None,
+            title: "T".into(),
+            status: SessionStatus::Idle,
+            model: None,
+            chrome: false,
+            effort: None,
+            disable_skills: false,
+            safe_mode: false,
+            enabled_mcps: None,
+            billing_mode: None,
+            last_seq: 1,
+            resume_user_seq: None,
+        });
+        app.messages.push(ChatMessage {
+            id: "a1".into(),
+            role: MessageRole::Assistant,
+            text: "Pick".into(),
+            images: None,
+            thinking: None,
+            tool_calls: None,
+            parts: None,
+            question_options: Some(vec![QuestionOption {
+                label: "Yes".into(),
+                value: "yes".into(),
+            }]),
+            usage: None,
+            created_at: String::new(),
+        });
+        app
+    }
+
+    #[tokio::test]
+    async fn quick_replies_only_when_idle_and_no_pending_question() {
+        let mut app = quick_reply_app();
+        assert!(app.latest_question_options().is_some());
+        app.active_session.as_mut().unwrap().status = SessionStatus::Running;
+        assert!(app.latest_question_options().is_none());
+        app.active_session.as_mut().unwrap().status = SessionStatus::Idle;
+        app.questions.apply(
+            &StreamEventPayload::UserQuestion {
+                request_id: "r1".into(),
+                question: "?".into(),
+                options: None,
+            },
+            2,
+        );
+        assert!(app.latest_question_options().is_none());
+    }
+
+    #[tokio::test]
+    async fn empty_question_options_event_clears_stale_replies() {
+        let mut app = quick_reply_app();
+        let mut start_new = false;
+        apply_stream_event(
+            &mut app.messages,
+            None,
+            &mut start_new,
+            &SequencedEvent {
+                seq: 2,
+                timestamp: String::new(),
+                event: StreamEventPayload::QuestionOptions { options: vec![] },
+            },
+        );
+        assert!(app.messages[0].question_options.is_none());
+    }
+
     #[test]
     fn opencode_has_no_effort_levels() {
         let mut opts = LaunchOptions::default();

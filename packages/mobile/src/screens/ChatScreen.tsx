@@ -765,7 +765,12 @@ export function ChatScreen({
             last.parts ??= last.text ? [{ type: 'text', text: last.text }] : [];
             last.parts.push({ type: 'tool', toolId: ev.id });
           } else if (ev.type === 'question_options') {
-            last.questionOptions = ev.options;
+            if (ev.options.length === 0) {
+              // Empty list retires stale quick replies from an earlier question tool.
+              for (const m of next) if (m.questionOptions) m.questionOptions = undefined;
+            } else {
+              last.questionOptions = ev.options;
+            }
           }
 
           return next;
@@ -1225,7 +1230,11 @@ export function ChatScreen({
               <Fragment key={msg.id}>
                 <MessageBubble
                   message={msg}
-                  onSelectOption={handleSend}
+                  onSelectOption={
+                    index === messages.length - 1 && !running && queuedMessages.length === 0 && pendingQuestions.length === 0
+                      ? handleSend
+                      : undefined
+                  }
                   onOpenLink={handleOpenLink}
                   delegations={delegations}
                   checkpoint={messageCheckpoints[msg.id]}

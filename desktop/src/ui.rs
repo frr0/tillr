@@ -764,6 +764,10 @@ fn handle_normal_key(app: &mut HelmApp, key: Key, mods: egui::Modifiers) {
                     Key::Num9 => 8,
                     _ => return,
                 };
+                if app.questions.current().is_some() {
+                    // The question card owns the digit keys; never fall through.
+                    return;
+                }
                 if let Some(opt) = app.latest_question_options().and_then(|o| o.get(idx)) {
                     let val = opt.value.clone();
                     app.send_text_and_images(val, None);
@@ -1916,6 +1920,7 @@ fn draw_chat_messages(app: &mut HelmApp, ui: &mut Ui) {
     let can_rewind = app.can_rewind();
     let active_sid = app.active_session.as_ref().map(|s| s.session_id.clone());
     let last_copied_snapshot = app.last_copied.clone();
+    let quick_replies_ok = app.quick_replies_available();
     let is_running = app
         .active_session
         .as_ref()
@@ -2558,6 +2563,7 @@ fn draw_chat_messages(app: &mut HelmApp, ui: &mut Ui) {
 
                                 // Quick Reply chips (1..9 numbered like LazyHelm!)
                                 if let Some(ref opts) = msg.question_options
+                                    && quick_replies_ok
                                     && !opts.is_empty()
                                 {
                                     ui.add_space(4.0);

@@ -121,6 +121,35 @@ describe('ChatScreen', () => {
     expect(screen.getByText(/reconnecting/i)).toBeInTheDocument();
   });
 
+  it('shows quick replies only while idle and retires them when the turn continues', () => {
+    const mock = createMockClient();
+    render(
+      <ChatScreen
+        client={mock.client}
+        sessionId="sess-1"
+        agent="claude"
+        projectName="shellgui"
+        title="Test chat"
+        initialMessages={[]}
+        onBack={() => {}}
+      />,
+    );
+    const at = '2026-12-14T10:00:00Z';
+    mock.emit({ seq: 1, timestamp: at, event: { type: 'status_change', status: 'running' } });
+    mock.emit({ seq: 2, timestamp: at, event: { type: 'text_delta', text: 'Pick one' } });
+    mock.emit({
+      seq: 3,
+      timestamp: at,
+      event: { type: 'question_options', options: [{ label: 'Option A', value: 'Option A' }] },
+    });
+    expect(screen.queryByRole('button', { name: 'Option A' })).not.toBeInTheDocument();
+    mock.emit({ seq: 4, timestamp: at, event: { type: 'turn_complete', conversationId: 'c' } });
+    mock.emit({ seq: 5, timestamp: at, event: { type: 'status_change', status: 'idle' } });
+    expect(screen.getByRole('button', { name: 'Option A' })).toBeInTheDocument();
+    mock.emit({ seq: 6, timestamp: at, event: { type: 'question_options', options: [] } });
+    expect(screen.queryByRole('button', { name: 'Option A' })).not.toBeInTheDocument();
+  });
+
   it('clears running state and shows banner when daemon restarts (session lost)', () => {
     const mock = createMockClient();
 

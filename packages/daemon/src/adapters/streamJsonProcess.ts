@@ -126,6 +126,18 @@ export function spawnStreamJsonProcess(
   );
 
   const emittedAgyTools = new Set<string>();
+  // True while legacy quick-reply options are on screen; a later non-question tool call retires them.
+  let questionOptionsLive = false;
+  const syncQuestionOptions = (name: string, input: unknown) => {
+    const opts = extractQuestionOptions(name, input);
+    if (opts) {
+      questionOptionsLive = true;
+      emit({ type: 'question_options', options: opts });
+    } else if (questionOptionsLive && !name.toLowerCase().includes('question')) {
+      questionOptionsLive = false;
+      emit({ type: 'question_options', options: [] });
+    }
+  };
 
   const emit = (ev: StreamEventPayload) => {
     if (ev.type === 'error') sawError = true;
@@ -267,8 +279,7 @@ export function spawnStreamJsonProcess(
         if (!emittedAgyTools.has(stepKey)) {
           emittedAgyTools.add(stepKey);
           emit({ type: 'tool_use', id: stepKey, name, input });
-          const opts = extractQuestionOptions(name, input);
-          if (opts) emit({ type: 'question_options', options: opts });
+          syncQuestionOptions(name, input);
         }
 
         if (hasOutput || state === 'DONE' || state === 'ERROR' || state === 'CANCELLED') {
@@ -439,10 +450,7 @@ export function spawnStreamJsonProcess(
             const name = String(block.name ?? 'tool');
             const id = String(block.id ?? `tool-${Date.now()}`);
             emit({ type: 'tool_use', id, name, input: block.input ?? {} });
-            const opts = extractQuestionOptions(name, block.input);
-            if (opts) {
-              emit({ type: 'question_options', options: opts });
-            }
+            syncQuestionOptions(name, block.input);
           }
         }
       }
