@@ -1775,6 +1775,12 @@ fn draw_question_overlay(frame: &mut Frame, app: &App, m: &crate::app::QuestionM
         m.selected == q.options.len() && m.typing.is_none(),
         "✎ free answer (Tab)".to_string(),
     ));
+    // Scroll the list so the selected row stays visible when it exceeds the height.
+    let visible = (height as usize)
+        .saturating_sub(2 + usize::from(m.typing.is_some()))
+        .max(1);
+    let offset = (m.selected.min(rows - 1) + 1).saturating_sub(visible);
+    lines.drain(..offset.min(lines.len()));
     if let Some(buf) = &m.typing {
         let n = buf.chars().count();
         let tail: String = buf
@@ -1803,6 +1809,7 @@ fn draw_question_overlay(frame: &mut Frame, app: &App, m: &crate::app::QuestionM
     area
 }
 
+/// Single-line input (energy price, extra watts, provider key).
 fn draw_input_modal(frame: &mut Frame, m: &crate::settings::InputModal) -> Rect {
     let screen = frame.area();
     let width = 60
@@ -3240,6 +3247,7 @@ mod tests {
             request_id: "r".into(),
             question: "Which branch?".into(),
             options: vec!["feat/a".into(), "main".into()],
+            draft: None,
         });
         let m = crate::app::QuestionModal::default();
         let mut term = Terminal::new(TestBackend::new(80, 40)).unwrap();
@@ -3256,6 +3264,33 @@ mod tests {
         assert!(text.contains("2. main"));
         assert!(text.contains("free answer"));
         assert!(text.contains("Esc later"));
+    }
+
+    #[test]
+    fn question_overlay_scrolls_to_selected_row() {
+        let mut app = test_app();
+        app.layout.composer = Rect::new(0, 6, 80, 6);
+        app.pending_question = Some(crate::app::PendingQuestion {
+            session_id: "s".into(),
+            request_id: "r".into(),
+            question: "Q".into(),
+            options: (1..=9).map(|i| format!("opt{i}")).collect(),
+            draft: None,
+        });
+        let m = crate::app::QuestionModal {
+            selected: 8,
+            typing: None,
+        };
+        let mut term = Terminal::new(TestBackend::new(80, 20)).unwrap();
+        let mut area = Rect::default();
+        term.draw(|f| area = draw_question_overlay(f, &app, &m))
+            .unwrap();
+        let buf = term.backend().buffer().clone();
+        let text: String = (area.y..area.y + area.height)
+            .map(|y| row(&buf, y))
+            .collect();
+        assert!(text.contains("▶ 9. opt9"));
+        assert!(!text.contains("1. opt1"));
     }
 
     #[test]
