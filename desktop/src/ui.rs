@@ -4095,9 +4095,7 @@ fn run_helm_command(app: &mut HelmApp, cmd: crate::slash::HelmCommand) {
         C::Model => app.open_model_picker(),
         C::Sub => {
             if in_chat {
-                app.status_text =
-                    "Subscription can only change in a new chat (use /handoff to carry context)"
-                        .to_string();
+                app.open_handoff_modal();
             } else {
                 app.modal = Some(Modal::AgentPicker);
             }
@@ -4170,14 +4168,15 @@ const CHIP_MODEL: usize = 2;
 const CHIP_COUNT: usize = 3;
 
 /// Behaviour of chip `idx` in the composer controls. On the home screen every
-/// chip is a menu; in an open chat the project folder and the agent are plain
-/// information and the model is locked while a turn runs.
+/// chip is a menu; in an open chat the project folder is plain information,
+/// the agent is a menu that opens the subscription handoff, and the model is
+/// locked while a turn runs.
 fn composer_chip_kind(chat: bool, running: bool, idx: usize) -> ChipKind {
     if !chat {
         return ChipKind::Menu;
     }
     match idx {
-        CHIP_FOLDER | CHIP_AGENT => ChipKind::Info,
+        CHIP_FOLDER => ChipKind::Info,
         CHIP_MODEL if running => ChipKind::Locked,
         _ => ChipKind::Menu,
     }
@@ -4232,6 +4231,7 @@ fn draw_composer_controls(app: &mut HelmApp, ui: &mut Ui, chat: bool) {
 
     let mut open_model_picker = false;
     let mut clear_launch_model = false;
+    let mut open_handoff = false;
     let max_label_w = (avail_w - 60.0).clamp(40.0, 130.0);
     let n_rows = rows.len();
     for (r, row) in rows.into_iter().enumerate() {
@@ -4263,7 +4263,7 @@ fn draw_composer_controls(app: &mut HelmApp, ui: &mut Ui, chat: bool) {
                     }
                     (CHIP_AGENT, Some(s)) => {
                         let ag = s.agent;
-                        home_chip(
+                        let (resp, _) = home_chip(
                             ui,
                             ui.make_persistent_id("chat_agent_chip"),
                             Some(&move |p, r, c| icons::paint_agent_logo(ag, p, r, c)),
@@ -4275,10 +4275,12 @@ fn draw_composer_controls(app: &mut HelmApp, ui: &mut Ui, chat: bool) {
                             None,
                             false,
                             kind,
-                            "Agent of this chat",
-                        )
-                        .0
-                        .rect
+                            "Change subscription: continue this chat with another subscription",
+                        );
+                        if kind == ChipKind::Menu && resp.clicked() {
+                            open_handoff = true;
+                        }
+                        resp.rect
                     }
                     (CHIP_AGENT, None) => draw_home_agent_chip(app, ui, max_label_w),
                     (CHIP_MODEL, Some(s)) => {
@@ -4363,6 +4365,9 @@ fn draw_composer_controls(app: &mut HelmApp, ui: &mut Ui, chat: bool) {
         } else {
             app.open_launch_model_picker(app.home_agent);
         }
+    }
+    if open_handoff {
+        app.open_handoff_modal();
     }
 }
 
@@ -12074,7 +12079,7 @@ mod tests {
     }
 
     #[test]
-    fn composer_chip_kind_chat_folder_and_agent_are_info() {
+    fn composer_chip_kind_chat_folder_is_info_and_agent_is_menu() {
         for running in [false, true] {
             assert_eq!(
                 composer_chip_kind(true, running, CHIP_FOLDER),
@@ -12082,7 +12087,7 @@ mod tests {
             );
             assert_eq!(
                 composer_chip_kind(true, running, CHIP_AGENT),
-                ChipKind::Info
+                ChipKind::Menu
             );
         }
     }

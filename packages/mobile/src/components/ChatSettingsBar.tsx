@@ -11,7 +11,7 @@ import type {
 } from '@shellgui/shared';
 import { Check, ChevronDown, Folder } from 'lucide-react';
 import type { ShellGuiClient } from '../api/client';
-import { agentMeta } from '../agents';
+import { agentMeta, agentSubscription } from '../agents';
 import { NATIVE_MODELS_UNAVAILABLE, nativeBillingLabel } from '../nativeBilling';
 import { AgentIcon } from './AgentIcon';
 import { cycleEffort, effortsFor } from '../effort';
@@ -56,6 +56,8 @@ interface ChatSettingsBarProps {
   onError: (message: string | null) => void;
   /** Opens a sheet from outside (slash commands); a new `seq` re-triggers it. */
   openRequest?: { sheet: 'models' | 'options'; seq: number } | null;
+  /** When set, the agent icon becomes a button that starts a subscription handoff. */
+  onChangeSubscription?: () => void;
 }
 
 export function ChatSettingsBar({
@@ -76,6 +78,7 @@ export function ChatSettingsBar({
   disabled,
   onError,
   openRequest = null,
+  onChangeSubscription,
 }: ChatSettingsBarProps) {
   const [model, setModel] = useState(initialModel);
   const [chrome, setChrome] = useState(initialChrome);
@@ -354,14 +357,27 @@ export function ChatSettingsBar({
           <Folder className="w-3.5 h-3.5 text-amber-300/80 shrink-0" />
         </span>
       )}
-      <span
-        role="img"
-        aria-label={`Agent: ${agent}`}
-        title={agentMeta(agent).label}
-        className="w-8 h-9 inline-flex items-center justify-center shrink-0 rounded-full text-zinc-100"
-      >
-        <AgentIcon agent={agent} className={`w-3.5 h-3.5 ${agentMeta(agent).text}`} />
-      </span>
+      {onChangeSubscription ? (
+        <button
+          type="button"
+          onClick={onChangeSubscription}
+          aria-label={`Subscription: ${agentMeta(agent).label}`}
+          title={`${agentSubscription(agent)} — change subscription`}
+          className="h-9 inline-flex items-center gap-0.5 px-2 rounded-full text-zinc-100 hover:bg-white/[0.06] transition-all active:scale-95 shrink-0"
+        >
+          <AgentIcon agent={agent} className={`w-3.5 h-3.5 ${agentMeta(agent).text}`} />
+          <ChevronDown className="w-3 h-3 shrink-0 text-zinc-500" />
+        </button>
+      ) : (
+        <span
+          role="img"
+          aria-label={`Agent: ${agent}`}
+          title={agentMeta(agent).label}
+          className="w-8 h-9 inline-flex items-center justify-center shrink-0 rounded-full text-zinc-100"
+        >
+          <AgentIcon agent={agent} className={`w-3.5 h-3.5 ${agentMeta(agent).text}`} />
+        </span>
+      )}
 
       <button
         type="button"

@@ -34,11 +34,12 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
 
     // Set by `draw_statusline` to the model/effort/permission block.
     app.layout.session_bar = Rect::default();
+    app.layout.session_agent = Rect::default();
 
     draw_chat_area(frame, app, root[0]);
 
     app.layout.header = root[1];
-    app.layout.session_bar = draw_statusline(frame, app, root[1]);
+    (app.layout.session_bar, app.layout.session_agent) = draw_statusline(frame, app, root[1]);
 
     app.layout.modal = None;
     if let Some(modal) = app.modal.clone() {
@@ -1055,8 +1056,9 @@ fn build_statusline_parts(info: &StatusInfo, width: usize) -> (Line<'static>, (u
     }
 }
 
-/// Draws the statusline and returns the screen rect of its model block.
-fn draw_statusline(frame: &mut Frame, app: &App, area: Rect) -> Rect {
+/// Draws the statusline and returns the screen rects of its right block
+/// (model/effort/permission) and of the agent label at the block's start.
+fn draw_statusline(frame: &mut Frame, app: &App, area: Rect) -> (Rect, Rect) {
     let mode_badge = if !app.mouse_captured {
         Some((" SELECT ", theme::AMBER_SOFT))
     } else {
@@ -1115,7 +1117,11 @@ fn draw_statusline(frame: &mut Frame, app: &App, area: Rect) -> Rect {
     );
     let x = area.x.saturating_add(right_x.min(u16::MAX as usize) as u16);
     let w = (right_w.min(u16::MAX as usize) as u16).min(area.right().saturating_sub(x));
-    Rect::new(x, area.y, w, area.height)
+    let aw = (info.agent.label().chars().count().min(u16::MAX as usize) as u16).min(w);
+    (
+        Rect::new(x, area.y, w, area.height),
+        Rect::new(x, area.y, aw, area.height),
+    )
 }
 
 fn build_composer_paragraph(app: &App, width: u16) -> (Paragraph<'static>, usize) {
