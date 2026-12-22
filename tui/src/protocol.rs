@@ -219,6 +219,23 @@ pub enum StreamEventPayload {
     },
     #[serde(rename = "question_options")]
     QuestionOptions { options: Vec<QuestionOption> },
+    /// The agent asked the user a question (MCP `ask_user`); answer via the daemon API.
+    #[serde(rename = "user_question", rename_all = "camelCase")]
+    UserQuestion {
+        request_id: String,
+        question: String,
+        #[serde(default)]
+        options: Option<Vec<String>>,
+    },
+    /// A pending MCP request was resolved (by any client); dismiss it locally.
+    #[serde(rename = "mcp_request_resolved", rename_all = "camelCase")]
+    McpRequestResolved {
+        request_id: String,
+        #[serde(default)]
+        outcome: Option<String>,
+        #[serde(default)]
+        answer: Option<String>,
+    },
     #[serde(rename = "turn_complete", rename_all = "camelCase")]
     TurnComplete {
         #[serde(default)]
@@ -926,5 +943,31 @@ mod tests {
         let m: ModelOption =
             serde_json::from_str(r#"{"value":"a","label":"A","efforts":["low","max"]}"#).unwrap();
         assert_eq!(m.efforts, Some(vec![EffortLevel::Low, EffortLevel::Max]));
+    }
+
+    #[test]
+    fn parses_user_question_and_resolved_events() {
+        let q: StreamEventPayload = serde_json::from_str(
+            r#"{"type":"user_question","requestId":"r1","question":"Pick?","options":["a","b"]}"#,
+        )
+        .unwrap();
+        assert!(
+            matches!(q, StreamEventPayload::UserQuestion { ref request_id, ref options, .. }
+            if request_id == "r1" && options.as_deref() == Some(&["a".to_string(), "b".to_string()][..]))
+        );
+        let q: StreamEventPayload =
+            serde_json::from_str(r#"{"type":"user_question","requestId":"r2","question":"?"}"#)
+                .unwrap();
+        assert!(matches!(
+            q,
+            StreamEventPayload::UserQuestion { options: None, .. }
+        ));
+        let r: StreamEventPayload = serde_json::from_str(
+            r#"{"type":"mcp_request_resolved","requestId":"r1","outcome":"answered","answer":"a"}"#,
+        )
+        .unwrap();
+        assert!(
+            matches!(r, StreamEventPayload::McpRequestResolved { ref request_id, .. } if request_id == "r1")
+        );
     }
 }

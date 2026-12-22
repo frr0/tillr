@@ -179,6 +179,29 @@ impl DaemonClient {
             .unwrap_or(false))
     }
 
+    /// Answers a pending agent question. A 404 means it was already resolved elsewhere,
+    /// which is treated as success.
+    pub async fn resolve_mcp_request(
+        &self,
+        session_id: &str,
+        request_id: &str,
+        answer: &str,
+    ) -> Result<()> {
+        let path = format!("/api/sessions/{session_id}/mcp-requests/{request_id}");
+        let resp = self
+            .http
+            .post(self.url(&path))
+            .json(&serde_json::json!({ "answer": answer }))
+            .send()
+            .await?;
+        let status = resp.status();
+        if status.is_success() || status.as_u16() == 404 {
+            return Ok(());
+        }
+        let body = resp.text().await.unwrap_or_default();
+        Err(anyhow!("HTTP {}: {}", status.as_u16(), body))
+    }
+
     pub async fn enqueue_message(
         &self,
         session_id: &str,

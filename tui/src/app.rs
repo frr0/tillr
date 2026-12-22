@@ -260,8 +260,29 @@ pub struct PopupState {
     pub popup: Popup,
 }
 
+/// An agent question (`user_question`) waiting for the user's answer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PendingQuestion {
+    pub session_id: String,
+    pub request_id: String,
+    pub question: String,
+    pub options: Vec<String>,
+    /// Free-text answer typed so far; survives hiding the overlay.
+    pub draft: Option<String>,
+}
+
+/// View state of the question overlay; the question itself lives in `App::pending_question`.
+#[derive(Debug, Clone, Default)]
+pub struct QuestionModal {
+    /// Selected row; `options.len()` is the free-answer row.
+    pub selected: usize,
+    /// `Some` while typing a free-text answer.
+    pub typing: Option<String>,
+}
+
 #[derive(Debug, Clone)]
 pub enum Modal {
+    Question(QuestionModal),
     Popup(PopupState),
     NewChat(NewChatModal),
     ModelPicker(ModelPickerModal),
@@ -330,6 +351,11 @@ pub enum AppAction {
         result: Result<SessionSettingsResponse, String>,
     },
     TurnCancelled(Result<bool, String>),
+    /// Result of answering an agent question; the question is kept to restore on failure.
+    QuestionAnswered {
+        question: PendingQuestion,
+        result: Result<(), String>,
+    },
     /// Result of a queue mutation (enqueue / delete / interrupt-and-send); carries the
     /// daemon's full queue on success.
     QueueSynced {
@@ -396,6 +422,9 @@ pub struct App {
 
     pub projects: Vec<ProjectInfo>,
     pub conversations: Vec<ConversationSummary>,
+
+    /// Unanswered agent question of the active session (hidden with Esc, reopen with Q).
+    pub pending_question: Option<PendingQuestion>,
 
     pub active_session: Option<ActiveSession>,
     models_cache: HashMap<AgentType, Vec<ModelOption>>,
@@ -487,6 +516,7 @@ impl App {
             status_banner: "Connecting to shellgui-daemon...".to_string(),
             projects: Vec::new(),
             conversations: Vec::new(),
+            pending_question: None,
             active_session: None,
             open_req_id: 0,
             messages: Vec::new(),
@@ -1254,6 +1284,149 @@ impl App {
                 self.insert_composer_char(c);
             }
         }
+    }
+
+    fn on_user_question(
+        &mut self,
+        session_id: &str,
+        request_id: String,
+        question: String,
+        options: Vec<String>,
+    ) {
+        self.pending_question = Some(PendingQuestion {
+            session_id: session_id.to_string(),
+            request_id,
+            question,
+            options,
+            draft: None,
+        });
+        let inserting = self.focus == Focus::Composer && self.composer_mode == ComposerMode::Insert;
+        if self.modal.is_none() && !inserting {
+            self.open_question_modal();
+        } else {
+            self.status_banner = "Agent question pending (Esc, then Q to answer)".to_string();
+        }
+    }
+
+    fn on_question_resolved(&mut self, request_id: &str) {
+        if self
+            .pending_question
+            .as_ref()
+            .is_some_and(|q| q.request_id == request_id)
+        {
+            self.pending_question = None;
+            if matches!(self.modal, Some(Modal::Question(_))) {
+                self.modal = None;
+            }
+        }
+    }
+
+    /// Drops a pending question that does not belong to the active session.
+    fn sync_question(&mut self) {
+        let keep = self
+            .pending_question
+            .as_ref()
+            .zip(self.active_session.as_ref())
+            .is_some_and(|(q, s)| q.session_id == s.session_id);
+        if !keep {
+            self.clear_question();
+        }
+    }
+
+    fn clear_question(&mut self) {
+        self.pending_question = None;
+        if matches!(self.modal, Some(Modal::Question(_))) {
+            self.modal = None;
+        }
+    }
+
+    /// Shows the question overlay for the active session's pending question, if any.
+    pub fn open_question_modal(&mut self) {
+        let matches_active = self
+            .pending_question
+            .as_ref()
+            .zip(self.active_session.as_ref())
+            .is_some_and(|(q, s)| q.session_id == s.session_id);
+        if matches_active {
+            self.modal = Some(Modal::Question(QuestionModal::default()));
+        }
+    }
+
+    /// Sends `answer` for the pending question and dismisses it optimistically.
+    fn answer_question(&mut self, answer: String) {
+        let Some(question) = self.pending_question.take() else {
+            return;
+        };
+        self.status_banner = "Sending answer...".to_string();
+        let client = self.client.clone();
+        let tx = self.action_tx.clone();
+        tokio::spawn(async move {
+            let result = client
+                .resolve_mcp_request(&question.session_id, &question.request_id, &answer)
+                .await
+                .map_err(|e| e.to_string());
+            let _ = tx.send(AppAction::QuestionAnswered { question, result });
+        });
+    }
+
+    fn handle_question_key(&mut self, mut m: QuestionModal, key: KeyEvent) {
+        let Some(q) = self.pending_question.clone() else {
+            return;
+        };
+        let n = q.options.len();
+        if let Some(buf) = m.typing.as_mut() {
+            match key.code {
+                KeyCode::Esc => {
+                    if let Some(p) = self.pending_question.as_mut() {
+                        p.draft = Some(buf.clone());
+                    }
+                    m.typing = None;
+                }
+                KeyCode::Enter => {
+                    let answer = buf.trim().to_string();
+                    if !answer.is_empty() {
+                        self.answer_question(answer);
+                        return;
+                    }
+                }
+                KeyCode::Backspace => {
+                    buf.pop();
+                }
+                KeyCode::Char(c)
+                    if !key.modifiers.contains(KeyModifiers::CONTROL)
+                        && !key.modifiers.contains(KeyModifiers::ALT) =>
+                {
+                    buf.push(c);
+                }
+                _ => {}
+            }
+            self.modal = Some(Modal::Question(m));
+            return;
+        }
+        match key.code {
+            KeyCode::Esc => {
+                self.status_banner = "Question hidden (Q to answer)".to_string();
+                return;
+            }
+            KeyCode::Down | KeyCode::Char('j') => m.selected = (m.selected + 1).min(n),
+            KeyCode::Up | KeyCode::Char('k') => m.selected = m.selected.saturating_sub(1),
+            KeyCode::Tab => m.typing = Some(q.draft.clone().unwrap_or_default()),
+            KeyCode::Enter => {
+                if let Some(opt) = q.options.get(m.selected) {
+                    self.answer_question(opt.clone());
+                    return;
+                }
+                m.typing = Some(q.draft.clone().unwrap_or_default());
+            }
+            KeyCode::Char(d) if ('1'..='9').contains(&d) => {
+                if let Some(opt) = q.options.get((d as u8 - b'1') as usize) {
+                    self.answer_question(opt.clone());
+                    return;
+                }
+            }
+            _ => {}
+        }
+        self.modal = Some(Modal::Question(m));
     }
 
     pub fn cancel_active_turn(&mut self) {
@@ -2693,6 +2866,20 @@ impl App {
             AppAction::TurnCancelled(Err(err)) => {
                 self.status_banner = format!("Cancel failed: {err}");
             }
+            AppAction::QuestionAnswered { question, result } => match result {
+                Ok(()) => self.status_banner = "Answer sent".to_string(),
+                Err(err) => {
+                    self.status_banner = format!("Answer failed: {err}");
+                    let still_active = self
+                        .active_session
+                        .as_ref()
+                        .is_some_and(|s| s.session_id == question.session_id);
+                    if self.pending_question.is_none() && still_active {
+                        self.pending_question = Some(question);
+                        self.open_question_modal();
+                    }
+                }
+            },
             AppAction::QueueSynced {
                 session_id,
                 op,
@@ -3107,6 +3294,23 @@ impl App {
                 if matches!(event.event, StreamEventPayload::QueueUpdated { .. }) {
                     self.refresh_queue_popup();
                 }
+                match &event.event {
+                    StreamEventPayload::Rewound { .. } => self.clear_question(),
+                    StreamEventPayload::UserQuestion {
+                        request_id,
+                        question,
+                        options,
+                    } => self.on_user_question(
+                        &session_id,
+                        request_id.clone(),
+                        question.clone(),
+                        options.clone().unwrap_or_default(),
+                    ),
+                    StreamEventPayload::McpRequestResolved { request_id, .. } => {
+                        self.on_question_resolved(request_id);
+                    }
+                    _ => {}
+                }
                 if let StreamEventPayload::Error { ref message } = event.event {
                     self.status_banner = format!("Agent error: {message}");
                 }
@@ -3124,6 +3328,7 @@ impl App {
                     .unwrap_or(false);
                 if is_active {
                     self.status_banner = format!("Stream disconnected: {reason}");
+                    self.clear_question();
                     if let Some(ref mut s) = self.active_session {
                         s.status = SessionStatus::Idle;
                     }
@@ -3219,6 +3424,7 @@ impl App {
     }
 
     pub fn handle_key(&mut self, key: KeyEvent) {
+        self.sync_question();
         // Global Ctrl+C: cancel active turn if running, otherwise quit
         if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
             self.pending_key = None;
@@ -3299,6 +3505,12 @@ impl App {
                 self.pending_key = Some('Z');
                 return;
             }
+        }
+
+        // Outside composer INSERT mode `Q` reopens a hidden agent question.
+        if !in_insert && key.code == KeyCode::Char('Q') && self.pending_question.is_some() {
+            self.open_question_modal();
+            return;
         }
 
         // Outside composer INSERT mode `/` opens the chat switcher with search.
@@ -3950,7 +4162,11 @@ impl App {
         if key.code == KeyCode::Esc
             && !matches!(
                 modal,
-                Modal::NewChat(_) | Modal::Popup(_) | Modal::Handoff(_) | Modal::Input(_)
+                Modal::NewChat(_)
+                    | Modal::Popup(_)
+                    | Modal::Handoff(_)
+                    | Modal::Input(_)
+                    | Modal::Question(_)
             )
         {
             return;
@@ -3981,6 +4197,7 @@ impl App {
                 }
             }
             Modal::Input(m) => self.handle_input_key(m, key),
+            Modal::Question(m) => self.handle_question_key(m, key),
             Modal::Rewind(m) => match key.code {
                 KeyCode::Char('y' | 'Y') | KeyCode::Enter => self.confirm_rewind(m.seq),
                 KeyCode::Char('n' | 'N') | KeyCode::Esc => {}
@@ -4946,6 +5163,10 @@ pub fn apply_stream_event(
                     break;
                 }
             }
+            false
+        }
+        // Handled by the app (overlay state), not part of the message list.
+        StreamEventPayload::UserQuestion { .. } | StreamEventPayload::McpRequestResolved { .. } => {
             false
         }
         StreamEventPayload::QuestionOptions { options } => {
@@ -8184,5 +8405,137 @@ mod tests {
         type_text(&mut app, "P");
         assert_eq!(app.composer, "a\n  b\n  b");
         assert_eq!(app.composer_cursor, 4);
+    }
+
+    fn pq(opts: &[&str]) -> PendingQuestion {
+        PendingQuestion {
+            session_id: "s1".into(),
+            request_id: "r1".into(),
+            question: "Pick?".into(),
+            options: opts.iter().map(|s| s.to_string()).collect(),
+            draft: None,
+        }
+    }
+
+    fn app_with_question(opts: &[&str]) -> App {
+        let mut app = mk_app();
+        let mut s = app_session_for_question();
+        s.session_id = "s1".into();
+        app.active_session = Some(s);
+        app.on_user_question(
+            "s1",
+            "r1".into(),
+            "Pick?".into(),
+            opts.iter().map(|s| s.to_string()).collect(),
+        );
+        app
+    }
+
+    fn app_session_for_question() -> ActiveSession {
+        let mut app = mk_app();
+        app.start_default_draft();
+        app.active_session.take().unwrap()
+    }
+
+    #[test]
+    fn question_opens_overlay_and_resolved_dismisses_it() {
+        let mut app = app_with_question(&["a", "b"]);
+        assert!(matches!(app.modal, Some(Modal::Question(_))));
+        assert_eq!(app.pending_question, Some(pq(&["a", "b"])));
+        app.on_question_resolved("other");
+        assert!(app.pending_question.is_some());
+        app.on_question_resolved("r1");
+        assert!(app.pending_question.is_none());
+        assert!(app.modal.is_none());
+    }
+
+    #[test]
+    fn question_esc_hides_and_q_reopens() {
+        let mut app = app_with_question(&["a"]);
+        app.handle_key(key(KeyCode::Esc));
+        assert!(app.modal.is_none());
+        assert!(app.pending_question.is_some());
+        app.focus = Focus::Chat;
+        app.handle_key(KeyEvent::new(KeyCode::Char('Q'), KeyModifiers::SHIFT));
+        assert!(matches!(app.modal, Some(Modal::Question(_))));
+    }
+
+    #[tokio::test]
+    async fn question_number_and_enter_send_answer() {
+        let mut app = app_with_question(&["a", "b"]);
+        app.handle_key(key(KeyCode::Char('2')));
+        assert!(app.pending_question.is_none());
+        assert!(app.modal.is_none());
+
+        let mut app = app_with_question(&["a", "b"]);
+        app.handle_key(key(KeyCode::Char('j')));
+        match &app.modal {
+            Some(Modal::Question(m)) => assert_eq!(m.selected, 1),
+            _ => panic!("overlay closed"),
+        }
+        app.handle_key(key(KeyCode::Enter));
+        assert!(app.pending_question.is_none());
+    }
+
+    #[tokio::test]
+    async fn question_free_text_via_tab_and_free_row() {
+        let mut app = app_with_question(&["a"]);
+        app.handle_key(key(KeyCode::Tab));
+        app.handle_key(key(KeyCode::Char('h')));
+        app.handle_key(key(KeyCode::Char('i')));
+        match &app.modal {
+            Some(Modal::Question(m)) => assert_eq!(m.typing.as_deref(), Some("hi")),
+            _ => panic!(),
+        }
+        app.handle_key(key(KeyCode::Enter));
+        assert!(app.pending_question.is_none());
+
+        let mut app = app_with_question(&[]);
+        app.handle_key(key(KeyCode::Enter));
+        assert!(matches!(&app.modal, Some(Modal::Question(m)) if m.typing.is_some()));
+        app.handle_key(key(KeyCode::Esc));
+        assert!(matches!(&app.modal, Some(Modal::Question(m)) if m.typing.is_none()));
+    }
+
+    #[test]
+    fn question_not_opened_while_composer_inserting() {
+        let mut app = mk_app();
+        app.start_default_draft();
+        app.active_session.as_mut().unwrap().session_id = "s1".into();
+        app.focus = Focus::Composer;
+        app.composer_mode = ComposerMode::Insert;
+        app.on_user_question("s1", "r1".into(), "?".into(), vec!["a".into()]);
+        assert!(app.modal.is_none());
+        assert!(app.pending_question.is_some());
+        assert!(app.status_banner.contains("Q"));
+        app.composer_mode = ComposerMode::Normal;
+        app.handle_key(KeyEvent::new(KeyCode::Char('Q'), KeyModifiers::SHIFT));
+        assert!(matches!(app.modal, Some(Modal::Question(_))));
+    }
+
+    #[test]
+    fn question_cleared_on_session_switch_and_rewind() {
+        let mut app = app_with_question(&["a"]);
+        app.active_session.as_mut().unwrap().session_id = "other".into();
+        app.handle_key(key(KeyCode::Char('x')));
+        assert!(app.pending_question.is_none());
+        assert!(app.modal.is_none());
+
+        let mut app = app_with_question(&["a"]);
+        app.clear_question();
+        assert!(app.pending_question.is_none() && app.modal.is_none());
+    }
+
+    #[test]
+    fn question_draft_survives_esc() {
+        let mut app = app_with_question(&["a"]);
+        app.handle_key(key(KeyCode::Tab));
+        app.handle_key(key(KeyCode::Char('h')));
+        app.handle_key(key(KeyCode::Esc));
+        app.handle_key(key(KeyCode::Esc));
+        app.focus = Focus::Chat;
+        app.handle_key(KeyEvent::new(KeyCode::Char('Q'), KeyModifiers::SHIFT));
+        app.handle_key(key(KeyCode::Tab));
+        assert!(matches!(&app.modal, Some(Modal::Question(m)) if m.typing.as_deref() == Some("h")));
     }
 }
