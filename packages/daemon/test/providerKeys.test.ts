@@ -90,6 +90,13 @@ describe('providerKeys helpers', () => {
       maskedKey: 'sk-…9999',
     });
   });
+
+  it('attaches CLI login status when provided and omits it otherwise', () => {
+    const withLogin = getProviderKeysResponse({}, {}, { codex: 'logged-in', claude: 'logged-out' });
+    expect(withLogin.keys.find((k) => k.agent === 'codex')?.cliLogin).toBe('logged-in');
+    expect(withLogin.keys.find((k) => k.agent === 'claude')?.cliLogin).toBe('logged-out');
+    expect(withLogin.keys.find((k) => k.agent === 'agy')?.cliLogin).toBeUndefined();
+  });
 });
 
 describe('GET/PUT /api/providers/keys', () => {
@@ -128,6 +135,7 @@ describe('GET/PUT /api/providers/keys', () => {
         opencode: async () => ({ agent: 'opencode', models: [{ value: 'o', label: 'O', group: 'O' }] }),
         codex: async () => ({ agent: 'codex', models: [{ value: 'gpt-5.3-codex', label: 'GPT-5.3 Codex', group: 'Codex' }] }),
       }),
+      cliLoginService: { getStatuses: async () => ({}), invalidate: () => {} },
     });
     await app.ready();
   });
@@ -235,6 +243,7 @@ describe('GET/PUT /api/providers/keys', () => {
       }),
       systemMonitor: new SystemMonitor({ statePath: path.join(tmpDir, 'energy2.json') }),
       projectPinStore: new ProjectPinStore(path.join(tmpDir, 'pins2.json')),
+      cliLoginService: { getStatuses: async () => ({}), invalidate: () => {} },
     });
     await failingApp.ready();
     try {
@@ -255,6 +264,55 @@ describe('GET/PUT /api/providers/keys', () => {
       });
       expect(clearRes.statusCode).toBe(500);
       expect(config.providerKeys?.codex).toBe('sk-existing-12345');
+    } finally {
+      await failingApp.close();
+    }
+  });
+
+  it('merges injected CLI login statuses and survives a failing detector', async () => {
+    const makeApp = async (cliLoginService: {
+      getStatuses: () => Promise<Partial<Record<string, 'logged-in' | 'logged-out'>>>;
+      invalidate: () => void;
+    }) => {
+      const subDir = await fs.mkdtemp(path.join(tmpDir, 'status-'));
+      const subApp = buildServer({
+        config,
+        configPath: path.join(subDir, 'config.json'),
+        sessionManager: new SessionManager({
+          agy: dummyAdapter(),
+          claude: dummyAdapter(),
+          opencode: dummyAdapter(),
+          codex: dummyAdapter(),
+        }),
+        systemMonitor: new SystemMonitor({ statePath: path.join(subDir, 'energy.json') }),
+        projectPinStore: new ProjectPinStore(path.join(subDir, 'pins.json')),
+        cliLoginService: cliLoginService as never,
+      });
+      await subApp.ready();
+      return subApp;
+    };
+
+    const okApp = await makeApp({ getStatuses: async () => ({ codex: 'logged-in' }), invalidate: () => {} });
+    try {
+      const res = await okApp.inject({ method: 'GET', url: '/api/providers/keys', headers });
+      expect(res.statusCode).toBe(200);
+      const body = res.json() as ProviderKeysResponse;
+      expect(body.keys.find((k) => k.agent === 'codex')?.cliLogin).toBe('logged-in');
+      expect(body.keys.find((k) => k.agent === 'agy')?.cliLogin).toBeUndefined();
+    } finally {
+      await okApp.close();
+    }
+
+    const failingApp = await makeApp({
+      getStatuses: async () => {
+        throw new Error('probe failed');
+      },
+      invalidate: () => {},
+    });
+    try {
+      const res = await failingApp.inject({ method: 'GET', url: '/api/providers/keys', headers });
+      expect(res.statusCode).toBe(200);
+      expect((res.json() as ProviderKeysResponse).keys).toHaveLength(5);
     } finally {
       await failingApp.close();
     }

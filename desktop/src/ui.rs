@@ -10497,9 +10497,30 @@ fn draw_settings_models_section(
                                     ),
                                     theme::AMBER_SOFT,
                                 ),
+                                _ if agent == AgentType::Native => {
+                                    ("API key / Local".to_string(), theme::TEXT_DIM)
+                                }
                                 _ => ("Abbonamento / CLI".to_string(), theme::TEXT_DIM),
                             };
                             ui.label(RichText::new(status_text).size(10.5).color(status_color));
+                            let hint = match info.source.as_str() {
+                                "config" | "env" => {
+                                    "Con una API key l'utilizzo è fatturato a consumo."
+                                }
+                                _ if agent == AgentType::Native => {
+                                    "Senza API key salva una key o passa a Local."
+                                }
+                                _ => match info.cli_login.as_deref() {
+                                    Some("logged-in") => {
+                                        "Senza API key usa il login della CLI: abbonamento connesso."
+                                    }
+                                    Some("logged-out") => {
+                                        "Senza API key usa il login della CLI: non connessa, accedi dalla CLI."
+                                    }
+                                    _ => "Senza API key usa il login / abbonamento della CLI.",
+                                },
+                            };
+                            ui.label(RichText::new(hint).size(9.5).color(theme::TEXT_DIM));
                             ui.add_space(4.0);
                             ui.horizontal(|ui| {
                                 ui.spacing_mut().item_spacing.x = 6.0;
@@ -10545,11 +10566,28 @@ fn draw_settings_models_section(
                             );
                         } else {
                             ui.horizontal(|ui| {
-                                ui.label(
-                                    RichText::new("Abbonamento / CLI")
-                                        .size(10.5)
-                                        .color(theme::TEXT_DIM),
-                                );
+                                let unknown_hint = if agent == AgentType::Native {
+                                    "Senza API key salva una key o passa a Local."
+                                } else {
+                                    "Senza API key usa il login / abbonamento della CLI."
+                                };
+                                let unknown_status = if agent == AgentType::Native {
+                                    "API key / Local"
+                                } else {
+                                    "Abbonamento / CLI"
+                                };
+                                ui.vertical(|ui| {
+                                    ui.label(
+                                        RichText::new(unknown_status)
+                                            .size(10.5)
+                                            .color(theme::TEXT_DIM),
+                                    );
+                                    ui.label(
+                                        RichText::new(unknown_hint)
+                                            .size(9.5)
+                                            .color(theme::TEXT_DIM),
+                                    );
+                                });
                                 if ui
                                     .add_enabled(
                                         !key_saving,

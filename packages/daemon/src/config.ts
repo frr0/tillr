@@ -150,6 +150,16 @@ export function readNativeConfig(raw: unknown): NativeConfig | undefined {
   return Object.keys(out).length > 0 ? out : undefined;
 }
 
+/** Best-effort tightening of an already existing config file (it may hold API keys). */
+export function ensureConfigFilePermissions(configPath: string): void {
+  try {
+    const mode = fs.statSync(configPath).mode & 0o777;
+    if (mode !== 0o600) fs.chmodSync(configPath, 0o600);
+  } catch {
+    // Missing file or unsupported chmod (e.g. Windows): ignore.
+  }
+}
+
 /** Persists daemon config atomically with owner-only permissions (0700 dir, 0600 file). */
 export function saveConfigAtomic(configPath: string, config: DaemonConfig): void {
   const dir = path.dirname(configPath);
@@ -175,6 +185,7 @@ export async function loadOrCreateConfigWithStatus(
   const detect = options.detectTailscaleIp ?? defaultDetectTailscaleIp;
 
   try {
+    ensureConfigFilePermissions(configPath);
     const raw = await fsp.readFile(configPath, 'utf8');
     const parsed = JSON.parse(raw) as Partial<DaemonConfig>;
     if (

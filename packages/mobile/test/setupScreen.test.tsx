@@ -286,9 +286,15 @@ describe('SetupScreen', () => {
       expect(within(codexCard).getByTestId('provider-key-status-codex')).toHaveTextContent(
         'Abbonamento / CLI',
       );
+      expect(within(codexCard).getByTestId('provider-key-hint-codex')).toHaveTextContent(
+        'login / abbonamento della CLI',
+      );
       expect(codexCard).toHaveTextContent('OPENAI_API_KEY');
       expect(within(claudeCard).getByTestId('provider-key-status-claude')).toHaveTextContent(
         'Env: sk-ant-…9999',
+      );
+      expect(within(claudeCard).getByTestId('provider-key-hint-claude')).toHaveTextContent(
+        'fatturato a consumo',
       );
     });
 
@@ -323,6 +329,33 @@ describe('SetupScreen', () => {
       ([url, init]) => String(url).endsWith('/api/providers/keys/codex') && init?.method === 'PUT',
     )[1];
     expect(JSON.parse(String(deleteCall[1]?.body))).toEqual({ apiKey: null });
+  });
+
+  it('shows whether the CLI login backing a keyless provider is connected', async () => {
+    const keys = makeInitialKeys().map((k) =>
+      k.agent === 'codex'
+        ? { ...k, cliLogin: 'logged-in' as const }
+        : k.agent === 'agy'
+          ? { ...k, cliLogin: 'logged-out' as const }
+          : k,
+    );
+    stubConnectedFetch(keys);
+
+    render(
+      <SetupScreen initialConfig={connectedConfig} onConnected={() => {}} onClose={() => {}} />,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Modelli' }));
+    const codexCard = await screen.findByTestId('provider-card-codex');
+    const agyCard = screen.getByTestId('provider-card-agy');
+    await waitFor(() => {
+      expect(within(codexCard).getByTestId('provider-key-hint-codex')).toHaveTextContent(
+        'abbonamento connesso',
+      );
+      expect(within(agyCard).getByTestId('provider-key-hint-agy')).toHaveTextContent(
+        'non connessa, accedi dalla CLI',
+      );
+    });
   });
 
   it('ignores a stale getProviderKeys response resolving after setProviderKey', async () => {

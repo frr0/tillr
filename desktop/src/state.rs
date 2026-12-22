@@ -8217,6 +8217,7 @@ mod tests {
                     configured: false,
                     source: "none".into(),
                     masked_key: None,
+                    cli_login: None,
                 }],
             }),
         });
@@ -8256,6 +8257,7 @@ mod tests {
                     configured: true,
                     source: "config".into(),
                     masked_key: Some("sk-…1234".into()),
+                    cli_login: None,
                 }],
             }),
         });
@@ -8315,6 +8317,7 @@ mod tests {
                     configured: true,
                     source: "config".into(),
                     masked_key: Some("sk-…9999".into()),
+                    cli_login: None,
                 }],
             }),
         });
@@ -8329,6 +8332,7 @@ mod tests {
                     configured: false,
                     source: "none".into(),
                     masked_key: None,
+                    cli_login: None,
                 }],
             }),
         });
@@ -8356,6 +8360,7 @@ mod tests {
                     configured: false,
                     source: "none".into(),
                     masked_key: None,
+                    cli_login: None,
                 }],
             }),
         });

@@ -28,12 +28,17 @@ export interface UpdateNativeConfigRequest {
 
 export type ProviderKeySource = 'config' | 'env' | 'none';
 
+/** Result of asking the official CLI whether it has a saved login. */
+export type CliLoginStatus = 'logged-in' | 'logged-out' | 'unknown';
+
 export interface ProviderKeyInfo {
   agent: AgentType;
   envVar: string;
   configured: boolean;
   source: ProviderKeySource;
   maskedKey?: string;
+  /** CLI login state, checked through the CLI itself (never by reading credential files). */
+  cliLogin?: CliLoginStatus;
 }
 
 export interface ProviderKeysResponse {
