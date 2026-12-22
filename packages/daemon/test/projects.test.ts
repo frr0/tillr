@@ -78,4 +78,37 @@ describe('projects', () => {
       await fs.rm(outsideDir, { recursive: true, force: true });
     }
   });
+
+  it('accepts any directory under home, even outside projectsRoot', async () => {
+    const home = await fs.mkdtemp(path.join(os.tmpdir(), 'shellgui-home-'));
+    try {
+      const sub = path.join(home, 'work', 'thing');
+      await fs.mkdir(sub, { recursive: true });
+      const real = await fs.realpath(sub);
+      expect(await validateProjectCwd(sub, tmpDir, undefined, undefined, home)).toBe(real);
+      expect(await validateProjectCwd(home, tmpDir, undefined, undefined, home)).toBe(await fs.realpath(home));
+      expect(await validateProjectCwd(sub, path.join(tmpDir, 'missing-root'), undefined, undefined, home)).toBe(real);
+    } finally {
+      await fs.rm(home, { recursive: true, force: true });
+    }
+  });
+
+  it('rejects paths outside home and roots, escaping symlinks, and missing dirs', async () => {
+    const home = await fs.mkdtemp(path.join(os.tmpdir(), 'shellgui-home-'));
+    const outside = await fs.mkdtemp(path.join(os.tmpdir(), 'shellgui-outside-'));
+    try {
+      await expect(validateProjectCwd(outside, tmpDir, undefined, undefined, home)).rejects.toThrow(
+        /home directory/,
+      );
+      const link = path.join(home, 'link');
+      await fs.symlink(outside, link);
+      await expect(validateProjectCwd(link, tmpDir, undefined, undefined, home)).rejects.toThrow(InvalidCwdError);
+      await expect(
+        validateProjectCwd(path.join(home, 'nope'), tmpDir, undefined, undefined, home),
+      ).rejects.toThrow(InvalidCwdError);
+    } finally {
+      await fs.rm(home, { recursive: true, force: true });
+      await fs.rm(outside, { recursive: true, force: true });
+    }
+  });
 });

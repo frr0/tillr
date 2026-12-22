@@ -1,4 +1,5 @@
 import fs from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import type { ProjectInfo } from '@shellgui/shared';
 
@@ -47,12 +48,13 @@ export async function ensureGeneralDir(generalDir: string): Promise<string> {
   return fs.realpath(generalDir);
 }
 
-/** Accepts project, General, and daemon-owned worktree directories under their configured roots. */
+/** Accepts directories under General, worktrees, projectsRoot, or the user's home directory. */
 export async function validateProjectCwd(
   cwd: string,
   projectsRoot?: string,
   generalDir?: string,
   worktreesRoot?: string,
+  homeDir?: string,
 ): Promise<string> {
   if (!cwd || !cwd.trim()) {
     throw new InvalidCwdError('cwd is required');
@@ -80,17 +82,19 @@ export async function validateProjectCwd(
     if (realWorktreesRoot && isInside(realCwd, realWorktreesRoot)) return realCwd;
   }
 
+  let realProjectsRoot: string | null = null;
   if (projectsRoot) {
-    let realRoot: string;
-    try {
-      realRoot = await fs.realpath(path.resolve(projectsRoot));
-    } catch {
-      throw new InvalidCwdError(`Projects root does not exist: ${projectsRoot}`);
-    }
-    if (!isInside(realCwd, realRoot)) {
-      throw new InvalidCwdError(`cwd must be inside projectsRoot (${realRoot})`);
-    }
+    realProjectsRoot = await fs.realpath(path.resolve(projectsRoot)).catch(() => null);
+    if (realProjectsRoot && isInside(realCwd, realProjectsRoot)) return realCwd;
   }
 
-  return realCwd;
+  const realHome = await fs.realpath(path.resolve(homeDir ?? os.homedir())).catch(() => null);
+  if (realHome && isInside(realCwd, realHome)) return realCwd;
+
+  // Legacy: with no projectsRoot configured, no confinement applies.
+  if (!projectsRoot) return realCwd;
+
+  throw new InvalidCwdError(
+    `cwd must be inside your home directory (${realHome ?? homeDir ?? os.homedir()}) or projectsRoot (${realProjectsRoot ?? projectsRoot})`,
+  );
 }

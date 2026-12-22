@@ -1352,7 +1352,10 @@ impl HelmApp {
                 .projects_root
                 .as_deref()
                 .is_some_and(|r| is_same_or_subpath(launch, r));
-            if in_general || in_root {
+            let in_home = dirs::home_dir()
+                .and_then(|h| h.to_str().map(str::to_string))
+                .is_some_and(|h| is_same_or_subpath(launch, &h));
+            if in_general || in_root || in_home {
                 return launch.clone();
             }
             if let Some(ref g) = self.general_dir {
@@ -6129,7 +6132,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn launch_outside_projects_root_falls_back_to_projects_root() {
+    async fn launch_outside_home_and_roots_falls_back_to_projects_root() {
         let cfg = crate::config::AppConfig {
             base_url: "http://127.0.0.1:7890".into(),
             auth_token: "test".into(),
@@ -6139,7 +6142,7 @@ mod tests {
         let app = HelmApp::new(
             tokio::runtime::Handle::current(),
             client,
-            "/home/francesco".into(),
+            "/srv/elsewhere".into(),
             Some("/home/francesco/Progetti".into()),
             None,
         );
@@ -6179,9 +6182,17 @@ mod tests {
     const GENERAL: &str = "/home/francesco/.local/share/shellgui/General";
 
     #[tokio::test]
-    async fn launch_outside_root_defaults_to_general() {
-        let app = general_app("/home/francesco", Some(GENERAL)).await;
+    async fn launch_outside_home_and_root_defaults_to_general() {
+        let app = general_app("/srv/elsewhere", Some(GENERAL)).await;
         assert_eq!(app.active_cwd(), GENERAL);
+    }
+
+    #[tokio::test]
+    async fn launch_under_home_outside_root_is_kept() {
+        let home = dirs::home_dir().unwrap();
+        let dir = home.join("some-folder").to_string_lossy().to_string();
+        let app = general_app(&dir, Some(GENERAL)).await;
+        assert_eq!(app.active_cwd(), dir);
     }
 
     #[tokio::test]
@@ -6201,7 +6212,7 @@ mod tests {
 
     #[tokio::test]
     async fn missing_general_dir_falls_back_to_projects_root() {
-        let app = general_app("/home/francesco", None).await;
+        let app = general_app("/srv/elsewhere", None).await;
         assert_eq!(app.active_cwd(), "/home/francesco/Progetti");
     }
 
@@ -6219,7 +6230,7 @@ mod tests {
         assert_eq!(g.len(), 1);
         assert!(g[0].is_general());
         assert!(app.project_entries("shellgui").is_empty());
-        let app = general_app("/home/francesco", None).await;
+        let app = general_app("/srv/elsewhere", None).await;
         assert_eq!(app.project_entries("").len(), 2);
     }
 
