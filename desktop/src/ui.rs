@@ -2930,6 +2930,8 @@ fn draw_question_card(
             ui.add_space(4.0);
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 4.0;
+                // Pills shrink to their label; long labels wrap at this cap.
+                ui.set_max_width(ui.available_width().min(420.0));
                 {
                     // Neutral option buttons: subtle hover, no accent on press.
                     let w = &mut ui.visuals_mut().widgets;
@@ -2945,7 +2947,7 @@ fn draw_question_card(
                         !submitting,
                         egui::Button::new(RichText::new(option).size(11.5).color(theme::TEXT_BODY))
                             .corner_radius(CornerRadius::same(theme::RADIUS_CARD))
-                            .min_size(egui::vec2(ui.available_width(), 26.0)),
+                            .min_size(egui::vec2(0.0, 26.0)),
                     );
                     if btn.hovered() && !submitting {
                         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
