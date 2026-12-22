@@ -41,6 +41,7 @@ import { HelmMark } from '../components/HelmLogo';
 import { SubagentsPanel } from '../components/SubagentsPanel';
 import { InterruptedNotice, RESUME_PROMPT } from '../components/InterruptedNotice';
 import { ApprovalCard, type ApprovalRequest } from '../components/ApprovalCard';
+import { QuestionCard, type QuestionRequest } from '../components/QuestionCard';
 import {
   VerificationCard,
   applyVerificationEvent,
@@ -279,6 +280,9 @@ export function ChatScreen({
   const pendingApprovalsRef = useRef(new Map<string, ApprovalRequest>());
   const resolvedApprovalIdsRef = useRef(new Set<string>());
   const closedApprovalIdsRef = useRef(new Set<string>());
+  const [pendingQuestions, setPendingQuestions] = useState<QuestionRequest[]>([]);
+  const pendingQuestionsRef = useRef(new Map<string, QuestionRequest>());
+  const closedQuestionIdsRef = useRef(new Set<string>());
   const summarizedApprovalIdsRef = useRef(new Set<string>());
   const [copiedChat, setCopiedChat] = useState(false);
   const [showMenu, setShowMenu] = useState(false);
@@ -416,6 +420,12 @@ export function ChatScreen({
       setRewinding(false);
     }
   };
+  const closeQuestion = (requestId: string) => {
+    closedQuestionIdsRef.current.add(requestId);
+    pendingQuestionsRef.current.delete(requestId);
+    setPendingQuestions([...pendingQuestionsRef.current.values()].sort((a, b) => a.seq - b.seq));
+  };
+
   useEffect(() => {
     if (!rewindTarget || rewinding) return;
     const closeOnEscape = (event: KeyboardEvent) => {
@@ -466,6 +476,8 @@ export function ChatScreen({
         setSubagents([]);
         pendingApprovalsRef.current.clear();
         setPendingApprovals([]);
+        pendingQuestionsRef.current.clear();
+        setPendingQuestions([]);
         runningRef.current = false;
         setRunning(false);
         setMessages((prev) => settleRunningToolCalls(prev, 'done'));
@@ -503,6 +515,10 @@ export function ChatScreen({
           return;
         }
         if (ev.type === 'mcp_request_resolved') {
+          if (pendingQuestionsRef.current.has(ev.requestId)) {
+            closeQuestion(ev.requestId);
+            return;
+          }
           const pending = pendingApprovalsRef.current.get(ev.requestId);
           if (!pending) return;
           pendingApprovalsRef.current.delete(ev.requestId);
@@ -521,7 +537,20 @@ export function ChatScreen({
           }
           return;
         }
-        if (ev.type === 'user_question') return;
+        if (ev.type === 'user_question') {
+          if (
+            !closedQuestionIdsRef.current.has(ev.requestId) &&
+            !pendingQuestionsRef.current.has(ev.requestId)
+          ) {
+            pendingQuestionsRef.current.set(ev.requestId, {
+              ...ev,
+              timestamp: seqEv.timestamp,
+              seq: seqEv.seq,
+            });
+            setPendingQuestions([...pendingQuestionsRef.current.values()].sort((a, b) => a.seq - b.seq));
+          }
+          return;
+        }
         if (ev.type === 'verification') {
           const afterMessageCount = messagesRef.current.length;
           setVerifications((previous) => applyVerificationEvent(previous, ev, seqEv.seq, afterMessageCount));
@@ -1313,6 +1342,17 @@ export function ChatScreen({
             client.resolveMcpRequest(sessionId, requestId, body)
           }
           onNotFound={closeApproval}
+        />
+      )}
+
+      {pendingQuestions[0] && (
+        <QuestionCard
+          key={pendingQuestions[0].requestId}
+          request={pendingQuestions[0]}
+          onResolve={(requestId, body: ResolveMcpRequestBody) =>
+            client.resolveMcpRequest(sessionId, requestId, body)
+          }
+          onNotFound={closeQuestion}
         />
       )}
 
