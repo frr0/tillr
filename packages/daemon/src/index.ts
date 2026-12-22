@@ -19,6 +19,7 @@ import { HelmMcpHost } from './helmMcp/host.js';
 import { createDefaultQuotaFetchers, QuotaService } from './quota.js';
 import { DelegationManager } from './delegation/delegationManager.js';
 import { SystemMonitor } from './systemMonitor.js';
+import { HandoffManager } from './handoff.js';
 import { buildServer } from './server.js';
 
 async function main() {
@@ -42,6 +43,7 @@ async function main() {
   const quotaService = new QuotaService(60_000, createDefaultQuotaFetchers((agent) => buildProviderEnv(agent, config)));
   let sessionManager: SessionManager;
   let delegationManager: DelegationManager | undefined;
+  let handoffManager: HandoffManager | undefined;
   let helmMcp: HelmMcpHost | undefined = new HelmMcpHost({
     emit: (sessionId, event) => sessionManager.emitSessionEvent(sessionId, event),
     checkpoint: (sessionId, label) => sessionManager.createCheckpoint(sessionId, label),
@@ -49,6 +51,10 @@ async function main() {
       delegationManager
         ? delegationManager.delegate(sessionId, agent, task, signal)
         : Promise.reject(new Error('Delegation is unavailable.')),
+    handoff: (sessionId, note) =>
+      handoffManager
+        ? handoffManager.recordNote(sessionId, note)
+        : Promise.reject(new Error('Handoff is unavailable.')),
     interactiveApprovals: true,
   });
   try {
@@ -95,12 +101,13 @@ async function main() {
     emit: (sessionId, event) => sessionManager.emitSessionEvent(sessionId, event),
     updateSubagent: (sessionId, id, subagent) => sessionManager.updateExternalSubagent(sessionId, id, subagent),
   });
+  handoffManager = new HandoffManager({ manager: sessionManager, getConfig: () => config });
   sessionManager.onSessionRemoved((sessionId) => delegationManager?.forgetSession(sessionId));
 
   const systemMonitor = new SystemMonitor();
   systemMonitor.start();
 
-  const server = buildServer({ config, configPath, sessionManager, systemMonitor, modelService, harnessLog, helmMcp, quotaService, delegationManager });
+  const server = buildServer({ config, configPath, sessionManager, systemMonitor, modelService, harnessLog, helmMcp, quotaService, delegationManager, handoffManager });
   await server.listen({ host: config.host, port: config.port });
 
   console.log(`Helm daemon listening on http://${config.host}:${config.port}`);

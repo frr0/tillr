@@ -39,6 +39,7 @@ export interface HelmMcpHostOptions {
   requestTimeoutMs?: number;
   interactiveApprovals?: boolean;
   checkpoint?: (sessionId: string, label?: string) => Promise<{ ref: string; seq: number }>;
+  handoff?: (sessionId: string, note: string) => Promise<{ status: 'disabled' | 'pending' | 'scheduled' }>;
   delegate?: (sessionId: string, agent: 'claude' | 'codex' | 'agy', task: string, signal: AbortSignal) => Promise<{
     delegationId: string;
     status: 'done' | 'failed' | 'cancelled';
@@ -385,6 +386,7 @@ export class HelmMcpHost {
       ...(this.opts.checkpoint
         ? { checkpoint: (label?: string) => this.opts.checkpoint!(sessionId, label) }
         : {}),
+      ...(this.opts.handoff ? { handoff: (sid: string, note: string) => this.opts.handoff!(sid, note) } : {}),
       ...(this.opts.delegate
         ? { delegate: (agent: DelegateAgent, task: string, signal: AbortSignal) => this.opts.delegate!(sessionId, agent, task, signal) }
         : {}),

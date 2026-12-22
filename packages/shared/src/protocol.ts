@@ -133,7 +133,7 @@ export interface QueuedMessage {
   id: string;
   text: string;
   images?: ImageAttachment[];
-  source?: 'user' | 'supervisor';
+  source?: 'user' | 'supervisor' | 'handoff';
   createdAt: string;
 }
 
@@ -188,7 +188,7 @@ export interface ChatMessage {
   /** Context window size of the model, when the agent reports it. */
   contextWindow?: number;
   /** Who sent a user message. 'supervisor' = automatic verification follow-up. */
-  source?: 'user' | 'supervisor';
+  source?: 'user' | 'supervisor' | 'handoff';
   createdAt: string;
 }
 
@@ -201,7 +201,7 @@ export interface TurnInterruption {
 
 export type StreamEventPayload =
   | { type: 'session_started'; sessionId: string; conversationId?: string }
-  | { type: 'user_message'; text: string; images?: ImageAttachment[]; source?: 'user' | 'supervisor' }
+  | { type: 'user_message'; text: string; images?: ImageAttachment[]; source?: 'user' | 'supervisor' | 'handoff' }
   | {
       type: 'verification';
       phase: 'running' | 'passed' | 'failed' | 'gave_up' | 'skipped';
@@ -224,6 +224,10 @@ export type StreamEventPayload =
       contextWindow?: number;
     }
   | { type: 'rewound'; seq: number; conversationRewound: boolean }
+  /** Helm suggests continuing in a fresh session (context getting large, or the agent closed its task). */
+  | { type: 'handoff_suggested'; reason: 'context' | 'agent'; contextPct?: number; note?: string }
+  | { type: 'handoff_completed'; newSessionId: string; notePath: string }
+  | { type: 'handoff_failed'; error: string }
   | { type: 'error'; message: string }
   | { type: 'status_change'; status: 'running' | 'idle' }
   /** The running turn ended without completing. Cleared by the next user_message. */
@@ -317,6 +321,35 @@ export interface CreateSessionRequest {
   supervisor?: Partial<SessionSupervisorSettings>;
   /** Native agent only: billing mode for this session. Undefined = the daemon's configured default. */
   billingMode?: NativeBillingMode;
+  /** Set when this session continues a handoff from another session. */
+  handoffFromSessionId?: string;
+}
+
+export type HandoffMode = 'off' | 'ask' | 'auto';
+
+export interface HandoffConfig {
+  mode: HandoffMode;
+  /** Context usage percentage (10-95) at which a handoff is suggested/started. */
+  thresholdPct: number;
+}
+
+export interface HandoffConfigResponse extends HandoffConfig {
+  /** Resolved Obsidian vault root where handoff notes are written. */
+  vaultPath: string;
+}
+
+export interface HandoffRequest {
+  agent?: AgentType;
+  model?: string;
+  effort?: EffortLevel;
+  billingMode?: NativeBillingMode;
+  /** Handoff note. Omitted = the pending note recorded by the agent, or the agent is asked to write one. */
+  note?: string;
+}
+
+export interface HandoffResponse {
+  sessionId: string;
+  notePath: string;
 }
 
 export interface CheckpointListItem {
@@ -365,6 +398,7 @@ export interface CreateSessionResponse {
   queuedMessages?: QueuedMessage[];
   subagents?: SubagentInfo[];
   supervisor?: SessionSupervisorSettings;
+  handoffFromSessionId?: string;
 }
 
 /** Settings that can change mid-chat; they apply from the next message. */

@@ -63,6 +63,7 @@ export interface HelmToolDeps {
   ): Promise<McpResolution>;
   checkpoint?: (label?: string) => Promise<{ ref: string; seq: number }>;
   delegate?: (agent: DelegateAgent, task: string, signal: AbortSignal) => Promise<DelegateResult>;
+  handoff?: (sessionId: string, note: string) => Promise<{ status: 'disabled' | 'pending' | 'scheduled' }>;
 }
 
 export type DelegateAgent = 'claude' | 'codex' | 'agy';
@@ -222,6 +223,23 @@ export const HELM_TOOLS: HelmToolDef[] = [
             changedFiles: result.changedFiles,
           }),
         );
+      } catch (error) {
+        return fail((error as Error).message);
+      }
+    },
+  },
+  {
+    name: 'handoff',
+    description:
+      'Hand this task off to a fresh Helm session when the current task is closed or context is getting large. Pass a ≤25-line note (goal, state, decisions, open points, next step, files touched). The user may be asked to confirm.',
+    native: true,
+    shape: { note: z.string().min(1).max(8000) },
+    async run(deps, args) {
+      if (!deps.handoff) return fail('Handoff is unavailable.');
+      try {
+        const r = await deps.handoff(deps.sessionId, args.note as string);
+        if (r.status === 'disabled') return ok('Handoff is disabled in Helm settings; continue in this session.');
+        return ok('Handoff note recorded; Helm will continue in a fresh session after this turn (the user may be asked to confirm). Finish your turn normally.');
       } catch (error) {
         return fail((error as Error).message);
       }

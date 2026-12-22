@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
-import type { AgentType, NativeBillingMode, PermissionPolicy } from '@helm/shared';
+import type { AgentType, HandoffConfig, NativeBillingMode, PermissionPolicy } from '@helm/shared';
 import { DEFAULT_PERMISSION_POLICY, NATIVE_BILLING_MODES } from '@helm/shared';
 import { isAgentType } from './agents.js';
 import { validateManagedMcp, type ManagedMcpConfig } from './managedMcp.js';
@@ -27,6 +27,19 @@ export interface DaemonConfig {
   native?: NativeConfig;
   /** Helm-managed MCP servers; when non-empty for an engine they replace the user's MCP config. */
   mcpServers?: ManagedMcpConfig;
+  /** Session handoff (continue in a fresh session with a note). Defaults to `{ mode: 'ask', thresholdPct: 60 }`. */
+  handoff?: Partial<HandoffConfig>;
+}
+
+export const DEFAULT_HANDOFF: HandoffConfig = { mode: 'ask', thresholdPct: 60 };
+
+export function normalizeHandoffConfig(raw: unknown): HandoffConfig {
+  const r = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+  const mode = r.mode === 'off' || r.mode === 'ask' || r.mode === 'auto' ? r.mode : DEFAULT_HANDOFF.mode;
+  const pct = typeof r.thresholdPct === 'number' && Number.isFinite(r.thresholdPct)
+    ? Math.min(95, Math.max(10, r.thresholdPct))
+    : DEFAULT_HANDOFF.thresholdPct;
+  return { mode, thresholdPct: pct };
 }
 
 export interface NativeConfig {
@@ -218,6 +231,7 @@ export async function loadOrCreateConfigWithStatus(
           ...(providerKeys ? { providerKeys } : {}),
           ...(native ? { native } : {}),
           ...(mcpServers.ok && mcpServers.value ? { mcpServers: mcpServers.value } : {}),
+          ...(parsed.handoff !== undefined ? { handoff: normalizeHandoffConfig(parsed.handoff) } : {}),
           permissions: readPermissions(parsed.permissions),
         },
         created: false,

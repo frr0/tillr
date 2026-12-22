@@ -84,11 +84,11 @@ describe('HelmMcpHost', () => {
     expect((await post(`Bearer ${token}`)).status).toBe(401);
   });
 
-  it('lists the four tools', async () => {
+  it('lists the tools', async () => {
     const { url, token } = c.host.registerSession('s1');
     const client = await connect(url, token);
     const tools = (await client.listTools()).tools.map((t) => t.name).sort();
-    expect(tools).toEqual(['approve', 'ask_user', 'checkpoint', 'delegate', 'request_approval']);
+    expect(tools).toEqual(['approve', 'ask_user', 'checkpoint', 'delegate', 'handoff', 'request_approval']);
     const cp = await client.callTool({ name: 'checkpoint', arguments: { label: 'manual' } });
     expect(cp.isError).toBeUndefined();
     expect(text(cp)).toContain('refs/helm/checkpoints/s1/manual');
