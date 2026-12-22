@@ -1,7 +1,7 @@
 import { describe, it, expect, vi } from 'vitest';
 import { render, screen, fireEvent, within } from '@testing-library/react';
 import { runSlash } from './slashHelpers';
-import type { ConversationSummary } from '@shellgui/shared';
+import type { ConversationSummary } from '@helm/shared';
 import { NewChatPage } from '../src/screens/NewChatPage';
 import { SessionsScreen } from '../src/screens/SessionsScreen';
 import { QUICK_COMMANDS } from '../src/slashCommands';

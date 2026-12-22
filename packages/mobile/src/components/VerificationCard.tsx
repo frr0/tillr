@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
-import type { StreamEventPayload, VerificationResult } from '@shellgui/shared';
+import type { StreamEventPayload, VerificationResult } from '@helm/shared';
 import { ChevronDown, ChevronRight, Loader2 } from 'lucide-react';
-import type { ShellGuiClient } from '../api/client';
+import type { HelmClient } from '../api/client';
 import { BottomSheet } from './BottomSheet';
 
 type VerificationEvent = Extract<StreamEventPayload, { type: 'verification' }>;
@@ -163,7 +163,7 @@ const SHELL = 'rounded-2xl border bg-[#111113] px-3.5 py-2.5 text-sm';
 interface VerificationCardProps {
   entry: VerificationEntry;
   sessionId: string;
-  client: Pick<ShellGuiClient, 'cancelSupervisor' | 'runSupervisor'>;
+  client: Pick<HelmClient, 'cancelSupervisor' | 'runSupervisor'>;
 }
 
 export function VerificationCard({ entry, sessionId, client }: VerificationCardProps) {

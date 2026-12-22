@@ -1,5 +1,5 @@
 {
-  "name": "@shellgui/shared",
+  "name": "@helm/shared",
   "version": "0.1.0",
   "type": "module",
   "main": "./dist/index.js",

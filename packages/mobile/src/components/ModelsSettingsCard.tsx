@@ -8,10 +8,10 @@ import type {
   ProviderKeyInfo,
   QuotaResponse,
   UpdateNativeConfigRequest,
-} from '@shellgui/shared';
+} from '@helm/shared';
 import { ChevronDown, ChevronRight } from 'lucide-react';
 import { AGENT_META, AGENT_ORDER, AGENT_SUBSCRIPTION } from '../agents';
-import { ShellGuiClient, type ConnectionConfig } from '../api/client';
+import { HelmClient, type ConnectionConfig } from '../api/client';
 import { AgentIcon } from './AgentIcon';
 
 interface ModelsSettingsCardProps {
@@ -178,9 +178,9 @@ export function ModelsSettingsCard({
       };
     }
 
-    let client: ShellGuiClient;
+    let client: HelmClient;
     try {
-      client = new ShellGuiClient(config);
+      client = new HelmClient(config);
     } catch {
       return () => {
         genRef.current += 1;
@@ -267,7 +267,7 @@ export function ModelsSettingsCard({
   }, [config?.host, config?.port, config?.token, refreshTick]);
 
   const refreshAgentModels = (
-    client: ShellGuiClient,
+    client: HelmClient,
     agent: AgentType,
     gen: number,
     billingMode?: NativeBillingMode,
@@ -326,9 +326,9 @@ export function ModelsSettingsCard({
     if (!config) return;
     const trimmed = keyDraft.trim();
     if (!trimmed) return;
-    let client: ShellGuiClient;
+    let client: HelmClient;
     try {
-      client = new ShellGuiClient(config);
+      client = new HelmClient(config);
     } catch (err) {
       setKeyErrors((prev) => ({ ...prev, [agent]: (err as Error).message || 'Invalid config' }));
       return;
@@ -369,9 +369,9 @@ export function ModelsSettingsCard({
 
   const removeKey = async (agent: AgentType) => {
     if (!config) return;
-    let client: ShellGuiClient;
+    let client: HelmClient;
     try {
-      client = new ShellGuiClient(config);
+      client = new HelmClient(config);
     } catch (err) {
       setKeyErrors((prev) => ({ ...prev, [agent]: (err as Error).message || 'Invalid config' }));
       return;
@@ -416,9 +416,9 @@ export function ModelsSettingsCard({
 
   const saveNativeConfig = async () => {
     if (!config || !nativeDraft) return;
-    let client: ShellGuiClient;
+    let client: HelmClient;
     try {
-      client = new ShellGuiClient(config);
+      client = new HelmClient(config);
     } catch (err) {
       setNativeError((err as Error).message || 'Invalid config');
       return;

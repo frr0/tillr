@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import type { AgentType } from '@shellgui/shared';
+import type { AgentType } from '@helm/shared';
 
 /** Facts read from a transcript that the classification needs. Cached with the summary. */
 export interface AutomationSignals {

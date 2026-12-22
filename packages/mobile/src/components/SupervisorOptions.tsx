@@ -5,7 +5,7 @@ import type {
   ProjectVerifySettings,
   SessionSupervisorSettings,
   VerifyCheck,
-} from '@shellgui/shared';
+} from '@helm/shared';
 import { ChevronDown, ChevronRight, ChevronUp, Loader2, ShieldCheck, X } from 'lucide-react';
 import { BottomSheet } from './BottomSheet';
 import { ToggleSwitch } from './ToggleSwitch';
@@ -22,7 +22,7 @@ export const MAX_COMMAND_LENGTH = 1000;
 const RETRY_OPTIONS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
 const QUOTA_OPTIONS = [5, 10, 15, 20, 30, 50];
 
-/** Project verification config API (a subset of ShellGuiClient). */
+/** Project verification config API (a subset of HelmClient). */
 export interface VerifyApi {
   getProjectVerify: (path: string) => Promise<ProjectVerifySettings>;
   putProjectVerify: (

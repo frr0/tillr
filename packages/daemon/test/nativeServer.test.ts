@@ -12,7 +12,7 @@ import { buildServer } from '../src/server.js';
 import { SessionManager } from '../src/sessions/sessionManager.js';
 
 const token = 'test-secret-token-1234';
-const ENV_KEYS = ['SHELLGUI_NATIVE_API_KEY', 'OPENAI_API_KEY'] as const;
+const ENV_KEYS = ['HELM_NATIVE_API_KEY', 'OPENAI_API_KEY'] as const;
 
 const fakeProvider = (): ModelProvider => ({
   id: 'fake',
@@ -38,7 +38,7 @@ describe('native agent over HTTP', () => {
       savedEnv[k] = process.env[k];
       delete process.env[k];
     }
-    tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'shellgui-nsrv-'));
+    tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'helm-nsrv-'));
     await fs.mkdir(path.join(tmpDir, 'projA'));
     config = {
       host: '127.0.0.1',

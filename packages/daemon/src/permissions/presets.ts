@@ -1,4 +1,4 @@
-import type { PermissionEffect, PermissionPreset, PermissionRule } from '@shellgui/shared';
+import type { PermissionEffect, PermissionPreset, PermissionRule } from '@helm/shared';
 
 export interface PresetDefinition {
   rules: PermissionRule[];

@@ -1,6 +1,6 @@
 import { agentMeta } from '../agents';
 import { useState } from 'react';
-import type { AgentQuota, AgentType, QuotaResponse } from '@shellgui/shared';
+import type { AgentQuota, AgentType, QuotaResponse } from '@helm/shared';
 import { AgentIcon } from './AgentIcon';
 import { BottomSheet } from './BottomSheet';
 

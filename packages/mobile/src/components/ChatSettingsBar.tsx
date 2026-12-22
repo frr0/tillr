@@ -8,9 +8,9 @@ import type {
   NativeBillingMode,
   SessionSupervisorSettings,
   UpdateSessionRequest,
-} from '@shellgui/shared';
+} from '@helm/shared';
 import { Check, ChevronDown, Folder } from 'lucide-react';
-import type { ShellGuiClient } from '../api/client';
+import type { HelmClient } from '../api/client';
 import { agentMeta, agentSubscription } from '../agents';
 import { NATIVE_MODELS_UNAVAILABLE, nativeBillingLabel } from '../nativeBilling';
 import { AgentIcon } from './AgentIcon';
@@ -32,7 +32,7 @@ const CHIP =
 type SettingsSheet = 'models' | 'options';
 
 interface ChatSettingsBarProps {
-  client: ShellGuiClient;
+  client: HelmClient;
   sessionId: string;
   agent: AgentType;
   /** Project name shown as an informational chip. */

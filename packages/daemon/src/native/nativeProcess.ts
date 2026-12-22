@@ -1,4 +1,4 @@
-import type { ImageAttachment, StreamEventPayload } from '@shellgui/shared';
+import type { ImageAttachment, StreamEventPayload } from '@helm/shared';
 import type { AgentProcess } from '../adapters/types.js';
 import type { HelmMcpHost } from '../helmMcp/host.js';
 import { AgentLoop, type AgentLoopOptions, type ToolExecutor } from './agentLoop.js';

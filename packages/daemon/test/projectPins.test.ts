@@ -9,7 +9,7 @@ describe('ProjectPinStore', () => {
   let file: string;
 
   beforeEach(async () => {
-    dir = await fs.mkdtemp(path.join(os.tmpdir(), 'shellgui-pins-'));
+    dir = await fs.mkdtemp(path.join(os.tmpdir(), 'helm-pins-'));
     file = path.join(dir, 'nested', 'pins.json');
   });
   afterEach(() => fs.rm(dir, { recursive: true, force: true }));

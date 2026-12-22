@@ -1,4 +1,4 @@
-import type { ConversationSummary } from '@shellgui/shared';
+import type { ConversationSummary } from '@helm/shared';
 
 type Splittable = Pick<ConversationSummary, 'id' | 'automated' | 'running' | 'runningSubagents'>;
 

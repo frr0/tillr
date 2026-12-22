@@ -1,5 +1,5 @@
 import React from 'react';
-import type { AgentType } from '@shellgui/shared';
+import type { AgentType } from '@helm/shared';
 
 interface AgentIconProps {
   agent: AgentType;

@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { ShellGuiClient, isAllowedTailscaleHost } from '../src/api/client';
+import { HelmClient, isAllowedTailscaleHost } from '../src/api/client';
 
 describe('isAllowedTailscaleHost', () => {
   it('allows localhost, Tailscale 100.64.0.0/10, and *.ts.net hosts and blocks authority injection', () => {
@@ -17,14 +17,14 @@ describe('isAllowedTailscaleHost', () => {
   });
 });
 
-describe('ShellGuiClient', () => {
+describe('HelmClient', () => {
   it('sends Bearer authorization header and parses JSON responses', async () => {
     const fetchMock = vi.fn().mockResolvedValue({
       ok: true,
       json: async () => ({ ok: true, version: '0.1.0', projectsRoot: '/home/francesco/Progetti' }),
     });
 
-    const client = new ShellGuiClient(
+    const client = new HelmClient(
       { host: '100.64.0.12', port: 7890, token: 'tok-xyz' },
       { fetchImpl: fetchMock as unknown as typeof fetch },
     );
@@ -43,7 +43,7 @@ describe('ShellGuiClient', () => {
     const fetchMock = vi.fn()
       .mockResolvedValueOnce({ ok: true, json: async () => ({ checkpoints: [{ seq: 4, createdAt: '2026-12-01' }] }) })
       .mockResolvedValueOnce({ ok: true, json: async () => ({ restoredFiles: ['src/a.ts'], conversationRewound: true, prompt: 'fix it', safetyRef: 'safety' }) });
-    const client = new ShellGuiClient(
+    const client = new HelmClient(
       { host: '100.64.0.12', port: 7890, token: 'tok-xyz' },
       { fetchImpl: fetchMock as unknown as typeof fetch },
     );
@@ -65,7 +65,7 @@ describe('ShellGuiClient', () => {
 
   it('calls the verification and supervisor endpoints', async () => {
     const fetchMock = vi.fn().mockResolvedValue({ ok: true, json: async () => ({}) });
-    const client = new ShellGuiClient(
+    const client = new HelmClient(
       { host: '100.64.0.12', port: 7890, token: 'tok-xyz' },
       { fetchImpl: fetchMock as unknown as typeof fetch },
     );
@@ -91,7 +91,7 @@ describe('ShellGuiClient', () => {
 
   it('calls the native config and billing-mode model endpoints', async () => {
     const fetchMock = vi.fn().mockResolvedValue({ ok: true, json: async () => ({}) });
-    const client = new ShellGuiClient(
+    const client = new HelmClient(
       { host: '100.64.0.12', port: 7890, token: 'tok-xyz' },
       { fetchImpl: fetchMock as unknown as typeof fetch },
     );
@@ -111,7 +111,7 @@ describe('ShellGuiClient', () => {
 
   it('posts an MCP request resolution to the session request endpoint', async () => {
     const fetchMock = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ ok: true }) });
-    const client = new ShellGuiClient(
+    const client = new HelmClient(
       { host: '100.64.0.12', port: 7890, token: 'tok-xyz' },
       { fetchImpl: fetchMock as unknown as typeof fetch },
     );
@@ -149,7 +149,7 @@ describe('ShellGuiClient', () => {
     }));
 
     const receivedSeqs: number[] = [];
-    const client = new ShellGuiClient(
+    const client = new HelmClient(
       { host: '100.64.0.12', port: 7890, token: 'tok-xyz' },
       {
         fetchImpl: fetchMock as unknown as typeof fetch,
@@ -199,7 +199,7 @@ describe('ShellGuiClient', () => {
 
     const statuses: string[] = [];
     const onSessionLost = vi.fn();
-    const client = new ShellGuiClient(
+    const client = new HelmClient(
       { host: '100.64.0.12', port: 7890, token: 'tok-xyz' },
       {
         fetchImpl: fetchMock as unknown as typeof fetch,

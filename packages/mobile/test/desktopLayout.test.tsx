@@ -87,7 +87,7 @@ describe('Desktop-style NewChatPage & ChatsDrawer', () => {
       onOpenSettings: () => {},
       onStartChat,
     };
-    const generalDir = '/home/francesco/.local/share/shellgui/General';
+    const generalDir = '/home/francesco/.local/share/helm/General';
     const { rerender } = render(<NewChatPage {...props} projects={[]} />);
     rerender(<NewChatPage {...props} projects={projects} generalDir={generalDir} />);
 

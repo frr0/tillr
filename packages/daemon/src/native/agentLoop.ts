@@ -1,4 +1,4 @@
-import type { StreamEventPayload } from '@shellgui/shared';
+import type { StreamEventPayload } from '@helm/shared';
 import {
   ModelProviderError,
   type ChatMessage,

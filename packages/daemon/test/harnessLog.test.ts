@@ -2,14 +2,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import type { AgentType } from '@shellgui/shared';
+import type { AgentType } from '@helm/shared';
 import { HarnessEventLog } from '../src/harnessLog.js';
 
 describe('HarnessEventLog', () => {
   let dir: string;
   let log: HarnessEventLog;
   beforeEach(async () => {
-    dir = await fs.mkdtemp(path.join(os.tmpdir(), 'shellgui-hlog-'));
+    dir = await fs.mkdtemp(path.join(os.tmpdir(), 'helm-hlog-'));
     log = new HarnessEventLog(dir);
   });
   afterEach(async () => {
@@ -155,7 +155,7 @@ describe('HarnessEventLog image blobs', () => {
   let dir: string;
   let log: HarnessEventLog;
   beforeEach(async () => {
-    dir = await fs.mkdtemp(path.join(os.tmpdir(), 'shellgui-hblob-'));
+    dir = await fs.mkdtemp(path.join(os.tmpdir(), 'helm-hblob-'));
     log = new HarnessEventLog(dir);
   });
   afterEach(async () => {

@@ -18,7 +18,7 @@ import type {
   ExtensionItem,
   ExtensionsResponse,
   ToggleExtensionRequest,
-} from '@shellgui/shared';
+} from '@helm/shared';
 
 const execFileAsync = promisify(execFile);
 
@@ -495,7 +495,7 @@ export function writeSessionMcpOverride(
     if (Object.keys(outServers).length === 0) return null;
   }
 
-  const dir = path.join(os.tmpdir(), 'shellgui-mcp');
+  const dir = path.join(os.tmpdir(), 'helm-mcp');
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   const hash = crypto
     .createHash('sha256')

@@ -1,4 +1,4 @@
-import type { AgentType } from '@shellgui/shared';
+import type { AgentType } from '@helm/shared';
 
 export interface QuickCommand {
   id: string;

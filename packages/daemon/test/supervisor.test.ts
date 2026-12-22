@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { StreamEventPayload } from '@shellgui/shared';
+import type { StreamEventPayload } from '@helm/shared';
 import type { SessionEventContext, SessionManager } from '../src/sessions/sessionManager.js';
 import { runVerificationCommand, Supervisor, SupervisorConflictError, type CheckRunner } from '../src/supervisor.js';
 import { VerifyStore } from '../src/verifyStore.js';
@@ -26,7 +26,7 @@ class FakeManager {
 }
 
 async function setup(runCheck: CheckRunner, maxRetries = 3, agent: SessionEventContext['agent'] = 'opencode', watchdogMs?: number) {
-  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'shellgui-supervisor-'));
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'helm-supervisor-'));
   const manager = new FakeManager();
   manager.context = { ...manager.context, cwd: root, agent };
   const store = new VerifyStore(path.join(root, 'verify.json'));
@@ -128,7 +128,7 @@ describe('Supervisor', () => {
       expect(limited.manager.events).toContainEqual(expect.objectContaining({ type: 'verification', phase: 'gave_up', reason: 'max_retries' }));
     } finally { limited.supervisor.dispose(); await fs.rm(limited.root, { recursive: true, force: true }); }
 
-    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'shellgui-quota-'));
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'helm-quota-'));
     const manager = new FakeManager();
     manager.context = { ...manager.context, cwd: root, agent: 'claude' };
     const store = new VerifyStore(path.join(root, 'verify.json'));
@@ -171,7 +171,7 @@ describe('Supervisor', () => {
   });
 
   it('kills the whole verification process group when cancelled', async () => {
-    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'shellgui-kill-'));
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'helm-kill-'));
     const pidFile = path.join(root, 'child.pid');
     const controller = new AbortController();
     try {

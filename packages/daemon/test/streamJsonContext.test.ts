@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import type { StreamEventPayload } from '@shellgui/shared';
+import type { StreamEventPayload } from '@helm/shared';
 import {
   claudeContextTokens,
   claudeContextWindow,
@@ -35,7 +35,7 @@ describe('claude context helpers', () => {
 describe('claude stream-json context tokens', () => {
   let dir: string;
   beforeEach(async () => {
-    dir = await fs.mkdtemp(path.join(os.tmpdir(), 'shellgui-ctx-'));
+    dir = await fs.mkdtemp(path.join(os.tmpdir(), 'helm-ctx-'));
   });
   afterEach(() => fs.rm(dir, { recursive: true, force: true }));
 

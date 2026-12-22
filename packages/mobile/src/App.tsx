@@ -15,8 +15,8 @@ import type {
   TurnInterruption,
   QuotaResponse,
   SessionSupervisorSettings,
-} from '@shellgui/shared';
-import { ShellGuiClient, type ConnectionConfig } from './api/client';
+} from '@helm/shared';
+import { HelmClient, type ConnectionConfig } from './api/client';
 import { loadConnectionConfig, saveConnectionConfig } from './store/connectionStore';
 import { SetupScreen } from './screens/SetupScreen';
 import { NewChatPage } from './screens/NewChatPage';
@@ -65,7 +65,7 @@ interface ActiveChat {
 
 export function App() {
   const [config, setConfig] = useState<ConnectionConfig | null>(null);
-  const [client, setClient] = useState<ShellGuiClient | null>(null);
+  const [client, setClient] = useState<HelmClient | null>(null);
   const [showSetup, setShowSetup] = useState(true);
   const [conversations, setConversations] = useState<ConversationSummary[]>([]);
   const [projects, setProjects] = useState<ProjectInfo[]>([]);
@@ -90,7 +90,7 @@ export function App() {
       if (saved) {
         setConfig(saved);
         try {
-          setClient(new ShellGuiClient(saved));
+          setClient(new HelmClient(saved));
           setShowSetup(false);
         } catch {
           setShowSetup(true);
@@ -99,7 +99,7 @@ export function App() {
     });
   }, []);
 
-  const refreshQuota = useCallback(async (c: ShellGuiClient, force = false) => {
+  const refreshQuota = useCallback(async (c: HelmClient, force = false) => {
     try {
       setQuota(await c.getQuota(force));
     } catch {
@@ -108,7 +108,7 @@ export function App() {
   }, []);
 
   const refreshData = useCallback(
-    async (c: ShellGuiClient, forceQuota = false) => {
+    async (c: HelmClient, forceQuota = false) => {
       setLoading(true);
       try {
         const [convs, projs, health] = await Promise.all([
@@ -209,7 +209,7 @@ export function App() {
   }, []);
 
   const openChatFromNotification = useCallback(
-    async (c: ShellGuiClient, target: NotificationTapTarget) => {
+    async (c: HelmClient, target: NotificationTapTarget) => {
       const seq = ++tapRequestSeqRef.current;
       setShowDrawer(false);
       setShowSetup(false);
@@ -355,7 +355,7 @@ export function App() {
 
   const handleConnected = async (nextConfig: ConnectionConfig) => {
     await saveConnectionConfig(nextConfig);
-    const nextClient = new ShellGuiClient(nextConfig);
+    const nextClient = new HelmClient(nextConfig);
     setConfig(nextConfig);
     setClient(nextClient);
     setShowSetup(false);

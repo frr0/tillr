@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { PermissionPolicy, PermissionRule } from '@shellgui/shared';
+import type { PermissionPolicy, PermissionRule } from '@helm/shared';
 import {
   evaluate,
   normalizeClaudeCall,

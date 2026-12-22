@@ -1,11 +1,11 @@
 import fs from 'node:fs/promises';
-import os from 'node:os';
 import path from 'node:path';
+import { helmConfigDir } from './legacy.js';
 
 const MAX_ENTRIES = 500;
 
 export function defaultChromeChatsPath(): string {
-  return path.join(os.homedir(), '.config', 'shellgui', 'chrome-chats.json');
+  return path.join(helmConfigDir(), 'chrome-chats.json');
 }
 
 /** Claude conversation ids that have Chrome on, so the setting survives a daemon restart. */

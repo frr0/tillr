@@ -45,7 +45,7 @@ fn maybe_detach_from_terminal(foreground: bool) -> Result<bool> {
 }
 
 fn main() -> Result<()> {
-    let args = CliArgs::parse();
+    let args = CliArgs::parse().with_legacy_env();
     let cfg = load_config(&args)?;
     if maybe_detach_from_terminal(args.foreground)? {
         return Ok(());

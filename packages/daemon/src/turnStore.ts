@@ -1,13 +1,13 @@
 import fs from 'node:fs/promises';
-import os from 'node:os';
 import path from 'node:path';
-import type { AgentType, TurnInterruption } from '@shellgui/shared';
+import { helmConfigDir } from './legacy.js';
+import type { AgentType, TurnInterruption } from '@helm/shared';
 import { AGENT_TYPES } from './agents.js';
 
 const MAX_ENTRIES = 200;
 
 export function defaultTurnStorePath(): string {
-  return path.join(os.homedir(), '.config', 'shellgui', 'turn-state.json');
+  return path.join(helmConfigDir(), 'turn-state.json');
 }
 
 export interface TurnRecord {

@@ -1,4 +1,4 @@
-import { formatPairingUri } from '@shellgui/shared';
+import { formatPairingUri } from '@helm/shared';
 import { defaultGeneralDir, loadOrCreateConfigWithStatus } from './config.js';
 import { ensureGeneralDir } from './projects.js';
 import { AgyAdapter } from './adapters/agyAdapter.js';
@@ -100,7 +100,7 @@ async function main() {
   const server = buildServer({ config, configPath, sessionManager, systemMonitor, modelService, harnessLog, helmMcp, quotaService, delegationManager });
   await server.listen({ host: config.host, port: config.port });
 
-  console.log(`ShellGUI daemon listening on http://${config.host}:${config.port}`);
+  console.log(`Helm daemon listening on http://${config.host}:${config.port}`);
   console.log(`Projects root: ${config.projectsRoot}`);
   if (created || process.argv.includes('--show-pairing')) {
     const pairingUri = formatPairingUri({
@@ -125,6 +125,6 @@ async function main() {
 }
 
 main().catch((err) => {
-  console.error('Failed to start ShellGUI daemon:', err);
+  console.error('Failed to start Helm daemon:', err);
   process.exit(1);
 });

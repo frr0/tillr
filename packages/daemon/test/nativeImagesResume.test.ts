@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { HarnessEvent, ImageAttachment, StreamEventPayload } from '@shellgui/shared';
+import type { HarnessEvent, ImageAttachment, StreamEventPayload } from '@helm/shared';
 import { historyFromLog } from '../src/native/historyFromLog.js';
 import {
   MAX_IMAGES_PER_MESSAGE,
@@ -222,7 +222,7 @@ describe('native resume end-to-end', () => {
     expect(events[0]).toMatchObject({ type: 'session_started', conversationId: 'conv-1' });
     const msgs = provider.requests[0].messages;
     expect(msgs.map((m) => (m as { content: unknown }).content)).toEqual([
-      expect.stringContaining('ShellGUI'),
+      expect.stringContaining('Helm'),
       'remember 42',
       'noted',
       'what number?',

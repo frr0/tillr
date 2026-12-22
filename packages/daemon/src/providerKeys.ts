@@ -3,7 +3,7 @@ import type {
   CliLoginStatus,
   ProviderKeyInfo,
   ProviderKeysResponse,
-} from '@shellgui/shared';
+} from '@helm/shared';
 import { AGENT_TYPES } from './agents.js';
 import type { DaemonConfig } from './config.js';
 
@@ -12,7 +12,7 @@ export const PROVIDER_KEY_ENV_VARS: Record<AgentType, string> = {
   claude: 'ANTHROPIC_API_KEY',
   opencode: 'OPENCODE_API_KEY',
   codex: 'OPENAI_API_KEY',
-  native: 'SHELLGUI_NATIVE_API_KEY',
+  native: 'HELM_NATIVE_API_KEY',
 };
 
 const CONTROL_CHAR_RE = /[\r\n\0]/;
@@ -73,7 +73,7 @@ export function getProviderKeysResponse(
         ...loginField,
       };
     }
-    const fromEnv = baseEnv[envVar]?.trim();
+    const fromEnv = (baseEnv[envVar] ?? (envVar.startsWith('HELM_') ? baseEnv[`SHELLGUI_${envVar.slice(5)}`] : undefined))?.trim();
     if (fromEnv) {
       return {
         agent,

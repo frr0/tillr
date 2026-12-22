@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import type { FastifyInstance } from 'fastify';
 import { execFileSync } from 'node:child_process';
-import type { StreamEventPayload } from '@shellgui/shared';
+import type { StreamEventPayload } from '@helm/shared';
 import type { AgentAdapter, AgentProcess } from '../src/adapters/types.js';
 import { ProjectPinStore } from '../src/projectPins.js';
 import { VerifyStore } from '../src/verifyStore.js';
@@ -50,7 +50,7 @@ describe('daemon HTTP/WS server', () => {
   const token = 'test-secret-token-1234';
 
   beforeEach(async () => {
-    tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'shellgui-srv-'));
+    tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'helm-srv-'));
     await fs.mkdir(path.join(tmpDir, 'projA'));
     const adapter = new EchoAdapter();
     worktreesRoot = path.join(tmpDir, 'worktrees');

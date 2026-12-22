@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import type { AgentType, ModelsResponse } from '@shellgui/shared';
+import type { AgentType, ModelsResponse } from '@helm/shared';
 import { Check, ChevronRight } from 'lucide-react';
 import { BottomSheet } from './BottomSheet';
 import { AgentIcon } from './AgentIcon';

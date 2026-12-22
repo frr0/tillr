@@ -43,7 +43,7 @@ import type {
   UpdateEnergySettingsRequest,
   SessionSettingsResponse,
   UpdateSessionRequest,
-} from '@shellgui/shared';
+} from '@helm/shared';
 
 export interface TerminalHandlers {
   onData: (bytes: Uint8Array) => void;
@@ -103,7 +103,7 @@ function formatHostForUrl(host: string): string {
   return h;
 }
 
-export class ShellGuiClient {
+export class HelmClient {
   private readonly fetchImpl: typeof fetch;
   private readonly wsFactory: (url: string) => WebSocket;
   private readonly reconnectDelayMs: number;

@@ -2,7 +2,7 @@ import { execFile, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import type { AgentType, ImageAttachment, QuestionOption, StreamEventPayload } from '@shellgui/shared';
+import type { AgentType, ImageAttachment, QuestionOption, StreamEventPayload } from '@helm/shared';
 import { NdjsonLineSplitter } from './ndjsonLineSplitter.js';
 import type { AgentProcess } from './types.js';
 import { SubagentTracker } from './subagentTracker.js';
@@ -587,7 +587,7 @@ export function spawnStreamJsonProcess(
   };
 
   const saveImagesToTmp = (images: ImageAttachment[]): string[] => {
-    const dir = path.join(os.homedir(), '.cache', 'shellgui', 'uploads');
+    const dir = path.join(os.homedir(), '.cache', 'helm', 'uploads');
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
     pruneOldUploads(dir);
     return images.map((img, idx) => {

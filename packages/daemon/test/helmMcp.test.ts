@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
-import type { StreamEventPayload } from '@shellgui/shared';
+import type { StreamEventPayload } from '@helm/shared';
 import { approvalPreview } from '../src/helmMcp/tools.js';
 import { HelmMcpHost } from '../src/helmMcp/host.js';
 import { helmMcpConfigPath, writeHelmMcpConfig } from '../src/helmMcp/config.js';
@@ -508,7 +508,7 @@ describe('REST /api/sessions/:id/mcp-requests/:requestId', () => {
   const headers = { authorization: `Bearer ${token}` };
 
   beforeEach(async () => {
-    tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'shellgui-helm-'));
+    tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'helm-'));
     host = new HelmMcpHost({ emit: () => {} });
     app = buildServer({
       config: { host: '127.0.0.1', port: 0, authToken: token, projectsRoot: tmp },

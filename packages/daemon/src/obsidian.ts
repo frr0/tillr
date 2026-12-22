@@ -2,7 +2,7 @@ import { constants as fsConstants } from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import type { OpenObsidianRequest, OpenObsidianResponse } from '@shellgui/shared';
+import type { OpenObsidianRequest, OpenObsidianResponse } from '@helm/shared';
 import type { DaemonConfig } from './config.js';
 
 export class ObsidianValidationError extends Error {
@@ -156,7 +156,7 @@ export async function resolveObsidianVault(
   }
 
   throw new ObsidianVaultNotFoundError(
-    'No Obsidian vault found. Set SHELLGUI_OBSIDIAN_VAULT or configure a vault in Obsidian.',
+    'No Obsidian vault found. Set HELM_OBSIDIAN_VAULT or configure a vault in Obsidian.',
   );
 }
 

@@ -20,7 +20,7 @@ import type {
   SessionSettingsResponse,
   StreamEventPayload,
   UpdateSessionRequest,
-} from '@shellgui/shared';
+} from '@helm/shared';
 import type { AgentAdapter, AgentProcess } from '../adapters/types.js';
 import type { ChromeChatStore } from '../chromeChats.js';
 import type { HelmChatRegistry } from '../helmChats.js';
@@ -32,7 +32,7 @@ import type { DaemonConfig } from '../config.js';
 import { CheckpointStore, createSessionWorktree, defaultWorktreesRoot, MAX_CHECKPOINT_LABEL_LENGTH } from '../checkpoints.js';
 import { validateImages as validateNativeImages } from '../native/nativeImages.js';
 import { findClaudeResumeMessageId } from '../history/claudeHistory.js';
-import { DEFAULT_PERMISSION_POLICY, type PermissionPolicy } from '@shellgui/shared';
+import { DEFAULT_PERMISSION_POLICY, type PermissionPolicy } from '@helm/shared';
 
 const MAX_PENDING_LOG_EVENTS = 5000;
 

@@ -6,8 +6,8 @@ import type { AddressInfo } from 'node:net';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
-import type { PermissionPolicy, StreamEventPayload } from '@shellgui/shared';
-import { DEFAULT_PERMISSION_POLICY } from '@shellgui/shared';
+import type { PermissionPolicy, StreamEventPayload } from '@helm/shared';
+import { DEFAULT_PERMISSION_POLICY } from '@helm/shared';
 import { normalizeClaudeCall, evaluate, SessionGrants } from '../permissions/index.js';
 import { PendingRequestRegistry, type McpResolution } from './requestRegistry.js';
 import { removeHelmMcpConfig } from './config.js';
@@ -336,7 +336,7 @@ export class HelmMcpHost {
       }
       answers[q.question] = r.answer ?? '';
     }
-    reply('allow', 'Answered via ShellGUI', { ...input, answers });
+    reply('allow', 'Answered via Helm', { ...input, answers });
   }
 
   private async ask(

@@ -1,7 +1,7 @@
 import React from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, render, screen, waitFor } from '@testing-library/react';
-import type { NotificationItem } from '@shellgui/shared';
+import type { NotificationItem } from '@helm/shared';
 
 const mocks = vi.hoisted(() => {
   const localAddListener = vi.fn();
@@ -107,7 +107,7 @@ vi.mock('../src/store/connectionStore', () => ({
 }));
 
 vi.mock('../src/api/client', () => ({
-  ShellGuiClient: vi.fn(() => mocks.clientMethods),
+  HelmClient: vi.fn(() => mocks.clientMethods),
 }));
 
 vi.mock('../src/screens/ChatScreen', () => ({

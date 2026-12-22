@@ -1,7 +1,7 @@
 import { App as CapacitorApp } from '@capacitor/app';
 import { Capacitor, registerPlugin } from '@capacitor/core';
 import { LocalNotifications } from '@capacitor/local-notifications';
-import type { AgentType, NotificationItem } from '@shellgui/shared';
+import type { AgentType, NotificationItem } from '@helm/shared';
 
 import { AGENT_ORDER } from './agents';
 

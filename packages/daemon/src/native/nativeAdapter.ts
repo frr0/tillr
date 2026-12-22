@@ -1,9 +1,10 @@
-import type { NativeBillingMode } from '@shellgui/shared';
+import type { NativeBillingMode } from '@helm/shared';
 import type { AgentAdapter, AgentProcess, SpawnOptions } from '../adapters/types.js';
 import type { DaemonConfig } from '../config.js';
 import type { HelmMcpHost } from '../helmMcp/host.js';
 import type { HarnessEventLog } from '../harnessLog.js';
 import type { ModelProvider } from './modelProvider.js';
+import { helmEnv } from '../legacy.js';
 import { historyFromLog } from './historyFromLog.js';
 import { NativeAgentProcess, helmToolExecutor } from './nativeProcess.js';
 import { compositeToolExecutor, fsShellToolExecutor } from './permissionGate.js';
@@ -33,7 +34,7 @@ type NativeSource = Pick<DaemonConfig, 'native' | 'providerKeys'>;
 
 /**
  * Resolves provider settings for one session. `api-key` needs a key from config (`providerKeys.native`)
- * or the environment (SHELLGUI_NATIVE_API_KEY, then OPENAI_API_KEY); `local` never sends a key.
+ * or the environment (HELM_NATIVE_API_KEY, then OPENAI_API_KEY); `local` never sends a key.
  * CLI OAuth credentials are deliberately never read.
  */
 export function resolveNativeConfig(
@@ -53,11 +54,11 @@ export function resolveNativeConfig(
   }
   const apiKey =
     source.providerKeys?.native?.trim() ||
-    env.SHELLGUI_NATIVE_API_KEY?.trim() ||
+    helmEnv('NATIVE_API_KEY', env)?.trim() ||
     env.OPENAI_API_KEY?.trim();
   if (!apiKey) {
     throw new NativeConfigError(
-      'Native agent (api-key mode) has no API key. Set one in Settings, or export SHELLGUI_NATIVE_API_KEY (or OPENAI_API_KEY); alternatively use local billing mode.',
+      'Native agent (api-key mode) has no API key. Set one in Settings, or export HELM_NATIVE_API_KEY (or OPENAI_API_KEY); alternatively use local billing mode.',
     );
   }
   return {
@@ -69,7 +70,7 @@ export function resolveNativeConfig(
 }
 
 export const NATIVE_SYSTEM_PROMPT =
-  'You are a coding agent running inside ShellGUI. Use the provided helm tools to inspect and change the workspace, and keep answers concise.';
+  'You are a coding agent running inside Helm. Use the provided helm tools to inspect and change the workspace, and keep answers concise.';
 
 export type NativeProviderFactory = (resolved: ResolvedNativeConfig) => ModelProvider;
 

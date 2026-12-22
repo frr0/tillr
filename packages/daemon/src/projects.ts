@@ -1,7 +1,7 @@
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import type { ProjectInfo } from '@shellgui/shared';
+import type { ProjectInfo } from '@helm/shared';
 
 export class InvalidCwdError extends Error {
   constructor(message: string) {

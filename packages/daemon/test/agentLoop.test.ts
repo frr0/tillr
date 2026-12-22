@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { StreamEventPayload } from '@shellgui/shared';
+import type { StreamEventPayload } from '@helm/shared';
 import { AgentLoop, type ToolExecutor } from '../src/native/agentLoop.js';
 import { NativeAgentProcess, helmToolExecutor } from '../src/native/nativeProcess.js';
 import {

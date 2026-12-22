@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
-import type { StreamEventPayload, ToolCallBlock } from '@shellgui/shared';
-import type { ShellGuiClient } from '../api/client';
+import type { StreamEventPayload, ToolCallBlock } from '@helm/shared';
+import type { HelmClient } from '../api/client';
 import { BottomSheet } from './BottomSheet';
 
 type DelegationEvent = Extract<
@@ -109,7 +109,7 @@ const SHELL = 'rounded-2xl border bg-[#111113] px-3.5 py-2.5 text-sm';
 const BUTTON = 'rounded-full border border-white/[0.1] px-3 py-1 text-xs text-zinc-100 hover:bg-white/[0.06] disabled:opacity-50';
 
 type DelegationClient = Pick<
-  ShellGuiClient,
+  HelmClient,
   'cancelDelegation' | 'getDelegationLog' | 'getDelegationDiff' | 'discardDelegation'
 >;
 

@@ -1,4 +1,4 @@
-import type { EffortLevel, ModelOption } from '@shellgui/shared';
+import type { EffortLevel, ModelOption } from '@helm/shared';
 
 const DEFAULT_EFFORTS: EffortLevel[] = ['low', 'medium', 'high'];
 

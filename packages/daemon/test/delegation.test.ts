@@ -3,9 +3,9 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import type { StreamEventPayload } from '@shellgui/shared';
+import type { StreamEventPayload } from '@helm/shared';
 import type { AgentAdapter, AgentProcess } from '../src/adapters/types.js';
-import type { PermissionPolicy } from '@shellgui/shared';
+import type { PermissionPolicy } from '@helm/shared';
 import { AgyAdapter } from '../src/adapters/agyAdapter.js';
 import { HelmMcpHost } from '../src/helmMcp/host.js';
 import { DelegationManager } from '../src/delegation/delegationManager.js';
@@ -48,7 +48,7 @@ const waitFor = async <T>(read: () => T | undefined): Promise<T> => {
 };
 
 async function makeRepo(): Promise<{ dir: string; root: string }> {
-  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'shellgui-delegate-'));
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'helm-delegate-'));
   const root = path.join(dir, 'repo');
   await fs.mkdir(root);
   execFileSync('git', ['init', '-q'], { cwd: root });

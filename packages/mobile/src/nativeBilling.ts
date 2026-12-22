@@ -4,7 +4,7 @@ import type {
   NativeBillingMode,
   NativeConfigInfo,
   ProviderKeysResponse,
-} from '@shellgui/shared';
+} from '@helm/shared';
 
 export const NATIVE_NO_KEY_WARNING = 'No API key — add it in Settings › Models';
 export const NATIVE_MODELS_UNAVAILABLE =

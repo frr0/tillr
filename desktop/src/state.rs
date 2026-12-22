@@ -971,7 +971,7 @@ impl HelmApp {
             projects_root,
             general_dir: None,
             launch_cwd,
-            status_text: "Connecting to shellgui-daemon...".to_string(),
+            status_text: "Connecting to helm-daemon...".to_string(),
             should_quit: false,
             focus: Focus::Chat,
             pending_key: None,
@@ -5961,7 +5961,7 @@ mod tests {
             ConversationSummary {
                 id: "c1".into(),
                 agent: AgentType::Agy,
-                title: "ShellGUI desktop".into(),
+                title: "Helm desktop".into(),
                 cwd: "/home/francesco/Progetti/shellgui".into(),
                 updated_at: "2026-12-15T09:00:00Z".into(),
                 running: false,
@@ -6357,7 +6357,7 @@ mod tests {
         app
     }
 
-    const GENERAL: &str = "/home/francesco/.local/share/shellgui/General";
+    const GENERAL: &str = "/home/francesco/.local/share/helm/General";
 
     #[tokio::test]
     async fn launch_outside_home_and_root_defaults_to_general() {

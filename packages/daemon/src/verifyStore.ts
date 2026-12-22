@@ -1,10 +1,10 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import os from 'node:os';
-import type { ProjectVerifySettings, VerifyCheck, VerifySuggestion } from '@shellgui/shared';
+import { helmConfigDir } from './legacy.js';
+import type { ProjectVerifySettings, VerifyCheck, VerifySuggestion } from '@helm/shared';
 
 export function defaultVerifyStorePath(): string {
-  return path.join(os.homedir(), '.config', 'shellgui', 'verify.json');
+  return path.join(helmConfigDir(), 'verify.json');
 }
 
 interface PersistedVerifySettings {

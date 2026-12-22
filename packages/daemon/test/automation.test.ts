@@ -3,7 +3,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import type { StreamEventPayload } from '@shellgui/shared';
+import type { StreamEventPayload } from '@helm/shared';
 import type { AgentAdapter, AgentProcess, SpawnOptions } from '../src/adapters/types.js';
 import { HelmChatRegistry } from '../src/helmChats.js';
 import { SessionManager } from '../src/sessions/sessionManager.js';
@@ -121,7 +121,7 @@ describe('HelmChatRegistry', () => {
   let dir: string;
   let file: string;
   beforeEach(async () => {
-    dir = await fs.mkdtemp(path.join(os.tmpdir(), 'shellgui-helm-'));
+    dir = await fs.mkdtemp(path.join(os.tmpdir(), 'helm-'));
     file = path.join(dir, 'nested', 'helm-chats.json');
   });
   afterEach(() => fs.rm(dir, { recursive: true, force: true }));
@@ -202,7 +202,7 @@ describe('SessionManager registers Helm chats', () => {
   }
 
   it('does not register a resumed chat on open, only once a message is sent', async () => {
-    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'shellgui-helm-sm-'));
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'helm-sm-'));
     try {
       const reg = new HelmChatRegistry(path.join(dir, 'helm.json'));
       const adapter = new Adapter();
@@ -226,7 +226,7 @@ describe('SessionManager registers Helm chats', () => {
   });
 
   it('registers learned and forked ids', async () => {
-    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'shellgui-helm-sm-'));
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'helm-sm-'));
     try {
       const reg = new HelmChatRegistry(path.join(dir, 'helm.json'));
       const adapter = new Adapter();
@@ -250,7 +250,7 @@ describe('SessionManager registers Helm chats', () => {
 describe('readAgyParentIds', () => {
   let dir: string;
   beforeEach(async () => {
-    dir = await fs.mkdtemp(path.join(os.tmpdir(), 'shellgui-agydb-'));
+    dir = await fs.mkdtemp(path.join(os.tmpdir(), 'helm-agydb-'));
   });
   afterEach(() => fs.rm(dir, { recursive: true, force: true }));
 
@@ -325,7 +325,7 @@ describe('listAllConversations automation flag', () => {
   }
 
   beforeEach(async () => {
-    tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'shellgui-auto-'));
+    tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'helm-auto-'));
     brainDir = path.join(tmp, 'brain');
     claudeDir = path.join(tmp, 'claude');
     await agy('agy-user', 'Fix the bug');

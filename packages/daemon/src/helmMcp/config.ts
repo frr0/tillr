@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 export function helmMcpConfigPath(sessionId: string): string {
-  return path.join(os.tmpdir(), 'shellgui-mcp', `helm-${sessionId}.json`);
+  return path.join(os.tmpdir(), 'helm-mcp', `helm-${sessionId}.json`);
 }
 
 /** Writes the per-session Claude `--mcp-config` file (0600, it contains the bearer token). */

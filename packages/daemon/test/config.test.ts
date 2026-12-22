@@ -3,7 +3,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { loadOrCreateConfig, readPermissions } from '../src/config.js';
-import { DEFAULT_PERMISSION_POLICY } from '@shellgui/shared';
+import { DEFAULT_PERMISSION_POLICY } from '@helm/shared';
 
 describe('readPermissions', () => {
   it('accepts valid policies and warns without exposing malformed values', () => {
@@ -25,7 +25,7 @@ describe('loadOrCreateConfig', () => {
   let tmpDir: string;
 
   beforeEach(async () => {
-    tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'shellgui-cfg-'));
+    tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'helm-cfg-'));
   });
 
   afterEach(async () => {

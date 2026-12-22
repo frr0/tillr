@@ -3,8 +3,8 @@ import { describe, it, expect, vi } from 'vitest';
 import { render, screen, fireEvent, waitFor, within, renderHook, act } from '@testing-library/react';
 import { runSlash } from './slashHelpers';
 import { useNativeBilling } from '../src/nativeBilling';
-import type { ProviderKeysResponse } from '@shellgui/shared';
-import type { ShellGuiClient } from '../src/api/client';
+import type { ProviderKeysResponse } from '@helm/shared';
+import type { HelmClient } from '../src/api/client';
 import { NewChatPage } from '../src/screens/NewChatPage';
 import { NewChatSheet } from '../src/components/NewChatSheet';
 import { ChatSettingsBar } from '../src/components/ChatSettingsBar';
@@ -18,7 +18,7 @@ const keys = (configured: boolean): ProviderKeysResponse => ({
   keys: [
     {
       agent: 'native',
-      envVar: 'SHELLGUI_NATIVE_API_KEY',
+      envVar: 'HELM_NATIVE_API_KEY',
       configured,
       source: configured ? 'config' : 'none',
     },
@@ -246,7 +246,7 @@ describe('native agent UI', () => {
     let request: { sheet: 'models' | 'options'; seq: number } | null = null;
     const { rerender } = render(
       <ChatSettingsBar
-        client={{ listModels, updateSession: vi.fn() } as unknown as ShellGuiClient}
+        client={{ listModels, updateSession: vi.fn() } as unknown as HelmClient}
         sessionId="s1"
         agent="native"
         initialChrome={false}
@@ -269,7 +269,7 @@ describe('native agent UI', () => {
     request = { sheet: 'options', seq: 1 };
     rerender(
       <ChatSettingsBar
-        client={{ listModels, updateSession: vi.fn() } as unknown as ShellGuiClient}
+        client={{ listModels, updateSession: vi.fn() } as unknown as HelmClient}
         sessionId="s1"
         agent="native"
         initialChrome={false}
@@ -291,7 +291,7 @@ describe('native agent UI', () => {
     const listModels = vi.fn().mockRejectedValue(new Error('boom 500'));
     render(
       <ChatSettingsBar
-        client={{ listModels, updateSession: vi.fn() } as unknown as ShellGuiClient}
+        client={{ listModels, updateSession: vi.fn() } as unknown as HelmClient}
         sessionId="s1"
         agent="native"
         initialChrome={false}

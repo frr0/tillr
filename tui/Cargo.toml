@@ -2,7 +2,7 @@
 name = "lazyhelm"
 version = "0.1.0"
 edition = "2024"
-description = "LazyHelm — Terminal UI client for shellgui-daemon"
+description = "LazyHelm — Terminal UI client for the Helm daemon"
 
 [[bin]]
 name = "lazyhelm"

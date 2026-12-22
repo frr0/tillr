@@ -6,7 +6,7 @@ import type {
   ImageAttachment,
   PermissionPolicy,
   StreamEventPayload,
-} from '@shellgui/shared';
+} from '@helm/shared';
 
 export interface SpawnOptions {
   cwd: string;

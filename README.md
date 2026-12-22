@@ -1,4 +1,4 @@
-# ShellGUI
+# Helm
 
 Mobile Android APK + Linux PC daemon to control `agy`, `claude` and `opencode` AI coding agents over Tailscale with a Claude-app-style chat interface.
 
@@ -7,22 +7,24 @@ Mobile Android APK + Linux PC daemon to control `agy`, `claude` and `opencode` A
 ```bash
 npm install
 npm run build
-npm --workspace=@shellgui/daemon run start
+npm --workspace=@helm/daemon run start
 ```
 
-On first run, the daemon creates `~/.config/shellgui/config.json` with a random 64-char Bearer token, binds to your Tailscale IPv4 (`tailscale ip -4`), and prints a pairing URI:
+On first run, the daemon creates `~/.config/helm/config.json` with a random 64-char Bearer token, binds to your Tailscale IPv4 (`tailscale ip -4`), and prints a pairing URI:
 
 ```text
-Pairing URI: shellgui://100.x.y.z:7890?token=...
+Pairing URI: helm://100.x.y.z:7890?token=...
 ```
 
 To run persistently in the background with `systemd --user`:
 
 ```bash
-cp packages/daemon/systemd/shellgui-daemon.service ~/.config/systemd/user/
+cp packages/daemon/systemd/helm-daemon.service ~/.config/systemd/user/
 systemctl --user daemon-reload
-systemctl --user enable --now shellgui-daemon
+systemctl --user enable --now helm-daemon
 ```
+
+**Migrating from `shellgui-daemon.service`:** disable the old unit first (`systemctl --user disable --now shellgui-daemon`), then install and enable `helm-daemon` as above. The daemon moves `~/.config/shellgui` and `~/.local/share/shellgui` to `~/.config/helm` and `~/.local/share/helm` automatically on first start. Legacy `SHELLGUI_*` environment variables and `shellgui://` pairing URIs are still accepted.
 
 ## 2. Build & Install the Android APK
 
@@ -52,12 +54,12 @@ adb install -r packages/mobile/android/app/build/outputs/apk/debug/app-debug.apk
 ## 3. Pair & Use
 
 1. Ensure Tailscale is connected on both PC and phone.
-2. Open **ShellGUI** on your phone and paste the `shellgui://...` pairing URI printed by the daemon.
+2. Open **Helm** on your phone and paste the `helm://...` pairing URI printed by the daemon.
 3. Tap **Test & Connect**, then tap **New Chat** to launch `agy` (`--sandbox --dangerously-skip-permissions`) or `claude` (`auto` / `bypassPermissions` / `plan`) in any project under `/home/francesco/Progetti`.
 
 ### OpenCode
 
-OpenCode chats need `opencode` installed (`~/.opencode/bin/opencode`, or set `SHELLGUI_OPENCODE_BIN`) and signed in with `opencode auth login`. Only OpenCode (`opencode/*`) and GitHub Copilot (`github-copilot/*`) models are offered; other providers are hidden because they may bill per token. Tool permissions are auto-approved.
+OpenCode chats need `opencode` installed (`~/.opencode/bin/opencode`, or set `HELM_OPENCODE_BIN`) and signed in with `opencode auth login`. Only OpenCode (`opencode/*`) and GitHub Copilot (`github-copilot/*`) models are offered; other providers are hidden because they may bill per token. Tool permissions are auto-approved.
 
 ### Claude token usage
 
@@ -68,15 +70,15 @@ Claude chats start without the claude.ai account connectors (Notion, Calendar, .
 
 ## 4. Authentication, Billing & Provider Terms
 
-ShellGUI is a control plane, not a model client: it never calls the Anthropic, OpenAI or Google model APIs itself. Each chat runs the **official CLI** (`claude`, `codex`, `agy`, `opencode`) as a local subprocess, and that CLI signs in and talks to its provider.
+Helm is a control plane, not a model client: it never calls the Anthropic, OpenAI or Google model APIs itself. Each chat runs the **official CLI** (`claude`, `codex`, `agy`, `opencode`) as a local subprocess, and that CLI signs in and talks to its provider.
 
-- **No credential handling.** ShellGUI does not read, copy, proxy or redistribute OAuth tokens or session cookies from any CLI. Sign in to each CLI yourself, on your own machine (`claude`, `codex login`, `agy`, `opencode auth login`). The settings screen only asks each CLI for its own login status (`claude auth status`, `codex login status`, `agy login --status`, `opencode auth list`); it never reads credential files.
-- **Optional API keys (BYOK).** You can save a provider API key per agent (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`, `OPENCODE_API_KEY`). The key is stored in `~/.config/shellgui/config.json` (written with mode `0600`, and an existing file is re-tightened to `0600` on load) and only passed to that agent's CLI as an environment variable. With a key set, usage is billed per token to your provider account. With no key, the CLI keeps using its own login / subscription.
-- **Subscriptions.** Whether a consumer plan (Claude Pro/Max, ChatGPT Plus/Pro, Google AI Pro/Ultra) covers a session is decided by the provider for its own CLI, not by ShellGUI. These rules change often. Check them before you rely on a plan, especially for headless or automated use (`claude -p`, scheduled automations):
+- **No credential handling.** Helm does not read, copy, proxy or redistribute OAuth tokens or session cookies from any CLI. Sign in to each CLI yourself, on your own machine (`claude`, `codex login`, `agy`, `opencode auth login`). The settings screen only asks each CLI for its own login status (`claude auth status`, `codex login status`, `agy login --status`, `opencode auth list`); it never reads credential files.
+- **Optional API keys (BYOK).** You can save a provider API key per agent (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`, `OPENCODE_API_KEY`). The key is stored in `~/.config/helm/config.json` (written with mode `0600`, and an existing file is re-tightened to `0600` on load) and only passed to that agent's CLI as an environment variable. With a key set, usage is billed per token to your provider account. With no key, the CLI keeps using its own login / subscription.
+- **Subscriptions.** Whether a consumer plan (Claude Pro/Max, ChatGPT Plus/Pro, Google AI Pro/Ultra) covers a session is decided by the provider for its own CLI, not by Helm. These rules change often. Check them before you rely on a plan, especially for headless or automated use (`claude -p`, scheduled automations):
   - Anthropic: [Consumer Terms](https://www.anthropic.com/legal/consumer-terms) and [using the Agent SDK / `claude -p` with your Claude plan](https://support.claude.com/en/articles/15036540-use-the-claude-agent-sdk-with-your-claude-plan)
-  - Google: [Google AI Ultra in eligible coding agents](https://blog.google/innovation-and-ai/technology/developers-tools/google-ai-ultra-eligible-coding-agents/) and the [Antigravity Terms](https://antigravity.google/terms). These terms allow running the unmodified Antigravity harness through its supported interfaces (a third-party UI via the Agent Client Protocol, headless mode, MCP servers, hooks, plugins). They forbid using Antigravity OAuth tokens outside the official runtime and repurposing the harness as a raw model proxy. ShellGUI drives agy through `agy acp` (when the `helm` MCP server is injected) or `agy --print`, and agy keeps its own sign-in.
+  - Google: [Google AI Ultra in eligible coding agents](https://blog.google/innovation-and-ai/technology/developers-tools/google-ai-ultra-eligible-coding-agents/) and the [Antigravity Terms](https://antigravity.google/terms). These terms allow running the unmodified Antigravity harness through its supported interfaces (a third-party UI via the Agent Client Protocol, headless mode, MCP servers, hooks, plugins). They forbid using Antigravity OAuth tokens outside the official runtime and repurposing the harness as a raw model proxy. Helm drives agy through `agy acp` (when the `helm` MCP server is injected) or `agy --print`, and agy keeps its own sign-in.
   - OpenAI: [Codex](https://developers.openai.com/codex) and ChatGPT plan documentation
 - **Permission modes are your responsibility.** Modes such as `bypassPermissions`, `--dangerously-skip-permissions` and OpenCode's auto-approved tools let agents edit files and run commands without asking. Use them only in projects you trust.
-- **Rate limits stay in force.** The quota views (`/quota`) only read what the CLIs report. ShellGUI does not bypass, pool or share provider limits across accounts.
+- **Rate limits stay in force.** The quota views (`/quota`) only read what the CLIs report. Helm does not bypass, pool or share provider limits across accounts.
 
-ShellGUI is an independent project and is not affiliated with or endorsed by Anthropic, OpenAI or Google.
+Helm is an independent project and is not affiliated with or endorsed by Anthropic, OpenAI or Google.

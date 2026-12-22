@@ -2,7 +2,7 @@ import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
 import type { ChildProcess, SpawnOptions as NodeSpawnOptions } from 'node:child_process';
 import { describe, expect, it, vi } from 'vitest';
-import type { StreamEventPayload } from '@shellgui/shared';
+import type { StreamEventPayload } from '@helm/shared';
 import { AgyAdapter } from '../src/adapters/agyAdapter.js';
 import type { SpawnOptions } from '../src/adapters/types.js';
 import { evaluate } from '../src/permissions/engine.js';

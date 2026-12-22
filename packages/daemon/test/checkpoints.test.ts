@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { CheckpointStore } from '../src/checkpoints.js';
 import type { AgentAdapter, AgentProcess, SpawnOptions } from '../src/adapters/types.js';
-import type { StreamEventPayload } from '@shellgui/shared';
+import type { StreamEventPayload } from '@helm/shared';
 import { SessionManager } from '../src/sessions/sessionManager.js';
 import { HarnessEventLog } from '../src/harnessLog.js';
 
@@ -23,7 +23,7 @@ describe('CheckpointStore', () => {
   let store: CheckpointStore;
 
   beforeEach(async () => {
-    root = await fs.mkdtemp(path.join(os.tmpdir(), 'shellgui-checkpoints-'));
+    root = await fs.mkdtemp(path.join(os.tmpdir(), 'helm-checkpoints-'));
     cwd = path.join(root, 'repo');
     await fs.mkdir(cwd);
     await git(cwd, 'init', '-q');

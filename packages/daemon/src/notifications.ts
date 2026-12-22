@@ -6,7 +6,7 @@ import type {
   NotificationItem,
   NotificationKind,
   NotificationStreamEvent,
-} from '@shellgui/shared';
+} from '@helm/shared';
 
 export interface CreateNotificationInput {
   sessionId: string;

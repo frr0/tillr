@@ -3,7 +3,8 @@ import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import type { ImageAttachment, StreamEventPayload } from '@shellgui/shared';
+import type { ImageAttachment, StreamEventPayload } from '@helm/shared';
+import { helmEnv } from '../legacy.js';
 import { NdjsonLineSplitter } from './ndjsonLineSplitter.js';
 import { prepareOpencodeSession, wantsRestrictions } from './opencodePermissions.js';
 import type { AgentAdapter, AgentProcess, SpawnOptions } from './types.js';
@@ -13,7 +14,7 @@ export const OPENCODE_FALLBACK_MODEL = 'opencode/deepseek-v4.1-flash-free';
 
 /** The binary is not on the daemon's PATH: env override, then the default install dir, then PATH. */
 export function resolveOpencodeBinary(): string {
-  const fromEnv = process.env.SHELLGUI_OPENCODE_BIN?.trim();
+  const fromEnv = helmEnv('OPENCODE_BIN')?.trim();
   if (fromEnv) return fromEnv;
   const installed = path.join(os.homedir(), '.opencode', 'bin', 'opencode');
   return fs.existsSync(installed) ? installed : 'opencode';
@@ -100,7 +101,7 @@ function waitForOpencodeServer(proc: ChildProcess, signal?: AbortSignal): Promis
 }
 
 function saveImagesToTmp(images: ImageAttachment[]): { dir: string; paths: string[] } {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'shellgui-opencode-'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'helm-opencode-'));
   const paths = images.map((img, idx) => {
     const ext = img.mimeType.includes('png') ? '.png' : img.mimeType.includes('webp') ? '.webp' : '.jpg';
     const base = img.name.replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 40) || `image_${idx}`;

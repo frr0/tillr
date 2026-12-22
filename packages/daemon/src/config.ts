@@ -2,11 +2,11 @@ import crypto from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
-import os from 'node:os';
 import path from 'node:path';
-import type { AgentType, NativeBillingMode, PermissionPolicy } from '@shellgui/shared';
-import { DEFAULT_PERMISSION_POLICY, NATIVE_BILLING_MODES } from '@shellgui/shared';
+import type { AgentType, NativeBillingMode, PermissionPolicy } from '@helm/shared';
+import { DEFAULT_PERMISSION_POLICY, NATIVE_BILLING_MODES } from '@helm/shared';
 import { isAgentType } from './agents.js';
+import { helmConfigDir, helmDataDir, helmEnv, remapLegacyDataPath } from './legacy.js';
 
 export interface DaemonConfig {
   host: string;
@@ -22,7 +22,7 @@ export interface DaemonConfig {
   /** Optional per-provider API keys injected into spawned agent processes. */
   providerKeys?: Partial<Record<AgentType, string>>;
   permissions?: PermissionPolicy;
-  /** Native agent loop settings. The API key lives in `providerKeys.native` (or SHELLGUI_NATIVE_API_KEY / OPENAI_API_KEY). */
+  /** Native agent loop settings. The API key lives in `providerKeys.native` (or HELM_NATIVE_API_KEY / OPENAI_API_KEY). */
   native?: NativeConfig;
 }
 
@@ -57,12 +57,12 @@ export function defaultDetectTailscaleIp(): string | null {
 }
 
 export function defaultConfigPath(): string {
-  return path.join(os.homedir(), '.config', 'shellgui', 'config.json');
+  return path.join(helmConfigDir(), 'config.json');
 }
 
 /** The basename doubles as the label clients derive from a cwd, hence the capital letter. */
 export function defaultGeneralDir(): string {
-  return path.join(os.homedir(), '.local', 'share', 'shellgui', 'General');
+  return path.join(helmDataDir(), 'General');
 }
 
 export interface LoadConfigResult {
@@ -75,11 +75,11 @@ function readObsidianConfigOverrides(
   parsed?: Partial<DaemonConfig>,
 ): Pick<DaemonConfig, 'obsidianVaultPath' | 'obsidianVaultName'> {
   const obsidianVaultPath =
-    process.env.SHELLGUI_OBSIDIAN_VAULT?.trim() ||
+    helmEnv('OBSIDIAN_VAULT')?.trim() ||
     (typeof parsed?.obsidianVaultPath === 'string' ? parsed.obsidianVaultPath.trim() : '') ||
     undefined;
   const obsidianVaultName =
-    process.env.SHELLGUI_OBSIDIAN_VAULT_NAME?.trim() ||
+    helmEnv('OBSIDIAN_VAULT_NAME')?.trim() ||
     (typeof parsed?.obsidianVaultName === 'string' ? parsed.obsidianVaultName.trim() : '') ||
     undefined;
   return {
@@ -205,7 +205,7 @@ export async function loadOrCreateConfigWithStatus(
           authToken: parsed.authToken,
           projectsRoot: parsed.projectsRoot,
           ...(typeof parsed.generalDir === 'string' && parsed.generalDir.trim()
-            ? { generalDir: parsed.generalDir }
+            ? { generalDir: remapLegacyDataPath(parsed.generalDir) }
             : {}),
           ...readObsidianConfigOverrides(parsed),
           ...(providerKeys ? { providerKeys } : {}),
@@ -222,10 +222,10 @@ export async function loadOrCreateConfigWithStatus(
 
   const detectedIp = detect();
   const config: DaemonConfig = {
-    host: process.env.SHELLGUI_HOST ?? detectedIp ?? '127.0.0.1',
-    port: process.env.SHELLGUI_PORT ? Number(process.env.SHELLGUI_PORT) : 7890,
+    host: helmEnv('HOST') ?? detectedIp ?? '127.0.0.1',
+    port: helmEnv('PORT') ? Number(helmEnv('PORT')) : 7890,
     authToken: crypto.randomBytes(32).toString('hex'),
-    projectsRoot: process.env.SHELLGUI_PROJECTS_ROOT ?? '/home/francesco/Progetti',
+    projectsRoot: helmEnv('PROJECTS_ROOT') ?? '/home/francesco/Progetti',
     ...readObsidianConfigOverrides(),
   };
 

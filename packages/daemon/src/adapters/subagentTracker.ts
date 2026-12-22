@@ -1,4 +1,4 @@
-import type { SubagentInfo } from '@shellgui/shared';
+import type { SubagentInfo } from '@helm/shared';
 
 /** Minimum gap between two activity-only updates. */
 export const SUBAGENT_ACTIVITY_THROTTLE_MS = 1000;
