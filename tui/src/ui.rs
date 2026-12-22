@@ -231,15 +231,17 @@ fn render_tool_item(
     ];
     let used = text_width(&spans) + 2;
     let budget = tool_preview_budget(width, used);
+    let mut preview_cut = false;
     if budget >= 6
         && let Some(preview) = summarize_tool_input(&tool.input, budget)
     {
+        preview_cut = preview.ends_with('…');
         spans.push(Span::styled(
             format!("  {preview}"),
             Style::default().fg(theme::TEXT_DIM),
         ));
     }
-    if collapsible && !expanded {
+    if collapsible && !expanded && !preview_cut {
         spans.push(Span::styled(" …", Style::default().fg(theme::TEXT_DIM)));
     }
     push_item_line(lines, selected_line, spans, selected, width);
@@ -921,14 +923,14 @@ fn status_left(info: &StatusInfo, show: StatusShow) -> Vec<Span<'static>> {
     if show.quota
         && let Some((five_h, weekly)) = info.quota
     {
-        spans.push(sep());
+        push_sep(&mut spans);
         spans.push(Span::styled("5h ", dim));
         spans.push(pct(five_h));
         spans.push(Span::styled(" · wk ", dim));
         spans.push(pct(weekly));
     }
     if info.unread > 0 {
-        spans.push(sep());
+        push_sep(&mut spans);
         spans.push(Span::styled(
             format!("✉ {}", info.unread),
             Style::default()
@@ -2478,6 +2480,18 @@ mod tests {
     }
 
     #[test]
+    fn statusline_running_without_folder_has_no_leading_separator() {
+        let mut info = status(true);
+        info.folder = String::new();
+        info.unread = 2;
+        let r = render_line(build_statusline(&info, 120), 120);
+        assert!(r.starts_with(" 5h 42%"), "{r:?}");
+        info.quota = None;
+        let r = render_line(build_statusline(&info, 120), 120);
+        assert!(r.starts_with(" ✉ 2"), "{r:?}");
+    }
+
+    #[test]
     fn statusline_shows_queued_count_at_80_and_160_cols() {
         let mut idle = status(false);
         idle.queued = 2;
@@ -2861,7 +2875,8 @@ mod tests {
             .find(|t| t.contains("✗ Bash"))
             .expect("bash row");
         assert!(bash.chars().count() <= 60, "too long: {bash:?}");
-        assert!(bash.contains('…'));
+        assert!(bash.trim_end().ends_with('…'), "{bash:?}");
+        assert!(!bash.contains("… …"), "double ellipsis: {bash:?}");
     }
 
     #[test]
