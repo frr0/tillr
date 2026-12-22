@@ -10792,9 +10792,9 @@ fn draw_subscription_detail(
                                         can_save,
                                         egui::Button::new(
                                             RichText::new(if key_saving {
-                                                "Salvataggio..."
+                                                "Saving..."
                                             } else {
-                                                "Salva"
+                                                "Save"
                                             })
                                             .size(10.5)
                                             .strong(),
@@ -10809,7 +10809,7 @@ fn draw_subscription_detail(
                                 if ui
                                     .add_enabled(
                                         !key_saving,
-                                        egui::Button::new(RichText::new("Annulla").size(10.5)),
+                                        egui::Button::new(RichText::new("Cancel").size(10.5)),
                                     )
                                     .clicked()
                                 {
@@ -10835,24 +10835,24 @@ fn draw_subscription_detail(
                                 _ if agent == AgentType::Native => {
                                     ("API key / Local".to_string(), theme::TEXT_DIM)
                                 }
-                                _ => ("Abbonamento / CLI".to_string(), theme::TEXT_DIM),
+                                _ => ("Subscription / CLI".to_string(), theme::TEXT_DIM),
                             };
                             ui.label(RichText::new(status_text).size(10.5).color(status_color));
                             let hint = match info.source.as_str() {
                                 "config" | "env" => {
-                                    "Con una API key l'utilizzo è fatturato a consumo."
+                                    "With an API key, usage is billed pay-as-you-go."
                                 }
                                 _ if agent == AgentType::Native => {
-                                    "Senza API key salva una key o passa a Local."
+                                    "Without an API key the native loop will not start: save a key or switch to Local."
                                 }
                                 _ => match info.cli_login.as_deref() {
                                     Some("logged-in") => {
-                                        "Senza API key usa il login della CLI: abbonamento connesso."
+                                        "Without an API key, uses the CLI login: subscription connected."
                                     }
                                     Some("logged-out") => {
-                                        "Senza API key usa il login della CLI: non connessa, accedi dalla CLI."
+                                        "Without an API key, uses the CLI login: not connected, sign in from the CLI."
                                     }
-                                    _ => "Senza API key usa il login / abbonamento della CLI.",
+                                    _ => "Without an API key, uses the CLI login / subscription.",
                                 },
                             };
                             ui.label(RichText::new(hint).size(9.5).color(theme::TEXT_DIM));
@@ -10860,9 +10860,9 @@ fn draw_subscription_detail(
                             ui.horizontal(|ui| {
                                 ui.spacing_mut().item_spacing.x = 6.0;
                                 let edit_label = if info.configured {
-                                    "Modifica"
+                                    "Edit"
                                 } else {
-                                    "Aggiungi API key"
+                                    "Add API key"
                                 };
                                 if ui
                                     .add_enabled(
@@ -10879,9 +10879,9 @@ fn draw_subscription_detail(
                                             !key_saving,
                                             egui::Button::new(
                                                 RichText::new(if key_saving {
-                                                    "Rimozione..."
+                                                    "Removing..."
                                                 } else {
-                                                    "Rimuovi"
+                                                    "Remove"
                                                 })
                                                 .size(10.5)
                                                 .color(theme::RED),
@@ -10902,14 +10902,14 @@ fn draw_subscription_detail(
                         } else {
                             ui.horizontal(|ui| {
                                 let unknown_hint = if agent == AgentType::Native {
-                                    "Senza API key salva una key o passa a Local."
+                                    "Without an API key the native loop will not start: save a key or switch to Local."
                                 } else {
-                                    "Senza API key usa il login / abbonamento della CLI."
+                                    "Without an API key, uses the CLI login / subscription."
                                 };
                                 let unknown_status = if agent == AgentType::Native {
                                     "API key / Local"
                                 } else {
-                                    "Abbonamento / CLI"
+                                    "Subscription / CLI"
                                 };
                                 ui.vertical(|ui| {
                                     ui.label(
@@ -10927,7 +10927,7 @@ fn draw_subscription_detail(
                                     .add_enabled(
                                         !key_saving,
                                         egui::Button::new(
-                                            RichText::new("Aggiungi API key").size(10.5),
+                                            RichText::new("Add API key").size(10.5),
                                         ),
                                     )
                                     .clicked()

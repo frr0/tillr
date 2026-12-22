@@ -29,7 +29,7 @@ export interface ChatsDrawerProps {
 }
 
 function projectNameFromCwd(cwd: string): string {
-  if (!cwd) return 'Progetti';
+  if (!cwd) return 'Projects';
   const parts = cwd.split('/').filter(Boolean);
   return parts[parts.length - 1] ?? cwd;
 }

@@ -309,7 +309,7 @@ describe('SetupScreen', () => {
         'Env: sk-ant-…9999',
       );
       expect(within(claudeCard).getByTestId('provider-key-hint-claude')).toHaveTextContent(
-        'fatturato a consumo',
+        'billed pay-as-you-go',
       );
     });
     fireEvent.click(screen.getByRole('button', { name: 'Back to subscriptions' }));
@@ -318,10 +318,10 @@ describe('SetupScreen', () => {
     const codexCard = screen.getByTestId('provider-card-codex');
     await waitFor(() => {
       expect(within(codexCard).getByTestId('provider-key-status-codex')).toHaveTextContent(
-        'Abbonamento / CLI',
+        'Subscription / CLI',
       );
       expect(within(codexCard).getByTestId('provider-key-hint-codex')).toHaveTextContent(
-        'login / abbonamento della CLI',
+        'CLI login / subscription',
       );
       expect(codexCard).toHaveTextContent('OPENAI_API_KEY');
     });
@@ -349,7 +349,7 @@ describe('SetupScreen', () => {
 
     await waitFor(() => {
       expect(within(codexCard).getByTestId('provider-key-status-codex')).toHaveTextContent(
-        'Abbonamento / CLI',
+        'Subscription / CLI',
       );
     });
 
@@ -378,14 +378,14 @@ describe('SetupScreen', () => {
     await waitFor(() => {
       expect(
         within(screen.getByTestId('provider-card-codex')).getByTestId('provider-key-hint-codex'),
-      ).toHaveTextContent('abbonamento connesso');
+      ).toHaveTextContent('subscription connected');
     });
     fireEvent.click(screen.getByRole('button', { name: 'Back to subscriptions' }));
     fireEvent.click(screen.getByTestId('provider-row-agy'));
     await waitFor(() => {
       expect(
         within(screen.getByTestId('provider-card-agy')).getByTestId('provider-key-hint-agy'),
-      ).toHaveTextContent('non connessa, accedi dalla CLI');
+      ).toHaveTextContent('not connected, sign in from the CLI');
     });
   });
 

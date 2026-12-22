@@ -521,17 +521,17 @@ export function ModelsSettingsCard({
               ? `Env: ${keyInfo?.maskedKey ?? '••••'}`
               : isNative
                 ? 'API key / Local'
-                : 'Abbonamento / CLI';
+                : 'Subscription / CLI';
         const keyHintText =
           source === 'config' || source === 'env'
-            ? 'Con API key l’utilizzo è fatturato a consumo.'
+            ? 'With an API key, usage is billed pay-as-you-go.'
             : isNative
-              ? 'Senza API key il loop nativo non parte: salva una key o passa a Local.'
+              ? 'Without an API key the native loop will not start: save a key or switch to Local.'
               : keyInfo?.cliLogin === 'logged-in'
-                ? 'Senza API key usa il login della CLI: abbonamento connesso.'
+                ? 'Without an API key, uses the CLI login: subscription connected.'
                 : keyInfo?.cliLogin === 'logged-out'
-                  ? 'Senza API key usa il login della CLI: non connessa, accedi dalla CLI.'
-                  : 'Senza API key usa il login / abbonamento della CLI.';
+                  ? 'Without an API key, uses the CLI login: not connected, sign in from the CLI.'
+                  : 'Without an API key, uses the CLI login / subscription.';
 
         return (
           <div

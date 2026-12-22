@@ -180,7 +180,7 @@ export function SetupScreen({ initialConfig, onConnected, onClose }: SetupScreen
                 <HelmWordmark />
               </h1>
               <span className="text-xs font-medium text-zinc-500 uppercase tracking-wider">
-                Impostazioni
+                Settings
               </span>
             </div>
           )}
