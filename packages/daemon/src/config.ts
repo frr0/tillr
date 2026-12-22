@@ -202,6 +202,9 @@ export async function loadOrCreateConfigWithStatus(
       const providerKeys = readProviderKeys(parsed.providerKeys);
       const native = readNativeConfig(parsed.native);
       const mcpServers = validateManagedMcp(parsed.mcpServers);
+      if (parsed.mcpServers !== undefined && !mcpServers.ok) {
+        console.warn(`[helm] Ignoring invalid mcpServers config: ${mcpServers.error}`);
+      }
       return {
         config: {
           host: parsed.host,

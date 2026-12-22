@@ -83,7 +83,8 @@ export class ClaudeAdapter implements AgentAdapter {
     if (opts.helmMcp) {
       // Injected regardless of safeMode/enabledMcps; keep Claude on Helm's approval tool.
       args.push('--mcp-config', helmMcpConfigPath(opts.helmMcp.sessionId));
-      args.push('--allowedTools', 'mcp__helm', ...Object.entries(managed ?? {}).filter(([, s]) => s.autoAllow).map(([id]) => `mcp__${id}__*`));
+      args.push('--allowedTools', 'mcp__helm');
+      // autoAllow is enforced by the Helm policy via mcp__helm__approve, so Helm deny rules still win.
       args.push('--permission-prompt-tool', 'mcp__helm__approve');
     }
     return args;

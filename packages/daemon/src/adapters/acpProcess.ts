@@ -302,7 +302,7 @@ export function spawnAcpProcess(
 
   const mcpServers = opts.helmMcp
     ? [
-        ...Object.entries(opts.managedMcp ?? {}).map(([id, server]) => toAcpMcpEntry(id, server)),
+        ...Object.entries(opts.safeMode ? {} : opts.managedMcp ?? {}).map(([id, server]) => toAcpMcpEntry(id, server)),
         {
           type: 'http',
           name: 'helm',

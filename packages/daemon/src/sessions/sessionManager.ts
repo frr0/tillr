@@ -858,7 +858,7 @@ export class SessionManager {
   ): { permissionMode?: ClaudePermissionMode; safeMode: boolean; permissionPolicy: PermissionPolicy } | null {
     const session = this.sessions.get(sessionId);
     if (!session) return null;
-    return { ...this.effectivePermissions({ agent: forAgent, permissionMode: session.permissionMode }), safeMode: session.safeMode };
+    return { ...this.effectivePermissions({ agent: forAgent, permissionMode: session.permissionMode }, false), safeMode: session.safeMode };
   }
 
   /**
@@ -875,15 +875,23 @@ export class SessionManager {
       }
       return undefined;
     }
-    return resolveManagedMcp(config, session.agent, session.enabledMcps);
+    // A selection naming no managed server (legacy chats) is treated as no filter.
+    const all = resolveManagedMcp(config, session.agent);
+    const selected = session.enabledMcps?.some((id) => id in all) ? session.enabledMcps : undefined;
+    return resolveManagedMcp(config, session.agent, selected);
   }
 
   /** The single place computing the policy and permission mode a session's agent runs with. */
   private effectivePermissions(
     session: Pick<ManagedSession, 'agent' | 'permissionMode'> & { enabledMcps?: string[] },
+    includeManagedRules = true,
   ): { permissionPolicy: PermissionPolicy; permissionMode: ClaudePermissionMode | undefined } {
     const configuredPolicy = this.permissions ?? DEFAULT_PERMISSION_POLICY;
-    const allowRules = autoAllowRules(this.managedMcpFor(session) ?? {});
+    // autoAllow is claude-only: agy ACP tool calls do not normalize to `mcp__<server>__<tool>`, and
+    // delegated sessions (includeManagedRules=false) never get the managed servers injected.
+    const allowRules = includeManagedRules && session.agent === 'claude'
+      ? autoAllowRules(this.managedMcpFor(session) ?? {})
+      : [];
     const permissionPolicy: PermissionPolicy = {
       ...configuredPolicy,
       ...(allowRules.length > 0 ? { rules: [...(configuredPolicy.rules ?? []), ...allowRules] } : {}),

@@ -31,6 +31,28 @@ export const MANAGED_MCP_ENGINES: readonly AgentType[] = ['claude', 'agy'];
 export const REDACTED = '********';
 
 const ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
+
+/** Masks URL userinfo and query values (they can carry tokens). */
+export function maskUrl(raw: string): string {
+  try {
+    const url = new URL(raw);
+    if (url.username) url.username = REDACTED;
+    if (url.password) url.password = REDACTED;
+    for (const key of [...url.searchParams.keys()]) url.searchParams.set(key, REDACTED);
+    return url.toString();
+  } catch {
+    return raw;
+  }
+}
+
+function urlHasPlaceholder(raw: string): boolean {
+  try {
+    const url = new URL(raw);
+    return url.username === REDACTED || url.password === REDACTED || [...url.searchParams.values()].includes(REDACTED);
+  } catch {
+    return false;
+  }
+}
 const BAD_TEXT_RE = /[\r\n\0]/;
 
 /** Effective set for an engine, optionally filtered by the per-chat `enabledMcps` selection. */
@@ -74,6 +96,10 @@ export function toAcpMcpEntry(id: string, server: ManagedMcpServer): Record<stri
     : { name: id, command: server.command, args: server.args ?? [], env: pairs(server.env) };
 }
 
+/**
+ * Note: stdio `args` are returned unmasked, so secrets belong in `env` (stdio) or `headers` (http),
+ * never in args or URLs. URL userinfo/query values are still masked as a safety net.
+ */
 export function redactManagedMcp(config: ManagedMcpConfig | undefined): ManagedMcpConfig {
   const redactServers = (servers: ManagedMcpServers): ManagedMcpServers =>
     Object.fromEntries(
@@ -83,7 +109,7 @@ export function redactManagedMcp(config: ManagedMcpConfig | undefined): ManagedM
         return [
           id,
           server.type === 'http'
-            ? { ...server, ...(server.headers ? { headers: mask(server.headers) } : {}) }
+            ? { ...server, url: maskUrl(server.url), ...(server.headers ? { headers: mask(server.headers) } : {}) }
             : { ...server, ...(server.env ? { env: mask(server.env) } : {}) },
         ];
       }),
@@ -116,7 +142,7 @@ function validateServers(value: unknown, label: string, previous: ManagedMcpServ
   if (!value || typeof value !== 'object' || Array.isArray(value)) return { ok: false, error: `${label} must be an object` };
   const out: ManagedMcpServers = {};
   for (const [id, raw] of Object.entries(value)) {
-    if (!ID_RE.test(id) || id === 'helm') return { ok: false, error: `${label}: invalid server id` };
+    if (!ID_RE.test(id) || id === 'helm' || id.includes('__')) return { ok: false, error: `${label}: invalid server id` };
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return { ok: false, error: `${label}.${id} must be an object` };
     const entry = raw as Record<string, unknown>;
     if (entry.autoAllow !== undefined && typeof entry.autoAllow !== 'boolean') {
@@ -125,8 +151,17 @@ function validateServers(value: unknown, label: string, previous: ManagedMcpServ
     const autoAllow = entry.autoAllow === true ? { autoAllow: true } : {};
     const prev = previous?.[id];
     // Redacted placeholders keep the stored secret for that key.
-    const restore = (record: Record<string, string> | undefined, stored?: Record<string, string>) =>
-      record && Object.fromEntries(Object.entries(record).map(([k, v]) => [k, v === REDACTED && stored?.[k] !== undefined ? stored[k]! : v]));
+    const restore = (record: Record<string, string> | undefined, stored?: Record<string, string>) => {
+      if (!record) return { value: undefined };
+      const out: Record<string, string> = {};
+      for (const [k, v] of Object.entries(record)) {
+        if (v === REDACTED) {
+          if (stored?.[k] === undefined) return { error: `${label}.${id}: "${k}" has no stored value to keep` };
+          out[k] = stored[k]!;
+        } else out[k] = v;
+      }
+      return { value: out };
+    };
     if (entry.type === 'http') {
       if (typeof entry.url !== 'string') return { ok: false, error: `${label}.${id}.url is required` };
       let url: URL;
@@ -136,7 +171,11 @@ function validateServers(value: unknown, label: string, previous: ManagedMcpServ
       if (!headers.ok) return headers;
       const stored = prev?.type === 'http' ? prev.headers : undefined;
       const resolved = restore(headers.value, stored);
-      out[id] = { type: 'http', url: entry.url, ...(resolved ? { headers: resolved } : {}), ...autoAllow };
+      if (resolved.error) return { ok: false, error: resolved.error };
+      let finalUrl = entry.url;
+      if (prev?.type === 'http' && maskUrl(prev.url) === entry.url) finalUrl = prev.url;
+      else if (urlHasPlaceholder(entry.url)) return { ok: false, error: `${label}.${id}.url has a masked value with no stored match` };
+      out[id] = { type: 'http', url: finalUrl, ...(resolved.value ? { headers: resolved.value } : {}), ...autoAllow };
     } else if (entry.type === 'stdio') {
       if (typeof entry.command !== 'string' || !entry.command.trim() || BAD_TEXT_RE.test(entry.command)) {
         return { ok: false, error: `${label}.${id}.command is required` };
@@ -148,11 +187,12 @@ function validateServers(value: unknown, label: string, previous: ManagedMcpServ
       if (!env.ok) return env;
       const stored = prev?.type === 'stdio' ? prev.env : undefined;
       const resolved = restore(env.value, stored);
+      if (resolved.error) return { ok: false, error: resolved.error };
       out[id] = {
         type: 'stdio',
         command: entry.command,
         ...(entry.args ? { args: entry.args as string[] } : {}),
-        ...(resolved ? { env: resolved } : {}),
+        ...(resolved.value ? { env: resolved.value } : {}),
         ...autoAllow,
       };
     } else {

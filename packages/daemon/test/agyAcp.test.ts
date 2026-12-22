@@ -304,6 +304,18 @@ describe('agy ACP process', () => {
     });
   });
 
+  it('appends managed MCP servers to session/new, but not in safe mode', async () => {
+    const managedMcp = { pw: { type: 'stdio' as const, command: 'npx', env: { K: 'v' } } };
+    for (const safeMode of [false, true]) {
+      const { child, events, proc } = start({ helmMcp, managedMcp, safeMode });
+      const turn = waitForTurn(events);
+      proc.sendUserMessage('hi');
+      await turn;
+      const names = ((child.sent.find((m) => m.method === 'session/new')?.params as { mcpServers: { name: string }[] }).mcpServers).map((m) => m.name);
+      expect(names).toEqual(safeMode ? ['helm'] : ['pw', 'helm']);
+    }
+  });
+
   it('loads a saved ACP session and reattaches helm MCP when resuming', async () => {
     const { child, events, proc } = start({ conversationId: 'acp_existing', helmMcp });
     const turn = waitForTurn(events);

@@ -53,6 +53,9 @@ describe('validateManagedMcp', () => {
     [{ common: { a: { type: 'http', url: 'ftp://x' } } }],
     [{ common: { a: { type: 'stdio', command: 'x', env: { A: 1 } } } }],
     [{ common: { a: { type: 'stdio', command: 'x', autoAllow: 'yes' } } }],
+    [{ common: { 'a__b': { type: 'stdio', command: 'x' } } }],
+    [{ common: { a: { type: 'stdio', command: 'x', env: { K: REDACTED } } } }],
+    [{ common: { a: { type: 'http', url: `https://u:${REDACTED}@h/` } } }],
     [{ engines: { nope: { a: { type: 'stdio', command: 'x' } } } }],
   ])('rejects invalid input %#', (body) => {
     expect(validateManagedMcp(body).ok).toBe(false);
@@ -63,6 +66,18 @@ describe('validateManagedMcp', () => {
     expect(JSON.stringify(redacted)).not.toContain('Bearer x');
     expect(redacted.common?.playwright).toMatchObject({ env: { TOKEN: REDACTED } });
     expect(validateManagedMcp(redacted, config)).toEqual({ ok: true, value: config });
+  });
+});
+
+describe('URL masking', () => {
+  it('masks userinfo and query values in GET and keeps the stored URL on echo', () => {
+    const cfg: ManagedMcpConfig = { common: { d: { type: 'http', url: 'https://user:pw@h.example/mcp?key=abc&x=1' } } };
+    const redacted = redactManagedMcp(cfg);
+    const text = JSON.stringify(redacted);
+    expect(text).not.toContain('pw@');
+    expect(text).not.toContain('abc');
+    expect(validateManagedMcp(redacted, cfg)).toEqual({ ok: true, value: cfg });
+    expect(validateManagedMcp(redacted).ok).toBe(false);
   });
 });
 
@@ -77,7 +92,8 @@ describe('claude replace mode', () => {
     expect(args).toContain('--strict-mcp-config');
     expect(args.filter((a) => a === '--mcp-config')).toHaveLength(1);
     const i = args.indexOf('--allowedTools');
-    expect(args.slice(i, i + 3)).toEqual(['--allowedTools', 'mcp__helm', 'mcp__playwright__*']);
+    expect(args.slice(i, i + 3)).toEqual(['--allowedTools', 'mcp__helm', '--permission-prompt-tool']);
+    expect(args).not.toContain('mcp__playwright__*');
   });
   it('stays strict when the per-chat filter leaves nothing', () => {
     const args = new ClaudeAdapter().buildArgs({ cwd: '/x', helmMcp, managedMcp: {} });
@@ -160,6 +176,17 @@ describe('permissions and session manager', () => {
     expect(seen.codex?.managedMcp).toBeUndefined();
     expect(warn).toHaveBeenCalledOnce();
     warn.mockRestore();
+    // Legacy selection naming no managed server means no filter.
+    const legacy = await manager.createSession({ agent: 'claude', cwd: dir, enabledMcps: ['user-only'] });
+    manager.sendMessage(legacy.sessionId, 'hi');
+    expect(Object.keys(seen.claude?.managedMcp ?? {})).toEqual(['playwright', 'docs']);
+    // autoAllow rules: claude only, never for delegated sessions or agy.
+    const rulesOf = (p?: { permissionPolicy?: { rules?: { tool?: string }[] } }) => (p?.permissionPolicy?.rules ?? []).map((r) => r.tool);
+    expect(rulesOf(seen.claude)).toContain('mcp__playwright__*');
+    const agy = await manager.createSession({ agent: 'agy', cwd: dir });
+    manager.sendMessage(agy.sessionId, 'hi');
+    expect(rulesOf(seen.agy)).not.toContain('mcp__playwright__*');
+    expect(rulesOf(manager.getSessionPermissions(legacy.sessionId, 'claude') ?? undefined)).not.toContain('mcp__playwright__*');
     fs.rmSync(dir, { recursive: true, force: true });
   });
 });
