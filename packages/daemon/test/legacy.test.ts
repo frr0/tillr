@@ -73,6 +73,30 @@ describe('legacy shellgui compatibility', () => {
     expect(warn).toHaveBeenCalledWith(expect.stringContaining('config.json'));
   });
 
+  it('keeps config.json in legacy and resolves to it when rename fails', () => {
+    fs.mkdirSync(legacyCfg(), { recursive: true });
+    fs.writeFileSync(path.join(legacyCfg(), 'config.json'), '{"a":1}');
+    vi.spyOn(fs, 'renameSync').mockImplementation(() => {
+      throw Object.assign(new Error('EXDEV'), { code: 'EXDEV' });
+    });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const res = migrateLegacyConfigDir(home);
+    expect(res.moved).toEqual([]);
+    expect(res.leftBehind).toEqual(['config.json']);
+    expect(fs.existsSync(path.join(legacyCfg(), 'config.json'))).toBe(true);
+    expect(helmConfigDir(home)).toBe(legacyCfg());
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('config.json'));
+  });
+
+  it('counts dangling symlinks as existing conflicts', () => {
+    fs.mkdirSync(legacyCfg(), { recursive: true });
+    fs.mkdirSync(newCfg(), { recursive: true });
+    fs.writeFileSync(path.join(legacyCfg(), 'link'), 'x');
+    fs.symlinkSync('/nonexistent-target', path.join(newCfg(), 'link'));
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    expect(migrateLegacyConfigDir(home).leftBehind).toEqual(['link']);
+  });
+
   it('is a no-op without a legacy dir', () => {
     expect(migrateLegacyConfigDir(home)).toEqual({ moved: [], leftBehind: [] });
     expect(fs.existsSync(newCfg())).toBe(false);

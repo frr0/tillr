@@ -16,7 +16,7 @@ export function helmEnv(name: string, env: NodeJS.ProcessEnv = process.env): str
 
 function exists(p: string): boolean {
   try {
-    fs.statSync(p);
+    fs.lstatSync(p);
     return true;
   } catch {
     return false;
@@ -34,7 +34,10 @@ const PINNED_CONFIG_ENTRIES = new Set(['worktrees']);
 export function helmConfigDir(home: string = os.homedir()): string {
   const next = path.join(home, '.config', 'helm');
   const legacy = path.join(home, '.config', 'shellgui');
-  return !exists(next) && exists(legacy) ? legacy : next;
+  if (!exists(next)) return exists(legacy) ? legacy : next;
+  // A failed move can leave config.json behind; never fall through to a fresh token.
+  if (!exists(path.join(next, 'config.json')) && exists(path.join(legacy, 'config.json'))) return legacy;
+  return next;
 }
 
 /** Worktrees stay where they are: legacy dir if it exists, else the new one. */
@@ -69,7 +72,14 @@ export function migrateLegacyConfigDir(home: string = os.homedir()): MigrationRe
     console.warn(`[legacy] Cannot create ${next}; keeping ${legacy}:`, err);
     return result;
   }
-  for (const entry of fs.readdirSync(legacy)) {
+  let entries: string[];
+  try {
+    entries = fs.readdirSync(legacy);
+  } catch (err) {
+    console.warn(`[legacy] Cannot read ${legacy}; skipping migration:`, err);
+    return result;
+  }
+  for (const entry of entries) {
     if (PINNED_CONFIG_ENTRIES.has(entry)) continue;
     const from = path.join(legacy, entry);
     const to = path.join(next, entry);
