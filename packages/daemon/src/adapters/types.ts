@@ -7,6 +7,7 @@ import type {
   PermissionPolicy,
   StreamEventPayload,
 } from '@helm/shared';
+import type { ManagedMcpServers } from '../managedMcp.js';
 
 export interface SpawnOptions {
   cwd: string;
@@ -31,6 +32,8 @@ export interface SpawnOptions {
   disableSkills?: boolean;
   safeMode?: boolean;
   enabledMcps?: string[];
+  /** Resolved Helm-managed MCP servers (replace mode); undefined when none are configured for the engine (may be empty after the per-chat filter). Claude and agy ACP only. */
+  managedMcp?: ManagedMcpServers;
   binary?: string;
   /** Native agent only: billing mode resolved for this session. */
   billingMode?: NativeBillingMode;

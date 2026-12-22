@@ -24,6 +24,7 @@ import type {
 import type { AgentAdapter, AgentProcess } from '../adapters/types.js';
 import type { ChromeChatStore } from '../chromeChats.js';
 import type { HelmChatRegistry } from '../helmChats.js';
+import { autoAllowRules, MANAGED_MCP_ENGINES, resolveManagedMcp, type ManagedMcpServers } from '../managedMcp.js';
 import type { HelmMcpHost } from '../helmMcp/host.js';
 import { validateProjectCwd } from '../projects.js';
 import type { TurnStore } from '../turnStore.js';
@@ -135,6 +136,8 @@ export interface SessionManagerOptions {
   /** Optional: daemon-hosted `helm` MCP server, injected into Claude sessions. */
   helmMcp?: Pick<HelmMcpHost, 'registerSession' | 'unregisterSession' | 'cancelPending' | 'hookUrl'>;
   permissions?: DaemonConfig['permissions'];
+  /** Optional: live Helm-managed MCP server config (replace mode). */
+  managedMcp?: () => DaemonConfig['mcpServers'];
 }
 
 export class SessionNotFoundError extends Error {
@@ -192,6 +195,8 @@ export class SessionManager {
   private readonly checkpointTurnsEnabled: boolean;
   private readonly worktreesRoot?: string;
   private readonly claudeProjectsDir?: string;
+  private readonly managedMcpConfig?: () => DaemonConfig['mcpServers'];
+  private readonly warnedManagedMcp = new Set<string>();
   private readonly helmMcp?: Pick<HelmMcpHost, 'registerSession' | 'unregisterSession' | 'cancelPending' | 'hookUrl'>;
   private readonly permissions: DaemonConfig['permissions'];
   /** Events seen before the conversation id is known, per session, logged once it is. */
@@ -223,6 +228,7 @@ export class SessionManager {
     this.worktreesRoot = options.worktreesRoot;
     this.claudeProjectsDir = options.claudeProjectsDir;
     this.helmMcp = options.helmMcp;
+    this.managedMcpConfig = options.managedMcp;
     this.permissions = options.permissions ?? DEFAULT_PERMISSION_POLICY;
     this.storeReady = this.loadTurnStore();
     this.helmChats = options.helmChats;
@@ -579,6 +585,7 @@ export class SessionManager {
     }
     const adapter = this.adapters[session.agent];
     const { permissionPolicy, permissionMode } = this.effectivePermissions(session);
+    const managedMcp = this.managedMcpFor(session);
     const proc = adapter.spawn({
       cwd: session.cwd,
       conversationId: session.resumeConversationId ?? session.conversationId,
@@ -595,6 +602,7 @@ export class SessionManager {
       disableSkills: session.disableSkills,
       safeMode: session.safeMode,
       enabledMcps: session.enabledMcps,
+      ...(managedMcp ? { managedMcp } : {}),
       billingMode: session.billingMode,
       helmMcp:
         ['claude', 'codex', 'opencode', 'agy', 'native'].includes(session.agent) && this.helmMcp
@@ -853,13 +861,32 @@ export class SessionManager {
     return { ...this.effectivePermissions({ agent: forAgent, permissionMode: session.permissionMode }), safeMode: session.safeMode };
   }
 
+  /**
+   * Helm-managed MCP servers for this session, filtered by the per-chat selection. Undefined when
+   * none are configured for the engine (legacy behavior) or the engine has no injection path.
+   */
+  private managedMcpFor(session: Pick<ManagedSession, 'agent'> & { enabledMcps?: string[] }): ManagedMcpServers | undefined {
+    const config = this.managedMcpConfig?.();
+    if (Object.keys(resolveManagedMcp(config, session.agent)).length === 0) return undefined;
+    if (!MANAGED_MCP_ENGINES.includes(session.agent)) {
+      if (!this.warnedManagedMcp.has(session.agent)) {
+        this.warnedManagedMcp.add(session.agent);
+        console.warn(`[helm] Helm-managed MCP servers skipped for ${session.agent}: no per-session injection path`);
+      }
+      return undefined;
+    }
+    return resolveManagedMcp(config, session.agent, session.enabledMcps);
+  }
+
   /** The single place computing the policy and permission mode a session's agent runs with. */
   private effectivePermissions(
-    session: Pick<ManagedSession, 'agent' | 'permissionMode'>,
+    session: Pick<ManagedSession, 'agent' | 'permissionMode'> & { enabledMcps?: string[] },
   ): { permissionPolicy: PermissionPolicy; permissionMode: ClaudePermissionMode | undefined } {
     const configuredPolicy = this.permissions ?? DEFAULT_PERMISSION_POLICY;
+    const allowRules = autoAllowRules(this.managedMcpFor(session) ?? {});
     const permissionPolicy: PermissionPolicy = {
       ...configuredPolicy,
+      ...(allowRules.length > 0 ? { rules: [...(configuredPolicy.rules ?? []), ...allowRules] } : {}),
       ...(session.permissionMode === 'bypassPermissions' ? { preset: 'bypass' as const } : {}),
     };
     const permissionMode = session.agent === 'claude' && session.permissionMode !== 'plan' && permissionPolicy.preset === 'bypass'

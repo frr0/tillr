@@ -83,6 +83,7 @@ async function main() {
     helmChats: new HelmChatRegistry(),
     helmMcp,
     permissions: config.permissions,
+    managedMcp: () => config.mcpServers,
   });
   delegationManager = new DelegationManager({
     adapters,

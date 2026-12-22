@@ -1,0 +1,192 @@
+import type { AgentType, PermissionPolicy } from '@helm/shared';
+import { isAgentType } from './agents.js';
+
+export interface ManagedMcpStdio {
+  type: 'stdio';
+  command: string;
+  args?: string[];
+  env?: Record<string, string>;
+  /** Allow every tool of this server (`mcp__<id>__*`) without prompting. */
+  autoAllow?: boolean;
+}
+
+export interface ManagedMcpHttp {
+  type: 'http';
+  url: string;
+  headers?: Record<string, string>;
+  autoAllow?: boolean;
+}
+
+export type ManagedMcpServer = ManagedMcpStdio | ManagedMcpHttp;
+export type ManagedMcpServers = Record<string, ManagedMcpServer>;
+
+/** Helm-managed MCP servers: a common set plus per-engine overrides (same id wins). */
+export interface ManagedMcpConfig {
+  common?: ManagedMcpServers;
+  engines?: Partial<Record<AgentType, ManagedMcpServers>>;
+}
+
+/** Engines with a per-session MCP injection path. */
+export const MANAGED_MCP_ENGINES: readonly AgentType[] = ['claude', 'agy'];
+export const REDACTED = '********';
+
+const ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
+const BAD_TEXT_RE = /[\r\n\0]/;
+
+/** Effective set for an engine, optionally filtered by the per-chat `enabledMcps` selection. */
+export function resolveManagedMcp(
+  config: ManagedMcpConfig | undefined,
+  agent: AgentType,
+  enabledMcps?: string[],
+): ManagedMcpServers {
+  const merged: ManagedMcpServers = { ...(config?.common ?? {}), ...(config?.engines?.[agent] ?? {}) };
+  if (!enabledMcps) return merged;
+  const allowed = new Set(enabledMcps);
+  return Object.fromEntries(Object.entries(merged).filter(([id]) => allowed.has(id)));
+}
+
+/** Allow rules for servers flagged `autoAllow`. */
+export function autoAllowRules(servers: ManagedMcpServers): NonNullable<PermissionPolicy['rules']> {
+  return Object.entries(servers)
+    .filter(([, server]) => server.autoAllow)
+    .map(([id]) => ({ effect: 'allow' as const, tool: `mcp__${id}__*`, reason: 'Allowed by Helm MCP server config.' }));
+}
+
+/** Claude `--mcp-config` entry. */
+export function toClaudeMcpEntry(server: ManagedMcpServer): Record<string, unknown> {
+  return server.type === 'http'
+    ? { type: 'http', url: server.url, ...(server.headers ? { headers: server.headers } : {}) }
+    : {
+        type: 'stdio',
+        command: server.command,
+        ...(server.args ? { args: server.args } : {}),
+        ...(server.env ? { env: server.env } : {}),
+      };
+}
+
+const pairs = (record?: Record<string, string>) =>
+  Object.entries(record ?? {}).map(([name, value]) => ({ name, value }));
+
+/** ACP `mcpServers` entry (name/value pair lists). */
+export function toAcpMcpEntry(id: string, server: ManagedMcpServer): Record<string, unknown> {
+  return server.type === 'http'
+    ? { type: 'http', name: id, url: server.url, headers: pairs(server.headers) }
+    : { name: id, command: server.command, args: server.args ?? [], env: pairs(server.env) };
+}
+
+export function redactManagedMcp(config: ManagedMcpConfig | undefined): ManagedMcpConfig {
+  const redactServers = (servers: ManagedMcpServers): ManagedMcpServers =>
+    Object.fromEntries(
+      Object.entries(servers).map(([id, server]) => {
+        const mask = (record?: Record<string, string>) =>
+          Object.fromEntries(Object.keys(record ?? {}).map((key) => [key, REDACTED]));
+        return [
+          id,
+          server.type === 'http'
+            ? { ...server, ...(server.headers ? { headers: mask(server.headers) } : {}) }
+            : { ...server, ...(server.env ? { env: mask(server.env) } : {}) },
+        ];
+      }),
+    );
+  return {
+    common: redactServers(config?.common ?? {}),
+    engines: Object.fromEntries(
+      Object.entries(config?.engines ?? {}).map(([agent, servers]) => [agent, redactServers(servers ?? {})]),
+    ),
+  };
+}
+
+type Result<T> = { ok: true; value: T } | { ok: false; error: string };
+
+function validateStringRecord(value: unknown, label: string): Result<Record<string, string> | undefined> {
+  if (value === undefined) return { ok: true, value: undefined };
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return { ok: false, error: `${label} must be an object` };
+  const out: Record<string, string> = {};
+  for (const [key, val] of Object.entries(value)) {
+    if (!key || BAD_TEXT_RE.test(key) || typeof val !== 'string' || BAD_TEXT_RE.test(val)) {
+      return { ok: false, error: `${label} contains an invalid entry` };
+    }
+    out[key] = val;
+  }
+  return { ok: true, value: out };
+}
+
+function validateServers(value: unknown, label: string, previous: ManagedMcpServers | undefined): Result<ManagedMcpServers> {
+  if (value === undefined) return { ok: true, value: {} };
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return { ok: false, error: `${label} must be an object` };
+  const out: ManagedMcpServers = {};
+  for (const [id, raw] of Object.entries(value)) {
+    if (!ID_RE.test(id) || id === 'helm') return { ok: false, error: `${label}: invalid server id` };
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return { ok: false, error: `${label}.${id} must be an object` };
+    const entry = raw as Record<string, unknown>;
+    if (entry.autoAllow !== undefined && typeof entry.autoAllow !== 'boolean') {
+      return { ok: false, error: `${label}.${id}.autoAllow must be a boolean` };
+    }
+    const autoAllow = entry.autoAllow === true ? { autoAllow: true } : {};
+    const prev = previous?.[id];
+    // Redacted placeholders keep the stored secret for that key.
+    const restore = (record: Record<string, string> | undefined, stored?: Record<string, string>) =>
+      record && Object.fromEntries(Object.entries(record).map(([k, v]) => [k, v === REDACTED && stored?.[k] !== undefined ? stored[k]! : v]));
+    if (entry.type === 'http') {
+      if (typeof entry.url !== 'string') return { ok: false, error: `${label}.${id}.url is required` };
+      let url: URL;
+      try { url = new URL(entry.url); } catch { return { ok: false, error: `${label}.${id}.url is invalid` }; }
+      if (url.protocol !== 'http:' && url.protocol !== 'https:') return { ok: false, error: `${label}.${id}.url must be http(s)` };
+      const headers = validateStringRecord(entry.headers, `${label}.${id}.headers`);
+      if (!headers.ok) return headers;
+      const stored = prev?.type === 'http' ? prev.headers : undefined;
+      const resolved = restore(headers.value, stored);
+      out[id] = { type: 'http', url: entry.url, ...(resolved ? { headers: resolved } : {}), ...autoAllow };
+    } else if (entry.type === 'stdio') {
+      if (typeof entry.command !== 'string' || !entry.command.trim() || BAD_TEXT_RE.test(entry.command)) {
+        return { ok: false, error: `${label}.${id}.command is required` };
+      }
+      if (entry.args !== undefined && (!Array.isArray(entry.args) || entry.args.some((a) => typeof a !== 'string' || a.includes('\0')))) {
+        return { ok: false, error: `${label}.${id}.args must be a string array` };
+      }
+      const env = validateStringRecord(entry.env, `${label}.${id}.env`);
+      if (!env.ok) return env;
+      const stored = prev?.type === 'stdio' ? prev.env : undefined;
+      const resolved = restore(env.value, stored);
+      out[id] = {
+        type: 'stdio',
+        command: entry.command,
+        ...(entry.args ? { args: entry.args as string[] } : {}),
+        ...(resolved ? { env: resolved } : {}),
+        ...autoAllow,
+      };
+    } else {
+      return { ok: false, error: `${label}.${id}.type must be "stdio" or "http"` };
+    }
+  }
+  return { ok: true, value: out };
+}
+
+/** Validates an API/config payload; `previous` lets redacted placeholders keep stored secrets. */
+export function validateManagedMcp(value: unknown, previous?: ManagedMcpConfig): Result<ManagedMcpConfig | undefined> {
+  if (value === undefined || value === null) return { ok: true, value: undefined };
+  if (typeof value !== 'object' || Array.isArray(value)) return { ok: false, error: 'mcpServers must be an object' };
+  const body = value as Record<string, unknown>;
+  const common = validateServers(body.common, 'common', previous?.common);
+  if (!common.ok) return common;
+  const engines: Partial<Record<AgentType, ManagedMcpServers>> = {};
+  if (body.engines !== undefined) {
+    if (!body.engines || typeof body.engines !== 'object' || Array.isArray(body.engines)) {
+      return { ok: false, error: 'engines must be an object' };
+    }
+    for (const [agent, servers] of Object.entries(body.engines)) {
+      if (!isAgentType(agent)) return { ok: false, error: `engines: unknown agent ${agent}` };
+      const result = validateServers(servers, `engines.${agent}`, previous?.engines?.[agent]);
+      if (!result.ok) return result;
+      if (Object.keys(result.value).length > 0) engines[agent] = result.value;
+    }
+  }
+  if (Object.keys(common.value).length === 0 && Object.keys(engines).length === 0) return { ok: true, value: undefined };
+  return {
+    ok: true,
+    value: {
+      ...(Object.keys(common.value).length > 0 ? { common: common.value } : {}),
+      ...(Object.keys(engines).length > 0 ? { engines } : {}),
+    },
+  };
+}

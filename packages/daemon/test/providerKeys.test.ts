@@ -149,6 +149,27 @@ describe('GET/PUT /api/providers/keys', () => {
     }
   });
 
+  it('stores Helm-managed MCP servers, redacts secrets on GET, and keeps them on redacted PUT', async () => {
+    const payload = { common: { pw: { type: 'stdio', command: 'npx', env: { K: 'topsecret' }, autoAllow: true } } };
+    const put = await app.inject({ method: 'PUT', url: '/api/mcp/servers', headers, payload });
+    expect(put.statusCode).toBe(200);
+    expect(put.body).not.toContain('topsecret');
+    expect(config.mcpServers?.common?.pw).toMatchObject({ env: { K: 'topsecret' } });
+    expect(((await fs.stat(configPath)).mode & 0o777)).toBe(0o600);
+    const got = await app.inject({ method: 'GET', url: '/api/mcp/servers', headers });
+    expect(got.body).not.toContain('topsecret');
+    const echoed = await app.inject({ method: 'PUT', url: '/api/mcp/servers', headers, payload: got.json() });
+    expect(echoed.statusCode).toBe(200);
+    expect(config.mcpServers?.common?.pw).toMatchObject({ env: { K: 'topsecret' } });
+    const reloaded = await loadOrCreateConfigWithStatus({ configPath });
+    expect(reloaded.config.mcpServers?.common?.pw).toMatchObject({ env: { K: 'topsecret' } });
+    const bad = await app.inject({ method: 'PUT', url: '/api/mcp/servers', headers, payload: { common: { helm: { type: 'stdio', command: 'x' } } } });
+    expect(bad.statusCode).toBe(400);
+    const cleared = await app.inject({ method: 'PUT', url: '/api/mcp/servers', headers, payload: {} });
+    expect(cleared.statusCode).toBe(200);
+    expect(config.mcpServers).toBeUndefined();
+  });
+
   it('lists unconfigured keys in AGENT_TYPES order, persists with 0600, updates live config, and clears', async () => {
     const initial = await app.inject({ method: 'GET', url: '/api/providers/keys', headers });
     expect(initial.statusCode).toBe(200);
