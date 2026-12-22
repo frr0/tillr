@@ -9,12 +9,16 @@ import type {
   QuotaResponse,
   UpdateNativeConfigRequest,
 } from '@shellgui/shared';
+import { ChevronDown, ChevronRight } from 'lucide-react';
 import { AGENT_META, AGENT_ORDER, AGENT_SUBSCRIPTION } from '../agents';
 import { ShellGuiClient, type ConnectionConfig } from '../api/client';
 import { AgentIcon } from './AgentIcon';
 
 interface ModelsSettingsCardProps {
   config: ConnectionConfig | null;
+  /** Controlled subscription page (null = list). Falls back to internal state when omitted. */
+  selectedAgent?: AgentType | null;
+  onSelectedAgentChange?: (agent: AgentType | null) => void;
 }
 
 interface ProviderModelsState {
@@ -110,8 +114,24 @@ function QuotaSummaryRow({ data }: { data: AgentQuota }) {
   );
 }
 
-export function ModelsSettingsCard({ config }: ModelsSettingsCardProps) {
+export function ModelsSettingsCard({
+  config,
+  selectedAgent: controlledAgent,
+  onSelectedAgentChange,
+}: ModelsSettingsCardProps) {
   const isConnected = Boolean(config?.host && config?.token);
+  const [internalAgent, setInternalAgent] = useState<AgentType | null>(null);
+  const selectedAgent = controlledAgent === undefined ? internalAgent : controlledAgent;
+  const [modelsOpen, setModelsOpen] = useState(false);
+  const selectAgent = (agent: AgentType | null) => {
+    if (controlledAgent === undefined) setInternalAgent(agent);
+    onSelectedAgentChange?.(agent);
+  };
+
+  useEffect(() => {
+    setModelsOpen(false);
+  }, [selectedAgent]);
+
   const [quota, setQuota] = useState<QuotaResponse | null>(null);
   const [modelsByAgent, setModelsByAgent] = useState<
     Partial<Record<AgentType, ProviderModelsState>>
@@ -427,25 +447,61 @@ export function ModelsSettingsCard({ config }: ModelsSettingsCardProps) {
     }
   };
 
+  const agentsToRender = selectedAgent ? [selectedAgent] : [];
+
   return (
     <div data-testid="models-settings-card" className="space-y-3">
-      {isConnected ? (
-        <div className="flex justify-end px-1">
-          <button
-            type="button"
-            onClick={() => setRefreshTick((t) => t + 1)}
-            className="text-[11px] font-medium text-zinc-400 hover:text-[#f4f4f5] transition-colors"
-          >
-            Aggiorna
-          </button>
-        </div>
-      ) : (
-        <p className="text-xs text-zinc-500 px-1">
-          Connect to your daemon to view live quota and available models.
-        </p>
-      )}
+      {!selectedAgent &&
+        (isConnected ? (
+          <div className="flex justify-end px-1">
+            <button
+              type="button"
+              onClick={() => setRefreshTick((t) => t + 1)}
+              className="text-[11px] font-medium text-zinc-400 hover:text-[#f4f4f5] transition-colors"
+            >
+              Aggiorna
+            </button>
+          </div>
+        ) : (
+          <p className="text-xs text-zinc-500 px-1">
+            Connect to your daemon to view live quota and available models.
+          </p>
+        ))}
 
-      {AGENT_ORDER.map((agent) => {
+      {!selectedAgent &&
+        AGENT_ORDER.map((agent) => (
+          <button
+            key={agent}
+            type="button"
+            data-testid={`provider-row-${agent}`}
+            onClick={() => selectAgent(agent)}
+            className="w-full flex items-center justify-between gap-3 rounded-xl bg-[#17171a] hover:bg-[#222226] border border-white/[0.06] px-4 py-3.5 text-left active:scale-[0.99] transition-all"
+          >
+            <span className="flex items-center gap-3 min-w-0">
+              <span className="w-9 h-9 rounded-lg bg-white/[0.05] border border-white/[0.06] flex items-center justify-center shrink-0 text-zinc-200">
+                <AgentIcon agent={agent} className="w-4 h-4" />
+              </span>
+              <span className="min-w-0">
+                <span className="block text-sm font-semibold text-[#f4f4f5] truncate">
+                  {AGENT_META[agent].label}
+                </span>
+                <span className="block text-xs text-zinc-400 truncate">
+                  {AGENT_SUBSCRIPTION[agent]}
+                </span>
+              </span>
+            </span>
+            <span className="flex items-center gap-2 shrink-0">
+              {modelsByAgent[agent]?.plan && (
+                <span className="text-[10px] font-mono uppercase tracking-wide px-2 py-0.5 rounded-full bg-white/[0.06] text-zinc-300">
+                  {modelsByAgent[agent]?.plan}
+                </span>
+              )}
+              <ChevronRight className="w-4 h-4 text-zinc-500" />
+            </span>
+          </button>
+        ))}
+
+      {agentsToRender.map((agent) => {
         const meta = AGENT_META[agent];
         const subscription = AGENT_SUBSCRIPTION[agent];
         const state = modelsByAgent[agent];
@@ -548,20 +604,6 @@ export function ModelsSettingsCard({ config }: ModelsSettingsCardProps) {
                       onChange={(e) => updateNativeDraft({ baseUrl: e.target.value })}
                       disabled={nativeControlsDisabled}
                       placeholder="https://api.openai.com/v1"
-                      autoCapitalize="none"
-                      autoCorrect="off"
-                      className="w-full px-2.5 py-1.5 rounded-md bg-[#17171a] border border-white/[0.1] text-xs text-[#f4f4f5] placeholder:text-zinc-600 focus:outline-none focus:border-white/[0.25] disabled:opacity-50"
-                    />
-                  </label>
-                  <label className="block space-y-1">
-                    <span className="block text-[11px] text-zinc-500">Model</span>
-                    <input
-                      type="text"
-                      aria-label="Native API model"
-                      value={nativeDraft?.model ?? ''}
-                      onChange={(e) => updateNativeDraft({ model: e.target.value })}
-                      disabled={nativeControlsDisabled}
-                      placeholder="gpt-4o"
                       autoCapitalize="none"
                       autoCorrect="off"
                       className="w-full px-2.5 py-1.5 rounded-md bg-[#17171a] border border-white/[0.1] text-xs text-[#f4f4f5] placeholder:text-zinc-600 focus:outline-none focus:border-white/[0.25] disabled:opacity-50"
@@ -691,22 +733,84 @@ export function ModelsSettingsCard({ config }: ModelsSettingsCardProps) {
                     className="w-full px-2.5 py-1.5 rounded-md bg-[#17171a] border border-white/[0.1] text-xs text-[#f4f4f5] placeholder:text-zinc-600 focus:outline-none focus:border-white/[0.25] disabled:opacity-50"
                   />
                 </label>
-                <label className="block space-y-1">
-                  <span className="block text-[11px] text-zinc-500">Model</span>
-                  <input
-                    type="text"
-                    aria-label="Native local model"
-                    value={nativeDraft?.localModel ?? ''}
-                    onChange={(e) => updateNativeDraft({ localModel: e.target.value })}
-                    disabled={nativeControlsDisabled}
-                    placeholder="qwen2.5-coder"
-                    autoCapitalize="none"
-                    autoCorrect="off"
-                    className="w-full px-2.5 py-1.5 rounded-md bg-[#17171a] border border-white/[0.1] text-xs text-[#f4f4f5] placeholder:text-zinc-600 focus:outline-none focus:border-white/[0.25] disabled:opacity-50"
-                  />
-                </label>
               </div>
             )}
+
+            <div data-testid={`models-section-${agent}`} className="space-y-1.5">
+              <button
+                type="button"
+                aria-expanded={modelsOpen}
+                onClick={() => setModelsOpen((open) => !open)}
+                className="w-full flex items-center justify-between gap-2 text-[11px] font-medium text-zinc-500 uppercase tracking-wide hover:text-zinc-300 transition-colors"
+              >
+                <span>Modelli</span>
+                {modelsOpen ? (
+                  <ChevronDown className="w-4 h-4 shrink-0" />
+                ) : (
+                  <ChevronRight className="w-4 h-4 shrink-0" />
+                )}
+              </button>
+              {modelsOpen && (
+                <div className="space-y-2">
+                  {isConnected && isNative && (
+                    <div
+                      data-testid="native-config-models"
+                      className="space-y-2 rounded-lg bg-[#0a0a0b] border border-white/[0.05] px-2.5 py-2"
+                    >
+                      <label className="block space-y-1">
+                        <span className="block text-[11px] text-zinc-500">Model (API key)</span>
+                        <input
+                          type="text"
+                          aria-label="Native API model"
+                          value={nativeDraft?.model ?? ''}
+                          onChange={(e) => updateNativeDraft({ model: e.target.value })}
+                          disabled={nativeControlsDisabled}
+                          placeholder="gpt-4o"
+                          autoCapitalize="none"
+                          autoCorrect="off"
+                          className="w-full px-2.5 py-1.5 rounded-md bg-[#17171a] border border-white/[0.1] text-xs text-[#f4f4f5] placeholder:text-zinc-600 focus:outline-none focus:border-white/[0.25] disabled:opacity-50"
+                        />
+                      </label>
+                      <label className="block space-y-1">
+                        <span className="block text-[11px] text-zinc-500">Model (Local)</span>
+                        <input
+                          type="text"
+                          aria-label="Native local model"
+                          value={nativeDraft?.localModel ?? ''}
+                          onChange={(e) => updateNativeDraft({ localModel: e.target.value })}
+                          disabled={nativeControlsDisabled}
+                          placeholder="qwen2.5-coder"
+                          autoCapitalize="none"
+                          autoCorrect="off"
+                          className="w-full px-2.5 py-1.5 rounded-md bg-[#17171a] border border-white/[0.1] text-xs text-[#f4f4f5] placeholder:text-zinc-600 focus:outline-none focus:border-white/[0.25] disabled:opacity-50"
+                        />
+                      </label>
+                    </div>
+                  )}
+                  {!isConnected ? (
+                    <p className="text-xs text-zinc-500">Offline</p>
+                  ) : state?.loading ? (
+                    <p className="text-xs text-zinc-500">Loading models...</p>
+                  ) : state?.models && state.models.length > 0 ? (
+                    <div className="flex flex-wrap gap-1.5">
+                      {state.models.map((model) => (
+                        <span
+                          key={model.value}
+                          title={model.description || model.value}
+                          className="text-[11px] px-2.5 py-1 rounded-lg bg-[#0a0a0b] border border-white/[0.06] text-zinc-300 whitespace-nowrap"
+                        >
+                          {model.label}
+                        </span>
+                      ))}
+                    </div>
+                  ) : (
+                    <p className="text-xs text-zinc-500">
+                      {state?.error ? 'Unavailable offline' : 'No models available'}
+                    </p>
+                  )}
+                </div>
+              )}
+            </div>
 
             {isConnected && isNative && (
               <div data-testid="native-config-footer" className="space-y-2">
@@ -727,33 +831,6 @@ export function ModelsSettingsCard({ config }: ModelsSettingsCardProps) {
                 )}
               </div>
             )}
-
-            <div className="space-y-1.5">
-              <div className="text-[11px] font-medium text-zinc-500 uppercase tracking-wide">
-                Models
-              </div>
-              {!isConnected ? (
-                <p className="text-xs text-zinc-500">Offline</p>
-              ) : state?.loading ? (
-                <p className="text-xs text-zinc-500">Loading models...</p>
-              ) : state?.models && state.models.length > 0 ? (
-                <div className="flex flex-wrap gap-1.5">
-                  {state.models.map((model) => (
-                    <span
-                      key={model.value}
-                      title={model.description || model.value}
-                      className="text-[11px] px-2.5 py-1 rounded-lg bg-[#0a0a0b] border border-white/[0.06] text-zinc-300 whitespace-nowrap"
-                    >
-                      {model.label}
-                    </span>
-                  ))}
-                </div>
-              ) : (
-                <p className="text-xs text-zinc-500">
-                  {state?.error ? 'Unavailable offline' : 'No models available'}
-                </p>
-              )}
-            </div>
           </div>
         );
       })}

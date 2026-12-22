@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { parsePairingUri } from '@shellgui/shared';
+import { parsePairingUri, type AgentType } from '@shellgui/shared';
 import {
   Activity,
   AlertCircle,
@@ -13,6 +13,7 @@ import {
   Wifi,
   X,
 } from 'lucide-react';
+import { AGENT_META } from '../agents';
 import { ShellGuiClient, type ConnectionConfig } from '../api/client';
 import { HelmWordmark } from '../components/HelmLogo';
 import { ModelsSettingsCard } from '../components/ModelsSettingsCard';
@@ -44,6 +45,7 @@ export function SetupScreen({ initialConfig, onConnected, onClose }: SetupScreen
   const [activeSection, setActiveSection] = useState<SettingsSection | null>(() =>
     onClose ? null : 'connection',
   );
+  const [modelsAgent, setModelsAgent] = useState<AgentType | null>(null);
   const [pairingUri, setPairingUri] = useState('');
   const [host, setHost] = useState(initialConfig?.host ?? '');
   const [port, setPort] = useState(String(initialConfig?.port ?? 7890));
@@ -146,6 +148,8 @@ export function SetupScreen({ initialConfig, onConnected, onClose }: SetupScreen
     ? SETTINGS_SECTIONS.find((s) => s.id === activeSection) ?? null
     : null;
 
+  const inSubscriptionPage = activeSection === 'models' && modelsAgent !== null;
+
   return (
     <div className="h-full overflow-y-auto px-5 py-6 safe-top safe-bottom bg-[#0a0a0b]">
       <div className="max-w-md w-full mx-auto space-y-5">
@@ -153,12 +157,22 @@ export function SetupScreen({ initialConfig, onConnected, onClose }: SetupScreen
           {currentSectionMeta ? (
             <button
               type="button"
-              onClick={() => setActiveSection(null)}
-              aria-label="Back to settings"
+              onClick={() => {
+                if (inSubscriptionPage) {
+                  setModelsAgent(null);
+                } else {
+                  setActiveSection(null);
+                }
+              }}
+              aria-label={inSubscriptionPage ? 'Back to subscriptions' : 'Back to settings'}
               className="inline-flex items-center gap-2 -ml-1.5 px-1.5 py-1 rounded-lg text-[#f4f4f5] hover:bg-white/[0.06] active:scale-[0.98] transition-all"
             >
               <ArrowLeft className="w-5 h-5 text-zinc-300" />
-              <span className="text-lg font-semibold">{currentSectionMeta.label}</span>
+              <span className="text-lg font-semibold">
+                {inSubscriptionPage && modelsAgent
+                  ? AGENT_META[modelsAgent].label
+                  : currentSectionMeta.label}
+              </span>
             </button>
           ) : (
             <div className="flex items-center gap-2.5 min-w-0">
@@ -204,7 +218,13 @@ export function SetupScreen({ initialConfig, onConnected, onClose }: SetupScreen
           </nav>
         )}
 
-        {activeSection === 'models' && <ModelsSettingsCard config={initialConfig} />}
+        {activeSection === 'models' && (
+          <ModelsSettingsCard
+            config={initialConfig}
+            selectedAgent={modelsAgent}
+            onSelectedAgentChange={setModelsAgent}
+          />
+        )}
 
         {activeSection === 'system' &&
           (initialConfig?.host && initialConfig?.token ? (
