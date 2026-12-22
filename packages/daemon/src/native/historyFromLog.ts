@@ -1,6 +1,14 @@
 import type { HarnessEvent } from '@shellgui/shared';
 import type { ChatMessage, ToolCall } from './modelProvider.js';
 
+/** Text that stands in for image payloads in history; shared by the resumed and the live paths. */
+export function imagePlaceholder(names: string[]): string {
+  const n = names.length;
+  return n > 0
+    ? `[${n} image${n === 1 ? '' : 's'} attached earlier, not re-sent: ${names.map((x) => x || 'image').join(', ')}]`
+    : '';
+}
+
 /**
  * Rebuilds the model conversation from the canonical event log of a native session.
  *
@@ -55,10 +63,7 @@ export function historyFromLog(events: HarnessEvent[]): ChatMessage[] {
     switch (event.type) {
       case 'user_message': {
         closeTurn();
-        const n = event.images?.length ?? 0;
-        const note = n > 0
-          ? `[${n} image${n === 1 ? '' : 's'} attached earlier, not re-sent: ${event.images!.map((i) => i.name || 'image').join(', ')}]`
-          : '';
+        const note = imagePlaceholder((event.images ?? []).map((i) => i.name));
         const content = [event.text, note].filter(Boolean).join('\n');
         turnStart = messages.length;
         messages.push({ role: 'user', content });

@@ -150,3 +150,58 @@ describe('HarnessEventLog', () => {
     });
   });
 });
+
+describe('HarnessEventLog image blobs', () => {
+  let dir: string;
+  let log: HarnessEventLog;
+  beforeEach(async () => {
+    dir = await fs.mkdtemp(path.join(os.tmpdir(), 'shellgui-hblob-'));
+    log = new HarnessEventLog(dir);
+  });
+  afterEach(async () => {
+    await log.flush();
+    await fs.rm(dir, { recursive: true, force: true, maxRetries: 5 });
+  });
+  const img = { name: 'a.png', mimeType: 'image/png', dataBase64: 'aGVsbG8=' };
+  const msg = (text: string) => ({ type: 'user_message' as const, text, images: [img] });
+
+  it('stores a repeated image once and keeps base64 out of the log file', async () => {
+    log.append('native', 'c1', 's1', msg('one'));
+    log.append('native', 'c1', 's1', msg('two'));
+    await log.flush();
+    expect(await fs.readdir(path.join(dir, 'blobs'))).toHaveLength(1);
+    const raw = await fs.readFile(path.join(dir, 'native', 'c1.jsonl'), 'utf8').catch(async () => {
+      const found: string[] = [];
+      const walk = async (d: string) => {
+        for (const e of await fs.readdir(d, { withFileTypes: true })) {
+          if (e.isDirectory()) await walk(path.join(d, e.name));
+          else if (e.name.endsWith('.jsonl')) found.push(await fs.readFile(path.join(d, e.name), 'utf8'));
+        }
+      };
+      await walk(dir);
+      return found.join('\n');
+    });
+    expect(raw).not.toContain('aGVsbG8=');
+    const events = await log.read('native', 'c1');
+    expect((events[1].event as any).images).toEqual([img]);
+    const meta = await log.read('native', 'c1', { hydrateImages: false });
+    expect((meta[0].event as any).images[0].dataBase64).toBeUndefined();
+  });
+
+  it('forks reference the same blobs and still hydrate', async () => {
+    log.append('native', 'c1', 's1', msg('one'));
+    await log.flush();
+    await log.fork('native', 'c1', 1, 'c2');
+    expect(await fs.readdir(path.join(dir, 'blobs'))).toHaveLength(1);
+    expect(((await log.read('native', 'c2'))[0].event as any).images).toEqual([img]);
+  });
+
+  it('reads legacy logs with inline base64', async () => {
+    const legacy = new HarnessEventLog(dir);
+    const file = (legacy as any).filePath('native', 'old');
+    await fs.mkdir(path.dirname(file), { recursive: true });
+    const rec = { v: 1, id: 'x', seq: 1, ts: 0, agent: 'native', conversationId: 'old', sessionId: 's', event: msg('hi') };
+    await fs.writeFile(file, JSON.stringify(rec) + '\n');
+    expect(((await legacy.read('native', 'old'))[0].event as any).images).toEqual([img]);
+  });
+});

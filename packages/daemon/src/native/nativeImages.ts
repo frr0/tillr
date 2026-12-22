@@ -42,7 +42,7 @@ export function validateImages(images: ImageAttachment[] | undefined): ImageVali
     if (!data || data.length % 4 !== 0 || !BASE64_RE.test(data)) {
       return { ok: false, message: `Image ${label} is not valid base64 data. Message not sent.` };
     }
-    out.push({ type: 'image', mimeType, dataBase64: data });
+    out.push({ type: 'image', mimeType, dataBase64: data, ...(img.name ? { name: img.name } : {}) });
   }
   return { ok: true, images: out };
 }

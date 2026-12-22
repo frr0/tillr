@@ -7,6 +7,8 @@ export interface ImagePart {
   type: 'image';
   mimeType: string;
   dataBase64: string;
+  /** Original file name; only used for the text placeholder that replaces the payload in history. */
+  name?: string;
 }
 
 export type ContentPart = TextPart | ImagePart;

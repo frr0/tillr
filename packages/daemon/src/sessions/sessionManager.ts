@@ -438,7 +438,7 @@ export class SessionManager {
           if (info.headId !== req.conversationId) resolvedHeadId = info.headId;
           pinnedChainId = info.chainId;
         }
-        const priorEvents = await this.harnessLog.read(req.agent, resolvedHeadId ?? req.conversationId);
+        const priorEvents = await this.harnessLog.read(req.agent, resolvedHeadId ?? req.conversationId, { hydrateImages: false });
         // A pinned chain wins even over an empty fork (crash before the `rewound` event flushed).
         if (pinnedChainId) checkpointChainId = pinnedChainId;
         if (priorEvents.length > 0) {
@@ -1169,7 +1169,7 @@ export class SessionManager {
     const sourceConversationId = session.harnessConversationId ?? session.conversationId;
     if (sourceConversationId && this.harnessLog?.read) {
       await this.harnessLog.flush?.();
-      const records = await this.harnessLog.read(session.agent, sourceConversationId);
+      const records = await this.harnessLog.read(session.agent, sourceConversationId, { hydrateImages: false });
       const userRecords = records.filter((record) => record.event.type === 'user_message');
       const expectedPrompt = session.checkpointPrompts.get(seq);
       const chainId = session.checkpointKey.slice(session.checkpointKey.indexOf(':') + 1);
