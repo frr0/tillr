@@ -10497,22 +10497,27 @@ fn draw_settings_models_section(
                                     ),
                                     theme::AMBER_SOFT,
                                 ),
+                                _ if agent == AgentType::Native => {
+                                    ("API key / Local".to_string(), theme::TEXT_DIM)
+                                }
                                 _ => ("Abbonamento / CLI".to_string(), theme::TEXT_DIM),
                             };
                             ui.label(RichText::new(status_text).size(10.5).color(status_color));
                             let hint = match info.source.as_str() {
-                                "config" | "env" => "With an API key, usage is billed per token.",
+                                "config" | "env" => {
+                                    "Con una API key l’utilizzo è fatturato a consumo."
+                                }
                                 _ if agent == AgentType::Native => {
-                                    "No API key: save one or switch billing to Local."
+                                    "Senza API key salva una key o passa a Local."
                                 }
                                 _ => match info.cli_login.as_deref() {
                                     Some("logged-in") => {
-                                        "No API key: uses the CLI login (subscription signed in)."
+                                        "Senza API key usa il login della CLI: abbonamento connesso."
                                     }
                                     Some("logged-out") => {
-                                        "No API key: CLI not signed in, log in from the CLI."
+                                        "Senza API key usa il login della CLI: non connessa, accedi dalla CLI."
                                     }
-                                    _ => "No API key: uses the CLI login / subscription.",
+                                    _ => "Senza API key usa il login / abbonamento della CLI.",
                                 },
                             };
                             ui.label(RichText::new(hint).size(9.5).color(theme::TEXT_DIM));
@@ -10562,13 +10567,18 @@ fn draw_settings_models_section(
                         } else {
                             ui.horizontal(|ui| {
                                 let unknown_hint = if agent == AgentType::Native {
-                                    "No API key: save one or switch billing to Local."
+                                    "Senza API key salva una key o passa a Local."
                                 } else {
-                                    "No API key: uses the CLI login / subscription."
+                                    "Senza API key usa il login / abbonamento della CLI."
+                                };
+                                let unknown_status = if agent == AgentType::Native {
+                                    "API key / Local"
+                                } else {
+                                    "Abbonamento / CLI"
                                 };
                                 ui.vertical(|ui| {
                                     ui.label(
-                                        RichText::new("Abbonamento / CLI")
+                                        RichText::new(unknown_status)
                                             .size(10.5)
                                             .color(theme::TEXT_DIM),
                                     );

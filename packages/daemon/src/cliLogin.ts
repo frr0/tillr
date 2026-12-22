@@ -1,9 +1,6 @@
-import { execFile } from 'node:child_process';
-import { promisify } from 'node:util';
+import { spawn } from 'node:child_process';
 import type { AgentType, CliLoginStatus } from '@shellgui/shared';
 import { resolveOpencodeBinary } from './adapters/opencodeAdapter.js';
-
-const execFileAsync = promisify(execFile);
 
 export interface CliRunResult {
   stdout: string;
@@ -18,24 +15,64 @@ export type CliRunner = (binary: string, args: string[], timeoutMs?: number) => 
 const DEFAULT_TIMEOUT_MS = 8_000;
 
 /** Runs a CLI status command without ever reading credential files. */
-export const defaultCliRunner: CliRunner = async (binary, args, timeoutMs = DEFAULT_TIMEOUT_MS) => {
-  try {
-    const { stdout, stderr } = await execFileAsync(binary, args, {
-      timeout: timeoutMs,
-      env: { ...process.env, FORCE_COLOR: '0' },
-    });
-    return { stdout: String(stdout), stderr: String(stderr), exitCode: 0 };
-  } catch (err) {
-    const e = err as { code?: unknown; killed?: boolean; stdout?: unknown; stderr?: unknown };
-    const code = e.code;
-    return {
-      stdout: String(e.stdout ?? ''),
-      stderr: String(e.stderr ?? ''),
-      exitCode: typeof code === 'number' ? code : 1,
-      spawnError: typeof code === 'string' ? code : e.killed ? 'TIMEOUT' : undefined,
+export const defaultCliRunner: CliRunner = (binary, args, timeoutMs = DEFAULT_TIMEOUT_MS) =>
+  new Promise((resolve) => {
+    let stdout = '';
+    let stderr = '';
+    let settled = false;
+    let timer: NodeJS.Timeout | undefined;
+    const finish = (result: CliRunResult) => {
+      if (settled) return;
+      settled = true;
+      if (timer) clearTimeout(timer);
+      resolve(result);
     };
-  }
-};
+
+    let child;
+    try {
+      // stdin is ignored so a probing command can never block on interactive input.
+      child = spawn(binary, args, {
+        stdio: ['ignore', 'pipe', 'pipe'],
+        env: { ...process.env, FORCE_COLOR: '0' },
+      });
+    } catch (err) {
+      resolve({
+        stdout: '',
+        stderr: '',
+        exitCode: 1,
+        spawnError: (err as { code?: string }).code ?? 'ERROR',
+      });
+      return;
+    }
+
+    timer = setTimeout(() => {
+      child.kill('SIGKILL');
+      finish({ stdout, stderr, exitCode: 1, spawnError: 'TIMEOUT' });
+    }, timeoutMs);
+
+    child.stdout?.on('data', (chunk) => {
+      stdout += String(chunk);
+    });
+    child.stderr?.on('data', (chunk) => {
+      stderr += String(chunk);
+    });
+    child.on('error', (err) => {
+      finish({
+        stdout,
+        stderr,
+        exitCode: 1,
+        spawnError: (err as { code?: string }).code ?? 'ERROR',
+      });
+    });
+    child.on('close', (code, signal) => {
+      finish({
+        stdout,
+        stderr,
+        exitCode: code ?? 1,
+        spawnError: signal ? 'SIGNAL' : undefined,
+      });
+    });
+  });
 
 export function parseClaudeAuthStatus(stdout: string): CliLoginStatus {
   try {
@@ -60,18 +97,27 @@ export function parseCodexLoginStatus(result: CliRunResult): CliLoginStatus {
 
 export function parseOpencodeAuthList(result: CliRunResult): CliLoginStatus {
   if (result.spawnError) return 'unknown';
+  const text = `${result.stdout}\n${result.stderr}`;
   if (result.exitCode !== 0) {
-    return /no credentials|not logged in/i.test(`${result.stdout}\n${result.stderr}`)
-      ? 'logged-out'
-      : 'unknown';
+    return /no credentials|not logged in/i.test(text) ? 'logged-out' : 'unknown';
   }
-  return result.stdout.trim() ? 'logged-in' : 'logged-out';
+  if (!result.stdout.trim()) return 'logged-out';
+  const count = /(\d+)\s+credentials?\b/i.exec(result.stdout);
+  if (count) return Number(count[1]) > 0 ? 'logged-in' : 'logged-out';
+  if (/\b0\s+credentials?\b/i.test(result.stdout)) return 'logged-out';
+  if (/\bstored\b/i.test(result.stdout)) return 'logged-in';
+  return 'unknown';
 }
 
 export function parseAgyLoginStatus(result: CliRunResult): CliLoginStatus {
   if (result.spawnError) return 'unknown';
   if (result.exitCode === 0) return 'logged-in';
-  if (result.exitCode === 1) return 'logged-out';
+  if (result.exitCode === 1) {
+    const text = `${result.stdout}\n${result.stderr}`;
+    return /not signed in|signed out|sign in|log in|login/i.test(text)
+      ? 'logged-out'
+      : 'unknown';
+  }
   return 'unknown';
 }
 
@@ -104,6 +150,7 @@ export class CliLoginService {
   private cache: { value: Partial<Record<AgentType, CliLoginStatus>>; expiresAt: number } | null =
     null;
   private inflight: Promise<Partial<Record<AgentType, CliLoginStatus>>> | null = null;
+  private generation = 0;
 
   constructor(
     private readonly ttlMs: number = 60_000,
@@ -111,26 +158,31 @@ export class CliLoginService {
   ) {}
 
   invalidate(): void {
+    this.generation += 1;
     this.cache = null;
+    this.inflight = null;
   }
 
   async getStatuses(): Promise<Partial<Record<AgentType, CliLoginStatus>>> {
     if (this.cache && Date.now() < this.cache.expiresAt) return this.cache.value;
     if (this.inflight) return this.inflight;
 
-    this.inflight = Promise.all(
+    const gen = this.generation;
+    const inflight = Promise.all(
       CLI_AGENTS.map(async (agent) => [agent, await detectCliLogin(agent, this.runner)] as const),
     )
       .then((entries) => {
         const value: Partial<Record<AgentType, CliLoginStatus>> = {};
         for (const [agent, status] of entries) value[agent] = status;
-        this.cache = { value, expiresAt: Date.now() + this.ttlMs };
+        if (gen === this.generation) {
+          this.cache = { value, expiresAt: Date.now() + this.ttlMs };
+        }
         return value;
       })
       .finally(() => {
-        this.inflight = null;
+        if (gen === this.generation) this.inflight = null;
       });
-
-    return this.inflight;
+    this.inflight = inflight;
+    return inflight;
   }
 }

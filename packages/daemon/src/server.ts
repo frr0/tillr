@@ -152,11 +152,21 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
   );
   const cliLoginService = deps.cliLoginService ?? new CliLoginService();
   const providerKeysResponse = async (): Promise<ProviderKeysResponse> => {
-    let statuses: Awaited<ReturnType<CliLoginService['getStatuses']>> = {};
+    type Statuses = Awaited<ReturnType<CliLoginService['getStatuses']>>;
+    let statuses: Statuses = {};
+    let timer: NodeJS.Timeout | undefined;
     try {
-      statuses = await cliLoginService.getStatuses();
+      const pending = cliLoginService.getStatuses();
+      // Login detection is informational: don't stall the settings screen on a slow CLI.
+      const timeout = new Promise<Statuses>((resolve) => {
+        timer = setTimeout(() => resolve({}), 1_500);
+        timer.unref?.();
+      });
+      statuses = await Promise.race([pending, timeout]);
     } catch {
       // Login detection is informational only; never fail the key listing because of it.
+    } finally {
+      if (timer) clearTimeout(timer);
     }
     return getProviderKeysResponse(config, process.env, statuses);
   };
@@ -583,7 +593,6 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
     if (agent === 'agy' || agent === 'claude') {
       quotaService.invalidate();
     }
-    cliLoginService.invalidate();
     return providerKeysResponse();
   });
 

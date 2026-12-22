@@ -268,4 +268,53 @@ describe('GET/PUT /api/providers/keys', () => {
       await failingApp.close();
     }
   });
+
+  it('merges injected CLI login statuses and survives a failing detector', async () => {
+    const makeApp = async (cliLoginService: {
+      getStatuses: () => Promise<Partial<Record<string, 'logged-in' | 'logged-out'>>>;
+      invalidate: () => void;
+    }) => {
+      const subDir = await fs.mkdtemp(path.join(tmpDir, 'status-'));
+      const subApp = buildServer({
+        config,
+        configPath: path.join(subDir, 'config.json'),
+        sessionManager: new SessionManager({
+          agy: dummyAdapter(),
+          claude: dummyAdapter(),
+          opencode: dummyAdapter(),
+          codex: dummyAdapter(),
+        }),
+        systemMonitor: new SystemMonitor({ statePath: path.join(subDir, 'energy.json') }),
+        projectPinStore: new ProjectPinStore(path.join(subDir, 'pins.json')),
+        cliLoginService: cliLoginService as never,
+      });
+      await subApp.ready();
+      return subApp;
+    };
+
+    const okApp = await makeApp({ getStatuses: async () => ({ codex: 'logged-in' }), invalidate: () => {} });
+    try {
+      const res = await okApp.inject({ method: 'GET', url: '/api/providers/keys', headers });
+      expect(res.statusCode).toBe(200);
+      const body = res.json() as ProviderKeysResponse;
+      expect(body.keys.find((k) => k.agent === 'codex')?.cliLogin).toBe('logged-in');
+      expect(body.keys.find((k) => k.agent === 'agy')?.cliLogin).toBeUndefined();
+    } finally {
+      await okApp.close();
+    }
+
+    const failingApp = await makeApp({
+      getStatuses: async () => {
+        throw new Error('probe failed');
+      },
+      invalidate: () => {},
+    });
+    try {
+      const res = await failingApp.inject({ method: 'GET', url: '/api/providers/keys', headers });
+      expect(res.statusCode).toBe(200);
+      expect((res.json() as ProviderKeysResponse).keys).toHaveLength(5);
+    } finally {
+      await failingApp.close();
+    }
+  });
 });

@@ -83,6 +83,7 @@ fn key_status(k: &ProviderKeyInfo) -> String {
     match k.source.as_str() {
         "config" => format!("configured {masked}").trim().to_string(),
         "env" => format!("env {masked}").trim().to_string(),
+        _ if k.agent == "native" => "API key / Local".to_string(),
         _ => match k.cli_login.as_deref() {
             Some("logged-in") => "subscription, CLI signed in".to_string(),
             Some("logged-out") => "CLI signed out".to_string(),

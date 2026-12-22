@@ -185,8 +185,8 @@ export async function loadOrCreateConfigWithStatus(
   const detect = options.detectTailscaleIp ?? defaultDetectTailscaleIp;
 
   try {
-    const raw = await fsp.readFile(configPath, 'utf8');
     ensureConfigFilePermissions(configPath);
+    const raw = await fsp.readFile(configPath, 'utf8');
     const parsed = JSON.parse(raw) as Partial<DaemonConfig>;
     if (
       typeof parsed.host === 'string' &&

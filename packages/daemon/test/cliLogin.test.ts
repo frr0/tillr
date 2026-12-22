@@ -35,7 +35,20 @@ describe('cli login parsers', () => {
     expect(
       parseOpencodeAuthList({ stdout: 'OpenAI  OpenAI  stored\n', stderr: '', exitCode: 0 }),
     ).toBe('logged-in');
+    expect(
+      parseOpencodeAuthList({ stdout: '1 credential\n', stderr: '', exitCode: 0 }),
+    ).toBe('logged-in');
+    expect(
+      parseOpencodeAuthList({ stdout: '0 credentials\n', stderr: '', exitCode: 0 }),
+    ).toBe('logged-out');
     expect(parseOpencodeAuthList({ stdout: '  \n', stderr: '', exitCode: 0 })).toBe('logged-out');
+    expect(
+      parseOpencodeAuthList({
+        stdout: 'Credentials ~/.local/share/opencode/auth.json\n',
+        stderr: '',
+        exitCode: 0,
+      }),
+    ).toBe('unknown');
     expect(
       parseOpencodeAuthList({ stdout: '', stderr: 'No credentials', exitCode: 1 }),
     ).toBe('logged-out');
@@ -44,9 +57,14 @@ describe('cli login parsers', () => {
     ).toBe('unknown');
   });
 
-  it('reads agy login --status exit code', () => {
-    expect(parseAgyLoginStatus({ stdout: '', stderr: '', exitCode: 0 })).toBe('logged-in');
-    expect(parseAgyLoginStatus({ stdout: '', stderr: '', exitCode: 1 })).toBe('logged-out');
+  it('reads agy login --status exit code and message', () => {
+    expect(
+      parseAgyLoginStatus({ stdout: 'Signed in as user@example.com\n', stderr: '', exitCode: 0 }),
+    ).toBe('logged-in');
+    expect(
+      parseAgyLoginStatus({ stdout: '', stderr: 'Not signed in\n', exitCode: 1 }),
+    ).toBe('logged-out');
+    expect(parseAgyLoginStatus({ stdout: '', stderr: '', exitCode: 1 })).toBe('unknown');
     expect(
       parseAgyLoginStatus({ stdout: '', stderr: '', exitCode: 1, spawnError: 'ENOENT' }),
     ).toBe('unknown');
@@ -111,5 +129,30 @@ describe('CliLoginService', () => {
     service.invalidate();
     await service.getStatuses();
     expect(runner.mock.calls.length).toBe(callsAfterFirst * 2);
+  });
+
+  it('discards an in-flight probe that resolves after invalidate', async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let call = 0;
+    const runner = vi.fn<CliRunner>(async () => {
+      call += 1;
+      if (call <= 4) await gate;
+      return { stdout: '', stderr: 'Not signed in', exitCode: 1 };
+    });
+    const service = new CliLoginService(60_000, runner);
+
+    const stale = service.getStatuses();
+    service.invalidate();
+    const fresh = service.getStatuses();
+    release();
+    await Promise.all([stale, fresh]);
+
+    const callsAfter = runner.mock.calls.length;
+    expect(callsAfter).toBe(8);
+    await service.getStatuses();
+    expect(runner.mock.calls.length).toBe(callsAfter);
   });
 });
