@@ -832,6 +832,10 @@ pub struct HelmApp {
     pub show_sidebar: bool,
     pub show_right_sidebar: bool,
     pub settings_section: Option<SettingsSection>,
+    /// Subscription whose detail page is open in Settings › Models (`None` = list).
+    pub settings_subscription: Option<AgentType>,
+    /// Whether the "Modelli" section of the subscription page is expanded (not persisted).
+    pub settings_models_open: bool,
     pub show_terminal: bool,
     pub focus_terminal_input: bool,
     pub terminal: crate::terminal::TerminalManager,
@@ -966,6 +970,8 @@ impl HelmApp {
             show_sidebar: false,
             show_right_sidebar: false,
             settings_section: None,
+            settings_subscription: None,
+            settings_models_open: false,
             show_terminal: false,
             focus_terminal_input: false,
             terminal: crate::terminal::TerminalManager::new(),
@@ -1498,10 +1504,12 @@ impl HelmApp {
     pub fn close_right_sidebar(&mut self) {
         self.show_right_sidebar = false;
         self.settings_section = None;
+        self.close_settings_subscription();
     }
 
     pub fn open_settings_section(&mut self, section: SettingsSection) {
         self.settings_section = Some(section);
+        self.close_settings_subscription();
         match section {
             SettingsSection::Models => {
                 self.fetch_native_config();
@@ -1521,6 +1529,23 @@ impl HelmApp {
 
     pub fn close_settings_section(&mut self) {
         self.settings_section = None;
+        self.close_settings_subscription();
+    }
+
+    /// Opens the detail page of a subscription; the models section starts collapsed.
+    pub fn open_settings_subscription(&mut self, agent: AgentType) {
+        self.settings_subscription = Some(agent);
+        self.settings_models_open = false;
+    }
+
+    /// Returns from the subscription page to the subscription list.
+    pub fn close_settings_subscription(&mut self) {
+        self.settings_subscription = None;
+        self.settings_models_open = false;
+    }
+
+    pub fn toggle_settings_models(&mut self) {
+        self.settings_models_open = !self.settings_models_open;
     }
 
     pub fn fetch_settings_models(&mut self, force: bool) {
@@ -8113,6 +8138,65 @@ mod tests {
         app.toggle_right_sidebar();
         assert!(!app.show_right_sidebar);
         assert_eq!(app.settings_section, None);
+    }
+
+    #[tokio::test]
+    async fn settings_subscription_page_navigation_and_models_toggle() {
+        let cfg = crate::config::AppConfig {
+            base_url: "http://127.0.0.1:1".into(),
+            auth_token: "test".into(),
+            projects_root: None,
+        };
+        let client = DaemonClient::new(&cfg).unwrap();
+        let mut app = HelmApp::new(
+            tokio::runtime::Handle::current(),
+            client,
+            "/tmp".into(),
+            None,
+            None,
+        );
+
+        // Default: list view, models collapsed.
+        assert_eq!(app.settings_subscription, None);
+        assert!(!app.settings_models_open);
+
+        app.open_settings_section(SettingsSection::Models);
+        app.open_settings_subscription(AgentType::Claude);
+        assert_eq!(app.settings_subscription, Some(AgentType::Claude));
+        assert!(!app.settings_models_open, "models collapsed by default");
+
+        app.toggle_settings_models();
+        assert!(app.settings_models_open);
+        app.toggle_settings_models();
+        assert!(!app.settings_models_open);
+
+        // Back returns to the list (still inside Models) and re-collapses models.
+        app.toggle_settings_models();
+        app.close_settings_subscription();
+        assert_eq!(app.settings_subscription, None);
+        assert!(!app.settings_models_open);
+        assert_eq!(app.settings_section, Some(SettingsSection::Models));
+
+        // Reopening shows collapsed.
+        app.open_settings_subscription(AgentType::Native);
+        assert!(!app.settings_models_open);
+
+        // Closing Settings resets the selection.
+        app.toggle_settings_models();
+        app.close_settings_section();
+        assert_eq!(app.settings_subscription, None);
+        assert!(!app.settings_models_open);
+
+        // So do re-entering a section and closing the sidebar.
+        app.open_settings_section(SettingsSection::Models);
+        app.open_settings_subscription(AgentType::Agy);
+        app.open_settings_section(SettingsSection::Models);
+        assert_eq!(app.settings_subscription, None);
+        app.open_settings_subscription(AgentType::Agy);
+        app.toggle_settings_models();
+        app.close_right_sidebar();
+        assert_eq!(app.settings_subscription, None);
+        assert!(!app.settings_models_open);
     }
 
     #[tokio::test]

@@ -10188,6 +10188,11 @@ fn draw_native_local_fields(app: &mut HelmApp, ui: &mut Ui) {
         "qwen2.5-coder",
         !saving,
     );
+}
+
+/// Config-load error, Retry and Save button of the native settings.
+fn draw_native_save(app: &mut HelmApp, ui: &mut Ui) {
+    let saving = app.right_sidebar.native_saving;
     ui.add_space(4.0);
     if let Some(err) = app.native_config_error.clone() {
         ui.horizontal(|ui| {
@@ -10228,6 +10233,13 @@ fn draw_settings_models_section(
     do_refresh_models: &mut bool,
     key_action: &mut Option<ProviderKeyUiAction>,
 ) {
+    match app.settings_subscription {
+        Some(agent) => draw_subscription_detail(app, ui, agent, key_action),
+        None => draw_subscription_list(app, ui, do_refresh_models),
+    }
+}
+
+fn draw_subscription_list(app: &mut HelmApp, ui: &mut Ui, do_refresh_models: &mut bool) {
     ui.horizontal(|ui| {
         ui.label(
             RichText::new("Modelli & Abbonamenti")
@@ -10257,13 +10269,137 @@ fn draw_settings_models_section(
     }
     ui.add_space(8.0);
 
-    let editing_agent = app.right_sidebar.editing_key_agent;
-    let keys_loading = app.right_sidebar.provider_keys_loading;
-
     for (idx, agent) in AGENT_ORDER.iter().copied().enumerate() {
         if idx > 0 {
             ui.add_space(8.0);
         }
+        let plan_opt = app
+            .settings_models_for(agent)
+            .and_then(|m| m.plan.as_deref())
+            .filter(|p| !p.trim().is_empty())
+            .map(str::to_string);
+        if draw_subscription_row(ui, agent, plan_opt.as_deref()) {
+            app.open_settings_subscription(agent);
+        }
+    }
+}
+
+fn draw_plan_badge(ui: &mut Ui, plan: &str) {
+    egui::Frame::new()
+        .fill(theme::BG_ELEVATED)
+        .stroke(Stroke::new(1.0_f32, theme::BORDER))
+        .corner_radius(CornerRadius::same(6))
+        .inner_margin(Margin::symmetric(6, 1))
+        .show(ui, |ui| {
+            ui.label(
+                RichText::new(plan)
+                    .size(9.5)
+                    .strong()
+                    .color(theme::TEXT_MUTED),
+            );
+        });
+}
+
+/// Clickable subscription row: icon, label, subtitle, plan badge, chevron.
+fn draw_subscription_row(ui: &mut Ui, agent: AgentType, plan: Option<&str>) -> bool {
+    let card_id = ui
+        .id()
+        .with(("subscription_row", provider_display_name(agent)));
+    let hovered = ui.rect_contains_pointer(
+        ui.ctx()
+            .data(|d| d.get_temp::<egui::Rect>(card_id))
+            .unwrap_or(egui::Rect::NOTHING),
+    );
+    let resp = egui::Frame::new()
+        .fill(if hovered {
+            theme::BG_ELEVATED
+        } else {
+            theme::BG_SURFACE
+        })
+        .stroke(Stroke::new(
+            1.0_f32,
+            if hovered {
+                theme::BORDER_STRONG
+            } else {
+                theme::BORDER
+            },
+        ))
+        .corner_radius(CornerRadius::same(12))
+        .inner_margin(Margin::same(12))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                draw_provider_icon(ui, agent);
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 1.0;
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new(provider_display_name(agent))
+                                .size(13.0)
+                                .strong()
+                                .color(theme::TEXT_PRIMARY),
+                        );
+                        if let Some(plan) = plan {
+                            draw_plan_badge(ui, plan);
+                        }
+                    });
+                    ui.label(
+                        RichText::new(agent.subscription_subtitle())
+                            .size(10.5)
+                            .color(theme::TEXT_MUTED),
+                    );
+                });
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    icons::draw_icon(
+                        ui,
+                        14.0,
+                        if hovered {
+                            theme::TEXT_PRIMARY
+                        } else {
+                            theme::TEXT_DIM
+                        },
+                        icons::paint_chevron_right,
+                    );
+                });
+            });
+        })
+        .response
+        .interact(Sense::click());
+    ui.ctx().data_mut(|d| d.insert_temp(card_id, resp.rect));
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    resp.clicked()
+}
+
+fn draw_provider_icon(ui: &mut Ui, agent: AgentType) {
+    egui::Frame::new()
+        .fill(theme::BG_ELEVATED)
+        .stroke(Stroke::new(1.0_f32, theme::BORDER))
+        .corner_radius(CornerRadius::same(8))
+        .inner_margin(Margin::same(5))
+        .show(ui, |ui| {
+            icons::draw_icon(ui, 16.0, theme::TEXT_BODY, |p, r, c| {
+                icons::paint_agent_logo(agent, p, r, c);
+            });
+        });
+}
+
+fn draw_subscription_detail(
+    app: &mut HelmApp,
+    ui: &mut Ui,
+    agent: AgentType,
+    key_action: &mut Option<ProviderKeyUiAction>,
+) {
+    if let Some(ref err) = app.right_sidebar.provider_keys_error {
+        ui.label(RichText::new(err).size(10.5).color(theme::RED));
+        ui.add_space(4.0);
+    }
+    let editing_agent = app.right_sidebar.editing_key_agent;
+    let keys_loading = app.right_sidebar.provider_keys_loading;
+
+    {
         let plan_opt = app
             .settings_models_for(agent)
             .and_then(|m| m.plan.as_deref())
@@ -10292,16 +10428,7 @@ fn draw_settings_models_section(
                 // Provider header: icon, name, optional plan pill
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
-                    egui::Frame::new()
-                        .fill(theme::BG_ELEVATED)
-                        .stroke(Stroke::new(1.0_f32, theme::BORDER))
-                        .corner_radius(CornerRadius::same(8))
-                        .inner_margin(Margin::same(5))
-                        .show(ui, |ui| {
-                            icons::draw_icon(ui, 16.0, theme::TEXT_BODY, |p, r, c| {
-                                icons::paint_agent_logo(agent, p, r, c);
-                            });
-                        });
+                    draw_provider_icon(ui, agent);
                     ui.vertical(|ui| {
                         ui.spacing_mut().item_spacing.y = 1.0;
                         ui.horizontal(|ui| {
@@ -10312,19 +10439,7 @@ fn draw_settings_models_section(
                                     .color(theme::TEXT_PRIMARY),
                             );
                             if let Some(ref plan) = plan_opt {
-                                egui::Frame::new()
-                                    .fill(theme::BG_ELEVATED)
-                                    .stroke(Stroke::new(1.0_f32, theme::BORDER))
-                                    .corner_radius(CornerRadius::same(6))
-                                    .inner_margin(Margin::symmetric(6, 1))
-                                    .show(ui, |ui| {
-                                        ui.label(
-                                            RichText::new(plan)
-                                                .size(9.5)
-                                                .strong()
-                                                .color(theme::TEXT_MUTED),
-                                        );
-                                    });
+                                draw_plan_badge(ui, plan);
                             }
                         });
                         ui.label(
@@ -10406,6 +10521,7 @@ fn draw_settings_models_section(
                 if agent == AgentType::Native {
                     ui.add_space(8.0);
                     draw_native_api_fields(app, ui);
+                    draw_native_save(app, ui);
                 }
 
                 // API Key management
@@ -10613,48 +10729,79 @@ fn draw_settings_models_section(
                         }
                     });
 
-                if agent == AgentType::Native {
-                    ui.add_space(8.0);
-                    draw_native_local_fields(app, ui);
-                }
-
-                // Available models
+                // Collapsible "Modelli" section (collapsed by default, not persisted)
                 ui.add_space(8.0);
-                ui.label(
-                    RichText::new("Models")
-                        .size(10.5)
-                        .strong()
-                        .color(theme::TEXT_MUTED),
-                );
-                ui.add_space(4.0);
-                if models_loading {
-                    ui.label(
-                        RichText::new("Loading models...")
-                            .size(10.5)
-                            .monospace()
-                            .color(theme::TEXT_DIM),
-                    );
-                } else if let Some(ref err) = models_error {
-                    ui.label(RichText::new(err).size(10.5).color(theme::RED));
-                } else if let Some(ref models) = models_list {
-                    if models.is_empty() {
+                let open = app.settings_models_open;
+                if draw_collapsible_header(ui, "Modelli", open) {
+                    app.toggle_settings_models();
+                }
+                if open {
+                    ui.add_space(6.0);
+                    if agent == AgentType::Native {
+                        draw_native_local_fields(app, ui);
+                        draw_native_save(app, ui);
+                        ui.add_space(8.0);
+                    }
+                    if models_loading {
                         ui.label(
-                            RichText::new("No models reported.")
+                            RichText::new("Loading models...")
+                                .size(10.5)
+                                .monospace()
+                                .color(theme::TEXT_DIM),
+                        );
+                    } else if let Some(ref err) = models_error {
+                        ui.label(RichText::new(err).size(10.5).color(theme::RED));
+                    } else if let Some(ref models) = models_list {
+                        if models.is_empty() {
+                            ui.label(
+                                RichText::new("No models available")
+                                    .size(10.5)
+                                    .color(theme::TEXT_DIM),
+                            );
+                        } else {
+                            draw_model_chips(ui, models);
+                        }
+                    } else {
+                        ui.label(
+                            RichText::new("Offline / not loaded yet.")
                                 .size(10.5)
                                 .color(theme::TEXT_DIM),
                         );
-                    } else {
-                        draw_model_chips(ui, models);
                     }
-                } else {
-                    ui.label(
-                        RichText::new("Not loaded yet.")
-                            .size(10.5)
-                            .color(theme::TEXT_DIM),
-                    );
                 }
             });
     }
+}
+
+/// Clickable section header with a chevron; returns true when toggled.
+fn draw_collapsible_header(ui: &mut Ui, title: &str, open: bool) -> bool {
+    let resp = ui
+        .horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            icons::draw_icon(
+                ui,
+                12.0,
+                theme::TEXT_MUTED,
+                if open {
+                    icons::paint_chevron_down
+                } else {
+                    icons::paint_chevron_right
+                },
+            );
+            ui.label(
+                RichText::new(title)
+                    .size(10.5)
+                    .strong()
+                    .color(theme::TEXT_MUTED),
+            );
+            ui.allocate_space(egui::vec2(ui.available_width(), 0.0));
+        })
+        .response
+        .interact(Sense::click());
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    resp.clicked()
 }
 
 fn draw_right_sidebar(app: &mut HelmApp, ui: &mut Ui) {
@@ -10763,10 +10910,15 @@ fn draw_right_sidebar(app: &mut HelmApp, ui: &mut Ui) {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 6.0;
                     ui.label(
-                        RichText::new(format!("← {}", section.label()))
-                            .size(16.0)
-                            .strong()
-                            .color(theme::TEXT_PRIMARY),
+                        RichText::new(match (section, app.settings_subscription) {
+                            (SettingsSection::Models, Some(agent)) => {
+                                format!("← {}", provider_display_name(agent))
+                            }
+                            _ => format!("← {}", section.label()),
+                        })
+                        .size(16.0)
+                        .strong()
+                        .color(theme::TEXT_PRIMARY),
                     );
                 });
             })
@@ -11823,7 +11975,11 @@ fn draw_right_sidebar(app: &mut HelmApp, ui: &mut Ui) {
         });
 
     if go_back {
-        app.close_settings_section();
+        if app.settings_subscription.is_some() {
+            app.close_settings_subscription();
+        } else {
+            app.close_settings_section();
+        }
     } else if let Some(section) = open_section {
         app.open_settings_section(section);
     }
