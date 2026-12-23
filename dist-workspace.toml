@@ -1,0 +1,24 @@
+[workspace]
+members = ["dist:packaging"]
+
+# Config for 'dist' (https://github.com/axodotdev/cargo-dist)
+[dist]
+# The preferred dist version to use in CI (Cargo.toml SemVer syntax)
+cargo-dist-version = "0.33.1"
+# CI backends to support
+ci = "github"
+# The installers to generate for each app
+installers = ["shell"]
+# Target platforms to build apps for (Rust target-triple syntax)
+targets = ["x86_64-unknown-linux-gnu"]
+# Custom job building the signed release APK
+global-artifacts-jobs = ["./build-apk"]
+# Extra steps run before `dist build` (Node toolchain for the daemon)
+github-build-setup = "../build-setup.yml"
+# Path that installers should place binaries in
+install-path = "CARGO_HOME"
+# Whether to install an updater program
+install-updater = false
+# Build runner (older glibc than ubuntu-latest for wider compatibility)
+[dist.github-custom-runners.x86_64-unknown-linux-gnu]
+runner = "ubuntu-22.04"
