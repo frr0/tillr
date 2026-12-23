@@ -84,6 +84,7 @@ export function createDarwinServiceManager(options: DarwinServiceOptions = {}): 
     if (r.code !== 0) throw new Error(`launchctl ${args.join(' ')} failed: ${(r.stderr || r.stdout).trim()}`);
   };
 
+  const RELOAD = 'launchctl bootout "$1" 2>/dev/null; launchctl bootstrap "$2" "$3"';
   const spawnDetached = options.spawnDetached ?? defaultSpawnDetached;
   /** Runs a shell script after a delay in its own session, so it outlives the daemon being killed. */
   const detached = async (delaySec: number, script: string, ...args: string[]): Promise<void> => {
@@ -98,18 +99,18 @@ export function createDarwinServiceManager(options: DarwinServiceOptions = {}): 
       const r = await launchctl('print', target);
       const active = r.code === 0 && /^\s*state = running$/m.test(r.stdout);
       const dis = await launchctl('print-disabled', domain);
-      const enabled = !new RegExp(`"${LAUNCHD_LABEL.replace(/\./g, '\\.')}"\\s*=>\\s*(true|disabled)`).test(dis.stdout);
+      const enabled = dis.code === 0 && !new RegExp(`"${LAUNCHD_LABEL.replace(/\./g, '\\.')}"\\s*=>\\s*(true|disabled)`).test(dis.stdout);
       return { active, enabled };
     },
     async isCurrentProcessService() {
       const r = await launchctl('print', target);
       return r.code === 0 && /^\s*pid = (\d+)/m.exec(r.stdout)?.[1] === String(process.pid);
     },
-    // Not bootstrapped yet after install(start:false): bootstrap loads it and RunAtLoad starts it.
-    scheduleStart: (delaySec) => detached(delaySec, 'launchctl bootstrap "$1" "$2"', domain, plistPath),
-    scheduleRestart: (delaySec) => detached(delaySec, 'launchctl kickstart -k "$1"', target),
-    scheduleUninstall: (delaySec) =>
-      detached(delaySec, 'launchctl bootout "$1"; rm -f "$2"', target, plistPath),
+    // bootout (best effort) then bootstrap: loads a not-yet-loaded job and picks up a rewritten plist; RunAtLoad starts it.
+    scheduleStart: (delaySec) => detached(delaySec, RELOAD, target, domain, plistPath),
+    scheduleRestart: (delaySec) => detached(delaySec, RELOAD, target, domain, plistPath),
+    // Plist first: bootout takes the service target, and removing it first leaves nothing stale if launchd kills the shell.
+    scheduleUninstall: (delaySec) => detached(delaySec, 'rm -f "$2"; launchctl bootout "$1"', target, plistPath),
     async install(opts) {
       const notes: string[] = [];
       try {

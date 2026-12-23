@@ -64,13 +64,21 @@ export interface LoadConfigOptions {
   detectTailscaleIp?: () => string | null;
 }
 
+function isFile(p: string): boolean {
+  try {
+    return fs.statSync(p).isFile();
+  } catch {
+    return false;
+  }
+}
+
 export const MAC_TAILSCALE_APP_CLI = '/Applications/Tailscale.app/Contents/MacOS/Tailscale';
 
 /** `tailscale` from PATH; on macOS falls back to the app bundle's CLI when the PATH one is absent. */
 export function resolveTailscaleBin(
   platform: NodeJS.Platform = process.platform,
   env: NodeJS.ProcessEnv = process.env,
-  exists: (p: string) => boolean = fs.existsSync,
+  exists: (p: string) => boolean = isFile,
 ): string {
   const onPath = (env.PATH ?? '').split(path.delimiter).some((d) => d && exists(path.join(d, 'tailscale')));
   if (!onPath && platform === 'darwin' && exists(MAC_TAILSCALE_APP_CLI)) return MAC_TAILSCALE_APP_CLI;

@@ -15,7 +15,7 @@ export type RemoteServiceState = 'not-installed' | 'active' | 'inactive' | 'exte
 export interface RemoteAccessStatus {
   /** False on platforms without service management (anything but Linux and macOS). */
   supported: boolean;
-  /** `external` = a tillr-daemon.service (or legacy helm-daemon.service) exists that tillr did not write; it is never touched. */
+  /** `external` = a tillr-daemon.service (or legacy helm-daemon.service) or the macOS LaunchAgent plist exists that tillr did not write; it is never touched. */
   service: RemoteServiceState;
   /** A tillr-managed unit is installed and enabled. */
   enabled: boolean;

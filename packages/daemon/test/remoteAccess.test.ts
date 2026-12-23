@@ -237,7 +237,7 @@ describe('/api/remote-access routes', () => {
 
 describe('remote access on macOS (launchd)', () => {
   const PLIST = renderPlist({ execStart: ['/usr/bin/node', 'serve'], pathEnv: '/usr/bin' }, '/Users/u');
-  const mac = (over: Partial<RemoteAccessDeps> & { plist?: string | null; launchctlPrint?: string } = {}) => {
+  const mac = (over: Partial<RemoteAccessDeps> & { plist?: string | null; launchctlPrint?: string; disabledCode?: number; disabledOut?: string } = {}) => {
     const spawned: Array<[string, string[]]> = [];
     const t = setup({
       platform: 'darwin',
@@ -250,7 +250,7 @@ describe('remote access on macOS (launchd)', () => {
     t.run.mockImplementation(async (cmd: string, args: string[]) => {
       t.calls.push([cmd, ...args]);
       if (args[0] === 'print') return { code: 0, stdout: over.launchctlPrint ?? '', stderr: '' };
-      if (args[0] === 'print-disabled') return { code: 0, stdout: '', stderr: '' };
+      if (args[0] === 'print-disabled') return { code: over.disabledCode ?? 0, stdout: over.disabledOut ?? '', stderr: '' };
       return { code: 0, stdout: '', stderr: '' };
     });
     return { ...t, spawned };
@@ -272,8 +272,8 @@ describe('remote access on macOS (launchd)', () => {
     expect(t.spawned).toHaveLength(1);
     const [cmd, args] = t.spawned[0];
     expect(cmd).toBe('/bin/sh');
-    expect(args.join(' ')).toContain('sleep 4; launchctl bootstrap "$1" "$2"');
-    expect(args.slice(-2)).toEqual(['gui/501', '/Users/u/Library/LaunchAgents/dev.tillr.daemon.plist']);
+    expect(args.join(' ')).toContain('sleep 4; launchctl bootout "$1" 2>/dev/null; launchctl bootstrap "$2" "$3"');
+    expect(args.slice(-3)).toEqual(['gui/501/dev.tillr.daemon', 'gui/501', '/Users/u/Library/LaunchAgents/dev.tillr.daemon.plist']);
     expect(t.exit).toHaveBeenCalledOnce();
     expect(t.config).toMatchObject({ host: '100.64.0.5', remoteAccess: true });
   });
@@ -281,8 +281,8 @@ describe('remote access on macOS (launchd)', () => {
   it('enable restarts with kickstart -k when this process is the service', async () => {
     const t = mac({ plist: PLIST, launchctlPrint: `\tpid = ${process.pid}\n` });
     await t.ctl.enable();
-    expect(t.spawned[0][1].join(' ')).toContain('launchctl kickstart -k "$1"');
-    expect(t.spawned[0][1].at(-1)).toBe('gui/501/dev.tillr.daemon');
+    expect(t.spawned[0][1].join(' ')).toContain('launchctl bootout "$1" 2>/dev/null; launchctl bootstrap "$2" "$3"');
+    expect(t.spawned[0][1].slice(-3)).toEqual(['gui/501/dev.tillr.daemon', 'gui/501', '/Users/u/Library/LaunchAgents/dev.tillr.daemon.plist']);
     expect(t.exit).not.toHaveBeenCalled();
   });
 
@@ -291,9 +291,26 @@ describe('remote access on macOS (launchd)', () => {
     await t.ctl.disable();
     expect(t.config.remoteAccess).toBe(false);
     const args = t.spawned[0][1];
-    expect(args.join(' ')).toContain('launchctl bootout "$1"; rm -f "$2"');
+    expect(args.join(' ')).toContain('rm -f "$2"; launchctl bootout "$1"');
     expect(args.slice(-2)).toEqual(['gui/501/dev.tillr.daemon', '/Users/u/Library/LaunchAgents/dev.tillr.daemon.plist']);
     expect(t.exit).toHaveBeenCalledOnce();
+  });
+
+  it('reports enabled=false when print-disabled marks the label disabled or fails', async () => {
+    expect(await mac({ plist: PLIST, disabledOut: '"dev.tillr.daemon" => disabled' }).ctl.status()).toMatchObject({ enabled: false });
+    expect(await mac({ plist: PLIST, disabledOut: '"dev.tillr.daemon" => true' }).ctl.status()).toMatchObject({ enabled: false });
+    expect(await mac({ plist: PLIST, disabledCode: 1 }).ctl.status()).toMatchObject({ enabled: false });
+  });
+
+  it('disable does not exit when this process is the launchd service', async () => {
+    const t = mac({ plist: PLIST, launchctlPrint: `\tpid = ${process.pid}\n` });
+    await t.ctl.disable();
+    expect(t.spawned).toHaveLength(1);
+    expect(t.exit).not.toHaveBeenCalled();
+  });
+
+  it('renderPlist emits AbandonProcessGroup', () => {
+    expect(PLIST).toContain('<key>AbandonProcessGroup</key>');
   });
 
   it('409s for an external plist', async () => {
