@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="18 18 72 72" width="512" height="512">
-  <!-- Helm app icon: same monogram as the Android adaptive icon
+  <!-- tillr app icon: same monogram as the Android adaptive icon
        (packages/mobile/android/app/src/main/res/drawable/ic_launcher_*.xml),
        cropped to the 72dp safe zone with rounded corners. -->
   <defs>
@@ -9,7 +9,6 @@
     </linearGradient>
   </defs>
   <rect x="18" y="18" width="72" height="72" rx="16" fill="url(#bg)"/>
-  <path d="M37,33 L42,33 A3,3 0 0,1 45,36 L45,72 A3,3 0 0,1 42,75 L37,75 A3,3 0 0,1 34,72 L34,36 A3,3 0 0,1 37,33 Z" fill="#706F6B"/>
-  <path d="M66,33 L71,33 A3,3 0 0,1 74,36 L74,72 A3,3 0 0,1 71,75 L66,75 A3,3 0 0,1 63,72 L63,36 A3,3 0 0,1 66,33 Z" fill="#706F6B"/>
-  <path d="M43,49.5 L65,49.5 A2.5,2.5 0 0,1 67.5,52 L67.5,56 A2.5,2.5 0 0,1 65,58.5 L43,58.5 A2.5,2.5 0 0,1 40.5,56 L40.5,52 A2.5,2.5 0 0,1 43,49.5 Z" fill="#D97757"/>
+  <rect x="34" y="33" width="40" height="10" rx="3" fill="#D97757"/>
+  <rect x="49" y="46" width="10" height="29" rx="3" fill="#706F6B"/>
 </svg>

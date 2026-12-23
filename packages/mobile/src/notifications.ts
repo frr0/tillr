@@ -272,7 +272,7 @@ export async function sendTestNotification(delaySeconds = 3): Promise<{ ok: bool
             title: 'tillr · Test',
             body: 'Notifications are working! You will be alerted when an agent finishes.',
             channelId: CHANNEL_ID,
-            smallIcon: 'ic_stat_helm',
+            smallIcon: 'ic_stat_tillr',
           },
         ],
       }).catch(() => {});
@@ -315,7 +315,7 @@ export async function showSyncedNotification(
           title,
           body,
           channelId: CHANNEL_ID,
-          smallIcon: 'ic_stat_helm',
+          smallIcon: 'ic_stat_tillr',
           extra: {
             notificationId: item.id,
             sessionId: item.sessionId,
@@ -379,7 +379,7 @@ export async function notifyTurnFinished(params: {
           title,
           body,
           channelId: CHANNEL_ID,
-          smallIcon: 'ic_stat_helm',
+          smallIcon: 'ic_stat_tillr',
         },
       ],
     });

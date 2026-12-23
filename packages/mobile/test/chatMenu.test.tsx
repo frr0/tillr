@@ -4,7 +4,7 @@ import { runSlash } from './slashHelpers';
 import type { ChatMessage } from '@tillr/shared';
 import type { HelmClient } from '../src/api/client';
 import { ChatScreen } from '../src/screens/ChatScreen';
-import { HelmWordmark } from '../src/components/HelmLogo';
+import { TillrWordmark } from '../src/components/TillrLogo';
 
 vi.mock('../src/components/QuickTerminalSheet', () => ({
   QuickTerminalSheet: () => <div role="dialog" aria-label="Terminal sheet" tabIndex={-1} />,
@@ -46,12 +46,12 @@ const rowNames = () =>
     .map((b) => b.textContent?.trim())
     .filter((t) => t && t !== '');
 
-describe('HelmWordmark', () => {
-  it('is named "tillr" (not "elm") and renders the mark in place of the H', () => {
-    render(<HelmWordmark />);
+describe('TillrWordmark', () => {
+  it('is named "tillr" and renders the mark in place of the leading t', () => {
+    render(<TillrWordmark />);
     expect(screen.getByRole('img', { name: 'tillr' })).toBeInTheDocument();
     expect(screen.queryByText('tillr')).not.toBeInTheDocument();
-    expect(screen.getByText('elm')).toBeInTheDocument();
+    expect(screen.getByText('illr')).toBeInTheDocument();
   });
 });
 

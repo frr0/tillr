@@ -508,7 +508,7 @@ public class HelmNotificationService extends Service {
         );
 
         Notification notification = new NotificationCompat.Builder(this, ALERT_CHANNEL_ID)
-                .setSmallIcon(R.drawable.ic_stat_helm)
+                .setSmallIcon(R.drawable.ic_stat_tillr)
                 .setContentTitle(title)
                 .setContentText(body)
                 .setStyle(new NotificationCompat.BigTextStyle().bigText(body))
@@ -533,7 +533,7 @@ public class HelmNotificationService extends Service {
         );
 
         return new NotificationCompat.Builder(this, FOREGROUND_CHANNEL_ID)
-                .setSmallIcon(R.drawable.ic_stat_helm)
+                .setSmallIcon(R.drawable.ic_stat_tillr)
                 .setContentTitle("Helm")
                 .setContentText("Listening for agent updates")
                 .setOngoing(true)
