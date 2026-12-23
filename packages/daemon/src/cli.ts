@@ -1,0 +1,154 @@
+import path from 'node:path';
+import { formatPairingUri } from '@helm/shared';
+import { isLoopbackHost } from './bind.js';
+import { loadOrCreateConfigWithStatus } from './config.js';
+import { migrateLegacyConfigDir } from './legacy.js';
+import { getServiceManager, UnsupportedPlatformError, type ServiceManager } from './platform/index.js';
+import { DAEMON_VERSION } from './version.js';
+
+export const USAGE = `Usage: helm-daemon [command] [options]
+
+Commands:
+  serve [--local-only] [--show-pairing]   Run the daemon (default)
+  service install|uninstall|status        Manage the background service
+  pair                                    Print the pairing URI and a QR code
+  version                                 Print the version
+  --help                                  Show this help
+`;
+
+export type ParsedCommand =
+  | { kind: 'serve'; localOnly: boolean; showPairing: boolean }
+  | { kind: 'service'; action: 'install' | 'uninstall' | 'status' }
+  | { kind: 'pair' }
+  | { kind: 'version' }
+  | { kind: 'help' }
+  | { kind: 'error'; message: string };
+
+export function parseArgs(argv: string[]): ParsedCommand {
+  const [first, ...rest] = argv;
+  if (first === undefined || first.startsWith('-')) {
+    if (first === '--help' || first === '-h') return { kind: 'help' };
+    if (first === '--version' || first === '-v') return { kind: 'version' };
+    return parseServe(argv);
+  }
+  switch (first) {
+    case 'serve':
+      return parseServe(rest);
+    case 'service': {
+      const action = rest[0];
+      if ((action === 'install' || action === 'uninstall' || action === 'status') && rest.length === 1) {
+        return { kind: 'service', action };
+      }
+      return { kind: 'error', message: 'Usage: helm-daemon service install|uninstall|status' };
+    }
+    case 'pair':
+      return rest.length ? { kind: 'error', message: 'pair takes no arguments' } : { kind: 'pair' };
+    case 'version':
+      return { kind: 'version' };
+    case 'help':
+      return { kind: 'help' };
+    default:
+      return { kind: 'error', message: `Unknown command: ${first}` };
+  }
+}
+
+function parseServe(args: string[]): ParsedCommand {
+  let localOnly = false;
+  let showPairing = false;
+  for (const arg of args) {
+    if (arg === '--local-only') localOnly = true;
+    else if (arg === '--show-pairing') showPairing = true;
+    else if (arg === '--help' || arg === '-h') return { kind: 'help' };
+    else return { kind: 'error', message: `Unknown option: ${arg}` };
+  }
+  return { kind: 'serve', localOnly, showPairing };
+}
+
+function isNodeSea(): boolean {
+  try {
+    const sea = process.getBuiltinModule?.('node:sea') as { isSea(): boolean } | undefined;
+    return sea?.isSea() ?? false;
+  } catch {
+    return false;
+  }
+}
+
+/** Command line the service unit should run: the SEA binary itself, or node plus this script. */
+export function resolveExecStart(
+  sea: boolean = isNodeSea(),
+  execPath: string = process.execPath,
+  script: string | undefined = process.argv[1],
+): string[] {
+  if (sea || !script) return [execPath, 'serve'];
+  return [execPath, path.resolve(script), 'serve'];
+}
+
+export interface CliDeps {
+  out: (line: string) => void;
+  err: (line: string) => void;
+  serviceManager: () => ServiceManager;
+  serve: (opts: { localOnly: boolean; showPairing: boolean }) => Promise<void>;
+  pair: () => Promise<void>;
+}
+
+async function pairCommand(out: (line: string) => void, err: (line: string) => void): Promise<void> {
+  migrateLegacyConfigDir();
+  const { config } = await loadOrCreateConfigWithStatus();
+  const uri = formatPairingUri({ host: config.host, port: config.port, token: config.authToken });
+  if (isLoopbackHost(config.host)) {
+    err(
+      `Warning: host ${config.host} is loopback, so remote clients cannot reach it. ` +
+        'Set HELM_HOST or join Tailscale, then update host in the config file.',
+    );
+  }
+  const { default: QRCode } = await import('qrcode');
+  out(await QRCode.toString(uri, { type: 'terminal', small: true }));
+  out(`Pairing URI: ${uri}`);
+}
+
+const defaultDeps: CliDeps = {
+  out: (l) => console.log(l),
+  err: (l) => console.error(l),
+  serviceManager: () => getServiceManager(),
+  serve: async (opts) => (await import('./serve.js')).serve(opts),
+  pair: () => pairCommand((l) => console.log(l), (l) => console.error(l)),
+};
+
+/** Returns an exit code, or null when a long-running `serve` took over the process. */
+export async function runCli(argv: string[], overrides: Partial<CliDeps> = {}): Promise<number | null> {
+  const deps = { ...defaultDeps, ...overrides };
+  const cmd = parseArgs(argv);
+  switch (cmd.kind) {
+    case 'error':
+      deps.err(cmd.message);
+      deps.err(USAGE);
+      return 2;
+    case 'help':
+      deps.out(USAGE);
+      return 0;
+    case 'version':
+      deps.out(`helm-daemon ${DAEMON_VERSION}`);
+      return 0;
+    case 'serve':
+      await deps.serve({ localOnly: cmd.localOnly, showPairing: cmd.showPairing });
+      return null;
+    case 'pair':
+      await deps.pair();
+      return 0;
+    case 'service':
+      try {
+        const sm = deps.serviceManager();
+        const lines =
+          cmd.action === 'install'
+            ? await sm.install({ execStart: resolveExecStart(), pathEnv: process.env.PATH ?? '' })
+            : cmd.action === 'uninstall'
+              ? await sm.uninstall()
+              : await sm.status();
+        for (const l of lines) deps.out(l);
+        return 0;
+      } catch (e) {
+        deps.err(e instanceof UnsupportedPlatformError ? e.message : `Error: ${(e as Error).message}`);
+        return 1;
+      }
+  }
+}

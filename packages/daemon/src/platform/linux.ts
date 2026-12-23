@@ -1,0 +1,90 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { execFile } from 'node:child_process';
+import type { CommandRunner, InstallOptions, ServiceManager } from './types.js';
+
+export const SERVICE_NAME = 'helm-daemon.service';
+
+export const defaultRunner: CommandRunner = (cmd, args) =>
+  new Promise((resolve) => {
+    execFile(cmd, args, { encoding: 'utf8' }, (err, stdout, stderr) => {
+      const code = err ? (typeof (err as NodeJS.ErrnoException).code === 'number' ? ((err as unknown as { code: number }).code) : 1) : 0;
+      resolve({ code, stdout: String(stdout ?? ''), stderr: String(stderr ?? err?.message ?? '') });
+    });
+  });
+
+/** Quotes one systemd word (ExecStart argument or Environment assignment). */
+export function quoteSystemdArg(arg: string): string {
+  const escaped = arg.replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/%/g, '%%').replace(/\$/g, '$$$$');
+  return /^[A-Za-z0-9_@%:.,/+=-]+$/.test(arg) && !arg.includes('$') ? escaped : `"${escaped}"`;
+}
+
+export function renderUnit(opts: InstallOptions): string {
+  const exec = opts.execStart.map(quoteSystemdArg).join(' ');
+  return [
+    '[Unit]',
+    'Description=Helm daemon',
+    'After=network-online.target',
+    'Wants=network-online.target',
+    '',
+    '[Service]',
+    'Type=simple',
+    `ExecStart=${exec}`,
+    'WorkingDirectory=%h',
+    `Environment=${quoteSystemdArg(`PATH=${opts.pathEnv}`)}`,
+    'Restart=always',
+    'RestartSec=3',
+    '',
+    '[Install]',
+    'WantedBy=default.target',
+    '',
+  ].join('\n');
+}
+
+export interface LinuxServiceOptions {
+  run?: CommandRunner;
+  env?: NodeJS.ProcessEnv;
+  home?: string;
+}
+
+export function linuxUnitPath(env: NodeJS.ProcessEnv = process.env, home: string = os.homedir()): string {
+  const base = env.XDG_CONFIG_HOME?.trim() || path.join(home, '.config');
+  return path.join(base, 'systemd', 'user', SERVICE_NAME);
+}
+
+export function createLinuxServiceManager(options: LinuxServiceOptions = {}): ServiceManager {
+  const run = options.run ?? defaultRunner;
+  const unitPath = linuxUnitPath(options.env, options.home);
+  const systemctl = (...args: string[]) => run('systemctl', ['--user', ...args]);
+
+  const must = async (...args: string[]): Promise<void> => {
+    const r = await systemctl(...args);
+    if (r.code !== 0) {
+      throw new Error(`systemctl --user ${args.join(' ')} failed: ${(r.stderr || r.stdout).trim()}`);
+    }
+  };
+
+  return {
+    async install(opts) {
+      fs.mkdirSync(path.dirname(unitPath), { recursive: true });
+      fs.writeFileSync(unitPath, renderUnit(opts), { mode: 0o644 });
+      await must('daemon-reload');
+      await must('enable', '--now', SERVICE_NAME);
+      return [`Installed ${unitPath}`, `Enabled and started ${SERVICE_NAME}`];
+    },
+    async uninstall() {
+      const existed = fs.existsSync(unitPath);
+      await systemctl('disable', '--now', SERVICE_NAME); // best effort: may not be loaded
+      fs.rmSync(unitPath, { force: true });
+      await must('daemon-reload');
+      return [existed ? `Removed ${unitPath}` : `${SERVICE_NAME} was not installed`];
+    },
+    async status() {
+      const installed = fs.existsSync(unitPath);
+      const enabled = (await systemctl('is-enabled', SERVICE_NAME)).stdout.trim() || 'unknown';
+      const active = (await systemctl('is-active', SERVICE_NAME)).stdout.trim() || 'unknown';
+      return [`Unit:      ${unitPath}`, `Installed: ${installed ? 'yes' : 'no'}`, `Enabled:   ${enabled}`, `Active:    ${active}`];
+    },
+  };
+}

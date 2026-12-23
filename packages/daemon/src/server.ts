@@ -1,4 +1,5 @@
 import { MANAGED_MCP_ENGINES, maskUrl, redactManagedMcp, resolveManagedMcp, validateManagedMcp } from './managedMcp.js';
+import { DAEMON_VERSION } from './version.js';
 import { execFile } from 'node:child_process';
 import fs from 'node:fs/promises';
 import os from 'node:os';
@@ -343,7 +344,7 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
 
   app.get('/api/health', async (): Promise<HealthResponse> => ({
     ok: true,
-    version: '0.1.0',
+    version: DAEMON_VERSION,
     projectsRoot: config.projectsRoot,
     generalDir: config.generalDir,
   }));

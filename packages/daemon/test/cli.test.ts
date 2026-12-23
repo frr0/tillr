@@ -1,0 +1,69 @@
+import { describe, it, expect, vi } from 'vitest';
+import { parseArgs, resolveExecStart, runCli } from '../src/cli.js';
+import { DAEMON_VERSION } from '../src/version.js';
+
+describe('parseArgs', () => {
+  it('defaults to serve', () => {
+    expect(parseArgs([])).toEqual({ kind: 'serve', localOnly: false, showPairing: false });
+    expect(parseArgs(['--show-pairing'])).toEqual({ kind: 'serve', localOnly: false, showPairing: true });
+    expect(parseArgs(['serve', '--local-only'])).toEqual({ kind: 'serve', localOnly: true, showPairing: false });
+  });
+  it('parses subcommands', () => {
+    expect(parseArgs(['service', 'install'])).toEqual({ kind: 'service', action: 'install' });
+    expect(parseArgs(['service', 'status'])).toEqual({ kind: 'service', action: 'status' });
+    expect(parseArgs(['pair'])).toEqual({ kind: 'pair' });
+    expect(parseArgs(['version'])).toEqual({ kind: 'version' });
+    expect(parseArgs(['--help'])).toEqual({ kind: 'help' });
+  });
+  it('rejects unknown input', () => {
+    expect(parseArgs(['bogus']).kind).toBe('error');
+    expect(parseArgs(['serve', '--nope']).kind).toBe('error');
+    expect(parseArgs(['service']).kind).toBe('error');
+    expect(parseArgs(['service', 'restart']).kind).toBe('error');
+  });
+});
+
+describe('runCli', () => {
+  const mk = () => {
+    const out: string[] = [];
+    const err: string[] = [];
+    return { out, err, deps: { out: (l: string) => out.push(l), err: (l: string) => err.push(l) } };
+  };
+  it('prints version', async () => {
+    const t = mk();
+    expect(await runCli(['version'], t.deps)).toBe(0);
+    expect(t.out).toEqual([`helm-daemon ${DAEMON_VERSION}`]);
+    expect(DAEMON_VERSION).toBe('0.1.0');
+  });
+  it('exits 2 with usage on unknown command', async () => {
+    const t = mk();
+    expect(await runCli(['bogus'], t.deps)).toBe(2);
+    expect(t.err.join('\n')).toContain('Unknown command: bogus');
+    expect(t.err.join('\n')).toContain('Usage:');
+  });
+  it('dispatches serve with flags and returns null', async () => {
+    const t = mk();
+    const serve = vi.fn(async () => {});
+    expect(await runCli(['--local-only'], { ...t.deps, serve })).toBeNull();
+    expect(serve).toHaveBeenCalledWith({ localOnly: true, showPairing: false });
+  });
+  it('reports unsupported platforms with exit 1', async () => {
+    const t = mk();
+    const { getServiceManager } = await import('../src/platform/index.js');
+    expect(await runCli(['service', 'status'], { ...t.deps, serviceManager: () => getServiceManager('darwin') })).toBe(1);
+    expect(t.err[0]).toMatch(/not supported yet on darwin/);
+  });
+});
+
+describe('resolveExecStart', () => {
+  it('uses node plus the absolute script outside SEA', () => {
+    expect(resolveExecStart(false, '/usr/bin/node', '/opt/helm/dist/index.js')).toEqual([
+      '/usr/bin/node',
+      '/opt/helm/dist/index.js',
+      'serve',
+    ]);
+  });
+  it('uses only the binary under SEA', () => {
+    expect(resolveExecStart(true, '/usr/local/bin/helm-daemon', '/ignored')).toEqual(['/usr/local/bin/helm-daemon', 'serve']);
+  });
+});

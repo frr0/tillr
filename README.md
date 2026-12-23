@@ -16,15 +16,17 @@ On first run, the daemon creates `~/.config/helm/config.json` with a random 64-c
 Pairing URI: helm://100.x.y.z:7890?token=...
 ```
 
-To run persistently in the background with `systemd --user`:
+To run persistently in the background, install it as a per-user service (Linux, `systemd --user`):
 
 ```bash
-cp packages/daemon/systemd/helm-daemon.service ~/.config/systemd/user/
-systemctl --user daemon-reload
-systemctl --user enable --now helm-daemon
+helm-daemon service install        # in dev: node packages/daemon/dist/index.js service install
+helm-daemon service status
+helm-daemon service uninstall
 ```
 
-**Migrating from `shellgui-daemon.service`:** stop and disable the old unit first (`systemctl --user disable --now shellgui-daemon`), then install and enable `helm-daemon` as above. On start the daemon moves the contents of `~/.config/shellgui` into `~/.config/helm` (entries already present in the new dir are left behind with a warning). `~/.config/shellgui/worktrees` and `~/.local/share/shellgui` (the General folder) stay where they are, because session history and git worktrees are keyed by path. Legacy `SHELLGUI_*` environment variables and `shellgui://` pairing URIs are still accepted.
+`service install` writes `~/.config/systemd/user/helm-daemon.service` (honours `XDG_CONFIG_HOME`) pointing at the current binary, then enables and starts it. Other useful commands: `helm-daemon pair` (pairing URI plus QR code), `helm-daemon serve --local-only` (bind only 127.0.0.1) and `helm-daemon version`. By default the daemon listens on 127.0.0.1 and on the configured host (e.g. your Tailscale IP). New configs default the projects root to `$HELM_PROJECTS_ROOT`, else `~/Progetti` if it exists, else your home directory.
+
+**Migrating from `shellgui-daemon.service`:** stop and disable the old unit first (`systemctl --user disable --now shellgui-daemon`), then run `service install` as above. On start the daemon moves the contents of `~/.config/shellgui` into `~/.config/helm` (entries already present in the new dir are left behind with a warning). `~/.config/shellgui/worktrees` and `~/.local/share/shellgui` (the General folder) stay where they are, because session history and git worktrees are keyed by path. Legacy `SHELLGUI_*` environment variables and `shellgui://` pairing URIs are still accepted.
 
 ## 2. Build & Install the Android APK
 
