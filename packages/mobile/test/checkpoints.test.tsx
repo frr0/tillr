@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 import { render, screen, fireEvent, waitFor, act } from '@testing-library/react';
-import type { ChatMessage, CheckpointListItem, SequencedEvent } from '@helm/shared';
+import type { ChatMessage, CheckpointListItem, SequencedEvent } from '@tillr/shared';
 import type { HelmClient, StreamHandlers } from '../src/api/client';
 import { ChatScreen } from '../src/screens/ChatScreen';
 

@@ -7,7 +7,7 @@ Mobile Android APK + Linux PC daemon to control `agy`, `claude` and `opencode` A
 ```bash
 npm install
 npm run build
-npm --workspace=@helm/daemon run start
+npm --workspace=@tillr/daemon run start
 ```
 
 On first run, the daemon creates `~/.config/helm/config.json` with a random 64-char Bearer token, binds to your Tailscale IPv4 (`tailscale ip -4`), and prints a pairing URI:
@@ -30,7 +30,7 @@ helm-daemon service uninstall
 
 ### Single-file executable
 
-`npm run build:daemon-bin` bundles the daemon with esbuild and embeds it in a copy of the Node binary (Node SEA, needs Node 25.5+ for `--build-sea`). The result is `packages/daemon/dist-bin/helm-daemon` (about 60 MiB, no Node install needed on the target; same OS/arch as the build machine). Set `HELM_VERSION` to override the embedded version. `npm test -w @helm/daemon -- seaBinary` smoke-tests it.
+`npm run build:daemon-bin` bundles the daemon with esbuild and embeds it in a copy of the Node binary (Node SEA, needs Node 25.5+ for `--build-sea`). The result is `packages/daemon/dist-bin/helm-daemon` (about 60 MiB, no Node install needed on the target; same OS/arch as the build machine). Set `HELM_VERSION` to override the embedded version. `npm test -w @tillr/daemon -- seaBinary` smoke-tests it.
 
 ## 2. Build & Install the Android APK
 

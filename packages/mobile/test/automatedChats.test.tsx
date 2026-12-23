@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { render, screen, fireEvent } from '@testing-library/react';
-import type { ConversationSummary } from '@helm/shared';
+import type { ConversationSummary } from '@tillr/shared';
 import { ChatsDrawer } from '../src/components/ChatsDrawer';
 import { splitAutomated } from '../src/chatGroups';
 import { groupProjects } from '../src/projectSections';

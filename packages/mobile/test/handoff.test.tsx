@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 import { render, screen, fireEvent, waitFor, within } from '@testing-library/react';
-import type { ChatMessage } from '@helm/shared';
+import type { ChatMessage } from '@tillr/shared';
 import type { HelmClient } from '../src/api/client';
 import { ChatScreen } from '../src/screens/ChatScreen';
 import {

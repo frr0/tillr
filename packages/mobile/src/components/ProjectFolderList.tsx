@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import type { ConversationSummary, ProjectInfo } from '@helm/shared';
+import type { ConversationSummary, ProjectInfo } from '@tillr/shared';
 import { Check, Folder, FolderPlus, MessageCircle, Pin, Search } from 'lucide-react';
 import { groupProjects } from '../projectSections';
 

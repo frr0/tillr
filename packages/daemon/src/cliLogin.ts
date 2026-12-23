@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import type { AgentType, CliLoginStatus } from '@helm/shared';
+import type { AgentType, CliLoginStatus } from '@tillr/shared';
 import { resolveOpencodeBinary } from './adapters/opencodeAdapter.js';
 
 export interface CliRunResult {

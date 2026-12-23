@@ -2,7 +2,7 @@ import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import type { StreamEventPayload } from '@helm/shared';
+import type { StreamEventPayload } from '@tillr/shared';
 import { CodexAdapter } from '../src/adapters/codexAdapter.js';
 import { isAgentType } from '../src/agents.js';
 import { CODEX_CURATED_MODELS, ModelService } from '../src/models.js';

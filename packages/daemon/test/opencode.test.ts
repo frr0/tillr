@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import type { StreamEventPayload } from '@helm/shared';
+import type { StreamEventPayload } from '@tillr/shared';
 import { OpencodeAdapter, OPENCODE_FALLBACK_MODEL } from '../src/adapters/opencodeAdapter.js';
 import { buildOpencodeRules, buildPolicyRules, mcpNamespace, stripOwnedRules, wantsRestrictions } from '../src/adapters/opencodePermissions.js';
 import { parseOpencodeModels, pickOpencodeDefaultModel } from '../src/models.js';

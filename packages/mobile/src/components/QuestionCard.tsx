@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react';
-import type { ResolveMcpRequestBody, SequencedEvent } from '@helm/shared';
+import type { ResolveMcpRequestBody, SequencedEvent } from '@tillr/shared';
 
 export type QuestionRequest = Extract<SequencedEvent['event'], { type: 'user_question' }> & {
   timestamp: string;

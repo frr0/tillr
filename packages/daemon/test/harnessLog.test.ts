@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import type { AgentType } from '@helm/shared';
+import type { AgentType } from '@tillr/shared';
 import { HarnessEventLog } from '../src/harnessLog.js';
 
 describe('HarnessEventLog', () => {

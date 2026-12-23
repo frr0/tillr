@@ -1,5 +1,5 @@
 import path from 'node:path';
-import { formatPairingUri } from '@helm/shared';
+import { formatPairingUri } from '@tillr/shared';
 import { isLoopbackHost } from './bind.js';
 import { loadOrCreateConfigWithStatus } from './config.js';
 import { migrateLegacyConfigDir } from './legacy.js';

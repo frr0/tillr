@@ -1,4 +1,4 @@
-import type { NativeBillingMode } from '@helm/shared';
+import type { NativeBillingMode } from '@tillr/shared';
 import type { AgentAdapter, AgentProcess, SpawnOptions } from '../adapters/types.js';
 import type { DaemonConfig } from '../config.js';
 import type { HelmMcpHost } from '../helmMcp/host.js';

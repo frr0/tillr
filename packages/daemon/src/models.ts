@@ -1,7 +1,7 @@
 import { execFile, spawn } from 'node:child_process';
 import os from 'node:os';
 import { promisify } from 'node:util';
-import type { AgentType, EffortLevel, ModelOption, ModelsResponse, NativeBillingMode } from '@helm/shared';
+import type { AgentType, EffortLevel, ModelOption, ModelsResponse, NativeBillingMode } from '@tillr/shared';
 import { NdjsonLineSplitter } from './adapters/ndjsonLineSplitter.js';
 import { OPENCODE_FALLBACK_MODEL, resolveOpencodeBinary } from './adapters/opencodeAdapter.js';
 

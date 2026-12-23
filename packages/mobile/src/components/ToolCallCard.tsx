@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import type { ToolCallBlock } from '@helm/shared';
+import type { ToolCallBlock } from '@tillr/shared';
 import { ChevronDown, ChevronRight, Wrench, CheckCircle2, AlertCircle, Loader2 } from 'lucide-react';
 
 interface ToolCallCardProps {

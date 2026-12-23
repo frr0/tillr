@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import type { StreamEventPayload, VerificationResult } from '@helm/shared';
+import type { StreamEventPayload, VerificationResult } from '@tillr/shared';
 import { ChevronDown, ChevronRight, Loader2 } from 'lucide-react';
 import type { HelmClient } from '../api/client';
 import { BottomSheet } from './BottomSheet';

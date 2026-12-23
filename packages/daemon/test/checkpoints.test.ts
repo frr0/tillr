@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { CheckpointStore } from '../src/checkpoints.js';
 import type { AgentAdapter, AgentProcess, SpawnOptions } from '../src/adapters/types.js';
-import type { StreamEventPayload } from '@helm/shared';
+import type { StreamEventPayload } from '@tillr/shared';
 import { SessionManager } from '../src/sessions/sessionManager.js';
 import { HarnessEventLog } from '../src/harnessLog.js';
 

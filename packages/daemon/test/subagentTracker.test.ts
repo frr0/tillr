@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import type { SubagentInfo } from '@helm/shared';
+import type { SubagentInfo } from '@tillr/shared';
 import { SubagentTracker } from '../src/adapters/subagentTracker.js';
 
 const sys = (subtype: string, rest: Record<string, unknown>) => ({ type: 'system', subtype, ...rest });

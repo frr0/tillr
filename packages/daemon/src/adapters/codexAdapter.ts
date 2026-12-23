@@ -2,7 +2,7 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import type { ImageAttachment, StreamEventPayload } from '@helm/shared';
+import type { ImageAttachment, StreamEventPayload } from '@tillr/shared';
 import { helmEnv } from '../legacy.js';
 import { NdjsonLineSplitter } from './ndjsonLineSplitter.js';
 import type { AgentAdapter, AgentProcess, SpawnOptions } from './types.js';

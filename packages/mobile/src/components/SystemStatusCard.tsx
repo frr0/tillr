@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import type { SystemMetricsResponse } from '@helm/shared';
+import type { SystemMetricsResponse } from '@tillr/shared';
 import {
   Activity,
   BatteryCharging,

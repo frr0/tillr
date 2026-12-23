@@ -1,7 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { helmConfigDir } from './legacy.js';
-import type { ProjectVerifySettings, VerifyCheck, VerifySuggestion } from '@helm/shared';
+import type { ProjectVerifySettings, VerifyCheck, VerifySuggestion } from '@tillr/shared';
 
 export function defaultVerifyStorePath(): string {
   return path.join(helmConfigDir(), 'verify.json');

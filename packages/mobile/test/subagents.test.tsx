@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { render, screen, fireEvent, act } from '@testing-library/react';
-import type { ConversationSummary, SequencedEvent, SubagentInfo } from '@helm/shared';
+import type { ConversationSummary, SequencedEvent, SubagentInfo } from '@tillr/shared';
 import type { HelmClient, StreamHandlers } from '../src/api/client';
 import { ChatScreen } from '../src/screens/ChatScreen';
 import { ChatsDrawer } from '../src/components/ChatsDrawer';

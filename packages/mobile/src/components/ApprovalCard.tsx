@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react';
-import type { ResolveMcpRequestBody, SequencedEvent } from '@helm/shared';
+import type { ResolveMcpRequestBody, SequencedEvent } from '@tillr/shared';
 
 export type ApprovalRequest = Extract<SequencedEvent['event'], { type: 'approval_requested' }> & {
   timestamp: string;

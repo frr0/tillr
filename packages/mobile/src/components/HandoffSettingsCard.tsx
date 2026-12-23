@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import type { HandoffConfigResponse, HandoffMode } from '@helm/shared';
+import type { HandoffConfigResponse, HandoffMode } from '@tillr/shared';
 import { HelmClient, type ConnectionConfig } from '../api/client';
 
 const MODES: ReadonlyArray<{ id: HandoffMode; label: string; hint: string }> = [

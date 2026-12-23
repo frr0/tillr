@@ -3,7 +3,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { defaultProjectsRoot, loadOrCreateConfig, readPermissions } from '../src/config.js';
-import { DEFAULT_PERMISSION_POLICY } from '@helm/shared';
+import { DEFAULT_PERMISSION_POLICY } from '@tillr/shared';
 
 describe('readPermissions', () => {
   it('accepts valid policies and warns without exposing malformed values', () => {

@@ -5,7 +5,7 @@ import {
   type AgentType,
   type ManagedMcpConfig,
   type ManagedMcpServer,
-} from '@helm/shared';
+} from '@tillr/shared';
 import { Plus, X } from 'lucide-react';
 import { AGENT_META } from '../agents';
 import { HelmClient, type ConnectionConfig } from '../api/client';

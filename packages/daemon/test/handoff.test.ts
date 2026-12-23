@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import type { CreateSessionRequest, StreamEventPayload } from '@helm/shared';
+import type { CreateSessionRequest, StreamEventPayload } from '@tillr/shared';
 import type { SessionEventContext, SessionManager } from '../src/sessions/sessionManager.js';
 import { SessionNotFoundError } from '../src/sessions/sessionManager.js';
 import { buildServer } from '../src/server.js';

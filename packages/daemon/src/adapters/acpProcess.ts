@@ -1,6 +1,6 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import readline from 'node:readline';
-import type { ImageAttachment, StreamEventPayload } from '@helm/shared';
+import type { ImageAttachment, StreamEventPayload } from '@tillr/shared';
 import type { AgentProcess, SpawnOptions } from './types.js';
 import { toAcpMcpEntry } from '../managedMcp.js';
 import { evaluate } from '../permissions/engine.js';

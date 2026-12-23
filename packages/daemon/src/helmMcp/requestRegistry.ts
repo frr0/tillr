@@ -1,4 +1,4 @@
-import type { McpRequestOutcome } from '@helm/shared';
+import type { McpRequestOutcome } from '@tillr/shared';
 
 export interface McpResolution {
   outcome: McpRequestOutcome;

@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import type { SubagentInfo } from '@helm/shared';
+import type { SubagentInfo } from '@tillr/shared';
 import { AlertTriangle, Check, ChevronDown, Loader2 } from 'lucide-react';
 
 /** Formats a duration as "45s", "3m 12s" or "1h 02m". Negative/invalid values count as 0. */

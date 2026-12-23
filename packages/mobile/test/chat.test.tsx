@@ -1,7 +1,7 @@
 import { describe, it, expect, vi } from 'vitest';
 import { render, screen, fireEvent, act, waitFor } from '@testing-library/react';
 import { runSlash } from './slashHelpers';
-import type { SequencedEvent } from '@helm/shared';
+import type { SequencedEvent } from '@tillr/shared';
 import type { HelmClient, StreamConnectionStatus, StreamHandlers } from '../src/api/client';
 import { ChatScreen } from '../src/screens/ChatScreen';
 

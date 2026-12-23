@@ -1,4 +1,4 @@
-import type { ConversationSummary, ProjectInfo } from '@helm/shared';
+import type { ConversationSummary, ProjectInfo } from '@tillr/shared';
 
 export const MAX_RECENT_PROJECTS = 5;
 

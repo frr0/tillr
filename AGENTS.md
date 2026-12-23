@@ -10,6 +10,6 @@ When running as an agent inside Helm (`agy` or `claude` spawned by `helm-daemon.
 
 ## Build & Test
 
-- `npm run build` — compiles `@helm/shared`, `@helm/daemon`, and `@helm/mobile`.
+- `npm run build` — compiles `@tillr/shared`, `@tillr/daemon`, and `@tillr/mobile`.
 - `npm test` — runs Vitest across all three workspaces.
 - `npm run build:apk` — builds all workspaces, syncs Capacitor, and assembles the Android debug APK (`packages/mobile/android/app/build/outputs/apk/debug/app-debug.apk`). Note: this only builds the APK; it does not install it on the phone.

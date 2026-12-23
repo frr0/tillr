@@ -6,7 +6,7 @@ import type {
   PowerReadingSource,
   SystemMetricsResponse,
   UpdateEnergySettingsRequest,
-} from '@helm/shared';
+} from '@tillr/shared';
 
 export interface CpuTimes {
   total: number;

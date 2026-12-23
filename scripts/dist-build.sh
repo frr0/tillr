@@ -13,7 +13,7 @@ version="$(node -p "require('./package.json').version")"
 export HELM_VERSION="$version"
 
 npm ci
-npm --workspace=@helm/shared run build
+npm --workspace=@tillr/shared run build
 npm run build:daemon-bin
 
 cargo build --release --locked --manifest-path desktop/Cargo.toml

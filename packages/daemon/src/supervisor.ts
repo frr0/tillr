@@ -1,6 +1,6 @@
 import { StringDecoder } from 'node:string_decoder';
 import { spawn } from 'node:child_process';
-import type { AgentType, ProjectVerifySettings, SessionSupervisorSettings, StreamEventPayload, VerificationResult } from '@helm/shared';
+import type { AgentType, ProjectVerifySettings, SessionSupervisorSettings, StreamEventPayload, VerificationResult } from '@tillr/shared';
 import type { SessionEventContext, SessionManager } from './sessions/sessionManager.js';
 import type { QuotaService } from './quota.js';
 import { VerifyStore } from './verifyStore.js';

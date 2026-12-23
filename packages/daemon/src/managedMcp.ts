@@ -8,7 +8,7 @@ import {
   type ManagedMcpServers,
   type ManagedMcpStdio,
   type PermissionPolicy,
-} from '@helm/shared';
+} from '@tillr/shared';
 import { isAgentType } from './agents.js';
 
 export { MANAGED_MCP_ENGINES };

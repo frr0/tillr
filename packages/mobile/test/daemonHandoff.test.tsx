@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 import { act, render, screen, fireEvent, waitFor, within } from '@testing-library/react';
-import type { ChatMessage, SequencedEvent, StreamEventPayload } from '@helm/shared';
+import type { ChatMessage, SequencedEvent, StreamEventPayload } from '@tillr/shared';
 import { HelmClient } from '../src/api/client';
 import { ChatScreen } from '../src/screens/ChatScreen';
 import { HandoffSettingsCard } from '../src/components/HandoffSettingsCard';

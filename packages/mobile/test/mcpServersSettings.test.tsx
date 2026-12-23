@@ -1,6 +1,6 @@
 import { afterEach, describe, it, expect, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
-import type { ManagedMcpConfig } from '@helm/shared';
+import type { ManagedMcpConfig } from '@tillr/shared';
 import { McpServersSettingsCard } from '../src/components/McpServersSettingsCard';
 
 const CONFIG = { host: 'localhost', port: 7890, token: 'tok' };

@@ -6,7 +6,7 @@ import type {
   ImageAttachment,
   PermissionPolicy,
   StreamEventPayload,
-} from '@helm/shared';
+} from '@tillr/shared';
 import type { ManagedMcpServers } from '../managedMcp.js';
 
 export interface SpawnOptions {

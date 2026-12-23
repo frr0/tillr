@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import type { FastifyInstance } from 'fastify';
 import { execFileSync } from 'node:child_process';
-import type { StreamEventPayload } from '@helm/shared';
+import type { StreamEventPayload } from '@tillr/shared';
 import type { AgentAdapter, AgentProcess } from '../src/adapters/types.js';
 import { ProjectPinStore } from '../src/projectPins.js';
 import { VerifyStore } from '../src/verifyStore.js';

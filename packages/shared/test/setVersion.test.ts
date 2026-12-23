@@ -65,8 +65,8 @@ describe('scripts/set-version.mjs', () => {
     const lock = JSON.parse(read(root, 'package-lock.json'));
     expect(lock.version).toBe('1.2.3');
     expect(lock.packages[''].version).toBe('1.2.3');
-    expect(lock.packages['packages/daemon'].dependencies['@helm/shared']).toBe('1.2.3');
-    expect(JSON.parse(read(root, 'packages/daemon/package.json')).dependencies['@helm/shared']).toBe('1.2.3');
+    expect(lock.packages['packages/daemon'].dependencies['@tillr/shared']).toBe('1.2.3');
+    expect(JSON.parse(read(root, 'packages/daemon/package.json')).dependencies['@tillr/shared']).toBe('1.2.3');
   });
 
   it('--check fails on a mismatching tag or a drifted file', () => {
@@ -75,11 +75,11 @@ describe('scripts/set-version.mjs', () => {
     expect(run(root, '--check', 'v1.2.4').status).toBe(1);
     const lockPath = path.join(root, 'package-lock.json');
     const lock = JSON.parse(fs.readFileSync(lockPath, 'utf8'));
-    lock.packages['packages/daemon'].dependencies['@helm/shared'] = '0.0.1';
+    lock.packages['packages/daemon'].dependencies['@tillr/shared'] = '0.0.1';
     fs.writeFileSync(lockPath, JSON.stringify(lock, null, 2));
     const r = run(root, '--check', 'v1.2.3');
     expect(r.status).toBe(1);
-    expect(r.stderr).toContain('@helm/shared pin');
+    expect(r.stderr).toContain('@tillr/shared pin');
   });
 
   it('rejects invalid versions and minor/patch >= 100', () => {

@@ -2,7 +2,7 @@ import { execFile, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import type { AgentType, ImageAttachment, QuestionOption, StreamEventPayload } from '@helm/shared';
+import type { AgentType, ImageAttachment, QuestionOption, StreamEventPayload } from '@tillr/shared';
 import { NdjsonLineSplitter } from './ndjsonLineSplitter.js';
 import type { AgentProcess } from './types.js';
 import { SubagentTracker } from './subagentTracker.js';

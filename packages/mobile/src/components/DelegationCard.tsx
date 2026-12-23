@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import type { StreamEventPayload, ToolCallBlock } from '@helm/shared';
+import type { StreamEventPayload, ToolCallBlock } from '@tillr/shared';
 import type { HelmClient } from '../api/client';
 import { BottomSheet } from './BottomSheet';
 

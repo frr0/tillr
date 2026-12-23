@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import type { AuthTicketPurpose } from '@helm/shared';
+import type { AuthTicketPurpose } from '@tillr/shared';
 
 export function verifyBearerToken(expected: string, headerOrToken: unknown): boolean {
   if (!expected || typeof headerOrToken !== 'string' || !headerOrToken) return false;

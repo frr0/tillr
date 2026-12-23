@@ -1,4 +1,4 @@
-import type { ChatMessage, CreateSessionResponse, AgentType } from '@helm/shared';
+import type { ChatMessage, CreateSessionResponse, AgentType } from '@tillr/shared';
 import type { HelmClient } from './api/client';
 
 export interface ReopenedChat {

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { HarnessEvent, ImageAttachment, StreamEventPayload } from '@helm/shared';
+import type { HarnessEvent, ImageAttachment, StreamEventPayload } from '@tillr/shared';
 import { historyFromLog } from '../src/native/historyFromLog.js';
 import {
   MAX_IMAGES_PER_MESSAGE,
