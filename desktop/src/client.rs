@@ -295,6 +295,47 @@ impl DaemonClient {
         Self::parse_response(resp).await
     }
 
+    pub async fn get_remote_access(&self) -> Result<crate::remote_access::RemoteAccessStatus> {
+        let resp = self
+            .http
+            .get(self.url("/api/remote-access"))
+            .timeout(std::time::Duration::from_secs(3))
+            .send()
+            .await?;
+        Self::parse_response(resp).await
+    }
+
+    pub async fn set_remote_access(
+        &self,
+        enabled: bool,
+    ) -> std::result::Result<(), crate::remote_access::RemoteAccessFailure> {
+        use crate::remote_access::RemoteAccessFailure;
+        let resp = self
+            .http
+            .post(self.url("/api/remote-access"))
+            .json(&serde_json::json!({ "enabled": enabled }))
+            .send()
+            .await
+            .map_err(|e| RemoteAccessFailure {
+                code: None,
+                message: e.to_string(),
+            })?;
+        let status = resp.status();
+        if status.is_success() {
+            return Ok(());
+        }
+        let body = resp.text().await.unwrap_or_default();
+        let v: serde_json::Value = serde_json::from_str(&body).unwrap_or_default();
+        Err(RemoteAccessFailure {
+            code: v.get("code").and_then(|c| c.as_str()).map(str::to_string),
+            message: v
+                .get("error")
+                .and_then(|e| e.as_str())
+                .map(str::to_string)
+                .unwrap_or_else(|| format!("HTTP {}: {body}", status.as_u16())),
+        })
+    }
+
     pub async fn cancel_turn(&self, session_id: &str) -> Result<bool> {
         let path = format!("/api/sessions/{session_id}/cancel");
         let resp = self.http.post(self.url(&path)).send().await?;
