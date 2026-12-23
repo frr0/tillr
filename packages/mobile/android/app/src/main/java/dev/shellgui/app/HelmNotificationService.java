@@ -450,7 +450,7 @@ public class HelmNotificationService extends Service {
         String sessionId = item.optString("sessionId", "");
         String conversationId = optNullableString(item, "conversationId");
         String agent = item.optString("agent", "");
-        String projectName = item.optString("projectName", "Helm");
+        String projectName = item.optString("projectName", "tillr");
         String cwd = item.optString("cwd", "");
         String preview = item.optString("preview", "");
         String kind = item.optString("kind", "");
@@ -534,7 +534,7 @@ public class HelmNotificationService extends Service {
 
         return new NotificationCompat.Builder(this, FOREGROUND_CHANNEL_ID)
                 .setSmallIcon(R.drawable.ic_stat_tillr)
-                .setContentTitle("Helm")
+                .setContentTitle("tillr")
                 .setContentText("Listening for agent updates")
                 .setOngoing(true)
                 .setSilent(true)

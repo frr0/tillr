@@ -495,7 +495,7 @@ pub fn wordmark_layout(font_size: f32, text_w: f32) -> WordmarkLayout {
 }
 
 /// Paints the "tillr" wordmark at the cursor: the grey/orange monogram standing
-/// in for the H, followed by "illr" in grey. The monogram rests on the text
+/// in for the t, followed by "illr" in grey. The monogram rests on the text
 /// baseline taken from the real font layout. Returns the click-sensing response.
 pub fn draw_wordmark(ui: &mut Ui, font_size: f32) -> egui::Response {
     let galley = ui.painter().layout_no_wrap(
