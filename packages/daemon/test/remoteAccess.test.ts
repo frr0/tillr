@@ -278,7 +278,7 @@ describe('remote access on macOS (launchd)', () => {
     expect(t.config).toMatchObject({ host: '100.64.0.5', remoteAccess: true });
   });
 
-  it('enable restarts with kickstart -k when this process is the service', async () => {
+  it('enable reloads the plist (bootout + bootstrap) when this process is the service', async () => {
     const t = mac({ plist: PLIST, launchctlPrint: `\tpid = ${process.pid}\n` });
     await t.ctl.enable();
     expect(t.spawned[0][1].join(' ')).toContain('launchctl bootout "$1" 2>/dev/null; launchctl bootstrap "$2" "$3"');
