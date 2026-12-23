@@ -11,6 +11,8 @@ export interface InstallOptions {
   execStart: string[];
   /** PATH to bake into the unit so agent CLIs stay resolvable. */
   pathEnv: string;
+  /** Start the service right away (default true). False only enables it for the next start. */
+  start?: boolean;
 }
 
 export interface ServiceManager {

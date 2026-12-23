@@ -69,6 +69,7 @@ import { VerifyStore } from './verifyStore.js';
 import { Supervisor, SupervisorConflictError } from './supervisor.js';
 import { HandoffConflictError, HandoffManager } from './handoff.js';
 import { isAgentType } from './agents.js';
+import { createRemoteAccessController, RemoteAccessError, type RemoteAccessController } from './remoteAccess.js';
 import { NativeConfigError, resolveNativeConfig } from './native/nativeAdapter.js';
 import { createDefaultModelFetchers, ModelService, ModelsUnavailableError, NATIVE_MODEL_ID_RE } from './models.js';
 import { NotificationStore } from './notifications.js';
@@ -121,6 +122,10 @@ export interface ServerDeps {
   harnessLog?: Pick<HarnessEventLog, 'read'> & Partial<Pick<HarnessEventLog, 'resolveHead'>>;
   /** Daemon-hosted `helm` MCP server; its pending requests are resolved through the REST API. */
   helmMcp?: Pick<HelmMcpHost, 'registry'>;
+  /** True when this process serves loopback only (`--local-only` or remote access disabled). */
+  localOnly?: boolean;
+  /** Overrides the remote-access controller (tests). */
+  remoteAccess?: RemoteAccessController;
   quotaService?: QuotaService;
   cliLoginService?: Pick<CliLoginService, 'getStatuses' | 'invalidate'>;
   delegationManager?: Pick<DelegationManager, 'cancel' | 'log' | 'diff' | 'discard'>;
@@ -695,6 +700,28 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
       );
     } catch (err) {
       return reply.code(400).send({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  const remoteAccess =
+    deps.remoteAccess ??
+    createRemoteAccessController({ config, configPath, localOnly: deps.localOnly ?? false });
+
+  app.get('/api/remote-access', async () => remoteAccess.status());
+
+  app.post('/api/remote-access', async (request, reply) => {
+    const body = request.body as { enabled?: unknown } | undefined;
+    if (!body || typeof body.enabled !== 'boolean') {
+      return reply.code(400).send({ error: 'enabled (boolean) is required' });
+    }
+    try {
+      const result = body.enabled ? await remoteAccess.enable() : await remoteAccess.disable();
+      return reply.code(202).send(result);
+    } catch (err) {
+      if (err instanceof RemoteAccessError) {
+        return reply.code(err.status).send({ error: err.message, code: err.code });
+      }
+      return reply.code(500).send({ error: err instanceof Error ? err.message : String(err) });
     }
   });
 

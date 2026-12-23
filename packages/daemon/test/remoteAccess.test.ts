@@ -1,0 +1,205 @@
+import { describe, expect, it, vi } from 'vitest';
+import { mkdtempSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import type { DaemonConfig } from '../src/config.js';
+import { createRemoteAccessController, RemoteAccessError, type RemoteAccessDeps } from '../src/remoteAccess.js';
+import { isHelmManagedUnit, renderUnit, UNIT_MARKER } from '../src/platform/linux.js';
+import { buildServer } from '../src/server.js';
+import { SessionManager } from '../src/sessions/sessionManager.js';
+
+const HELM_UNIT = renderUnit({ execStart: ['/usr/bin/helm-daemon', 'serve'], pathEnv: '/usr/bin' });
+const EXTERNAL_UNIT = '[Unit]\nDescription=My own daemon\n[Service]\nExecStart=/opt/x\n';
+
+function setup(over: Partial<RemoteAccessDeps> & { unit?: string | null; mainPid?: string; active?: string; enabledOut?: string } = {}) {
+  const config: DaemonConfig = { host: '127.0.0.1', port: 7890, authToken: 'tok', projectsRoot: '/tmp' };
+  const calls: string[][] = [];
+  const exit = vi.fn();
+  const save = vi.fn();
+  const install = vi.fn(async () => {});
+  const run = vi.fn(async (cmd: string, args: string[]) => {
+    calls.push([cmd, ...args]);
+    if (args.includes('show')) return { code: 0, stdout: `${over.mainPid ?? '0'}\n`, stderr: '' };
+    if (args.includes('is-active')) return { code: 0, stdout: over.active ?? 'inactive', stderr: '' };
+    if (args.includes('is-enabled')) return { code: 0, stdout: over.enabledOut ?? 'disabled', stderr: '' };
+    return { code: 0, stdout: '', stderr: '' };
+  });
+  const ctl = createRemoteAccessController({
+    config,
+    configPath: '/cfg.json',
+    localOnly: false,
+    platform: 'linux',
+    detectTailscaleIp: () => '100.64.0.5',
+    run,
+    unitPath: '/u/helm-daemon.service',
+    readUnit: () => (over.unit === undefined ? null : over.unit),
+    saveConfig: save,
+    installUnit: install,
+    execStart: () => ['/usr/bin/helm-daemon', 'serve'],
+    apkAvailable: () => true,
+    makeQr: async () => ({ png: 'PNG64', text: 'QRTXT' }),
+    scheduleExit: exit,
+    ...over,
+  });
+  return { ctl, config, calls, exit, save, install, run };
+}
+
+describe('unit marker', () => {
+  it('is written by renderUnit and detected', () => {
+    expect(HELM_UNIT.split('\n')[0]).toBe(UNIT_MARKER);
+    expect(isHelmManagedUnit(HELM_UNIT)).toBe(true);
+    expect(isHelmManagedUnit(`${UNIT_MARKER}\n[Unit]\n`)).toBe(true);
+    expect(isHelmManagedUnit('[Unit]\nDescription=Helm daemon\n')).toBe(true); // pre-marker Helm unit
+    expect(isHelmManagedUnit(EXTERNAL_UNIT)).toBe(false);
+  });
+});
+
+describe('remote access status', () => {
+  it('reports pairing data when tailscale is available', async () => {
+    const { ctl } = setup({ unit: null });
+    const s = await ctl.status();
+    expect(s).toMatchObject({
+      supported: true, service: 'not-installed', enabled: false, tailscaleIp: '100.64.0.5', host: '127.0.0.1',
+      port: 7890, qrPng: 'PNG64', qrText: 'QRTXT', apkUrl: 'http://100.64.0.5:7890/api/apk', apkAvailable: true, localOnly: false,
+    });
+    expect(s.pairingUri).toContain('100.64.0.5');
+  });
+
+  it('omits pairing data without tailscale', async () => {
+    const { ctl } = setup({ unit: null, detectTailscaleIp: () => null });
+    const s = await ctl.status();
+    expect([s.tailscaleIp, s.pairingUri, s.qrPng, s.qrText, s.apkUrl]).toEqual([null, null, null, null, null]);
+  });
+
+  it('distinguishes active, inactive and external services', async () => {
+    expect((await setup({ unit: HELM_UNIT, active: 'active', enabledOut: 'enabled' }).ctl.status())).toMatchObject({ service: 'active', enabled: true });
+    expect((await setup({ unit: HELM_UNIT }).ctl.status())).toMatchObject({ service: 'inactive', enabled: false });
+    expect((await setup({ unit: EXTERNAL_UNIT }).ctl.status())).toMatchObject({ service: 'external', enabled: false });
+  });
+
+  it('is unsupported off Linux', async () => {
+    const { ctl, run } = setup({ platform: 'darwin' });
+    expect(await ctl.status()).toMatchObject({ supported: false, service: 'not-installed' });
+    expect(run).not.toHaveBeenCalled();
+  });
+});
+
+describe('remote access enable', () => {
+  it('rejects unsupported platforms, missing tailscale and external units with 409 codes', async () => {
+    await expect(setup({ platform: 'darwin' }).ctl.enable()).rejects.toMatchObject({ status: 409, code: 'unsupported-platform' });
+    await expect(setup({ detectTailscaleIp: () => null }).ctl.enable()).rejects.toMatchObject({ code: 'tailscale-not-detected' });
+    const ext = setup({ unit: EXTERNAL_UNIT });
+    await expect(ext.ctl.enable()).rejects.toBeInstanceOf(RemoteAccessError);
+    await expect(ext.ctl.enable()).rejects.toMatchObject({ code: 'managed-externally' });
+    expect(ext.install).not.toHaveBeenCalled();
+    expect(ext.save).not.toHaveBeenCalled();
+  });
+
+  it('installs, persists, schedules a detached start and exits when not the service', async () => {
+    const t = setup({ unit: null });
+    expect(await t.ctl.enable()).toEqual({ accepted: true, enabled: true });
+    expect(t.install).toHaveBeenCalledWith(['/usr/bin/helm-daemon', 'serve']);
+    expect(t.config).toMatchObject({ host: '100.64.0.5', remoteAccess: true });
+    expect(t.save).toHaveBeenCalledWith('/cfg.json', t.config);
+    const sr = t.calls.find((c) => c[0] === 'systemd-run')!;
+    expect(sr.join(' ')).toContain('systemctl --user start helm-daemon.service');
+    expect(t.exit).toHaveBeenCalledOnce();
+  });
+
+  it('restarts detached without exiting when this process is the service', async () => {
+    const t = setup({ unit: HELM_UNIT, mainPid: String(process.pid) });
+    await t.ctl.enable();
+    expect(t.calls.find((c) => c[0] === 'systemd-run')!.join(' ')).toContain('systemctl --user restart helm-daemon.service');
+    expect(t.exit).not.toHaveBeenCalled();
+  });
+});
+
+describe('remote access serialization', () => {
+  it('rejects a concurrent toggle with busy, and any toggle after a handoff', async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const t = setup({ unit: null, installUnit: async () => gate });
+    const first = t.ctl.enable();
+    await expect(t.ctl.disable()).rejects.toMatchObject({ status: 409, code: 'busy' });
+    release();
+    await first;
+    await expect(t.ctl.enable()).rejects.toMatchObject({ code: 'busy' });
+  });
+
+  it('passes -- before the detached command and the unit path to the manager', async () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), 'helm-ra-'));
+    const t = setup({ unit: null, installUnit: undefined, unitPath: path.join(dir, 'helm-daemon.service') });
+    await t.ctl.enable();
+    const sr = t.calls.find((c) => c[0] === 'systemd-run')!;
+    expect(sr[sr.indexOf('--') + 1]).toBe('systemctl');
+  });
+});
+
+describe('remote access disable', () => {
+  it('409s for an external unit', async () => {
+    const t = setup({ unit: EXTERNAL_UNIT });
+    await expect(t.ctl.disable()).rejects.toMatchObject({ status: 409, code: 'managed-externally' });
+    expect(t.save).not.toHaveBeenCalled();
+  });
+
+  it('persists local mode and schedules a detached uninstall; exits when not the service', async () => {
+    const t = setup({ unit: HELM_UNIT });
+    expect(await t.ctl.disable()).toEqual({ accepted: true, enabled: false });
+    expect(t.config.remoteAccess).toBe(false);
+    const sr = t.calls.find((c) => c[0] === 'systemd-run')!;
+    expect(sr.join(' ')).toContain('disable --now');
+    expect(sr).toContain('/u/helm-daemon.service');
+    expect(t.exit).toHaveBeenCalledOnce();
+  });
+
+  it('does not exit when this process is the service, nor when already local-only', async () => {
+    const svc = setup({ unit: HELM_UNIT, mainPid: String(process.pid) });
+    await svc.ctl.disable();
+    expect(svc.exit).not.toHaveBeenCalled();
+    const local = setup({ unit: null, localOnly: true });
+    await local.ctl.disable();
+    expect(local.exit).not.toHaveBeenCalled();
+    expect(local.calls.find((c) => c[0] === 'systemd-run')).toBeUndefined();
+  });
+});
+
+describe('/api/remote-access routes', () => {
+  const token = 'remote-test-token';
+  const build = () => {
+    const remoteAccess = {
+      status: vi.fn(async () => ({ supported: true }) as never),
+      enable: vi.fn(async () => ({ accepted: true as const, enabled: true })),
+      disable: vi.fn(async () => {
+        throw new RemoteAccessError('managed-externally', 'nope');
+      }),
+    };
+    const app = buildServer({
+      config: { host: '127.0.0.1', port: 0, authToken: token, projectsRoot: os.tmpdir() },
+      configPath: path.join(os.tmpdir(), 'helm-ra-unused.json'),
+      sessionManager: new SessionManager({}),
+      remoteAccess,
+    });
+    return { app, remoteAccess };
+  };
+  const auth = { authorization: `Bearer ${token}` };
+
+  it('requires auth', async () => {
+    const { app } = build();
+    expect((await app.inject({ method: 'GET', url: '/api/remote-access' })).statusCode).toBe(401);
+    expect((await app.inject({ method: 'POST', url: '/api/remote-access', payload: { enabled: true } })).statusCode).toBe(401);
+    await app.close();
+  });
+
+  it('maps results to 200/202/400/409', async () => {
+    const { app } = build();
+    expect((await app.inject({ method: 'GET', url: '/api/remote-access', headers: auth })).json()).toEqual({ supported: true });
+    const ok = await app.inject({ method: 'POST', url: '/api/remote-access', headers: auth, payload: { enabled: true } });
+    expect(ok.statusCode).toBe(202);
+    const bad = await app.inject({ method: 'POST', url: '/api/remote-access', headers: auth, payload: { enabled: 'yes' } });
+    expect(bad.statusCode).toBe(400);
+    const conflict = await app.inject({ method: 'POST', url: '/api/remote-access', headers: auth, payload: { enabled: false } });
+    expect(conflict.statusCode).toBe(409);
+    expect(conflict.json()).toEqual({ error: 'nope', code: 'managed-externally' });
+    await app.close();
+  });
+});
