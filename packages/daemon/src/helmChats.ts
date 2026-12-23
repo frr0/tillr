@@ -1,11 +1,11 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { helmConfigDir } from './legacy.js';
+import { tillrConfigDir } from './legacy.js';
 
 const MAX_ENTRIES = 5000;
 
 export function defaultHelmChatsPath(): string {
-  return path.join(helmConfigDir(), 'helm-chats.json');
+  return path.join(tillrConfigDir(), 'helm-chats.json');
 }
 
 export interface HelmChatsSnapshot {

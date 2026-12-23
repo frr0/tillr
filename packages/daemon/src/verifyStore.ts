@@ -1,10 +1,10 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { helmConfigDir } from './legacy.js';
+import { tillrConfigDir } from './legacy.js';
 import type { ProjectVerifySettings, VerifyCheck, VerifySuggestion } from '@tillr/shared';
 
 export function defaultVerifyStorePath(): string {
-  return path.join(helmConfigDir(), 'verify.json');
+  return path.join(tillrConfigDir(), 'verify.json');
 }
 
 interface PersistedVerifySettings {

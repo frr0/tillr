@@ -1,13 +1,13 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { helmConfigDir } from './legacy.js';
+import { tillrConfigDir } from './legacy.js';
 import type { AgentType, TurnInterruption } from '@tillr/shared';
 import { AGENT_TYPES } from './agents.js';
 
 const MAX_ENTRIES = 200;
 
 export function defaultTurnStorePath(): string {
-  return path.join(helmConfigDir(), 'turn-state.json');
+  return path.join(tillrConfigDir(), 'turn-state.json');
 }
 
 export interface TurnRecord {

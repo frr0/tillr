@@ -25,7 +25,7 @@ pub struct CliArgs {
     #[arg(long, env = "TILLR_TOKEN")]
     pub token: Option<String>,
 
-    /// Path to daemon config.json (defaults to ~/.config/helm/config.json)
+    /// Path to daemon config.json (defaults to ~/.config/tillr/config.json)
     #[arg(long, env = "TILLR_CONFIG")]
     pub config: Option<PathBuf>,
 
@@ -48,9 +48,19 @@ pub fn parse_agent_arg(s: &str) -> Result<AgentType, String> {
     })
 }
 
-/// Local lazyhelm state file (`~/.config/lazyhelm/state.json`).
+/// Local lazytillr state file (`~/.config/lazytillr/state.json`); reads fall back to the
+/// pre-rename `~/.config/lazyhelm/state.json` (see `load_state`), writes always go here.
 pub fn default_state_path() -> Option<PathBuf> {
-    dirs::home_dir().map(|h| h.join(".config").join("lazyhelm").join("state.json"))
+    dirs::home_dir().map(|h| h.join(".config").join("lazytillr").join("state.json"))
+}
+
+/// Pre-rename location of a `~/.config/lazytillr/state.json` path.
+fn legacy_state_path(path: &Path) -> Option<PathBuf> {
+    let dir = path.parent()?;
+    if dir.file_name()? != "lazytillr" {
+        return None;
+    }
+    Some(dir.with_file_name("lazyhelm").join(path.file_name()?))
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -69,6 +79,10 @@ pub struct StateFile {
 /// The whole state file; missing or unreadable files yield the defaults.
 pub fn load_state(path: &Path) -> StateFile {
     fs::read_to_string(path)
+        .or_else(|e| match legacy_state_path(path) {
+            Some(legacy) => fs::read_to_string(legacy),
+            None => Err(e),
+        })
         .ok()
         .and_then(|raw| serde_json::from_str(&raw).ok())
         .unwrap_or_default()
@@ -170,15 +184,19 @@ impl CliArgs {
     }
 }
 
-/// `~/.config/helm/config.json`, or the legacy `~/.config/shellgui/config.json` when only that exists.
+/// `~/.config/tillr/config.json`, or the first existing legacy one (`helm`, then `shellgui`)
+/// when the new one is missing.
 fn daemon_config_path_in(home: &Path) -> PathBuf {
-    let new = home.join(".config").join("helm").join("config.json");
-    let legacy = home.join(".config").join("shellgui").join("config.json");
-    if !new.exists() && legacy.exists() {
-        legacy
-    } else {
-        new
+    let config = home.join(".config");
+    let new = config.join("tillr").join("config.json");
+    if new.exists() {
+        return new;
     }
+    ["helm", "shellgui"]
+        .iter()
+        .map(|n| config.join(n).join("config.json"))
+        .find(|p| p.exists())
+        .unwrap_or(new)
 }
 
 pub fn default_daemon_config_path() -> Option<PathBuf> {
@@ -249,7 +267,7 @@ pub fn load_config_from_path(
         format!("http://{}:{}", host, cfg.port)
     } else {
         bail!(
-            "No daemon URL provided and ~/.config/helm/config.json not found. Pass --url and --token."
+            "No daemon URL provided and ~/.config/tillr/config.json not found. Pass --url and --token."
         );
     };
 
@@ -258,7 +276,7 @@ pub fn load_config_from_path(
     } else if let Some(ref cfg) = file_cfg {
         cfg.auth_token.clone()
     } else {
-        bail!("No auth token provided and ~/.config/helm/config.json not found. Pass --token.");
+        bail!("No auth token provided and ~/.config/tillr/config.json not found. Pass --token.");
     };
 
     if auth_token.trim().is_empty() {
@@ -305,15 +323,33 @@ mod tests {
     }
 
     #[test]
+    fn state_falls_back_to_lazyhelm_but_saves_to_lazytillr() {
+        let root = std::env::temp_dir().join(format!("lazytillr-state-fb-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let legacy = root.join("lazyhelm").join("state.json");
+        save_last_agent(&legacy, AgentType::Opencode).unwrap();
+        let path = root.join("lazytillr").join("state.json");
+        assert_eq!(load_last_agent(&path), Some(AgentType::Opencode));
+        save_last_agent(&path, AgentType::Claude).unwrap();
+        assert_eq!(load_last_agent(&path), Some(AgentType::Claude));
+        assert_eq!(load_last_agent(&legacy), Some(AgentType::Opencode));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn config_path_prefers_new_dir_and_falls_back_to_legacy() {
         let home = std::env::temp_dir().join(format!("helm-cfg-test-{}", std::process::id()));
         let _ = fs::remove_dir_all(&home);
-        let new = home.join(".config/helm/config.json");
+        let new = home.join(".config/tillr/config.json");
+        let helm = home.join(".config/helm/config.json");
         let legacy = home.join(".config/shellgui/config.json");
         assert_eq!(daemon_config_path_in(&home), new);
         fs::create_dir_all(legacy.parent().unwrap()).unwrap();
         fs::write(&legacy, "{}").unwrap();
         assert_eq!(daemon_config_path_in(&home), legacy);
+        fs::create_dir_all(helm.parent().unwrap()).unwrap();
+        fs::write(&helm, "{}").unwrap();
+        assert_eq!(daemon_config_path_in(&home), helm);
         fs::create_dir_all(new.parent().unwrap()).unwrap();
         fs::write(&new, "{}").unwrap();
         assert_eq!(daemon_config_path_in(&home), new);

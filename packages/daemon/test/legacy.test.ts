@@ -5,19 +5,20 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { loadOrCreateConfigWithStatus, defaultConfigPath, defaultGeneralDir } from '../src/config.js';
 import { defaultWorktreesRoot } from '../src/checkpoints.js';
 import {
-  helmConfigDir,
-  helmDataDir,
+  tillrConfigDir,
+  tillrDataDir,
   tillrEnv,
-  helmWorktreesDir,
+  tillrWorktreesDir,
   migrateLegacyConfigDir,
 } from '../src/legacy.js';
 
-describe('legacy shellgui compatibility', () => {
+describe('legacy helm/shellgui compatibility', () => {
   let home: string;
   const legacyCfg = () => path.join(home, '.config', 'shellgui');
-  const newCfg = () => path.join(home, '.config', 'helm');
+  const helmCfg = () => path.join(home, '.config', 'helm');
+  const newCfg = () => path.join(home, '.config', 'tillr');
   beforeEach(() => {
-    home = fs.mkdtempSync(path.join(os.tmpdir(), 'helm-legacy-'));
+    home = fs.mkdtempSync(path.join(os.tmpdir(), 'tillr-legacy-'));
     vi.spyOn(os, 'homedir').mockReturnValue(home);
   });
   afterEach(() => {
@@ -41,12 +42,12 @@ describe('legacy shellgui compatibility', () => {
     defaultConfigPath();
     defaultGeneralDir();
     defaultWorktreesRoot();
-    helmConfigDir();
+    tillrConfigDir();
     // Legacy config is invalid -> a fresh one is written, but into the fallback (legacy) dir only.
     await loadOrCreateConfigWithStatus();
     expect(snapshot()).toBe(before);
     expect(fs.existsSync(newCfg())).toBe(false);
-    expect(fs.existsSync(path.join(home, '.local', 'share', 'helm'))).toBe(false);
+    expect(fs.existsSync(path.join(home, '.local', 'share', 'tillr'))).toBe(false);
   });
 
   it('migration moves legacy entries into a missing new dir, except worktrees', () => {
@@ -85,7 +86,7 @@ describe('legacy shellgui compatibility', () => {
     expect(res.moved).toEqual([]);
     expect(res.leftBehind).toEqual(['config.json']);
     expect(fs.existsSync(path.join(legacyCfg(), 'config.json'))).toBe(true);
-    expect(helmConfigDir(home)).toBe(legacyCfg());
+    expect(tillrConfigDir(home)).toBe(legacyCfg());
     expect(warn).toHaveBeenCalledWith(expect.stringContaining('config.json'));
   });
 
@@ -104,11 +105,67 @@ describe('legacy shellgui compatibility', () => {
   });
 
   it('worktrees and data dir resolve to the legacy location when it exists', () => {
-    expect(helmWorktreesDir(home)).toBe(path.join(newCfg(), 'worktrees'));
-    expect(helmDataDir(home)).toBe(path.join(home, '.local', 'share', 'helm'));
+    expect(tillrWorktreesDir(home)).toBe(path.join(newCfg(), 'worktrees'));
+    expect(tillrDataDir(home)).toBe(path.join(home, '.local', 'share', 'tillr'));
     fs.mkdirSync(path.join(legacyCfg(), 'worktrees'), { recursive: true });
     fs.mkdirSync(path.join(home, '.local', 'share', 'shellgui'), { recursive: true });
-    expect(helmWorktreesDir(home)).toBe(path.join(legacyCfg(), 'worktrees'));
-    expect(helmDataDir(home)).toBe(path.join(home, '.local', 'share', 'shellgui'));
+    expect(tillrWorktreesDir(home)).toBe(path.join(legacyCfg(), 'worktrees'));
+    expect(tillrDataDir(home)).toBe(path.join(home, '.local', 'share', 'shellgui'));
+  });
+
+  it('config dir resolves tillr, then helm, then shellgui', () => {
+    expect(tillrConfigDir(home)).toBe(newCfg());
+    fs.mkdirSync(legacyCfg(), { recursive: true });
+    expect(tillrConfigDir(home)).toBe(legacyCfg());
+    fs.mkdirSync(helmCfg(), { recursive: true });
+    expect(tillrConfigDir(home)).toBe(helmCfg());
+    fs.mkdirSync(newCfg(), { recursive: true });
+    expect(tillrConfigDir(home)).toBe(newCfg());
+  });
+
+  it('config dir falls back to the legacy dir still holding config.json', () => {
+    fs.mkdirSync(newCfg(), { recursive: true });
+    fs.mkdirSync(helmCfg(), { recursive: true });
+    fs.writeFileSync(path.join(helmCfg(), 'config.json'), '{}');
+    expect(tillrConfigDir(home)).toBe(helmCfg());
+    fs.writeFileSync(path.join(newCfg(), 'config.json'), '{}');
+    expect(tillrConfigDir(home)).toBe(newCfg());
+  });
+
+  it('migrates helm into tillr, keeping worktrees and never overwriting', () => {
+    fs.mkdirSync(path.join(helmCfg(), 'worktrees'), { recursive: true });
+    fs.mkdirSync(newCfg(), { recursive: true });
+    fs.writeFileSync(path.join(helmCfg(), 'config.json'), 'helm-cfg');
+    fs.writeFileSync(path.join(helmCfg(), 'pins.json'), 'pins');
+    fs.writeFileSync(path.join(newCfg(), 'pins.json'), 'keep');
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const res = migrateLegacyConfigDir(home);
+    expect(res.moved).toEqual(['config.json']);
+    expect(res.leftBehind).toEqual(['pins.json']);
+    expect(fs.readFileSync(path.join(newCfg(), 'pins.json'), 'utf8')).toBe('keep');
+    expect(fs.existsSync(path.join(helmCfg(), 'worktrees'))).toBe(true);
+    expect(fs.existsSync(path.join(newCfg(), 'worktrees'))).toBe(false);
+    // Idempotent: a second run moves nothing.
+    expect(migrateLegacyConfigDir(home).moved).toEqual([]);
+  });
+
+  it('migrates both helm and shellgui, helm entries winning conflicts', () => {
+    fs.mkdirSync(helmCfg(), { recursive: true });
+    fs.mkdirSync(legacyCfg(), { recursive: true });
+    fs.writeFileSync(path.join(helmCfg(), 'config.json'), 'helm');
+    fs.writeFileSync(path.join(legacyCfg(), 'config.json'), 'shellgui');
+    fs.writeFileSync(path.join(legacyCfg(), 'pins.json'), 'pins');
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const res = migrateLegacyConfigDir(home);
+    expect(res.moved.sort()).toEqual(['config.json', 'pins.json']);
+    expect(fs.readFileSync(path.join(newCfg(), 'config.json'), 'utf8')).toBe('helm');
+    expect(fs.readFileSync(path.join(legacyCfg(), 'config.json'), 'utf8')).toBe('shellgui');
+  });
+
+  it('worktrees and data dir prefer the oldest existing legacy location', () => {
+    fs.mkdirSync(path.join(helmCfg(), 'worktrees'), { recursive: true });
+    fs.mkdirSync(path.join(home, '.local', 'share', 'helm'), { recursive: true });
+    expect(tillrWorktreesDir(home)).toBe(path.join(helmCfg(), 'worktrees'));
+    expect(tillrDataDir(home)).toBe(path.join(home, '.local', 'share', 'helm'));
   });
 });

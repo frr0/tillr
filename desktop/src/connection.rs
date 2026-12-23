@@ -1,4 +1,4 @@
-//! Choice between the local daemon and a remote one, persisted in `~/.config/helm/client.json`.
+//! Choice between the local daemon and a remote one, persisted in `~/.config/tillr/client.json` (read falls back to `~/.config/helm/client.json`).
 
 use crate::client::DaemonClient;
 use crate::config::{AppConfig, load_config_from_path};
@@ -51,12 +51,25 @@ impl Source {
 }
 
 pub fn settings_path() -> Option<PathBuf> {
-    dirs::home_dir().map(|h| h.join(".config").join("helm").join("client.json"))
+    dirs::home_dir().map(|h| h.join(".config").join("tillr").join("client.json"))
+}
+
+/// Pre-rename location (`~/.config/helm/client.json`) of a `~/.config/tillr/client.json` path.
+fn legacy_settings_path(path: &Path) -> Option<PathBuf> {
+    let dir = path.parent()?;
+    if dir.file_name()? != "tillr" {
+        return None;
+    }
+    Some(dir.with_file_name("helm").join(path.file_name()?))
 }
 
 impl ClientSettings {
     pub fn load_from(path: &Path) -> Self {
         std::fs::read_to_string(path)
+            .or_else(|e| match legacy_settings_path(path) {
+                Some(legacy) => std::fs::read_to_string(legacy),
+                None => Err(e),
+            })
             .ok()
             .and_then(|raw| serde_json::from_str(&raw).ok())
             .unwrap_or_default()
@@ -446,6 +459,23 @@ mod tests {
             remote_url: "http://100.1.2.3:7890".into(),
             remote_token: "tok".into(),
         }
+    }
+
+    #[test]
+    fn load_falls_back_to_legacy_helm_dir_but_saves_to_tillr() {
+        let home = tmp("legacy");
+        let legacy = home.join("helm").join("client.json");
+        remote().save_to(&legacy).unwrap();
+        let path = home.join("tillr").join("client.json");
+        assert_eq!(ClientSettings::load_from(&path), remote());
+        let other = ClientSettings {
+            remote_token: "new".into(),
+            ..remote()
+        };
+        other.save_to(&path).unwrap();
+        assert_eq!(ClientSettings::load_from(&path), other);
+        assert_eq!(ClientSettings::load_from(&legacy), remote());
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     #[test]

@@ -15,12 +15,12 @@ fn claim_dir() -> PathBuf {
     let base = std::env::var_os("XDG_RUNTIME_DIR")
         .map(PathBuf::from)
         .filter(|p| p.is_dir())
-        .map(|p| p.join("helm-notify"));
+        .map(|p| p.join("tillr-notify"));
     // Without XDG_RUNTIME_DIR, fall back to a per-user directory in the shared temp dir so
     // another user cannot own it (or pre-create claims) and silence our notifications.
     base.unwrap_or_else(|| {
         let user = std::env::var("USER").unwrap_or_else(|_| "unknown".into());
-        std::env::temp_dir().join(format!("helm-notify-{}", sanitize(&user)))
+        std::env::temp_dir().join(format!("tillr-notify-{}", sanitize(&user)))
     })
 }
 
@@ -89,7 +89,7 @@ mod tests {
 
     #[test]
     fn first_claim_wins_second_loses() {
-        let dir = std::env::temp_dir().join(format!("helm-notify-test-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("tillr-notify-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         assert!(claim_in(&dir, "abc/1"));
         assert!(!claim_in(&dir, "abc/1"));

@@ -23,7 +23,7 @@ pub struct CliArgs {
     #[arg(long, env = "TILLR_TOKEN")]
     pub token: Option<String>,
 
-    /// Path to daemon config.json (defaults to ~/.config/helm/config.json)
+    /// Path to daemon config.json (defaults to ~/.config/tillr/config.json)
     #[arg(long, env = "TILLR_CONFIG")]
     pub config: Option<PathBuf>,
 
@@ -90,15 +90,19 @@ impl CliArgs {
     }
 }
 
-/// `~/.config/helm/config.json`, or the legacy `~/.config/shellgui/config.json` when only that exists.
+/// `~/.config/tillr/config.json`, or the first existing legacy one (`helm`, then `shellgui`)
+/// when the new one is missing.
 fn daemon_config_path_in(home: &Path) -> PathBuf {
-    let new = home.join(".config").join("helm").join("config.json");
-    let legacy = home.join(".config").join("shellgui").join("config.json");
-    if !new.exists() && legacy.exists() {
-        legacy
-    } else {
-        new
+    let config = home.join(".config");
+    let new = config.join("tillr").join("config.json");
+    if new.exists() {
+        return new;
     }
+    ["helm", "shellgui"]
+        .iter()
+        .map(|n| config.join(n).join("config.json"))
+        .find(|p| p.exists())
+        .unwrap_or(new)
 }
 
 pub fn default_daemon_config_path() -> Option<PathBuf> {
@@ -169,7 +173,7 @@ pub fn load_config_from_path(
         format!("http://{}:{}", host, cfg.port)
     } else {
         bail!(
-            "No daemon URL provided and ~/.config/helm/config.json not found. Pass --url and --token."
+            "No daemon URL provided and ~/.config/tillr/config.json not found. Pass --url and --token."
         );
     };
 
@@ -178,7 +182,7 @@ pub fn load_config_from_path(
     } else if let Some(ref cfg) = file_cfg {
         cfg.auth_token.clone()
     } else {
-        bail!("No auth token provided and ~/.config/helm/config.json not found. Pass --token.");
+        bail!("No auth token provided and ~/.config/tillr/config.json not found. Pass --token.");
     };
 
     if auth_token.trim().is_empty() {
@@ -240,12 +244,16 @@ mod tests {
     fn config_path_prefers_new_dir_and_falls_back_to_legacy() {
         let home = std::env::temp_dir().join(format!("helm-cfg-test-{}", std::process::id()));
         let _ = fs::remove_dir_all(&home);
-        let new = home.join(".config/helm/config.json");
+        let new = home.join(".config/tillr/config.json");
+        let helm = home.join(".config/helm/config.json");
         let legacy = home.join(".config/shellgui/config.json");
         assert_eq!(daemon_config_path_in(&home), new);
         fs::create_dir_all(legacy.parent().unwrap()).unwrap();
         fs::write(&legacy, "{}").unwrap();
         assert_eq!(daemon_config_path_in(&home), legacy);
+        fs::create_dir_all(helm.parent().unwrap()).unwrap();
+        fs::write(&helm, "{}").unwrap();
+        assert_eq!(daemon_config_path_in(&home), helm);
         fs::create_dir_all(new.parent().unwrap()).unwrap();
         fs::write(&new, "{}").unwrap();
         assert_eq!(daemon_config_path_in(&home), new);

@@ -155,18 +155,18 @@ fn locate_daemon_bin() -> Option<PathBuf> {
     )
 }
 
-fn helm_config_dir() -> Option<PathBuf> {
-    dirs::home_dir().map(|h| h.join(".config").join("helm"))
+fn tillr_config_dir() -> Option<PathBuf> {
+    dirs::home_dir().map(|h| h.join(".config").join("tillr"))
 }
 
 pub fn lock_path() -> Option<PathBuf> {
-    helm_config_dir().map(|d| d.join("daemon.lock"))
+    tillr_config_dir().map(|d| d.join("daemon.lock"))
 }
 
 pub fn log_path() -> Option<PathBuf> {
     dirs::state_dir()
-        .map(|d| d.join("helm"))
-        .or_else(helm_config_dir)
+        .map(|d| d.join("tillr"))
+        .or_else(tillr_config_dir)
         .map(|d| d.join("daemon.log"))
 }
 
@@ -301,7 +301,7 @@ fn wait_for_file(path: &Path, timeout: Duration) {
 
 /// Starts a local daemon if the target is local and nothing listens yet.
 /// Returns the loopback base URL to use when the target is local, `None` otherwise.
-/// An explicit `--config` disables auto-start: the daemon always uses `~/.config/helm/config.json`.
+/// An explicit `--config` disables auto-start: the daemon always uses `~/.config/tillr/config.json`.
 pub fn ensure_local_daemon(
     url_given: bool,
     no_autostart: bool,
@@ -334,7 +334,7 @@ pub fn ensure_local_daemon(
     });
     result
         .with_context(|| format!("Failed to auto-start tillr-daemon (log: {})", log.display()))?;
-    if wait_for_config && let Some(dir) = helm_config_dir() {
+    if wait_for_config && let Some(dir) = tillr_config_dir() {
         wait_for_file(&dir.join("config.json"), CONFIG_WAIT);
     }
     Ok(Some(local_base_url(port)))
