@@ -74,34 +74,37 @@ pub enum Tone {
     Qr,
 }
 
-/// Rows reserved below the QR (separator, URI, APK, status, hint).
-const RESERVED_ROWS: usize = 8;
+/// Rows outside the body: borders (2), toggle, separator, spacer, status and footer.
+const FIXED_ROWS: usize = 7;
 
-/// Body of the detail popup (everything below the toggle line).
+/// Rows `text` occupies when wrapped to `width` columns (plus the 1-column left margin).
+fn wrapped_rows(text: &str, width: usize) -> usize {
+    (text.chars().count() + 1).div_ceil(width.max(1)).max(1)
+}
+
+/// Whether the pairing section (QR, URI, APK) applies. An externally managed unit reports
+/// `enabled: false` while still serving on Tailscale, so a usable URI alone is enough.
+fn shows_pairing(s: &RemoteAccessStatus) -> bool {
+    s.enabled || (s.pairing_uri.is_some() && !s.local_only)
+}
+
+/// Body of the detail popup (everything below the toggle line). `height` is the total rows
+/// available to the whole modal; the QR is dropped when it would push the footer out.
 pub fn body_lines(s: &RemoteAccessStatus, width: usize, height: usize) -> Vec<(Tone, String)> {
     let mut out = Vec::new();
-    if let ToggleState::Blocked(why) = toggle_state(s) {
+    let blocked = toggle_state(s);
+    let is_blocked = !blocked.can_toggle();
+    if let ToggleState::Blocked(why) = blocked {
         out.push((Tone::Warn, why.to_string()));
-        if !s.enabled {
-            return out;
-        }
     }
-    if !s.enabled {
-        out.push((
-            Tone::Dim,
-            "Local only (127.0.0.1). Enable to use the Android app.".to_string(),
-        ));
-        return out;
-    }
-    if let Some(qr) = s.qr_text.as_deref().filter(|q| !q.trim().is_empty()) {
-        if qr_fits(qr, width, height.saturating_sub(RESERVED_ROWS)) {
-            out.extend(qr.lines().map(|l| (Tone::Qr, l.to_string())));
-        } else {
+    if !shows_pairing(s) {
+        if !is_blocked {
             out.push((
-                Tone::Warn,
-                "Enlarge the terminal to show the QR".to_string(),
+                Tone::Dim,
+                "Local only (127.0.0.1). Enable to use the Android app.".to_string(),
             ));
         }
+        return out;
     }
     match s.pairing_uri.as_deref() {
         Some(u) => out.push((Tone::Normal, format!("Pair URI: {u}"))),
@@ -114,6 +117,27 @@ pub fn body_lines(s: &RemoteAccessStatus, width: usize, height: usize) -> Vec<(T
             _ => "APK not built - run npm run build:apk".to_string(),
         },
     ));
+    if let Some(qr) = s.qr_text.as_deref().filter(|q| !q.trim().is_empty()) {
+        let used: usize = FIXED_ROWS
+            + out
+                .iter()
+                .map(|(_, t)| wrapped_rows(t, width))
+                .sum::<usize>();
+        // The QR goes right after the optional warning, before the URI.
+        let at = usize::from(is_blocked);
+        if qr_fits(qr, width, height.saturating_sub(used)) {
+            let rows: Vec<_> = qr.lines().map(|l| (Tone::Qr, l.to_string())).collect();
+            out.splice(at..at, rows);
+        } else {
+            out.insert(
+                at,
+                (
+                    Tone::Warn,
+                    "Enlarge the terminal to show the QR".to_string(),
+                ),
+            );
+        }
+    }
     out
 }
 
@@ -125,6 +149,12 @@ pub enum Phase {
     Sending,
     /// Accepted; waiting for the daemon to restart.
     Restarting(bool),
+}
+
+impl Phase {
+    pub fn is_idle(&self) -> bool {
+        *self == Phase::Idle
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -246,13 +276,43 @@ mod tests {
 
     #[test]
     fn body_small_terminal_keeps_uri() {
-        let b = body_lines(&status(), 40, 9);
+        // 7 fixed + URI + wrapped APK = 10 rows leave no room for the 2-row QR.
+        let b = body_lines(&status(), 40, 10);
         assert!(
             b.iter()
                 .any(|(_, l)| l == "Enlarge the terminal to show the QR")
         );
         assert!(b.iter().all(|(t, _)| *t != Tone::Qr));
         assert!(b.iter().any(|(_, l)| l.starts_with("Pair URI:")));
+        assert!(
+            body_lines(&status(), 40, 12)
+                .iter()
+                .any(|(t, _)| *t == Tone::Qr)
+        );
+    }
+
+    #[test]
+    fn body_wrapped_uri_shrinks_qr_budget() {
+        let mut s = status();
+        s.pairing_uri = Some(format!("helm://pair?{}", "x".repeat(100)));
+        assert!(body_lines(&s, 130, 11).iter().any(|(t, _)| *t == Tone::Qr));
+        assert!(body_lines(&s, 40, 11).iter().all(|(t, _)| *t != Tone::Qr));
+    }
+
+    #[test]
+    fn body_external_unit_still_shows_pairing() {
+        let mut s = status();
+        s.enabled = false;
+        s.service = "external".into();
+        let b = body_lines(&s, 40, 30);
+        assert_eq!(
+            b[0],
+            (Tone::Warn, "Managed externally (read-only)".to_string())
+        );
+        assert!(b.iter().any(|(t, _)| *t == Tone::Qr));
+        assert!(b.iter().any(|(_, l)| l.starts_with("Pair URI:")));
+        s.local_only = true;
+        assert_eq!(body_lines(&s, 40, 30).len(), 1);
     }
 
     #[test]
@@ -262,6 +322,7 @@ mod tests {
         let b = body_lines(&s, 40, 30);
         assert!(b.iter().any(|(_, l)| l.contains("npm run build:apk")));
         s.enabled = false;
+        s.pairing_uri = None;
         let b = body_lines(&s, 40, 30);
         assert_eq!(b.len(), 1);
         assert!(b[0].1.starts_with("Local only (127.0.0.1)"));

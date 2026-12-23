@@ -43,17 +43,18 @@ use tokio::sync::mpsc;
 #[tokio::main]
 async fn main() -> Result<()> {
     let args = CliArgs::parse().with_legacy_env();
+    let config_path = effective_config_path(&args);
     let local_url = daemon_launcher::ensure_local_daemon(
         args.url.is_some(),
         args.no_autostart,
         args.config.is_some(),
-        effective_config_path(&args).as_deref(),
+        config_path.as_deref(),
     )?;
     let autostart = remote::AutostartParams {
         url_given: args.url.is_some(),
         no_autostart: args.no_autostart,
         config_explicit: args.config.is_some(),
-        config_path: effective_config_path(&args),
+        config_path,
     };
     let mut cfg = load_config(&args)?;
     if let Some(url) = local_url {
