@@ -54,7 +54,7 @@ signing secret is missing.
 - Local dry run of the dist build step: `scripts/dist-build.sh` (places the binaries in `packaging/`, git-ignored).
 - macOS artifacts (`aarch64-apple-darwin` on `macos-latest`, `x86_64-apple-darwin` on `macos-15-intel`)
   are built natively on each arch (the Node SEA daemon cannot be cross-compiled). Binaries are only
-  ad-hoc signed (done in `build-sea.mjs`), not notarized. Files downloaded through a browser get the
+  ad-hoc signed (`tillr-daemon` explicitly in `build-sea.mjs`, `tillr` and `lazytillr` by the macOS linker), not notarized. Files downloaded through a browser get the
   quarantine attribute and Gatekeeper blocks them: run `xattr -d com.apple.quarantine <file>` (or
   `xattr -dr com.apple.quarantine <dir>`) after extracting. The shell installer (`curl ... | sh`) is not
   affected, since curl does not set the quarantine flag.
