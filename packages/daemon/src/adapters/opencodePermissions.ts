@@ -30,7 +30,7 @@ const MCP_READY_POLL_MS = 500;
 /** Session metadata key holding the tillr-owned rules last applied. */
 const TILLR_RULES_KEY = 'helmRules';
 // Pre-rename metadata key; still read so rules applied by older versions get cleaned up.
-const LEGACY_HELM_RULES_KEY = 'shellguiTillrRules';
+const LEGACY_HELM_RULES_KEY = 'shellguiHelmRules';
 const SKILL_RULE: OpencodeRule = { action: 'skill', resource: '*', effect: 'deny' };
 
 /** opencode prefixes the tools of a server with its name, every unusual character becoming "_". */

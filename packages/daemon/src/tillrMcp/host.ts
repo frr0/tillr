@@ -14,7 +14,7 @@ import { removeTillrMcpConfig } from './config.js';
 import { TILLR_TOOLS, listNativeToolSpecs, runTillrTool, type DelegateAgent, type TillrToolDeps } from './tools.js';
 import type { ToolSpec } from '../native/modelProvider.js';
 
-export const HELM_MCP_TIMEOUT_MS = 10 * 60 * 1000;
+export const TILLR_MCP_TIMEOUT_MS = 10 * 60 * 1000;
 
 /**
  * Resolves a named git remote to all its URLs (push URLs for `git push`) so
@@ -78,7 +78,7 @@ export class TillrMcpHost {
   private port = 0;
 
   constructor(private readonly opts: TillrMcpHostOptions) {
-    this.timeoutMs = opts.requestTimeoutMs ?? HELM_MCP_TIMEOUT_MS;
+    this.timeoutMs = opts.requestTimeoutMs ?? TILLR_MCP_TIMEOUT_MS;
     this.interactiveApprovals = opts.interactiveApprovals ?? false;
   }
 

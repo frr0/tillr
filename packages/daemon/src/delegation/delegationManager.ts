@@ -203,10 +203,10 @@ export class DelegationManager {
         try {
           const parent = this.options.getParentPermissions?.(parentSessionId, agent);
           if (this.options.getParentPermissions && !parent) throw new Error('Parent session not found');
-          const helm = this.options.tillrMcp;
+          const mcp = this.options.tillrMcp;
           // Same injection as SessionManager.ensureProcess: the child is policed by the parent's policy
           // with its worktree as workspace; approvals surface on the parent session. No `delegate` tool.
-          const registration = helm?.registerSession(childSessionId, {
+          const registration = mcp?.registerSession(childSessionId, {
             ...(agent === 'claude' && parent ? { policy: parent.permissionPolicy } : {}),
             workspace: createdPath,
             allowDelegate: false,
@@ -216,8 +216,8 @@ export class DelegationManager {
             cwd: createdPath,
             permissionMode: parent?.permissionMode,
             ...(parent ? { permissionPolicy: parent.permissionPolicy, safeMode: parent.safeMode } : {}),
-            ...(helm && registration
-              ? { tillrMcp: { sessionId: childSessionId, ...registration, ...(agent === 'claude' ? { hookUrl: helm.hookUrl } : {}) } }
+            ...(mcp && registration
+              ? { tillrMcp: { sessionId: childSessionId, ...registration, ...(agent === 'claude' ? { hookUrl: mcp.hookUrl } : {}) } }
               : {}),
           });
         } catch (error) {
