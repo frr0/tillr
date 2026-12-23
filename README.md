@@ -28,6 +28,10 @@ helm-daemon service uninstall
 
 **Migrating from `shellgui-daemon.service`:** stop and disable the old unit first (`systemctl --user disable --now shellgui-daemon`), then run `service install` as above. On start the daemon moves the contents of `~/.config/shellgui` into `~/.config/helm` (entries already present in the new dir are left behind with a warning). `~/.config/shellgui/worktrees` and `~/.local/share/shellgui` (the General folder) stay where they are, because session history and git worktrees are keyed by path. Legacy `SHELLGUI_*` environment variables and `shellgui://` pairing URIs are still accepted.
 
+### Single-file executable
+
+`npm run build:daemon-bin` bundles the daemon with esbuild and embeds it in a copy of the Node binary (Node SEA, needs Node 25.5+ for `--build-sea`). The result is `packages/daemon/dist-bin/helm-daemon` (about 60 MiB, no Node install needed on the target; same OS/arch as the build machine). Set `HELM_VERSION` to override the embedded version. `npm test -w @helm/daemon -- seaBinary` smoke-tests it.
+
 ## 2. Build & Install the Android APK
 
 If you don't have the Android SDK installed yet (no Android Studio needed):

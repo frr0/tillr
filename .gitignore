@@ -9,3 +9,4 @@ packages/mobile/android/.gradle/
 packages/mobile/android/local.properties
 tui/target/
 desktop/target/
+dist-bin/
