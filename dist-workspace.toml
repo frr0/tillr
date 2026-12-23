@@ -16,7 +16,7 @@ global-artifacts-jobs = ["./build-apk"]
 # Extra steps run before `dist build` (Node toolchain for the daemon)
 github-build-setup = "../build-setup.yml"
 # Path that installers should place binaries in
-install-path = "CARGO_HOME"
+install-path = "~/.local/bin"
 # Whether to install an updater program
 install-updater = false
 # Build runner (older glibc than ubuntu-latest for wider compatibility)

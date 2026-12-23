@@ -6,8 +6,12 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+// HELM_VERSION_ROOT lets tests run the script against a fixture copy of the repo.
+const root = process.env.HELM_VERSION_ROOT
+  ? path.resolve(process.env.HELM_VERSION_ROOT)
+  : path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SEMVER = /^\d+\.\d+\.\d+$/;
+const lockKeys = (pjs) => ['', ...pjs.slice(1).map((p) => path.dirname(p))];
 
 const file = (p) => path.join(root, p);
 const read = (p) => fs.readFileSync(file(p), 'utf8');
@@ -35,14 +39,14 @@ function targets() {
     }
   }
   for (const [dir, crate] of [['desktop', 'helm'], ['tui', 'lazyhelm']]) {
-    out.push(regexTarget(`${dir}/Cargo.toml`, /(\[package\][^[]*?\nversion = ")([^"]+)(")/, 'Cargo.toml'));
+    out.push(regexTarget(`${dir}/Cargo.toml`, /(\[package\]\n(?:(?!\n\[)[\s\S])*?\nversion = ")([^"]+)(")/, 'Cargo.toml'));
     out.push(regexTarget(
       `${dir}/Cargo.lock`,
       new RegExp(`(\\[\\[package\\]\\]\\nname = "${crate}"\\nversion = ")([^"]+)(")`),
       'Cargo.lock',
     ));
   }
-  out.push(regexTarget('packaging/dist.toml', /(\[package\][^[]*?\nversion = ")([^"]+)(")/, 'dist.toml'));
+  out.push(regexTarget('packaging/dist.toml', /(\[package\]\n(?:(?!\n\[)[\s\S])*?\nversion = ")([^"]+)(")/, 'dist.toml'));
   out.push(regexTarget('packages/daemon/src/version.ts', /(: '\s*)(\d+\.\d+\.\d+)(';)/, 'daemon version fallback'));
   out.push(regexTarget('packages/mobile/android/app/build.gradle', /(versionName ")([^"]+)(")/, 'versionName'));
   out.push({
@@ -58,7 +62,11 @@ const versionCode = (v) => {
   const [x, y, z] = v.split('.').map(Number);
   return x * 10000 + y * 100 + z;
 };
-const readVersionCode = () => read('packages/mobile/android/app/build.gradle').match(/versionCode (\d+)/)[1];
+const readVersionCode = () => {
+  const m = read('packages/mobile/android/app/build.gradle').match(/versionCode (\d+)/);
+  if (!m) throw new Error('versionCode not found in build.gradle');
+  return m[1];
+};
 
 function regexTarget(p, re, label) {
   return {
@@ -97,6 +105,11 @@ function main(argv) {
     console.error(`invalid version "${arg}" (expected X.Y.Z)`);
     return 2;
   }
+  const [, minor, patch] = version.split('.').map(Number);
+  if (minor >= 100 || patch >= 100) {
+    console.error(`minor and patch must be < 100 (versionCode = X*10000+Y*100+Z): ${version}`);
+    return 2;
+  }
   const all = targets();
   if (!check) {
     for (const t of all) t.write(version);
@@ -128,13 +141,20 @@ function main(argv) {
 
 function lockVersions() {
   const lock = JSON.parse(read('package-lock.json'));
-  const keys = ['', ...packageJsons.slice(1).map((p) => path.dirname(p))];
-  return keys.filter((k) => lock.packages?.[k]).map((k) => ({ key: k || '(root)', version: lock.packages[k].version }));
+  const out = [];
+  for (const k of lockKeys(packageJsons)) {
+    const entry = lock.packages?.[k];
+    if (!entry) continue;
+    out.push({ key: k || '(root)', version: entry.version });
+    const pin = entry.dependencies?.['@helm/shared'];
+    if (pin !== undefined) out.push({ key: `${k || '(root)'} @helm/shared pin`, version: pin });
+  }
+  return out;
 }
 
 function syncPackageLock(version) {
   const lock = JSON.parse(read('package-lock.json'));
-  for (const k of ['', ...packageJsons.slice(1).map((p) => path.dirname(p))]) {
+  for (const k of lockKeys(packageJsons)) {
     if (lock.packages?.[k]) lock.packages[k].version = version;
     const deps = lock.packages?.[k]?.dependencies;
     if (deps?.['@helm/shared'] !== undefined) deps['@helm/shared'] = version;

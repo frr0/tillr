@@ -31,10 +31,10 @@ Keystore created: $ks
 Store it as secrets of the GitHub Environment 'release' (each command prompts
 for the value, or reads it from stdin):
 
-  base64 -w0 "$ks" | gh secret set ANDROID_KEYSTORE_BASE64 --env release -R $repo
-  gh secret set ANDROID_KEYSTORE_PASSWORD --env release -R $repo
-  gh secret set ANDROID_KEY_PASSWORD --env release -R $repo
-  printf %s "$alias_name" | gh secret set ANDROID_KEY_ALIAS --env release -R $repo
+  base64 < "$ks" | tr -d "\\n" | gh secret set ANDROID_KEYSTORE_BASE64 --env release -R "$repo"
+  gh secret set ANDROID_KEYSTORE_PASSWORD --env release -R "$repo"
+  gh secret set ANDROID_KEY_PASSWORD --env release -R "$repo"
+  printf %s "$alias_name" | gh secret set ANDROID_KEY_ALIAS --env release -R "$repo"
 
 IMPORTANT: back up $ks and both passwords in a password manager now.
 Losing them means users must uninstall the app to update it.

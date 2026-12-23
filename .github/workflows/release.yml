@@ -129,7 +129,9 @@ jobs:
           fi
       - name: "Check tag matches package versions"
         if: "${{ startsWith(github.ref, 'refs/tags/') }}"
-        run: "node scripts/set-version.mjs --check \"${{ github.ref_name }}\""
+        run: "node scripts/set-version.mjs --check \"$TAG\""
+        env:
+          "TAG": "${{ github.ref_name }}"
       - name: "Install Node.js"
         uses: "actions/setup-node@v4"
         with:

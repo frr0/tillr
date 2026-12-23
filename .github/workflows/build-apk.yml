@@ -53,9 +53,9 @@ jobs:
       - run: npm ci
       - name: Decode keystore
         run: |
+          umask 077
           ks="$RUNNER_TEMP/helm-release.jks"
-          printf %s "$KEYSTORE_B64" | base64 -d > "$ks"
-          chmod 600 "$ks"
+          printf %s "$KEYSTORE_B64" | tr -d '[:space:]' | base64 -d > "$ks"
           echo "HELM_ANDROID_KEYSTORE=$ks" >> "$GITHUB_ENV"
       - name: Build release APK
         run: npm run build:apk:release
