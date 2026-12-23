@@ -52,7 +52,7 @@ import {
   withoutNativeModelCache,
 } from '../nativeBilling';
 import { Composer } from '../components/Composer';
-import { HelmMark, HelmWordmark } from '../components/HelmLogo';
+import { TillrMark, TillrWordmark } from '../components/TillrLogo';
 import {
   ChatQuotaSummary,
   hasChatQuota,
@@ -470,7 +470,7 @@ export function NewChatPage({
           aria-label="Open chats"
           className="relative shrink-0 rounded-xl active:scale-95 transition-transform"
         >
-          <HelmMark className="w-7 h-7 text-zinc-400" />
+          <TillrMark className="w-7 h-7 text-zinc-400" />
           {unreadCount > 0 && (
             <span
               aria-label={`${unreadCount} unread chats`}
@@ -511,7 +511,7 @@ export function NewChatPage({
 
       <main className="flex-1 overflow-y-auto px-4 py-6 flex flex-col items-center justify-center gap-4">
         <h1 className="text-[44px] leading-none">
-          <HelmWordmark />
+          <TillrWordmark />
         </h1>
         {error && (
           <div className="max-w-md rounded-xl bg-red-500/10 border border-red-500/20 px-3 py-1.5 text-xs text-red-300">

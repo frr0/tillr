@@ -925,7 +925,7 @@ fn handle_dropped_files(app: &mut HelmApp, ctx: &egui::Context) {
 }
 
 fn draw_sidebar(app: &mut HelmApp, ui: &mut Ui) {
-    // Top header: Helm wordmark (the monogram is the H) + Refresh icon + Hide Sidebar button
+    // Top header: tillr wordmark (the monogram is the t) + Refresh icon + Hide Sidebar button
     ui.horizontal(|ui| {
         let brand_resp = icons::draw_wordmark(ui, 20.0).on_hover_text("Home");
         brand_resp
@@ -4474,8 +4474,8 @@ fn run_helm_command(app: &mut HelmApp, cmd: crate::slash::HelmCommand) {
     }
 }
 
-/// Brand mark shown alone in the centre of the empty home screen: the "Helm"
-/// wordmark, whose H is the grey/orange monogram.
+/// Brand mark shown alone in the centre of the empty home screen: the "tillr"
+/// wordmark, whose t is the grey/orange monogram.
 fn draw_home_brand(ui: &mut Ui, avail_h: f32) {
     const FONT_SIZE: f32 = 44.0;
     let row_h = ui.fonts(|f| f.row_height(&egui::FontId::proportional(FONT_SIZE)));

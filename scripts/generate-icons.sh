@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Regenerates tillr app icons (desktop PNGs, Android mipmaps and splash screens)
-# from the H monogram geometry. Requires rsvg-convert and magick.
+# from the T monogram geometry. Requires rsvg-convert and magick.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -14,9 +14,8 @@ ACCENT="#D97757"
 BG_FLAT="#171715"
 
 # Monogram paths in the 108x108 adaptive-icon viewport (same as ic_launcher_foreground.xml).
-MARK="<path d=\"M37,33 L42,33 A3,3 0 0,1 45,36 L45,72 A3,3 0 0,1 42,75 L37,75 A3,3 0 0,1 34,72 L34,36 A3,3 0 0,1 37,33 Z\" fill=\"$BAR\"/>
-<path d=\"M66,33 L71,33 A3,3 0 0,1 74,36 L74,72 A3,3 0 0,1 71,75 L66,75 A3,3 0 0,1 63,72 L63,36 A3,3 0 0,1 66,33 Z\" fill=\"$BAR\"/>
-<path d=\"M43,49.5 L65,49.5 A2.5,2.5 0 0,1 67.5,52 L67.5,56 A2.5,2.5 0 0,1 65,58.5 L43,58.5 A2.5,2.5 0 0,1 40.5,56 L40.5,52 A2.5,2.5 0 0,1 43,49.5 Z\" fill=\"$ACCENT\"/>"
+MARK="<rect x=\"34\" y=\"33\" width=\"40\" height=\"10\" rx=\"3\" fill=\"$ACCENT\"/>
+<rect x=\"49\" y=\"46\" width=\"10\" height=\"29\" rx=\"3\" fill=\"$BAR\"/>"
 GRAD='<defs><linearGradient id="bg" x1="16" y1="10" x2="92" y2="98" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#282623"/><stop offset="1" stop-color="#111110"/></linearGradient></defs>'
 
 # Square icon (rounded), cropped to the 72dp safe zone.
@@ -38,8 +37,8 @@ render() { # svg size out
   rsvg-convert -w "$2" -h "$2" "$1" -o "$3"
 }
 
-render "$TMP/square.svg" 256 "$ASSETS/helm-icon-256.png"
-render "$TMP/square.svg" 512 "$ASSETS/helm-icon-512.png"
+render "$TMP/square.svg" 256 "$ASSETS/tillr-icon-256.png"
+render "$TMP/square.svg" 512 "$ASSETS/tillr-icon-512.png"
 
 declare -A LAUNCHER=([mdpi]=48 [hdpi]=72 [xhdpi]=96 [xxhdpi]=144 [xxxhdpi]=192)
 declare -A FOREGROUND=([mdpi]=108 [hdpi]=162 [xhdpi]=216 [xxhdpi]=324 [xxxhdpi]=432)

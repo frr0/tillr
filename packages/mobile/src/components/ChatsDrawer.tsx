@@ -11,7 +11,7 @@ import {
 } from 'lucide-react';
 import { AgentIcon } from './AgentIcon';
 import { agentMeta } from '../agents';
-import { HelmWordmark } from './HelmLogo';
+import { TillrWordmark } from './TillrLogo';
 import { splitAutomated } from '../chatGroups';
 
 export interface ChatsDrawerProps {
@@ -184,7 +184,7 @@ export function ChatsDrawer({
             aria-label="Home"
             className="flex items-center gap-2.5 rounded-xl pr-2 py-0.5 active:scale-95 transition-transform"
           >
-            <HelmWordmark className="text-lg leading-none" />
+            <TillrWordmark className="text-lg leading-none" />
           </button>
 
           <div className="flex items-center gap-0.5">

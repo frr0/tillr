@@ -446,11 +446,11 @@ pub fn paint_terminal(p: &egui::Painter, r: Rect, color: Color32) {
     );
 }
 
-/// The Helm "H" monogram (same artwork as the APK launcher icon, see
-/// `assets/helm-icon.svg`, without the square background): two vertical bars in
+/// The tillr "T" monogram (same artwork as the APK launcher icon, see
+/// `assets/tillr-icon.svg`, without the square background): the vertical stem in
 /// `bars` and the horizontal crossbar in `crossbar`. `r` is the bounding box of
-/// the H (bars span 40x42 in the 72-unit source artwork).
-pub fn paint_helm_monogram(p: &egui::Painter, r: Rect, bars: Color32, crossbar: Color32) {
+/// the T (40x42 in the 108-unit source artwork).
+pub fn paint_tillr_monogram(p: &egui::Painter, r: Rect, bars: Color32, crossbar: Color32) {
     let s = (r.width() / 40.0).min(r.height() / 42.0);
     let origin = r.center() - vec2(40.0, 42.0) * s * 0.5;
     let map = |x: f32, y: f32, w: f32, h: f32| {
@@ -460,30 +460,29 @@ pub fn paint_helm_monogram(p: &egui::Painter, r: Rect, bars: Color32, crossbar: 
         )
     };
     let cr = |v: f32| CornerRadius::same((v * s).round().clamp(0.0, 255.0) as u8);
-    p.rect_filled(map(34.0, 33.0, 11.0, 42.0), cr(3.0), bars);
-    p.rect_filled(map(63.0, 33.0, 11.0, 42.0), cr(3.0), bars);
-    p.rect_filled(map(40.5, 49.5, 27.0, 9.0), cr(2.5), crossbar);
+    p.rect_filled(map(34.0, 33.0, 40.0, 10.0), cr(3.0), crossbar);
+    p.rect_filled(map(49.0, 46.0, 10.0, 29.0), cr(3.0), bars);
 }
 
 /// Cap height of the UI font relative to the font size.
 const WORDMARK_CAP_RATIO: f32 = 0.74;
-/// Width / height ratio of the monogram bounding box (bars span 40x42).
+/// Width / height ratio of the monogram bounding box (40x42).
 const MONOGRAM_ASPECT: f32 = 40.0 / 42.0;
-/// Gap between the monogram and "elm", relative to the font size.
+/// Gap between the monogram and "illr", relative to the font size.
 const WORDMARK_GAP_RATIO: f32 = 0.05;
 
-/// Geometry of the "Helm" wordmark, where the monogram *is* the letter H.
+/// Geometry of the "tillr" wordmark, where the monogram *is* the letter t.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct WordmarkLayout {
     /// Size of the monogram box (cap height tall).
     pub mark: Vec2,
-    /// Horizontal offset of the "elm" text from the left edge.
+    /// Horizontal offset of the "illr" text from the left edge.
     pub text_dx: f32,
     /// Total width of the wordmark.
     pub total_w: f32,
 }
 
-/// Lays out the wordmark for `font_size`, given the width of the "elm" text.
+/// Lays out the wordmark for `font_size`, given the width of the "illr" text.
 pub fn wordmark_layout(font_size: f32, text_w: f32) -> WordmarkLayout {
     let mark_h = font_size * WORDMARK_CAP_RATIO;
     let mark = vec2(mark_h * MONOGRAM_ASPECT, mark_h);
@@ -495,12 +494,12 @@ pub fn wordmark_layout(font_size: f32, text_w: f32) -> WordmarkLayout {
     }
 }
 
-/// Paints the "Helm" wordmark at the cursor: the grey/orange monogram standing
-/// in for the H, followed by "elm" in grey. The monogram rests on the text
+/// Paints the "tillr" wordmark at the cursor: the grey/orange monogram standing
+/// in for the t, followed by "illr" in grey. The monogram rests on the text
 /// baseline taken from the real font layout. Returns the click-sensing response.
 pub fn draw_wordmark(ui: &mut Ui, font_size: f32) -> egui::Response {
     let galley = ui.painter().layout_no_wrap(
-        "elm".to_string(),
+        "illr".to_string(),
         egui::FontId::proportional(font_size),
         crate::theme::TEXT_DIM,
     );
@@ -517,7 +516,7 @@ pub fn draw_wordmark(ui: &mut Ui, font_size: f32) -> egui::Response {
             .unwrap_or(galley.size().y * 0.8);
         let baseline = rect.top() + baseline_dy;
         let mark = Rect::from_min_size(pos2(rect.left(), baseline - layout.mark.y), layout.mark);
-        paint_helm_monogram(
+        paint_tillr_monogram(
             ui.painter(),
             mark,
             crate::theme::TEXT_DIM,
@@ -534,7 +533,7 @@ pub fn draw_wordmark(ui: &mut Ui, font_size: f32) -> egui::Response {
 
 /// Window / taskbar icon decoded from the bundled PNG.
 pub fn app_icon_data() -> Option<egui::IconData> {
-    let img = image::load_from_memory(include_bytes!("../assets/helm-icon-256.png")).ok()?;
+    let img = image::load_from_memory(include_bytes!("../assets/tillr-icon-256.png")).ok()?;
     let rgba = img.to_rgba8();
     let (width, height) = rgba.dimensions();
     Some(egui::IconData {

@@ -17,7 +17,7 @@ import { AgentIcon } from '../components/AgentIcon';
 import { AGENT_ORDER, agentMeta } from '../agents';
 import { NewChatSheet } from '../components/NewChatSheet';
 import { HomeQuotaBar } from '../components/QuotaStrip';
-import { HelmWordmark } from '../components/HelmLogo';
+import { TillrWordmark } from '../components/TillrLogo';
 
 interface SessionsScreenProps {
   conversations: ConversationSummary[];
@@ -109,7 +109,7 @@ export function SessionsScreen({
       <header className="relative z-20 flex items-center justify-between gap-2 px-3.5 pt-3 pb-2.5 border-b border-white/[0.06] bg-[#0a0a0b]/90 backdrop-blur-md">
         <div className="shrink-0">
           <h1 className="text-[22px] leading-none">
-            <HelmWordmark />
+            <TillrWordmark />
           </h1>
         </div>
         <div className="flex items-center gap-1.5 min-w-0">

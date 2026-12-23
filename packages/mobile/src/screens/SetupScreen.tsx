@@ -17,7 +17,7 @@ import {
 } from 'lucide-react';
 import { AGENT_META } from '../agents';
 import { HelmClient, type ConnectionConfig } from '../api/client';
-import { HelmWordmark } from '../components/HelmLogo';
+import { TillrWordmark } from '../components/TillrLogo';
 import { McpServersSettingsCard } from '../components/McpServersSettingsCard';
 import { ModelsSettingsCard } from '../components/ModelsSettingsCard';
 import { HandoffSettingsCard } from '../components/HandoffSettingsCard';
@@ -193,7 +193,7 @@ export function SetupScreen({ initialConfig, onConnected, onClose }: SetupScreen
           ) : (
             <div className="flex items-center gap-2.5 min-w-0">
               <h1 className="text-xl leading-none">
-                <HelmWordmark />
+                <TillrWordmark />
               </h1>
               <span className="text-xs font-medium text-zinc-500 uppercase tracking-wider">
                 Settings
@@ -276,7 +276,7 @@ export function SetupScreen({ initialConfig, onConnected, onClose }: SetupScreen
               </div>
               {!onClose && (
                 <h1 className="text-2xl leading-none pt-1">
-                  <HelmWordmark />
+                  <TillrWordmark />
                 </h1>
               )}
               <p className="text-sm text-zinc-400">
