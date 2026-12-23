@@ -1,10 +1,10 @@
 apply plugin: 'com.android.application'
 
 android {
-    namespace "dev.shellgui.app"
+    namespace "dev.tillr.app"
     compileSdk rootProject.ext.compileSdkVersion
     defaultConfig {
-        applicationId "dev.shellgui.app"
+        applicationId "dev.tillr.app"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
         versionCode 100
@@ -18,14 +18,15 @@ android {
     }
     // Release signing is only configured when the keystore env is provided
     // (CI release job / local release build); debug builds are unaffected.
-    def releaseKeystore = System.getenv('HELM_ANDROID_KEYSTORE')
+    def signingEnv = { String name -> System.getenv("TILLR_${name}") ?: System.getenv("HELM_${name}") }
+    def releaseKeystore = signingEnv('ANDROID_KEYSTORE')
     if (releaseKeystore) {
         signingConfigs {
             release {
                 storeFile file(releaseKeystore)
-                storePassword System.getenv('HELM_ANDROID_KEYSTORE_PASSWORD')
-                keyAlias System.getenv('HELM_ANDROID_KEY_ALIAS')
-                keyPassword System.getenv('HELM_ANDROID_KEY_PASSWORD')
+                storePassword signingEnv('ANDROID_KEYSTORE_PASSWORD')
+                keyAlias signingEnv('ANDROID_KEY_ALIAS')
+                keyPassword signingEnv('ANDROID_KEY_PASSWORD')
             }
         }
     }

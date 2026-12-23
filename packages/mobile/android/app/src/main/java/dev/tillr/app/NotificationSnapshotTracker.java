@@ -1,4 +1,4 @@
-package dev.shellgui.app;
+package dev.tillr.app;
 
 import java.util.ArrayList;
 import java.util.Collection;

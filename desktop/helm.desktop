@@ -1,9 +1,0 @@
-[Desktop Entry]
-Type=Application
-Name=Helm
-Comment=Fast native Rust GUI client for the Helm daemon
-Exec=helm
-Icon=helm
-Terminal=false
-Categories=Development;IDE;Utility;
-StartupWMClass=helm

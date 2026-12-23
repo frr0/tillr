@@ -1,4 +1,4 @@
-package dev.shellgui.app;
+package dev.tillr.app;
 
 import android.Manifest;
 import android.app.Notification;
@@ -42,12 +42,12 @@ import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
-public class HelmNotificationService extends Service {
+public class TillrNotificationService extends Service {
 
-    private static final String TAG = "HelmNotifService";
+    private static final String TAG = "TillrNotifService";
 
-    public static final String FOREGROUND_CHANNEL_ID = "helm-background-service";
-    public static final String ALERT_CHANNEL_ID = "helm-agent-updates";
+    public static final String FOREGROUND_CHANNEL_ID = "tillr-background-service";
+    public static final String ALERT_CHANNEL_ID = "tillr-agent-updates";
     public static final int FOREGROUND_ID = 900001;
 
     private static final long INITIAL_BACKOFF_MS = 1_000L;
@@ -62,7 +62,7 @@ public class HelmNotificationService extends Service {
     private final AtomicBoolean stopped = new AtomicBoolean(false);
     private final AtomicInteger generation = new AtomicInteger(0);
     private final ExecutorService closeExecutor = Executors.newSingleThreadExecutor(r -> {
-        Thread t = new Thread(r, "helm-ws-close");
+        Thread t = new Thread(r, "tillr-ws-close");
         t.setDaemon(true);
         return t;
     });
@@ -113,10 +113,10 @@ public class HelmNotificationService extends Service {
             return START_NOT_STICKY;
         }
 
-        SharedPreferences prefs = getSharedPreferences(HelmNotificationPlugin.PREFS_NAME, MODE_PRIVATE);
-        String host = prefs.getString(HelmNotificationPlugin.KEY_HOST, "");
-        int port = prefs.getInt(HelmNotificationPlugin.KEY_PORT, 0);
-        String token = prefs.getString(HelmNotificationPlugin.KEY_TOKEN, "");
+        SharedPreferences prefs = getSharedPreferences(TillrNotificationPlugin.PREFS_NAME, MODE_PRIVATE);
+        String host = prefs.getString(TillrNotificationPlugin.KEY_HOST, "");
+        int port = prefs.getInt(TillrNotificationPlugin.KEY_PORT, 0);
+        String token = prefs.getString(TillrNotificationPlugin.KEY_TOKEN, "");
 
         if (host == null || host.trim().isEmpty()
                 || port < 1 || port > 65535
@@ -157,7 +157,7 @@ public class HelmNotificationService extends Service {
 
             Thread next = new Thread(
                     () -> runConnectionLoop(gen, trimmedHost, port, trimmedToken),
-                    "helm-notif-ws-" + gen
+                    "tillr-notif-ws-" + gen
             );
             next.setDaemon(true);
             workerThread = next;
@@ -198,17 +198,17 @@ public class HelmNotificationService extends Service {
         try {
             closeExecutor.execute(client::close);
         } catch (RejectedExecutionException e) {
-            Thread fallback = new Thread(client::close, "helm-ws-close-fallback");
+            Thread fallback = new Thread(client::close, "tillr-ws-close-fallback");
             fallback.setDaemon(true);
             fallback.start();
         }
     }
 
     private NotificationSnapshotTracker loadTracker() {
-        SharedPreferences prefs = getSharedPreferences(HelmNotificationPlugin.PREFS_NAME, MODE_PRIVATE);
-        boolean hasWatermark = prefs.getBoolean(HelmNotificationPlugin.KEY_HAS_WATERMARK, false);
-        String lastCreatedAt = prefs.getString(HelmNotificationPlugin.KEY_LAST_CREATED_AT, null);
-        String seenRaw = prefs.getString(HelmNotificationPlugin.KEY_SEEN_IDS, "");
+        SharedPreferences prefs = getSharedPreferences(TillrNotificationPlugin.PREFS_NAME, MODE_PRIVATE);
+        boolean hasWatermark = prefs.getBoolean(TillrNotificationPlugin.KEY_HAS_WATERMARK, false);
+        String lastCreatedAt = prefs.getString(TillrNotificationPlugin.KEY_LAST_CREATED_AT, null);
+        String seenRaw = prefs.getString(TillrNotificationPlugin.KEY_SEEN_IDS, "");
         List<String> seenIds = new ArrayList<>();
         if (seenRaw != null && !seenRaw.isEmpty()) {
             try {
@@ -232,14 +232,14 @@ public class HelmNotificationService extends Service {
             arr.put(id);
         }
         String lastCreatedAt = tracker.getLastCreatedAt();
-        SharedPreferences prefs = getSharedPreferences(HelmNotificationPlugin.PREFS_NAME, MODE_PRIVATE);
+        SharedPreferences prefs = getSharedPreferences(TillrNotificationPlugin.PREFS_NAME, MODE_PRIVATE);
         SharedPreferences.Editor editor = prefs.edit()
-                .putString(HelmNotificationPlugin.KEY_SEEN_IDS, arr.toString())
-                .putBoolean(HelmNotificationPlugin.KEY_HAS_WATERMARK, tracker.hasWatermark());
+                .putString(TillrNotificationPlugin.KEY_SEEN_IDS, arr.toString())
+                .putBoolean(TillrNotificationPlugin.KEY_HAS_WATERMARK, tracker.hasWatermark());
         if (lastCreatedAt != null) {
-            editor.putString(HelmNotificationPlugin.KEY_LAST_CREATED_AT, lastCreatedAt);
+            editor.putString(TillrNotificationPlugin.KEY_LAST_CREATED_AT, lastCreatedAt);
         } else {
-            editor.remove(HelmNotificationPlugin.KEY_LAST_CREATED_AT);
+            editor.remove(TillrNotificationPlugin.KEY_LAST_CREATED_AT);
         }
         editor.apply();
     }
@@ -456,7 +456,7 @@ public class HelmNotificationService extends Service {
         String kind = item.optString("kind", "");
 
         if (id.isEmpty()) return;
-        if (HelmNotificationPlugin.shouldSuppress(sessionId, conversationId)) {
+        if (TillrNotificationPlugin.shouldSuppress(sessionId, conversationId)) {
             return;
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -490,15 +490,15 @@ public class HelmNotificationService extends Service {
 
         Intent tapIntent = new Intent(this, MainActivity.class);
         tapIntent.setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
-        tapIntent.putExtra(HelmNotificationPlugin.EXTRA_TAP, true);
-        tapIntent.putExtra(HelmNotificationPlugin.EXTRA_NOTIFICATION_ID, id);
-        tapIntent.putExtra(HelmNotificationPlugin.EXTRA_SESSION_ID, sessionId);
+        tapIntent.putExtra(TillrNotificationPlugin.EXTRA_TAP, true);
+        tapIntent.putExtra(TillrNotificationPlugin.EXTRA_NOTIFICATION_ID, id);
+        tapIntent.putExtra(TillrNotificationPlugin.EXTRA_SESSION_ID, sessionId);
         if (conversationId != null) {
-            tapIntent.putExtra(HelmNotificationPlugin.EXTRA_CONVERSATION_ID, conversationId);
+            tapIntent.putExtra(TillrNotificationPlugin.EXTRA_CONVERSATION_ID, conversationId);
         }
-        tapIntent.putExtra(HelmNotificationPlugin.EXTRA_AGENT, agent);
-        tapIntent.putExtra(HelmNotificationPlugin.EXTRA_CWD, cwd);
-        tapIntent.putExtra(HelmNotificationPlugin.EXTRA_PROJECT_NAME, projectName);
+        tapIntent.putExtra(TillrNotificationPlugin.EXTRA_AGENT, agent);
+        tapIntent.putExtra(TillrNotificationPlugin.EXTRA_CWD, cwd);
+        tapIntent.putExtra(TillrNotificationPlugin.EXTRA_PROJECT_NAME, projectName);
 
         PendingIntent pendingIntent = PendingIntent.getActivity(
                 this,

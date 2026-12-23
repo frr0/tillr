@@ -1,4 +1,4 @@
-package dev.shellgui.app;
+package dev.tillr.app;
 
 import android.content.Context;
 import android.content.Intent;
@@ -12,10 +12,10 @@ import com.getcapacitor.annotation.CapacitorPlugin;
 import java.lang.ref.WeakReference;
 import org.json.JSONObject;
 
-@CapacitorPlugin(name = "HelmNotifications")
-public class HelmNotificationPlugin extends Plugin {
+@CapacitorPlugin(name = "TillrNotifications")
+public class TillrNotificationPlugin extends Plugin {
 
-    public static final String PREFS_NAME = "helm_notifications";
+    public static final String PREFS_NAME = "tillr_notifications";
     public static final String KEY_HOST = "host";
     public static final String KEY_PORT = "port";
     public static final String KEY_TOKEN = "token";
@@ -23,7 +23,7 @@ public class HelmNotificationPlugin extends Plugin {
     public static final String KEY_LAST_CREATED_AT = "last_created_at";
     public static final String KEY_HAS_WATERMARK = "has_watermark";
 
-    public static final String EXTRA_TAP = "helm_notif_tap";
+    public static final String EXTRA_TAP = "tillr_notif_tap";
     public static final String EXTRA_NOTIFICATION_ID = "notificationId";
     public static final String EXTRA_SESSION_ID = "sessionId";
     public static final String EXTRA_CONVERSATION_ID = "conversationId";
@@ -37,7 +37,7 @@ public class HelmNotificationPlugin extends Plugin {
 
     private static final Object TAP_LOCK = new Object();
     private static JSObject pendingTap = null;
-    private static volatile WeakReference<HelmNotificationPlugin> activeInstance = new WeakReference<>(null);
+    private static volatile WeakReference<TillrNotificationPlugin> activeInstance = new WeakReference<>(null);
 
     @Override
     public void load() {
@@ -47,7 +47,7 @@ public class HelmNotificationPlugin extends Plugin {
 
     @Override
     protected void handleOnDestroy() {
-        HelmNotificationPlugin current = activeInstance.get();
+        TillrNotificationPlugin current = activeInstance.get();
         if (current == this) {
             activeInstance = new WeakReference<>(null);
         }
@@ -104,7 +104,7 @@ public class HelmNotificationPlugin extends Plugin {
         payload.put(EXTRA_CWD, cwd);
         payload.put(EXTRA_PROJECT_NAME, projectName != null ? projectName : JSONObject.NULL);
 
-        HelmNotificationPlugin instance = activeInstance.get();
+        TillrNotificationPlugin instance = activeInstance.get();
         if (instance != null && instance.hasListeners("notificationTapped")) {
             synchronized (TAP_LOCK) {
                 pendingTap = null;
@@ -146,12 +146,12 @@ public class HelmNotificationPlugin extends Plugin {
                 .apply();
 
         boolean running = false;
-        Intent serviceIntent = new Intent(context, HelmNotificationService.class);
+        Intent serviceIntent = new Intent(context, TillrNotificationService.class);
         try {
             ContextCompat.startForegroundService(context, serviceIntent);
             running = true;
         } catch (SecurityException | IllegalStateException e) {
-            running = HelmNotificationService.isRunning();
+            running = TillrNotificationService.isRunning();
         }
 
         JSObject ret = new JSObject();
@@ -164,7 +164,7 @@ public class HelmNotificationPlugin extends Plugin {
         Context context = getContext();
         SharedPreferences prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
         prefs.edit().clear().apply();
-        context.stopService(new Intent(context, HelmNotificationService.class));
+        context.stopService(new Intent(context, TillrNotificationService.class));
         call.resolve(new JSObject());
     }
 
@@ -197,7 +197,7 @@ public class HelmNotificationPlugin extends Plugin {
     @PluginMethod
     public void isServiceRunning(PluginCall call) {
         JSObject ret = new JSObject();
-        ret.put("running", HelmNotificationService.isRunning());
+        ret.put("running", TillrNotificationService.isRunning());
         call.resolve(ret);
     }
 

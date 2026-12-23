@@ -1,4 +1,4 @@
-package dev.shellgui.app;
+package dev.tillr.app;
 
 import java.io.BufferedInputStream;
 import java.io.ByteArrayOutputStream;
@@ -462,7 +462,7 @@ public class MinimalWebSocketClient implements Closeable {
 
     private void startPingLoop() {
         ScheduledExecutorService exec = Executors.newSingleThreadScheduledExecutor(r -> {
-            Thread t = new Thread(r, "helm-ws-ping");
+            Thread t = new Thread(r, "tillr-ws-ping");
             t.setDaemon(true);
             return t;
         });

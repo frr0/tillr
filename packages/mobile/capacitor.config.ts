@@ -1,7 +1,7 @@
 import type { CapacitorConfig } from '@capacitor/cli';
 
 const config: CapacitorConfig = {
-  appId: 'dev.shellgui.app',
+  appId: 'dev.tillr.app',
   appName: 'tillr',
   webDir: 'dist',
   android: {
