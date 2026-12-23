@@ -79,7 +79,13 @@ const FIXED_ROWS: usize = 7;
 
 /// Rows `text` occupies when wrapped to `width` columns (plus the 1-column left margin).
 fn wrapped_rows(text: &str, width: usize) -> usize {
-    (text.chars().count() + 1).div_ceil(width.max(1)).max(1)
+    let rows = (text.chars().count() + 1).div_ceil(width.max(1)).max(1);
+    // Word wrap can break at a space before the URI/link and waste part of a row.
+    if rows > 1 && text.contains(' ') {
+        rows + 1
+    } else {
+        rows
+    }
 }
 
 /// Whether the pairing section (QR, URI, APK) applies. An externally managed unit reports
@@ -276,8 +282,8 @@ mod tests {
 
     #[test]
     fn body_small_terminal_keeps_uri() {
-        // 7 fixed + URI + wrapped APK = 10 rows leave no room for the 2-row QR.
-        let b = body_lines(&status(), 40, 10);
+        // 7 fixed + URI + wrapped APK with slack = 11 rows leave no room for the 2-row QR.
+        let b = body_lines(&status(), 40, 12);
         assert!(
             b.iter()
                 .any(|(_, l)| l == "Enlarge the terminal to show the QR")
@@ -285,7 +291,7 @@ mod tests {
         assert!(b.iter().all(|(t, _)| *t != Tone::Qr));
         assert!(b.iter().any(|(_, l)| l.starts_with("Pair URI:")));
         assert!(
-            body_lines(&status(), 40, 12)
+            body_lines(&status(), 40, 13)
                 .iter()
                 .any(|(t, _)| *t == Tone::Qr)
         );

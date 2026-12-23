@@ -2542,7 +2542,7 @@ impl App {
         self.fetch_health();
         self.fetch_provider_keys();
         self.fetch_handoff_config();
-        self.fetch_remote_access();
+        self.fetch_remote_access_if_idle();
     }
 
     fn fetch_remote_access(&mut self) {
@@ -2572,7 +2572,14 @@ impl App {
         m.status = self.remote_access.clone();
         m.phase = self.remote_phase.clone();
         self.modal = Some(Modal::Remote(m));
-        self.fetch_remote_access();
+        self.fetch_remote_access_if_idle();
+    }
+
+    /// Plain refreshes are skipped while a toggle is in flight: the recovery watcher owns it.
+    fn fetch_remote_access_if_idle(&mut self) {
+        if self.remote_phase.is_idle() {
+            self.fetch_remote_access();
+        }
     }
 
     fn handle_remote_key(&mut self, mut m: crate::remote::RemoteModal, key: KeyEvent) {
@@ -2643,6 +2650,8 @@ impl App {
         }
         if recovery {
             self.set_remote_phase(crate::remote::Phase::Idle);
+            // Plain fetches issued while restarting may still be in flight: make them stale.
+            self.remote_gen += 1;
         }
         match result {
             Ok(s) => {
@@ -6443,13 +6452,6 @@ mod tests {
         s.tailscale_ip = None;
         app.remote_access = Some(s);
         app.open_remote_modal((vec![], 0));
-        let g = app.remote_gen;
-        load(&mut app, g, false, false);
-        app.remote_access.as_mut().unwrap().tailscale_ip = None;
-        remote_status(false);
-        if let Some(Modal::Remote(m)) = &mut app.modal {
-            m.status.as_mut().unwrap().tailscale_ip = None;
-        }
         app.handle_key(key(KeyCode::Enter));
         assert!(app.remote_phase.is_idle());
     }
@@ -6498,6 +6500,20 @@ mod tests {
         assert!(app.remote_phase.is_idle());
         assert!(app.remote_access.as_ref().unwrap().enabled);
         assert!(remote_modal(&app).status.as_ref().unwrap().enabled);
+        // A plain fetch that was in flight before recovery finished is now stale.
+        let before = app.remote_access.clone();
+        let g = app.remote_gen;
+        load(&mut app, g - 1, false, false);
+        assert_eq!(
+            app.remote_access.as_ref().unwrap().enabled,
+            before.unwrap().enabled
+        );
+        // Reopening while a toggle is in flight must not start a fetch.
+        app.set_remote_phase(Phase::Restarting(true));
+        let g = app.remote_gen;
+        app.open_remote_modal((vec![], 0));
+        assert_eq!(app.remote_gen, g);
+        app.set_remote_phase(Phase::Idle);
         // Recovery errors surface and unblock the modal.
         app.handle_action(AppAction::RemoteToggled(Ok(false)));
         let rec = app.remote_recovery;
