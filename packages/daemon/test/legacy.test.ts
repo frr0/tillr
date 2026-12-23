@@ -168,4 +168,22 @@ describe('legacy helm/shellgui compatibility', () => {
     expect(tillrWorktreesDir(home)).toBe(path.join(helmCfg(), 'worktrees'));
     expect(tillrDataDir(home)).toBe(path.join(home, '.local', 'share', 'helm'));
   });
+
+  it('missing tillr dir prefers the legacy dir holding config.json', () => {
+    fs.mkdirSync(path.join(helmCfg(), 'worktrees'), { recursive: true });
+    fs.mkdirSync(legacyCfg(), { recursive: true });
+    fs.writeFileSync(path.join(legacyCfg(), 'config.json'), '{}');
+    expect(tillrConfigDir(home)).toBe(legacyCfg());
+  });
+
+  it('dedupes leftBehind across legacy dirs', () => {
+    for (const d of [helmCfg(), legacyCfg()]) {
+      fs.mkdirSync(d, { recursive: true });
+      fs.writeFileSync(path.join(d, 'pins.json'), 'x');
+    }
+    fs.mkdirSync(newCfg(), { recursive: true });
+    fs.writeFileSync(path.join(newCfg(), 'pins.json'), 'keep');
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    expect(migrateLegacyConfigDir(home).leftBehind).toEqual(['pins.json']);
+  });
 });

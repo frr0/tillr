@@ -338,7 +338,7 @@ mod tests {
 
     #[test]
     fn config_path_prefers_new_dir_and_falls_back_to_legacy() {
-        let home = std::env::temp_dir().join(format!("helm-cfg-test-{}", std::process::id()));
+        let home = std::env::temp_dir().join(format!("tillr-cfg-test-{}", std::process::id()));
         let _ = fs::remove_dir_all(&home);
         let new = home.join(".config/tillr/config.json");
         let helm = home.join(".config/helm/config.json");

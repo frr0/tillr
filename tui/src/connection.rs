@@ -250,16 +250,16 @@ impl ConnectionUi {
 /// Starts (when needed) and resolves the local daemon, as at startup.
 pub async fn resolve_local(autostart: Option<AutostartParams>) -> Result<TuiConfig, String> {
     tokio::task::spawn_blocking(move || -> Result<TuiConfig> {
-        let path = autostart.as_ref().and_then(|a| a.config_path.clone());
         let local = match &autostart {
             Some(a) => crate::daemon_launcher::ensure_local_daemon(
                 false,
                 a.no_autostart,
                 a.config_explicit,
-                a.config_path.as_deref(),
+                a.config_path().as_deref(),
             )?,
             None => None,
         };
+        let path = autostart.as_ref().and_then(|a| a.config_path());
         let mut cfg = load_config_from_path(None, None, path.as_deref())?;
         if let Some(u) = local {
             cfg.base_url = u;

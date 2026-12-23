@@ -48,6 +48,18 @@ pub struct AutostartParams {
     pub config_path: Option<PathBuf>,
 }
 
+impl AutostartParams {
+    /// Config path to use right now. Re-resolved when not explicit, because starting the daemon
+    /// can migrate `~/.config/helm/config.json` to `~/.config/tillr/` after this was captured.
+    pub fn config_path(&self) -> Option<PathBuf> {
+        if self.config_explicit {
+            self.config_path.clone()
+        } else {
+            crate::config::default_daemon_config_path()
+        }
+    }
+}
+
 /// UI-side state of the section.
 #[derive(Debug, Default)]
 pub struct RemoteAccessUi {
@@ -156,7 +168,7 @@ pub async fn toggle_flow(
                 p.url_given,
                 p.no_autostart,
                 p.config_explicit,
-                p.config_path.as_deref(),
+                p.config_path().as_deref(),
             )
         })
         .await;

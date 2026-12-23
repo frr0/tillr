@@ -2727,7 +2727,7 @@ impl App {
                             a.url_given,
                             a.no_autostart,
                             a.config_explicit,
-                            a.config_path.as_deref(),
+                            a.config_path().as_deref(),
                         )
                     })
                     .await;

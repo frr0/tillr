@@ -38,12 +38,12 @@ const LEGACY_NAMES = ['helm', 'shellgui'] as const;
 export function tillrConfigDir(home: string = os.homedir()): string {
   const next = path.join(home, '.config', 'tillr');
   const legacy = LEGACY_NAMES.map((n) => path.join(home, '.config', n));
-  if (!exists(next)) return legacy.find(exists) ?? next;
   // A failed move can leave config.json behind; never fall through to a fresh token.
   if (!exists(path.join(next, 'config.json'))) {
     const withConfig = legacy.find((d) => exists(path.join(d, 'config.json')));
     if (withConfig) return withConfig;
   }
+  if (!exists(next)) return legacy.find(exists) ?? next;
   return next;
 }
 
@@ -104,7 +104,7 @@ export function migrateLegacyConfigDir(home: string = os.homedir()): MigrationRe
         leftBehind.push(entry);
       }
     }
-    result.leftBehind.push(...leftBehind);
+    for (const e of leftBehind) if (!result.leftBehind.includes(e)) result.leftBehind.push(e);
     if (leftBehind.length > 0) {
       console.warn(
         `[legacy] Left in ${legacy} (already present in ${next} or not movable): ${leftBehind.join(', ')}`,
