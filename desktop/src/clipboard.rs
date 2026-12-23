@@ -24,7 +24,69 @@ const IMAGE_MIMES: [(&str, &str); 4] = [
     ("image/gif", "gif"),
 ];
 
+/// Clipboard tooling family for the current OS.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Backend {
+    /// `pbcopy`/`pbpaste` (macOS). Text only: image paste is unsupported there.
+    MacPasteboard,
+    /// `wl-clipboard` with an `xclip` fallback.
+    Linux,
+}
+
+fn backend_for(macos: bool) -> Backend {
+    if macos {
+        Backend::MacPasteboard
+    } else {
+        Backend::Linux
+    }
+}
+
+fn backend() -> Backend {
+    backend_for(cfg!(target_os = "macos"))
+}
+
+fn read_mac_text() -> Result<ClipboardContent> {
+    let out = Command::new("pbpaste")
+        .output()
+        .map_err(|e| anyhow!("pbpaste unavailable: {e}"))?;
+    if !out.status.success() {
+        return Err(anyhow!("pbpaste failed ({})", out.status));
+    }
+    let text = String::from_utf8_lossy(&out.stdout).to_string();
+    if let Some((attachment, bytes_len)) = try_load_image_from_text(&text) {
+        return Ok(ClipboardContent::Image {
+            attachment,
+            bytes_len,
+        });
+    }
+    if text.is_empty() {
+        Err(anyhow!("Clipboard is empty"))
+    } else {
+        Ok(ClipboardContent::Text(text))
+    }
+}
+
+fn copy_mac_text(text: &str) -> Result<()> {
+    let mut child = Command::new("pbcopy")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| anyhow!("pbcopy unavailable: {e}"))?;
+    if let Some(mut stdin) = child.stdin.take() {
+        let _ = stdin.write_all(text.as_bytes());
+    }
+    if child.wait().map(|s| s.success()).unwrap_or(false) {
+        Ok(())
+    } else {
+        Err(anyhow!("pbcopy failed"))
+    }
+}
+
 pub fn read_clipboard(image_index: usize) -> Result<ClipboardContent> {
+    if backend() == Backend::MacPasteboard {
+        return read_mac_text();
+    }
     // 1. Try Wayland wl-paste first
     if let Ok(types_out) = Command::new("wl-paste").arg("--list-types").output()
         && types_out.status.success()
@@ -229,6 +291,9 @@ pub fn encode_base64(input: &[u8]) -> String {
 }
 
 pub fn copy_to_clipboard(text: &str) -> Result<()> {
+    if backend() == Backend::MacPasteboard {
+        return copy_mac_text(text);
+    }
     // 1. Wayland wl-copy
     if let Ok(mut child) = Command::new("wl-copy")
         .stdin(Stdio::piped())
@@ -330,5 +395,16 @@ mod tests {
         let md = "First:\n```bash\necho 1\n```\nSecond:\n```rust\nfn main() {}\n```\nDone";
         assert_eq!(extract_last_code_block(md).as_deref(), Some("fn main() {}"));
         assert_eq!(extract_last_code_block("no code here"), None);
+    }
+}
+
+#[cfg(test)]
+mod backend_tests {
+    use super::*;
+
+    #[test]
+    fn backend_selected_by_os() {
+        assert_eq!(backend_for(true), Backend::MacPasteboard);
+        assert_eq!(backend_for(false), Backend::Linux);
     }
 }

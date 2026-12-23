@@ -5618,16 +5618,7 @@ pub fn fire_desktop_notification(item: &NotificationItem) {
         NotificationKind::Error => "critical",
         _ => "normal",
     };
-    let sync_hint = format!("string:x-canonical-private-synchronous:tillr-{}", item.id);
-    let _ = std::process::Command::new("notify-send")
-        .arg("--app-name=tillr")
-        .arg("-u")
-        .arg(urgency)
-        .arg("-h")
-        .arg(sync_hint)
-        .arg(&title)
-        .arg(&item.preview)
-        .spawn();
+    let _ = crate::sys_notify::send(&title, &item.preview, urgency, Some(&item.id.to_string()));
 }
 
 fn normalize_path(p: &str) -> String {
