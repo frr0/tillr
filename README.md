@@ -19,18 +19,18 @@ Pairing URI: helm://100.x.y.z:7890?token=...
 To run persistently in the background, install it as a per-user service (Linux, `systemd --user`):
 
 ```bash
-helm-daemon service install        # in dev: node packages/daemon/dist/index.js service install
-helm-daemon service status
-helm-daemon service uninstall
+tillr-daemon service install        # in dev: node packages/daemon/dist/index.js service install
+tillr-daemon service status
+tillr-daemon service uninstall
 ```
 
-`service install` writes `~/.config/systemd/user/helm-daemon.service` (honours `XDG_CONFIG_HOME`) pointing at the current binary, then enables and starts it. Other useful commands: `helm-daemon pair` (pairing URI plus QR code), `helm-daemon serve --local-only` (bind only 127.0.0.1) and `helm-daemon version`. By default the daemon listens on 127.0.0.1 and on the configured host (e.g. your Tailscale IP). New configs default the projects root to `$HELM_PROJECTS_ROOT`, else `~/Progetti` if it exists, else your home directory.
+`service install` writes `~/.config/systemd/user/helm-daemon.service` (honours `XDG_CONFIG_HOME`) pointing at the current binary, then enables and starts it. Other useful commands: `tillr-daemon pair` (pairing URI plus QR code), `tillr-daemon serve --local-only` (bind only 127.0.0.1) and `tillr-daemon version`. By default the daemon listens on 127.0.0.1 and on the configured host (e.g. your Tailscale IP). New configs default the projects root to `$HELM_PROJECTS_ROOT`, else `~/Progetti` if it exists, else your home directory.
 
 **Migrating from `shellgui-daemon.service`:** stop and disable the old unit first (`systemctl --user disable --now shellgui-daemon`), then run `service install` as above. On start the daemon moves the contents of `~/.config/shellgui` into `~/.config/helm` (entries already present in the new dir are left behind with a warning). `~/.config/shellgui/worktrees` and `~/.local/share/shellgui` (the General folder) stay where they are, because session history and git worktrees are keyed by path. Legacy `SHELLGUI_*` environment variables and `shellgui://` pairing URIs are still accepted.
 
 ### Single-file executable
 
-`npm run build:daemon-bin` bundles the daemon with esbuild and embeds it in a copy of the Node binary (Node SEA, needs Node 25.5+ for `--build-sea`). The result is `packages/daemon/dist-bin/helm-daemon` (about 60 MiB, no Node install needed on the target; same OS/arch as the build machine). Set `HELM_VERSION` to override the embedded version. `npm test -w @tillr/daemon -- seaBinary` smoke-tests it.
+`npm run build:daemon-bin` bundles the daemon with esbuild and embeds it in a copy of the Node binary (Node SEA, needs Node 25.5+ for `--build-sea`). The result is `packages/daemon/dist-bin/tillr-daemon` (about 60 MiB, no Node install needed on the target; same OS/arch as the build machine). Set `HELM_VERSION` to override the embedded version. `npm test -w @tillr/daemon -- seaBinary` smoke-tests it.
 
 ## 2. Build & Install the Android APK
 
@@ -65,7 +65,7 @@ adb install -r packages/mobile/android/app/build/outputs/apk/debug/app-debug.apk
 
 ### Desktop and terminal clients
 
-`helm` (desktop) and `lazyhelm` (TUI) auto-start a local `helm-daemon serve --local-only` when nothing is listening on the configured local port (default 7890). The daemon keeps running after the client exits, and concurrent clients share one daemon through `~/.config/helm/daemon.lock`.
+`tillr` (desktop) and `lazytillr` (TUI) auto-start a local `tillr-daemon serve --local-only` when nothing is listening on the configured local port (default 7890). The daemon keeps running after the client exits, and concurrent clients share one daemon through `~/.config/helm/daemon.lock`.
 
 - The binary is looked up in `$HELM_DAEMON_BIN`, next to the client executable, `~/.local/bin`, then `PATH`.
 - Daemon output goes to `~/.local/state/helm/daemon.log` (falls back to `~/.config/helm/daemon.log`).

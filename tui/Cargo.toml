@@ -1,11 +1,11 @@
 [package]
-name = "lazyhelm"
+name = "lazytillr"
 version = "0.1.0"
 edition = "2024"
 description = "LazyHelm — Terminal UI client for the Helm daemon"
 
 [[bin]]
-name = "lazyhelm"
+name = "lazytillr"
 path = "src/main.rs"
 
 [dependencies]

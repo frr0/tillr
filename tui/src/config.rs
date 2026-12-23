@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 #[derive(Debug, Parser)]
 #[command(
-    name = "lazyhelm",
+    name = "lazytillr",
     version,
     about = "LazyHelm — Terminal UI for the Helm daemon"
 )]
@@ -17,7 +17,7 @@ pub struct CliArgs {
     #[arg(long, env = "HELM_URL")]
     pub url: Option<String>,
 
-    /// Do not auto-start a local helm-daemon when none is running
+    /// Do not auto-start a local tillr-daemon when none is running
     #[arg(long, env = "HELM_NO_AUTOSTART")]
     pub no_autostart: bool,
 

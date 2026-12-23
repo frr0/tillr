@@ -6,7 +6,7 @@ import { migrateLegacyConfigDir } from './legacy.js';
 import { getServiceManager, UnsupportedPlatformError, type ServiceManager } from './platform/index.js';
 import { DAEMON_VERSION } from './version.js';
 
-export const USAGE = `Usage: helm-daemon [command] [options]
+export const USAGE = `Usage: tillr-daemon [command] [options]
 
 Commands:
   serve [--local-only] [--show-pairing]   Run the daemon (default)
@@ -39,7 +39,7 @@ export function parseArgs(argv: string[]): ParsedCommand {
       if ((action === 'install' || action === 'uninstall' || action === 'status') && rest.length === 1) {
         return { kind: 'service', action };
       }
-      return { kind: 'error', message: 'Usage: helm-daemon service install|uninstall|status' };
+      return { kind: 'error', message: 'Usage: tillr-daemon service install|uninstall|status' };
     }
     case 'pair':
       return rest.length ? { kind: 'error', message: 'pair takes no arguments' } : { kind: 'pair' };
@@ -130,7 +130,7 @@ export async function runCli(argv: string[], overrides: Partial<CliDeps> = {}): 
       deps.out(USAGE);
       return 0;
     case 'version':
-      deps.out(`helm-daemon ${DAEMON_VERSION}`);
+      deps.out(`tillr-daemon ${DAEMON_VERSION}`);
       return 0;
     case 'serve':
       await deps.serve({ localOnly: cmd.localOnly, showPairing: cmd.showPairing });

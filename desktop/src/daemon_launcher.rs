@@ -1,4 +1,4 @@
-//! Auto-start of a local `helm-daemon` for the desktop and TUI clients.
+//! Auto-start of a local `tillr-daemon` for the desktop and TUI clients.
 //!
 //! This file is intentionally identical in `desktop/src` and `tui/src`.
 
@@ -18,9 +18,9 @@ const CONFIG_WAIT: Duration = Duration::from_secs(5);
 const POLL_INTERVAL: Duration = Duration::from_millis(100);
 
 #[cfg(windows)]
-const DAEMON_BIN_NAME: &str = "helm-daemon.exe";
+const DAEMON_BIN_NAME: &str = "tillr-daemon.exe";
 #[cfg(not(windows))]
-const DAEMON_BIN_NAME: &str = "helm-daemon";
+const DAEMON_BIN_NAME: &str = "tillr-daemon";
 
 /// True when `host` designates this machine: loopback, unspecified, or an address we can bind.
 pub fn is_local_host(host: &str) -> bool {
@@ -103,7 +103,7 @@ pub fn version_warning(client: &str, daemon: &str) -> Option<String> {
         None
     } else {
         Some(format!(
-            "helm-daemon {daemon} may be incompatible with this client ({client}); update both to the same release."
+            "tillr-daemon {daemon} may be incompatible with this client ({client}); update both to the same release."
         ))
     }
 }
@@ -212,10 +212,10 @@ fn ensure_port_up(
         if let Some(c) = child.as_mut()
             && let Some(status) = c.try_wait()?
         {
-            bail!("helm-daemon exited early ({status})");
+            bail!("tillr-daemon exited early ({status})");
         }
         if Instant::now() >= deadline {
-            bail!("helm-daemon did not open port {port} within {startup_timeout:?}");
+            bail!("tillr-daemon did not open port {port} within {startup_timeout:?}");
         }
         std::thread::sleep(POLL_INTERVAL);
     }
@@ -311,14 +311,15 @@ pub fn ensure_local_daemon(
     let result = ensure_port_up(port, &lock, LOCK_TIMEOUT, STARTUP_TIMEOUT, || {
         let bin = locate_daemon_bin().ok_or_else(|| {
             anyhow!(
-                "helm-daemon binary not found (looked at $HELM_DAEMON_BIN, next to this executable, ~/.local/bin and PATH).\n\
+                "tillr-daemon binary not found (looked at $HELM_DAEMON_BIN, next to this executable, ~/.local/bin and PATH).\n\
                  Build it with `npm run build:daemon-bin` and copy it to ~/.local/bin, set HELM_DAEMON_BIN, \
                  pass --url/--token for a remote daemon, or use --no-autostart."
             )
         })?;
         spawn_daemon(&bin, &log)
     });
-    result.with_context(|| format!("Failed to auto-start helm-daemon (log: {})", log.display()))?;
+    result
+        .with_context(|| format!("Failed to auto-start tillr-daemon (log: {})", log.display()))?;
     if wait_for_config && let Some(dir) = helm_config_dir() {
         wait_for_file(&dir.join("config.json"), CONFIG_WAIT);
     }
@@ -419,7 +420,7 @@ mod tests {
         assert_eq!(found(Some(env_bin.as_os_str())), Some(env_bin.clone()));
         // A missing env override falls through to the next candidate.
         assert_eq!(
-            found(Some(OsStr::new("/nonexistent/helm-daemon"))),
+            found(Some(OsStr::new("/nonexistent/tillr-daemon"))),
             Some(exe_dir.join(DAEMON_BIN_NAME))
         );
         let _ = fs::remove_dir_all(&d);
@@ -529,7 +530,7 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         let d = tmp("log");
         let log = d.join("state").join("daemon.log");
-        let missing = d.join("nope-helm-daemon");
+        let missing = d.join("nope-tillr-daemon");
         // Pre-existing permissive log gets tightened even if the spawn fails.
         fs::create_dir_all(log.parent().unwrap()).unwrap();
         fs::write(&log, "x").unwrap();

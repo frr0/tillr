@@ -63,8 +63,8 @@ jobs:
         run: |
           version="${TAG#v}"
           mkdir -p apk-out
-          cp packages/mobile/android/app/build/outputs/apk/release/app-release.apk "apk-out/helm-${version}.apk"
-          (cd apk-out && sha256sum "helm-${version}.apk" > "helm-${version}.apk.sha256")
+          cp packages/mobile/android/app/build/outputs/apk/release/app-release.apk "apk-out/tillr-${version}.apk"
+          (cd apk-out && sha256sum "tillr-${version}.apk" > "tillr-${version}.apk.sha256")
       - name: Remove keystore
         if: always()
         run: rm -f "$RUNNER_TEMP/helm-release.jks"

@@ -12,7 +12,7 @@ desktop/target/
 dist-bin/
 *.jks
 *.keystore
-packaging/helm
-packaging/lazyhelm
-packaging/helm-daemon
+packaging/tillr
+packaging/lazytillr
+packaging/tillr-daemon
 target/
