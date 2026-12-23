@@ -290,7 +290,8 @@ pub fn remote_target(url: &str, token: &str) -> Result<TuiConfig, String> {
     })
 }
 
-/// Tests the draft target without changing anything; `Ok(version)`.
+/// Tests the draft target without saving anything; `Ok(version)`. A local draft
+/// may start the local daemon (same path as Apply).
 pub async fn test_draft(
     remote: bool,
     url: String,
