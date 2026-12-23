@@ -154,8 +154,8 @@ describe('darwin service manager', () => {
     expect(fs.readFileSync(plist(), 'utf8')).toContain('<string>dev.tillr.daemon</string>');
     expect(calls).toEqual([
       ['launchctl', 'bootout', 'gui/501/dev.tillr.daemon'],
-      ['launchctl', 'bootstrap', 'gui/501', plist()],
       ['launchctl', 'enable', 'gui/501/dev.tillr.daemon'],
+      ['launchctl', 'bootstrap', 'gui/501', plist()],
     ]);
     expect(out.join('\n')).toContain('Enabled and started');
   });
@@ -180,6 +180,19 @@ describe('darwin service manager', () => {
     expect(gone).toContain('Installed: no');
     expect(gone).toContain('Loaded:    no');
     expect(gone).toContain('Active:    inactive');
+  });
+  it('reports an existing plist when overwriting', async () => {
+    const sm = mk();
+    await sm.install({ execStart: ['/old/node', 'serve'], pathEnv: '' });
+    const out = (await sm.install({ execStart: ['/new/node', 'serve'], pathEnv: '' })).join('\n');
+    expect(out).toContain('Overwriting existing plist');
+    expect(out).toContain('/old/node');
+    expect(fs.readFileSync(plist(), 'utf8')).toContain('/new/node');
+  });
+  it('parses multi-word states', async () => {
+    const out = (await mk('\tstate = not running\n').status()).join('\n');
+    expect(out).toContain('Active:    not running');
+    expect(out).not.toContain('pid');
   });
   it('fails install when bootstrap fails', async () => {
     const bad = createDarwinServiceManager({ run: async () => ({ code: 5, stdout: '', stderr: 'boom' }), home, uid: 501 });

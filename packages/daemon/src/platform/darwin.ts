@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { defaultRunner } from './linux.js';
+import { defaultRunner } from './runner.js';
 import type { CommandRunner, InstallOptions, ServiceManager } from './types.js';
 
 export const LAUNCHD_LABEL = 'dev.tillr.daemon';
@@ -97,8 +97,8 @@ export function createDarwinServiceManager(options: DarwinServiceOptions = {}): 
       const out = [...notes, `Installed ${plistPath}`];
       if (start) {
         await launchctl('bootout', target); // best effort: may not be loaded
+        await must('enable', target); // a previously disabled label would make bootstrap fail
         await must('bootstrap', domain, plistPath);
-        await must('enable', target);
         out.push(`Enabled and started ${LAUNCHD_LABEL}`);
       } else {
         await must('enable', target);
@@ -116,7 +116,7 @@ export function createDarwinServiceManager(options: DarwinServiceOptions = {}): 
       const installed = fs.existsSync(plistPath);
       const r = await launchctl('print', target);
       const loaded = r.code === 0;
-      const state = /^\s*state = (\S+)/m.exec(r.stdout)?.[1];
+      const state = /^\s*state = (.+)$/m.exec(r.stdout)?.[1]?.trim();
       const pid = /^\s*pid = (\d+)/m.exec(r.stdout)?.[1];
       const active = !loaded ? 'inactive' : state === 'running' ? 'active' : (state ?? 'unknown');
       return [
