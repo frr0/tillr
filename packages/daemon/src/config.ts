@@ -30,6 +30,11 @@ export interface DaemonConfig {
   mcpServers?: ManagedMcpConfig;
   /** Session handoff (continue in a fresh session with a note). Defaults to `{ mode: 'ask', thresholdPct: 60 }`. */
   handoff?: Partial<HandoffConfig>;
+  /**
+   * Remote access toggle. `false` makes `serve` bind loopback only (like `--local-only`)
+   * even when `host` is a Tailscale address; `true` or absent keeps the default behaviour.
+   */
+  remoteAccess?: boolean;
 }
 
 export const DEFAULT_HANDOFF: HandoffConfig = { mode: 'ask', thresholdPct: 60 };
@@ -246,6 +251,7 @@ export async function loadOrCreateConfigWithStatus(
           ...(native ? { native } : {}),
           ...(mcpServers.ok && mcpServers.value ? { mcpServers: mcpServers.value } : {}),
           ...(parsed.handoff !== undefined ? { handoff: normalizeHandoffConfig(parsed.handoff) } : {}),
+          ...(typeof parsed.remoteAccess === 'boolean' ? { remoteAccess: parsed.remoteAccess } : {}),
           permissions: readPermissions(parsed.permissions),
         },
         created: false,

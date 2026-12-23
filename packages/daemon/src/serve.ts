@@ -113,8 +113,9 @@ export async function serve(options: ServeOptions): Promise<void> {
   const systemMonitor = new SystemMonitor();
   systemMonitor.start();
 
-  const server = buildServer({ config, configPath, sessionManager, systemMonitor, modelService, harnessLog, helmMcp, quotaService, delegationManager, handoffManager });
-  const bind = selectBindHosts(config.host, options.localOnly);
+  const localOnly = options.localOnly || config.remoteAccess === false;
+  const server = buildServer({ config, configPath, sessionManager, systemMonitor, modelService, harnessLog, helmMcp, quotaService, delegationManager, handoffManager, localOnly });
+  const bind = selectBindHosts(config.host, localOnly);
   await server.listen({ host: bind.primary, port: config.port });
   const extra = bind.extra ? listenExtraWithRetry(server.server, bind.extra, config.port) : undefined;
 

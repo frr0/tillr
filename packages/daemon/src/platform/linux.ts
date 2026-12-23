@@ -5,6 +5,14 @@ import { execFile } from 'node:child_process';
 import type { CommandRunner, InstallOptions, ServiceManager } from './types.js';
 
 export const SERVICE_NAME = 'helm-daemon.service';
+/** First line of every unit Helm writes; used to tell it apart from hand-written units. */
+export const UNIT_MARKER = '# Managed by helm-daemon';
+
+/** True when the unit text was written by Helm (marker, or the Description of pre-marker Helm units). */
+export function isHelmManagedUnit(content: string): boolean {
+  const lines = content.split('\n').map((l) => l.trim());
+  return lines.includes(UNIT_MARKER) || lines.includes('Description=Helm daemon');
+}
 
 export const defaultRunner: CommandRunner = (cmd, args) =>
   new Promise((resolve) => {
@@ -25,6 +33,7 @@ export function quoteSystemdArg(arg: string): string {
 export function renderUnit(opts: InstallOptions): string {
   const exec = opts.execStart.map(quoteSystemdArg).join(' ');
   return [
+    UNIT_MARKER,
     '[Unit]',
     'Description=Helm daemon',
     'After=network-online.target',
@@ -85,9 +94,10 @@ export function createLinuxServiceManager(options: LinuxServiceOptions = {}): Se
       fs.writeFileSync(unitPath, content, { mode: 0o644 });
       await must('daemon-reload');
       const wasActive = previous !== undefined && (await systemctl('is-active', SERVICE_NAME)).stdout.trim() === 'active';
-      await must('enable', '--now', SERVICE_NAME);
-      const out = [...notes, `Installed ${unitPath}`, `Enabled and started ${SERVICE_NAME}`];
-      if (wasActive) {
+      const start = opts.start !== false;
+      await must('enable', ...(start ? ['--now'] : []), SERVICE_NAME);
+      const out = [...notes, `Installed ${unitPath}`, start ? `Enabled and started ${SERVICE_NAME}` : `Enabled ${SERVICE_NAME}`];
+      if (wasActive && start) {
         out.push(
           'The service was already running: restart it to apply the new unit (systemctl --user restart helm-daemon, or npm run restart:daemon from inside Helm).',
         );
