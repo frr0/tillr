@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { mkdtempSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type { DaemonConfig } from '../src/config.js';
@@ -137,6 +137,30 @@ describe('remote access serialization', () => {
     await t.ctl.enable();
     const sr = t.calls.find((c) => c[0] === 'systemd-run')!;
     expect(sr[sr.indexOf('--') + 1]).toBe('systemctl');
+  });
+});
+
+describe('remote access unit resolution', () => {
+  it('resolves the unit path per operation when none is injected', async () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), 'helm-ra-xdg-'));
+    const prev = process.env.XDG_CONFIG_HOME;
+    process.env.XDG_CONFIG_HOME = dir;
+    try {
+      const t = setup({
+        unitPath: undefined,
+        active: 'active',
+        readUnit: (p) => (path.basename(p) === 'helm-daemon.service' ? HELM_UNIT : null),
+      });
+      expect((await t.ctl.status()).service).toBe('not-installed');
+      const unitDir = path.join(dir, 'systemd', 'user');
+      mkdirSync(unitDir, { recursive: true });
+      writeFileSync(path.join(unitDir, 'helm-daemon.service'), HELM_UNIT);
+      expect((await t.ctl.status()).service).toBe('active');
+      expect(t.calls).toContainEqual(['systemctl', '--user', 'is-active', 'helm-daemon.service']);
+    } finally {
+      if (prev === undefined) delete process.env.XDG_CONFIG_HOME;
+      else process.env.XDG_CONFIG_HOME = prev;
+    }
   });
 });
 

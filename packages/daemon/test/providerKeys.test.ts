@@ -119,7 +119,7 @@ describe('GET/PUT /api/providers/keys', () => {
 
   beforeEach(async () => {
     savedEnv = {};
-    for (const v of Object.values(PROVIDER_KEY_ENV_VARS)) {
+    for (const v of [...Object.values(PROVIDER_KEY_ENV_VARS), 'HELM_NATIVE_API_KEY', 'SHELLGUI_NATIVE_API_KEY']) {
       savedEnv[v] = process.env[v];
       delete process.env[v];
     }

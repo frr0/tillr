@@ -102,8 +102,11 @@ export function createRemoteAccessController(deps: RemoteAccessDeps): RemoteAcce
   const platform = deps.platform ?? process.platform;
   const detect = deps.detectTailscaleIp ?? defaultDetectTailscaleIpAsync;
   const run = deps.run ?? defaultRunner;
-  const unitPath = deps.unitPath ?? linuxUnitPath();
-  const SERVICE_NAME = serviceNameForUnitPath(unitPath);
+  /** Resolved per operation so a unit installed or removed after startup is picked up. */
+  const resolveUnit = (): { unitPath: string; SERVICE_NAME: string } => {
+    const unitPath = deps.unitPath ?? linuxUnitPath();
+    return { unitPath, SERVICE_NAME: serviceNameForUnitPath(unitPath) };
+  };
   const readUnit = deps.readUnit ?? readUnitFile;
   const save = deps.saveConfig ?? saveConfigAtomic;
   const apkPath = deps.apkPath ?? DEFAULT_APK;
@@ -123,14 +126,14 @@ export function createRemoteAccessController(deps: RemoteAccessDeps): RemoteAcce
     if (r.code !== 0) throw new Error(`systemd-run failed: ${(r.stderr || r.stdout).trim()}`);
   };
 
-  const unitState = (): { state: RemoteServiceState; content: string | null } => {
+  const unitState = (unitPath: string): { state: RemoteServiceState; content: string | null } => {
     if (!supported) return { state: 'not-installed', content: null };
     const content = readUnit(unitPath);
     if (content === null) return { state: 'not-installed', content };
     return { state: isHelmManagedUnit(content) ? 'inactive' : 'external', content };
   };
 
-  const isThisProcessTheService = async (): Promise<boolean> => {
+  const isThisProcessTheService = async (SERVICE_NAME: string): Promise<boolean> => {
     const r = await systemctl('show', '--property=MainPID', '--value', SERVICE_NAME);
     return r.code === 0 && r.stdout.trim() === String(process.pid);
   };
@@ -150,8 +153,9 @@ export function createRemoteAccessController(deps: RemoteAccessDeps): RemoteAcce
 
   return {
     async status() {
+      const { SERVICE_NAME, unitPath } = resolveUnit();
       const tailscaleIp = await detect();
-      let { state } = unitState();
+      let { state } = unitState(unitPath);
       let enabled = false;
       if (state === 'inactive') {
         const active = (await systemctl('is-active', SERVICE_NAME)).stdout.trim() === 'active';
@@ -178,12 +182,13 @@ export function createRemoteAccessController(deps: RemoteAccessDeps): RemoteAcce
 
     enable: () => exclusive(async () => {
       if (!supported) throw new RemoteAccessError('unsupported-platform', 'Remote access setup is only supported on Linux.');
+      const { SERVICE_NAME, unitPath } = resolveUnit();
       const ip = await detect();
       if (!ip) throw new RemoteAccessError('tailscale-not-detected', 'Tailscale is not running or has no IPv4 address on this machine.');
-      if (unitState().state === 'external') {
+      if (unitState(unitPath).state === 'external') {
         throw new RemoteAccessError('managed-externally', `${SERVICE_NAME} exists but was not written by tillr; it is left untouched.`);
       }
-      const isService = await isThisProcessTheService();
+      const isService = await isThisProcessTheService(SERVICE_NAME);
       const execStart = (deps.execStart ?? resolveExecStart)();
       const pathEnv = process.env.PATH ?? '';
       if (deps.installUnit) await deps.installUnit(execStart);
@@ -203,11 +208,12 @@ export function createRemoteAccessController(deps: RemoteAccessDeps): RemoteAcce
 
     disable: () => exclusive(async () => {
       if (!supported) throw new RemoteAccessError('unsupported-platform', 'Remote access setup is only supported on Linux.');
-      const { state } = unitState();
+      const { SERVICE_NAME, unitPath } = resolveUnit();
+      const { state } = unitState(unitPath);
       if (state === 'external') {
         throw new RemoteAccessError('managed-externally', `${SERVICE_NAME} exists but was not written by tillr; it is left untouched.`);
       }
-      const isService = state === 'inactive' && (await isThisProcessTheService());
+      const isService = state === 'inactive' && (await isThisProcessTheService(SERVICE_NAME));
       config.remoteAccess = false;
       persist();
       if (state === 'inactive') {

@@ -133,12 +133,22 @@ pub fn find_daemon_bin(
     candidates.into_iter().find(|p| p.is_file())
 }
 
+/// First non-empty override: an empty `TILLR_DAEMON_BIN` must not shadow `HELM_DAEMON_BIN`.
+fn daemon_bin_override(
+    tillr: Option<std::ffi::OsString>,
+    legacy: Option<std::ffi::OsString>,
+) -> Option<std::ffi::OsString> {
+    tillr.filter(|v| !v.is_empty()).or(legacy)
+}
+
 fn locate_daemon_bin() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok();
     find_daemon_bin(
-        std::env::var_os("TILLR_DAEMON_BIN")
-            .or_else(|| std::env::var_os("HELM_DAEMON_BIN"))
-            .as_deref(),
+        daemon_bin_override(
+            std::env::var_os("TILLR_DAEMON_BIN"),
+            std::env::var_os("HELM_DAEMON_BIN"),
+        )
+        .as_deref(),
         exe.as_deref().and_then(Path::parent),
         dirs::home_dir().as_deref(),
         std::env::var_os("PATH").as_deref(),
@@ -333,6 +343,15 @@ pub fn ensure_local_daemon(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn empty_tillr_daemon_bin_does_not_shadow_legacy() {
+        use std::ffi::OsString;
+        let o = |s: &str| Some(OsString::from(s));
+        assert_eq!(daemon_bin_override(o(""), o("/old")), o("/old"));
+        assert_eq!(daemon_bin_override(o("/new"), o("/old")), o("/new"));
+        assert_eq!(daemon_bin_override(None, o("/old")), o("/old"));
+    }
     use std::net::TcpListener;
 
     fn tmp(name: &str) -> PathBuf {

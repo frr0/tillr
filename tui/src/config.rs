@@ -154,7 +154,10 @@ impl CliArgs {
         if self.config.is_none() {
             self.config = first("CONFIG").map(PathBuf::from);
         }
+        // An explicit TILLR_NO_AUTOSTART (even "0"/"false") wins over the legacy variables.
+        let explicit = get("TILLR_NO_AUTOSTART").is_some_and(|v| !v.trim().is_empty());
         if !self.no_autostart
+            && !explicit
             && first("NO_AUTOSTART").is_some_and(|v| {
                 matches!(
                     v.trim().to_ascii_lowercase().as_str(),
@@ -348,6 +351,17 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn explicit_tillr_no_autostart_beats_legacy() {
+        let mut a = CliArgs::try_parse_from(["x"]).unwrap();
+        a.apply_legacy_env(|k| match k {
+            "TILLR_NO_AUTOSTART" => Some("0".into()),
+            "HELM_NO_AUTOSTART" => Some("1".into()),
+            _ => None,
+        });
+        assert!(!a.no_autostart);
+    }
     use std::time::{SystemTime, UNIX_EPOCH};
 
     fn temp_config_file(contents: &str) -> PathBuf {

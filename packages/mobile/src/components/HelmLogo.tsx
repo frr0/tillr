@@ -13,7 +13,8 @@ export function HelmMark({ className = 'w-8 h-8' }: { className?: string }) {
 }
 
 /**
- * "tillr" wordmark where the monogram replaces the letter H: [H]elm.
+ * Wordmark (accessible name "tillr") whose visual is still the [H]elm monogram form;
+ * replacing it with a "tillr" visual is deferred.
  * Sized in em so it scales with the surrounding font-size.
  */
 export function HelmWordmark({ className = '' }: { className?: string }) {
