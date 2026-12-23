@@ -29,6 +29,8 @@ pub struct ClientSettings {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Source {
     Flag,
+    /// Explicit `--config`/`HELM_CONFIG`.
+    Config,
     Settings,
     Local,
 }
@@ -37,6 +39,7 @@ impl Source {
     pub fn label(self) -> &'static str {
         match self {
             Source::Flag => "--url",
+            Source::Config => "--config",
             Source::Settings => "settings",
             Source::Local => "local",
         }
@@ -80,10 +83,16 @@ impl ClientSettings {
     }
 }
 
-/// CLI `--url`/`HELM_URL` > saved remote setting > local daemon.
-pub fn resolve_source(url_flag: Option<&str>, settings: &ClientSettings) -> Source {
+/// CLI `--url`/`HELM_URL` > explicit `--config`/`HELM_CONFIG` > saved remote setting > local daemon.
+pub fn resolve_source(
+    url_flag: Option<&str>,
+    config_flag: bool,
+    settings: &ClientSettings,
+) -> Source {
     if url_flag.is_some() {
         Source::Flag
+    } else if config_flag {
+        Source::Config
     } else if settings.remote_config().is_some() {
         Source::Settings
     } else {
@@ -204,6 +213,11 @@ impl ConnectionUi {
         }
     }
 
+    /// `--url` or `--config` is in charge: the saved connection is not editable.
+    pub fn overridden(&self) -> bool {
+        matches!(self.source, Source::Flag | Source::Config)
+    }
+
     pub fn begin(&mut self) -> u64 {
         self.req_id = self.req_id.wrapping_add(1);
         self.busy = true;
@@ -233,6 +247,64 @@ impl ConnectionUi {
     }
 }
 
+/// Starts (when needed) and resolves the local daemon, as at startup.
+pub async fn resolve_local(autostart: Option<AutostartParams>) -> Result<TuiConfig, String> {
+    tokio::task::spawn_blocking(move || -> Result<TuiConfig> {
+        let path = autostart.as_ref().and_then(|a| a.config_path.clone());
+        let local = match &autostart {
+            Some(a) => crate::daemon_launcher::ensure_local_daemon(
+                false,
+                a.no_autostart,
+                a.config_explicit,
+                a.config_path.as_deref(),
+            )?,
+            None => None,
+        };
+        let mut cfg = load_config_from_path(None, None, path.as_deref())?;
+        if let Some(u) = local {
+            cfg.base_url = u;
+        }
+        Ok(cfg)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| format!("{e:#}"))
+}
+
+/// The remote draft as a config; the token of a pairing URI wins over the typed one.
+pub fn remote_target(url: &str, token: &str) -> Result<TuiConfig, String> {
+    let url = url.trim().trim_end_matches('/');
+    let required = || "URL and token are required".to_string();
+    if url.is_empty() {
+        return Err(required());
+    }
+    let target = parse_target(url).map_err(|e| e.to_string())?;
+    let token = target.token.unwrap_or_else(|| token.trim().to_string());
+    if token.is_empty() {
+        return Err(required());
+    }
+    Ok(TuiConfig {
+        base_url: target.url,
+        auth_token: token,
+        projects_root: None,
+    })
+}
+
+/// Tests the draft target without changing anything; `Ok(version)`.
+pub async fn test_draft(
+    remote: bool,
+    url: String,
+    token: String,
+    autostart: Option<AutostartParams>,
+) -> Result<String, String> {
+    let cfg = if remote {
+        remote_target(&url, &token)?
+    } else {
+        resolve_local(autostart).await?
+    };
+    test_connection(&cfg.base_url, &cfg.auth_token).await
+}
+
 /// Tests (remote) or starts (local) the target; only on success is it saved.
 pub async fn apply(
     remote: bool,
@@ -243,50 +315,20 @@ pub async fn apply(
     state_path: Option<PathBuf>,
 ) -> Result<(TuiConfig, ClientSettings), String> {
     let cfg = if remote {
-        let url = url.trim().trim_end_matches('/').to_string();
-        if url.is_empty() {
-            return Err("URL and token are required".to_string());
-        }
-        let target = parse_target(&url).map_err(|e| e.to_string())?;
-        let token = target.token.unwrap_or_else(|| token.trim().to_string());
-        if token.is_empty() {
-            return Err("URL and token are required".to_string());
-        }
+        let cfg = remote_target(&url, &token)?;
         settings.mode = Mode::Remote;
-        settings.remote_url = target.url.clone();
-        settings.remote_token = token.clone();
-        TuiConfig {
-            base_url: target.url,
-            auth_token: token,
-            projects_root: None,
-        }
+        settings.remote_url = cfg.base_url.clone();
+        settings.remote_token = cfg.auth_token.clone();
+        cfg
     } else {
         settings.mode = Mode::Local;
-        tokio::task::spawn_blocking(move || -> Result<TuiConfig> {
-            let path = autostart.as_ref().and_then(|a| a.config_path.clone());
-            let local = match &autostart {
-                Some(a) => crate::daemon_launcher::ensure_local_daemon(
-                    false,
-                    a.no_autostart,
-                    a.config_explicit,
-                    a.config_path.as_deref(),
-                )?,
-                None => None,
-            };
-            let mut cfg = load_config_from_path(None, None, path.as_deref())?;
-            if let Some(u) = local {
-                cfg.base_url = u;
-            }
-            Ok(cfg)
-        })
-        .await
-        .map_err(|e| e.to_string())?
-        .map_err(|e| format!("{e:#}"))?
+        resolve_local(autostart).await?
     };
     test_connection(&cfg.base_url, &cfg.auth_token).await?;
     if let Some(p) = state_path {
-        settings
-            .save_to(&p)
+        settings = tokio::task::spawn_blocking(move || settings.save_to(&p).map(|_| settings))
+            .await
+            .map_err(|e| e.to_string())?
             .map_err(|e| format!("Cannot save settings: {e}"))?;
     }
     Ok((cfg, settings))
@@ -358,17 +400,25 @@ mod tests {
 
     #[test]
     fn precedence_flag_over_settings_over_local() {
-        assert_eq!(resolve_source(Some("http://x"), &remote()), Source::Flag);
-        assert_eq!(resolve_source(None, &remote()), Source::Settings);
         assert_eq!(
-            resolve_source(None, &ClientSettings::default()),
+            resolve_source(Some("http://x"), false, &remote()),
+            Source::Flag
+        );
+        assert_eq!(resolve_source(None, false, &remote()), Source::Settings);
+        assert_eq!(resolve_source(None, true, &remote()), Source::Config);
+        assert_eq!(
+            resolve_source(Some("http://x"), true, &remote()),
+            Source::Flag
+        );
+        assert_eq!(
+            resolve_source(None, false, &ClientSettings::default()),
             Source::Local
         );
         let incomplete = ClientSettings {
             remote_token: String::new(),
             ..remote()
         };
-        assert_eq!(resolve_source(None, &incomplete), Source::Local);
+        assert_eq!(resolve_source(None, false, &incomplete), Source::Local);
     }
 
     #[test]
@@ -383,6 +433,17 @@ mod tests {
         assert!(!is_loopback_url("http://100.1.2.3:7890"));
         assert_eq!(map_health_error("HTTP 401: x"), "Auth failed (401)");
         assert_eq!(map_health_error("HTTP 429: x"), "Rate limited");
+    }
+
+    #[test]
+    fn remote_target_requires_url_and_token() {
+        assert!(remote_target("", "t").is_err());
+        assert!(remote_target("http://h:1", " ").is_err());
+        let c = remote_target("helm://h?token=x", "").unwrap();
+        assert_eq!(
+            (c.base_url.as_str(), c.auth_token.as_str()),
+            ("http://h:7890", "x")
+        );
     }
 
     #[tokio::test]

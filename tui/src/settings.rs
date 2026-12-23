@@ -176,9 +176,12 @@ pub fn settings_popup(d: &SettingsData) -> Popup {
         d.conn.source.label()
     );
     let mut conn_items = vec![info("Status", status.clone())];
-    if d.conn.source == crate::connection::Source::Flag {
+    if d.conn.overridden() {
         conn_items.push(info("Daemon URL", d.url));
-        conn_items.push(info("Remote connection", "Overridden by --url"));
+        conn_items.push(info(
+            "Remote connection",
+            format!("Overridden by {}", d.conn.source.label()),
+        ));
     } else {
         let c = d.conn;
         let mode = if c.remote {
@@ -343,7 +346,7 @@ impl InputModal {
             InputKind::Pairing => (
                 "Pairing URI",
                 "helm://host:7890?token=... or a URL".to_string(),
-                false,
+                true,
             ),
             InputKind::HandoffThreshold => (
                 "Handoff threshold",
@@ -532,7 +535,8 @@ mod tests {
                 remote,
             )
         };
-        let flag = crate::connection::ConnectionUi::new(Default::default(), Source::Flag);
+        let flag = crate::connection::ConnectionUi::new(Default::default(), Source::Config);
+        assert_eq!(flag.source.label(), "--config");
         let (labels, _) = rows("http://127.0.0.1:1", &flag);
         assert!(labels.contains(&"Remote connection".to_string()));
         assert!(!labels.contains(&"Apply & reconnect".to_string()));

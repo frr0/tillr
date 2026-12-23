@@ -2852,6 +2852,7 @@ impl App {
             }
             "conn:test" => self.test_connection(),
             "conn:apply" => self.apply_connection(),
+            "conn:mode" | "conn:url" | "conn:token" | "conn:pair" if self.connection.busy => {}
             "conn:mode" => {
                 self.connection.remote = !self.connection.remote;
                 self.connection.result = None;
@@ -2937,6 +2938,11 @@ impl App {
 
     /// Applies a connection draft edit (no request involved).
     fn submit_connection_field(&mut self, mut m: InputModal, submit: InputSubmit) {
+        if self.connection.busy {
+            self.status_banner = "Wait for the connection test or apply".to_string();
+            self.show_settings_at(m.back);
+            return;
+        }
         let c = &mut self.connection;
         match submit {
             InputSubmit::RemoteUrl(v) => match crate::connection::parse_target(&v) {
@@ -2967,33 +2973,26 @@ impl App {
     }
 
     fn test_connection(&mut self) {
-        if !self.connection.remote || self.connection.source == crate::connection::Source::Flag {
-            self.status_banner = "Testing connection...".to_string();
-            self.fetch_health();
-            return;
-        }
-        if self.connection.busy {
+        if self.connection.busy || self.connection.overridden() {
             return;
         }
         let req_id = self.connection.begin();
-        let (url, token) = (
-            self.connection.url.trim().trim_end_matches('/').to_string(),
-            self.connection.token.trim().to_string(),
+        let c = &self.connection;
+        let fut = crate::connection::test_draft(
+            c.remote,
+            c.url.clone(),
+            c.token.clone(),
+            self.autostart.clone(),
         );
         self.refresh_settings_popup();
         let tx = self.action_tx.clone();
         tokio::spawn(async move {
-            let r = if url.is_empty() || token.is_empty() {
-                Err("URL and token are required".to_string())
-            } else {
-                crate::connection::test_connection(&url, &token).await
-            };
-            let _ = tx.send(AppAction::ConnectionTested(req_id, r));
+            let _ = tx.send(AppAction::ConnectionTested(req_id, fut.await));
         });
     }
 
     fn apply_connection(&mut self) {
-        if self.connection.busy || self.connection.source == crate::connection::Source::Flag {
+        if self.connection.busy || self.connection.overridden() {
             return;
         }
         let req_id = self.connection.begin();
@@ -3048,7 +3047,17 @@ impl App {
             Some(Modal::Popup(st)) if st.kind == PopupKind::Settings => Some(st.popup.position()),
             _ => None,
         };
-        self.modal = None;
+        // A connection field being edited is the user's own draft: keep it open.
+        let keep_input = matches!(
+            &self.modal,
+            Some(Modal::Input(m)) if matches!(
+                m.kind,
+                InputKind::RemoteUrl | InputKind::RemoteToken | InputKind::Pairing
+            )
+        );
+        if !keep_input {
+            self.modal = None;
+        }
         // Reset every in-flight guard and daemon-scoped cache (completions of the old
         // connection are discarded, so a guard left set would stay stuck).
         let (agent, cwd) = (self.last_agent, self.launch_cwd.clone());
@@ -3080,9 +3089,12 @@ impl App {
         } else {
             crate::connection::Source::Local
         };
-        self.connection.remote = settings.mode == crate::connection::Mode::Remote;
-        self.connection.url = settings.remote_url.clone();
-        self.connection.token = settings.remote_token.clone();
+        let is_remote = settings.mode == crate::connection::Mode::Remote;
+        if !keep_input {
+            self.connection.remote = is_remote;
+            self.connection.url = settings.remote_url.clone();
+            self.connection.token = settings.remote_token.clone();
+        }
         self.connection.settings = settings;
         let id = self.connection.req_id;
         self.connection
@@ -3092,7 +3104,9 @@ impl App {
             self.show_settings_at(back);
             self.fetch_provider_keys();
             self.fetch_handoff_config();
-            self.fetch_remote_access_if_idle();
+            if !is_remote {
+                self.fetch_remote_access_if_idle();
+            }
         }
     }
 
@@ -7444,6 +7458,16 @@ mod tests {
         assert_eq!(app.connection.source, Source::Settings);
         assert!(app.take_new_receivers().is_some());
         assert!(app.take_new_receivers().is_none());
+    }
+
+    #[test]
+    fn connection_draft_is_inert_while_busy() {
+        let mut app = mk_app();
+        app.connection.begin();
+        app.run_settings_action("conn:mode");
+        app.run_settings_action("conn:url");
+        assert!(!app.connection.remote);
+        assert!(app.modal.is_none());
     }
 
     fn temp_state_path() -> std::path::PathBuf {

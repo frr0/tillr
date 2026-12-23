@@ -49,7 +49,7 @@ async fn main() -> Result<()> {
         .map(|p| connection::ClientSettings::load_from(&p))
         .unwrap_or_default();
     // CLI flag/env > saved remote > local daemon.
-    let source = connection::resolve_source(args.url.as_deref(), &settings);
+    let source = connection::resolve_source(args.url.as_deref(), args.config.is_some(), &settings);
     let autostart = remote::AutostartParams {
         url_given: args.url.is_some(),
         no_autostart: args.no_autostart,
