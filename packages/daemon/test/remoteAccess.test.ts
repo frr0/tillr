@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { mkdtempSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type { DaemonConfig } from '../src/config.js';
@@ -126,7 +127,8 @@ describe('remote access serialization', () => {
   });
 
   it('passes -- before the detached command and the unit path to the manager', async () => {
-    const t = setup({ unit: null, installUnit: undefined });
+    const dir = mkdtempSync(path.join(os.tmpdir(), 'helm-ra-'));
+    const t = setup({ unit: null, installUnit: undefined, unitPath: path.join(dir, 'helm-daemon.service') });
     await t.ctl.enable();
     const sr = t.calls.find((c) => c[0] === 'systemd-run')!;
     expect(sr[sr.indexOf('--') + 1]).toBe('systemctl');
