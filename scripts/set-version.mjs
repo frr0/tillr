@@ -30,11 +30,11 @@ function targets() {
       write: (v) => rewriteJson(p, (j) => { j.version = v; }),
     });
     const deps = JSON.parse(read(p)).dependencies ?? {};
-    if (deps['@helm/shared'] !== undefined) {
+    if (deps['@tillr/shared'] !== undefined) {
       out.push({
-        name: `${p} @helm/shared pin`,
-        read: () => [JSON.parse(read(p)).dependencies['@helm/shared']],
-        write: (v) => rewriteJson(p, (j) => { j.dependencies['@helm/shared'] = v; }),
+        name: `${p} @tillr/shared pin`,
+        read: () => [JSON.parse(read(p)).dependencies['@tillr/shared']],
+        write: (v) => rewriteJson(p, (j) => { j.dependencies['@tillr/shared'] = v; }),
       });
     }
   }
@@ -147,8 +147,8 @@ function lockVersions() {
     const entry = lock.packages?.[k];
     if (!entry) continue;
     out.push({ key: k || '(root)', version: entry.version });
-    const pin = entry.dependencies?.['@helm/shared'];
-    if (pin !== undefined) out.push({ key: `${k || '(root)'} @helm/shared pin`, version: pin });
+    const pin = entry.dependencies?.['@tillr/shared'];
+    if (pin !== undefined) out.push({ key: `${k || '(root)'} @tillr/shared pin`, version: pin });
   }
   return out;
 }
@@ -159,7 +159,7 @@ function syncPackageLock(version) {
   for (const k of lockKeys(packageJsons)) {
     if (lock.packages?.[k]) lock.packages[k].version = version;
     const deps = lock.packages?.[k]?.dependencies;
-    if (deps?.['@helm/shared'] !== undefined) deps['@helm/shared'] = version;
+    if (deps?.['@tillr/shared'] !== undefined) deps['@tillr/shared'] = version;
   }
   fs.writeFileSync(file('package-lock.json'), `${JSON.stringify(lock, null, 2)}\n`);
 }

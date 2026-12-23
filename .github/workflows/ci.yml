@@ -31,7 +31,7 @@ jobs:
       - name: Build single-file daemon binary (Node SEA) and smoke-test it
         run: |
           npm run build:daemon-bin
-          npm test -w @helm/daemon -- seaBinary
+          npm test -w @tillr/daemon -- seaBinary
 
   rust:
     name: ${{ matrix.crate }} (clippy, test)
