@@ -214,7 +214,14 @@ export function createRemoteAccessController(deps: RemoteAccessDeps): RemoteAcce
       }
       // A manually started daemon still serves the Tailscale bind: stop it so a restart honours the flag.
       if (!isService && !deps.localOnly) scheduleExit();
-      if (state === 'inactive' || (!isService && !deps.localOnly)) handoffScheduled = true;
+      if (isService || !deps.localOnly) {
+        // This process is going away: refuse further toggles until it does.
+        handoffScheduled = true;
+      } else if (state === 'inactive') {
+        // A local-only daemon survives: only block until the detached cleanup has run.
+        handoffScheduled = true;
+        setTimeout(() => { handoffScheduled = false; }, 8000).unref();
+      }
       return { accepted: true as const, enabled: false };
     }),
   };
