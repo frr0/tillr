@@ -261,6 +261,42 @@ describe('opencode and codex serializers', () => {
     expect(joined).not.toContain('evil');
     expect(joined).not.toContain('bad-name');
   });
+
+  it('widens the Codex env denylist and exposes injected names', () => {
+    const out = toCodexMcpConfig({
+      a: {
+        type: 'stdio',
+        command: 'x',
+        env: {
+          NODE_EXTRA_CA_CERTS: '/e', OPENAI_BASE_URL: 'u', SSL_CERT_FILE: '/e', SSL_CERT_DIR: '/e',
+          HTTP_PROXY: 'p', https_proxy: 'p', All_Proxy: 'p', no_proxy: 'p',
+          DYLD_INSERT_LIBRARIES: '/e', CODEX_FOO: '1', TILLR_X: '1', HELM_X: '1', OK_KEY: 'v',
+        },
+      },
+    });
+    expect(out.env).toEqual({ OK_KEY: 'v' });
+    expect(out.excludeEnv).toEqual(['OK_KEY']);
+  });
+
+  it('first server wins on colliding env names and lists excludeEnv with header keys', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const out = toCodexMcpConfig({
+      a: { type: 'stdio', command: 'x', env: { K: 'first' } },
+      b: { type: 'stdio', command: 'y', env: { K: 'second' } },
+      c: { type: 'http', url: 'https://c.example', headers: { Authorization: 'h' } },
+    });
+    warn.mockRestore();
+    expect(out.env).toEqual({ K: 'first', TILLR_MCP_HDR_0: 'h' });
+    expect(out.excludeEnv).toEqual(['K', 'TILLR_MCP_HDR_0']);
+    expect(out.args).not.toContain('mcp_servers.b.env_vars=["K"]');
+  });
+
+  it('JSON-escapes OpenCode env values so substitution into the config text round-trips', () => {
+    const value = 'a"b\\c","evil":"1';
+    const out = toOpencodeMcpConfig({ x: { type: 'stdio', command: 'x', env: { K: value } } });
+    const text = JSON.stringify(out.mcp).replace('{env:TILLR_MCP_VAR_0}', out.env.TILLR_MCP_VAR_0);
+    expect(JSON.parse(text).x.environment.K).toBe(value);
+  });
 });
 
 describe('permissions and session manager', () => {

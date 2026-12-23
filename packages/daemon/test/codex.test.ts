@@ -186,7 +186,9 @@ describe('CodexAdapter', () => {
     expect(helmIdx).toBeGreaterThan(pwIdx);
     expect(args).toContain('mcp_servers.docs.env_http_headers={ "Authorization" = "TILLR_MCP_HDR_0" }');
 
+    expect(args).toContain('shell_environment_policy.exclude=["MANAGED_KEY","TILLR_MCP_HDR_0"]');
     const safeArgs = adapter.buildArgs({ cwd: '/work', helmMcp, managedMcp, safeMode: true });
+    expect(safeArgs.join(' ')).not.toContain('shell_environment_policy');
     expect(safeArgs.join(' ')).not.toContain('mcp_servers.pw');
     expect(safeArgs.join(' ')).not.toContain('mcp_servers.docs');
 

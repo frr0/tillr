@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import type { ImageAttachment, StreamEventPayload } from '@tillr/shared';
 import { tillrEnv } from '../legacy.js';
-import { toCodexMcpConfig } from '../managedMcp.js';
+import { toCodexMcpConfig, tomlStringArray } from '../managedMcp.js';
 import { NdjsonLineSplitter } from './ndjsonLineSplitter.js';
 import type { AgentAdapter, AgentProcess, SpawnOptions } from './types.js';
 
@@ -97,8 +97,16 @@ export class CodexAdapter implements AgentAdapter {
     if (sandbox === 'workspace-write') {
       permissionConfigArgs.push('-c', 'sandbox_workspace_write.network_access=false');
     }
-    const managedConfigArgs =
-      !opts.safeMode && opts.managedMcp ? toCodexMcpConfig(opts.managedMcp).args : [];
+    const managed = !opts.safeMode && opts.managedMcp ? toCodexMcpConfig(opts.managedMcp) : undefined;
+    // Keep injected MCP secrets out of the environment inherited by codex's shell tool.
+    const managedConfigArgs = managed
+      ? [
+          ...managed.args,
+          ...(managed.excludeEnv.length > 0
+            ? ['-c', `shell_environment_policy.exclude=${tomlStringArray(managed.excludeEnv)}`]
+            : []),
+        ]
+      : [];
     const helmConfigArgs = opts.helmMcp
       ? [
           '-c',

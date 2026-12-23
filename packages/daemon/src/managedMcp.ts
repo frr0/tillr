@@ -46,14 +46,26 @@ const CODEX_ENV_DENYLIST = new Set([
   'PATH',
   'HOME',
   'NODE_OPTIONS',
+  'NODE_EXTRA_CA_CERTS',
   'BASH_ENV',
   'SHELL',
   'ENV',
+  'OPENAI_API_KEY',
+  'OPENAI_BASE_URL',
+  'CODEX_API_KEY',
+  'SSL_CERT_FILE',
+  'SSL_CERT_DIR',
 ]);
-const CODEX_ENV_DENY_PREFIXES = ['OPENAI_', 'CODEX_', 'LD_', 'TILLR_MCP_', 'HELM_MCP_'];
+// Proxy variables are matched case-insensitively (http_proxy and HTTP_PROXY are both honored by tools).
+const CODEX_ENV_DENYLIST_CI = new Set(['HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'NO_PROXY']);
+const CODEX_ENV_DENY_PREFIXES = ['OPENAI_', 'CODEX_', 'DYLD_', 'LD_', 'TILLR_', 'HELM_'];
 
 function isDeniedCodexEnv(name: string): boolean {
-  return CODEX_ENV_DENYLIST.has(name) || CODEX_ENV_DENY_PREFIXES.some((prefix) => name.startsWith(prefix));
+  return (
+    CODEX_ENV_DENYLIST.has(name) ||
+    CODEX_ENV_DENYLIST_CI.has(name.toUpperCase()) ||
+    CODEX_ENV_DENY_PREFIXES.some((prefix) => name.startsWith(prefix))
+  );
 }
 
 /** Valid TOML 1.0 basic string (JSON.stringify leaves DEL U+007F unescaped). */
@@ -61,7 +73,7 @@ function tomlString(value: string): string {
   return JSON.stringify(value).replace(/\x7f/g, '\\u007f');
 }
 
-function tomlStringArray(values: string[]): string {
+export function tomlStringArray(values: string[]): string {
   return `[${values.map(tomlString).join(',')}]`;
 }
 
@@ -82,7 +94,10 @@ export function toOpencodeMcpConfig(servers: ManagedMcpServers): {
   let idx = 0;
   const stash = (value: string): string => {
     const key = `TILLR_MCP_VAR_${idx++}`;
-    env[key] = value;
+    // OpenCode substitutes {env:VAR} into the raw config text before JSON parsing (older versions never
+    // escape; newer ones only escape when the raw text fails to parse). Store the JSON-escaped form so the
+    // substituted text is always a valid string literal that parses back to the original value.
+    env[key] = JSON.stringify(value).slice(1, -1);
     return `{env:${key}}`;
   };
   for (const [id, server] of Object.entries(servers)) {
@@ -127,10 +142,15 @@ export function toOpencodeMcpConfig(servers: ManagedMcpServers): {
 /**
  * Codex `-c` CLI override args plus child-process env vars. Secret values are never placed in argv:
  * stdio env vars are forwarded by name via `env_vars`, and HTTP headers via synthetic `env_http_headers`.
+ * `excludeEnv` lists every injected env name so callers can hide them from codex's shell tool.
+ *
+ * Limitation: `-c mcp_servers.<id>.*` overrides are merged key-by-key with a same-id entry from the user's
+ * `~/.codex/config.toml`, so keys we do not set (e.g. extra args/env of the user's entry) stay in effect.
  */
 export function toCodexMcpConfig(servers: ManagedMcpServers): {
   args: string[];
   env: Record<string, string>;
+  excludeEnv: string[];
 } {
   const args: string[] = [];
   const env: Record<string, string> = {};
@@ -167,6 +187,7 @@ export function toCodexMcpConfig(servers: ManagedMcpServers): {
           if (!ENV_NAME_RE.test(name) || isDeniedCodexEnv(name) || BAD_TEXT_RE.test(value)) {
             continue;
           }
+          // First server wins: a later server cannot override an already-injected value.
           if (name in env && env[name] !== value) {
             console.warn(`[tillr] Skipping conflicting MCP env var "${name}" for Codex server "${id}"`);
             continue;
@@ -180,7 +201,7 @@ export function toCodexMcpConfig(servers: ManagedMcpServers): {
       }
     }
   }
-  return { args, env };
+  return { args, env, excludeEnv: Object.keys(env) };
 }
 
 /** Effective set for an engine, optionally filtered by the per-chat `enabledMcps` selection. */
