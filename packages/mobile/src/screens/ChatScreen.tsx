@@ -681,9 +681,9 @@ export function ChatScreen({
           const info: HandoffCompletedInfo = {
             newSessionId: ev.newSessionId,
             notePath: ev.notePath,
-            agent: picked?.agent ?? agentRef.current,
-            model: picked?.model,
-            billingMode: picked?.billingMode,
+            agent: ev.agent,
+            model: ev.model,
+            billingMode: picked && picked.agent === ev.agent ? picked.billingMode : undefined,
           };
           // Only switch when this client asked for the handoff; replays and other clients get an Open button.
           if (waiting) onHandoffCompletedRef.current?.(info);
@@ -1000,6 +1000,7 @@ export function ChatScreen({
       await client.handoffSession(sessionId, {
         agent: target,
         ...(model ? { model } : {}),
+        ...(initialEffort ? { effort: initialEffort } : {}),
         ...(billingMode ? { billingMode } : {}),
       });
       // Stays busy ("Preparing handoff note…") until handoff_completed / handoff_failed arrives.

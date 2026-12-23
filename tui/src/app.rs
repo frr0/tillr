@@ -212,7 +212,7 @@ pub struct NewChatModal {
 }
 
 /// Preview shown by the daemon-handoff modal (the note is written by the agent).
-const DAEMON_HANDOFF_PREVIEW: &str = "The agent writes a short handoff note, Helm saves it to your Obsidian vault and opens a fresh chat that starts from it.\n\nThe note below is optional: leave it empty to let the agent write it.";
+const DAEMON_HANDOFF_PREVIEW: &str = "The agent writes a short handoff note, Helm saves it to your Obsidian vault and opens a fresh chat that starts from it.\n\nThe chat opens on the engine and model you pick below.";
 
 const LOCKED_MSG: &str = "Locked while turn is running";
 
@@ -253,6 +253,14 @@ pub enum PopupKind {
     Rewind,
 }
 
+/// The session a completed handoff continues in (engine and model chosen by the daemon).
+#[derive(Debug, Clone, PartialEq)]
+pub struct HandoffTarget {
+    pub session_id: String,
+    pub agent: AgentType,
+    pub model: Option<String>,
+}
+
 /// A daemon `handoff_suggested` event waiting for the user's decision.
 #[derive(Debug, Clone, PartialEq)]
 pub struct HandoffSuggestion {
@@ -268,7 +276,9 @@ impl HandoffSuggestion {
                 format!("Context {p:.0}% — continue in a fresh chat?")
             }
             (HandoffReason::Context, None) => "Context is large — continue in a fresh chat?".into(),
-            (HandoffReason::Agent, _) => "The agent proposes handing off to a fresh chat.".into(),
+            (HandoffReason::Agent | HandoffReason::Other, _) => {
+                "The agent proposes handing off to a fresh chat.".into()
+            }
         }
     }
 }
@@ -506,7 +516,7 @@ pub struct App {
     /// A daemon handoff is running: waiting for `handoff_completed` / `handoff_failed`.
     pub handoff_busy: bool,
     /// New session of a handoff this client did not wait for (offered via Alt+o).
-    pub handoff_continued: Option<String>,
+    pub handoff_continued: Option<HandoffTarget>,
     pub handoff_config: Option<HandoffConfigResponse>,
     settings_req_counter: u64,
     pub spinner_tick: usize,
@@ -920,7 +930,9 @@ impl App {
                 return;
             }
             (KeyCode::Enter, mods) if mods.intersects(KeyModifiers::ALT | KeyModifiers::SHIFT) => {
-                m.next_request.push('\n');
+                if !m.daemon {
+                    m.next_request.push('\n');
+                }
             }
             (KeyCode::Enter, _) => {
                 if m.daemon {
@@ -932,11 +944,12 @@ impl App {
             }
             (KeyCode::PageUp, _) => m.scroll_by(-5, area),
             (KeyCode::PageDown, _) => m.scroll_by(5, area),
-            (KeyCode::Backspace, _) => {
+            // The daemon writes the note: nothing to type in daemon mode.
+            (KeyCode::Backspace, _) if !m.daemon => {
                 m.next_request.pop();
             }
             (KeyCode::Char(c), mods)
-                if !mods.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+                if !m.daemon && !mods.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
             {
                 m.next_request.push(c);
             }
@@ -969,11 +982,16 @@ impl App {
         else {
             return;
         };
-        let note = m.next_request.trim();
+        // The effort only carries over to the same engine; the billing mode is not tracked.
+        let effort = self
+            .active_session
+            .as_ref()
+            .filter(|s| s.agent == m.target)
+            .and_then(|s| s.effort);
         let req = HandoffRequest {
             agent: Some(m.target),
             model: m.model.clone(),
-            note: (!note.is_empty()).then(|| note.to_string()),
+            effort,
             ..Default::default()
         };
         self.remember_agent(m.target, false);
@@ -1010,14 +1028,21 @@ impl App {
             StreamEventPayload::HandoffCompleted {
                 new_session_id,
                 note_path,
+                agent,
+                model,
             } => {
+                let target = HandoffTarget {
+                    session_id: new_session_id.clone(),
+                    agent: *agent,
+                    model: model.clone(),
+                };
                 if self.handoff_busy {
-                    self.switch_to_handoff_session(new_session_id.clone());
+                    self.switch_to_handoff_session(target);
                     self.status_banner = format!("Handoff note saved to {note_path}");
                 } else {
                     // Replay, auto mode or another client: let the user decide.
                     self.handoff_suggestion = None;
-                    self.handoff_continued = Some(new_session_id.clone());
+                    self.handoff_continued = Some(target);
                 }
             }
             _ => {}
@@ -1026,12 +1051,14 @@ impl App {
 
     /// Opens the session created by a handoff like a new chat; the daemon already sent the
     /// first message, which arrives through the replayed stream.
-    fn switch_to_handoff_session(&mut self, session_id: String) {
+    fn switch_to_handoff_session(&mut self, target: HandoffTarget) {
         let Some(old) = self.active_session.as_ref() else {
             return;
         };
-        let (agent, cwd, perm) = (old.agent, old.cwd.clone(), old.permission_mode);
-        let mut s = ActiveSession::new_draft(agent, cwd, perm);
+        let (cwd, perm) = (old.cwd.clone(), old.permission_mode);
+        let session_id = target.session_id;
+        let mut s = ActiveSession::new_draft(target.agent, cwd, perm);
+        s.model = target.model;
         s.draft = false;
         s.session_id = session_id.clone();
         s.status = SessionStatus::Running;
@@ -2582,7 +2609,7 @@ impl App {
                 let Some(cfg) = self.handoff_config.as_ref() else {
                     return;
                 };
-                let initial = cfg.threshold_pct.to_string();
+                let initial = format!("{:.0}", cfg.threshold_pct);
                 self.modal = Some(Modal::Input(InputModal::new(
                     InputKind::HandoffThreshold,
                     &initial,
@@ -3761,15 +3788,15 @@ impl App {
         // "Continued in a new chat" notice: Alt+o opens the new session.
         if key.modifiers.contains(KeyModifiers::ALT)
             && matches!(key.code, KeyCode::Char('o' | 'O'))
-            && let Some(id) = self.handoff_continued.take()
+            && let Some(target) = self.handoff_continued.take()
         {
             self.pending_key = None;
-            self.switch_to_handoff_session(id);
+            self.switch_to_handoff_session(target);
             return;
         }
 
         // Handoff banner: Alt+h continues in a fresh chat, Alt+d dismisses the suggestion.
-        if self.handoff_suggestion.is_some()
+        if (self.handoff_suggestion.is_some() || self.handoff_continued.is_some())
             && key.modifiers.contains(KeyModifiers::ALT)
             && let KeyCode::Char(c) = key.code
         {
@@ -3782,6 +3809,7 @@ impl App {
                 'd' => {
                     self.pending_key = None;
                     self.handoff_suggestion = None;
+                    self.handoff_continued = None;
                     return;
                 }
                 _ => {}
@@ -9146,11 +9174,16 @@ mod tests {
             StreamEventPayload::HandoffCompleted {
                 new_session_id: "new-1".into(),
                 note_path: "/vault/handoff.md".into(),
+                agent: AgentType::Codex,
+                model: Some("gpt-x".into()),
             },
         ));
         let s = app.active_session.as_ref().unwrap();
         assert_eq!(s.session_id, "new-1");
         assert!(!s.draft);
+        // Claude -> Codex handoff opens a Codex session with the daemon's model.
+        assert_eq!(s.agent, AgentType::Codex);
+        assert_eq!(s.model.as_deref(), Some("gpt-x"));
         assert!(app.messages.is_empty());
         assert!(!app.handoff_busy);
         assert_eq!(app.status_banner, "Handoff note saved to /vault/handoff.md");
@@ -9230,12 +9263,30 @@ mod tests {
             StreamEventPayload::HandoffCompleted {
                 new_session_id: "new-2".into(),
                 note_path: "/vault/handoff.md".into(),
+                agent: AgentType::Codex,
+                model: Some("gpt-x".into()),
             },
         ));
         assert_eq!(app.active_session.as_ref().unwrap().session_id, sid);
-        assert_eq!(app.handoff_continued.as_deref(), Some("new-2"));
+        assert_eq!(app.handoff_continued.as_ref().unwrap().session_id, "new-2");
+        app.handle_key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::ALT));
+        assert!(app.handoff_continued.is_none());
+        app.handle_stream_signal(handoff_event(
+            &sid,
+            93,
+            StreamEventPayload::HandoffCompleted {
+                new_session_id: "new-2".into(),
+                note_path: "/vault/handoff.md".into(),
+                agent: AgentType::Codex,
+                model: None,
+            },
+        ));
         app.handle_key(KeyEvent::new(KeyCode::Char('o'), KeyModifiers::ALT));
-        assert_eq!(app.active_session.as_ref().unwrap().session_id, "new-2");
+        let s = app.active_session.as_ref().unwrap();
+        assert_eq!(
+            (s.session_id.as_str(), s.agent),
+            ("new-2", AgentType::Codex)
+        );
         assert!(app.handoff_continued.is_none());
     }
 }

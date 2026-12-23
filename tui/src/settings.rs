@@ -204,12 +204,12 @@ pub fn settings_popup(d: &SettingsData) -> Popup {
         ),
         Some(h) => submenu(
             "Auto handoff",
-            Some(format!("{} · {}%", h.mode.label(), h.threshold_pct)),
+            Some(format!("{} · {}%", h.mode.label(), h.threshold_pct.round())),
             vec![
                 PopupItem::action("Mode (off / ask / auto)", "handoff:mode")
                     .with_value(h.mode.label()),
                 PopupItem::action("Threshold %", "handoff:threshold")
-                    .with_value(format!("{}%", h.threshold_pct)),
+                    .with_value(format!("{}%", h.threshold_pct.round())),
                 info("Vault", &h.vault_path),
             ],
         ),
@@ -453,7 +453,7 @@ mod tests {
             keys: Some(&keys),
             handoff: Some(&HandoffConfigResponse {
                 mode: crate::protocol::HandoffMode::Ask,
-                threshold_pct: 70,
+                threshold_pct: 70.0,
                 vault_path: "/v".into(),
             }),
         });

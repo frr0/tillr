@@ -308,6 +308,9 @@ pub enum StreamEventPayload {
     HandoffCompleted {
         new_session_id: String,
         note_path: String,
+        agent: AgentType,
+        #[serde(default)]
+        model: Option<String>,
     },
     #[serde(rename = "handoff_failed")]
     HandoffFailed { error: String },
@@ -325,6 +328,8 @@ pub enum StreamEventPayload {
 pub enum HandoffReason {
     Context,
     Agent,
+    #[serde(other)]
+    Other,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -371,7 +376,7 @@ pub struct HandoffResponse {
 #[serde(rename_all = "camelCase")]
 pub struct HandoffConfigResponse {
     pub mode: HandoffMode,
-    pub threshold_pct: u32,
+    pub threshold_pct: f64,
     #[serde(default)]
     pub vault_path: String,
 }
@@ -1122,6 +1127,11 @@ mod tests {
         assert_eq!(b.running_subagents, 0);
     }
 
+    #[derive(Deserialize)]
+    struct HandoffSuggestedProbe {
+        reason: HandoffReason,
+    }
+
     #[test]
     fn handoff_events_and_config_parse() {
         let ev: StreamEventPayload = serde_json::from_str(
@@ -1133,13 +1143,14 @@ mod tests {
             StreamEventPayload::HandoffSuggested { reason: HandoffReason::Context, context_pct: Some(p), note: None } if p > 72.0
         ));
         let ev: StreamEventPayload = serde_json::from_str(
-            r#"{"type":"handoff_completed","newSessionId":"n1","notePath":"/v/handoff.md"}"#,
+            r#"{"type":"handoff_completed","newSessionId":"n1","notePath":"/v/handoff.md","agent":"codex","model":"m1"}"#,
         )
         .unwrap();
         assert!(matches!(
             ev,
-            StreamEventPayload::HandoffCompleted { ref new_session_id, ref note_path }
+            StreamEventPayload::HandoffCompleted { ref new_session_id, ref note_path, agent, ref model }
                 if new_session_id == "n1" && note_path == "/v/handoff.md"
+                    && agent == AgentType::Codex && model.as_deref() == Some("m1")
         ));
         let ev: StreamEventPayload =
             serde_json::from_str(r#"{"type":"handoff_failed","error":"boom"}"#).unwrap();
@@ -1153,6 +1164,8 @@ mod tests {
         ));
         let cfg: HandoffConfigResponse =
             serde_json::from_str(r#"{"mode":"ask","thresholdPct":70,"vaultPath":"/v"}"#).unwrap();
-        assert_eq!((cfg.mode, cfg.threshold_pct), (HandoffMode::Ask, 70));
+        let r: HandoffSuggestedProbe = serde_json::from_str(r#"{"reason":"zzz"}"#).unwrap();
+        assert_eq!(r.reason, HandoffReason::Other);
+        assert_eq!((cfg.mode, cfg.threshold_pct), (HandoffMode::Ask, 70.0));
     }
 }

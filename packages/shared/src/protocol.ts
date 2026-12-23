@@ -228,7 +228,7 @@ export type StreamEventPayload =
   | { type: 'rewound'; seq: number; conversationRewound: boolean }
   /** Helm suggests continuing in a fresh session (context getting large, or the agent closed its task). */
   | { type: 'handoff_suggested'; reason: 'context' | 'agent'; contextPct?: number; note?: string }
-  | { type: 'handoff_completed'; newSessionId: string; notePath: string }
+  | { type: 'handoff_completed'; newSessionId: string; notePath: string; agent: AgentType; model?: string }
   | { type: 'handoff_failed'; error: string }
   | { type: 'error'; message: string }
   | { type: 'status_change'; status: 'running' | 'idle' }

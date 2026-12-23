@@ -73,7 +73,7 @@ describe('daemon handoff', () => {
 
   it('confirms with the chosen agent, stays busy, then switches on handoff_completed', async () => {
     const { client, handoffSession, emit } = mockClient();
-    const onCompleted = renderChat(client);
+    const onCompleted = renderChat(client, vi.fn(), { initialEffort: 'high' });
     await waitFor(() => expect(client.connectStream).toHaveBeenCalled());
     emit({ type: 'handoff_suggested', reason: 'agent' });
     fireEvent.click(screen.getByRole('button', { name: 'Continue in new chat' }));
@@ -82,16 +82,24 @@ describe('daemon handoff', () => {
     fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Back' }));
     fireEvent.click(screen.getByRole('button', { name: /^Antigravity,/ }));
     fireEvent.click(screen.getByRole('button', { name: 'Continue with Antigravity' }));
-    await waitFor(() => expect(handoffSession).toHaveBeenCalledWith('s1', { agent: 'agy' }));
+    await waitFor(() =>
+      expect(handoffSession).toHaveBeenCalledWith('s1', { agent: 'agy', effort: 'high' }),
+    );
     expect(await screen.findByText('Preparing handoff note…')).toBeInTheDocument();
     expect(onCompleted).not.toHaveBeenCalled();
 
-    emit({ type: 'handoff_completed', newSessionId: 's2', notePath: '/vault/Progetti/proj/handoff.md' });
+    emit({
+      type: 'handoff_completed',
+      newSessionId: 's2',
+      notePath: '/vault/Progetti/proj/handoff.md',
+      agent: 'codex',
+      model: 'gpt-x',
+    });
     expect(onCompleted).toHaveBeenCalledWith({
       newSessionId: 's2',
       notePath: '/vault/Progetti/proj/handoff.md',
-      agent: 'agy',
-      model: undefined,
+      agent: 'codex',
+      model: 'gpt-x',
       billingMode: undefined,
     });
   });
@@ -100,12 +108,12 @@ describe('daemon handoff', () => {
     const { client, emit } = mockClient();
     const onCompleted = renderChat(client);
     await waitFor(() => expect(client.connectStream).toHaveBeenCalled());
-    emit({ type: 'handoff_completed', newSessionId: 's9', notePath: '/v/handoff.md' });
+    emit({ type: 'handoff_completed', newSessionId: 's9', notePath: '/v/handoff.md', agent: 'opencode', model: 'm1' });
     expect(onCompleted).not.toHaveBeenCalled();
     expect(screen.getByText('Continued in a new chat')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Open' }));
     expect(onCompleted).toHaveBeenCalledWith(
-      expect.objectContaining({ newSessionId: 's9', notePath: '/v/handoff.md', agent: 'claude' }),
+      expect.objectContaining({ newSessionId: 's9', notePath: '/v/handoff.md', agent: 'opencode', model: 'm1' }),
     );
   });
 

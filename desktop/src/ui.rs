@@ -1594,11 +1594,15 @@ fn draw_handoff_banner(app: &mut HelmApp, ui: &mut Ui) {
         .handoff_suggestion
         .clone()
         .filter(|s| s.session_id == active_id);
-    let error = app.handoff_error.clone();
+    let error = app
+        .handoff_error
+        .clone()
+        .filter(|(sid, _)| *sid == active_id)
+        .map(|(_, e)| e);
     let continued = app
         .handoff_continued
         .clone()
-        .filter(|(old, _, _)| *old == active_id);
+        .filter(|c| c.old_session_id == active_id);
     let (text, color) = if busy {
         ("Preparing handoff note…".to_string(), theme::TEXT_BODY)
     } else if let Some(err) = error.as_ref() {
@@ -1671,8 +1675,8 @@ fn draw_handoff_banner(app: &mut HelmApp, ui: &mut Ui) {
     if dismiss {
         app.dismiss_handoff_banner();
     }
-    if open && let Some((_, new_id, path)) = continued {
-        app.switch_to_handoff_session(new_id, path);
+    if open && let Some(c) = continued {
+        app.switch_to_handoff_session(c.new_session_id, c.note_path, c.agent, c.model);
     } else if open {
         app.open_daemon_handoff_modal();
     }

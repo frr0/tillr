@@ -104,7 +104,7 @@ fn draw_chat_area(frame: &mut Frame, app: &mut App, area: Rect) {
         )));
     } else if app.handoff_continued.is_some() {
         banner.push(Line::from(Span::styled(
-            " ⤳ Continued in a new chat — Alt+o to open",
+            " ⤳ Continued in a new chat — Alt+o open · Alt+d dismiss",
             Style::default().fg(theme::AMBER),
         )));
     } else if let Some(h) = app.handoff_suggestion.as_ref() {
@@ -2087,7 +2087,7 @@ fn draw_handoff_modal(frame: &mut Frame, m: &crate::handoff::HandoffModal) -> Re
     frame.render_widget(
         Paragraph::new(Span::styled(
             if m.daemon {
-                "Optional note (empty: the agent writes it)"
+                "The agent writes the note"
             } else {
                 "Next request (empty: continue the unfinished task)"
             },

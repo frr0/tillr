@@ -475,6 +475,11 @@ pub enum StreamEventPayload {
     HandoffCompleted {
         new_session_id: String,
         note_path: String,
+        /// Engine and model the daemon started the new session with.
+        #[serde(default)]
+        agent: Option<AgentType>,
+        #[serde(default)]
+        model: Option<String>,
     },
     #[serde(rename = "handoff_failed")]
     HandoffFailed { error: String },
@@ -1060,12 +1065,13 @@ mod tests {
             }
         ));
         let ev: SequencedEvent = serde_json::from_str(
-            r#"{"seq":2,"timestamp":"t","event":{"type":"handoff_completed","newSessionId":"n","notePath":"/p.md"}}"#,
+            r#"{"seq":2,"timestamp":"t","event":{"type":"handoff_completed","newSessionId":"n","notePath":"/p.md","agent":"codex","model":"m"}}"#,
         )
         .unwrap();
         assert!(matches!(
             ev.event,
-            StreamEventPayload::HandoffCompleted { ref new_session_id, .. } if new_session_id == "n"
+            StreamEventPayload::HandoffCompleted { ref new_session_id, agent: Some(AgentType::Codex), ref model, .. }
+                if new_session_id == "n" && model.as_deref() == Some("m")
         ));
         let ev: SequencedEvent = serde_json::from_str(
             r#"{"seq":3,"timestamp":"t","event":{"type":"handoff_failed","error":"x"}}"#,
