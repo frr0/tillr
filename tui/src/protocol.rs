@@ -371,6 +371,41 @@ pub struct HandoffResponse {
     pub status: String,
 }
 
+/// `GET /api/remote-access` response.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteAccessStatus {
+    #[serde(default)]
+    pub supported: bool,
+    /// `not-installed` | `active` | `inactive` | `external`.
+    #[serde(default)]
+    pub service: String,
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub tailscale_ip: Option<String>,
+    #[serde(default)]
+    pub host: String,
+    #[serde(default)]
+    pub port: u16,
+    #[serde(default)]
+    pub pairing_uri: Option<String>,
+    #[serde(default)]
+    pub qr_text: Option<String>,
+    #[serde(default)]
+    pub apk_url: Option<String>,
+    #[serde(default)]
+    pub apk_available: bool,
+    #[serde(default)]
+    pub local_only: bool,
+}
+
+/// `POST /api/remote-access` body.
+#[derive(Debug, Clone, Serialize)]
+pub struct SetRemoteAccessRequest {
+    pub enabled: bool,
+}
+
 /// `GET/PUT /api/handoff/config` response.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1167,5 +1202,15 @@ mod tests {
         let r: HandoffSuggestedProbe = serde_json::from_str(r#"{"reason":"zzz"}"#).unwrap();
         assert_eq!(r.reason, HandoffReason::Other);
         assert_eq!((cfg.mode, cfg.threshold_pct), (HandoffMode::Ask, 70.0));
+    }
+
+    #[test]
+    fn remote_access_status_parses() {
+        let s: RemoteAccessStatus = serde_json::from_str(
+            r#"{"supported":true,"service":"active","enabled":true,"tailscaleIp":"100.1.1.1","host":"h","port":7777,"pairingUri":"helm://p","qrPng":"x","qrText":"QR","apkUrl":null,"apkAvailable":false,"localOnly":false}"#,
+        )
+        .unwrap();
+        assert_eq!((s.enabled, s.port, s.apk_url), (true, 7777, None));
+        assert_eq!(s.tailscale_ip.as_deref(), Some("100.1.1.1"));
     }
 }

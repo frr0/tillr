@@ -335,6 +335,39 @@ impl DaemonClient {
         Self::parse_response(resp).await
     }
 
+    pub async fn get_remote_access(&self) -> Result<RemoteAccessStatus> {
+        let resp = self.http.get(self.url("/api/remote-access")).send().await?;
+        Self::parse_response(resp).await
+    }
+
+    /// `POST /api/remote-access`; the error string is already user-facing (409 codes mapped).
+    pub async fn set_remote_access(&self, enabled: bool) -> Result<(), String> {
+        let resp = self
+            .http
+            .post(self.url("/api/remote-access"))
+            .json(&SetRemoteAccessRequest { enabled })
+            .send()
+            .await
+            .map_err(|e| e.to_string())?;
+        let status = resp.status();
+        if status.is_success() {
+            return Ok(());
+        }
+        let body = resp.text().await.unwrap_or_default();
+        let v = serde_json::from_str::<serde_json::Value>(&body).ok();
+        let field = |k: &str| {
+            v.as_ref()
+                .and_then(|v| v.get(k))
+                .and_then(|e| e.as_str())
+                .map(str::to_string)
+        };
+        let fallback = field("error").unwrap_or_else(|| format!("HTTP {}", status.as_u16()));
+        Err(crate::remote::code_message(
+            field("code").as_deref(),
+            &fallback,
+        ))
+    }
+
     pub async fn start_handoff(&self, session_id: &str, req: &HandoffRequest) -> Result<()> {
         let resp = self
             .http

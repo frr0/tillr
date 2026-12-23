@@ -329,6 +329,7 @@ pub enum Modal {
     Handoff(crate::handoff::HandoffModal),
     Input(InputModal),
     Rewind(RewindModal),
+    Remote(crate::remote::RemoteModal),
 }
 
 #[derive(Debug)]
@@ -360,6 +361,9 @@ pub enum AppAction {
     SystemLoaded(Result<SystemMetricsResponse, String>),
     ProviderKeysLoaded(Result<ProviderKeysResponse, String>),
     HandoffConfigLoaded(Result<HandoffConfigResponse, String>),
+    RemoteLoaded(Result<RemoteAccessStatus, String>),
+    /// Result of `POST /api/remote-access` (Ok carries the requested state).
+    RemoteToggled(Result<bool, String>),
     /// Result of `POST /api/sessions/:id/handoff` (the outcome itself is a stream event).
     HandoffStarted(Result<(), String>),
     /// Result of a settings mutation (energy edit/reset, provider key set/clear).
@@ -518,6 +522,9 @@ pub struct App {
     /// New session of a handoff this client did not wait for (offered via Alt+o).
     pub handoff_continued: Option<HandoffTarget>,
     pub handoff_config: Option<HandoffConfigResponse>,
+    pub remote_access: Option<RemoteAccessStatus>,
+    /// Launch parameters used to restart the local daemon after remote access is turned off.
+    pub autostart: Option<crate::remote::AutostartParams>,
     settings_req_counter: u64,
     pub spinner_tick: usize,
     pub unread_notifications: Vec<NotificationItem>,
@@ -599,6 +606,8 @@ impl App {
             handoff_busy: false,
             handoff_continued: None,
             handoff_config: None,
+            remote_access: None,
+            autostart: None,
             settings_req_counter: 0,
             spinner_tick: 0,
             unread_notifications: Vec::new(),
@@ -2508,6 +2517,7 @@ impl App {
             unread: self.unread_notifications.len(),
             keys: self.provider_keys.as_deref(),
             handoff: self.handoff_config.as_ref(),
+            remote: self.remote_access.as_ref(),
         })
     }
 
@@ -2520,6 +2530,123 @@ impl App {
         self.fetch_health();
         self.fetch_provider_keys();
         self.fetch_handoff_config();
+        self.fetch_remote_access();
+    }
+
+    fn fetch_remote_access(&self) {
+        let client = self.client.clone();
+        let tx = self.action_tx.clone();
+        tokio::spawn(async move {
+            let res = client.get_remote_access().await.map_err(|e| e.to_string());
+            let _ = tx.send(AppAction::RemoteLoaded(res));
+        });
+    }
+
+    fn open_remote_modal(&mut self, back: (Vec<usize>, usize)) {
+        let mut m = crate::remote::RemoteModal::new(back);
+        m.status = self.remote_access.clone();
+        self.modal = Some(Modal::Remote(m));
+        self.fetch_remote_access();
+    }
+
+    fn handle_remote_key(&mut self, mut m: crate::remote::RemoteModal, key: KeyEvent) {
+        use crate::remote::{Phase, toggle_state};
+        match key.code {
+            KeyCode::Esc | KeyCode::Char('q') => {
+                self.show_settings_at(m.back);
+                return;
+            }
+            KeyCode::Char('r') if m.phase == Phase::Idle => {
+                m.error = None;
+                self.fetch_remote_access();
+            }
+            KeyCode::Enter if m.phase == Phase::Idle => {
+                if let Some(s) = &m.status {
+                    let st = toggle_state(s);
+                    if st.can_toggle() {
+                        let enable = !s.enabled;
+                        m.phase = Phase::Sending;
+                        m.error = None;
+                        let client = self.client.clone();
+                        let tx = self.action_tx.clone();
+                        tokio::spawn(async move {
+                            let res = client.set_remote_access(enable).await.map(|()| enable);
+                            let _ = tx.send(AppAction::RemoteToggled(res));
+                        });
+                    }
+                }
+            }
+            _ => {}
+        }
+        self.modal = Some(Modal::Remote(m));
+    }
+
+    fn finish_remote_toggle(&mut self, res: Result<bool, String>) {
+        use crate::remote::Phase;
+        let Some(Modal::Remote(m)) = &mut self.modal else {
+            // Closed meanwhile: still follow the restart so the settings row stays correct.
+            if let Ok(enabled) = res {
+                self.spawn_remote_recovery(enabled);
+            }
+            return;
+        };
+        match res {
+            Ok(enabled) => {
+                m.phase = Phase::Restarting(enabled);
+                self.spawn_remote_recovery(enabled);
+            }
+            Err(e) => {
+                m.phase = Phase::Idle;
+                m.error = Some(e);
+            }
+        }
+    }
+
+    /// After the daemon accepted a toggle it restarts within seconds: wait for it, re-run the
+    /// local auto-start when it stays down (OFF), then publish the fresh status.
+    fn spawn_remote_recovery(&self, enabled: bool) {
+        let client = self.client.clone();
+        let tx = self.action_tx.clone();
+        let autostart = self.autostart.clone();
+        tokio::spawn(async move {
+            use std::time::Duration;
+            let step = Duration::from_secs(1);
+            if !enabled {
+                // Wait (up to ~10s) for the old daemon to go away, then bring a local one back.
+                for _ in 0..10 {
+                    tokio::time::sleep(step).await;
+                    if client.health().await.is_err() {
+                        break;
+                    }
+                }
+                if let Some(a) = autostart {
+                    let _ = tokio::task::spawn_blocking(move || {
+                        crate::daemon_launcher::ensure_local_daemon(
+                            a.url_given,
+                            a.no_autostart,
+                            a.config_explicit,
+                            a.config_path.as_deref(),
+                        )
+                    })
+                    .await;
+                }
+            } else {
+                tokio::time::sleep(Duration::from_secs(2)).await;
+            }
+            let mut last = "Daemon did not come back, press r to retry".to_string();
+            for _ in 0..15 {
+                match client.get_remote_access().await {
+                    Ok(s) if s.enabled == enabled => {
+                        let _ = tx.send(AppAction::RemoteLoaded(Ok(s)));
+                        return;
+                    }
+                    Ok(_) => {}
+                    Err(e) => last = e.to_string(),
+                }
+                tokio::time::sleep(step).await;
+            }
+            let _ = tx.send(AppAction::RemoteLoaded(Err(last)));
+        });
     }
 
     fn fetch_handoff_config(&self) {
@@ -2591,6 +2718,7 @@ impl App {
                 };
                 self.modal = Some(Modal::Input(InputModal::new(kind, &initial, back)));
             }
+            "remote:open" => self.open_remote_modal(back),
             "handoff:mode" => {
                 let Some(cfg) = self.handoff_config.as_ref() else {
                     return;
@@ -2975,6 +3103,22 @@ impl App {
                     self.status_banner = format!("Handoff settings error: {err}");
                 }
             }
+            AppAction::RemoteLoaded(Ok(s)) => {
+                self.remote_access = Some(s.clone());
+                if let Some(Modal::Remote(m)) = &mut self.modal {
+                    m.status = Some(s);
+                    m.error = None;
+                    m.phase = crate::remote::Phase::Idle;
+                }
+                self.refresh_settings_popup();
+            }
+            AppAction::RemoteLoaded(Err(err)) => {
+                if let Some(Modal::Remote(m)) = &mut self.modal {
+                    m.phase = crate::remote::Phase::Idle;
+                    m.error = Some(err);
+                }
+            }
+            AppAction::RemoteToggled(res) => self.finish_remote_toggle(res),
             AppAction::HandoffStarted(Ok(())) => {}
             AppAction::HandoffStarted(Err(err)) => {
                 self.handoff_busy = false;
@@ -4569,6 +4713,7 @@ impl App {
                     | Modal::Popup(_)
                     | Modal::Handoff(_)
                     | Modal::Input(_)
+                    | Modal::Remote(_)
                     | Modal::Question(_)
             )
         {
@@ -4600,6 +4745,7 @@ impl App {
                 }
             }
             Modal::Input(m) => self.handle_input_key(m, key),
+            Modal::Remote(m) => self.handle_remote_key(m, key),
             Modal::Question(m) => self.handle_question_key(m, key),
             Modal::Rewind(m) => match key.code {
                 KeyCode::Char('y' | 'Y') | KeyCode::Enter => self.confirm_rewind(m.seq),
