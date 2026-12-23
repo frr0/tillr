@@ -5793,6 +5793,7 @@ mod tests {
                 request_id: "r1".into(),
                 question: "?".into(),
                 options: None,
+                multi_select: false,
             },
             2,
         );
@@ -7645,6 +7646,7 @@ mod tests {
                 request_id: "q1".into(),
                 question: "Pick".into(),
                 options: Some(vec!["A".into(), "B".into()]),
+                multi_select: false,
             },
         );
         assert_eq!(app.questions.pending.len(), 1);
@@ -7680,6 +7682,7 @@ mod tests {
                 request_id: "q2".into(),
                 question: "Again".into(),
                 options: None,
+                multi_select: false,
             },
         );
         send(

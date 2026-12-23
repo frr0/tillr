@@ -8,6 +8,7 @@ pub struct PendingQuestion {
     pub seq: u64,
     pub question: String,
     pub options: Vec<String>,
+    pub multi_select: bool,
 }
 
 /// Agent questions of the active chat, built from `user_question` / `mcp_request_resolved`.
@@ -22,6 +23,8 @@ pub struct QuestionState {
     pub error: Option<(String, String)>,
     /// Free-text answer buffer of the card.
     pub input: String,
+    /// Selected option labels for the active `multi_select` question.
+    pub selected: HashSet<String>,
 }
 
 impl QuestionState {
@@ -34,12 +37,57 @@ impl QuestionState {
         self.pending.iter().min_by_key(|p| p.seq)
     }
 
+    pub fn is_selected(&self, option: &str) -> bool {
+        self.selected.contains(option)
+    }
+
+    pub fn toggle_option(&mut self, option: &str) {
+        if !self.selected.remove(option) {
+            self.selected.insert(option.to_string());
+        }
+    }
+
+    pub fn can_send(&self) -> bool {
+        let Some(current) = self.current() else {
+            return false;
+        };
+        if self.submitting.is_some() {
+            return false;
+        }
+        let has_text = !self.input.trim().is_empty();
+        if current.multi_select {
+            !self.selected.is_empty() || has_text
+        } else {
+            has_text
+        }
+    }
+
+    /// Builds the final answer string to submit from the Send button or Enter key.
+    pub fn composed_answer(&self) -> Option<String> {
+        let current = self.current()?;
+        let other = self.input.trim();
+        if !current.multi_select {
+            return (!other.is_empty()).then(|| other.to_string());
+        }
+        let mut parts: Vec<&str> = current
+            .options
+            .iter()
+            .filter(|o| self.selected.contains(o.as_str()))
+            .map(String::as_str)
+            .collect();
+        if !other.is_empty() {
+            parts.push(other);
+        }
+        (!parts.is_empty()).then(|| parts.join(", "))
+    }
+
     pub fn close(&mut self, request_id: &str) {
         self.closed.insert(request_id.to_string());
         let was_current = self.current().is_some_and(|p| p.request_id == request_id);
         self.pending.retain(|p| p.request_id != request_id);
         if was_current {
             self.input.clear();
+            self.selected.clear();
         }
         if self.submitting.as_deref() == Some(request_id) {
             self.submitting = None;
@@ -55,6 +103,7 @@ impl QuestionState {
                 request_id,
                 question,
                 options,
+                multi_select,
             } => {
                 if self.closed.contains(request_id)
                     || self.pending.iter().any(|p| &p.request_id == request_id)
@@ -71,6 +120,7 @@ impl QuestionState {
                         .filter(|o| !o.trim().is_empty())
                         .cloned()
                         .collect(),
+                    multi_select: *multi_select,
                 });
             }
             StreamEventPayload::McpRequestResolved { request_id, .. }
@@ -88,10 +138,15 @@ mod tests {
     use super::*;
 
     fn asked(id: &str, options: Option<Vec<&str>>) -> StreamEventPayload {
+        asked_mode(id, options, false)
+    }
+
+    fn asked_mode(id: &str, options: Option<Vec<&str>>, multi_select: bool) -> StreamEventPayload {
         StreamEventPayload::UserQuestion {
             request_id: id.into(),
             question: "Which one?".into(),
             options: options.map(|o| o.into_iter().map(String::from).collect()),
+            multi_select,
         }
     }
 
@@ -122,5 +177,49 @@ mod tests {
         assert_eq!(s.pending.len(), 1);
         s.clear();
         assert!(s.pending.is_empty());
+    }
+
+    #[test]
+    fn multi_select_toggle_and_composed_answer() {
+        let mut s = QuestionState::default();
+        s.apply(
+            &asked_mode("q1", Some(vec!["Alpha", "Beta", "Gamma"]), true),
+            1,
+        );
+        assert!(!s.can_send());
+        assert_eq!(s.composed_answer(), None);
+
+        s.toggle_option("Gamma");
+        s.toggle_option("Alpha");
+        assert!(s.is_selected("Alpha"));
+        assert!(s.is_selected("Gamma"));
+        assert!(s.can_send());
+        // Order follows the option list, not toggle order.
+        assert_eq!(s.composed_answer().as_deref(), Some("Alpha, Gamma"));
+
+        s.input = "  Delta  ".into();
+        assert_eq!(s.composed_answer().as_deref(), Some("Alpha, Gamma, Delta"));
+
+        s.toggle_option("Alpha");
+        assert_eq!(s.composed_answer().as_deref(), Some("Gamma, Delta"));
+
+        s.submitting = Some("q1".into());
+        assert!(!s.can_send());
+
+        s.close("q1");
+        assert!(s.selected.is_empty());
+        assert!(s.input.is_empty());
+    }
+
+    #[test]
+    fn single_select_ignores_selected_set_and_uses_trimmed_input() {
+        let mut s = QuestionState::default();
+        s.apply(&asked("q1", Some(vec!["A", "B"])), 1);
+        s.input = "   ".into();
+        assert!(!s.can_send());
+        assert_eq!(s.composed_answer(), None);
+        s.input = "  custom  ".into();
+        assert!(s.can_send());
+        assert_eq!(s.composed_answer().as_deref(), Some("custom"));
     }
 }
