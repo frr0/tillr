@@ -318,7 +318,8 @@ pub fn ensure_local_daemon(
         })?;
         spawn_daemon(&bin, &log)
     });
-    result.with_context(|| format!("Failed to auto-start tillr-daemon (log: {})", log.display()))?;
+    result
+        .with_context(|| format!("Failed to auto-start tillr-daemon (log: {})", log.display()))?;
     if wait_for_config && let Some(dir) = helm_config_dir() {
         wait_for_file(&dir.join("config.json"), CONFIG_WAIT);
     }
