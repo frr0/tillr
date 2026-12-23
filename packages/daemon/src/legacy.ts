@@ -32,8 +32,9 @@ const LEGACY_NAMES = ['helm', 'shellgui'] as const;
 
 /**
  * `~/.config/tillr`. Pure: never touches the filesystem. Falls back to the legacy
- * `~/.config/helm`, then `~/.config/shellgui`, only when the new dir is missing and a legacy one
- * exists (e.g. the startup migration could not run).
+ * `~/.config/helm`, then `~/.config/shellgui`, when `~/.config/tillr/config.json` is missing:
+ * first to a legacy dir holding a `config.json`, otherwise (only if the new dir is missing) to the
+ * first legacy dir that exists (e.g. the startup migration could not run).
  */
 export function tillrConfigDir(home: string = os.homedir()): string {
   const next = path.join(home, '.config', 'tillr');
