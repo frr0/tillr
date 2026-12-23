@@ -65,7 +65,7 @@ describe('SessionManager', () => {
   let tmpDir: string;
 
   beforeEach(async () => {
-    tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'helm-sm-'));
+    tmpDir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'helm-sm-')));
   });
 
   afterEach(async () => {
