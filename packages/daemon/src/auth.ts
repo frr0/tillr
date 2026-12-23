@@ -36,6 +36,7 @@ interface TicketEntry {
   purpose: AuthTicketPurpose;
   sessionId?: string;
   expiresAt: number;
+  reusable?: boolean;
 }
 
 export class TicketStore {
@@ -51,16 +52,24 @@ export class TicketStore {
     }
   }
 
-  issue(purpose: AuthTicketPurpose, sessionId?: string): { ticket: string; expiresInMs: number } {
+  issue(
+    purpose: AuthTicketPurpose,
+    sessionId?: string,
+    options?: { ttlMs?: number; reusable?: boolean },
+  ): { ticket: string; expiresInMs: number } {
+    // Reusable tickets are only allowed for APK downloads.
+    const reusable = options?.reusable === true && purpose === 'apk';
+    const ttlMs = options?.ttlMs ?? this.ttlMs;
     const now = Date.now();
     this.prune(now);
     const ticket = crypto.randomBytes(32).toString('hex');
     this.tickets.set(ticket, {
       purpose,
       sessionId,
-      expiresAt: now + this.ttlMs,
+      expiresAt: now + ttlMs,
+      ...(reusable ? { reusable } : {}),
     });
-    return { ticket, expiresInMs: this.ttlMs };
+    return { ticket, expiresInMs: ttlMs };
   }
 
   consume(
@@ -79,7 +88,7 @@ export class TicketStore {
     }
     if (entry.purpose !== expectedPurpose) return false;
     if (expectedPurpose === 'stream' && entry.sessionId !== expectedSessionId) return false;
-    this.tickets.delete(ticket);
+    if (!entry.reusable) this.tickets.delete(ticket);
     return true;
   }
 }

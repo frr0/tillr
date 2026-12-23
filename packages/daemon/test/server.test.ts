@@ -141,6 +141,39 @@ describe('daemon HTTP/WS server', () => {
     expect(byId.get('rev')).toBe(true);
   });
 
+  it('adds a reusable APK ticket to the remote access status', async () => {
+    const mk = (apkUrl: string | null) => ({
+      supported: true, service: 'active', enabled: true, tailscaleIp: apkUrl ? '100.1.2.3' : null,
+      host: '127.0.0.1', port: 0, pairingUri: null, qrPng: null, qrText: null,
+      apkUrl, apkAvailable: false, localOnly: false,
+    });
+    let url: string | null = 'http://100.1.2.3:1/api/apk';
+    const raApp = buildServer({
+      config: { host: '127.0.0.1', port: 0, authToken: token, projectsRoot: tmpDir },
+      configPath: path.join(tmpDir, 'config.json'),
+      sessionManager: new SessionManager({} as never),
+      systemMonitor: new SystemMonitor({ statePath: path.join(tmpDir, 'energy3.json') }),
+      remoteAccess: { status: async () => mk(url) as never, enable: async () => ({ accepted: true, enabled: true }), disable: async () => ({ accepted: true, enabled: false }) },
+    });
+    const headers = { authorization: `Bearer ${token}` };
+    const get = () => raApp.inject({ method: 'GET', url: '/api/remote-access', headers });
+    const first = (await get()).json();
+    expect(first.apkUrlExpiresInMs).toBeGreaterThan(9 * 60_000);
+    const ticket = new URL(first.apkUrl).searchParams.get('ticket');
+    expect(ticket).toBeTruthy();
+    const second = (await get()).json();
+    expect(second.apkUrl).toBe(first.apkUrl);
+    for (let i = 0; i < 2; i++) {
+      const res = await raApp.inject({ method: 'GET', url: `/api/apk?ticket=${ticket}` });
+      expect(res.statusCode).not.toBe(401);
+    }
+    url = null;
+    const none = (await get()).json();
+    expect(none.apkUrl).toBeNull();
+    expect(none.apkUrlExpiresInMs).toBeUndefined();
+    await raApp.close();
+  });
+
   it('serves the harness event log with validation', async () => {
     const log = new HarnessEventLog(path.join(tmpDir, 'events'));
     for (const t of ['a', 'b', 'c']) log.append('claude', 'conv-1', 's', { type: 'text_delta', text: t });
