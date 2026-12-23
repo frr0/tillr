@@ -8,6 +8,7 @@
   "scripts": {
     "build": "npm --workspace=@helm/shared run build && npm --workspace=@helm/daemon run build && npm --workspace=@helm/mobile run build",
     "build:apk": "npm run build && npm --workspace=@helm/mobile exec -- cap sync android && (cd packages/mobile/android && ./gradlew assembleDebug)",
+    "build:apk:release": "npm run build && npm --workspace=@helm/mobile exec -- cap sync android && (cd packages/mobile/android && ./gradlew assembleRelease)",
     "build:tui": "cargo build --release --manifest-path tui/Cargo.toml",
     "install:tui": "cargo build --release --manifest-path tui/Cargo.toml && install -Dm755 tui/target/release/lazyhelm ~/.local/bin/lazyhelm",
     "build:desktop": "cargo build --release --manifest-path desktop/Cargo.toml",

@@ -1,0 +1,75 @@
+name: Build signed APK
+
+# Reusable workflow called by release.yml (dist `global-artifacts-jobs`).
+# Uploads an `artifacts-*` artifact so the dist host job attaches it to the release.
+on:
+  workflow_call:
+    inputs:
+      plan:
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  build-apk:
+    # Only real releases (tag pushes) are signed; PR plan runs skip this job.
+    if: ${{ startsWith(github.ref, 'refs/tags/') }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    environment: release
+    env:
+      TAG: ${{ github.ref_name }}
+      KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+      HELM_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+      HELM_ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+      HELM_ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+    steps:
+      - name: Check signing secrets
+        run: |
+          missing=0
+          for v in KEYSTORE_B64 HELM_ANDROID_KEYSTORE_PASSWORD HELM_ANDROID_KEY_ALIAS HELM_ANDROID_KEY_PASSWORD; do
+            if [ -z "${!v}" ]; then
+              echo "::error::Missing secret for $v in the 'release' environment (see docs/RELEASING.md)"
+              missing=1
+            fi
+          done
+          exit $missing
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check tag matches package versions
+        run: node scripts/set-version.mjs --check "$TAG"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: lts/*
+          cache: npm
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: android-actions/setup-android@v3
+      - run: npm ci
+      - name: Decode keystore
+        run: |
+          umask 077
+          ks="$RUNNER_TEMP/helm-release.jks"
+          printf %s "$KEYSTORE_B64" | tr -d '[:space:]' | base64 -d > "$ks"
+          echo "HELM_ANDROID_KEYSTORE=$ks" >> "$GITHUB_ENV"
+      - name: Build release APK
+        run: npm run build:apk:release
+      - name: Name and checksum the APK
+        run: |
+          version="${TAG#v}"
+          mkdir -p apk-out
+          cp packages/mobile/android/app/build/outputs/apk/release/app-release.apk "apk-out/helm-${version}.apk"
+          (cd apk-out && sha256sum "helm-${version}.apk" > "helm-${version}.apk.sha256")
+      - name: Remove keystore
+        if: always()
+        run: rm -f "$RUNNER_TEMP/helm-release.jks"
+      - uses: actions/upload-artifact@v4
+        with:
+          # dist's host job downloads every `artifacts-*` artifact into the release.
+          name: artifacts-build-apk
+          path: apk-out/*
