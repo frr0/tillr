@@ -57,6 +57,8 @@ export interface LinuxServiceOptions {
   run?: CommandRunner;
   env?: NodeJS.ProcessEnv;
   home?: string;
+  /** Explicit unit path; overrides the env/home derived default. */
+  unitPath?: string;
 }
 
 export function linuxUnitPath(env: NodeJS.ProcessEnv = process.env, home: string = os.homedir()): string {
@@ -66,7 +68,7 @@ export function linuxUnitPath(env: NodeJS.ProcessEnv = process.env, home: string
 
 export function createLinuxServiceManager(options: LinuxServiceOptions = {}): ServiceManager {
   const run = options.run ?? defaultRunner;
-  const unitPath = linuxUnitPath(options.env, options.home);
+  const unitPath = options.unitPath ?? linuxUnitPath(options.env, options.home);
   const systemctl = (...args: string[]) => run('systemctl', ['--user', ...args]);
 
   const must = async (...args: string[]): Promise<void> => {

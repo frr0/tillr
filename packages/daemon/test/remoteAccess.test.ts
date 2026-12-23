@@ -1,5 +1,4 @@
 import { describe, expect, it, vi } from 'vitest';
-import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type { DaemonConfig } from '../src/config.js';
@@ -111,6 +110,26 @@ describe('remote access enable', () => {
     await t.ctl.enable();
     expect(t.calls.find((c) => c[0] === 'systemd-run')!.join(' ')).toContain('systemctl --user restart helm-daemon.service');
     expect(t.exit).not.toHaveBeenCalled();
+  });
+});
+
+describe('remote access serialization', () => {
+  it('rejects a concurrent toggle with busy, and any toggle after a handoff', async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const t = setup({ unit: null, installUnit: async () => gate });
+    const first = t.ctl.enable();
+    await expect(t.ctl.disable()).rejects.toMatchObject({ status: 409, code: 'busy' });
+    release();
+    await first;
+    await expect(t.ctl.enable()).rejects.toMatchObject({ code: 'busy' });
+  });
+
+  it('passes -- before the detached command and the unit path to the manager', async () => {
+    const t = setup({ unit: null, installUnit: undefined });
+    await t.ctl.enable();
+    const sr = t.calls.find((c) => c[0] === 'systemd-run')!;
+    expect(sr[sr.indexOf('--') + 1]).toBe('systemctl');
   });
 });
 

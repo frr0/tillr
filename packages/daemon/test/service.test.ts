@@ -42,6 +42,18 @@ describe('linux service manager', () => {
   const mk = () => createLinuxServiceManager({ run, env: { XDG_CONFIG_HOME: dir }, home: '/nonexistent' });
   const unit = () => path.join(dir, 'systemd', 'user', 'helm-daemon.service');
 
+  it('install({start:false}) enables without --now and never starts', async () => {
+    await mk().install({ execStart: ['/usr/bin/node', 'serve'], pathEnv: '/usr/bin', start: false });
+    expect(calls).toEqual(['systemctl --user daemon-reload', 'systemctl --user enable helm-daemon.service']);
+    expect(calls.join('\n')).not.toMatch(/--now|start/);
+  });
+
+  it('honours an explicit unitPath', async () => {
+    const custom = path.join(dir, 'custom.service');
+    await createLinuxServiceManager({ run, unitPath: custom }).install({ execStart: ['/x', 'serve'], pathEnv: '/usr/bin' });
+    expect(fs.existsSync(custom)).toBe(true);
+  });
+
   it('installs, enables and starts', async () => {
     await mk().install({ execStart: ['/usr/bin/node', '/x/index.js', 'serve'], pathEnv: '/usr/bin' });
     expect(fs.readFileSync(unit(), 'utf8')).toContain('ExecStart=/usr/bin/node /x/index.js serve');

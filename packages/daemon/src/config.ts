@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { execFileSync } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
@@ -76,6 +76,17 @@ export function defaultDetectTailscaleIp(): string | null {
   } catch {
     return null;
   }
+}
+
+/** Non-blocking variant of {@link defaultDetectTailscaleIp} for request handlers. */
+export function defaultDetectTailscaleIpAsync(): Promise<string | null> {
+  return new Promise((resolve) => {
+    execFile('tailscale', ['ip', '-4'], { encoding: 'utf8', timeout: 3000 }, (err, stdout) => {
+      if (err) return resolve(null);
+      const first = String(stdout).trim().split(/\r?\n/)[0]?.trim();
+      resolve(first && /^\d+\.\d+\.\d+\.\d+$/.test(first) ? first : null);
+    });
+  });
 }
 
 /** HELM_PROJECTS_ROOT, else ~/Progetti when it exists, else the home directory. */

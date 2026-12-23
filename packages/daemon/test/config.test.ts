@@ -32,6 +32,19 @@ describe('loadOrCreateConfig', () => {
     await fs.rm(tmpDir, { recursive: true, force: true });
   });
 
+  it('loads remoteAccess only when it is a boolean', async () => {
+    const base = { host: '100.64.0.5', port: 7890, authToken: 'tok', projectsRoot: tmpDir };
+    const load = async (extra: object) => {
+      const configPath = path.join(tmpDir, `c-${Math.random()}.json`);
+      await fs.writeFile(configPath, JSON.stringify({ ...base, ...extra }));
+      return loadOrCreateConfig({ configPath, detectTailscaleIp: () => null });
+    };
+    expect((await load({ remoteAccess: false })).remoteAccess).toBe(false);
+    expect((await load({ remoteAccess: true })).remoteAccess).toBe(true);
+    expect('remoteAccess' in (await load({}))).toBe(false);
+    expect('remoteAccess' in (await load({ remoteAccess: 'no' }))).toBe(false);
+  });
+
   it('creates config with 64-char hex token and uses detected Tailscale IP', async () => {
     const configPath = path.join(tmpDir, 'config.json');
     const cfg = await loadOrCreateConfig({

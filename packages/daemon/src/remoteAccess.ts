@@ -3,7 +3,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { formatPairingUri } from '@helm/shared';
 import { resolveExecStart } from './cli.js';
-import { defaultDetectTailscaleIp, saveConfigAtomic, type DaemonConfig } from './config.js';
+import { defaultDetectTailscaleIpAsync, saveConfigAtomic, type DaemonConfig } from './config.js';
 import { createLinuxServiceManager, defaultRunner, isHelmManagedUnit, linuxUnitPath, SERVICE_NAME } from './platform/linux.js';
 import type { CommandRunner } from './platform/types.js';
 
@@ -37,7 +37,7 @@ export interface RemoteAccessResult {
   enabled: boolean;
 }
 
-export type RemoteAccessErrorCode = 'unsupported-platform' | 'tailscale-not-detected' | 'managed-externally';
+export type RemoteAccessErrorCode = 'unsupported-platform' | 'tailscale-not-detected' | 'managed-externally' | 'busy';
 
 export class RemoteAccessError extends Error {
   readonly status = 409;
@@ -58,7 +58,7 @@ export interface RemoteAccessDeps {
   configPath?: string;
   localOnly: boolean;
   platform?: NodeJS.Platform;
-  detectTailscaleIp?: () => string | null;
+  detectTailscaleIp?: () => string | null | Promise<string | null>;
   run?: CommandRunner;
   unitPath?: string;
   readUnit?: (unitPath: string) => string | null;
@@ -98,7 +98,7 @@ function readUnitFile(unitPath: string): string | null {
 export function createRemoteAccessController(deps: RemoteAccessDeps): RemoteAccessController {
   const { config } = deps;
   const platform = deps.platform ?? process.platform;
-  const detect = deps.detectTailscaleIp ?? defaultDetectTailscaleIp;
+  const detect = deps.detectTailscaleIp ?? defaultDetectTailscaleIpAsync;
   const run = deps.run ?? defaultRunner;
   const unitPath = deps.unitPath ?? linuxUnitPath();
   const readUnit = deps.readUnit ?? readUnitFile;
@@ -116,7 +116,7 @@ export function createRemoteAccessController(deps: RemoteAccessDeps): RemoteAcce
   const systemctl = (...args: string[]) => run('systemctl', ['--user', ...args]);
   /** Runs a command from a transient systemd unit, outside this process's cgroup. */
   const detached = async (cmd: string[]): Promise<void> => {
-    const r = await run('systemd-run', ['--user', `--on-active=${delay}s`, '--collect', '--quiet', ...cmd]);
+    const r = await run('systemd-run', ['--user', `--on-active=${delay}s`, '--collect', '--quiet', '--', ...cmd]);
     if (r.code !== 0) throw new Error(`systemd-run failed: ${(r.stderr || r.stdout).trim()}`);
   };
 
@@ -132,9 +132,22 @@ export function createRemoteAccessController(deps: RemoteAccessDeps): RemoteAcce
     return r.code === 0 && r.stdout.trim() === String(process.pid);
   };
 
+  // Serializes toggles: one in flight at a time, and none after a handoff has been scheduled.
+  let busy = false;
+  let handoffScheduled = false;
+  const exclusive = async <T>(fn: () => Promise<T>): Promise<T> => {
+    if (busy || handoffScheduled) throw new RemoteAccessError('busy', 'A remote access change is already in progress.');
+    busy = true;
+    try {
+      return await fn();
+    } finally {
+      busy = false;
+    }
+  };
+
   return {
     async status() {
-      const tailscaleIp = detect();
+      const tailscaleIp = await detect();
       let { state } = unitState();
       let enabled = false;
       if (state === 'inactive') {
@@ -160,9 +173,9 @@ export function createRemoteAccessController(deps: RemoteAccessDeps): RemoteAcce
       };
     },
 
-    async enable() {
+    enable: () => exclusive(async () => {
       if (!supported) throw new RemoteAccessError('unsupported-platform', 'Remote access setup is only supported on Linux.');
-      const ip = detect();
+      const ip = await detect();
       if (!ip) throw new RemoteAccessError('tailscale-not-detected', 'Tailscale is not running or has no IPv4 address on this machine.');
       if (unitState().state === 'external') {
         throw new RemoteAccessError('managed-externally', `${SERVICE_NAME} exists but was not written by Helm; it is left untouched.`);
@@ -171,7 +184,7 @@ export function createRemoteAccessController(deps: RemoteAccessDeps): RemoteAcce
       const execStart = (deps.execStart ?? resolveExecStart)();
       const pathEnv = process.env.PATH ?? '';
       if (deps.installUnit) await deps.installUnit(execStart);
-      else await createLinuxServiceManager({ run }).install({ execStart, pathEnv, start: false });
+      else await createLinuxServiceManager({ run, unitPath }).install({ execStart, pathEnv, start: false });
       config.host = ip;
       config.remoteAccess = true;
       persist();
@@ -181,10 +194,11 @@ export function createRemoteAccessController(deps: RemoteAccessDeps): RemoteAcce
         await detached(['systemctl', '--user', 'start', SERVICE_NAME]);
         scheduleExit();
       }
-      return { accepted: true, enabled: true };
-    },
+      handoffScheduled = true;
+      return { accepted: true as const, enabled: true };
+    }),
 
-    async disable() {
+    disable: () => exclusive(async () => {
       if (!supported) throw new RemoteAccessError('unsupported-platform', 'Remote access setup is only supported on Linux.');
       const { state } = unitState();
       if (state === 'external') {
@@ -200,7 +214,8 @@ export function createRemoteAccessController(deps: RemoteAccessDeps): RemoteAcce
       }
       // A manually started daemon still serves the Tailscale bind: stop it so a restart honours the flag.
       if (!isService && !deps.localOnly) scheduleExit();
-      return { accepted: true, enabled: false };
-    },
+      if (state === 'inactive' || (!isService && !deps.localOnly)) handoffScheduled = true;
+      return { accepted: true as const, enabled: false };
+    }),
   };
 }
