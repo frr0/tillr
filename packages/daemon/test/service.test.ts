@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { getServiceManager } from '../src/platform/index.js';
 import { createLinuxServiceManager, linuxUnitPath, quoteSystemdArg, renderUnit } from '../src/platform/linux.js';
+import { createDarwinServiceManager, renderPlist, xmlEscape } from '../src/platform/darwin.js';
 import type { CommandRunner } from '../src/platform/types.js';
 
 describe('renderUnit', () => {
@@ -116,7 +117,88 @@ describe('linux service manager', () => {
 
 describe('getServiceManager', () => {
   it('rejects unsupported platforms', () => {
-    expect(() => getServiceManager('darwin')).toThrow(/not supported yet/);
     expect(() => getServiceManager('win32')).toThrow(/not supported yet/);
+  });
+});
+
+describe('darwin service manager', () => {
+  let home: string;
+  let calls: string[][];
+  const plist = () => path.join(home, 'Library', 'LaunchAgents', 'dev.tillr.daemon.plist');
+  const mk = (printOut = '', printCode = 0) => {
+    const run: CommandRunner = async (cmd, args) => {
+      calls.push([cmd, ...args]);
+      if (args[0] === 'print') return { code: printCode, stdout: printOut, stderr: '' };
+      return { code: 0, stdout: '', stderr: '' };
+    };
+    return createDarwinServiceManager({ run, home, uid: 501 });
+  };
+  beforeEach(() => {
+    home = fs.mkdtempSync(path.join(os.tmpdir(), 'tillr-darwin-'));
+    calls = [];
+  });
+  afterEach(() => fs.rmSync(home, { recursive: true, force: true }));
+
+  it('renders and escapes the plist', () => {
+    const x = renderPlist({ execStart: ['/opt/a&b/node', '<x>', 'serve'], pathEnv: '/usr/bin:/a"b' }, '/Users/u');
+    expect(x).toContain('<string>/opt/a&amp;b/node</string>');
+    expect(x).toContain('<string>&lt;x&gt;</string>');
+    expect(x).toContain('<key>PATH</key>\n    <string>/usr/bin:/a&quot;b</string>');
+    expect(x).toContain('<key>RunAtLoad</key>\n  <true/>');
+    expect(x).toContain('<key>KeepAlive</key>\n  <true/>');
+    expect(x).toContain('<string>/Users/u/Library/Logs/tillr/daemon.log</string>');
+    expect(() => xmlEscape('a\u0000b')).toThrow(/control/);
+  });
+  it('installs with the expected launchctl sequence', async () => {
+    const out = await mk().install({ execStart: ['/n', 'serve'], pathEnv: '/bin' });
+    expect(fs.readFileSync(plist(), 'utf8')).toContain('<string>dev.tillr.daemon</string>');
+    expect(calls).toEqual([
+      ['launchctl', 'bootout', 'gui/501/dev.tillr.daemon'],
+      ['launchctl', 'enable', 'gui/501/dev.tillr.daemon'],
+      ['launchctl', 'bootstrap', 'gui/501', plist()],
+    ]);
+    expect(out.join('\n')).toContain('Enabled and started');
+  });
+  it('only enables when start is false', async () => {
+    await mk().install({ execStart: ['/n', 'serve'], pathEnv: '', start: false });
+    expect(calls).toEqual([['launchctl', 'enable', 'gui/501/dev.tillr.daemon']]);
+  });
+  it('uninstalls', async () => {
+    const sm = mk();
+    await sm.install({ execStart: ['/n', 'serve'], pathEnv: '' });
+    calls = [];
+    expect((await sm.uninstall())[0]).toContain('Removed');
+    expect(fs.existsSync(plist())).toBe(false);
+    expect(calls).toEqual([['launchctl', 'bootout', 'gui/501/dev.tillr.daemon']]);
+    expect((await sm.uninstall())[0]).toContain('was not installed');
+  });
+  it('parses status', async () => {
+    const running = await mk('\tstate = running\n\tpid = 4242\n').status();
+    expect(running.join('\n')).toContain('Loaded:    yes');
+    expect(running.join('\n')).toContain('Active:    active (pid 4242)');
+    const gone = (await mk('', 113).status()).join('\n');
+    expect(gone).toContain('Installed: no');
+    expect(gone).toContain('Loaded:    no');
+    expect(gone).toContain('Active:    inactive');
+  });
+  it('reports an existing plist when overwriting', async () => {
+    const sm = mk();
+    await sm.install({ execStart: ['/old/node', 'serve'], pathEnv: '' });
+    const out = (await sm.install({ execStart: ['/new/node', 'serve'], pathEnv: '' })).join('\n');
+    expect(out).toContain('Overwriting existing plist');
+    expect(out).toContain('/old/node');
+    expect(fs.readFileSync(plist(), 'utf8')).toContain('/new/node');
+  });
+  it('parses multi-word states', async () => {
+    const out = (await mk('\tstate = not running\n').status()).join('\n');
+    expect(out).toContain('Active:    not running');
+    expect(out).not.toContain('pid');
+  });
+  it('fails install when bootstrap fails', async () => {
+    const bad = createDarwinServiceManager({ run: async () => ({ code: 5, stdout: '', stderr: 'boom' }), home, uid: 501 });
+    await expect(bad.install({ execStart: ['/n', 'serve'], pathEnv: '' })).rejects.toThrow(/boom/);
+  });
+  it('is wired for darwin', () => {
+    expect(() => getServiceManager('darwin', { home })).not.toThrow();
   });
 });

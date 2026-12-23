@@ -1,9 +1,10 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { execFile } from 'node:child_process';
+import { defaultRunner } from './runner.js';
 import type { CommandRunner, InstallOptions, ServiceManager } from './types.js';
 
+export { defaultRunner };
 export const SERVICE_NAME = 'tillr-daemon.service';
 /** First line of every unit tillr writes; used to tell it apart from hand-written units. */
 export const UNIT_MARKER = '# Managed by tillr-daemon';
@@ -26,14 +27,6 @@ export function isTillrManagedUnit(content: string): boolean {
 export function serviceNameForUnitPath(unitPath: string): string {
   return path.basename(unitPath) === LEGACY_SERVICE_NAME ? LEGACY_SERVICE_NAME : SERVICE_NAME;
 }
-
-export const defaultRunner: CommandRunner = (cmd, args) =>
-  new Promise((resolve) => {
-    execFile(cmd, args, { encoding: 'utf8' }, (err, stdout, stderr) => {
-      const code = err ? (typeof (err as NodeJS.ErrnoException).code === 'number' ? ((err as unknown as { code: number }).code) : 1) : 0;
-      resolve({ code, stdout: String(stdout ?? ''), stderr: String(stderr ?? err?.message ?? '') });
-    });
-  });
 
 /** Quotes one systemd word (ExecStart argument or Environment assignment). */
 export function quoteSystemdArg(arg: string): string {
