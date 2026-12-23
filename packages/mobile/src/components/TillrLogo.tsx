@@ -13,7 +13,8 @@ export function TillrMark({ className = 'w-8 h-8' }: { className?: string }) {
 
 /**
  * Wordmark (accessible name "tillr"): the monogram stands in for the leading "t",
- * followed by "illr". Sized in em so it scales with the surrounding font-size.
+ * followed by a dotless "ıllr" that tucks under the crossbar (negative margin
+ * cancels the crossbar overhang). Sized in em so it scales with the font-size.
  */
 export function TillrWordmark({ className = '' }: { className?: string }) {
   return (
@@ -22,8 +23,8 @@ export function TillrWordmark({ className = '' }: { className?: string }) {
       aria-label="tillr"
       className={`inline-flex items-baseline font-semibold tracking-tight text-zinc-400 ${className}`}
     >
-      <TillrMark className="inline-block h-[0.72em] w-auto shrink-0 mr-[0.04em]" />
-      <span aria-hidden="true">illr</span>
+      <TillrMark className="inline-block h-[0.72em] w-auto shrink-0 mr-[-0.16em]" />
+      <span aria-hidden="true">ıllr</span>
     </span>
   );
 }

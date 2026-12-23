@@ -51,7 +51,7 @@ describe('TillrWordmark', () => {
     render(<TillrWordmark />);
     expect(screen.getByRole('img', { name: 'tillr' })).toBeInTheDocument();
     expect(screen.queryByText('tillr')).not.toBeInTheDocument();
-    expect(screen.getByText('illr')).toBeInTheDocument();
+    expect(screen.getByText('ıllr')).toBeInTheDocument();
   });
 });
 
