@@ -2525,8 +2525,44 @@ impl HelmApp {
         self.conversations.clear();
         self.quota = None;
         self.system = None;
-        self.remote.status = None;
-        self.remote.error = None;
+        // Reset every in-flight guard and daemon-scoped cache: completions of the old
+        // connection are discarded with its channels, so a guard left set would stay stuck.
+        self.remote = Default::default();
+        self.right_sidebar = Default::default();
+        self.queued_by_conv.clear();
+        self.stream_reconnecting = false;
+        self.general_dir = None;
+        self.unread_notifications.clear();
+        self.delegation_cancel_pending = None;
+        self.delegation_cancel_error = None;
+        self.native_config = None;
+        self.native_config_loading = false;
+        self.native_config_error = None;
+        self.native_config_req_id = self.native_config_req_id.wrapping_add(1);
+        self.handoff_suggestion = None;
+        self.handoff_busy = None;
+        self.handoff_target = None;
+        self.handoff_continued = None;
+        self.handoff_error = None;
+        self.handoff_config = None;
+        self.handoff_config_loading = false;
+        self.handoff_config_error = None;
+        self.extensions_loading_agy = false;
+        self.extensions_loading_claude = false;
+        self.extensions_loading_opencode = false;
+        self.extensions_loading_codex = false;
+        self.extensions_loading_native = false;
+        self.extensions_toggling_id = None;
+        self.extensions_error_agy = None;
+        self.extensions_error_claude = None;
+        self.extensions_error_opencode = None;
+        self.extensions_error_codex = None;
+        self.extensions_error_native = None;
+        self.agy_extensions = None;
+        self.claude_extensions = None;
+        self.opencode_extensions = None;
+        self.codex_extensions = None;
+        self.native_extensions = None;
         self.daemon_online = false;
         self.daemon_version = None;
         self.projects_root = cfg.projects_root.clone();
@@ -9547,7 +9583,15 @@ mod tests {
             auth_token: "t".into(),
             projects_root: None,
         };
+        app.remote.toggling = true;
+        app.handoff_busy = Some("s".into());
+        app.extensions_toggling_id = Some("e".into());
+        app.right_sidebar.testing_connection = true;
         app.swap_client(&cfg, crate::connection::ClientSettings::default());
+        assert!(!app.remote.toggling);
+        assert!(app.handoff_busy.is_none());
+        assert!(app.extensions_toggling_id.is_none());
+        assert!(!app.right_sidebar.testing_connection);
         assert!(old_tx.send(AppAction::ProjectsLoaded(Ok(vec![]))).is_err());
         assert!(old_tx.is_closed());
         app.poll_channels();

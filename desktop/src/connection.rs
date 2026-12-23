@@ -63,23 +63,28 @@ impl ClientSettings {
         settings_path().map_or_else(Self::default, |p| Self::load_from(&p))
     }
 
-    /// Writes the file with 0600 permissions, also when it already existed.
+    /// Atomically writes the file (0600 temp file, then rename).
     pub fn save_to(&self, path: &Path) -> Result<()> {
         use std::io::Write;
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
         }
+        let tmp = path.with_extension("json.tmp");
         let mut opts = std::fs::OpenOptions::new();
         opts.write(true).create(true).truncate(true);
         #[cfg(unix)]
         std::os::unix::fs::OpenOptionsExt::mode(&mut opts, 0o600);
-        let mut file = opts.open(path)?;
+        let mut file = opts.open(&tmp)?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
             file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
         }
         file.write_all(serde_json::to_string_pretty(self)?.as_bytes())?;
+        file.sync_all()?;
+        std::fs::rename(&tmp, path).inspect_err(|_| {
+            let _ = std::fs::remove_file(&tmp);
+        })?;
         Ok(())
     }
 
@@ -123,10 +128,11 @@ pub struct Target {
 /// Parses `helm://host[:port]?token=...` (or legacy `shellgui://`, default port 7890) or a plain http(s) URL.
 pub fn parse_target(input: &str) -> Result<Target> {
     let s = input.trim();
-    let paired = ["helm://", "shellgui://"]
-        .iter()
-        .find_map(|p| s.strip_prefix(p));
-    if let Some(rest) = paired {
+    let (scheme, rest) = s
+        .split_once("://")
+        .map(|(sc, r)| (sc.to_ascii_lowercase(), r))
+        .unwrap_or_default();
+    if matches!(scheme.as_str(), "helm" | "shellgui") {
         let u = url::Url::parse(&format!("http://{rest}"))
             .map_err(|_| anyhow!("Invalid pairing URI"))?;
         let host = u
@@ -146,19 +152,30 @@ pub fn parse_target(input: &str) -> Result<Target> {
         });
     }
     match url::Url::parse(s) {
-        Ok(u) if matches!(u.scheme(), "http" | "https") && u.host_str().is_some() => Ok(Target {
-            url: s.trim_end_matches('/').to_string(),
-            token: None,
-        }),
+        Ok(mut u) if matches!(u.scheme(), "http" | "https") && u.host_str().is_some() => {
+            u.set_query(None);
+            u.set_fragment(None);
+            Ok(Target {
+                url: u.as_str().trim_end_matches('/').to_string(),
+                token: None,
+            })
+        }
         _ => bail!("Expected a helm:// pairing URI or an http(s) URL"),
     }
 }
 
 pub fn is_loopback_url(base_url: &str) -> bool {
-    url::Url::parse(base_url)
+    use url::Host;
+    match url::Url::parse(base_url)
         .ok()
-        .and_then(|u| u.host_str().map(str::to_string))
-        .is_some_and(|h| matches!(h.as_str(), "localhost" | "127.0.0.1" | "[::1]"))
+        .as_ref()
+        .and_then(|u| u.host())
+    {
+        Some(Host::Domain(d)) => d.eq_ignore_ascii_case("localhost"),
+        Some(Host::Ipv4(ip)) => ip.is_loopback(),
+        Some(Host::Ipv6(ip)) => ip.is_loopback(),
+        None => false,
+    }
 }
 
 /// `Ok(version)` or the user-facing failure text.
@@ -172,16 +189,17 @@ pub async fn test_connection(url: &str, token: &str) -> Result<String, String> {
     match tokio::time::timeout(Duration::from_secs(5), client.health()).await {
         Err(_) => Err("Unreachable: timed out".to_string()),
         Ok(Ok(h)) => Ok(h.version),
-        Ok(Err(e)) => {
-            let msg = e.to_string();
-            Err(if msg.starts_with("HTTP 401") {
-                "Auth failed (401)".to_string()
-            } else if msg.starts_with("HTTP 429") {
-                "Rate limited".to_string()
-            } else {
-                format!("Unreachable: {msg}")
-            })
-        }
+        Ok(Err(e)) => Err(map_health_error(&e.to_string())),
+    }
+}
+
+fn map_health_error(msg: &str) -> String {
+    if msg.starts_with("HTTP 401") {
+        "Auth failed (401)".to_string()
+    } else if msg.starts_with("HTTP 429") {
+        "Rate limited".to_string()
+    } else {
+        format!("Unreachable: {msg}")
     }
 }
 
@@ -258,14 +276,19 @@ impl HelmApp {
         self.rt.spawn(async move {
             let result: Result<(AppConfig, ClientSettings), String> = async {
                 if remote {
-                    if url.is_empty() || token.is_empty() {
+                    if url.is_empty() {
                         return Err("URL and token are required".to_string());
                     }
-                    parse_target(&url).map_err(|e| e.to_string())?;
+                    let target = parse_target(&url).map_err(|e| e.to_string())?;
+                    let url = target.url;
+                    let token = target.token.unwrap_or(token);
                     test_connection(&url, &token).await?;
                     settings.mode = Mode::Remote;
                     settings.remote_url = url.clone();
                     settings.remote_token = token.clone();
+                    if token.is_empty() {
+                        return Err("URL and token are required".to_string());
+                    }
                     let cfg = AppConfig {
                         base_url: url,
                         auth_token: token,
@@ -480,7 +503,35 @@ mod tests {
     }
 
     #[test]
+    fn target_edge_cases() {
+        let t = parse_target("HELM://h?token=x").unwrap();
+        assert_eq!(t.url, "http://h:7890");
+        let t = parse_target("http://host:7890?a=b#frag").unwrap();
+        assert_eq!(t.url, "http://host:7890");
+    }
+
+    #[test]
+    fn health_errors_map_to_messages() {
+        assert_eq!(map_health_error("HTTP 401: nope"), "Auth failed (401)");
+        assert_eq!(map_health_error("HTTP 429: slow"), "Rate limited");
+        assert!(map_health_error("connection refused").starts_with("Unreachable: "));
+    }
+
+    #[test]
+    fn stale_results_are_ignored() {
+        let mut c = ConnectionUi::new(ClientSettings::default(), Source::Local);
+        c.req_id = 2;
+        c.busy = true;
+        c.finish(1, true, "old".into());
+        assert!(c.busy && c.result.is_none());
+        c.finish(2, false, "new".into());
+        assert!(!c.busy && c.result == Some((false, "new".into())));
+    }
+
+    #[test]
     fn loopback_detection() {
+        assert!(is_loopback_url("http://127.0.0.5:7890"));
+        assert!(is_loopback_url("http://[::1]:7890"));
         assert!(is_loopback_url("http://127.0.0.1:7890"));
         assert!(!is_loopback_url("http://100.1.2.3:7890"));
     }
