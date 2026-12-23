@@ -8686,6 +8686,156 @@ fn draw_handoff_settings_card(app: &mut HelmApp, ui: &mut Ui) {
     }
 }
 
+fn draw_remote_access_card(ui: &mut Ui, app: &mut HelmApp) {
+    use crate::remote_access as ra;
+    let mut toggle_to: Option<bool> = None;
+    let mut copy: Option<(String, &'static str)> = None;
+    let mut retry = false;
+    let status = app.remote.status.clone();
+    let busy = app.remote.toggling;
+    let qr_tex = status
+        .as_ref()
+        .filter(|s| ra::pairing_visible(s))
+        .and_then(|s| {
+            let key = format!("remote-qr:{}", s.pairing_uri.as_deref().unwrap_or(""));
+            let png = s.qr_png.clone();
+            let ctx = ui.ctx().clone();
+            app.get_or_load_image_texture(&ctx, &key, || {
+                png.and_then(|b| crate::state::decode_base64_bytes(&b))
+            })
+        });
+    egui::Frame::new()
+        .fill(theme::BG_SURFACE)
+        .stroke(Stroke::new(1.0_f32, theme::BORDER))
+        .corner_radius(CornerRadius::same(12))
+        .inner_margin(Margin::same(12))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(
+                RichText::new("Remote access / Android app")
+                    .size(13.0)
+                    .strong()
+                    .color(theme::TEXT_PRIMARY),
+            );
+            ui.add_space(8.0);
+            let Some(st) = status.as_ref() else {
+                let msg = if app.remote.loading {
+                    "Loading..."
+                } else {
+                    "Status unavailable."
+                };
+                ui.label(RichText::new(msg).size(11.0).color(theme::TEXT_MUTED));
+                if !app.remote.loading && !busy && ui.small_button("Retry").clicked() {
+                    retry = true;
+                }
+                if let Some(err) = &app.remote.error {
+                    ui.label(RichText::new(err).size(11.0).color(theme::RED));
+                }
+                return;
+            };
+            let reason = ra::disabled_reason(st);
+            ui.horizontal_top(|ui| {
+                let tip = reason.unwrap_or(if st.enabled {
+                    "Turn remote access off"
+                } else {
+                    "Turn remote access on"
+                });
+                let resp = ui
+                    .add_enabled_ui(reason.is_none() && !busy, |ui| {
+                        draw_toggle_switch(ui, st.enabled, tip)
+                    })
+                    .inner;
+                if resp.clicked() {
+                    toggle_to = Some(!st.enabled);
+                }
+                ui.vertical(|ui| {
+                    ui.label(
+                        RichText::new(ra::summary_text(st))
+                            .size(11.5)
+                            .color(theme::TEXT_BODY),
+                    );
+                    if busy {
+                        ui.label(
+                            RichText::new("Applying — waiting for the daemon to restart...")
+                                .size(11.0)
+                                .color(theme::TEXT_MUTED),
+                        );
+                    }
+                });
+            });
+            if ra::pairing_visible(st) {
+                ui.add_space(8.0);
+                ui.horizontal_top(|ui| {
+                    if let Some(tex) = &qr_tex {
+                        ui.add(
+                            egui::Image::new(tex)
+                                .fit_to_exact_size(vec2(150.0, 150.0))
+                                .texture_options(egui::TextureOptions::NEAREST),
+                        );
+                    }
+                    ui.vertical(|ui| {
+                        ui.label(
+                            RichText::new("Scan with the Helm app to pair")
+                                .size(11.5)
+                                .color(theme::TEXT_BODY),
+                        );
+                        if let Some(uri) = &st.pairing_uri {
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(uri)
+                                        .size(10.5)
+                                        .monospace()
+                                        .color(theme::TEXT_MUTED),
+                                )
+                                .truncate(),
+                            );
+                            if ui.small_button("Copy").clicked() {
+                                copy = Some((uri.clone(), "pairing link"));
+                            }
+                        }
+                    });
+                });
+            }
+            match ra::apk_line(st) {
+                Some(Ok(url)) => {
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(format!("APK: {url}"))
+                                    .size(10.5)
+                                    .monospace()
+                                    .color(theme::TEXT_MUTED),
+                            )
+                            .truncate(),
+                        );
+                        if ui.small_button("Copy").clicked() {
+                            copy = Some((url.clone(), "APK link"));
+                        }
+                    });
+                }
+                Some(Err(msg)) => {
+                    ui.add_space(6.0);
+                    ui.label(RichText::new(msg).size(10.5).color(theme::TEXT_MUTED));
+                }
+                None => {}
+            }
+            if let Some(err) = &app.remote.error {
+                ui.add_space(6.0);
+                ui.label(RichText::new(err).size(11.0).color(theme::RED));
+            }
+        });
+    if let Some((text, label)) = copy {
+        app.copy_text(&text, label);
+    }
+    if let Some(on) = toggle_to {
+        app.toggle_remote_access(on);
+    }
+    if retry {
+        app.fetch_remote_access();
+    }
+}
+
 fn draw_toggle_switch(ui: &mut Ui, on: bool, tooltip: &str) -> egui::Response {
     let desired = vec2(32.0, 18.0);
     let (rect, resp) = ui.allocate_exact_size(desired, Sense::click());
@@ -12206,6 +12356,8 @@ fn draw_right_sidebar(app: &mut HelmApp, ui: &mut Ui) {
                                 do_test_conn = true;
                             }
                         });
+                    ui.add_space(10.0);
+                    draw_remote_access_card(ui, app);
                 }
                 Some(SettingsSection::Notifications) => {
                     // 3. Notifications card (matching APK SetupScreen Notifications card)

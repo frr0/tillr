@@ -764,6 +764,8 @@ pub enum AppAction {
         session_id: String,
         result: Result<(), String>,
     },
+    RemoteAccessLoaded(Result<crate::remote_access::RemoteAccessStatus, String>),
+    RemoteAccessToggled(Result<crate::remote_access::RemoteAccessStatus, String>),
     HandoffConfigLoaded(Result<HandoffConfigInfo, String>),
     HandoffConfigSaved(Result<HandoffConfigInfo, String>),
     MessageSent(Result<(), String>),
@@ -1015,6 +1017,8 @@ pub struct HelmApp {
     pub window_focused: bool,
     pub image_textures: HashMap<String, Option<egui::TextureHandle>>,
     pub rewind: crate::rewind::RewindState,
+    pub remote: crate::remote_access::RemoteAccessUi,
+    pub autostart: Option<crate::remote_access::AutostartParams>,
 }
 
 impl HelmApp {
@@ -1144,6 +1148,8 @@ impl HelmApp {
             window_focused: true,
             image_textures: HashMap::new(),
             rewind: crate::rewind::RewindState::default(),
+            remote: crate::remote_access::RemoteAccessUi::default(),
+            autostart: None,
         }
     }
 
@@ -1618,7 +1624,10 @@ impl HelmApp {
             SettingsSection::App => {
                 self.fetch_handoff_config();
             }
-            SettingsSection::Connection | SettingsSection::Notifications => {}
+            SettingsSection::Connection => {
+                self.fetch_remote_access();
+            }
+            SettingsSection::Notifications => {}
         }
     }
 
@@ -3797,6 +3806,36 @@ impl HelmApp {
         self.status_text = format!("Handoff note saved to {note_path}");
     }
 
+    pub fn fetch_remote_access(&mut self) {
+        if self.remote.loading || self.remote.toggling {
+            return;
+        }
+        self.remote.loading = true;
+        let client = self.client.clone();
+        let tx = self.action_tx.clone();
+        let repaint = self.repaint_ctx.clone();
+        self.rt.spawn(async move {
+            let res = client.get_remote_access().await.map_err(|e| e.to_string());
+            Self::send_action(&tx, &repaint, AppAction::RemoteAccessLoaded(res));
+        });
+    }
+
+    pub fn toggle_remote_access(&mut self, enabled: bool) {
+        if self.remote.toggling {
+            return;
+        }
+        self.remote.toggling = true;
+        self.remote.error = None;
+        let client = self.client.clone();
+        let autostart = self.autostart.clone();
+        let tx = self.action_tx.clone();
+        let repaint = self.repaint_ctx.clone();
+        self.rt.spawn(async move {
+            let res = crate::remote_access::toggle_flow(client, enabled, autostart).await;
+            Self::send_action(&tx, &repaint, AppAction::RemoteAccessToggled(res));
+        });
+    }
+
     pub fn fetch_handoff_config(&mut self) {
         if self.handoff_config_loading {
             return;
@@ -4160,6 +4199,30 @@ impl HelmApp {
                     self.handoff_target = None;
                     self.handoff_error = Some((session_id.clone(), err.clone()));
                     self.status_text = format!("Handoff failed: {err}");
+                }
+            }
+            AppAction::RemoteAccessLoaded(result) => {
+                self.remote.loading = false;
+                match result {
+                    Ok(st) => {
+                        self.remote.status = Some(st);
+                        self.remote.error = None;
+                    }
+                    Err(err) => self.remote.error = Some(err),
+                }
+            }
+            AppAction::RemoteAccessToggled(result) => {
+                self.remote.toggling = false;
+                match result {
+                    Ok(st) => {
+                        self.remote.status = Some(st);
+                        self.remote.error = None;
+                        self.fetch_health();
+                    }
+                    Err(err) => {
+                        self.remote.error = Some(err);
+                        self.fetch_remote_access();
+                    }
                 }
             }
             AppAction::HandoffConfigLoaded(result) => {
