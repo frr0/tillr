@@ -51,7 +51,7 @@ export class AgyAdapter implements AgentAdapter {
   }
 
   spawn(opts: SpawnOptions): AgentProcess {
-    if (opts.helmMcp) {
+    if (opts.tillrMcp) {
       // ACP is the only supported per-session MCP injection path; --print stays unchanged otherwise.
       // `agy acp --help` exposes sandbox and permission flags, but no model/effort flags. Slash-command
       // disabling is also unavailable in ACP, so model and effort are set through ACP session options.

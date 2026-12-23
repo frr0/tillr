@@ -230,7 +230,7 @@ export const QUICK_COMMANDS: Record<AgentType, QuickCommand[]> = {
 };
 
 /** tillr actions a slash command can trigger (mirrors tui/src/commands.rs, minus /quit). */
-export type HelmAction =
+export type TillrAction =
   | 'model'
   | 'sub'
   | 'handoff'
@@ -248,7 +248,7 @@ export type HelmAction =
   | 'resume'
   | 'rewind';
 
-export const HELM_COMMANDS: readonly { name: HelmAction; description: string }[] = [
+export const TILLR_COMMANDS: readonly { name: TillrAction; description: string }[] = [
   { name: 'model', description: 'Change model' },
   { name: 'sub', description: 'Change subscription (new chats only)' },
   { name: 'handoff', description: 'Switch subscription, carrying context over' },
@@ -268,7 +268,7 @@ export const HELM_COMMANDS: readonly { name: HelmAction; description: string }[]
 ];
 
 export type SlashEntry =
-  | { kind: 'helm'; id: string; label: string; description: string; action: HelmAction }
+  | { kind: 'helm'; id: string; label: string; description: string; action: TillrAction }
   | {
       kind: 'agent';
       id: string;
@@ -310,10 +310,10 @@ function ranked<T>(items: [number, T][]): T[] {
 export function filterSlashCommands(
   agent: AgentType,
   query: string,
-  available: readonly HelmAction[],
+  available: readonly TillrAction[],
 ): SlashEntry[] {
   const scored: [number, SlashEntry][] = [];
-  for (const c of HELM_COMMANDS) {
+  for (const c of TILLR_COMMANDS) {
     if (!available.includes(c.name)) continue;
     const r = matchRank(c.name, query);
     if (r !== null) {
@@ -321,7 +321,7 @@ export function filterSlashCommands(
     }
   }
   for (const c of QUICK_COMMANDS[agent]) {
-    if (HELM_COMMANDS.some((h) => h.name === c.id)) continue;
+    if (TILLR_COMMANDS.some((h) => h.name === c.id)) continue;
     const r = matchRank(c.id, query);
     if (r !== null) {
       scored.push([r, { kind: 'agent', id: c.id, label: c.label, description: c.description, command: c.command, mode: c.mode }]);

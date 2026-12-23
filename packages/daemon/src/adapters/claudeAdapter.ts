@@ -4,7 +4,7 @@ import {
   CLAUDE_AI_CONNECTORS_ID,
   writeSessionMcpOverride,
 } from '../extensions.js';
-import { helmMcpConfigPath, writeHelmMcpConfig } from '../helmMcp/config.js';
+import { tillrMcpConfigPath, writeTillrMcpConfig } from '../tillrMcp/config.js';
 import { spawnStreamJsonProcess } from './streamJsonProcess.js';
 import type { AgentAdapter, AgentProcess, SpawnOptions } from './types.js';
 
@@ -27,7 +27,7 @@ export class ClaudeAdapter implements AgentAdapter {
           ? 'acceptEdits'
           : 'default';
     // Managed servers ride in the helm config file, so they need a helm registration and no safe mode.
-    const managed = opts.helmMcp && !opts.safeMode ? opts.managedMcp : undefined;
+    const managed = opts.tillrMcp && !opts.safeMode ? opts.managedMcp : undefined;
     if (opts.managedMcp && !managed) {
       console.warn('[tillr] tillr-managed MCP servers skipped for claude: no helm MCP session or safe mode is on');
     }
@@ -59,14 +59,14 @@ export class ClaudeAdapter implements AgentAdapter {
     }
     if (opts.safeMode) {
       args.push('--safe-mode');
-      if (opts.helmMcp?.hookUrl) {
-        args.push('--settings', buildClaudeHooksOnlySettings(opts.helmMcp.hookUrl));
+      if (opts.tillrMcp?.hookUrl) {
+        args.push('--settings', buildClaudeHooksOnlySettings(opts.tillrMcp.hookUrl));
       }
     } else {
       if (opts.disableSkills) {
         args.push('--disable-slash-commands');
       }
-      args.push('--settings', buildClaudeSessionSettings(opts.enabledMcps, undefined, opts.helmMcp?.hookUrl));
+      args.push('--settings', buildClaudeSessionSettings(opts.enabledMcps, undefined, opts.tillrMcp?.hookUrl));
       if (managed) {
         // Replace mode: the user's MCP config is ignored; managed servers live in the helm config file.
         args.push('--strict-mcp-config');
@@ -80,9 +80,9 @@ export class ClaudeAdapter implements AgentAdapter {
         }
       }
     }
-    if (opts.helmMcp) {
+    if (opts.tillrMcp) {
       // Injected regardless of safeMode/enabledMcps; keep Claude on tillr's approval tool.
-      args.push('--mcp-config', helmMcpConfigPath(opts.helmMcp.sessionId));
+      args.push('--mcp-config', tillrMcpConfigPath(opts.tillrMcp.sessionId));
       args.push('--allowedTools', 'mcp__tillr');
       // autoAllow is enforced by the tillr policy via mcp__tillr__approve, so tillr deny rules still win.
       args.push('--permission-prompt-tool', 'mcp__tillr__approve');
@@ -91,8 +91,8 @@ export class ClaudeAdapter implements AgentAdapter {
   }
 
   spawn(opts: SpawnOptions): AgentProcess {
-    if (opts.helmMcp) {
-      writeHelmMcpConfig(opts.helmMcp.sessionId, opts.helmMcp.url, opts.helmMcp.token, !opts.safeMode ? opts.managedMcp : undefined);
+    if (opts.tillrMcp) {
+      writeTillrMcpConfig(opts.tillrMcp.sessionId, opts.tillrMcp.url, opts.tillrMcp.token, !opts.safeMode ? opts.managedMcp : undefined);
     }
     return spawnStreamJsonProcess(
       opts.binary ?? 'claude',
@@ -101,7 +101,7 @@ export class ClaudeAdapter implements AgentAdapter {
       'claude',
       () => ({
         ...this.getEnv(),
-        ...(opts.helmMcp ? { TILLR_HOOK_TOKEN: opts.helmMcp.token } : {}),
+        ...(opts.tillrMcp ? { TILLR_HOOK_TOKEN: opts.tillrMcp.token } : {}),
       }),
     );
   }

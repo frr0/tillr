@@ -1,7 +1,7 @@
 import { describe, it, expect, vi } from 'vitest';
 import { act, render, screen, fireEvent, within } from '@testing-library/react';
 import type { AgentType, EffortLevel } from '@tillr/shared';
-import type { HelmClient } from '../src/api/client';
+import type { TillrClient } from '../src/api/client';
 import { ChatSettingsBar } from '../src/components/ChatSettingsBar';
 
 function setup(
@@ -35,7 +35,7 @@ function setup(
   let seq = 0;
   const ui = (sheet?: 'models' | 'options', isDisabled = disabled) => (
     <ChatSettingsBar
-      client={{ listModels, getExtensions, toggleExtension, updateSession } as unknown as HelmClient}
+      client={{ listModels, getExtensions, toggleExtension, updateSession } as unknown as TillrClient}
       sessionId="s1"
       agent={agent}
       initialChrome={false}
@@ -158,7 +158,7 @@ describe('ChatSettingsBar', () => {
     // Turn starts running while Options sheet is open -> controls lock, Close still works
     rerender(
       <ChatSettingsBar
-        client={{ listModels, getExtensions, toggleExtension, updateSession } as unknown as HelmClient}
+        client={{ listModels, getExtensions, toggleExtension, updateSession } as unknown as TillrClient}
         sessionId="s1"
         agent="agy"
         initialChrome={false}

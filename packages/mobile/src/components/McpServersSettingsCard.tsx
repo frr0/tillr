@@ -8,7 +8,7 @@ import {
 } from '@tillr/shared';
 import { Plus, X } from 'lucide-react';
 import { AGENT_META } from '../agents';
-import { HelmClient, type ConnectionConfig } from '../api/client';
+import { TillrClient, type ConnectionConfig } from '../api/client';
 import {
   applyDelete,
   applyUpsert,
@@ -229,9 +229,9 @@ export function McpServersSettingsCard({ config, onCountChange }: McpServersSett
         genRef.current += 1;
       };
     }
-    let client: HelmClient;
+    let client: TillrClient;
     try {
-      client = new HelmClient(config);
+      client = new TillrClient(config);
     } catch {
       return () => {
         genRef.current += 1;
@@ -261,7 +261,7 @@ export function McpServersSettingsCard({ config, onCountChange }: McpServersSett
     setSaving(true);
     setFormError(null);
     try {
-      const res = await new HelmClient(config).setMcpServers(next);
+      const res = await new TillrClient(config).setMcpServers(next);
       if (genRef.current !== gen) return;
       accept(res);
       onDone();

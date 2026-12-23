@@ -4,7 +4,7 @@ import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { ClaudeAdapter } from '../src/adapters/claudeAdapter.js';
 import { AgyAdapter } from '../src/adapters/agyAdapter.js';
-import { removeHelmMcpConfig, writeHelmMcpConfig } from '../src/helmMcp/config.js';
+import { removeTillrMcpConfig, writeTillrMcpConfig } from '../src/tillrMcp/config.js';
 import {
   autoAllowRules,
   REDACTED,
@@ -27,7 +27,7 @@ const config: ManagedMcpConfig = {
   },
   engines: { agy: { extra: { type: 'stdio', command: 'extra' } } },
 };
-const helmMcp = { sessionId: 'sess-mm', url: 'http://127.0.0.1:1/mcp', token: 'abc' };
+const tillrMcp = { sessionId: 'sess-mm', url: 'http://127.0.0.1:1/mcp', token: 'abc' };
 
 describe('resolveManagedMcp', () => {
   it('merges common with per-engine overrides and filters by enabledMcps', () => {
@@ -102,11 +102,11 @@ describe('moving a server between scopes', () => {
 describe('claude replace mode', () => {
   it('is unchanged without managed servers', () => {
     const adapter = new ClaudeAdapter();
-    expect(adapter.buildArgs({ cwd: '/x', helmMcp })).toEqual(adapter.buildArgs({ cwd: '/x', helmMcp, managedMcp: undefined }));
+    expect(adapter.buildArgs({ cwd: '/x', tillrMcp })).toEqual(adapter.buildArgs({ cwd: '/x', tillrMcp, managedMcp: undefined }));
   });
   it('adds strict-mcp-config and allowed tools, ignoring the user override', () => {
     const managedMcp = resolveManagedMcp(config, 'claude');
-    const args = new ClaudeAdapter().buildArgs({ cwd: '/x', helmMcp, managedMcp, enabledMcps: ['playwright'] });
+    const args = new ClaudeAdapter().buildArgs({ cwd: '/x', tillrMcp, managedMcp, enabledMcps: ['playwright'] });
     expect(args).toContain('--strict-mcp-config');
     expect(args.filter((a) => a === '--mcp-config')).toHaveLength(1);
     const i = args.indexOf('--allowedTools');
@@ -114,11 +114,11 @@ describe('claude replace mode', () => {
     expect(args).not.toContain('mcp__playwright__*');
   });
   it('stays strict when the per-chat filter leaves nothing', () => {
-    const args = new ClaudeAdapter().buildArgs({ cwd: '/x', helmMcp, managedMcp: {} });
+    const args = new ClaudeAdapter().buildArgs({ cwd: '/x', tillrMcp, managedMcp: {} });
     expect(args).toContain('--strict-mcp-config');
   });
   it('writes managed servers into the 0600 helm config and removes it', () => {
-    const file = writeHelmMcpConfig('sess-mm', helmMcp.url, helmMcp.token, resolveManagedMcp(config, 'claude'));
+    const file = writeTillrMcpConfig('sess-mm', tillrMcp.url, tillrMcp.token, resolveManagedMcp(config, 'claude'));
     try {
       const body = JSON.parse(fs.readFileSync(file, 'utf8'));
       expect(Object.keys(body.mcpServers)).toEqual(['playwright', 'docs', 'tillr']);
@@ -126,14 +126,14 @@ describe('claude replace mode', () => {
       expect(body.mcpServers.docs.headers.Authorization).toBe('Bearer x');
       expect(fs.statSync(file).mode & 0o777).toBe(0o600);
     } finally {
-      removeHelmMcpConfig('sess-mm');
+      removeTillrMcpConfig('sess-mm');
     }
     expect(fs.existsSync(file)).toBe(false);
   });
   it('skips with a warning in safe mode or without a helm session, never logging secrets', () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const managedMcp = resolveManagedMcp(config, 'claude');
-    const safe = new ClaudeAdapter().buildArgs({ cwd: '/x', helmMcp, managedMcp, safeMode: true });
+    const safe = new ClaudeAdapter().buildArgs({ cwd: '/x', tillrMcp, managedMcp, safeMode: true });
     expect(safe).not.toContain('mcp__playwright__*');
     new ClaudeAdapter().buildArgs({ cwd: '/x', managedMcp });
     expect(warn).toHaveBeenCalledTimes(2);

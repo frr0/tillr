@@ -5,7 +5,7 @@ import type { ToolSpec } from '../native/modelProvider.js';
 import type { McpResolution } from './requestRegistry.js';
 
 /** Result of a helm tool call, independent of the transport (MCP or in-process). */
-export interface HelmToolResult {
+export interface TillrToolResult {
   text: string;
   isError: boolean;
 }
@@ -46,7 +46,7 @@ export function approvalPreview(toolName: string, input: unknown): string | unde
 }
 
 /** Host capabilities the tools need for one session. */
-export interface HelmToolDeps {
+export interface TillrToolDeps {
   sessionId: string;
   interactiveApprovals: boolean;
   evaluate(toolName: string, input: unknown): {
@@ -78,7 +78,7 @@ export interface DelegateResult {
   changedFiles: string[];
 }
 
-export interface HelmToolDef {
+export interface TillrToolDef {
   name: string;
   description: string;
   /** Zod raw shape; used for MCP registration, validation and JSON Schema generation. */
@@ -88,13 +88,13 @@ export interface HelmToolDef {
    * permission prompt to answer, so `approve` is excluded from its toolbox.
    */
   native: boolean;
-  run(deps: HelmToolDeps, args: Record<string, unknown>, signal: AbortSignal): Promise<HelmToolResult>;
+  run(deps: TillrToolDeps, args: Record<string, unknown>, signal: AbortSignal): Promise<TillrToolResult>;
 }
 
-const ok = (text: string): HelmToolResult => ({ text, isError: false });
-const fail = (text: string): HelmToolResult => ({ text, isError: true });
+const ok = (text: string): TillrToolResult => ({ text, isError: false });
+const fail = (text: string): TillrToolResult => ({ text, isError: true });
 
-export const HELM_TOOLS: HelmToolDef[] = [
+export const TILLR_TOOLS: TillrToolDef[] = [
   {
     name: 'approve',
     description: 'Resolve a Claude tool permission decision through tillr policy.',
@@ -251,7 +251,7 @@ export const HELM_TOOLS: HelmToolDef[] = [
 let nativeSpecsCache: ToolSpec[] | undefined;
 
 export function listNativeToolSpecs(): ToolSpec[] {
-  return (nativeSpecsCache ??= HELM_TOOLS.filter((t) => t.native).map((t) => {
+  return (nativeSpecsCache ??= TILLR_TOOLS.filter((t) => t.native).map((t) => {
     const schema = z.toJSONSchema(z.object(t.shape)) as Record<string, unknown>;
     delete schema.$schema;
     return { name: t.name, description: t.description, parameters: schema };
@@ -259,14 +259,14 @@ export function listNativeToolSpecs(): ToolSpec[] {
 }
 
 /** Validates args against the tool's schema and runs it. Never throws for bad input. */
-export async function runHelmTool(
-  deps: HelmToolDeps,
+export async function runTillrTool(
+  deps: TillrToolDeps,
   name: string,
   args: unknown,
   signal: AbortSignal,
   opts: { nativeOnly?: boolean } = {},
-): Promise<HelmToolResult> {
-  const def = HELM_TOOLS.find((t) => t.name === name && (!opts.nativeOnly || t.native));
+): Promise<TillrToolResult> {
+  const def = TILLR_TOOLS.find((t) => t.name === name && (!opts.nativeOnly || t.native));
   if (!def) return fail(`Unknown tool: ${name}`);
   const parsed = z.object(def.shape).safeParse(args ?? {});
   if (!parsed.success) return fail(`Invalid arguments for ${name}: ${parsed.error.message}`);

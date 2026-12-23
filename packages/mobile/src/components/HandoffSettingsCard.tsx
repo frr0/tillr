@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import type { HandoffConfigResponse, HandoffMode } from '@tillr/shared';
-import { HelmClient, type ConnectionConfig } from '../api/client';
+import { TillrClient, type ConnectionConfig } from '../api/client';
 
 const MODES: ReadonlyArray<{ id: HandoffMode; label: string; hint: string }> = [
   { id: 'off', label: 'Off', hint: 'Never suggest a handoff.' },
@@ -14,16 +14,16 @@ const MAX_PCT = 95;
 interface HandoffSettingsCardProps {
   config: ConnectionConfig | null;
   /** Test seam / reuse: skips building a client from the connection config. */
-  client?: HelmClient;
+  client?: TillrClient;
 }
 
 /** "Auto handoff" daemon-wide setting: mode, context threshold and (read-only) vault path. */
 export function HandoffSettingsCard({ config, client: injected }: HandoffSettingsCardProps) {
-  const [client] = useState<HelmClient | null>(() => {
+  const [client] = useState<TillrClient | null>(() => {
     if (injected) return injected;
     if (!config?.host || !config?.token) return null;
     try {
-      return new HelmClient(config);
+      return new TillrClient(config);
     } catch {
       return null;
     }

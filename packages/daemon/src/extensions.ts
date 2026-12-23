@@ -56,10 +56,10 @@ function connectorsEnabled(settings: Record<string, unknown>): boolean {
   return ['true', '1'].includes(String(value).toLowerCase());
 }
 
-function claudeHookSettings(helmHookUrl: string): Record<string, unknown> {
+function claudeHookSettings(tillrHookUrl: string): Record<string, unknown> {
   const hook = (timeout: number) => ({
     type: 'http',
-    url: helmHookUrl,
+    url: tillrHookUrl,
     timeout,
     onFailure: 'block',
     headers: { Authorization: 'Bearer $TILLR_HOOK_TOKEN' },
@@ -70,7 +70,7 @@ function claudeHookSettings(helmHookUrl: string): Record<string, unknown> {
       PreToolUse: [
         // Every tool except AskUserQuestion: a quick policy decision.
         { matcher: '^(?!AskUserQuestion$).*', hooks: [hook(30)] },
-        // AskUserQuestion blocks on a human answer, so the timeout must cover up to 4 questions x HELM_MCP_TIMEOUT_MS.
+        // AskUserQuestion blocks on a human answer, so the timeout must cover up to 4 questions x TILLR_MCP_TIMEOUT_MS.
         { matcher: 'AskUserQuestion', hooks: [hook(3600)] },
       ],
     },
@@ -78,8 +78,8 @@ function claudeHookSettings(helmHookUrl: string): Record<string, unknown> {
   };
 }
 
-export function buildClaudeHooksOnlySettings(helmHookUrl: string): string {
-  return JSON.stringify(claudeHookSettings(helmHookUrl));
+export function buildClaudeHooksOnlySettings(tillrHookUrl: string): string {
+  return JSON.stringify(claudeHookSettings(tillrHookUrl));
 }
 
 /**
@@ -90,7 +90,7 @@ export function buildClaudeHooksOnlySettings(helmHookUrl: string): string {
 export function buildClaudeSessionSettings(
   enabledMcps?: string[],
   homeDir: string = os.homedir(),
-  helmHookUrl?: string,
+  tillrHookUrl?: string,
 ): string {
   const settings = readJsonSync(claudeSettingsPath(homeDir));
   const connectors = enabledMcps
@@ -106,7 +106,7 @@ export function buildClaudeSessionSettings(
       .filter((mcp) => !enabledMcps.includes(mcp.id))
       .map((mcp) => ({ serverName: mcp.id }));
   }
-  if (helmHookUrl) Object.assign(out, claudeHookSettings(helmHookUrl));
+  if (tillrHookUrl) Object.assign(out, claudeHookSettings(tillrHookUrl));
   return JSON.stringify(out);
 }
 

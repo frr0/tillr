@@ -10,11 +10,11 @@ import type { PermissionPolicy, StreamEventPayload } from '@tillr/shared';
 import { DEFAULT_PERMISSION_POLICY } from '@tillr/shared';
 import { normalizeClaudeCall, evaluate, SessionGrants } from '../permissions/index.js';
 import { PendingRequestRegistry, type McpResolution } from './requestRegistry.js';
-import { removeHelmMcpConfig } from './config.js';
-import { HELM_TOOLS, listNativeToolSpecs, runHelmTool, type DelegateAgent, type HelmToolDeps } from './tools.js';
+import { removeTillrMcpConfig } from './config.js';
+import { TILLR_TOOLS, listNativeToolSpecs, runTillrTool, type DelegateAgent, type TillrToolDeps } from './tools.js';
 import type { ToolSpec } from '../native/modelProvider.js';
 
-export const HELM_MCP_TIMEOUT_MS = 10 * 60 * 1000;
+export const TILLR_MCP_TIMEOUT_MS = 10 * 60 * 1000;
 
 /**
  * Resolves a named git remote to all its URLs (push URLs for `git push`) so
@@ -33,7 +33,7 @@ function resolveGitRemote(remote: string, cwd: string, push: boolean): string[] 
   }
 }
 
-export interface HelmMcpHostOptions {
+export interface TillrMcpHostOptions {
   /** Pushes an event into a session (logged and broadcast). */
   emit: (sessionId: string, event: StreamEventPayload) => void;
   requestTimeoutMs?: number;
@@ -51,7 +51,7 @@ export interface HelmMcpHostOptions {
   }>;
 }
 
-export interface HelmMcpRegistration {
+export interface TillrMcpRegistration {
   url: string;
   token: string;
 }
@@ -60,7 +60,7 @@ export interface HelmMcpRegistration {
  * Loopback-only MCP server (`tillr`) injected into Claude sessions. Each session gets its own
  * bearer token; the token identifies the session the tools act on.
  */
-export class HelmMcpHost {
+export class TillrMcpHost {
   readonly registry = new PendingRequestRegistry();
   private readonly tokens = new Map<string, string>(); // sessionId -> token
   private readonly bySessionToken = new Map<string, string>(); // sha256(token) hex -> sessionId
@@ -77,8 +77,8 @@ export class HelmMcpHost {
   private server: http.Server | null = null;
   private port = 0;
 
-  constructor(private readonly opts: HelmMcpHostOptions) {
-    this.timeoutMs = opts.requestTimeoutMs ?? HELM_MCP_TIMEOUT_MS;
+  constructor(private readonly opts: TillrMcpHostOptions) {
+    this.timeoutMs = opts.requestTimeoutMs ?? TILLR_MCP_TIMEOUT_MS;
     this.interactiveApprovals = opts.interactiveApprovals ?? false;
   }
 
@@ -111,12 +111,12 @@ export class HelmMcpHost {
   }
 
   get url(): string {
-    if (!this.port) throw new Error('HelmMcpHost is not started');
+    if (!this.port) throw new Error('TillrMcpHost is not started');
     return `http://127.0.0.1:${this.port}/mcp`;
   }
 
   get hookUrl(): string {
-    if (!this.port) throw new Error('HelmMcpHost is not started');
+    if (!this.port) throw new Error('TillrMcpHost is not started');
     return `http://127.0.0.1:${this.port}/hooks/pre-tool-use`;
   }
 
@@ -124,8 +124,8 @@ export class HelmMcpHost {
   registerSession(
     sessionId: string,
     options?: { policy?: PermissionPolicy; workspace?: string; allowDelegate?: boolean; parentSessionId?: string },
-  ): HelmMcpRegistration {
-    if (!this.port) throw new Error('HelmMcpHost is not started');
+  ): TillrMcpRegistration {
+    if (!this.port) throw new Error('TillrMcpHost is not started');
     if (options?.allowDelegate === false) this.noDelegate.add(sessionId);
     if (options?.parentSessionId) this.parents.set(sessionId, options.parentSessionId);
     if (options?.policy) this.policies.set(sessionId, options.policy);
@@ -164,7 +164,7 @@ export class HelmMcpHost {
     this.noDelegate.delete(sessionId);
     this.parents.delete(sessionId);
     try {
-      removeHelmMcpConfig(sessionId);
+      removeTillrMcpConfig(sessionId);
     } catch {
       // best effort
     }
@@ -374,7 +374,7 @@ export class HelmMcpHost {
   }
 
   /** Dependencies the shared helm tools need for one session. */
-  private toolDeps(sessionId: string): HelmToolDeps {
+  private toolDeps(sessionId: string): TillrToolDeps {
     return {
       sessionId,
       interactiveApprovals: this.interactiveApprovals,
@@ -406,7 +406,7 @@ export class HelmMcpHost {
     signal: AbortSignal,
   ): Promise<{ output: string; isError: boolean }> {
     try {
-      const r = await runHelmTool(this.toolDeps(sessionId), name, args, signal, { nativeOnly: true });
+      const r = await runTillrTool(this.toolDeps(sessionId), name, args, signal, { nativeOnly: true });
       return { output: r.text, isError: r.isError };
     } catch (err) {
       return { output: (err as Error).message, isError: true };
@@ -433,7 +433,7 @@ export class HelmMcpHost {
     signal: AbortSignal,
   ): Promise<{ allowed: boolean; reason?: string }> {
     try {
-      const r = await runHelmTool(this.toolDeps(sessionId), 'approve', { tool_name: toolName, input }, signal);
+      const r = await runTillrTool(this.toolDeps(sessionId), 'approve', { tool_name: toolName, input }, signal);
       if (r.isError) return { allowed: false, reason: r.text };
       const parsed = JSON.parse(r.text) as { behavior?: string; message?: string };
       return parsed.behavior === 'allow' ? { allowed: true } : { allowed: false, reason: parsed.message };
@@ -445,7 +445,7 @@ export class HelmMcpHost {
   private createMcpServer(sessionId: string): McpServer {
     const server = new McpServer({ name: 'tillr', version: '0.1.0' });
     const deps = this.toolDeps(sessionId);
-    for (const def of HELM_TOOLS) {
+    for (const def of TILLR_TOOLS) {
       if (def.name === 'delegate' && this.noDelegate.has(sessionId)) continue;
       server.registerTool(
         def.name,

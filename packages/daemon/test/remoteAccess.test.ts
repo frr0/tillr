@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import type { DaemonConfig } from '../src/config.js';
 import { createRemoteAccessController, RemoteAccessError, type RemoteAccessDeps } from '../src/remoteAccess.js';
-import { isHelmManagedUnit, renderUnit, UNIT_MARKER } from '../src/platform/linux.js';
+import { isTillrManagedUnit, renderUnit, UNIT_MARKER } from '../src/platform/linux.js';
 import { buildServer } from '../src/server.js';
 import { SessionManager } from '../src/sessions/sessionManager.js';
 
@@ -47,15 +47,15 @@ function setup(over: Partial<RemoteAccessDeps> & { unit?: string | null; mainPid
 describe('unit marker', () => {
   it('is written by renderUnit and detected', () => {
     expect(HELM_UNIT.split('\n')[0]).toBe(UNIT_MARKER);
-    expect(isHelmManagedUnit(HELM_UNIT)).toBe(true);
-    expect(isHelmManagedUnit(`${UNIT_MARKER}\n[Unit]\n`)).toBe(true);
-    expect(isHelmManagedUnit('[Unit]\nDescription=tillr daemon\n')).toBe(true); // pre-marker tillr unit
-    expect(isHelmManagedUnit(EXTERNAL_UNIT)).toBe(false);
+    expect(isTillrManagedUnit(HELM_UNIT)).toBe(true);
+    expect(isTillrManagedUnit(`${UNIT_MARKER}\n[Unit]\n`)).toBe(true);
+    expect(isTillrManagedUnit('[Unit]\nDescription=tillr daemon\n')).toBe(true); // pre-marker tillr unit
+    expect(isTillrManagedUnit(EXTERNAL_UNIT)).toBe(false);
   });
 
   it('still recognises legacy helm-daemon units (marker and pre-marker description)', () => {
-    expect(isHelmManagedUnit('# Managed by helm-daemon\n[Unit]\n')).toBe(true);
-    expect(isHelmManagedUnit('[Unit]\nDescription=Helm daemon\n')).toBe(true);
+    expect(isTillrManagedUnit('# Managed by helm-daemon\n[Unit]\n')).toBe(true);
+    expect(isTillrManagedUnit('[Unit]\nDescription=Helm daemon\n')).toBe(true);
   });
 });
 

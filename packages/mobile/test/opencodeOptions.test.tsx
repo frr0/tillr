@@ -1,7 +1,7 @@
 import { describe, it, expect, vi } from 'vitest';
 import { render, screen, fireEvent, within, waitFor } from '@testing-library/react';
 import { runSlash } from './slashHelpers';
-import type { HelmClient } from '../src/api/client';
+import type { TillrClient } from '../src/api/client';
 import { NewChatPage } from '../src/screens/NewChatPage';
 import { ChatSettingsBar } from '../src/components/ChatSettingsBar';
 import { derivePreset } from '../src/components/OptionsSheet';
@@ -79,7 +79,7 @@ describe('opencode options', () => {
     const updateSession = vi.fn().mockResolvedValue({ enabledMcps: ['gh'] });
     render(
       <ChatSettingsBar
-        client={{ getExtensions, updateSession, listModels: vi.fn() } as unknown as HelmClient}
+        client={{ getExtensions, updateSession, listModels: vi.fn() } as unknown as TillrClient}
         sessionId="s1"
         agent="opencode"
         initialChrome={false}

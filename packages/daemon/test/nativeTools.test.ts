@@ -3,7 +3,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import type { PermissionPolicy, StreamEventPayload } from '@tillr/shared';
-import { HelmMcpHost } from '../src/helmMcp/host.js';
+import { TillrMcpHost } from '../src/tillrMcp/host.js';
 import { MAX_READ_BYTES, runFsTool } from '../src/native/fsTools.js';
 import { compositeToolExecutor, fsShellToolExecutor } from '../src/native/permissionGate.js';
 import { MAX_BASH_OUTPUT_CHARS, runBash } from '../src/native/shellTool.js';
@@ -124,7 +124,7 @@ describe('fs tool edge cases', () => {
 });
 
 describe('permission gate', () => {
-  let host: HelmMcpHost;
+  let host: TillrMcpHost;
   let events: Array<{ sessionId: string; event: StreamEventPayload }>;
 
   const setup = (policy: PermissionPolicy) => {
@@ -144,7 +144,7 @@ describe('permission gate', () => {
 
   beforeEach(async () => {
     events = [];
-    host = new HelmMcpHost({
+    host = new TillrMcpHost({
       emit: (sessionId, event) => events.push({ sessionId, event }),
       interactiveApprovals: true,
     });

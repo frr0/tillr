@@ -26,10 +26,10 @@ import {
   Terminal,
   WifiOff,
 } from 'lucide-react';
-import type { HelmClient, StreamConnectionStatus } from '../api/client';
+import type { TillrClient, StreamConnectionStatus } from '../api/client';
 import { MessageBubble, copyText, isLocalMarkdownLink } from '../components/MessageBubble';
 import { Composer, type ComposerDraft, type QueuedComposerMessage } from '../components/Composer';
-import { filterSlashCommands, type HelmAction, type SlashEntry } from '../slashCommands';
+import { filterSlashCommands, type TillrAction, type SlashEntry } from '../slashCommands';
 import { ChatSettingsBar } from '../components/ChatSettingsBar';
 import { ChatQuotaSummary, QuotaDetailsSheet, hasChatQuota } from '../components/QuotaStrip';
 import { BottomSheet } from '../components/BottomSheet';
@@ -66,7 +66,7 @@ import {
 export type { LiveVerification } from '../components/VerificationCard';
 
 interface ChatScreenProps {
-  client: HelmClient;
+  client: TillrClient;
   sessionId: string;
   agent: AgentType;
   cwd?: string;
@@ -1148,7 +1148,7 @@ export function ChatScreen({
   const requestSheet = (sheet: 'models' | 'options') =>
     setSettingsRequest((prev) => ({ sheet, seq: (prev?.seq ?? 0) + 1 }));
   const lastCheckpoint = checkpointsRef.current[checkpointsRef.current.length - 1];
-  const availableSlash: HelmAction[] = [
+  const availableSlash: TillrAction[] = [
     // Settings are locked while a turn runs, like the model chip.
     ...(running ? [] : (['model', 'options', 'extensions'] as const)),
     'new',
@@ -1169,7 +1169,7 @@ export function ChatScreen({
       handleSelectCommand(entry.command, entry.mode);
       return;
     }
-    const actions: Partial<Record<HelmAction, () => void>> = {
+    const actions: Partial<Record<TillrAction, () => void>> = {
       model: () => requestSheet('models'),
       options: () => requestSheet('options'),
       extensions: () => requestSheet('options'),

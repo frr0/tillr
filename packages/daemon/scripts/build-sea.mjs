@@ -30,10 +30,10 @@ await build({
   logLevel: 'warning',
   define: {
     __TILLR_VERSION__: JSON.stringify(version),
-    'import.meta.url': '__helmImportMetaUrl',
+    'import.meta.url': '__tillrImportMetaUrl',
   },
   banner: {
-    js: "var __helmImportMetaUrl = require('node:url').pathToFileURL(process.execPath).href;",
+    js: "var __tillrImportMetaUrl = require('node:url').pathToFileURL(process.execPath).href;",
   },
 });
 

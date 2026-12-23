@@ -1,5 +1,5 @@
 import type { ChatMessage, CreateSessionResponse, AgentType } from '@tillr/shared';
-import type { HelmClient } from './api/client';
+import type { TillrClient } from './api/client';
 
 export interface ReopenedChat {
   history: ChatMessage[];
@@ -19,7 +19,7 @@ export interface ReopenOptions {
  * retrying while the daemon comes back. Returns null when it gave up or was cancelled.
  */
 export async function reopenConversation(
-  client: HelmClient,
+  client: TillrClient,
   chat: { agent: AgentType; cwd: string; conversationId: string },
   options: ReopenOptions = {},
 ): Promise<ReopenedChat | null> {

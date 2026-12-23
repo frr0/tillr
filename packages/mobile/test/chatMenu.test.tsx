@@ -2,7 +2,7 @@ import { describe, it, expect, vi } from 'vitest';
 import { render, screen, fireEvent, within, act } from '@testing-library/react';
 import { runSlash } from './slashHelpers';
 import type { ChatMessage } from '@tillr/shared';
-import type { HelmClient } from '../src/api/client';
+import type { TillrClient } from '../src/api/client';
 import { ChatScreen } from '../src/screens/ChatScreen';
 import { TillrWordmark } from '../src/components/TillrLogo';
 
@@ -14,7 +14,7 @@ const client = {
   connectStream: vi.fn(() => ({ close: vi.fn() })),
   listModels: vi.fn().mockResolvedValue({ agent: 'claude', models: [] }),
   updateSession: vi.fn(),
-} as unknown as HelmClient;
+} as unknown as TillrClient;
 
 const msgs = [
   { id: '1', role: 'user', text: 'hello' },
@@ -186,7 +186,7 @@ describe('ChatScreen composer footer', () => {
         handlers = h;
         return { close: vi.fn() };
       }),
-    } as unknown as HelmClient;
+    } as unknown as TillrClient;
     renderChat({ client: c });
     expect(screen.getByRole('button', { name: /^Model:/ })).toBeEnabled();
     act(() =>

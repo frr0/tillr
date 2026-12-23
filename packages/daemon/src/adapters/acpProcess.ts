@@ -300,14 +300,14 @@ export function spawnAcpProcess(
     notifyExit(code, signal, syntheticError);
   });
 
-  const mcpServers = opts.helmMcp
+  const mcpServers = opts.tillrMcp
     ? [
         ...Object.entries(opts.safeMode ? {} : opts.managedMcp ?? {}).map(([id, server]) => toAcpMcpEntry(id, server)),
         {
           type: 'http',
           name: 'tillr',
-          url: opts.helmMcp.url,
-          headers: [{ name: 'Authorization', value: `Bearer ${opts.helmMcp.token}` }],
+          url: opts.tillrMcp.url,
+          headers: [{ name: 'Authorization', value: `Bearer ${opts.tillrMcp.token}` }],
         },
       ]
     : [];

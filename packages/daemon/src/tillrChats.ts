@@ -4,11 +4,11 @@ import { tillrConfigDir } from './legacy.js';
 
 const MAX_ENTRIES = 5000;
 
-export function defaultHelmChatsPath(): string {
+export function defaultTillrChatsPath(): string {
   return path.join(tillrConfigDir(), 'helm-chats.json');
 }
 
-export interface HelmChatsSnapshot {
+export interface TillrChatsSnapshot {
   /** Epoch ms when the registry was first created. */
   since: number;
   ids: Set<string>;
@@ -18,11 +18,11 @@ export interface HelmChatsSnapshot {
  * Conversation ids that tillr itself started or resumed. Used to tell the user's chats from the
  * ones started by automation, which share the same transcript folders.
  */
-export class HelmChatRegistry {
+export class TillrChatRegistry {
   private queue: Promise<unknown> = Promise.resolve();
   private fallbackSince = Date.now();
 
-  constructor(private readonly filePath: string = defaultHelmChatsPath()) {}
+  constructor(private readonly filePath: string = defaultTillrChatsPath()) {}
 
   private async read(): Promise<{ since: number | null; ids: string[] }> {
     let raw: string;
@@ -53,7 +53,7 @@ export class HelmChatRegistry {
   }
 
   /** Creates the file on first use so that `since` is stable. Falls back to in-memory if unwritable. */
-  snapshot(): Promise<HelmChatsSnapshot> {
+  snapshot(): Promise<TillrChatsSnapshot> {
     const run = this.queue.then(async () => {
       let current: { since: number | null; ids: string[] };
       try {

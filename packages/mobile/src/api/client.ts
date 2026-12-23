@@ -108,7 +108,7 @@ function formatHostForUrl(host: string): string {
   return h;
 }
 
-export class HelmClient {
+export class TillrClient {
   private readonly fetchImpl: typeof fetch;
   private readonly wsFactory: (url: string) => WebSocket;
   private readonly reconnectDelayMs: number;

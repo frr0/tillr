@@ -28,7 +28,7 @@ import {
 } from 'lucide-react';
 import { cycleEffort, effortsFor } from '../effort';
 import { BottomSheet } from '../components/BottomSheet';
-import { filterSlashCommands, type HelmAction, type SlashEntry } from '../slashCommands';
+import { filterSlashCommands, type TillrAction, type SlashEntry } from '../slashCommands';
 import {
   derivePreset,
   OptionsSheet,
@@ -374,7 +374,7 @@ export function NewChatPage({
       handleSelectCommand(entry.command);
       return;
     }
-    const actions: Partial<Record<HelmAction, () => void>> = {
+    const actions: Partial<Record<TillrAction, () => void>> = {
       model: () => setActiveSheet('model'),
       sub: () => setActiveSheet('provider'),
       options: () => setActiveSheet('options'),
@@ -434,7 +434,7 @@ export function NewChatPage({
     );
 
   // Only offer commands whose handler exists on this screen.
-  const slashAvailable: HelmAction[] = [
+  const slashAvailable: TillrAction[] = [
     ...(onListModels ? (['model'] as const) : []),
     'sub',
     'options',

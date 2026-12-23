@@ -16,7 +16,7 @@ import {
   X,
 } from 'lucide-react';
 import { AGENT_META } from '../agents';
-import { HelmClient, type ConnectionConfig } from '../api/client';
+import { TillrClient, type ConnectionConfig } from '../api/client';
 import { TillrWordmark } from '../components/TillrLogo';
 import { McpServersSettingsCard } from '../components/McpServersSettingsCard';
 import { ModelsSettingsCard } from '../components/ModelsSettingsCard';
@@ -74,7 +74,7 @@ export function SetupScreen({ initialConfig, onConnected, onClose }: SetupScreen
     if (!initialConfig?.host || !initialConfig?.token) return;
     let cancelled = false;
     try {
-      const client = new HelmClient(initialConfig);
+      const client = new TillrClient(initialConfig);
       client
         .health()
         .then((res) => {
@@ -130,7 +130,7 @@ export function SetupScreen({ initialConfig, onConnected, onClose }: SetupScreen
         port: Number(port) || 7890,
         token: token.trim(),
       };
-      const client = new HelmClient(cfg);
+      const client = new TillrClient(cfg);
       const res = await client.health();
       setDaemonVersion(res.version);
       setStatus({ ok: true, message: `Connected (v${res.version})` });
@@ -146,7 +146,7 @@ export function SetupScreen({ initialConfig, onConnected, onClose }: SetupScreen
     setDownloadingApk(true);
     setApkError(null);
     try {
-      const client = new HelmClient({
+      const client = new TillrClient({
         host: host.trim(),
         port: Number(port) || 7890,
         token: token.trim(),
