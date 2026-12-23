@@ -76,10 +76,11 @@ fn main() -> Result<()> {
         .build()?;
     let rt_handle = rt.handle().clone();
     let version_warning = rt
-        .block_on(tokio::time::timeout(
-            std::time::Duration::from_secs(2),
-            client.health(),
-        ))
+        // The timeout must be created inside the runtime: constructing it
+        // outside panics with "no reactor running".
+        .block_on(async {
+            tokio::time::timeout(std::time::Duration::from_secs(2), client.health()).await
+        })
         .ok()
         .and_then(Result::ok)
         .and_then(|h| daemon_launcher::version_warning(env!("CARGO_PKG_VERSION"), &h.version));
