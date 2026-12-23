@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { loadOrCreateConfig, readPermissions } from '../src/config.js';
+import { defaultProjectsRoot, loadOrCreateConfig, readPermissions } from '../src/config.js';
 import { DEFAULT_PERMISSION_POLICY } from '@helm/shared';
 
 describe('readPermissions', () => {
@@ -41,7 +41,8 @@ describe('loadOrCreateConfig', () => {
 
     expect(cfg.host).toBe('100.88.1.5');
     expect(cfg.port).toBe(7890);
-    expect(cfg.projectsRoot).toBe('/home/francesco/Progetti');
+    expect(cfg.projectsRoot).toBe(defaultProjectsRoot());
+    expect((await fs.stat(configPath)).mode & 0o777).toBe(0o600);
     expect(cfg.authToken).toMatch(/^[0-9a-f]{64}$/);
 
     const reloaded = await loadOrCreateConfig({
@@ -79,5 +80,35 @@ describe('loadOrCreateConfig', () => {
 
     await loadOrCreateConfig({ configPath, detectTailscaleIp: () => null });
     expect((await fs.stat(configPath)).mode & 0o777).toBe(0o600);
+  });
+});
+
+describe('defaultProjectsRoot', () => {
+  let home: string;
+  beforeEach(async () => {
+    home = await fs.mkdtemp(path.join(os.tmpdir(), 'helm-home-'));
+  });
+  afterEach(async () => {
+    vi.unstubAllEnvs();
+    await fs.rm(home, { recursive: true, force: true });
+  });
+
+  it('prefers HELM_PROJECTS_ROOT', () => {
+    vi.stubEnv('HELM_PROJECTS_ROOT', '/srv/code');
+    expect(defaultProjectsRoot(home)).toBe('/srv/code');
+  });
+
+  it('uses ~/Progetti when it exists', async () => {
+    vi.stubEnv('HELM_PROJECTS_ROOT', '');
+    delete process.env.HELM_PROJECTS_ROOT;
+    delete process.env.SHELLGUI_PROJECTS_ROOT;
+    await fs.mkdir(path.join(home, 'Progetti'));
+    expect(defaultProjectsRoot(home)).toBe(path.join(home, 'Progetti'));
+  });
+
+  it('falls back to the home directory', () => {
+    delete process.env.HELM_PROJECTS_ROOT;
+    delete process.env.SHELLGUI_PROJECTS_ROOT;
+    expect(defaultProjectsRoot(home)).toBe(home);
   });
 });

@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import type { AgentType, HandoffConfig, NativeBillingMode, PermissionPolicy } from '@helm/shared';
 import { DEFAULT_PERMISSION_POLICY, NATIVE_BILLING_MODES } from '@helm/shared';
@@ -70,6 +71,19 @@ export function defaultDetectTailscaleIp(): string | null {
   } catch {
     return null;
   }
+}
+
+/** HELM_PROJECTS_ROOT, else ~/Progetti when it exists, else the home directory. */
+export function defaultProjectsRoot(home: string = os.homedir()): string {
+  const fromEnv = helmEnv('PROJECTS_ROOT');
+  if (fromEnv) return fromEnv;
+  const candidate = path.join(home, 'Progetti');
+  try {
+    if (fs.statSync(candidate).isDirectory()) return candidate;
+  } catch {
+    // Missing: fall back to home.
+  }
+  return home;
 }
 
 export function defaultConfigPath(): string {
@@ -247,7 +261,7 @@ export async function loadOrCreateConfigWithStatus(
     host: helmEnv('HOST') ?? detectedIp ?? '127.0.0.1',
     port: helmEnv('PORT') ? Number(helmEnv('PORT')) : 7890,
     authToken: crypto.randomBytes(32).toString('hex'),
-    projectsRoot: helmEnv('PROJECTS_ROOT') ?? '/home/francesco/Progetti',
+    projectsRoot: helmEnv('PROJECTS_ROOT') ?? defaultProjectsRoot(),
     ...readObsidianConfigOverrides(),
   };
 
