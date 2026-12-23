@@ -222,7 +222,7 @@ describe('native resume end-to-end', () => {
     expect(events[0]).toMatchObject({ type: 'session_started', conversationId: 'conv-1' });
     const msgs = provider.requests[0].messages;
     expect(msgs.map((m) => (m as { content: unknown }).content)).toEqual([
-      expect.stringContaining('Helm'),
+      expect.stringContaining('tillr'),
       'remember 42',
       'noted',
       'what number?',

@@ -58,7 +58,7 @@ export interface ExtensionItem {
   name: string;
   enabled: boolean;
   summary?: string;
-  /** True for Helm-managed MCP servers (configured in Helm, not in the engine's own config). */
+  /** True for tillr-managed MCP servers (configured in tillr, not in the engine's own config). */
   managed?: boolean;
 }
 
@@ -226,7 +226,7 @@ export type StreamEventPayload =
       contextWindow?: number;
     }
   | { type: 'rewound'; seq: number; conversationRewound: boolean }
-  /** Helm suggests continuing in a fresh session (context getting large, or the agent closed its task). */
+  /** tillr suggests continuing in a fresh session (context getting large, or the agent closed its task). */
   | { type: 'handoff_suggested'; reason: 'context' | 'agent'; contextPct?: number; note?: string }
   | { type: 'handoff_completed'; newSessionId: string; notePath: string; agent: AgentType; model?: string }
   | { type: 'handoff_failed'; error: string }
@@ -241,7 +241,7 @@ export type StreamEventPayload =
   | { type: 'delegation_progress'; delegationId: string; activity: string }
   | { type: 'delegation_finished'; delegationId: string; status: 'done' | 'failed' | 'cancelled'; summary?: string; error?: string; changedFiles: string[]; endedAt: string }
   | { type: 'permission_decided'; tool: string; effect: 'allow' | 'ask' | 'deny'; reason: string; source: 'policy' | 'user' | 'fallback' }
-  /** The agent asked Helm (via the `helm` MCP server) for approval before an action. */
+  /** The agent asked tillr (via the `helm` MCP server) for approval before an action. */
   | {
       type: 'approval_requested';
       requestId: string;
@@ -672,7 +672,7 @@ export interface ManagedMcpHttp {
 export type ManagedMcpServer = ManagedMcpStdio | ManagedMcpHttp;
 export type ManagedMcpServers = Record<string, ManagedMcpServer>;
 
-/** Helm-managed MCP servers: a common set plus per-engine overrides (same id wins). */
+/** tillr-managed MCP servers: a common set plus per-engine overrides (same id wins). */
 export interface ManagedMcpConfig {
   common?: ManagedMcpServers;
   engines?: Partial<Record<AgentType, ManagedMcpServers>>;

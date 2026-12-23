@@ -12,7 +12,7 @@ import { buildServer } from '../src/server.js';
 import { SessionManager } from '../src/sessions/sessionManager.js';
 
 const token = 'test-secret-token-1234';
-const ENV_KEYS = ['HELM_NATIVE_API_KEY', 'OPENAI_API_KEY'] as const;
+const ENV_KEYS = ['TILLR_NATIVE_API_KEY', 'OPENAI_API_KEY'] as const;
 
 const fakeProvider = (): ModelProvider => ({
   id: 'fake',

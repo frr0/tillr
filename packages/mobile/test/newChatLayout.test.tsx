@@ -20,7 +20,7 @@ describe('NewChatPage layout', () => {
         onStartChat={() => {}}
       />,
     );
-    expect(screen.getByRole('heading', { level: 1, name: 'Helm' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { level: 1, name: 'tillr' })).toBeInTheDocument();
     expect(screen.queryByText(/choose a project folder/i)).not.toBeInTheDocument();
 
     const textarea = screen.getByPlaceholderText('Message agent...');

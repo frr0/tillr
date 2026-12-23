@@ -15,6 +15,8 @@ export { MANAGED_MCP_ENGINES };
 export type { ManagedMcpStdio, ManagedMcpHttp, ManagedMcpServer, ManagedMcpServers, ManagedMcpConfig };
 export const REDACTED = MANAGED_MCP_REDACTED;
 
+/** Server ids owned by the daemon-hosted MCP server (`helm` is its pre-rename name). */
+const RESERVED_IDS = new Set(['tillr', 'helm']);
 const ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
 
 /** Masks URL userinfo and query values (they can carry tokens). */
@@ -56,7 +58,7 @@ export function resolveManagedMcp(
 export function autoAllowRules(servers: ManagedMcpServers): NonNullable<PermissionPolicy['rules']> {
   return Object.entries(servers)
     .filter(([, server]) => server.autoAllow)
-    .map(([id]) => ({ effect: 'allow' as const, tool: `mcp__${id}__*`, reason: 'Allowed by Helm MCP server config.' }));
+    .map(([id]) => ({ effect: 'allow' as const, tool: `mcp__${id}__*`, reason: 'Allowed by tillr MCP server config.' }));
 }
 
 /** Claude `--mcp-config` entry. */
@@ -127,7 +129,7 @@ function validateServers(value: unknown, label: string, previous: ManagedMcpServ
   if (!value || typeof value !== 'object' || Array.isArray(value)) return { ok: false, error: `${label} must be an object` };
   const out: ManagedMcpServers = {};
   for (const [id, raw] of Object.entries(value)) {
-    if (!ID_RE.test(id) || id === 'helm' || id.includes('__')) return { ok: false, error: `${label}: invalid server id` };
+    if (!ID_RE.test(id) || RESERVED_IDS.has(id) || id.includes('__')) return { ok: false, error: `${label}: invalid server id` };
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return { ok: false, error: `${label}.${id} must be an object` };
     const entry = raw as Record<string, unknown>;
     if (entry.autoAllow !== undefined && typeof entry.autoAllow !== 'boolean') {

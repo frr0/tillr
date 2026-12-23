@@ -97,7 +97,7 @@ const fail = (text: string): HelmToolResult => ({ text, isError: true });
 export const HELM_TOOLS: HelmToolDef[] = [
   {
     name: 'approve',
-    description: 'Resolve a Claude tool permission decision through Helm policy.',
+    description: 'Resolve a Claude tool permission decision through tillr policy.',
     native: false,
     shape: {
       tool_name: z.string(),
@@ -116,7 +116,7 @@ export const HELM_TOOLS: HelmToolDef[] = [
         return ok(JSON.stringify({ behavior: 'deny', message: decision.reason }));
       }
       if (!deps.interactiveApprovals) {
-        const reason = `Helm policy requires approval for ${tool_name}: ${decision.reason}. Interactive approvals are not available yet.`;
+        const reason = `tillr policy requires approval for ${tool_name}: ${decision.reason}. Interactive approvals are not available yet.`;
         deps.emitPermissionDecision(tool_name, 'deny', reason, 'fallback');
         return ok(JSON.stringify({ behavior: 'deny', message: reason }));
       }
@@ -231,15 +231,15 @@ export const HELM_TOOLS: HelmToolDef[] = [
   {
     name: 'handoff',
     description:
-      'Hand this task off to a fresh Helm session when the current task is closed or context is getting large. Pass a ≤25-line note (goal, state, decisions, open points, next step, files touched). The user may be asked to confirm.',
+      'Hand this task off to a fresh tillr session when the current task is closed or context is getting large. Pass a ≤25-line note (goal, state, decisions, open points, next step, files touched). The user may be asked to confirm.',
     native: true,
     shape: { note: z.string().min(1).max(8000) },
     async run(deps, args) {
       if (!deps.handoff) return fail('Handoff is unavailable.');
       try {
         const r = await deps.handoff(deps.sessionId, args.note as string);
-        if (r.status === 'disabled') return ok('Handoff is disabled in Helm settings; continue in this session.');
-        return ok('Handoff note recorded; Helm will continue in a fresh session after this turn (the user may be asked to confirm). Finish your turn normally.');
+        if (r.status === 'disabled') return ok('Handoff is disabled in tillr settings; continue in this session.');
+        return ok('Handoff note recorded; tillr will continue in a fresh session after this turn (the user may be asked to confirm). Finish your turn normally.');
       } catch (error) {
         return fail((error as Error).message);
       }

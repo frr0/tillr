@@ -48,6 +48,7 @@ describe('validateManagedMcp', () => {
   });
   it.each([
     [{ common: { helm: { type: 'stdio', command: 'x' } } }],
+    [{ common: { tillr: { type: 'stdio', command: 'x' } } }],
     [{ common: { 'bad id': { type: 'stdio', command: 'x' } } }],
     [{ common: { a: { type: 'stdio' } } }],
     [{ common: { a: { type: 'http', url: 'ftp://x' } } }],
@@ -107,7 +108,7 @@ describe('claude replace mode', () => {
     expect(args).toContain('--strict-mcp-config');
     expect(args.filter((a) => a === '--mcp-config')).toHaveLength(1);
     const i = args.indexOf('--allowedTools');
-    expect(args.slice(i, i + 3)).toEqual(['--allowedTools', 'mcp__helm', '--permission-prompt-tool']);
+    expect(args.slice(i, i + 3)).toEqual(['--allowedTools', 'mcp__tillr', '--permission-prompt-tool']);
     expect(args).not.toContain('mcp__playwright__*');
   });
   it('stays strict when the per-chat filter leaves nothing', () => {
@@ -118,7 +119,7 @@ describe('claude replace mode', () => {
     const file = writeHelmMcpConfig('sess-mm', helmMcp.url, helmMcp.token, resolveManagedMcp(config, 'claude'));
     try {
       const body = JSON.parse(fs.readFileSync(file, 'utf8'));
-      expect(Object.keys(body.mcpServers)).toEqual(['playwright', 'docs', 'helm']);
+      expect(Object.keys(body.mcpServers)).toEqual(['playwright', 'docs', 'tillr']);
       expect(body.mcpServers.playwright).toEqual({ type: 'stdio', command: 'npx', args: ['pw'], env: { TOKEN: 's3cret' } });
       expect(body.mcpServers.docs.headers.Authorization).toBe('Bearer x');
       expect(fs.statSync(file).mode & 0o777).toBe(0o600);

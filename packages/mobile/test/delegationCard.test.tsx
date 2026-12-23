@@ -183,7 +183,7 @@ describe('generic delegate tool card replacement', () => {
   const input = { agent: 'codex', task: 'Add tests for quota.ts' };
 
   it('matches delegate tool names with MCP prefixes only when a delegation exists', () => {
-    const tool = { id: 't', name: 'mcp__helm__delegate', input, status: 'done' as const };
+    const tool = { id: 't', name: 'mcp__tillr__delegate', input, status: 'done' as const };
     expect(isDelegateToolCovered(tool, [])).toBe(false);
     expect(isDelegateToolCovered(tool, [entry()])).toBe(true);
     expect(isDelegateToolCovered({ ...tool, name: 'Bash' }, [entry()])).toBe(false);
@@ -191,9 +191,9 @@ describe('generic delegate tool card replacement', () => {
   });
 
   it('hides the generic card for a covered delegate call', () => {
-    const { container, rerender } = render(<MessageBubble message={message('mcp__helm__delegate', input)} delegations={[entry()]} />);
+    const { container, rerender } = render(<MessageBubble message={message('mcp__tillr__delegate', input)} delegations={[entry()]} />);
     expect(container.textContent).not.toContain('delegate');
-    rerender(<MessageBubble message={message('mcp__helm__delegate', input)} />);
+    rerender(<MessageBubble message={message('mcp__tillr__delegate', input)} />);
     expect(container.textContent).toContain('delegate');
   });
 });

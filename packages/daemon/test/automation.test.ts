@@ -76,7 +76,7 @@ describe('classifyAutomated', () => {
     expect(
       classifyAutomated({ ...base, agent: 'claude', signals: sdk('2026-12-10T00:00:00Z') }, ctx()),
     ).toBe(true);
-    // Older Helm chats also use sdk-cli and must stay visible.
+    // Older tillr chats also use sdk-cli and must stay visible.
     expect(
       classifyAutomated({ ...base, agent: 'claude', signals: sdk('2026-11-10T00:00:00Z') }, ctx()),
     ).toBe(false);
@@ -95,7 +95,7 @@ describe('classifyAutomated', () => {
         ctx({ since: null }),
       ),
     ).toBe(false);
-    // A chat Helm started after `since` is not automated even while idle.
+    // A chat tillr started after `since` is not automated even while idle.
     expect(
       classifyAutomated(
         { ...base, agent: 'claude', signals: sdk('2026-12-10T00:00:00Z') },
@@ -175,7 +175,7 @@ describe('HelmChatRegistry', () => {
   });
 });
 
-describe('SessionManager registers Helm chats', () => {
+describe('SessionManager registers tillr chats', () => {
   class Proc implements AgentProcess {
     private cbs = new Set<(ev: StreamEventPayload) => void>();
     emit(ev: StreamEventPayload) {

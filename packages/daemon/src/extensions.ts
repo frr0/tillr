@@ -62,8 +62,8 @@ function claudeHookSettings(helmHookUrl: string): Record<string, unknown> {
     url: helmHookUrl,
     timeout,
     onFailure: 'block',
-    headers: { Authorization: 'Bearer $HELM_HOOK_TOKEN' },
-    allowedEnvVars: ['HELM_HOOK_TOKEN'],
+    headers: { Authorization: 'Bearer $TILLR_HOOK_TOKEN' },
+    allowedEnvVars: ['TILLR_HOOK_TOKEN'],
   });
   return {
     hooks: {
@@ -74,7 +74,7 @@ function claudeHookSettings(helmHookUrl: string): Record<string, unknown> {
         { matcher: 'AskUserQuestion', hooks: [hook(3600)] },
       ],
     },
-    httpHookAllowedEnvVars: ['HELM_HOOK_TOKEN'],
+    httpHookAllowedEnvVars: ['TILLR_HOOK_TOKEN'],
   };
 }
 

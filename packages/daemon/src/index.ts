@@ -6,7 +6,7 @@ runCli(process.argv.slice(2)).then(
     if (code !== null) process.exit(code);
   },
   (err) => {
-    console.error('Failed to start Helm daemon:', err);
+    console.error('Failed to start tillr daemon:', err);
     process.exit(1);
   },
 );

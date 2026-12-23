@@ -33,7 +33,7 @@ pub struct ClientSettings {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Source {
     Flag,
-    /// Explicit `--config`/`HELM_CONFIG`.
+    /// Explicit `--config`/`TILLR_CONFIG`.
     Config,
     Settings,
     Local,
@@ -114,7 +114,7 @@ impl ClientSettings {
     }
 }
 
-/// CLI `--url`/`HELM_URL` > explicit `--config`/`HELM_CONFIG` > saved remote setting > local daemon.
+/// CLI `--url`/`TILLR_URL` > explicit `--config`/`TILLR_CONFIG` > saved remote setting > local daemon.
 pub fn resolve_source(
     url_flag: Option<&str>,
     config_flag: bool,
@@ -138,14 +138,14 @@ pub struct Target {
     pub token: Option<String>,
 }
 
-/// Parses `helm://host[:port]?token=...` (or legacy `shellgui://`, default port 7890) or a plain http(s) URL.
+/// Parses `tillr://host[:port]?token=...` (or legacy `helm://`/`shellgui://`, default port 7890) or a plain http(s) URL.
 pub fn parse_target(input: &str) -> Result<Target> {
     let s = input.trim();
     let (scheme, rest) = s
         .split_once("://")
         .map(|(sc, r)| (sc.to_ascii_lowercase(), r))
         .unwrap_or_default();
-    if matches!(scheme.as_str(), "helm" | "shellgui") {
+    if matches!(scheme.as_str(), "tillr" | "helm" | "shellgui") {
         let u = url::Url::parse(&format!("http://{rest}"))
             .map_err(|_| anyhow!("Invalid pairing URI"))?;
         let host = u
@@ -173,7 +173,7 @@ pub fn parse_target(input: &str) -> Result<Target> {
                 token: None,
             })
         }
-        _ => bail!("Expected a helm:// pairing URI or an http(s) URL"),
+        _ => bail!("Expected a tillr:// pairing URI or an http(s) URL"),
     }
 }
 
@@ -373,7 +373,7 @@ pub fn draw_controls(ui: &mut Ui, app: &mut HelmApp) {
             ui.horizontal(|ui| {
                 ui.add(
                     egui::TextEdit::singleline(&mut c.pairing)
-                        .hint_text("helm://host:7890?token=..."),
+                        .hint_text("tillr://host:7890?token=..."),
                 );
                 fill = ui.button("Fill").clicked();
             });
@@ -472,9 +472,13 @@ mod tests {
 
     #[test]
     fn parses_pairing_uris() {
-        let t = parse_target("helm://100.1.2.3:9000?token=a%2Bb%20c").unwrap();
+        let t = parse_target("tillr://100.1.2.3:9000?token=a%2Bb%20c").unwrap();
         assert_eq!(t.url, "http://100.1.2.3:9000");
         assert_eq!(t.token.as_deref(), Some("a+b c"));
+        let t = parse_target("helm://100.1.2.3:9000?token=a%2Bb%20c").unwrap();
+        assert_eq!(t.url, "http://100.1.2.3:9000");
+        let t = parse_target("TILLR://h?token=x").unwrap();
+        assert_eq!(t.url, "http://h:7890");
         let t = parse_target(" shellgui://host.ts.net?token=x ").unwrap();
         assert_eq!(t.url, "http://host.ts.net:7890");
         assert_eq!(t.token.as_deref(), Some("x"));

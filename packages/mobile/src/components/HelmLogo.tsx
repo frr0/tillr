@@ -1,5 +1,5 @@
 /**
- * Helm brand monogram: neutral bars (currentColor) plus the warm terracotta crossbar.
+ * tillr brand monogram: neutral bars (currentColor) plus the warm terracotta crossbar.
  * Same "H" as the app icon, without the square background.
  */
 export function HelmMark({ className = 'w-8 h-8' }: { className?: string }) {
@@ -13,14 +13,15 @@ export function HelmMark({ className = 'w-8 h-8' }: { className?: string }) {
 }
 
 /**
- * "Helm" wordmark where the monogram replaces the letter H: [H]elm.
+ * Wordmark (accessible name "tillr") whose visual is still the [H]elm monogram form;
+ * replacing it with a "tillr" visual is deferred.
  * Sized in em so it scales with the surrounding font-size.
  */
 export function HelmWordmark({ className = '' }: { className?: string }) {
   return (
     <span
       role="img"
-      aria-label="Helm"
+      aria-label="tillr"
       className={`inline-flex items-baseline font-semibold tracking-tight text-zinc-400 ${className}`}
     >
       <HelmMark className="inline-block h-[0.72em] w-auto shrink-0 mr-[0.04em]" />

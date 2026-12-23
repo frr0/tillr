@@ -18,7 +18,7 @@ const keys = (configured: boolean): ProviderKeysResponse => ({
   keys: [
     {
       agent: 'native',
-      envVar: 'HELM_NATIVE_API_KEY',
+      envVar: 'TILLR_NATIVE_API_KEY',
       configured,
       source: configured ? 'config' : 'none',
     },

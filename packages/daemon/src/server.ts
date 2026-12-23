@@ -133,12 +133,12 @@ export interface ServerDeps {
 }
 
 /**
- * Builds the `-c` script for a terminal command (read from `$HELM_CMD`). The user's rc file is
+ * Builds the `-c` script for a terminal command (read from `$TILLR_CMD`). The user's rc file is
  * sourced non-interactively so aliases/functions work, and `eval` parses the command after them.
  * `-i` is avoided on purpose: interactive rc files often `exec tmux` or expect a tty.
  */
 export function buildInteractiveShellScript(shellPath: string): string {
-  const cwdTrap = `trap 'pwd > "$HELM_CWD_FILE" 2>/dev/null' EXIT`;
+  const cwdTrap = `trap 'pwd > "$TILLR_CWD_FILE" 2>/dev/null' EXIT`;
   const name = path.basename(shellPath);
   const rc =
     name === 'zsh'
@@ -146,7 +146,7 @@ export function buildInteractiveShellScript(shellPath: string): string {
       : name === 'bash'
         ? 'shopt -s expand_aliases\n[ -f ~/.bashrc ] && source ~/.bashrc >/dev/null 2>&1 </dev/null\n'
         : '';
-  return `${rc}${cwdTrap}\neval "$HELM_CMD"`;
+  return `${rc}${cwdTrap}\neval "$TILLR_CMD"`;
 }
 
 export function buildServer(deps: ServerDeps): FastifyInstance {
@@ -752,7 +752,7 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
       const data = await fs.readFile(apkPath);
       return reply
         .header('Content-Type', 'application/vnd.android.package-archive')
-        .header('Content-Disposition', 'attachment; filename="helm.apk"')
+        .header('Content-Disposition', 'attachment; filename="tillr.apk"')
         .send(data);
     } catch {
       return reply.code(404).send({ error: 'APK not built yet on PC' });
@@ -900,8 +900,8 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
           env: wantAnsi
             ? {
                 ...process.env,
-                HELM_CWD_FILE: cwdFile,
-                HELM_CMD: body.command!,
+                TILLR_CWD_FILE: cwdFile,
+                TILLR_CMD: body.command!,
                 TERM: 'xterm-256color',
                 CLICOLOR_FORCE: '1',
                 FORCE_COLOR: '1',

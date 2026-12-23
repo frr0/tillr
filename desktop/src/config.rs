@@ -8,23 +8,23 @@ use std::path::{Path, PathBuf};
 #[command(
     name = "tillr",
     version,
-    about = "Helm Desktop — Fast native Rust GUI for the Helm daemon"
+    about = "tillr Desktop — Fast native Rust GUI for the tillr daemon"
 )]
 pub struct CliArgs {
     /// Daemon base URL (e.g. http://127.0.0.1:7890)
-    #[arg(long, env = "HELM_URL")]
+    #[arg(long, env = "TILLR_URL")]
     pub url: Option<String>,
 
     /// Do not auto-start a local tillr-daemon when none is running
-    #[arg(long, env = "HELM_NO_AUTOSTART")]
+    #[arg(long, env = "TILLR_NO_AUTOSTART")]
     pub no_autostart: bool,
 
     /// Bearer auth token
-    #[arg(long, env = "HELM_TOKEN")]
+    #[arg(long, env = "TILLR_TOKEN")]
     pub token: Option<String>,
 
     /// Path to daemon config.json (defaults to ~/.config/helm/config.json)
-    #[arg(long, env = "HELM_CONFIG")]
+    #[arg(long, env = "TILLR_CONFIG")]
     pub config: Option<PathBuf>,
 
     /// Directory to open (defaults to current working directory)
@@ -53,21 +53,39 @@ pub struct AppConfig {
 }
 
 impl CliArgs {
-    /// Fills unset options from the pre-rename `SHELLGUI_*` env vars (`HELM_*` wins via clap).
+    /// Fills unset options from the legacy `HELM_*` then `SHELLGUI_*` env vars (`TILLR_*` wins via clap).
     pub fn with_legacy_env(mut self) -> Self {
         self.apply_legacy_env(|k| std::env::var(k).ok());
         self
     }
 
     fn apply_legacy_env(&mut self, get: impl Fn(&str) -> Option<String>) {
+        let first = |name: &str| {
+            ["HELM_", "SHELLGUI_"]
+                .iter()
+                .find_map(|p| get(&format!("{p}{name}")))
+        };
         if self.url.is_none() {
-            self.url = get("SHELLGUI_URL");
+            self.url = first("URL");
         }
         if self.token.is_none() {
-            self.token = get("SHELLGUI_TOKEN");
+            self.token = first("TOKEN");
         }
         if self.config.is_none() {
-            self.config = get("SHELLGUI_CONFIG").map(PathBuf::from);
+            self.config = first("CONFIG").map(PathBuf::from);
+        }
+        // An explicit TILLR_NO_AUTOSTART (even "0"/"false") wins over the legacy variables.
+        let explicit = get("TILLR_NO_AUTOSTART").is_some_and(|v| !v.trim().is_empty());
+        if !self.no_autostart
+            && !explicit
+            && first("NO_AUTOSTART").is_some_and(|v| {
+                matches!(
+                    v.trim().to_ascii_lowercase().as_str(),
+                    "1" | "true" | "yes" | "on"
+                )
+            })
+        {
+            self.no_autostart = true;
         }
     }
 }
@@ -179,12 +197,43 @@ mod tests {
     use super::*;
 
     #[test]
+    fn explicit_tillr_no_autostart_beats_legacy() {
+        let mut a = CliArgs::try_parse_from(["x"]).unwrap();
+        a.apply_legacy_env(|k| match k {
+            "TILLR_NO_AUTOSTART" => Some("0".into()),
+            "HELM_NO_AUTOSTART" => Some("1".into()),
+            _ => None,
+        });
+        assert!(!a.no_autostart);
+    }
+
+    #[test]
     fn legacy_env_fills_only_unset_options() {
         let mut a = CliArgs::try_parse_from(["x", "--url", "http://a"]).unwrap();
         a.apply_legacy_env(|k| Some(format!("legacy-{k}")));
         assert_eq!(a.url.as_deref(), Some("http://a"));
-        assert_eq!(a.token.as_deref(), Some("legacy-SHELLGUI_TOKEN"));
-        assert_eq!(a.config, Some(PathBuf::from("legacy-SHELLGUI_CONFIG")));
+        assert_eq!(a.token.as_deref(), Some("legacy-HELM_TOKEN"));
+        assert_eq!(a.config, Some(PathBuf::from("legacy-HELM_CONFIG")));
+    }
+
+    #[test]
+    fn legacy_env_prefers_helm_over_shellgui() {
+        let mut a = CliArgs::try_parse_from(["x"]).unwrap();
+        a.apply_legacy_env(|k| match k {
+            "SHELLGUI_URL" => Some("http://old".into()),
+            "SHELLGUI_NO_AUTOSTART" => Some("1".into()),
+            _ => None,
+        });
+        assert_eq!(a.url.as_deref(), Some("http://old"));
+        assert!(a.no_autostart);
+        let mut b = CliArgs::try_parse_from(["x"]).unwrap();
+        b.apply_legacy_env(|k| match k {
+            "HELM_URL" => Some("http://helm".into()),
+            "SHELLGUI_URL" => Some("http://old".into()),
+            _ => None,
+        });
+        assert_eq!(b.url.as_deref(), Some("http://helm"));
+        assert!(!b.no_autostart);
     }
 
     #[test]

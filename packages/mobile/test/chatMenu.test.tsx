@@ -47,10 +47,10 @@ const rowNames = () =>
     .filter((t) => t && t !== '');
 
 describe('HelmWordmark', () => {
-  it('is named "Helm" (not "elm") and renders the mark in place of the H', () => {
+  it('is named "tillr" (not "elm") and renders the mark in place of the H', () => {
     render(<HelmWordmark />);
-    expect(screen.getByRole('img', { name: 'Helm' })).toBeInTheDocument();
-    expect(screen.queryByText('Helm')).not.toBeInTheDocument();
+    expect(screen.getByRole('img', { name: 'tillr' })).toBeInTheDocument();
+    expect(screen.queryByText('tillr')).not.toBeInTheDocument();
     expect(screen.getByText('elm')).toBeInTheDocument();
   });
 });

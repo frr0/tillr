@@ -86,7 +86,7 @@ function makeInitialKeys(): ProviderKeyInfo[] {
     { agent: 'codex', envVar: 'OPENAI_API_KEY', configured: false, source: 'none' },
     {
       agent: 'native',
-      envVar: 'HELM_NATIVE_API_KEY',
+      envVar: 'TILLR_NATIVE_API_KEY',
       configured: false,
       source: 'none',
     },

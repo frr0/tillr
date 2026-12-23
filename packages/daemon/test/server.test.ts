@@ -800,7 +800,7 @@ describe('daemon HTTP/WS server', () => {
     expect(rewind.json().safetyRef).toContain('/safety-');
   });
 
-  it('lists Helm-managed MCP servers as extensions for managed engines only', async () => {
+  it('lists tillr-managed MCP servers as extensions for managed engines only', async () => {
     const headers = { authorization: `Bearer ${token}` };
     const before = await app.inject({ method: 'GET', url: '/api/extensions?agent=claude', headers });
     expect(before.json().mcps.some((m: { managed?: boolean }) => m.managed)).toBe(false);

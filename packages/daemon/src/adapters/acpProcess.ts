@@ -305,7 +305,7 @@ export function spawnAcpProcess(
         ...Object.entries(opts.safeMode ? {} : opts.managedMcp ?? {}).map(([id, server]) => toAcpMcpEntry(id, server)),
         {
           type: 'http',
-          name: 'helm',
+          name: 'tillr',
           url: opts.helmMcp.url,
           headers: [{ name: 'Authorization', value: `Bearer ${opts.helmMcp.token}` }],
         },

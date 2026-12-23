@@ -255,7 +255,7 @@ describe('NewChatPage bottom sheets', () => {
     expect(within(dialog).getByRole('button', { name: 'Lite' })).toHaveAttribute('aria-pressed', 'true');
   });
 
-  it('shows only the Model chip, filters slash commands by agent, always inserts agent commands into the draft, and ignores Helm commands while creating', () => {
+  it('shows only the Model chip, filters slash commands by agent, always inserts agent commands into the draft, and ignores tillr commands while creating', () => {
     const onStartChat = vi.fn();
     const onListModels = vi.fn().mockResolvedValue({
       agent: 'agy',
@@ -305,7 +305,7 @@ describe('NewChatPage bottom sheets', () => {
     expect(input.value).toBe('/compact');
     expect(onStartChat).not.toHaveBeenCalled();
 
-    // Helm slash commands do nothing while creating a session
+    // tillr slash commands do nothing while creating a session
     rerender(
       <NewChatPage
         projects={projects}
@@ -323,7 +323,7 @@ describe('NewChatPage bottom sheets', () => {
     expect(screen.queryByRole('dialog', { name: 'Launch options' })).not.toBeInTheDocument();
   });
 
-  it('tags Helm-managed MCP servers and offers no global toggle for them', async () => {
+  it('tags tillr-managed MCP servers and offers no global toggle for them', async () => {
     const onGetExtensions = vi.fn().mockResolvedValue({
       agent: 'agy',
       mcps: [{ id: 'pw', name: 'pw', enabled: true, managed: true, summary: 'npx pw' }],
@@ -343,7 +343,7 @@ describe('NewChatPage bottom sheets', () => {
     );
     runSlash('options');
     const dialog = screen.getByRole('dialog', { name: 'Launch options' });
-    expect(await within(dialog).findByRole('button', { name: /pw/ })).toHaveTextContent('Helm');
+    expect(await within(dialog).findByRole('button', { name: /pw/ })).toHaveTextContent('tillr');
     fireEvent.click(within(dialog).getByRole('button', { name: /global defaults/i }));
     expect(within(dialog).queryByRole('switch', { name: 'Global MCP pw' })).not.toBeInTheDocument();
   });

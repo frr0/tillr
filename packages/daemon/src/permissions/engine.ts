@@ -124,8 +124,8 @@ export function evaluate(
   ctx: EvaluationContext,
   grants: SessionGrants,
 ): PermissionDecision {
-  if (call.tool.startsWith('mcp__helm__')) {
-    return { effect: 'allow', reason: 'Helm permission tools are always allowed.' };
+  if (call.tool.startsWith('mcp__tillr__') || call.tool.startsWith('mcp__helm__')) {
+    return { effect: 'allow', reason: 'tillr permission tools are always allowed.' };
   }
 
   const preset = presetFor(policy.preset);

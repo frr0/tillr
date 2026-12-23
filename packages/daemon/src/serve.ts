@@ -65,9 +65,9 @@ export async function serve(options: ServeOptions): Promise<void> {
   });
   try {
     await helmMcp.start();
-    console.log(`Helm MCP server on ${helmMcp.url}`);
+    console.log(`tillr MCP server on ${helmMcp.url}`);
   } catch (err) {
-    console.warn('Helm MCP server unavailable, continuing without it:', (err as Error).message);
+    console.warn('tillr MCP server unavailable, continuing without it:', (err as Error).message);
     helmMcp = undefined;
   }
   const adapters = {
@@ -119,7 +119,7 @@ export async function serve(options: ServeOptions): Promise<void> {
   await server.listen({ host: bind.primary, port: config.port });
   const extra = bind.extra ? listenExtraWithRetry(server.server, bind.extra, config.port) : undefined;
 
-  console.log(`Helm daemon listening on http://${bind.primary}:${config.port}`);
+  console.log(`tillr daemon listening on http://${bind.primary}:${config.port}`);
   if (bind.extra) console.log(`Also serving http://${bind.extra}:${config.port} (retrying in the background if unavailable)`);
   console.log(`Projects root: ${config.projectsRoot}`);
   if (created || options.showPairing) {

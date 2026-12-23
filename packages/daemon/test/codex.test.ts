@@ -48,7 +48,7 @@ if (prompt === 'AUTH_FAIL') {
   out({ type: 'item.completed', item: { id: 'fc1', type: 'file_change', changes: [{ path: 'src/a.ts', kind: 'update' }], status: 'completed' } });
   out({ type: 'item.updated', item: { id: 'm1', type: 'agent_message', text: 'Hello ' } });
   out({ type: 'item.completed', item: { id: 'm1', type: 'agent_message', text: 'Hello world' } });
-  out({ type: 'item.completed', item: { id: 'm2', type: 'agent_message', text: JSON.stringify({ argv, prompt, apiKey: process.env.OPENAI_API_KEY ?? null, helmToken: process.env.HELM_MCP_TOKEN ?? null }) } });
+  out({ type: 'item.completed', item: { id: 'm2', type: 'agent_message', text: JSON.stringify({ argv, prompt, apiKey: process.env.OPENAI_API_KEY ?? null, helmToken: process.env.TILLR_MCP_TOKEN ?? null }) } });
   out({ type: 'turn.completed', usage: { input_tokens: 1000, cached_input_tokens: 500, output_tokens: 50 } });
 }
 `;
@@ -137,9 +137,9 @@ describe('CodexAdapter', () => {
     const helmMcp = { sessionId: 'session', url: 'http://127.0.0.1:4123/mcp?x=1', token: 'secret-token' };
     const adapter = new CodexAdapter();
     const configArgs = [
-      '-c', `mcp_servers.helm.url=${JSON.stringify(helmMcp.url)}`,
-      '-c', 'mcp_servers.helm.bearer_token_env_var="HELM_MCP_TOKEN"',
-      '-c', 'mcp_servers.helm.default_tools_approval_mode="approve"',
+      '-c', `mcp_servers.tillr.url=${JSON.stringify(helmMcp.url)}`,
+      '-c', 'mcp_servers.tillr.bearer_token_env_var="TILLR_MCP_TOKEN"',
+      '-c', 'mcp_servers.tillr.default_tools_approval_mode="approve"',
     ];
     const freshArgs = adapter.buildArgs({ cwd: '/work', helmMcp });
     const contiguous = (args: string[]) => {
@@ -169,10 +169,10 @@ describe('CodexAdapter', () => {
 
   it('leaves Codex args and environment unchanged when helm MCP is unset', async () => {
     const inheritedToken = 'inherited-token';
-    const { turn } = start({}, () => ({ ...process.env, HELM_MCP_TOKEN: inheritedToken }));
+    const { turn } = start({}, () => ({ ...process.env, TILLR_MCP_TOKEN: inheritedToken }));
     const evs = await turn('plain');
     const payload = JSON.parse((evs.filter((e) => e.type === 'text_delta').pop() as { text: string }).text.trim());
-    expect(payload.argv).not.toContain('mcp_servers.helm.url="http://127.0.0.1:4123/mcp?x=1"');
+    expect(payload.argv).not.toContain('mcp_servers.tillr.url="http://127.0.0.1:4123/mcp?x=1"');
     expect(payload.argv).toContain('approval_policy="never"');
     expect(payload.helmToken).toBe(inheritedToken);
   });

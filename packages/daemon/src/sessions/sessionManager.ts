@@ -132,12 +132,12 @@ export interface SessionManagerOptions {
   checkpoints?: CheckpointStore;
   worktreesRoot?: string;
   claudeProjectsDir?: string;
-  /** Optional: remembers the conversations Helm started or resumed, to tell them from automated ones. */
+  /** Optional: remembers the conversations tillr started or resumed, to tell them from automated ones. */
   helmChats?: Pick<HelmChatRegistry, 'add' | 'snapshot'>;
   /** Optional: daemon-hosted `helm` MCP server, injected into Claude sessions. */
   helmMcp?: Pick<HelmMcpHost, 'registerSession' | 'unregisterSession' | 'cancelPending' | 'hookUrl'>;
   permissions?: DaemonConfig['permissions'];
-  /** Optional: live Helm-managed MCP server config (replace mode). */
+  /** Optional: live tillr-managed MCP server config (replace mode). */
   managedMcp?: () => DaemonConfig['mcpServers'];
 }
 
@@ -866,7 +866,7 @@ export class SessionManager {
   }
 
   /**
-   * Helm-managed MCP servers for this session, filtered by the per-chat selection. Undefined when
+   * tillr-managed MCP servers for this session, filtered by the per-chat selection. Undefined when
    * none are configured for the engine (legacy behavior) or the engine has no injection path.
    */
   private managedMcpFor(session: Pick<ManagedSession, 'agent'> & { enabledMcps?: string[] }): ManagedMcpServers | undefined {
@@ -875,7 +875,7 @@ export class SessionManager {
     if (!MANAGED_MCP_ENGINES.includes(session.agent)) {
       if (!this.warnedManagedMcp.has(session.agent)) {
         this.warnedManagedMcp.add(session.agent);
-        console.warn(`[helm] Helm-managed MCP servers skipped for ${session.agent}: no per-session injection path`);
+        console.warn(`[tillr] tillr-managed MCP servers skipped for ${session.agent}: no per-session injection path`);
       }
       return undefined;
     }
@@ -1348,7 +1348,7 @@ export class SessionManager {
     if (!session) throw new SessionNotFoundError(sessionId);
     if (session.rewinding) throw new SessionBusyError();
     this.precheckMessage(session, images);
-    // Opening a chat does not make it Helm's; sending a message in it does.
+    // Opening a chat does not make it tillr's; sending a message in it does.
     this.registerHelmChat(session.conversationId);
     const proc = this.ensureProcess(session);
     if (session.status === 'running') {
@@ -1458,21 +1458,21 @@ export class SessionManager {
     return { model, chrome, effort, disableSkills, safeMode, enabledMcps };
   }
 
-  /** Remembers that Helm owns this conversation, so it is never mistaken for an automated one. */
+  /** Remembers that tillr owns this conversation, so it is never mistaken for an automated one. */
   private registerHelmChat(conversationId: string | undefined): void {
     if (!this.helmChats || !conversationId) return;
     this.helmChats.add(conversationId).catch((err) => {
-      console.warn('[helm-chats] could not save conversation id:', (err as Error).message);
+      console.warn('[tillr-chats] could not save conversation id:', (err as Error).message);
     });
   }
 
-  /** Registry of Helm-owned conversation ids; an empty one when none is configured. */
+  /** Registry of tillr-owned conversation ids; an empty one when none is configured. */
   async getHelmChats(): Promise<{ since: number | null; ids: Set<string> }> {
     if (!this.helmChats) return { since: null, ids: new Set() };
     try {
       return await this.helmChats.snapshot();
     } catch (err) {
-      console.warn('[helm-chats] could not read registry:', (err as Error).message);
+      console.warn('[tillr-chats] could not read registry:', (err as Error).message);
       return { since: null, ids: new Set() };
     }
   }

@@ -15,7 +15,7 @@ export function writeHelmMcpConfig(sessionId: string, url: string, token: string
   const body = {
     mcpServers: {
       ...Object.fromEntries(Object.entries(managed ?? {}).map(([id, server]) => [id, toClaudeMcpEntry(server)])),
-      helm: { type: 'http', url, headers: { Authorization: `Bearer ${token}` } },
+      tillr: { type: 'http', url, headers: { Authorization: `Bearer ${token}` } },
     },
   };
   fs.writeFileSync(file, JSON.stringify(body), { mode: 0o600 });

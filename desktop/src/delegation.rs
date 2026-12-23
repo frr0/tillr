@@ -108,7 +108,7 @@ pub fn apply_delegation_event(
     }
 }
 
-/// True for the helm `delegate` tool call, whatever MCP prefix the agent CLI adds.
+/// True for the tillr (or legacy helm) `delegate` tool call, whatever MCP prefix the agent CLI adds.
 /// Same semantics as mobile `isDelegateTool`: `/(^|[^a-z0-9])delegate$/i`.
 pub fn is_delegate_tool(name: &str) -> bool {
     const SUFFIX: &[u8] = b"delegate";
@@ -325,6 +325,7 @@ mod tests {
         let entries = vec![entry()];
         assert!(is_delegate_tool("delegate"));
         assert!(is_delegate_tool("mcp__helm__delegate"));
+        assert!(is_delegate_tool("mcp__tillr__delegate"));
         assert!(is_delegate_tool("DELEGATE"));
         assert!(!is_delegate_tool("mydelegate"));
         assert!(!is_delegate_tool("delegate_tool"));

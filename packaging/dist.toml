@@ -1,6 +1,6 @@
 [package]
 name = "tillr"
-description = "Helm: daemon, desktop client and terminal UI for supervising coding agents"
+description = "tillr: daemon, desktop client and terminal UI for supervising coding agents"
 version = "0.1.0"
 repository = "https://github.com/frr0/helm"
 binaries = ["tillr", "lazytillr", "tillr-daemon"]

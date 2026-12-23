@@ -101,7 +101,7 @@ fn main() -> Result<()> {
     }
 
     let mut viewport = egui::ViewportBuilder::default()
-        .with_title("Helm")
+        .with_title("tillr")
         .with_app_id("helm")
         .with_inner_size([1240.0, 820.0])
         .with_min_inner_size([720.0, 500.0]);
@@ -114,7 +114,7 @@ fn main() -> Result<()> {
     };
 
     eframe::run_native(
-        "Helm",
+        "tillr",
         native_options,
         Box::new(move |cc| {
             theme::apply_theme(&cc.egui_ctx);

@@ -418,8 +418,8 @@ describe('opencode permission rules', () => {
       rule('a_*'), rule('b_*'),
     ]);
     expect(buildOpencodeRules({ enabledMcps: ['a', 'ghost'], serverNames: ['a', 'b'] })).toEqual([rule('b_*')]);
-    expect(buildOpencodeRules({ enabledMcps: [], serverNames: ['helm'] })).toEqual([rule('helm_*')]);
-    expect(buildOpencodeRules({ enabledMcps: [], serverNames: ['helm', 'helm_x'], helmEnabled: true })).toEqual([rule('helm_x_*')]);
+    expect(buildOpencodeRules({ enabledMcps: [], serverNames: ['tillr'] })).toEqual([rule('tillr_*')]);
+    expect(buildOpencodeRules({ enabledMcps: [], serverNames: ['tillr', 'tillr_x'], helmEnabled: true })).toEqual([rule('tillr_x_*')]);
   });
 
   it('normalises server names', () => {
@@ -463,7 +463,7 @@ const read = (n, d) => { try { return JSON.parse(fs.readFileSync(path.join(dir, 
 const write = (n, v) => fs.writeFileSync(path.join(dir, n), JSON.stringify(v));
 if (argv[0] === 'serve') {
   fs.appendFileSync(path.join(dir, 'serve-starts.log'), 'start\\n');
-  fs.writeFileSync(path.join(dir, 'serve.json'), JSON.stringify({ args: argv, config: process.env.OPENCODE_CONFIG_CONTENT, token: process.env.HELM_MCP_TOKEN, password: process.env.OPENCODE_PASSWORD, pid: process.pid }));
+  fs.writeFileSync(path.join(dir, 'serve.json'), JSON.stringify({ args: argv, config: process.env.OPENCODE_CONFIG_CONTENT, token: process.env.TILLR_MCP_TOKEN, password: process.env.OPENCODE_PASSWORD, pid: process.pid }));
   if (process.env.OC_FAIL_SERVE === '1') process.exit(1);
   const spamOutput = () => {
     if (process.env.OC_SPAM_SERVE_STDOUT === '1') {
@@ -489,7 +489,7 @@ if (argv[0] === 'serve') {
   const p = argv[methodIndex + 1];
   const dataIndex = argv.indexOf('-d');
   const body = dataIndex >= 0 ? JSON.parse(argv[dataIndex + 1]) : undefined;
-  fs.appendFileSync(path.join(dir, 'calls.log'), JSON.stringify({ method, p, body, args: argv, password: process.env.OPENCODE_PASSWORD, config: process.env.OPENCODE_CONFIG_CONTENT, token: process.env.HELM_MCP_TOKEN }) + '\\n');
+  fs.appendFileSync(path.join(dir, 'calls.log'), JSON.stringify({ method, p, body, args: argv, password: process.env.OPENCODE_PASSWORD, config: process.env.OPENCODE_CONFIG_CONTENT, token: process.env.TILLR_MCP_TOKEN }) + '\\n');
   if (read('fail.json', false)) { console.error('server down'); process.exit(1); }
   const delay = read('delay.json', 0);
   setTimeout(() => {
@@ -510,7 +510,7 @@ if (argv[0] === 'serve') {
   }, delay);
 } else {
   const si = argv.indexOf('-s');
-  fs.appendFileSync(path.join(dir, 'calls.log'), JSON.stringify({ run: argv, password: process.env.OPENCODE_PASSWORD, config: process.env.OPENCODE_CONFIG_CONTENT, token: process.env.HELM_MCP_TOKEN }) + '\\n');
+  fs.appendFileSync(path.join(dir, 'calls.log'), JSON.stringify({ run: argv, password: process.env.OPENCODE_PASSWORD, config: process.env.OPENCODE_CONFIG_CONTENT, token: process.env.TILLR_MCP_TOKEN }) + '\\n');
   console.log(JSON.stringify({ timestamp: 1, sessionID: si >= 0 ? argv[si + 1] : 'ses_run', type: 'text', part: { id: 'x', text: 'ok' } }));
 }
 `;
@@ -570,11 +570,11 @@ describe('OpencodeAdapter session restrictions', () => {
   });
 
   it('runs helm sessions through one dedicated server with merged config and shared password', async () => {
-    put('mcp-sequence.json', [[], ['helm', 'foo']]);
+    put('mcp-sequence.json', [[], ['tillr', 'foo']]);
     const getEnv = () => ({
       ...process.env,
       OC_STATE: state,
-      HELM_MCP_TOKEN: 'stale-env-token',
+      TILLR_MCP_TOKEN: 'stale-env-token',
       OPENCODE_CONFIG_CONTENT: JSON.stringify({ theme: 'dark', mcp: { existing: { type: 'local' } } }),
     });
     const { turn } = go({ helmMcp: { sessionId: 'ses_helm', url: 'http://127.0.0.1/helm', token: 'session-token' }, enabledMcps: [] }, undefined, getEnv);
@@ -586,10 +586,10 @@ describe('OpencodeAdapter session restrictions', () => {
     expect(server.args).toEqual(['serve', '--hostname', '127.0.0.1', '--port', '0']);
     expect(config.theme).toBe('dark');
     expect(config.mcp.existing).toEqual({ type: 'local' });
-    expect(config.mcp.helm).toEqual({
+    expect(config.mcp.tillr).toEqual({
       type: 'remote',
       url: 'http://127.0.0.1/helm',
-      headers: { Authorization: 'Bearer {env:HELM_MCP_TOKEN}' },
+      headers: { Authorization: 'Bearer {env:TILLR_MCP_TOKEN}' },
     });
     expect(server.token).toBe('session-token');
     expect(server.password).toBeTruthy();
@@ -614,7 +614,7 @@ describe('OpencodeAdapter session restrictions', () => {
   });
 
   it('waits for helm before an unrestricted first turn', async () => {
-    put('mcp.json', ['helm']);
+    put('mcp.json', ['tillr']);
     const { turn } = go({ helmMcp: { sessionId: 'ses_helm', url: 'http://127.0.0.1/helm', token: 'token' } });
     await turn();
     const entries = calls();
@@ -626,7 +626,7 @@ describe('OpencodeAdapter session restrictions', () => {
   });
 
   it('latches shared fallback after a dedicated server exits', async () => {
-    put('mcp.json', ['helm']);
+    put('mcp.json', ['tillr']);
     const getEnv = () => ({ ...process.env, OC_STATE: state, OC_DIE_SERVER_AFTER_START: '1' });
     const { turn } = go({ helmMcp: { sessionId: 'ses_helm', url: 'http://127.0.0.1/helm', token: 'token' } }, undefined, getEnv);
     await turn();
@@ -647,7 +647,7 @@ describe('OpencodeAdapter session restrictions', () => {
   });
 
   it('buffers split listen URLs and drains serve stdout after startup', async () => {
-    put('mcp.json', ['helm']);
+    put('mcp.json', ['tillr']);
     const getEnv = () => ({ ...process.env, OC_STATE: state, OC_SPLIT_SERVER_URL: '1', OC_SPAM_SERVE_STDOUT: '1' });
     const { proc, turn } = go({ helmMcp: { sessionId: 'ses_helm', url: 'http://127.0.0.1/helm', token: 'token' } }, undefined, getEnv);
     try {
@@ -676,7 +676,7 @@ describe('OpencodeAdapter session restrictions', () => {
   });
 
   it('kills the dedicated server when the agent process is killed', async () => {
-    put('mcp.json', ['helm']);
+    put('mcp.json', ['tillr']);
     const { proc, turn } = go({ helmMcp: { sessionId: 'ses_helm', url: 'http://127.0.0.1/helm', token: 'token' } });
     await turn();
     const serverPid = JSON.parse(fs.readFileSync(path.join(state, 'serve.json'), 'utf8')).pid as number;

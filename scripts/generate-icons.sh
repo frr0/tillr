@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Regenerates Helm app icons (desktop PNGs, Android mipmaps and splash screens)
+# Regenerates tillr app icons (desktop PNGs, Android mipmaps and splash screens)
 # from the H monogram geometry. Requires rsvg-convert and magick.
 set -euo pipefail
 

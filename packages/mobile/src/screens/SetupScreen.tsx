@@ -107,7 +107,7 @@ export function SetupScreen({ initialConfig, onConnected, onClose }: SetupScreen
 
   const handlePairingPaste = (value: string) => {
     setPairingUri(value);
-    if (/^(helm|shellgui):\/\//.test(value.trim())) {
+    if (/^(tillr|helm|shellgui):\/\//.test(value.trim())) {
       try {
         const parsed = parsePairingUri(value);
         setHost(parsed.host);
@@ -290,13 +290,13 @@ export function SetupScreen({ initialConfig, onConnected, onClose }: SetupScreen
             <form onSubmit={handleConnect} className="space-y-4">
               <div>
                 <label className="block text-xs font-medium text-zinc-400 mb-1.5">
-                  Quick Pair (paste helm:// URI from PC terminal)
+                  Quick Pair (paste tillr:// URI from PC terminal)
                 </label>
                 <input
                   type="text"
                   value={pairingUri}
                   onChange={(e) => handlePairingPaste(e.target.value)}
-                  placeholder="helm://100.x.y.z:7890?token=..."
+                  placeholder="tillr://100.x.y.z:7890?token=..."
                   className="w-full rounded-xl bg-[#141417] border border-zinc-800 px-3.5 py-3 text-sm text-zinc-100 placeholder:text-zinc-600 focus:outline-none focus:border-white/[0.2]"
                 />
               </div>
@@ -389,7 +389,7 @@ export function SetupScreen({ initialConfig, onConnected, onClose }: SetupScreen
               </p>
             )}
             <p className="text-[11px] text-zinc-500">
-              For background alerts when the screen is off, set Helm Battery usage to Unrestricted in
+              For background alerts when the screen is off, set tillr Battery usage to Unrestricted in
               Android Settings.
             </p>
           </div>

@@ -269,7 +269,7 @@ export async function sendTestNotification(delaySeconds = 3): Promise<{ ok: bool
         notifications: [
           {
             id: Math.floor(Date.now() % 2147483647),
-            title: 'Helm · Test',
+            title: 'tillr · Test',
             body: 'Notifications are working! You will be alerted when an agent finishes.',
             channelId: CHANNEL_ID,
             smallIcon: 'ic_stat_helm',

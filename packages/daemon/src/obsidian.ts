@@ -156,7 +156,7 @@ export async function resolveObsidianVault(
   }
 
   throw new ObsidianVaultNotFoundError(
-    'No Obsidian vault found. Set HELM_OBSIDIAN_VAULT or configure a vault in Obsidian.',
+    'No Obsidian vault found. Set TILLR_OBSIDIAN_VAULT or configure a vault in Obsidian.',
   );
 }
 

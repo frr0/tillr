@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type { ImageAttachment, StreamEventPayload } from '@tillr/shared';
-import { helmEnv } from '../legacy.js';
+import { tillrEnv } from '../legacy.js';
 import { NdjsonLineSplitter } from './ndjsonLineSplitter.js';
 import { prepareOpencodeSession, wantsRestrictions } from './opencodePermissions.js';
 import type { AgentAdapter, AgentProcess, SpawnOptions } from './types.js';
@@ -14,7 +14,7 @@ export const OPENCODE_FALLBACK_MODEL = 'opencode/deepseek-v4.1-flash-free';
 
 /** The binary is not on the daemon's PATH: env override, then the default install dir, then PATH. */
 export function resolveOpencodeBinary(): string {
-  const fromEnv = helmEnv('OPENCODE_BIN')?.trim();
+  const fromEnv = tillrEnv('OPENCODE_BIN')?.trim();
   if (fromEnv) return fromEnv;
   const installed = path.join(os.homedir(), '.opencode', 'bin', 'opencode');
   return fs.existsSync(installed) ? installed : 'opencode';
@@ -33,13 +33,15 @@ function withHelmMcpConfig(
     const parsed: unknown = JSON.parse(baseEnv.OPENCODE_CONFIG_CONTENT ?? '');
     if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) config = parsed as Json;
   } catch {
-    // Replace invalid user-provided config with the required Helm MCP config.
+    // Replace invalid user-provided config with the required tillr MCP config.
   }
   const mcp = config.mcp && typeof config.mcp === 'object' && !Array.isArray(config.mcp) ? config.mcp : {};
-  mcp.helm = {
+  // A daemon-written entry from before the rename would duplicate the server under its old name.
+  if (JSON.stringify(mcp.helm ?? '').includes('HELM_MCP_TOKEN')) delete mcp.helm;
+  mcp.tillr = {
     type: 'remote',
     url: helmMcp.url,
-    headers: { Authorization: 'Bearer {env:HELM_MCP_TOKEN}' },
+    headers: { Authorization: 'Bearer {env:TILLR_MCP_TOKEN}' },
   };
   config.mcp = mcp;
   return JSON.stringify(config);
@@ -51,6 +53,7 @@ function clientEnvForServer(
 ): Record<string, string | undefined> {
   const env: Record<string, string | undefined> = { ...baseEnv, OPENCODE_PASSWORD: password };
   delete env.OPENCODE_CONFIG_CONTENT;
+  delete env.TILLR_MCP_TOKEN;
   delete env.HELM_MCP_TOKEN;
   return env;
 }
@@ -218,7 +221,7 @@ export function spawnOpencodeProcess(
       try {
         const serverEnv = {
           ...baseEnv,
-          HELM_MCP_TOKEN: opts.helmMcp!.token,
+          TILLR_MCP_TOKEN: opts.helmMcp!.token,
           OPENCODE_PASSWORD: servePassword,
           OPENCODE_CONFIG_CONTENT: withHelmMcpConfig(baseEnv, opts.helmMcp!),
         };
@@ -230,7 +233,7 @@ export function spawnOpencodeProcess(
       } catch (err) {
         if (!signal?.aborted && !killed) {
           sharedFallback = true;
-          console.warn('Could not start the OpenCode Helm MCP server:', err);
+          console.warn('Could not start the OpenCode tillr MCP server:', err);
         }
         return undefined;
       }
@@ -258,7 +261,7 @@ export function spawnOpencodeProcess(
       } catch (err) {
         if (!signal?.aborted && !killed) {
           sharedFallback = true;
-          console.warn('Could not start the OpenCode Helm MCP server:', err);
+          console.warn('Could not start the OpenCode tillr MCP server:', err);
         }
         if (serveChild === proc) stopServe();
         return undefined;

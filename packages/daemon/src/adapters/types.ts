@@ -21,7 +21,7 @@ export interface SpawnOptions {
   /** `acceptEdits` is Claude-only and used for headless delegated children that cannot prompt. */
   permissionMode?: ClaudePermissionMode | 'acceptEdits';
   /**
-   * Effective Helm permission policy for this session (preset already forced to `bypass` when
+   * Effective tillr permission policy for this session (preset already forced to `bypass` when
    * `permissionMode` is `bypassPermissions`). Claude enforces it via helm-mcp; Codex, OpenCode
    * and agy translate it to their native sandbox/permission mechanisms.
    */
@@ -32,7 +32,7 @@ export interface SpawnOptions {
   disableSkills?: boolean;
   safeMode?: boolean;
   enabledMcps?: string[];
-  /** Resolved Helm-managed MCP servers (replace mode); undefined when none are configured for the engine (may be empty after the per-chat filter). Claude and agy ACP only. */
+  /** Resolved tillr-managed MCP servers (replace mode); undefined when none are configured for the engine (may be empty after the per-chat filter). Claude and agy ACP only. */
   managedMcp?: ManagedMcpServers;
   binary?: string;
   /** Native agent only: billing mode resolved for this session. */

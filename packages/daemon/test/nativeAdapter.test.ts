@@ -38,8 +38,8 @@ describe('resolveNativeConfig', () => {
     expect(r.apiKey).toBe('sk-cfg-123456789');
   });
 
-  it('falls back to HELM_NATIVE_API_KEY, then OPENAI_API_KEY', () => {
-    expect(resolveNativeConfig({}, undefined, undefined, { HELM_NATIVE_API_KEY: 'a', OPENAI_API_KEY: 'b' }).apiKey).toBe('a');
+  it('falls back to TILLR_NATIVE_API_KEY, then OPENAI_API_KEY', () => {
+    expect(resolveNativeConfig({}, undefined, undefined, { TILLR_NATIVE_API_KEY: 'a', OPENAI_API_KEY: 'b' }).apiKey).toBe('a');
     expect(resolveNativeConfig({}, undefined, undefined, { OPENAI_API_KEY: 'b' }).apiKey).toBe('b');
   });
 
@@ -98,14 +98,14 @@ describe('NativeAdapter', () => {
   });
 
   it('refuses to spawn in api-key mode without a key', () => {
-    const saved = { s: process.env.HELM_NATIVE_API_KEY, o: process.env.OPENAI_API_KEY };
-    delete process.env.HELM_NATIVE_API_KEY;
+    const saved = { s: process.env.TILLR_NATIVE_API_KEY, o: process.env.OPENAI_API_KEY };
+    delete process.env.TILLR_NATIVE_API_KEY;
     delete process.env.OPENAI_API_KEY;
     try {
       const adapter = new NativeAdapter(() => ({}), () => undefined, () => fakeProvider());
       expect(() => adapter.spawn({ cwd: '/tmp', billingMode: 'api-key' })).toThrow(NativeConfigError);
     } finally {
-      if (saved.s !== undefined) process.env.HELM_NATIVE_API_KEY = saved.s;
+      if (saved.s !== undefined) process.env.TILLR_NATIVE_API_KEY = saved.s;
       if (saved.o !== undefined) process.env.OPENAI_API_KEY = saved.o;
     }
   });
@@ -125,7 +125,7 @@ describe('NativeAdapter', () => {
     const key = 'sk-native-secret-123456';
     const res = getProviderKeysResponse({ providerKeys: { native: key } }, {});
     const info = res.keys.find((k) => k.agent === 'native')!;
-    expect(info).toMatchObject({ envVar: 'HELM_NATIVE_API_KEY', configured: true, source: 'config' });
+    expect(info).toMatchObject({ envVar: 'TILLR_NATIVE_API_KEY', configured: true, source: 'config' });
     expect(JSON.stringify(res)).not.toContain(key);
   });
 });

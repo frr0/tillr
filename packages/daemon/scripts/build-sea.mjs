@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
-const version = process.env.HELM_VERSION || pkg.version;
+const version = process.env.TILLR_VERSION || pkg.version;
 const outDir = path.join(root, 'dist-bin');
 const bundle = path.join(outDir, 'tillr-daemon.cjs');
 const blobConfig = path.join(outDir, 'sea-config.json');
@@ -29,7 +29,7 @@ await build({
   mainFields: ['module', 'main'],
   logLevel: 'warning',
   define: {
-    __HELM_VERSION__: JSON.stringify(version),
+    __TILLR_VERSION__: JSON.stringify(version),
     'import.meta.url': '__helmImportMetaUrl',
   },
   banner: {
