@@ -32,7 +32,7 @@ describe('runCli', () => {
   it('prints version', async () => {
     const t = mk();
     expect(await runCli(['version'], t.deps)).toBe(0);
-    expect(t.out).toEqual([`helm-daemon ${DAEMON_VERSION}`]);
+    expect(t.out).toEqual([`tillr-daemon ${DAEMON_VERSION}`]);
     expect(DAEMON_VERSION).toBe('0.1.0');
   });
   it('exits 2 with usage on unknown command', async () => {
@@ -67,6 +67,6 @@ describe('resolveExecStart', () => {
     expect(() => resolveExecStart(false, '/usr/bin/node', '/x/src/index.ts')).toThrow(/npm run build/);
   });
   it('uses only the binary under SEA', () => {
-    expect(resolveExecStart(true, '/usr/local/bin/helm-daemon', '/ignored')).toEqual(['/usr/local/bin/helm-daemon', 'serve']);
+    expect(resolveExecStart(true, '/usr/local/bin/tillr-daemon', '/ignored')).toEqual(['/usr/local/bin/tillr-daemon', 'serve']);
   });
 });

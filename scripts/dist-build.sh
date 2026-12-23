@@ -19,6 +19,6 @@ npm run build:daemon-bin
 cargo build --release --locked --manifest-path desktop/Cargo.toml
 cargo build --release --locked --manifest-path tui/Cargo.toml
 
-install -m755 desktop/target/release/helm "$out/helm"
-install -m755 tui/target/release/lazyhelm "$out/lazyhelm"
-install -m755 packages/daemon/dist-bin/helm-daemon "$out/helm-daemon"
+install -m755 desktop/target/release/tillr "$out/tillr"
+install -m755 tui/target/release/lazytillr "$out/lazytillr"
+install -m755 packages/daemon/dist-bin/tillr-daemon "$out/tillr-daemon"

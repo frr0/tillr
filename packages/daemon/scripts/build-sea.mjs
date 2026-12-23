@@ -9,9 +9,9 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
 const version = process.env.HELM_VERSION || pkg.version;
 const outDir = path.join(root, 'dist-bin');
-const bundle = path.join(outDir, 'helm-daemon.cjs');
+const bundle = path.join(outDir, 'tillr-daemon.cjs');
 const blobConfig = path.join(outDir, 'sea-config.json');
-const binary = path.join(outDir, process.platform === 'win32' ? 'helm-daemon.exe' : 'helm-daemon');
+const binary = path.join(outDir, process.platform === 'win32' ? 'tillr-daemon.exe' : 'tillr-daemon');
 
 fs.rmSync(outDir, { recursive: true, force: true });
 fs.mkdirSync(outDir, { recursive: true });

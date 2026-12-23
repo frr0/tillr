@@ -60,7 +60,7 @@ describe('scripts/set-version.mjs', () => {
     expect(run(root, '--check', 'v1.2.3').status).toBe(0);
     expect(read(root, 'packages/mobile/android/app/build.gradle')).toContain('versionCode 10203');
     expect(read(root, 'packages/mobile/android/app/build.gradle')).toContain('versionName "1.2.3"');
-    expect(read(root, 'desktop/Cargo.lock')).toMatch(/name = "helm"\nversion = "1.2.3"/);
+    expect(read(root, 'desktop/Cargo.lock')).toMatch(/name = "tillr"\nversion = "1.2.3"/);
     expect(read(root, 'tui/Cargo.toml')).toMatch(/\nversion = "1.2.3"/);
     const lock = JSON.parse(read(root, 'package-lock.json'));
     expect(lock.version).toBe('1.2.3');

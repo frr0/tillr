@@ -38,7 +38,7 @@ function targets() {
       });
     }
   }
-  for (const [dir, crate] of [['desktop', 'helm'], ['tui', 'lazyhelm']]) {
+  for (const [dir, crate] of [['desktop', 'tillr'], ['tui', 'lazytillr']]) {
     out.push(regexTarget(`${dir}/Cargo.toml`, /(\[package\]\n(?:(?!\n\[)[\s\S])*?\nversion = ")([^"]+)(")/, 'Cargo.toml'));
     out.push(regexTarget(
       `${dir}/Cargo.lock`,
