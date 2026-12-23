@@ -59,7 +59,7 @@ jobs:
   macos:
     # One job on purpose: macOS runner minutes are billed at a higher rate.
     name: macOS (daemon test + SEA, Rust clippy/test)
-    runs-on: macos-14
+    runs-on: macos-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
