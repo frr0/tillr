@@ -46,6 +46,8 @@ signing secret is missing.
 
 - The first release APK is signed with a different key than the debug APK: uninstall
   the debug build from the phone once before installing it.
+- The application id changed from `dev.shellgui.app` to `dev.tillr.app`, so the new build installs
+  as a separate app: uninstall the old one and pair again once.
 - `versionCode` is derived as `X*10000 + Y*100 + Z`.
 - Local release build (needs the `TILLR_ANDROID_KEYSTORE`, `TILLR_ANDROID_KEYSTORE_PASSWORD`,
   `TILLR_ANDROID_KEY_ALIAS`, `TILLR_ANDROID_KEY_PASSWORD` env vars): `npm run build:apk:release`.

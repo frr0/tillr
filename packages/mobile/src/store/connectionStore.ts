@@ -6,9 +6,13 @@ const LEGACY_STORAGE_KEY = 'shellgui_connection_config';
 
 function parseConfig(value: string | null | undefined): ConnectionConfig | null {
   if (!value) return null;
-  const parsed = JSON.parse(value) as Partial<ConnectionConfig>;
-  if (parsed.host && parsed.port && parsed.token) {
-    return { host: parsed.host, port: Number(parsed.port), token: parsed.token };
+  try {
+    const parsed = JSON.parse(value) as Partial<ConnectionConfig> | null;
+    if (parsed && parsed.host && parsed.port && parsed.token) {
+      return { host: parsed.host, port: Number(parsed.port), token: parsed.token };
+    }
+  } catch {
+    // corrupt JSON: treat as missing
   }
   return null;
 }
@@ -21,24 +25,22 @@ export async function loadConnectionConfig(): Promise<ConnectionConfig | null> {
     if (!legacy.value) return null;
     const config = parseConfig(legacy.value);
     if (config) {
-      // Migrate on read: write the new key, then drop the old one.
+      // Migrate on read: write the validated config under the new key, then drop the old one.
       await Preferences.set({ key: STORAGE_KEY, value: JSON.stringify(config) });
       await Preferences.remove({ key: LEGACY_STORAGE_KEY });
     }
     return config;
   } catch {
-    try {
-      const raw = window.localStorage.getItem(STORAGE_KEY);
-      if (raw) return JSON.parse(raw) as ConnectionConfig;
-      const legacy = window.localStorage.getItem(LEGACY_STORAGE_KEY);
-      if (!legacy) return null;
-      const config = JSON.parse(legacy) as ConnectionConfig;
-      window.localStorage.setItem(STORAGE_KEY, legacy);
+    // Preferences unavailable (e.g. plain browser): use localStorage.
+    const raw = window.localStorage.getItem(STORAGE_KEY);
+    if (raw) return parseConfig(raw);
+    const legacy = window.localStorage.getItem(LEGACY_STORAGE_KEY);
+    const config = parseConfig(legacy);
+    if (config) {
+      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(config));
       window.localStorage.removeItem(LEGACY_STORAGE_KEY);
-      return config;
-    } catch {
-      return null;
     }
+    return config;
   }
 }
 
