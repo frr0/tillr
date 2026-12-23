@@ -8733,7 +8733,12 @@ fn draw_remote_access_card(ui: &mut Ui, app: &mut HelmApp) {
                 }
                 return;
             };
-            let reason = ra::disabled_reason(st);
+            let remote_managed = !crate::connection::is_loopback_url(app.client.base_url());
+            let reason = if remote_managed {
+                Some("Managed on the remote machine")
+            } else {
+                ra::disabled_reason(st)
+            };
             ui.horizontal_top(|ui| {
                 let tip = reason.unwrap_or(if st.enabled {
                     "Turn remote access off"
@@ -8751,9 +8756,13 @@ fn draw_remote_access_card(ui: &mut Ui, app: &mut HelmApp) {
                 }
                 ui.vertical(|ui| {
                     ui.label(
-                        RichText::new(ra::summary_text(st))
-                            .size(11.5)
-                            .color(theme::TEXT_BODY),
+                        RichText::new(if remote_managed {
+                            "Managed on the remote machine".to_string()
+                        } else {
+                            ra::summary_text(st)
+                        })
+                        .size(11.5)
+                        .color(theme::TEXT_BODY),
                     );
                     if busy {
                         ui.label(
@@ -12244,27 +12253,7 @@ fn draw_right_sidebar(app: &mut HelmApp, ui: &mut Ui) {
                                 });
                             });
 
-                            ui.add_space(8.0);
-                            ui.label(
-                                RichText::new("Daemon URL")
-                                    .size(10.5)
-                                    .color(theme::TEXT_MUTED),
-                            );
-                            egui::Frame::new()
-                                .fill(theme::BG_BASE)
-                                .stroke(Stroke::new(1.0_f32, theme::BORDER))
-                                .corner_radius(CornerRadius::same(8))
-                                .inner_margin(Margin::symmetric(9, 6))
-                                .show(ui, |ui| {
-                                    ui.set_width(ui.available_width());
-                                    ui.label(
-                                        RichText::new(app.client.base_url())
-                                            .size(11.5)
-                                            .monospace()
-                                            .color(theme::TEXT_BODY),
-                                    );
-                                });
-
+                            crate::connection::draw_controls(ui, app);
                             if let Some(ref root) = app.projects_root {
                                 ui.add_space(6.0);
                                 ui.label(
@@ -12319,38 +12308,41 @@ fn draw_right_sidebar(app: &mut HelmApp, ui: &mut Ui) {
                                     });
                             }
 
-                            ui.add_space(8.0);
-                            let testing = app.right_sidebar.testing_connection;
-                            let test_btn = egui::Frame::new()
-                                .fill(if testing {
-                                    theme::ACCENT_HOVER
-                                } else {
-                                    theme::ACCENT
-                                })
-                                .corner_radius(CornerRadius::same(10))
-                                .inner_margin(Margin::symmetric(12, 8))
-                                .show(ui, |ui| {
-                                    ui.set_width(ui.available_width());
-                                    ui.vertical_centered(|ui| {
-                                        ui.label(
-                                            RichText::new(if testing {
-                                                "Checking..."
-                                            } else {
-                                                "Test connection"
-                                            })
-                                            .size(12.0)
-                                            .strong()
-                                            .color(theme::BG_BASE),
-                                        );
-                                    });
-                                })
-                                .response
-                                .interact(Sense::click());
-                            if test_btn.hovered() {
-                                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                            }
-                            if test_btn.clicked() && !testing {
-                                do_test_conn = true;
+                            // The remote form has its own Test button.
+                            if !app.connection.remote {
+                                ui.add_space(8.0);
+                                let testing = app.right_sidebar.testing_connection;
+                                let test_btn = egui::Frame::new()
+                                    .fill(if testing {
+                                        theme::ACCENT_HOVER
+                                    } else {
+                                        theme::ACCENT
+                                    })
+                                    .corner_radius(CornerRadius::same(10))
+                                    .inner_margin(Margin::symmetric(12, 8))
+                                    .show(ui, |ui| {
+                                        ui.set_width(ui.available_width());
+                                        ui.vertical_centered(|ui| {
+                                            ui.label(
+                                                RichText::new(if testing {
+                                                    "Checking..."
+                                                } else {
+                                                    "Test connection"
+                                                })
+                                                .size(12.0)
+                                                .strong()
+                                                .color(theme::BG_BASE),
+                                            );
+                                        });
+                                    })
+                                    .response
+                                    .interact(Sense::click());
+                                if test_btn.hovered() {
+                                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                                }
+                                if test_btn.clicked() && !testing {
+                                    do_test_conn = true;
+                                }
                             }
                         });
                     ui.add_space(10.0);

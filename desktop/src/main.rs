@@ -3,6 +3,7 @@ mod client;
 mod clipboard;
 mod commands;
 mod config;
+mod connection;
 mod daemon_launcher;
 mod delegation;
 mod icons;
@@ -48,22 +49,33 @@ fn maybe_detach_from_terminal(foreground: bool) -> Result<bool> {
 
 fn main() -> Result<()> {
     let args = CliArgs::parse().with_legacy_env();
-    let local_url = daemon_launcher::ensure_local_daemon(
-        args.url.is_some(),
-        args.no_autostart,
-        args.config.is_some(),
-        effective_config_path(&args).as_deref(),
-    )?;
+    let settings = connection::ClientSettings::load();
+    let source = connection::resolve_source(args.url.as_deref(), &settings);
     let autostart = remote_access::AutostartParams {
         url_given: args.url.is_some(),
         no_autostart: args.no_autostart,
         config_explicit: args.config.is_some(),
         config_path: effective_config_path(&args),
     };
-    let mut cfg = load_config(&args)?;
-    if let Some(url) = local_url {
-        cfg.base_url = url;
-    }
+    let cfg = match settings
+        .remote_config()
+        .filter(|_| source == connection::Source::Settings)
+    {
+        Some(cfg) => cfg,
+        None => {
+            let local_url = daemon_launcher::ensure_local_daemon(
+                args.url.is_some(),
+                args.no_autostart,
+                args.config.is_some(),
+                effective_config_path(&args).as_deref(),
+            )?;
+            let mut cfg = load_config(&args)?;
+            if let Some(url) = local_url {
+                cfg.base_url = url;
+            }
+            cfg
+        }
+    };
     if maybe_detach_from_terminal(args.foreground)? {
         return Ok(());
     }
@@ -114,6 +126,7 @@ fn main() -> Result<()> {
                 Some(cc.egui_ctx.clone()),
             );
             app.autostart = Some(autostart);
+            app.connection = connection::ConnectionUi::new(settings, source);
             app.start_background_pollers();
             if let Some(w) = version_warning {
                 app.status_text = w;

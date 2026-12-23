@@ -770,6 +770,11 @@ pub enum AppAction {
         result: Result<crate::remote_access::RemoteAccessStatus, String>,
     },
     RemoteAccessToggled(Result<crate::remote_access::RemoteAccessStatus, String>),
+    ConnectionTested(u64, Result<String, String>),
+    ConnectionApplied(
+        u64,
+        Result<(crate::config::AppConfig, crate::connection::ClientSettings), String>,
+    ),
     HandoffConfigLoaded(Result<HandoffConfigInfo, String>),
     HandoffConfigSaved(Result<HandoffConfigInfo, String>),
     MessageSent(Result<(), String>),
@@ -1023,6 +1028,8 @@ pub struct HelmApp {
     pub rewind: crate::rewind::RewindState,
     pub remote: crate::remote_access::RemoteAccessUi,
     pub autostart: Option<crate::remote_access::AutostartParams>,
+    pub connection: crate::connection::ConnectionUi,
+    poller_handles: Vec<JoinHandle<()>>,
 }
 
 impl HelmApp {
@@ -1154,6 +1161,11 @@ impl HelmApp {
             rewind: crate::rewind::RewindState::default(),
             remote: crate::remote_access::RemoteAccessUi::default(),
             autostart: None,
+            connection: crate::connection::ConnectionUi::new(
+                crate::connection::ClientSettings::default(),
+                crate::connection::Source::Local,
+            ),
+            poller_handles: Vec::new(),
         }
     }
 
@@ -1181,8 +1193,10 @@ impl HelmApp {
 
         // Global synced notifications stream
         let (notif_tx, mut notif_rx) = mpsc::unbounded_channel();
-        self.client
-            .spawn_notifications_stream(&self.rt, notif_tx, self.repaint_ctx.clone());
+        let notif_handle =
+            self.client
+                .spawn_notifications_stream(&self.rt, notif_tx, self.repaint_ctx.clone());
+        self.poller_handles.push(notif_handle);
         let action_tx_notif = self.action_tx.clone();
         let repaint_notif = self.repaint_ctx.clone();
         self.rt.spawn(async move {
@@ -1199,7 +1213,7 @@ impl HelmApp {
         let client = self.client.clone();
         let tx = self.action_tx.clone();
         let repaint = self.repaint_ctx.clone();
-        self.rt.spawn(async move {
+        let poll_handle = self.rt.spawn(async move {
             let mut sys_tick = tokio::time::interval(std::time::Duration::from_secs(4));
             let mut conv_tick = tokio::time::interval(std::time::Duration::from_secs(10));
             let mut quota_tick = tokio::time::interval(std::time::Duration::from_secs(60));
@@ -1225,6 +1239,7 @@ impl HelmApp {
                 }
             }
         });
+        self.poller_handles.push(poll_handle);
     }
 
     pub fn poll_channels(&mut self) {
@@ -2479,6 +2494,89 @@ impl HelmApp {
             }
             None => self.go_home(),
         }
+    }
+
+    /// Replaces the daemon client: stops the pollers and streams, drops the old daemon's
+    /// state and starts everything again against the new one.
+    pub fn swap_client(
+        &mut self,
+        cfg: &crate::config::AppConfig,
+        settings: crate::connection::ClientSettings,
+    ) {
+        let req_id = self.connection.req_id;
+        let client = match DaemonClient::new(cfg) {
+            Ok(c) => c,
+            Err(e) => {
+                self.connection.finish(req_id, false, format!("✗ {e}"));
+                return;
+            }
+        };
+        for h in self.poller_handles.drain(..) {
+            h.abort();
+        }
+        self.go_home();
+        // Fresh channels act as the connection generation: tasks of the old client still
+        // hold the old senders, whose receivers are dropped here, so their late responses
+        // and stream signals are discarded instead of touching the new connection's state.
+        (self.action_tx, self.action_rx) = mpsc::unbounded_channel();
+        (self.stream_tx, self.stream_rx) = mpsc::unbounded_channel();
+        self.client = client;
+        self.projects.clear();
+        self.conversations.clear();
+        self.quota = None;
+        self.system = None;
+        // Reset every in-flight guard and daemon-scoped cache: completions of the old
+        // connection are discarded with its channels, so a guard left set would stay stuck.
+        self.remote = Default::default();
+        self.right_sidebar = Default::default();
+        self.queued_by_conv.clear();
+        self.stream_reconnecting = false;
+        self.general_dir = None;
+        self.unread_notifications.clear();
+        self.delegation_cancel_pending = None;
+        self.delegation_cancel_error = None;
+        self.native_config = None;
+        self.native_config_loading = false;
+        self.native_config_error = None;
+        self.native_config_req_id = self.native_config_req_id.wrapping_add(1);
+        self.handoff_suggestion = None;
+        self.handoff_busy = None;
+        self.handoff_target = None;
+        self.handoff_continued = None;
+        self.handoff_error = None;
+        self.handoff_config = None;
+        self.handoff_config_loading = false;
+        self.handoff_config_error = None;
+        self.extensions_loading_agy = false;
+        self.extensions_loading_claude = false;
+        self.extensions_loading_opencode = false;
+        self.extensions_loading_codex = false;
+        self.extensions_loading_native = false;
+        self.extensions_toggling_id = None;
+        self.extensions_error_agy = None;
+        self.extensions_error_claude = None;
+        self.extensions_error_opencode = None;
+        self.extensions_error_codex = None;
+        self.extensions_error_native = None;
+        self.agy_extensions = None;
+        self.claude_extensions = None;
+        self.opencode_extensions = None;
+        self.codex_extensions = None;
+        self.native_extensions = None;
+        self.daemon_online = false;
+        self.daemon_version = None;
+        self.projects_root = cfg.projects_root.clone();
+        let source = match settings.mode {
+            crate::connection::Mode::Local => crate::connection::Source::Local,
+            crate::connection::Mode::Remote => crate::connection::Source::Settings,
+        };
+        self.connection.source = source;
+        self.connection.settings = settings;
+        self.connection
+            .finish(req_id, true, "✓ Connected".to_string());
+        self.start_background_pollers();
+        self.fetch_remote_access();
+        self.status_text = format!("Connected to {}", self.client.base_url());
     }
 
     pub fn go_home(&mut self) {
@@ -4220,6 +4318,22 @@ impl HelmApp {
                     self.handoff_target = None;
                     self.handoff_error = Some((session_id.clone(), err.clone()));
                     self.status_text = format!("Handoff failed: {err}");
+                }
+            }
+            AppAction::ConnectionTested(req_id, r) => {
+                let (ok, text) = match r {
+                    Ok(v) => (true, format!("✓ OK (daemon v{v})")),
+                    Err(e) => (false, format!("✗ {e}")),
+                };
+                self.connection.finish(req_id, ok, text);
+            }
+            AppAction::ConnectionApplied(req_id, r) => {
+                if req_id != self.connection.req_id {
+                    return;
+                }
+                match r {
+                    Ok((cfg, settings)) => self.swap_client(&cfg, settings),
+                    Err(e) => self.connection.finish(req_id, false, format!("✗ {e}")),
                 }
             }
             AppAction::RemoteAccessLoaded {
@@ -9458,6 +9572,33 @@ mod tests {
             local_base_url: None,
             local_model: None,
         }
+    }
+
+    #[tokio::test]
+    async fn swap_client_discards_responses_of_the_old_connection() {
+        let mut app = quick_reply_app();
+        let old_tx = app.action_tx.clone();
+        let cfg = crate::config::AppConfig {
+            base_url: "http://127.0.0.1:1".into(),
+            auth_token: "t".into(),
+            projects_root: None,
+        };
+        app.remote.toggling = true;
+        app.handoff_busy = Some("s".into());
+        app.extensions_toggling_id = Some("e".into());
+        app.right_sidebar.testing_connection = true;
+        app.swap_client(&cfg, crate::connection::ClientSettings::default());
+        assert!(!app.remote.toggling);
+        assert!(app.handoff_busy.is_none());
+        assert!(app.extensions_toggling_id.is_none());
+        assert!(!app.right_sidebar.testing_connection);
+        assert!(old_tx.send(AppAction::ProjectsLoaded(Ok(vec![]))).is_err());
+        assert!(old_tx.is_closed());
+        app.poll_channels();
+        assert!(app.projects.is_empty());
+        assert_eq!(app.client.base_url(), "http://127.0.0.1:1");
+        // The new connection's own channel still works.
+        assert!(!app.action_tx.is_closed());
     }
 
     #[tokio::test]
