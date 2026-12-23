@@ -1,7 +1,7 @@
 import { describe, it, expect, vi } from 'vitest';
 import { render, screen, act } from '@testing-library/react';
 import type { ChatMessage, SequencedEvent, StreamEventPayload } from '@tillr/shared';
-import type { HelmClient, StreamHandlers } from '../src/api/client';
+import type { TillrClient, StreamHandlers } from '../src/api/client';
 import { ChatScreen } from '../src/screens/ChatScreen';
 
 const initialMessages: ChatMessage[] = [
@@ -21,7 +21,7 @@ function setup(messages: ChatMessage[] = initialMessages) {
     sendMessage: vi.fn(),
     cancelSupervisor: vi.fn().mockResolvedValue({ cancelled: true }),
     runSupervisor: vi.fn().mockResolvedValue({ started: true }),
-  } as unknown as HelmClient;
+  } as unknown as TillrClient;
   render(
     <ChatScreen client={client} sessionId="session-1" agent="claude" projectName="shellgui" title="T" initialMessages={messages} onBack={() => {}} />,
   );

@@ -1,12 +1,12 @@
 import path from 'node:path';
-import type { HelmMcpHost } from '../helmMcp/host.js';
+import type { TillrMcpHost } from '../tillrMcp/host.js';
 import type { ToolExecutor } from './agentLoop.js';
 import type { DenyFilter } from './fsTools.js';
 import { FS_TOOL_NAMES, FS_TOOL_SPECS, realToolPath, runFsTool } from './fsTools.js';
 import { BASH_TOOL_SPEC, runBash } from './shellTool.js';
 
 /** Subset of the helm host the gate needs; lets tests inject a fake. */
-export type PermissionHost = Pick<HelmMcpHost, 'authorizeTool' | 'checkPolicy'>;
+export type PermissionHost = Pick<TillrMcpHost, 'authorizeTool' | 'checkPolicy'>;
 
 const GATED_TOOLS = new Set([...FS_TOOL_NAMES, 'Bash']);
 

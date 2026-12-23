@@ -16,7 +16,7 @@ import type {
   QuotaResponse,
   SessionSupervisorSettings,
 } from '@tillr/shared';
-import { HelmClient, type ConnectionConfig } from './api/client';
+import { TillrClient, type ConnectionConfig } from './api/client';
 import { loadConnectionConfig, saveConnectionConfig } from './store/connectionStore';
 import { SetupScreen } from './screens/SetupScreen';
 import { NewChatPage } from './screens/NewChatPage';
@@ -67,7 +67,7 @@ interface ActiveChat {
 
 export function App() {
   const [config, setConfig] = useState<ConnectionConfig | null>(null);
-  const [client, setClient] = useState<HelmClient | null>(null);
+  const [client, setClient] = useState<TillrClient | null>(null);
   const [showSetup, setShowSetup] = useState(true);
   const [conversations, setConversations] = useState<ConversationSummary[]>([]);
   const [projects, setProjects] = useState<ProjectInfo[]>([]);
@@ -92,7 +92,7 @@ export function App() {
       if (saved) {
         setConfig(saved);
         try {
-          setClient(new HelmClient(saved));
+          setClient(new TillrClient(saved));
           setShowSetup(false);
         } catch {
           setShowSetup(true);
@@ -101,7 +101,7 @@ export function App() {
     });
   }, []);
 
-  const refreshQuota = useCallback(async (c: HelmClient, force = false) => {
+  const refreshQuota = useCallback(async (c: TillrClient, force = false) => {
     try {
       setQuota(await c.getQuota(force));
     } catch {
@@ -110,7 +110,7 @@ export function App() {
   }, []);
 
   const refreshData = useCallback(
-    async (c: HelmClient, forceQuota = false) => {
+    async (c: TillrClient, forceQuota = false) => {
       setLoading(true);
       try {
         const [convs, projs, health] = await Promise.all([
@@ -211,7 +211,7 @@ export function App() {
   }, []);
 
   const openChatFromNotification = useCallback(
-    async (c: HelmClient, target: NotificationTapTarget) => {
+    async (c: TillrClient, target: NotificationTapTarget) => {
       const seq = ++tapRequestSeqRef.current;
       setShowDrawer(false);
       setShowSetup(false);
@@ -357,7 +357,7 @@ export function App() {
 
   const handleConnected = async (nextConfig: ConnectionConfig) => {
     await saveConnectionConfig(nextConfig);
-    const nextClient = new HelmClient(nextConfig);
+    const nextClient = new TillrClient(nextConfig);
     setConfig(nextConfig);
     setClient(nextClient);
     setShowSetup(false);

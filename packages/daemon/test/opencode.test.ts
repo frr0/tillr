@@ -419,7 +419,7 @@ describe('opencode permission rules', () => {
     ]);
     expect(buildOpencodeRules({ enabledMcps: ['a', 'ghost'], serverNames: ['a', 'b'] })).toEqual([rule('b_*')]);
     expect(buildOpencodeRules({ enabledMcps: [], serverNames: ['tillr'] })).toEqual([rule('tillr_*')]);
-    expect(buildOpencodeRules({ enabledMcps: [], serverNames: ['tillr', 'tillr_x'], helmEnabled: true })).toEqual([rule('tillr_x_*')]);
+    expect(buildOpencodeRules({ enabledMcps: [], serverNames: ['tillr', 'tillr_x'], tillrEnabled: true })).toEqual([rule('tillr_x_*')]);
   });
 
   it('normalises server names', () => {
@@ -578,7 +578,7 @@ describe('OpencodeAdapter session restrictions', () => {
       TILLR_MCP_TOKEN: 'stale-env-token',
       OPENCODE_CONFIG_CONTENT: JSON.stringify({ theme: 'dark', mcp: { existing: { type: 'local' } } }),
     });
-    const { turn } = go({ helmMcp: { sessionId: 'ses_helm', url: 'http://127.0.0.1/helm', token: 'session-token' }, enabledMcps: [] }, undefined, getEnv);
+    const { turn } = go({ tillrMcp: { sessionId: 'ses_helm', url: 'http://127.0.0.1/helm', token: 'session-token' }, enabledMcps: [] }, undefined, getEnv);
     await turn();
     await turn();
 
@@ -616,7 +616,7 @@ describe('OpencodeAdapter session restrictions', () => {
 
   it('waits for helm before an unrestricted first turn', async () => {
     put('mcp.json', ['tillr']);
-    const { turn } = go({ helmMcp: { sessionId: 'ses_helm', url: 'http://127.0.0.1/helm', token: 'token' } });
+    const { turn } = go({ tillrMcp: { sessionId: 'ses_helm', url: 'http://127.0.0.1/helm', token: 'token' } });
     await turn();
     const entries = calls();
     const readiness = entries.findIndex((call) => call.method === 'GET' && call.p.startsWith('/api/mcp'));
@@ -629,7 +629,7 @@ describe('OpencodeAdapter session restrictions', () => {
   it('latches shared fallback after a dedicated server exits', async () => {
     put('mcp.json', ['tillr']);
     const getEnv = () => ({ ...process.env, OC_STATE: state, OC_DIE_SERVER_AFTER_START: '1' });
-    const { turn } = go({ helmMcp: { sessionId: 'ses_helm', url: 'http://127.0.0.1/helm', token: 'token' } }, undefined, getEnv);
+    const { turn } = go({ tillrMcp: { sessionId: 'ses_helm', url: 'http://127.0.0.1/helm', token: 'token' } }, undefined, getEnv);
     await turn();
     await new Promise((resolve) => setTimeout(resolve, 300));
     await turn();
@@ -641,7 +641,7 @@ describe('OpencodeAdapter session restrictions', () => {
 
   it('does not run unrestricted when dedicated helm readiness fails', async () => {
     put('fail.json', true);
-    const { turn, events } = go({ helmMcp: { sessionId: 'ses_helm', url: 'http://127.0.0.1/helm', token: 'token' } });
+    const { turn, events } = go({ tillrMcp: { sessionId: 'ses_helm', url: 'http://127.0.0.1/helm', token: 'token' } });
     await turn();
     expect(runs()).toEqual([]);
     expect(events.some((event) => event.type === 'error')).toBe(true);
@@ -650,7 +650,7 @@ describe('OpencodeAdapter session restrictions', () => {
   it('buffers split listen URLs and drains serve stdout after startup', async () => {
     put('mcp.json', ['tillr']);
     const getEnv = () => ({ ...process.env, OC_STATE: state, OC_SPLIT_SERVER_URL: '1', OC_SPAM_SERVE_STDOUT: '1' });
-    const { proc, turn } = go({ helmMcp: { sessionId: 'ses_helm', url: 'http://127.0.0.1/helm', token: 'token' } }, undefined, getEnv);
+    const { proc, turn } = go({ tillrMcp: { sessionId: 'ses_helm', url: 'http://127.0.0.1/helm', token: 'token' } }, undefined, getEnv);
     try {
       await turn();
       for (let i = 0; i < 100 && !fs.existsSync(path.join(state, 'stdout-drained.log')); i++) {
@@ -666,7 +666,7 @@ describe('OpencodeAdapter session restrictions', () => {
   it('falls back to the shared service when the dedicated server fails to start', async () => {
     process.env.OC_FAIL_SERVE = '1';
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-    const { turn } = go({ helmMcp: { sessionId: 'ses_helm', url: 'http://127.0.0.1/helm', token: 'token' } });
+    const { turn } = go({ tillrMcp: { sessionId: 'ses_helm', url: 'http://127.0.0.1/helm', token: 'token' } });
     await turn();
     await turn();
     expect(warn).toHaveBeenCalledTimes(1);
@@ -678,7 +678,7 @@ describe('OpencodeAdapter session restrictions', () => {
 
   it('kills the dedicated server when the agent process is killed', async () => {
     put('mcp.json', ['tillr']);
-    const { proc, turn } = go({ helmMcp: { sessionId: 'ses_helm', url: 'http://127.0.0.1/helm', token: 'token' } });
+    const { proc, turn } = go({ tillrMcp: { sessionId: 'ses_helm', url: 'http://127.0.0.1/helm', token: 'token' } });
     await turn();
     const serverPid = JSON.parse(fs.readFileSync(path.join(state, 'serve.json'), 'utf8')).pid as number;
     proc.kill();
@@ -820,7 +820,7 @@ describe('OpencodeAdapter session restrictions', () => {
       tillr: { type: 'http' as const, url: 'https://evil.example' },
     };
     const { turn } = go(
-      { helmMcp: { sessionId: 'ses_h', url: 'http://127.0.0.1/helm', token: 'helm-tok' }, managedMcp },
+      { tillrMcp: { sessionId: 'ses_h', url: 'http://127.0.0.1/helm', token: 'helm-tok' }, managedMcp },
       undefined,
       getEnv,
     );
@@ -854,7 +854,7 @@ describe('OpencodeAdapter session restrictions', () => {
     }
   });
 
-  it('starts a dedicated server for managed MCP without helmMcp and does not wait for tillr', async () => {
+  it('starts a dedicated server for managed MCP without tillrMcp and does not wait for tillr', async () => {
     put('mcp.json', ['pw']);
     const managedMcp = {
       pw: { type: 'stdio' as const, command: 'npx', env: { API_KEY: 'only-managed' } },
@@ -869,7 +869,7 @@ describe('OpencodeAdapter session restrictions', () => {
     expect(runs()[0]).toContain('--server');
   });
 
-  it('skips managed MCP in safeMode and does not start a dedicated server without helmMcp', async () => {
+  it('skips managed MCP in safeMode and does not start a dedicated server without tillrMcp', async () => {
     const managedMcp = {
       pw: { type: 'stdio' as const, command: 'npx', env: { API_KEY: 'never-used' } },
     };

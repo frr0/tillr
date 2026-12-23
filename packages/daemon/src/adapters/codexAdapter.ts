@@ -107,17 +107,17 @@ export class CodexAdapter implements AgentAdapter {
             : []),
         ]
       : [];
-    const helmConfigArgs = opts.helmMcp
+    const tillrConfigArgs = opts.tillrMcp
       ? [
           '-c',
-          `mcp_servers.tillr.url=${JSON.stringify(opts.helmMcp.url)}`,
+          `mcp_servers.tillr.url=${JSON.stringify(opts.tillrMcp.url)}`,
           '-c',
           `mcp_servers.tillr.bearer_token_env_var=${JSON.stringify('TILLR_MCP_TOKEN')}`,
           '-c',
           `mcp_servers.tillr.default_tools_approval_mode=${JSON.stringify('approve')}`,
         ]
       : [];
-    const mcpConfigArgs = [...managedConfigArgs, ...helmConfigArgs];
+    const mcpConfigArgs = [...managedConfigArgs, ...tillrConfigArgs];
     if (opts.conversationId) {
       const args = ['exec', 'resume', '--json', '--skip-git-repo-check'];
       if (opts.model) args.push('-m', opts.model);
@@ -464,7 +464,7 @@ export function spawnCodexProcess(
       const env: Record<string, string | undefined> = {
         ...getEnv(),
         ...(managedEnv ?? {}),
-        ...(opts.helmMcp ? { TILLR_MCP_TOKEN: opts.helmMcp.token } : {}),
+        ...(opts.tillrMcp ? { TILLR_MCP_TOKEN: opts.tillrMcp.token } : {}),
       };
       child = spawn(binary, args, {
         cwd: opts.cwd,

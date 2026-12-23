@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { render, screen, fireEvent, act } from '@testing-library/react';
 import type { ConversationSummary, SequencedEvent, SubagentInfo } from '@tillr/shared';
-import type { HelmClient, StreamHandlers } from '../src/api/client';
+import type { TillrClient, StreamHandlers } from '../src/api/client';
 import { ChatScreen } from '../src/screens/ChatScreen';
 import { ChatsDrawer } from '../src/components/ChatsDrawer';
 import { SubagentsPanel, formatElapsed } from '../src/components/SubagentsPanel';
@@ -79,7 +79,7 @@ function setupChat(initialSubagents?: SubagentInfo[]) {
       h.onStatus?.('connected');
       return { close: vi.fn() };
     }),
-  } as unknown as HelmClient;
+  } as unknown as TillrClient;
   const ui = (sessionId: string, subs?: SubagentInfo[]) => (
     <ChatScreen
       client={client}

@@ -4,13 +4,13 @@ import path from 'node:path';
 
 import { toClaudeMcpEntry, type ManagedMcpServers } from '../managedMcp.js';
 
-export function helmMcpConfigPath(sessionId: string): string {
+export function tillrMcpConfigPath(sessionId: string): string {
   return path.join(os.tmpdir(), 'tillr-mcp', `tillr-${sessionId}.json`);
 }
 
 /** Writes the per-session Claude `--mcp-config` file (0600, it contains the bearer token). */
-export function writeHelmMcpConfig(sessionId: string, url: string, token: string, managed?: ManagedMcpServers): string {
-  const file = helmMcpConfigPath(sessionId);
+export function writeTillrMcpConfig(sessionId: string, url: string, token: string, managed?: ManagedMcpServers): string {
+  const file = tillrMcpConfigPath(sessionId);
   fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
   const body = {
     mcpServers: {
@@ -23,6 +23,6 @@ export function writeHelmMcpConfig(sessionId: string, url: string, token: string
   return file;
 }
 
-export function removeHelmMcpConfig(sessionId: string): void {
-  fs.rmSync(helmMcpConfigPath(sessionId), { force: true });
+export function removeTillrMcpConfig(sessionId: string): void {
+  fs.rmSync(tillrMcpConfigPath(sessionId), { force: true });
 }

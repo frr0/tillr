@@ -1,12 +1,12 @@
 import type { ImageAttachment, StreamEventPayload } from '@tillr/shared';
 import type { AgentProcess } from '../adapters/types.js';
-import type { HelmMcpHost } from '../helmMcp/host.js';
+import type { TillrMcpHost } from '../tillrMcp/host.js';
 import { AgentLoop, type AgentLoopOptions, type ToolExecutor } from './agentLoop.js';
 import type { ChatMessage, ImagePart } from './modelProvider.js';
 import { validateImages } from './nativeImages.js';
 
 /** Bridges the loop to the helm toolbox of one session (in-process, no MCP transport). */
-export function helmToolExecutor(host: HelmMcpHost, sessionId: string): ToolExecutor {
+export function tillrToolExecutor(host: TillrMcpHost, sessionId: string): ToolExecutor {
   return {
     specs: () => host.listToolSpecs(),
     call: (name, args, signal) => host.callTool(sessionId, name, args, signal),

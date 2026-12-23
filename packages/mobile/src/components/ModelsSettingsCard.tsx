@@ -11,7 +11,7 @@ import type {
 } from '@tillr/shared';
 import { ChevronDown, ChevronRight } from 'lucide-react';
 import { AGENT_META, AGENT_ORDER, AGENT_SUBSCRIPTION } from '../agents';
-import { HelmClient, type ConnectionConfig } from '../api/client';
+import { TillrClient, type ConnectionConfig } from '../api/client';
 import { AgentIcon } from './AgentIcon';
 
 interface ModelsSettingsCardProps {
@@ -178,9 +178,9 @@ export function ModelsSettingsCard({
       };
     }
 
-    let client: HelmClient;
+    let client: TillrClient;
     try {
-      client = new HelmClient(config);
+      client = new TillrClient(config);
     } catch {
       return () => {
         genRef.current += 1;
@@ -267,7 +267,7 @@ export function ModelsSettingsCard({
   }, [config?.host, config?.port, config?.token, refreshTick]);
 
   const refreshAgentModels = (
-    client: HelmClient,
+    client: TillrClient,
     agent: AgentType,
     gen: number,
     billingMode?: NativeBillingMode,
@@ -326,9 +326,9 @@ export function ModelsSettingsCard({
     if (!config) return;
     const trimmed = keyDraft.trim();
     if (!trimmed) return;
-    let client: HelmClient;
+    let client: TillrClient;
     try {
-      client = new HelmClient(config);
+      client = new TillrClient(config);
     } catch (err) {
       setKeyErrors((prev) => ({ ...prev, [agent]: (err as Error).message || 'Invalid config' }));
       return;
@@ -369,9 +369,9 @@ export function ModelsSettingsCard({
 
   const removeKey = async (agent: AgentType) => {
     if (!config) return;
-    let client: HelmClient;
+    let client: TillrClient;
     try {
-      client = new HelmClient(config);
+      client = new TillrClient(config);
     } catch (err) {
       setKeyErrors((prev) => ({ ...prev, [agent]: (err as Error).message || 'Invalid config' }));
       return;
@@ -416,9 +416,9 @@ export function ModelsSettingsCard({
 
   const saveNativeConfig = async () => {
     if (!config || !nativeDraft) return;
-    let client: HelmClient;
+    let client: TillrClient;
     try {
-      client = new HelmClient(config);
+      client = new TillrClient(config);
     } catch (err) {
       setNativeError((err as Error).message || 'Invalid config');
       return;

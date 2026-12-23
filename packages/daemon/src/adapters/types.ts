@@ -38,7 +38,7 @@ export interface SpawnOptions {
   /** Native agent only: billing mode resolved for this session. */
   billingMode?: NativeBillingMode;
   /** Claude, Codex, OpenCode, agy and native: connection details of the daemon-hosted `helm` MCP server for this session. */
-  helmMcp?: { sessionId: string; url: string; token: string; hookUrl?: string };
+  tillrMcp?: { sessionId: string; url: string; token: string; hookUrl?: string };
 }
 
 export interface AgentProcess {

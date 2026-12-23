@@ -27,7 +27,7 @@ const OPENCODE_SERVER_START_TIMEOUT_MS = 20_000;
 
 function withOpencodeMcpConfig(
   baseEnv: Record<string, string | undefined>,
-  helmMcp?: SpawnOptions['helmMcp'],
+  tillrMcp?: SpawnOptions['tillrMcp'],
   managedMcp?: Record<string, unknown>,
 ): string {
   let config: Json = {};
@@ -43,12 +43,12 @@ function withOpencodeMcpConfig(
       mcp[id] = entry;
     }
   }
-  if (helmMcp) {
+  if (tillrMcp) {
     // A daemon-written entry from before the rename would duplicate the server under its old name.
     if (JSON.stringify(mcp.helm ?? '').includes('HELM_MCP_TOKEN')) delete mcp.helm;
     mcp.tillr = {
       type: 'remote',
-      url: helmMcp.url,
+      url: tillrMcp.url,
       headers: { Authorization: 'Bearer {env:TILLR_MCP_TOKEN}' },
     };
   }
@@ -203,7 +203,7 @@ export function spawnOpencodeProcess(
   const managedOpencode =
     !opts.safeMode && opts.managedMcp ? toOpencodeMcpConfig(opts.managedMcp) : undefined;
   const hasManagedMcp = Boolean(managedOpencode && Object.keys(managedOpencode.mcp).length > 0);
-  const needsDedicatedServer = Boolean(opts.helmMcp || hasManagedMcp);
+  const needsDedicatedServer = Boolean(opts.tillrMcp || hasManagedMcp);
   const servePassword = needsDedicatedServer ? randomBytes(32).toString('hex') : undefined;
 
   const stopServe = () => {
@@ -238,9 +238,9 @@ export function spawnOpencodeProcess(
         const serverEnv: Record<string, string | undefined> = {
           ...baseEnv,
           ...(managedOpencode?.env ?? {}),
-          ...(opts.helmMcp ? { TILLR_MCP_TOKEN: opts.helmMcp.token } : {}),
+          ...(opts.tillrMcp ? { TILLR_MCP_TOKEN: opts.tillrMcp.token } : {}),
           OPENCODE_PASSWORD: servePassword,
-          OPENCODE_CONFIG_CONTENT: withOpencodeMcpConfig(baseEnv, opts.helmMcp, managedOpencode?.mcp),
+          OPENCODE_CONFIG_CONTENT: withOpencodeMcpConfig(baseEnv, opts.tillrMcp, managedOpencode?.mcp),
         };
         proc = spawn(binary, ['serve', '--hostname', '127.0.0.1', '--port', '0'], {
           cwd: opts.cwd,
@@ -464,7 +464,7 @@ export function spawnOpencodeProcess(
               signal: abort.signal,
               env: clientEnv,
               server,
-              helmEnabled: Boolean(server && opts.helmMcp),
+              tillrEnabled: Boolean(server && opts.tillrMcp),
             });
             if (created) {
               sessionId = created;
@@ -473,7 +473,7 @@ export function spawnOpencodeProcess(
             }
             rulesApplied = true;
           } catch (err) {
-            if ((restricted || (server !== undefined && opts.helmMcp)) && !cancelled && !killed) {
+            if ((restricted || (server !== undefined && opts.tillrMcp)) && !cancelled && !killed) {
               emitError(`Could not apply the skills/MCP/permission options: ${(err as Error).message}`);
               return finish(null, null);
             }

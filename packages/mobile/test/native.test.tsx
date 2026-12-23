@@ -4,7 +4,7 @@ import { render, screen, fireEvent, waitFor, within, renderHook, act } from '@te
 import { runSlash } from './slashHelpers';
 import { useNativeBilling } from '../src/nativeBilling';
 import type { ProviderKeysResponse } from '@tillr/shared';
-import type { HelmClient } from '../src/api/client';
+import type { TillrClient } from '../src/api/client';
 import { NewChatPage } from '../src/screens/NewChatPage';
 import { NewChatSheet } from '../src/components/NewChatSheet';
 import { ChatSettingsBar } from '../src/components/ChatSettingsBar';
@@ -246,7 +246,7 @@ describe('native agent UI', () => {
     let request: { sheet: 'models' | 'options'; seq: number } | null = null;
     const { rerender } = render(
       <ChatSettingsBar
-        client={{ listModels, updateSession: vi.fn() } as unknown as HelmClient}
+        client={{ listModels, updateSession: vi.fn() } as unknown as TillrClient}
         sessionId="s1"
         agent="native"
         initialChrome={false}
@@ -269,7 +269,7 @@ describe('native agent UI', () => {
     request = { sheet: 'options', seq: 1 };
     rerender(
       <ChatSettingsBar
-        client={{ listModels, updateSession: vi.fn() } as unknown as HelmClient}
+        client={{ listModels, updateSession: vi.fn() } as unknown as TillrClient}
         sessionId="s1"
         agent="native"
         initialChrome={false}
@@ -291,7 +291,7 @@ describe('native agent UI', () => {
     const listModels = vi.fn().mockRejectedValue(new Error('boom 500'));
     render(
       <ChatSettingsBar
-        client={{ listModels, updateSession: vi.fn() } as unknown as HelmClient}
+        client={{ listModels, updateSession: vi.fn() } as unknown as TillrClient}
         sessionId="s1"
         agent="native"
         initialChrome={false}

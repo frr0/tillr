@@ -1,7 +1,7 @@
 import { describe, it, expect, vi } from 'vitest';
 import { act, render, screen, fireEvent, waitFor, within } from '@testing-library/react';
 import type { ChatMessage, SequencedEvent, StreamEventPayload } from '@tillr/shared';
-import { HelmClient } from '../src/api/client';
+import { TillrClient } from '../src/api/client';
 import { ChatScreen } from '../src/screens/ChatScreen';
 import { HandoffSettingsCard } from '../src/components/HandoffSettingsCard';
 import { handoffSuggestionText } from '../src/handoff';
@@ -27,14 +27,14 @@ function mockClient() {
       h.onStatus?.('connected');
       return { close: vi.fn() };
     }),
-  } as unknown as HelmClient;
+  } as unknown as TillrClient;
   const emit = (event: StreamEventPayload) =>
     act(() => handlers?.onEvent({ seq: ++seq, timestamp: '2026-12-22T10:00:00Z', event }));
   return { client, handoffSession, emit };
 }
 
 function renderChat(
-  client: HelmClient,
+  client: TillrClient,
   onHandoffCompleted = vi.fn(),
   extra: Record<string, unknown> = {},
 ) {
@@ -144,7 +144,7 @@ describe('HandoffSettingsCard', () => {
     const putHandoffConfig = vi
       .fn()
       .mockImplementation(async (patch) => ({ ...cfg, ...patch }));
-    const client = { getHandoffConfig, putHandoffConfig } as unknown as HelmClient;
+    const client = { getHandoffConfig, putHandoffConfig } as unknown as TillrClient;
     render(<HandoffSettingsCard config={null} client={client} />);
     expect(await screen.findByTestId('handoff-vault-path')).toHaveTextContent('/vault');
     expect(screen.getByLabelText('Context threshold (%)')).toHaveValue(70);
@@ -157,10 +157,10 @@ describe('HandoffSettingsCard', () => {
   });
 });
 
-describe('HelmClient handoff endpoints', () => {
+describe('TillrClient handoff endpoints', () => {
   it('calls the handoff and config routes', async () => {
     const fetchMock = vi.fn().mockResolvedValue({ ok: true, json: async () => ({}) });
-    const client = new HelmClient(
+    const client = new TillrClient(
       { host: '100.64.0.12', port: 7890, token: 'tok' },
       { fetchImpl: fetchMock as unknown as typeof fetch },
     );

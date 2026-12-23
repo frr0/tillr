@@ -5,7 +5,7 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type { StreamEventPayload } from '@tillr/shared';
 import type { AgentAdapter, AgentProcess, SpawnOptions } from '../src/adapters/types.js';
-import { HelmChatRegistry } from '../src/helmChats.js';
+import { TillrChatRegistry } from '../src/tillrChats.js';
 import { SessionManager } from '../src/sessions/sessionManager.js';
 import {
   classifyAutomated,
@@ -117,7 +117,7 @@ describe('classifyAutomated', () => {
   });
 });
 
-describe('HelmChatRegistry', () => {
+describe('TillrChatRegistry', () => {
   let dir: string;
   let file: string;
   beforeEach(async () => {
@@ -127,10 +127,10 @@ describe('HelmChatRegistry', () => {
   afterEach(() => fs.rm(dir, { recursive: true, force: true }));
 
   it('creates the file with a stable since and records ids', async () => {
-    const reg = new HelmChatRegistry(file);
+    const reg = new TillrChatRegistry(file);
     const first = await reg.snapshot();
     await Promise.all([reg.add('a'), reg.add('b'), reg.add('a')]);
-    const again = await new HelmChatRegistry(file).snapshot();
+    const again = await new TillrChatRegistry(file).snapshot();
     expect(again.since).toBe(first.since);
     expect([...again.ids].sort()).toEqual(['a', 'b']);
   });
@@ -138,7 +138,7 @@ describe('HelmChatRegistry', () => {
   it('adds before any snapshot and survives a corrupt file', async () => {
     await fs.mkdir(path.dirname(file), { recursive: true });
     await fs.writeFile(file, '{oops');
-    const reg = new HelmChatRegistry(file);
+    const reg = new TillrChatRegistry(file);
     expect((await reg.snapshot()).ids.size).toBe(0);
     await reg.add('a');
     expect([...(await reg.snapshot()).ids]).toEqual(['a']);
@@ -147,7 +147,7 @@ describe('HelmChatRegistry', () => {
   it('never overwrites the registry after an unreadable (non-ENOENT) read', async () => {
     // A directory at the file path makes readFile fail with EISDIR.
     await fs.mkdir(file, { recursive: true });
-    const reg = new HelmChatRegistry(file);
+    const reg = new TillrChatRegistry(file);
     await expect(reg.add('a')).rejects.toThrow();
     const snap = await reg.snapshot();
     expect(snap.ids.size).toBe(0);
@@ -155,7 +155,7 @@ describe('HelmChatRegistry', () => {
   });
 
   it('refreshes the recency of an existing id and skips the write when already newest', async () => {
-    const reg = new HelmChatRegistry(file);
+    const reg = new TillrChatRegistry(file);
     await reg.add('a');
     await reg.add('b');
     await reg.add('a');
@@ -167,7 +167,7 @@ describe('HelmChatRegistry', () => {
   });
 
   it('degrades to an in-memory since when the path is unwritable', async () => {
-    const reg = new HelmChatRegistry(path.join(file, 'x', 'y.json'));
+    const reg = new TillrChatRegistry(path.join(file, 'x', 'y.json'));
     await fs.mkdir(path.dirname(file), { recursive: true });
     await fs.writeFile(file, 'a file, not a dir');
     const snap = await reg.snapshot();
@@ -204,11 +204,11 @@ describe('SessionManager registers tillr chats', () => {
   it('does not register a resumed chat on open, only once a message is sent', async () => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'helm-sm-'));
     try {
-      const reg = new HelmChatRegistry(path.join(dir, 'helm.json'));
+      const reg = new TillrChatRegistry(path.join(dir, 'helm.json'));
       const adapter = new Adapter();
       const sm = new SessionManager(
         { claude: adapter, agy: adapter, opencode: adapter, codex: adapter } as never,
-        { helmChats: reg },
+        { tillrChats: reg },
       );
       const s = await sm.createSession({ agent: 'claude', cwd: dir, conversationId: 'resumed' });
       await new Promise((r) => setTimeout(r, 30));
@@ -228,11 +228,11 @@ describe('SessionManager registers tillr chats', () => {
   it('registers learned and forked ids', async () => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'helm-sm-'));
     try {
-      const reg = new HelmChatRegistry(path.join(dir, 'helm.json'));
+      const reg = new TillrChatRegistry(path.join(dir, 'helm.json'));
       const adapter = new Adapter();
       const sm = new SessionManager(
         { claude: adapter, agy: adapter, opencode: adapter, codex: adapter } as never,
-        { helmChats: reg },
+        { tillrChats: reg },
       );
       const s2 = await sm.createSession({ agent: 'claude', cwd: dir });
       sm.sendMessage(s2.sessionId, 'hi');

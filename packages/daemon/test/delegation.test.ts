@@ -7,7 +7,7 @@ import type { StreamEventPayload } from '@tillr/shared';
 import type { AgentAdapter, AgentProcess } from '../src/adapters/types.js';
 import type { PermissionPolicy } from '@tillr/shared';
 import { AgyAdapter } from '../src/adapters/agyAdapter.js';
-import { HelmMcpHost } from '../src/helmMcp/host.js';
+import { TillrMcpHost } from '../src/tillrMcp/host.js';
 import { DelegationManager } from '../src/delegation/delegationManager.js';
 
 class FakeAdapter implements AgentAdapter {
@@ -220,7 +220,7 @@ describe('DelegationManager', () => {
   it('registers children with helm-mcp under the parent policy, without delegate, and unregisters them', async () => {
     const { dir, root } = await makeRepo(); dirs.push(dir);
     const adapters = { claude: new FakeAdapter('claude'), codex: new FakeAdapter('codex'), agy: new FakeAdapter('agy') };
-    const host = new HelmMcpHost({ emit: () => undefined });
+    const host = new TillrMcpHost({ emit: () => undefined });
     await host.start();
     try {
       const denyRule = { effect: 'deny' as const, tool: 'Read', path: '**/.env*' };
@@ -236,7 +236,7 @@ describe('DelegationManager', () => {
           adapters, quota: { getQuota: async () => ({ claude: { fiveHourRemaining: 90, weeklyRemaining: 90 }, agy: { fiveHourRemaining: 90, weeklyRemaining: 90 } }) },
           worktreesRoot: path.join(path.dirname(root), 'worktrees'), getParentCwd: () => root,
           getParentPermissions: () => ({ permissionMode: mode, safeMode: true, permissionPolicy: policies[key] }),
-          helmMcp: host, reserveProcess: () => () => undefined, emit: () => undefined, updateSubagent: () => undefined,
+          tillrMcp: host, reserveProcess: () => () => undefined, emit: () => undefined, updateSubagent: () => undefined,
         });
         const before = adapters[agent].processes.length;
         const pending = manager.delegate(`parent-${i}`, agent, 'task', new AbortController().signal);
@@ -245,10 +245,10 @@ describe('DelegationManager', () => {
         expect(opts.permissionPolicy).toEqual(policies[key]);
         expect(opts.permissionMode).toBe(mode);
         expect(opts.safeMode).toBe(true);
-        expect(opts.helmMcp).toMatchObject({ sessionId: expect.stringMatching(/^delegation-/), token: expect.any(String) });
-        expect(opts.helmMcp?.hookUrl !== undefined).toBe(agent === 'claude');
+        expect(opts.tillrMcp).toMatchObject({ sessionId: expect.stringMatching(/^delegation-/), token: expect.any(String) });
+        expect(opts.tillrMcp?.hookUrl !== undefined).toBe(agent === 'claude');
         if (agent === 'agy') expect(AgyAdapter.acpArgs(opts)).toEqual(['acp', '--sandbox']);
-        const probe = () => fetch(opts.helmMcp!.url, { method: 'POST', headers: { authorization: `Bearer ${opts.helmMcp!.token}`, 'content-type': 'application/json', accept: 'application/json, text/event-stream' }, body: '{}' });
+        const probe = () => fetch(opts.tillrMcp!.url, { method: 'POST', headers: { authorization: `Bearer ${opts.tillrMcp!.token}`, 'content-type': 'application/json', accept: 'application/json, text/event-stream' }, body: '{}' });
         expect((await probe()).status).not.toBe(401);
         proc.emit({ type: 'turn_complete' });
         await pending;

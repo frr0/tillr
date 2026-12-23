@@ -107,7 +107,7 @@ vi.mock('../src/store/connectionStore', () => ({
 }));
 
 vi.mock('../src/api/client', () => ({
-  HelmClient: vi.fn(() => mocks.clientMethods),
+  TillrClient: vi.fn(() => mocks.clientMethods),
 }));
 
 vi.mock('../src/screens/ChatScreen', () => ({

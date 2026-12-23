@@ -12,7 +12,7 @@ export const LEGACY_SERVICE_NAME = 'helm-daemon.service';
 export const LEGACY_UNIT_MARKER = '# Managed by helm-daemon';
 
 /** True when the unit text was written by tillr or by a pre-rename helm (marker, or the Description of pre-marker units). */
-export function isHelmManagedUnit(content: string): boolean {
+export function isTillrManagedUnit(content: string): boolean {
   const lines = content.split('\n').map((l) => l.trim());
   return (
     lines.includes(UNIT_MARKER) ||

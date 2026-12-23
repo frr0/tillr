@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { formatPairingUri } from '@tillr/shared';
 import { resolveExecStart } from './cli.js';
 import { defaultDetectTailscaleIpAsync, saveConfigAtomic, type DaemonConfig } from './config.js';
-import { createLinuxServiceManager, defaultRunner, isHelmManagedUnit, linuxUnitPath, serviceNameForUnitPath } from './platform/linux.js';
+import { createLinuxServiceManager, defaultRunner, isTillrManagedUnit, linuxUnitPath, serviceNameForUnitPath } from './platform/linux.js';
 import type { CommandRunner } from './platform/types.js';
 
 export type RemoteServiceState = 'not-installed' | 'active' | 'inactive' | 'external';
@@ -130,7 +130,7 @@ export function createRemoteAccessController(deps: RemoteAccessDeps): RemoteAcce
     if (!supported) return { state: 'not-installed', content: null };
     const content = readUnit(unitPath);
     if (content === null) return { state: 'not-installed', content };
-    return { state: isHelmManagedUnit(content) ? 'inactive' : 'external', content };
+    return { state: isTillrManagedUnit(content) ? 'inactive' : 'external', content };
   };
 
   const isThisProcessTheService = async (SERVICE_NAME: string): Promise<boolean> => {

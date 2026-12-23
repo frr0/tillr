@@ -1,12 +1,12 @@
 import type { NativeBillingMode } from '@tillr/shared';
 import type { AgentAdapter, AgentProcess, SpawnOptions } from '../adapters/types.js';
 import type { DaemonConfig } from '../config.js';
-import type { HelmMcpHost } from '../helmMcp/host.js';
+import type { TillrMcpHost } from '../tillrMcp/host.js';
 import type { HarnessEventLog } from '../harnessLog.js';
 import type { ModelProvider } from './modelProvider.js';
 import { tillrEnv } from '../legacy.js';
 import { historyFromLog } from './historyFromLog.js';
-import { NativeAgentProcess, helmToolExecutor } from './nativeProcess.js';
+import { NativeAgentProcess, tillrToolExecutor } from './nativeProcess.js';
 import { compositeToolExecutor, fsShellToolExecutor } from './permissionGate.js';
 import { OpenAICompatProvider } from './openaiCompatProvider.js';
 
@@ -86,7 +86,7 @@ export class NativeAdapter implements AgentAdapter {
 
   constructor(
     private readonly getConfig: () => NativeSource,
-    private readonly getHost: () => HelmMcpHost | undefined,
+    private readonly getHost: () => TillrMcpHost | undefined,
     private readonly providerFactory: NativeProviderFactory = defaultProviderFactory,
     private readonly getHarnessLog: () => Pick<HarnessEventLog, 'read'> | undefined = () => undefined,
   ) {}
@@ -116,7 +116,7 @@ export class NativeAdapter implements AgentAdapter {
   spawn(opts: SpawnOptions): AgentProcess {
     const resolved = resolveNativeConfig(this.getConfig(), opts.billingMode, opts.model);
     const host = this.getHost();
-    const sessionId = opts.helmMcp?.sessionId;
+    const sessionId = opts.tillrMcp?.sessionId;
     // Native has no server-side conversation: mint an id so the event log is keyed and resumable.
     const conversationId = opts.conversationId ?? crypto.randomUUID();
     const log = this.getHarnessLog();
@@ -132,7 +132,7 @@ export class NativeAdapter implements AgentAdapter {
       ...(host && sessionId
         ? {
             tools: compositeToolExecutor(
-              helmToolExecutor(host, sessionId),
+              tillrToolExecutor(host, sessionId),
               fsShellToolExecutor(host, sessionId, opts.cwd),
             ),
           }

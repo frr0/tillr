@@ -1,7 +1,7 @@
 import { describe, it, expect, vi } from 'vitest';
 import { render, screen, fireEvent, act, waitFor } from '@testing-library/react';
 import type { SequencedEvent, TurnInterruption } from '@tillr/shared';
-import type { HelmClient, StreamHandlers } from '../src/api/client';
+import type { TillrClient, StreamHandlers } from '../src/api/client';
 import { ChatScreen } from '../src/screens/ChatScreen';
 import { reopenConversation } from '../src/reopenChat';
 import type { ComposerDraft } from '../src/components/Composer';
@@ -19,7 +19,7 @@ function setup(opts: { initial?: TurnInterruption; onSessionLost?: (id?: string,
       h.onStatus?.('connected');
       return { close: vi.fn() };
     }),
-  } as unknown as HelmClient;
+  } as unknown as TillrClient;
   render(
     <ChatScreen
       client={client}
@@ -147,7 +147,7 @@ describe('reopenConversation', () => {
       .mockResolvedValue({ sessionId: 'new', interrupted: { reason: 'daemon_restart', at: AT } });
     const sleep = vi.fn().mockResolvedValue(undefined);
     const res = await reopenConversation(
-      { getConversation, createSession } as unknown as HelmClient,
+      { getConversation, createSession } as unknown as TillrClient,
       chat,
       { sleep },
     );
@@ -160,7 +160,7 @@ describe('reopenConversation', () => {
     const client = {
       getConversation: vi.fn().mockRejectedValue(new Error('down')),
       createSession: vi.fn().mockRejectedValue(new Error('down')),
-    } as unknown as HelmClient;
+    } as unknown as TillrClient;
     const sleep = vi.fn().mockResolvedValue(undefined);
     expect(await reopenConversation(client, chat, { attempts: 3, sleep })).toBeNull();
     expect(client.createSession).toHaveBeenCalledTimes(3);

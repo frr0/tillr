@@ -174,7 +174,7 @@ describe('SessionManager', () => {
       { claude: adapter },
       {
         permissions: { preset: 'strict', rules: customRules },
-        helmMcp: { registerSession, unregisterSession: vi.fn(), cancelPending: vi.fn() },
+        tillrMcp: { registerSession, unregisterSession: vi.fn(), cancelPending: vi.fn() },
       },
     );
     const explicitBypass = await sm.createSession({ agent: 'claude', cwd: tmpDir, permissionMode: 'bypassPermissions' });
@@ -190,7 +190,7 @@ describe('SessionManager', () => {
       { claude: configuredAdapter },
       {
         permissions: { preset: 'bypass' },
-        helmMcp: { registerSession, unregisterSession: vi.fn(), cancelPending: vi.fn() },
+        tillrMcp: { registerSession, unregisterSession: vi.fn(), cancelPending: vi.fn() },
       },
     );
     const configuredBypass = await configuredBypassManager.createSession({ agent: 'claude', cwd: tmpDir });
@@ -208,7 +208,7 @@ describe('SessionManager', () => {
     }));
     const sm = new SessionManager(
       { claude: adapter, codex: adapter, opencode: adapter, agy: adapter },
-      { helmMcp: { registerSession, unregisterSession: vi.fn(), cancelPending: vi.fn() } },
+      { tillrMcp: { registerSession, unregisterSession: vi.fn(), cancelPending: vi.fn() } },
     );
     const sessions = [];
     for (const agent of ['claude', 'codex', 'opencode', 'agy'] as const) {
@@ -217,7 +217,7 @@ describe('SessionManager', () => {
       sm.sendMessage(session.sessionId, 'hello');
     }
 
-    expect(adapter.spawnCalls.map((opts) => opts.helmMcp)).toEqual([
+    expect(adapter.spawnCalls.map((opts) => opts.tillrMcp)).toEqual([
       { sessionId: sessions[0].sessionId, url: `http://127.0.0.1/${sessions[0].sessionId}`, token: `token-${sessions[0].sessionId}` },
       { sessionId: sessions[1].sessionId, url: `http://127.0.0.1/${sessions[1].sessionId}`, token: `token-${sessions[1].sessionId}` },
       { sessionId: sessions[2].sessionId, url: `http://127.0.0.1/${sessions[2].sessionId}`, token: `token-${sessions[2].sessionId}` },

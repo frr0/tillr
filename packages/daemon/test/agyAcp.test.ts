@@ -114,7 +114,7 @@ class FakeChild extends EventEmitter {
   }
 }
 
-const helmMcp = { sessionId: 'shell-session', url: 'http://127.0.0.1:4123/mcp', token: 'secret' };
+const tillrMcp = { sessionId: 'shell-session', url: 'http://127.0.0.1:4123/mcp', token: 'secret' };
 
 function start(
   opts: Partial<SpawnOptions> = {},
@@ -220,7 +220,7 @@ describe('agy ACP process', () => {
   });
 
   it('initializes with helm MCP, maps turn events, applies model/effort, and auto-allows permissions', async () => {
-    const { child, events, proc, spawnChild } = start({ helmMcp, model: 'gemini-2.5-pro', effort: 'high' });
+    const { child, events, proc, spawnChild } = start({ tillrMcp, model: 'gemini-2.5-pro', effort: 'high' });
     expect(spawnChild).toHaveBeenCalledWith(
       '/usr/bin/agy',
       ['acp', '--sandbox', '--dangerously-skip-permissions'],
@@ -236,7 +236,7 @@ describe('agy ACP process', () => {
       mcpServers: [{
         type: 'http',
         name: 'tillr',
-        url: helmMcp.url,
+        url: tillrMcp.url,
         headers: [{ name: 'Authorization', value: 'Bearer secret' }],
       }],
     });
@@ -264,7 +264,7 @@ describe('agy ACP process', () => {
 
   it('denies edits to .env files under the permission policy', async () => {
     const { child, events, proc } = start(
-      { helmMcp, permissionPolicy: { preset: 'standard' } },
+      { tillrMcp, permissionPolicy: { preset: 'standard' } },
       false,
       false,
       undefined,
@@ -279,7 +279,7 @@ describe('agy ACP process', () => {
   });
 
   it('allows an in-workspace edit under the standard permission policy', async () => {
-    const { child, events, proc } = start({ helmMcp, permissionPolicy: { preset: 'standard' } });
+    const { child, events, proc } = start({ tillrMcp, permissionPolicy: { preset: 'standard' } });
     const turn = waitForTurn(events);
     proc.sendUserMessage('edit source');
     await turn;
@@ -290,7 +290,7 @@ describe('agy ACP process', () => {
 
   it('rejects execute requests when strict policy evaluation asks for approval', async () => {
     const { child, events, proc } = start(
-      { helmMcp, permissionPolicy: { preset: 'strict' } },
+      { tillrMcp, permissionPolicy: { preset: 'strict' } },
       false,
       false,
       undefined,
@@ -307,7 +307,7 @@ describe('agy ACP process', () => {
   it('appends managed MCP servers to session/new, but not in safe mode', async () => {
     const managedMcp = { pw: { type: 'stdio' as const, command: 'npx', env: { K: 'v' } } };
     for (const safeMode of [false, true]) {
-      const { child, events, proc } = start({ helmMcp, managedMcp, safeMode });
+      const { child, events, proc } = start({ tillrMcp, managedMcp, safeMode });
       const turn = waitForTurn(events);
       proc.sendUserMessage('hi');
       await turn;
@@ -317,14 +317,14 @@ describe('agy ACP process', () => {
   });
 
   it('loads a saved ACP session and reattaches helm MCP when resuming', async () => {
-    const { child, events, proc } = start({ conversationId: 'acp_existing', helmMcp });
+    const { child, events, proc } = start({ conversationId: 'acp_existing', tillrMcp });
     const turn = waitForTurn(events);
     proc.sendUserMessage('continue');
     await turn;
     expect(child.sent.find((message) => message.method === 'session/load')?.params).toMatchObject({
       sessionId: 'acp_existing',
       cwd: '/workspace',
-      mcpServers: [{ name: 'tillr', url: helmMcp.url }],
+      mcpServers: [{ name: 'tillr', url: tillrMcp.url }],
     });
     expect(child.sent.some((message) => message.method === 'session/new')).toBe(false);
     expect(events.find((event) => event.type === 'session_started')).toMatchObject({
@@ -336,7 +336,7 @@ describe('agy ACP process', () => {
   });
 
   it('uses only advertised model and lowercase effort option values', async () => {
-    const supported = start({ helmMcp, model: 'gemini-helium', effort: 'max' });
+    const supported = start({ tillrMcp, model: 'gemini-helium', effort: 'max' });
     const supportedTurn = waitForTurn(supported.events);
     supported.proc.sendUserMessage('continue');
     await supportedTurn;
@@ -348,7 +348,7 @@ describe('agy ACP process', () => {
       value: 'xhigh',
     });
 
-    const unsupported = start({ helmMcp, model: 'gemini-missing', effort: 'max' }, false, true);
+    const unsupported = start({ tillrMcp, model: 'gemini-missing', effort: 'max' }, false, true);
     const unsupportedTurn = waitForTurn(unsupported.events);
     unsupported.proc.sendUserMessage('continue');
     await unsupportedTurn;
@@ -363,7 +363,7 @@ describe('agy ACP process', () => {
     const proc = new AgyAdapter(
       () => ({ PATH: '/bin' }),
       spawnChild as unknown as typeof import('node:child_process').spawn,
-    ).spawn({ cwd: '/workspace', helmMcp });
+    ).spawn({ cwd: '/workspace', tillrMcp });
     const events: StreamEventPayload[] = [];
     const exits: Array<[number | null, NodeJS.Signals | null, boolean | undefined]> = [];
     proc.onEvent((event) => events.push(event));
@@ -374,14 +374,14 @@ describe('agy ACP process', () => {
   });
 
   it('reports startup RPC failures and terminates the child', async () => {
-    const { child, events } = start({ helmMcp }, false, false, 'session/new');
+    const { child, events } = start({ tillrMcp }, false, false, 'session/new');
     await waitForCondition(() => events.some((event) => event.type === 'error'));
     expect(events).toContainEqual({ type: 'error', message: 'session/new failed' });
     expect(child.kill).toHaveBeenCalledWith('SIGTERM');
   });
 
   it('completes a turn with an error when the prompt RPC fails', async () => {
-    const { events, proc } = start({ helmMcp }, false, false, 'session/prompt');
+    const { events, proc } = start({ tillrMcp }, false, false, 'session/prompt');
     const turn = waitForTurn(events);
     proc.sendUserMessage('fail this prompt');
     const emitted = await turn;
@@ -390,7 +390,7 @@ describe('agy ACP process', () => {
   });
 
   it('rejects a prompt immediately after ACP stdin has closed', async () => {
-    const { child, events, proc } = start({ helmMcp });
+    const { child, events, proc } = start({ tillrMcp });
     await waitForCondition(() => events.some((event) => event.type === 'session_started'));
     await new Promise<void>((resolve) => setImmediate(resolve));
     child.stdin.end();
@@ -401,7 +401,7 @@ describe('agy ACP process', () => {
   });
 
   it('reports unexpected non-zero exits but not signal-only exits as synthetic errors', async () => {
-    const failed = start({ helmMcp });
+    const failed = start({ tillrMcp });
     const failedExit = new Promise<[number | null, NodeJS.Signals | null, boolean | undefined]>((resolve) => {
       failed.proc.onExit((...args) => resolve(args));
     });
@@ -409,7 +409,7 @@ describe('agy ACP process', () => {
     expect(await failedExit).toEqual([2, null, true]);
     expect(failed.events).toContainEqual({ type: 'error', message: 'agy ACP exited with code 2' });
 
-    const signalled = start({ helmMcp });
+    const signalled = start({ tillrMcp });
     const signalExit = new Promise<[number | null, NodeJS.Signals | null, boolean | undefined]>((resolve) => {
       signalled.proc.onExit((...args) => resolve(args));
     });
@@ -419,7 +419,7 @@ describe('agy ACP process', () => {
   });
 
   it('emits reused tool call IDs again on later turns', async () => {
-    const { events, proc } = start({ helmMcp });
+    const { events, proc } = start({ tillrMcp });
     const firstTurn = waitForTurn(events);
     proc.sendUserMessage('first turn');
     await firstTurn;
@@ -433,7 +433,7 @@ describe('agy ACP process', () => {
   });
 
   it('cancels the active ACP turn and kills its child process', async () => {
-    const { child, events, proc } = start({ helmMcp }, true);
+    const { child, events, proc } = start({ tillrMcp }, true);
     proc.sendUserMessage('wait');
     while (!events.some((event) => event.type === 'status_change' && event.status === 'running')) {
       await new Promise((resolve) => setTimeout(resolve, 1));

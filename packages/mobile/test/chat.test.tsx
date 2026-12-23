@@ -2,7 +2,7 @@ import { describe, it, expect, vi } from 'vitest';
 import { render, screen, fireEvent, act, waitFor } from '@testing-library/react';
 import { runSlash } from './slashHelpers';
 import type { SequencedEvent } from '@tillr/shared';
-import type { HelmClient, StreamConnectionStatus, StreamHandlers } from '../src/api/client';
+import type { TillrClient, StreamConnectionStatus, StreamHandlers } from '../src/api/client';
 import { ChatScreen } from '../src/screens/ChatScreen';
 
 function createMockClient() {
@@ -29,7 +29,7 @@ function createMockClient() {
       h.onStatus?.('connected');
       return { close };
     }),
-  } as unknown as HelmClient;
+  } as unknown as TillrClient;
 
   return {
     client,

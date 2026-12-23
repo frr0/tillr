@@ -5,16 +5,16 @@ import path from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import type { StreamEventPayload } from '@tillr/shared';
-import { approvalPreview } from '../src/helmMcp/tools.js';
-import { HelmMcpHost } from '../src/helmMcp/host.js';
-import { helmMcpConfigPath, writeHelmMcpConfig } from '../src/helmMcp/config.js';
+import { approvalPreview } from '../src/tillrMcp/tools.js';
+import { TillrMcpHost } from '../src/tillrMcp/host.js';
+import { tillrMcpConfigPath, writeTillrMcpConfig } from '../src/tillrMcp/config.js';
 import { ClaudeAdapter } from '../src/adapters/claudeAdapter.js';
 import { SessionManager } from '../src/sessions/sessionManager.js';
 import { SystemMonitor } from '../src/systemMonitor.js';
 import { buildServer } from '../src/server.js';
 
 interface Ctx {
-  host: HelmMcpHost;
+  host: TillrMcpHost;
   events: Array<{ sessionId: string; event: StreamEventPayload }>;
 }
 
@@ -39,14 +39,14 @@ async function waitFor<T>(fn: () => T | undefined): Promise<T> {
   throw new Error('timed out');
 }
 
-describe('HelmMcpHost', () => {
+describe('TillrMcpHost', () => {
   let c: Ctx;
   let timeoutMs = 10 * 60 * 1000;
 
   beforeEach(async () => {
     timeoutMs = 10 * 60 * 1000;
     const events: Ctx['events'] = [];
-    const host = new HelmMcpHost({
+    const host = new TillrMcpHost({
       emit: (sessionId, event) => events.push({ sessionId, event }),
       checkpoint: async (sessionId, label) => ({ ref: `refs/helm/checkpoints/${sessionId}/manual`, seq: label ? 8 : 7 }),
       delegate: async (_sessionId, agent, task) => ({
@@ -336,7 +336,7 @@ describe('HelmMcpHost', () => {
   it('times out (approval denied, question error)', async () => {
     await c.host.close();
     const events: Ctx['events'] = [];
-    const host = new HelmMcpHost({ emit: (s, e) => events.push({ sessionId: s, event: e }), requestTimeoutMs: 50 });
+    const host = new TillrMcpHost({ emit: (s, e) => events.push({ sessionId: s, event: e }), requestTimeoutMs: 50 });
     await host.start();
     c = { host, events };
     const { url, token } = host.registerSession('s1');
@@ -372,7 +372,7 @@ describe('HelmMcpHost', () => {
     expect(c.host.registry.resolve('s1', req.requestId as string, { outcome: 'answered', answer: 'x' })).toBe('ok');
     await call;
     await client.close();
-    const idle = new HelmMcpHost({ emit: () => {} });
+    const idle = new TillrMcpHost({ emit: () => {} });
     expect(() => idle.registerSession('s1')).toThrow(/not started/);
     expect(() => idle.url).toThrow(/not started/);
   });
@@ -380,7 +380,7 @@ describe('HelmMcpHost', () => {
   it('distinguishes one-time approval from session grants', async () => {
     await c.host.close();
     const events = c.events;
-    const host = new HelmMcpHost({
+    const host = new TillrMcpHost({
       emit: (sessionId, event) => events.push({ sessionId, event }),
       interactiveApprovals: true,
     });
@@ -440,7 +440,7 @@ describe('HelmMcpHost', () => {
   it('clears policy and grants on unregister', async () => {
     await c.host.close();
     const events = c.events;
-    const host = new HelmMcpHost({
+    const host = new TillrMcpHost({
       emit: (sessionId, event) => events.push({ sessionId, event }),
       interactiveApprovals: true,
     });
@@ -502,20 +502,20 @@ describe('HelmMcpHost', () => {
 
 describe('REST /api/sessions/:id/mcp-requests/:requestId', () => {
   let tmp: string;
-  let host: HelmMcpHost;
+  let host: TillrMcpHost;
   let app: ReturnType<typeof buildServer>;
   const token = 'tok-1234';
   const headers = { authorization: `Bearer ${token}` };
 
   beforeEach(async () => {
     tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'helm-'));
-    host = new HelmMcpHost({ emit: () => {} });
+    host = new TillrMcpHost({ emit: () => {} });
     app = buildServer({
       config: { host: '127.0.0.1', port: 0, authToken: token, projectsRoot: tmp },
       configPath: path.join(tmp, 'config.json'),
       sessionManager: new SessionManager({} as never),
       systemMonitor: new SystemMonitor({ statePath: path.join(tmp, 'energy.json') }),
-      helmMcp: host,
+      tillrMcp: host,
     });
   });
   afterEach(async () => {
@@ -548,17 +548,17 @@ describe('REST /api/sessions/:id/mcp-requests/:requestId', () => {
 });
 
 describe('ClaudeAdapter helm MCP injection', () => {
-  const helmMcp = { sessionId: 'sess-1', url: 'http://127.0.0.1:1/mcp', token: 'abc' };
+  const tillrMcp = { sessionId: 'sess-1', url: 'http://127.0.0.1:1/mcp', token: 'abc' };
 
-  it('adds the config and allowedTools only when helmMcp is set', () => {
+  it('adds the config and allowedTools only when tillrMcp is set', () => {
     const adapter = new ClaudeAdapter();
     const base = adapter.buildArgs({ cwd: '/x' });
     expect(base).not.toContain('--allowedTools');
-    const args = adapter.buildArgs({ cwd: '/x', helmMcp });
+    const args = adapter.buildArgs({ cwd: '/x', tillrMcp });
     expect(args.slice(0, base.length)).toEqual(base);
     expect(args.slice(base.length)).toEqual([
       '--mcp-config',
-      helmMcpConfigPath('sess-1'),
+      tillrMcpConfigPath('sess-1'),
       '--allowedTools',
       'mcp__tillr',
       '--permission-prompt-tool',
@@ -568,15 +568,15 @@ describe('ClaudeAdapter helm MCP injection', () => {
 
   it('is kept with strict-mcp-config and safe mode', () => {
     const adapter = new ClaudeAdapter();
-    const strict = adapter.buildArgs({ cwd: '/x', enabledMcps: [], helmMcp });
+    const strict = adapter.buildArgs({ cwd: '/x', enabledMcps: [], tillrMcp });
     expect(strict).toContain('--strict-mcp-config');
     expect(strict).toContain('mcp__tillr');
-    expect(adapter.buildArgs({ cwd: '/x', safeMode: true, helmMcp })).toContain(helmMcpConfigPath('sess-1'));
+    expect(adapter.buildArgs({ cwd: '/x', safeMode: true, tillrMcp })).toContain(tillrMcpConfigPath('sess-1'));
   });
 
   it('uses hooks-only settings in safe mode', () => {
-    const safeHelmMcp = { ...helmMcp, hookUrl: 'http://127.0.0.1/hooks/pre-tool-use' };
-    const args = new ClaudeAdapter().buildArgs({ cwd: '/x', safeMode: true, helmMcp: safeHelmMcp });
+    const safeTillrMcp = { ...tillrMcp, hookUrl: 'http://127.0.0.1/hooks/pre-tool-use' };
+    const args = new ClaudeAdapter().buildArgs({ cwd: '/x', safeMode: true, tillrMcp: safeTillrMcp });
     const settings = JSON.parse(args[args.indexOf('--settings') + 1]);
     expect(settings).toEqual({
       hooks: {
@@ -584,7 +584,7 @@ describe('ClaudeAdapter helm MCP injection', () => {
           matcher: '^(?!AskUserQuestion$).*',
           hooks: [{
             type: 'http',
-            url: safeHelmMcp.hookUrl,
+            url: safeTillrMcp.hookUrl,
             timeout: 30,
             onFailure: 'block',
             headers: { Authorization: 'Bearer $TILLR_HOOK_TOKEN' },
@@ -594,7 +594,7 @@ describe('ClaudeAdapter helm MCP injection', () => {
           matcher: 'AskUserQuestion',
           hooks: [{
             type: 'http',
-            url: safeHelmMcp.hookUrl,
+            url: safeTillrMcp.hookUrl,
             timeout: 3600,
             onFailure: 'block',
             headers: { Authorization: 'Bearer $TILLR_HOOK_TOKEN' },
@@ -607,11 +607,11 @@ describe('ClaudeAdapter helm MCP injection', () => {
   });
 
   it('writes a 0600 config file', async () => {
-    const file = writeHelmMcpConfig('sess-test-cfg', helmMcp.url, helmMcp.token);
+    const file = writeTillrMcpConfig('sess-test-cfg', tillrMcp.url, tillrMcp.token);
     try {
       expect((await fs.stat(file)).mode & 0o777).toBe(0o600);
       expect(JSON.parse(await fs.readFile(file, 'utf8'))).toEqual({
-        mcpServers: { tillr: { type: 'http', url: helmMcp.url, headers: { Authorization: 'Bearer abc' } } },
+        mcpServers: { tillr: { type: 'http', url: tillrMcp.url, headers: { Authorization: 'Bearer abc' } } },
       });
     } finally {
       await fs.rm(file, { force: true });

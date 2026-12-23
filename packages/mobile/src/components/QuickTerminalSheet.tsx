@@ -3,10 +3,10 @@ import { Terminal as TerminalIcon, X, Loader2, RotateCcw } from 'lucide-react';
 import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import '@xterm/xterm/css/xterm.css';
-import type { HelmClient, TerminalConnection } from '../api/client';
+import type { TillrClient, TerminalConnection } from '../api/client';
 
 interface QuickTerminalSheetProps {
-  client: HelmClient;
+  client: TillrClient;
   cwd: string;
   projectName: string;
   onClose: () => void;

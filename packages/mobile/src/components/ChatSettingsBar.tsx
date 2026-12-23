@@ -10,7 +10,7 @@ import type {
   UpdateSessionRequest,
 } from '@tillr/shared';
 import { Check, ChevronDown, Folder } from 'lucide-react';
-import type { HelmClient } from '../api/client';
+import type { TillrClient } from '../api/client';
 import { agentMeta, agentSubscription } from '../agents';
 import { NATIVE_MODELS_UNAVAILABLE, nativeBillingLabel } from '../nativeBilling';
 import { AgentIcon } from './AgentIcon';
@@ -32,7 +32,7 @@ const CHIP =
 type SettingsSheet = 'models' | 'options';
 
 interface ChatSettingsBarProps {
-  client: HelmClient;
+  client: TillrClient;
   sessionId: string;
   agent: AgentType;
   /** Project name shown as an informational chip. */

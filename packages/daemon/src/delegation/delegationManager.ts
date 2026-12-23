@@ -5,7 +5,7 @@ import type { AgentAdapter, AgentProcess } from '../adapters/types.js';
 import {
   createSessionWorktree, defaultWorktreesRoot, delegationChangedFiles, delegationDiff, removeDelegationWorktree, worktreeHeadSha,
 } from '../checkpoints.js';
-import type { HelmMcpHost } from '../helmMcp/host.js';
+import type { TillrMcpHost } from '../tillrMcp/host.js';
 import type { QuotaService } from '../quota.js';
 
 export type DelegationAgent = 'claude' | 'codex' | 'agy';
@@ -51,7 +51,7 @@ export interface DelegationManagerOptions {
     forAgent: AgentType,
   ) => { permissionMode?: ClaudePermissionMode; safeMode: boolean; permissionPolicy?: PermissionPolicy } | null;
   /** Children are registered here like a normal session of their agent, but without `delegate`. */
-  helmMcp?: Pick<HelmMcpHost, 'registerSession' | 'unregisterSession' | 'hookUrl'>;
+  tillrMcp?: Pick<TillrMcpHost, 'registerSession' | 'unregisterSession' | 'hookUrl'>;
   reserveProcess: () => (() => void) | null;
   emit: (sessionId: string, event: StreamEventPayload) => void;
   updateSubagent: (sessionId: string, id: string, subagent: SubagentInfo | null) => void;
@@ -169,7 +169,7 @@ export class DelegationManager {
           signal.removeEventListener('abort', onAbort);
           // Always stop the child: adapters keep it alive after a turn completes.
           try { record.process?.kill(); } catch { /* already gone */ }
-          this.options.helmMcp?.unregisterSession(childSessionId);
+          this.options.tillrMcp?.unregisterSession(childSessionId);
           record.cancel = undefined;
           record.releaseProcess?.();
           record.releaseProcess = undefined;
@@ -203,7 +203,7 @@ export class DelegationManager {
         try {
           const parent = this.options.getParentPermissions?.(parentSessionId, agent);
           if (this.options.getParentPermissions && !parent) throw new Error('Parent session not found');
-          const helm = this.options.helmMcp;
+          const helm = this.options.tillrMcp;
           // Same injection as SessionManager.ensureProcess: the child is policed by the parent's policy
           // with its worktree as workspace; approvals surface on the parent session. No `delegate` tool.
           const registration = helm?.registerSession(childSessionId, {
@@ -217,7 +217,7 @@ export class DelegationManager {
             permissionMode: parent?.permissionMode,
             ...(parent ? { permissionPolicy: parent.permissionPolicy, safeMode: parent.safeMode } : {}),
             ...(helm && registration
-              ? { helmMcp: { sessionId: childSessionId, ...registration, ...(agent === 'claude' ? { hookUrl: helm.hookUrl } : {}) } }
+              ? { tillrMcp: { sessionId: childSessionId, ...registration, ...(agent === 'claude' ? { hookUrl: helm.hookUrl } : {}) } }
               : {}),
           });
         } catch (error) {

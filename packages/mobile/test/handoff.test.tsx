@@ -1,7 +1,7 @@
 import { describe, it, expect, vi } from 'vitest';
 import { render, screen, fireEvent, waitFor, within } from '@testing-library/react';
 import type { ChatMessage } from '@tillr/shared';
-import type { HelmClient } from '../src/api/client';
+import type { TillrClient } from '../src/api/client';
 import { ChatScreen } from '../src/screens/ChatScreen';
 import {
   HANDOFF_MAX_REPLY_CHARS,
@@ -31,7 +31,7 @@ function mockClient(listModels?: ReturnType<typeof vi.fn>) {
       h.onStatus?.('connected');
       return { close: vi.fn() };
     }),
-  } as unknown as HelmClient;
+  } as unknown as TillrClient;
   return { client, sendMessage };
 }
 
@@ -325,7 +325,7 @@ describe('ChatScreen handoff', () => {
 });
 
 describe('HandoffSheet model choice', () => {
-  const renderChat = (client: HelmClient, onHandoff: ReturnType<typeof vi.fn>) =>
+  const renderChat = (client: TillrClient, onHandoff: ReturnType<typeof vi.fn>) =>
     render(
       <ChatScreen
         client={client}

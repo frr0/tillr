@@ -21,16 +21,16 @@ export interface OpencodeRuleInput {
   /** Every MCP server known to opencode for the working directory. */
   serverNames: string[];
   /** Whether this session has the daemon-hosted `helm` MCP injected. */
-  helmEnabled?: boolean;
+  tillrEnabled?: boolean;
 }
 
 const API_TIMEOUT_MS = 15_000;
 const MCP_READY_TIMEOUT_MS = 15_000;
 const MCP_READY_POLL_MS = 500;
 /** Session metadata key holding the tillr-owned rules last applied. */
-const HELM_RULES_KEY = 'helmRules';
+const TILLR_RULES_KEY = 'helmRules';
 // Pre-rename metadata key; still read so rules applied by older versions get cleaned up.
-const LEGACY_HELM_RULES_KEY = 'shellguiHelmRules';
+const LEGACY_HELM_RULES_KEY = 'shellguiTillrRules';
 const SKILL_RULE: OpencodeRule = { action: 'skill', resource: '*', effect: 'deny' };
 
 /** opencode prefixes the tools of a server with its name, every unusual character becoming "_". */
@@ -54,8 +54,8 @@ export function buildOpencodeRules(input: OpencodeRuleInput): OpencodeRule[] {
   const byNs = new Map<string, boolean>();
   for (const name of input.serverNames) {
     const ns = mcpNamespace(name);
-    const injectedHelmNamespace = input.helmEnabled && ns === mcpNamespace('tillr');
-    const denied = injectedHelmNamespace ? false : !enabledNames.has(name);
+    const injectedTillrNamespace = input.tillrEnabled && ns === mcpNamespace('tillr');
+    const denied = injectedTillrNamespace ? false : !enabledNames.has(name);
     byNs.set(ns, (byNs.get(ns) ?? false) || denied);
   }
   const deniedNs = [...byNs].filter(([, denied]) => denied).map(([ns]) => ns);
@@ -299,7 +299,7 @@ export interface PrepareSessionInput {
   signal?: AbortSignal;
   env?: Record<string, string | undefined>;
   server?: string;
-  helmEnabled?: boolean;
+  tillrEnabled?: boolean;
 }
 
 export const wantsRestrictions = (i: {
@@ -326,23 +326,23 @@ export async function prepareOpencodeSession(input: PrepareSessionInput): Promis
       buildPolicyRules({ preset }, policyOptions),
     ),
   ];
-  const metadata = { [HELM_RULES_KEY]: policyRules };
+  const metadata = { [TILLR_RULES_KEY]: policyRules };
 
   if (!input.sessionId) {
     if (!restricted) {
-      if (server && input.helmEnabled) await listServerNames(binary, cwd, signal, env, server, input.helmEnabled);
+      if (server && input.tillrEnabled) await listServerNames(binary, cwd, signal, env, server, input.tillrEnabled);
       return undefined;
     }
     const serverNames =
       input.server !== undefined || input.enabledMcps !== undefined
-        ? await listServerNames(binary, cwd, signal, env, server, input.helmEnabled)
+        ? await listServerNames(binary, cwd, signal, env, server, input.tillrEnabled)
         : [];
     const permissions = [
       ...buildOpencodeRules({
         disableSkills: input.disableSkills,
         enabledMcps: input.enabledMcps,
         serverNames,
-        helmEnabled: input.helmEnabled,
+        tillrEnabled: input.tillrEnabled,
       }),
       ...policyRules,
     ];
@@ -367,12 +367,12 @@ export async function prepareOpencodeSession(input: PrepareSessionInput): Promis
     ? session.data.permissions
     : [];
   // Exact set of tillr rules applied last time (metadata), else the bare presets as a fallback.
-  const stored = session?.data?.metadata?.[HELM_RULES_KEY] ?? session?.data?.metadata?.[LEGACY_HELM_RULES_KEY];
+  const stored = session?.data?.metadata?.[TILLR_RULES_KEY] ?? session?.data?.metadata?.[LEGACY_HELM_RULES_KEY];
   const ownedPolicyRules: OpencodeRule[] = Array.isArray(stored)
     ? [...(stored as OpencodeRule[]), ...policyRules]
     : fallbackOwned;
   const needNames = server !== undefined || input.enabledMcps !== undefined || hasMcpLikeRule(existing);
-  const serverNames = needNames ? await listServerNames(binary, cwd, signal, env, server, input.helmEnabled) : [];
+  const serverNames = needNames ? await listServerNames(binary, cwd, signal, env, server, input.tillrEnabled) : [];
   if (!restricted && existing.length === 0) return undefined;
   const next = [
     ...stripOwnedRules(existing, serverNames, ownedPolicyRules),
@@ -380,7 +380,7 @@ export async function prepareOpencodeSession(input: PrepareSessionInput): Promis
       disableSkills: input.disableSkills,
       enabledMcps: input.enabledMcps,
       serverNames,
-      helmEnabled: input.helmEnabled,
+      tillrEnabled: input.tillrEnabled,
     }),
     ...policyRules,
   ];

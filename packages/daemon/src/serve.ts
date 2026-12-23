@@ -13,9 +13,9 @@ import { ChromeChatStore } from './chromeChats.js';
 import { TurnStore } from './turnStore.js';
 import { HarnessEventLog } from './harnessLog.js';
 import { CheckpointStore } from './checkpoints.js';
-import { HelmChatRegistry } from './helmChats.js';
+import { TillrChatRegistry } from './tillrChats.js';
 import { SessionManager } from './sessions/sessionManager.js';
-import { HelmMcpHost } from './helmMcp/host.js';
+import { TillrMcpHost } from './tillrMcp/host.js';
 import { createDefaultQuotaFetchers, QuotaService } from './quota.js';
 import { DelegationManager } from './delegation/delegationManager.js';
 import { SystemMonitor } from './systemMonitor.js';
@@ -50,7 +50,7 @@ export async function serve(options: ServeOptions): Promise<void> {
   let sessionManager: SessionManager;
   let delegationManager: DelegationManager | undefined;
   let handoffManager: HandoffManager | undefined;
-  let helmMcp: HelmMcpHost | undefined = new HelmMcpHost({
+  let tillrMcp: TillrMcpHost | undefined = new TillrMcpHost({
     emit: (sessionId, event) => sessionManager.emitSessionEvent(sessionId, event),
     checkpoint: (sessionId, label) => sessionManager.createCheckpoint(sessionId, label),
     delegate: (sessionId, agent, task, signal) =>
@@ -64,11 +64,11 @@ export async function serve(options: ServeOptions): Promise<void> {
     interactiveApprovals: true,
   });
   try {
-    await helmMcp.start();
-    console.log(`tillr MCP server on ${helmMcp.url}`);
+    await tillrMcp.start();
+    console.log(`tillr MCP server on ${tillrMcp.url}`);
   } catch (err) {
     console.warn('tillr MCP server unavailable, continuing without it:', (err as Error).message);
-    helmMcp = undefined;
+    tillrMcp = undefined;
   }
   const adapters = {
     agy: new AgyAdapter(() => buildProviderEnv('agy', config)),
@@ -80,7 +80,7 @@ export async function serve(options: ServeOptions): Promise<void> {
     codex: new CodexAdapter(() => buildProviderEnv('codex', config)),
     native: (nativeAdapter = new NativeAdapter(
       () => config,
-      () => helmMcp,
+      () => tillrMcp,
       undefined,
       () => harnessLog,
     )),
@@ -92,8 +92,8 @@ export async function serve(options: ServeOptions): Promise<void> {
     turnStore: new TurnStore(),
     harnessLog,
     checkpoints,
-    helmChats: new HelmChatRegistry(),
-    helmMcp,
+    tillrChats: new TillrChatRegistry(),
+    tillrMcp,
     permissions: config.permissions,
     managedMcp: () => config.mcpServers,
   });
@@ -102,7 +102,7 @@ export async function serve(options: ServeOptions): Promise<void> {
     quota: quotaService,
     getParentCwd: (sessionId) => sessionManager.getSessionCwd(sessionId),
     getParentPermissions: (sessionId, agent) => sessionManager.getSessionPermissions(sessionId, agent),
-    helmMcp,
+    tillrMcp,
     reserveProcess: () => sessionManager.reserveExternalProcess(),
     emit: (sessionId, event) => sessionManager.emitSessionEvent(sessionId, event),
     updateSubagent: (sessionId, id, subagent) => sessionManager.updateExternalSubagent(sessionId, id, subagent),
@@ -114,7 +114,7 @@ export async function serve(options: ServeOptions): Promise<void> {
   systemMonitor.start();
 
   const localOnly = options.localOnly || config.remoteAccess === false;
-  const server = buildServer({ config, configPath, sessionManager, systemMonitor, modelService, harnessLog, helmMcp, quotaService, delegationManager, handoffManager, localOnly });
+  const server = buildServer({ config, configPath, sessionManager, systemMonitor, modelService, harnessLog, tillrMcp, quotaService, delegationManager, handoffManager, localOnly });
   const bind = selectBindHosts(config.host, localOnly);
   await server.listen({ host: bind.primary, port: config.port });
   const extra = bind.extra ? listenExtraWithRetry(server.server, bind.extra, config.port) : undefined;
@@ -137,7 +137,7 @@ export async function serve(options: ServeOptions): Promise<void> {
     delegationManager?.cancelAll();
     await server.close();
     await extra?.close();
-    await helmMcp?.close();
+    await tillrMcp?.close();
     await harnessLog.flush();
     process.exit(0);
   };

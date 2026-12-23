@@ -90,9 +90,9 @@ import { CliLoginService } from './cliLogin.js';
 import { SystemMonitor } from './systemMonitor.js';
 import type { HarnessEventLog } from './harnessLog.js';
 import { defaultWorktreesRoot, UnbornGitRepositoryError } from './checkpoints.js';
-import type { HelmMcpHost } from './helmMcp/host.js';
+import type { TillrMcpHost } from './tillrMcp/host.js';
 import type { DelegationManager } from './delegation/delegationManager.js';
-import type { McpResolution } from './helmMcp/requestRegistry.js';
+import type { McpResolution } from './tillrMcp/requestRegistry.js';
 
 export interface ServerDeps {
   config: DaemonConfig;
@@ -121,7 +121,7 @@ export interface ServerDeps {
   /** Canonical event log served by `/api/conversations/:agent/:id/events`. */
   harnessLog?: Pick<HarnessEventLog, 'read'> & Partial<Pick<HarnessEventLog, 'resolveHead'>>;
   /** Daemon-hosted `helm` MCP server; its pending requests are resolved through the REST API. */
-  helmMcp?: Pick<HelmMcpHost, 'registry'>;
+  tillrMcp?: Pick<TillrMcpHost, 'registry'>;
   /** True when this process serves loopback only (`--local-only` or remote access disabled). */
   localOnly?: boolean;
   /** Overrides the remote-access controller (tests). */
@@ -958,7 +958,7 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
 
   app.get('/api/conversations', async (request) => {
     const query = request.query as { agent?: AgentType; project?: string };
-    const helm = await sessionManager.getHelmChats();
+    const helm = await sessionManager.getTillrChats();
     const activeIds = sessionManager.getActiveConversationIds();
     const list = await listAllConversations({
       agent: query.agent,
@@ -1541,10 +1541,10 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
         error: 'Expected { decision: "approve" | "approve_session" | "deny" } or { answer: string }',
       });
     }
-    const result = deps.helmMcp?.registry.resolve(id, requestId, payload) ?? 'unknown';
+    const result = deps.tillrMcp?.registry.resolve(id, requestId, payload) ?? 'unknown';
     if (result === 'unknown') return reply.code(404).send({ error: 'Unknown or already resolved request' });
     if (result === 'wrong_kind') {
-      const kind = deps.helmMcp!.registry.kindOf(id, requestId);
+      const kind = deps.tillrMcp!.registry.kindOf(id, requestId);
       return reply.code(400).send({ error: `Request expects ${kind === 'approval' ? 'a decision' : 'an answer'}` });
     }
     return reply.code(200).send({ ok: true });

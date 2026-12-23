@@ -23,9 +23,9 @@ import type {
 } from '@tillr/shared';
 import type { AgentAdapter, AgentProcess } from '../adapters/types.js';
 import type { ChromeChatStore } from '../chromeChats.js';
-import type { HelmChatRegistry } from '../helmChats.js';
+import type { TillrChatRegistry } from '../tillrChats.js';
 import { autoAllowRules, MANAGED_MCP_ENGINES, resolveManagedMcp, type ManagedMcpServers } from '../managedMcp.js';
-import type { HelmMcpHost } from '../helmMcp/host.js';
+import type { TillrMcpHost } from '../tillrMcp/host.js';
 import { validateProjectCwd } from '../projects.js';
 import type { TurnStore } from '../turnStore.js';
 import type { HarnessEventLog } from '../harnessLog.js';
@@ -133,9 +133,9 @@ export interface SessionManagerOptions {
   worktreesRoot?: string;
   claudeProjectsDir?: string;
   /** Optional: remembers the conversations tillr started or resumed, to tell them from automated ones. */
-  helmChats?: Pick<HelmChatRegistry, 'add' | 'snapshot'>;
+  tillrChats?: Pick<TillrChatRegistry, 'add' | 'snapshot'>;
   /** Optional: daemon-hosted `helm` MCP server, injected into Claude sessions. */
-  helmMcp?: Pick<HelmMcpHost, 'registerSession' | 'unregisterSession' | 'cancelPending' | 'hookUrl'>;
+  tillrMcp?: Pick<TillrMcpHost, 'registerSession' | 'unregisterSession' | 'cancelPending' | 'hookUrl'>;
   permissions?: DaemonConfig['permissions'];
   /** Optional: live tillr-managed MCP server config (replace mode). */
   managedMcp?: () => DaemonConfig['mcpServers'];
@@ -198,7 +198,7 @@ export class SessionManager {
   private readonly claudeProjectsDir?: string;
   private readonly managedMcpConfig?: () => DaemonConfig['mcpServers'];
   private readonly warnedManagedMcp = new Set<string>();
-  private readonly helmMcp?: Pick<HelmMcpHost, 'registerSession' | 'unregisterSession' | 'cancelPending' | 'hookUrl'>;
+  private readonly tillrMcp?: Pick<TillrMcpHost, 'registerSession' | 'unregisterSession' | 'cancelPending' | 'hookUrl'>;
   private readonly permissions: DaemonConfig['permissions'];
   /** Events seen before the conversation id is known, per session, logged once it is. */
   private readonly pendingLog = new WeakMap<ManagedSession, { event: StreamEventPayload; ts: number; sessionSeq: number }[]>();
@@ -206,7 +206,7 @@ export class SessionManager {
   private readonly interruptions = new Map<string, TurnInterruption>();
   private readonly storeReady: Promise<void>;
   private shuttingDown = false;
-  private readonly helmChats?: Pick<HelmChatRegistry, 'add' | 'snapshot'>;
+  private readonly tillrChats?: Pick<TillrChatRegistry, 'add' | 'snapshot'>;
   private sessionCreateTail: Promise<void> = Promise.resolve();
 
   constructor(
@@ -228,11 +228,11 @@ export class SessionManager {
     this.checkpointTurnsEnabled = options.checkpoints !== undefined;
     this.worktreesRoot = options.worktreesRoot;
     this.claudeProjectsDir = options.claudeProjectsDir;
-    this.helmMcp = options.helmMcp;
+    this.tillrMcp = options.tillrMcp;
     this.managedMcpConfig = options.managedMcp;
     this.permissions = options.permissions ?? DEFAULT_PERMISSION_POLICY;
     this.storeReady = this.loadTurnStore();
-    this.helmChats = options.helmChats;
+    this.tillrChats = options.tillrChats;
     this.pruneTimer = setInterval(() => this.pruneIdleSessions(), 10 * 60 * 1000);
     this.pruneTimer.unref?.();
   }
@@ -338,7 +338,7 @@ export class SessionManager {
         now - s.lastActivityAt >= this.idleTtlMs
       ) {
         this.sessions.delete(id);
-        this.helmMcp?.unregisterSession(id);
+        this.tillrMcp?.unregisterSession(id);
         this.notifySessionRemoved(id);
         removed++;
       }
@@ -355,7 +355,7 @@ export class SessionManager {
     while (this.sessions.size >= this.maxSessions && evictable.length > 0) {
       const oldest = evictable.shift()!;
       this.sessions.delete(oldest.sessionId);
-      this.helmMcp?.unregisterSession(oldest.sessionId);
+      this.tillrMcp?.unregisterSession(oldest.sessionId);
       this.notifySessionRemoved(oldest.sessionId);
     }
   }
@@ -549,7 +549,7 @@ export class SessionManager {
     this.retired.add(session.process);
     session.process.kill();
     session.process = null;
-    this.helmMcp?.cancelPending(session.sessionId);
+    this.tillrMcp?.cancelPending(session.sessionId);
     this.clearSubagents(session);
   }
 
@@ -608,10 +608,10 @@ export class SessionManager {
       enabledMcps: session.enabledMcps,
       ...(managedMcp ? { managedMcp } : {}),
       billingMode: session.billingMode,
-      helmMcp:
-        ['claude', 'codex', 'opencode', 'agy', 'native'].includes(session.agent) && this.helmMcp
+      tillrMcp:
+        ['claude', 'codex', 'opencode', 'agy', 'native'].includes(session.agent) && this.tillrMcp
           ? (() => {
-              const registration = this.helmMcp.registerSession(
+              const registration = this.tillrMcp.registerSession(
                 session.sessionId,
                 session.agent === 'claude' || session.agent === 'native'
                   ? { policy: permissionPolicy, workspace: session.cwd }
@@ -621,7 +621,7 @@ export class SessionManager {
                 sessionId: session.sessionId,
                 ...registration,
                 ...(session.agent === 'claude'
-                  ? { hookUrl: this.helmMcp.hookUrl }
+                  ? { hookUrl: this.tillrMcp.hookUrl }
                   : {}),
               };
             })()
@@ -660,7 +660,7 @@ export class SessionManager {
           this.rehomeHarnessLog(session, session.harnessConversationId, ev.conversationId);
         }
         session.conversationId = ev.conversationId;
-        this.registerHelmChat(ev.conversationId);
+        this.registerTillrChat(ev.conversationId);
         this.syncChrome(session);
         this.recordTurn(session);
       }
@@ -672,7 +672,7 @@ export class SessionManager {
         }
         if (ev.conversationId) {
           session.conversationId = ev.conversationId;
-          this.registerHelmChat(ev.conversationId);
+          this.registerTillrChat(ev.conversationId);
           this.syncChrome(session);
         }
         session.status = 'idle';
@@ -709,7 +709,7 @@ export class SessionManager {
       }
       if (session.process === proc) {
         session.process = null;
-        this.helmMcp?.cancelPending(session.sessionId);
+        this.tillrMcp?.cancelPending(session.sessionId);
         this.clearSubagents(session);
         // A replaced process may exit late; it must not end the new process's turn.
         if (session.status === 'running') {
@@ -1349,7 +1349,7 @@ export class SessionManager {
     if (session.rewinding) throw new SessionBusyError();
     this.precheckMessage(session, images);
     // Opening a chat does not make it tillr's; sending a message in it does.
-    this.registerHelmChat(session.conversationId);
+    this.registerTillrChat(session.conversationId);
     const proc = this.ensureProcess(session);
     if (session.status === 'running') {
       console.warn(`[stream] ${session.sessionId}: user_message sent while turn is still running`);
@@ -1459,18 +1459,18 @@ export class SessionManager {
   }
 
   /** Remembers that tillr owns this conversation, so it is never mistaken for an automated one. */
-  private registerHelmChat(conversationId: string | undefined): void {
-    if (!this.helmChats || !conversationId) return;
-    this.helmChats.add(conversationId).catch((err) => {
+  private registerTillrChat(conversationId: string | undefined): void {
+    if (!this.tillrChats || !conversationId) return;
+    this.tillrChats.add(conversationId).catch((err) => {
       console.warn('[tillr-chats] could not save conversation id:', (err as Error).message);
     });
   }
 
   /** Registry of tillr-owned conversation ids; an empty one when none is configured. */
-  async getHelmChats(): Promise<{ since: number | null; ids: Set<string> }> {
-    if (!this.helmChats) return { since: null, ids: new Set() };
+  async getTillrChats(): Promise<{ since: number | null; ids: Set<string> }> {
+    if (!this.tillrChats) return { since: null, ids: new Set() };
     try {
-      return await this.helmChats.snapshot();
+      return await this.tillrChats.snapshot();
     } catch (err) {
       console.warn('[tillr-chats] could not read registry:', (err as Error).message);
       return { since: null, ids: new Set() };
@@ -1506,7 +1506,7 @@ export class SessionManager {
     this.retired.add(targetProc);
     session.process = null;
     targetProc.cancel();
-    this.helmMcp?.cancelPending(sessionId);
+    this.tillrMcp?.cancelPending(sessionId);
     this.clearSubagents(session);
     session.status = 'idle';
     this.endTurn(session);
@@ -1598,6 +1598,6 @@ export class SessionManager {
       proc.kill();
     }
     this.killTimers.clear();
-    for (const id of this.sessions.keys()) this.helmMcp?.unregisterSession(id);
+    for (const id of this.sessions.keys()) this.tillrMcp?.unregisterSession(id);
   }
 }

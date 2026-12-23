@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { HelmClient } from '../src/api/client';
+import { TillrClient } from '../src/api/client';
 import { applyCtrl } from '../src/components/QuickTerminalSheet';
 
 class FakeWs {
@@ -34,7 +34,7 @@ describe('terminal client', () => {
       ok: true,
       json: async () => ({ ticket: 'tkt', expiresInMs: 30000 }),
     });
-    const client = new HelmClient(
+    const client = new TillrClient(
       { host: '127.0.0.1', port: 7890, token: 't' },
       {
         fetchImpl: fetchMock as unknown as typeof fetch,
@@ -76,7 +76,7 @@ describe('terminal client', () => {
       ok: true,
       json: async () => ({ ticket: 'tkt', expiresInMs: 30000 }),
     });
-    const client = new HelmClient(
+    const client = new TillrClient(
       { host: '127.0.0.1', port: 7890, token: 't' },
       {
         fetchImpl: fetchMock as unknown as typeof fetch,

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { StreamEventPayload } from '@tillr/shared';
 import { AgentLoop, type ToolExecutor } from '../src/native/agentLoop.js';
-import { NativeAgentProcess, helmToolExecutor } from '../src/native/nativeProcess.js';
+import { NativeAgentProcess, tillrToolExecutor } from '../src/native/nativeProcess.js';
 import {
   ModelProviderError,
   type ChatMessage,
@@ -9,7 +9,7 @@ import {
   type ModelProvider,
   type ModelStreamEvent,
 } from '../src/native/modelProvider.js';
-import { HelmMcpHost } from '../src/helmMcp/host.js';
+import { TillrMcpHost } from '../src/tillrMcp/host.js';
 
 type Step = ModelStreamEvent[] | ((req: ChatRequest) => AsyncIterable<ModelStreamEvent>) | Error;
 
@@ -181,7 +181,7 @@ describe('AgentLoop', () => {
 
 describe('helm toolbox', () => {
   it('lists native specs without approve/delegate and with JSON Schema', () => {
-    const host = new HelmMcpHost({ emit: () => {} });
+    const host = new TillrMcpHost({ emit: () => {} });
     const specs = host.listToolSpecs();
     expect(specs.map((s) => s.name).sort()).toEqual(['ask_user', 'checkpoint', 'handoff', 'request_approval']);
     const ask = specs.find((s) => s.name === 'ask_user')!;
@@ -190,7 +190,7 @@ describe('helm toolbox', () => {
   });
 
   it('calls checkpoint, validates args and rejects non-native tools', async () => {
-    const host = new HelmMcpHost({ emit: () => {}, checkpoint: async (s) => ({ ref: `r/${s}`, seq: 3 }) });
+    const host = new TillrMcpHost({ emit: () => {}, checkpoint: async (s) => ({ ref: `r/${s}`, seq: 3 }) });
     const sig = new AbortController().signal;
     expect(await host.callTool('s1', 'checkpoint', { label: 'x' }, sig)).toEqual({
       output: 'Created checkpoint r/s1 at seq 3.',
@@ -202,7 +202,7 @@ describe('helm toolbox', () => {
 
   it('ask_user waits for a resolution', async () => {
     const events: StreamEventPayload[] = [];
-    const host = new HelmMcpHost({ emit: (_s, e) => events.push(e) });
+    const host = new TillrMcpHost({ emit: (_s, e) => events.push(e) });
     const pending = host.callTool('s1', 'ask_user', { question: 'q?' }, new AbortController().signal);
     await new Promise((r) => setTimeout(r, 10));
     const req = events.find((e) => e.type === 'user_question') as { requestId: string };
@@ -275,8 +275,8 @@ describe('NativeAgentProcess', () => {
   });
 
   it('bridges to the helm toolbox', async () => {
-    const host = new HelmMcpHost({ emit: () => {}, checkpoint: async () => ({ ref: 'r', seq: 1 }) });
-    const ex = helmToolExecutor(host, 's1');
+    const host = new TillrMcpHost({ emit: () => {}, checkpoint: async () => ({ ref: 'r', seq: 1 }) });
+    const ex = tillrToolExecutor(host, 's1');
     expect(ex.specs().length).toBe(4);
     expect((await ex.call('checkpoint', {}, new AbortController().signal)).output).toContain('r at seq 1');
   });

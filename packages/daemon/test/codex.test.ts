@@ -48,7 +48,7 @@ if (prompt === 'AUTH_FAIL') {
   out({ type: 'item.completed', item: { id: 'fc1', type: 'file_change', changes: [{ path: 'src/a.ts', kind: 'update' }], status: 'completed' } });
   out({ type: 'item.updated', item: { id: 'm1', type: 'agent_message', text: 'Hello ' } });
   out({ type: 'item.completed', item: { id: 'm1', type: 'agent_message', text: 'Hello world' } });
-  out({ type: 'item.completed', item: { id: 'm2', type: 'agent_message', text: JSON.stringify({ argv, prompt, apiKey: process.env.OPENAI_API_KEY ?? null, helmToken: process.env.TILLR_MCP_TOKEN ?? null, managedKey: process.env.MANAGED_KEY ?? null, hdr0: process.env.TILLR_MCP_HDR_0 ?? null }) } });
+  out({ type: 'item.completed', item: { id: 'm2', type: 'agent_message', text: JSON.stringify({ argv, prompt, apiKey: process.env.OPENAI_API_KEY ?? null, tillrToken: process.env.TILLR_MCP_TOKEN ?? null, managedKey: process.env.MANAGED_KEY ?? null, hdr0: process.env.TILLR_MCP_HDR_0 ?? null }) } });
   out({ type: 'turn.completed', usage: { input_tokens: 1000, cached_input_tokens: 500, output_tokens: 50 } });
 }
 `;
@@ -65,7 +65,7 @@ function start(
     model?: string;
     conversationId?: string;
     permissionMode?: 'auto' | 'bypassPermissions' | 'plan';
-    helmMcp?: { sessionId: string; url: string; token: string };
+    tillrMcp?: { sessionId: string; url: string; token: string };
     managedMcp?: Record<string, import('@tillr/shared').ManagedMcpServer>;
     safeMode?: boolean;
   } = {},
@@ -136,71 +136,71 @@ describe('CodexAdapter', () => {
   });
 
   it('injects helm MCP config before `--` on both first-turn and resume without exposing its token', async () => {
-    const helmMcp = { sessionId: 'session', url: 'http://127.0.0.1:4123/mcp?x=1', token: 'secret-token' };
+    const tillrMcp = { sessionId: 'session', url: 'http://127.0.0.1:4123/mcp?x=1', token: 'secret-token' };
     const adapter = new CodexAdapter();
     const configArgs = [
-      '-c', `mcp_servers.tillr.url=${JSON.stringify(helmMcp.url)}`,
+      '-c', `mcp_servers.tillr.url=${JSON.stringify(tillrMcp.url)}`,
       '-c', 'mcp_servers.tillr.bearer_token_env_var="TILLR_MCP_TOKEN"',
       '-c', 'mcp_servers.tillr.default_tools_approval_mode="approve"',
     ];
-    const freshArgs = adapter.buildArgs({ cwd: '/work', helmMcp });
+    const freshArgs = adapter.buildArgs({ cwd: '/work', tillrMcp });
     const contiguous = (args: string[]) => {
       const head = args.slice(0, args.indexOf('--'));
       const at = head.indexOf(configArgs[1]) - 1;
       return head.slice(at, at + configArgs.length);
     };
     expect(contiguous(freshArgs)).toEqual(configArgs);
-    expect(freshArgs).not.toContain(helmMcp.token);
+    expect(freshArgs).not.toContain(tillrMcp.token);
 
-    const resumedArgs = adapter.buildArgs({ cwd: '/work', conversationId: 'thr_1', helmMcp });
+    const resumedArgs = adapter.buildArgs({ cwd: '/work', conversationId: 'thr_1', tillrMcp });
     expect(contiguous(resumedArgs)).toEqual(configArgs);
-    expect(resumedArgs).not.toContain(helmMcp.token);
+    expect(resumedArgs).not.toContain(tillrMcp.token);
 
-    const running = start({ helmMcp });
+    const running = start({ tillrMcp });
     const first = await running.turn('first');
     const firstPayload = JSON.parse((first.filter((e) => e.type === 'text_delta').pop() as { text: string }).text.trim());
-    expect(firstPayload.helmToken).toBe(helmMcp.token);
-    expect(firstPayload.argv).not.toContain(helmMcp.token);
+    expect(firstPayload.tillrToken).toBe(tillrMcp.token);
+    expect(firstPayload.argv).not.toContain(tillrMcp.token);
 
     const resumed = await running.turn('second');
     const resumedPayload = JSON.parse((resumed.filter((e) => e.type === 'text_delta').pop() as { text: string }).text.trim());
     expect(resumedPayload.argv.slice(0, 3)).toEqual(['exec', 'resume', '--json']);
     expect(resumedPayload.argv).toContain(configArgs[1]);
-    expect(resumedPayload.argv).not.toContain(helmMcp.token);
+    expect(resumedPayload.argv).not.toContain(tillrMcp.token);
   });
 
   it('injects managed MCPs before helm MCP with secrets only in env and respects safeMode', async () => {
-    const helmMcp = { sessionId: 's1', url: 'http://127.0.0.1:4123/mcp', token: 'real-helm-token' };
+    const tillrMcp = { sessionId: 's1', url: 'http://127.0.0.1:4123/mcp', token: 'real-helm-token' };
     const managedMcp = {
       pw: { type: 'stdio' as const, command: 'npx', args: ['pw'], env: { MANAGED_KEY: 's3cret-env', TILLR_MCP_TOKEN: 'hijack' } },
       docs: { type: 'http' as const, url: 'https://docs.example/mcp', headers: { Authorization: 'Bearer s3cret-hdr' } },
     };
     const adapter = new CodexAdapter();
-    const args = adapter.buildArgs({ cwd: '/work', helmMcp, managedMcp });
+    const args = adapter.buildArgs({ cwd: '/work', tillrMcp, managedMcp });
     const joined = args.join(' ');
     expect(joined).not.toContain('s3cret');
     expect(joined).not.toContain('hijack');
     const pwIdx = args.indexOf('mcp_servers.pw.command="npx"');
-    const helmIdx = args.indexOf(`mcp_servers.tillr.url=${JSON.stringify(helmMcp.url)}`);
+    const tillrIdx = args.indexOf(`mcp_servers.tillr.url=${JSON.stringify(tillrMcp.url)}`);
     expect(pwIdx).toBeGreaterThan(-1);
-    expect(helmIdx).toBeGreaterThan(pwIdx);
+    expect(tillrIdx).toBeGreaterThan(pwIdx);
     expect(args).toContain('mcp_servers.docs.env_http_headers={ "Authorization" = "TILLR_MCP_HDR_0" }');
 
     expect(args).toContain('shell_environment_policy.exclude=["MANAGED_KEY","TILLR_MCP_HDR_0"]');
-    const safeArgs = adapter.buildArgs({ cwd: '/work', helmMcp, managedMcp, safeMode: true });
+    const safeArgs = adapter.buildArgs({ cwd: '/work', tillrMcp, managedMcp, safeMode: true });
     expect(safeArgs.join(' ')).not.toContain('shell_environment_policy');
     expect(safeArgs.join(' ')).not.toContain('mcp_servers.pw');
     expect(safeArgs.join(' ')).not.toContain('mcp_servers.docs');
 
-    const running = start({ helmMcp, managedMcp });
+    const running = start({ tillrMcp, managedMcp });
     const evs = await running.turn('hi');
     const payload = JSON.parse((evs.filter((e) => e.type === 'text_delta').pop() as { text: string }).text.trim());
     expect(payload.argv.join(' ')).not.toContain('s3cret');
     expect(payload.managedKey).toBe('s3cret-env');
     expect(payload.hdr0).toBe('Bearer s3cret-hdr');
-    expect(payload.helmToken).toBe('real-helm-token');
+    expect(payload.tillrToken).toBe('real-helm-token');
 
-    const safe = start({ helmMcp, managedMcp, safeMode: true });
+    const safe = start({ tillrMcp, managedMcp, safeMode: true });
     const safeEvs = await safe.turn('hi');
     const safePayload = JSON.parse((safeEvs.filter((e) => e.type === 'text_delta').pop() as { text: string }).text.trim());
     expect(safePayload.managedKey).toBeNull();
@@ -215,7 +215,7 @@ describe('CodexAdapter', () => {
     const payload = JSON.parse((evs.filter((e) => e.type === 'text_delta').pop() as { text: string }).text.trim());
     expect(payload.argv).not.toContain('mcp_servers.tillr.url="http://127.0.0.1:4123/mcp?x=1"');
     expect(payload.argv).toContain('approval_policy="never"');
-    expect(payload.helmToken).toBe(inheritedToken);
+    expect(payload.tillrToken).toBe(inheritedToken);
   });
 
   it('places -i image flags before `--` on both first-turn and resume', () => {
