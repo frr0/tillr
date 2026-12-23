@@ -3003,13 +3003,14 @@ fn draw_approval_card(
     decision
 }
 
-/// Agent question above the composer; returns the answer when an option or Send is clicked.
+/// Agent question above the composer; mirrors the mobile `QuestionCard` layout.
 fn draw_question_card(
     ui: &mut Ui,
     questions: &mut crate::question::QuestionState,
 ) -> Option<String> {
     let current = questions.current()?.clone();
     let submitting = questions.submitting.is_some();
+    let multi = current.multi_select;
     let error = questions
         .error
         .as_ref()
@@ -3017,88 +3018,343 @@ fn draw_question_card(
         .map(|(_, e)| e.clone());
     let mut answer = None;
 
+    // Palette matching QuestionCard.tsx (`bg-[#222226]`, `border-white/[0.06]`, etc.).
+    let card_border = Color32::from_rgba_unmultiplied(255, 255, 255, 15); // white/[0.06]
+    let opt_fill = Color32::from_rgb(43, 43, 47); // white/[0.04] over #222226
+    let opt_hover = Color32::from_rgb(52, 52, 56); // white/[0.08] over #222226
+    let opt_active = Color32::from_rgb(60, 60, 64); // pressed
+    let opt_sel_fill = Color32::from_rgb(65, 65, 69); // white/[0.14] over #222226
+    let opt_sel_hover = Color32::from_rgb(74, 74, 78); // white/[0.18] over #222226
+    let opt_sel_border = Color32::from_rgba_unmultiplied(255, 255, 255, 76); // white/30
+    let input_fill = Color32::from_rgb(27, 27, 30); // black/20 over #222226
+    let input_focus_border = Color32::from_rgba_unmultiplied(255, 255, 255, 51); // white/[0.20]
+    let error_color = Color32::from_rgb(252, 165, 165); // red-300 (#fca5a5)
+    let card_radius = CornerRadius::same(16); // rounded-2xl
+    let box_radius = CornerRadius::same(theme::RADIUS_BOX); // rounded-xl (12)
+    let dim_alpha = 0.55;
+
     egui::Frame::new()
         .fill(theme::BG_ELEVATED)
-        .stroke(Stroke::new(1.0_f32, theme::BORDER))
-        .corner_radius(CornerRadius::same(theme::RADIUS_CARD))
-        .inner_margin(Margin::symmetric(12, 8))
+        .stroke(Stroke::new(1.0_f32, card_border))
+        .corner_radius(card_radius)
+        .inner_margin(Margin::symmetric(14, 12))
         .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.add(
-                egui::Label::new(
-                    RichText::new("❓ Question from the agent")
-                        .size(12.5)
-                        .strong()
-                        .color(theme::TEXT_BODY),
-                )
-                .truncate(),
-            );
+            let inner_w = ui.available_width();
+            ui.set_width(inner_w);
+
+            // Header with clean vector badge instead of monochrome emoji.
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                let (badge_rect, _) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::hover());
+                if ui.is_rect_visible(badge_rect) {
+                    let p = ui.painter();
+                    p.circle(
+                        badge_rect.center(),
+                        9.0,
+                        Color32::from_rgba_unmultiplied(255, 255, 255, 20),
+                        Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 28)),
+                    );
+                    p.text(
+                        badge_rect.center(),
+                        egui::Align2::CENTER_CENTER,
+                        "?",
+                        egui::FontId::new(11.5, theme::bold_family()),
+                        theme::TEXT_PRIMARY,
+                    );
+                }
+                ui.add(
+                    egui::Label::new(
+                        RichText::new("Question from the agent")
+                            .font(egui::FontId::new(14.0, theme::bold_family()))
+                            .color(theme::TEXT_PRIMARY),
+                    )
+                    .truncate(),
+                );
+            });
+
+            ui.add_space(4.0);
             ui.add(
                 egui::Label::new(
                     RichText::new(&current.question)
-                        .size(12.5)
-                        .color(theme::TEXT_BODY),
+                        .size(14.0)
+                        .color(theme::TEXT_PRIMARY),
                 )
                 .wrap(),
             );
+
             if let Some(err) = error {
-                ui.add_space(2.0);
-                ui.add(egui::Label::new(RichText::new(err).size(11.5).color(theme::RED)).wrap());
+                ui.add_space(8.0);
+                ui.add(egui::Label::new(RichText::new(err).size(12.0).color(error_color)).wrap());
             }
-            ui.add_space(4.0);
-            ui.vertical(|ui| {
-                ui.spacing_mut().item_spacing.y = 4.0;
-                // Pills shrink to their label; long labels wrap at this cap.
-                ui.set_max_width(ui.available_width().min(420.0));
-                {
-                    // Neutral option buttons: subtle hover, no accent on press.
-                    let w = &mut ui.visuals_mut().widgets;
-                    w.inactive.weak_bg_fill = theme::BG_SURFACE;
-                    w.inactive.bg_stroke = Stroke::new(1.0_f32, theme::BORDER);
-                    w.hovered.weak_bg_fill = theme::BG_SUBTLE;
-                    w.hovered.bg_stroke = Stroke::new(1.0_f32, theme::BORDER_STRONG);
-                    w.active.weak_bg_fill = theme::BG_SUBTLE;
-                    w.active.bg_stroke = Stroke::new(1.0_f32, theme::BORDER_STRONG);
-                }
-                for option in &current.options {
-                    let btn = ui.add_enabled(
-                        !submitting,
-                        egui::Button::new(RichText::new(option).size(11.5).color(theme::TEXT_BODY))
-                            .corner_radius(CornerRadius::same(theme::RADIUS_CARD))
-                            .min_size(egui::vec2(0.0, 26.0)),
-                    );
-                    if btn.hovered() && !submitting {
-                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+
+            if !current.options.is_empty() {
+                ui.add_space(12.0);
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 8.0;
+                    let pad_x = 14.0_f32;
+                    let pad_y = 10.0_f32;
+                    let min_h = 40.0_f32;
+                    let indicator_slot = if multi { 24.0_f32 } else { 0.0_f32 };
+                    let text_font = egui::FontId::proportional(13.5);
+                    let row_w = ui.available_width();
+                    let text_max_w = (row_w - pad_x * 2.0 - indicator_slot).max(40.0);
+
+                    for (idx, option) in current.options.iter().enumerate() {
+                        let is_selected = multi && questions.is_selected(option);
+                        let fg = if submitting {
+                            theme::TEXT_PRIMARY.gamma_multiply(dim_alpha)
+                        } else {
+                            theme::TEXT_PRIMARY
+                        };
+                        let galley =
+                            ui.painter()
+                                .layout(option.clone(), text_font.clone(), fg, text_max_w);
+                        let row_h = (galley.size().y + pad_y * 2.0).max(min_h);
+                        let (rect, _) = ui.allocate_exact_size(vec2(row_w, row_h), Sense::hover());
+                        let sense = if submitting {
+                            Sense::hover()
+                        } else {
+                            Sense::click()
+                        };
+                        let resp = ui.interact(
+                            rect,
+                            ui.make_persistent_id(("question_option", &current.request_id, idx)),
+                            sense,
+                        );
+                        if resp.hovered() && !submitting {
+                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                        }
+                        if ui.is_rect_visible(rect) {
+                            let (bg, border) = if is_selected {
+                                let base = if submitting {
+                                    opt_sel_fill.gamma_multiply(dim_alpha)
+                                } else if resp.is_pointer_button_down_on() || resp.hovered() {
+                                    opt_sel_hover
+                                } else {
+                                    opt_sel_fill
+                                };
+                                (
+                                    base,
+                                    if submitting {
+                                        opt_sel_border.gamma_multiply(dim_alpha)
+                                    } else {
+                                        opt_sel_border
+                                    },
+                                )
+                            } else {
+                                let base = if submitting {
+                                    opt_fill.gamma_multiply(dim_alpha)
+                                } else if resp.is_pointer_button_down_on() {
+                                    opt_active
+                                } else if resp.hovered() {
+                                    opt_hover
+                                } else {
+                                    opt_fill
+                                };
+                                (
+                                    base,
+                                    if submitting {
+                                        card_border.gamma_multiply(dim_alpha)
+                                    } else {
+                                        card_border
+                                    },
+                                )
+                            };
+                            let p = ui.painter();
+                            p.rect_filled(rect, box_radius, bg);
+                            p.rect_stroke(
+                                rect,
+                                box_radius,
+                                Stroke::new(1.0_f32, border),
+                                egui::StrokeKind::Inside,
+                            );
+                            if multi {
+                                let icon_c = pos2(rect.left() + pad_x + 8.0, rect.center().y);
+                                let icon_rect =
+                                    egui::Rect::from_center_size(icon_c, vec2(14.0, 14.0));
+                                if is_selected {
+                                    p.circle_filled(
+                                        icon_c,
+                                        7.5,
+                                        Color32::from_rgba_unmultiplied(
+                                            255,
+                                            255,
+                                            255,
+                                            if submitting { 120 } else { 220 },
+                                        ),
+                                    );
+                                    icons::paint_check(
+                                        p,
+                                        icon_rect.shrink(2.5),
+                                        theme::BG_ELEVATED,
+                                    );
+                                } else {
+                                    p.circle_stroke(
+                                        icon_c,
+                                        6.5,
+                                        Stroke::new(
+                                            1.2_f32,
+                                            Color32::from_rgba_unmultiplied(
+                                                255,
+                                                255,
+                                                255,
+                                                if submitting { 45 } else { 95 },
+                                            ),
+                                        ),
+                                    );
+                                }
+                            }
+                            let text_pos = pos2(
+                                rect.left() + pad_x + indicator_slot,
+                                rect.center().y - galley.size().y * 0.5,
+                            );
+                            p.galley(text_pos, galley, fg);
+                        }
+                        if resp.clicked() && !submitting {
+                            if multi {
+                                questions.toggle_option(option);
+                            } else {
+                                answer = Some(option.clone());
+                            }
+                        }
                     }
-                    if btn.clicked() {
-                        answer = Some(option.clone());
-                    }
-                }
-            });
-            ui.add_space(4.0);
+                });
+            }
+
+            // Custom answer row: exact width split so Send is never clipped or misaligned.
+            ui.add_space(12.0);
+            let row_h = 40.0_f32;
+            let gap = 8.0_f32;
+            let can_send = questions.can_send();
+            let send_fg = if can_send {
+                theme::TEXT_PRIMARY
+            } else {
+                theme::TEXT_PRIMARY.gamma_multiply(dim_alpha)
+            };
+            let send_font = egui::FontId::new(13.5, theme::bold_family());
+            let send_galley = ui
+                .painter()
+                .layout_no_wrap("Send".to_string(), send_font, send_fg);
+            let send_w = (send_galley.size().x + 32.0).max(72.0);
+            let input_w = (ui.available_width() - send_w - gap).max(80.0);
+            let input_id = ui.make_persistent_id(("question_card_input", &current.request_id));
+            let input_focused = ui.ctx().memory(|m| m.has_focus(input_id));
+            let input_border = if submitting {
+                card_border.gamma_multiply(dim_alpha)
+            } else if input_focused {
+                input_focus_border
+            } else {
+                card_border
+            };
+
+            let mut enter_pressed = false;
+            let mut send_clicked = false;
+
             ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 6.0;
-                let edit = ui.add_enabled(
-                    !submitting,
-                    egui::TextEdit::singleline(&mut questions.input)
-                        .hint_text("Other answer…")
-                        .desired_width((ui.available_width() - 64.0).max(80.0)),
+                ui.spacing_mut().item_spacing.x = gap;
+
+                let (input_outer, _) = ui.allocate_exact_size(vec2(input_w, row_h), Sense::hover());
+                if ui.is_rect_visible(input_outer) {
+                    let p = ui.painter();
+                    p.rect_filled(
+                        input_outer,
+                        box_radius,
+                        if submitting {
+                            input_fill.gamma_multiply(dim_alpha)
+                        } else {
+                            input_fill
+                        },
+                    );
+                    p.rect_stroke(
+                        input_outer,
+                        box_radius,
+                        Stroke::new(1.0_f32, input_border),
+                        egui::StrokeKind::Inside,
+                    );
+                }
+                let edit_rect = input_outer.shrink2(vec2(12.0, 0.0));
+                let mut child_ui = ui.new_child(
+                    egui::UiBuilder::new()
+                        .max_rect(edit_rect)
+                        .layout(Layout::left_to_right(Align::Center)),
                 );
-                let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                let can_send = !submitting && !questions.input.trim().is_empty();
-                let send = ui.add_enabled(
-                    can_send,
-                    egui::Button::new(RichText::new("Send").size(11.5).color(theme::TEXT_BODY))
-                        .fill(theme::BG_ELEVATED)
-                        .stroke(Stroke::new(1.0_f32, theme::BORDER))
-                        .corner_radius(CornerRadius::same(theme::RADIUS_PILL)),
+                let edit = child_ui.add_enabled_ui(!submitting, |ui| {
+                    ui.add_sized(
+                        edit_rect.size(),
+                        egui::TextEdit::singleline(&mut questions.input)
+                            .id(input_id)
+                            .frame(false)
+                            .vertical_align(Align::Center)
+                            .font(egui::FontId::proportional(13.5))
+                            .text_color(if submitting {
+                                theme::TEXT_PRIMARY.gamma_multiply(dim_alpha)
+                            } else {
+                                theme::TEXT_PRIMARY
+                            })
+                            .hint_text(
+                                RichText::new("Other answer…")
+                                    .size(13.5)
+                                    .color(theme::TEXT_DIM),
+                            ),
+                    )
+                });
+                let edit_resp = edit.inner;
+                enter_pressed =
+                    edit_resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+
+                let (send_rect, send_resp) = ui.allocate_exact_size(
+                    vec2(send_w, row_h),
+                    if can_send {
+                        Sense::click()
+                    } else {
+                        Sense::hover()
+                    },
                 );
-                if can_send && (send.clicked() || enter) {
-                    answer = Some(questions.input.trim().to_string());
+                if send_resp.hovered() && can_send {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                }
+                if ui.is_rect_visible(send_rect) {
+                    let bg = if !can_send {
+                        opt_fill.gamma_multiply(dim_alpha)
+                    } else if send_resp.is_pointer_button_down_on() {
+                        opt_active
+                    } else if send_resp.hovered() {
+                        opt_hover
+                    } else {
+                        opt_fill
+                    };
+                    let border = if can_send {
+                        card_border
+                    } else {
+                        card_border.gamma_multiply(dim_alpha)
+                    };
+                    let p = ui.painter();
+                    p.rect_filled(send_rect, box_radius, bg);
+                    p.rect_stroke(
+                        send_rect,
+                        box_radius,
+                        Stroke::new(1.0_f32, border),
+                        egui::StrokeKind::Inside,
+                    );
+                    let pos = pos2(
+                        send_rect.center().x - send_galley.size().x * 0.5,
+                        send_rect.center().y - send_galley.size().y * 0.5,
+                    );
+                    p.galley(pos, send_galley, send_fg);
+                }
+                if can_send && send_resp.clicked() {
+                    send_clicked = true;
                 }
             });
+
+            if (send_clicked || enter_pressed)
+                && questions.can_send()
+                && let Some(composed) = questions.composed_answer()
+            {
+                answer = Some(composed);
+            }
         });
-    ui.add_space(6.0);
+    ui.add_space(8.0);
     answer
 }
 

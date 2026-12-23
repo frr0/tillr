@@ -447,6 +447,8 @@ pub enum StreamEventPayload {
         question: String,
         #[serde(default)]
         options: Option<Vec<String>>,
+        #[serde(default)]
+        multi_select: bool,
     },
     /// A pending request was closed (answered anywhere, timed out or cancelled).
     #[serde(rename = "mcp_request_resolved", rename_all = "camelCase")]
@@ -1227,10 +1229,28 @@ mod tests {
                 request_id,
                 question,
                 options,
+                multi_select,
             } => {
                 assert_eq!(request_id, "q1");
                 assert_eq!(question, "Which?");
                 assert_eq!(options, Some(vec!["A".to_string(), "B".to_string()]));
+                assert!(!multi_select);
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+
+        let multi: SequencedEvent = serde_json::from_str(
+            r#"{"seq":10,"timestamp":"t","event":{"type":"user_question","requestId":"q2","question":"Pick many","options":["X","Y"],"multiSelect":true}}"#,
+        )
+        .unwrap();
+        match multi.event {
+            StreamEventPayload::UserQuestion {
+                request_id,
+                multi_select,
+                ..
+            } => {
+                assert_eq!(request_id, "q2");
+                assert!(multi_select);
             }
             other => panic!("unexpected {other:?}"),
         }
