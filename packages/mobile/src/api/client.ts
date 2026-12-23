@@ -32,6 +32,10 @@ import type {
   RewindSessionResponse,
   SequencedEvent,
   NativeBillingMode,
+  HandoffConfig,
+  HandoffConfigResponse,
+  HandoffRequest,
+  HandoffResponse,
   NativeConfigInfo,
   SetProviderKeyRequest,
   StreamEventPayload,
@@ -315,6 +319,25 @@ export class HelmClient {
     return this.request<CreateSessionResponse>('/api/sessions', {
       method: 'POST',
       body: JSON.stringify(req),
+    });
+  }
+
+  /** Starts a daemon-side handoff; the result arrives as handoff_completed / handoff_failed events. */
+  handoffSession(sessionId: string, req: HandoffRequest): Promise<HandoffResponse> {
+    return this.request<HandoffResponse>(`/api/sessions/${encodeURIComponent(sessionId)}/handoff`, {
+      method: 'POST',
+      body: JSON.stringify(req),
+    });
+  }
+
+  getHandoffConfig(): Promise<HandoffConfigResponse> {
+    return this.request<HandoffConfigResponse>('/api/handoff/config');
+  }
+
+  putHandoffConfig(patch: Partial<HandoffConfig>): Promise<HandoffConfigResponse> {
+    return this.request<HandoffConfigResponse>('/api/handoff/config', {
+      method: 'PUT',
+      body: JSON.stringify(patch),
     });
   }
 
