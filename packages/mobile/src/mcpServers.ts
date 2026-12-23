@@ -1,4 +1,4 @@
-import type { AgentType, ManagedMcpConfig, ManagedMcpServer, ManagedMcpServers } from '@helm/shared';
+import type { AgentType, ManagedMcpConfig, ManagedMcpServer, ManagedMcpServers } from '@tillr/shared';
 
 export type McpScope = 'common' | AgentType;
 

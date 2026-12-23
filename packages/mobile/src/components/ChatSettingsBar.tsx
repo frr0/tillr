@@ -8,7 +8,7 @@ import type {
   NativeBillingMode,
   SessionSupervisorSettings,
   UpdateSessionRequest,
-} from '@helm/shared';
+} from '@tillr/shared';
 import { Check, ChevronDown, Folder } from 'lucide-react';
 import type { HelmClient } from '../api/client';
 import { agentMeta, agentSubscription } from '../agents';

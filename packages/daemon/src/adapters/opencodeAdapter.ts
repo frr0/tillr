@@ -3,7 +3,7 @@ import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import type { ImageAttachment, StreamEventPayload } from '@helm/shared';
+import type { ImageAttachment, StreamEventPayload } from '@tillr/shared';
 import { helmEnv } from '../legacy.js';
 import { NdjsonLineSplitter } from './ndjsonLineSplitter.js';
 import { prepareOpencodeSession, wantsRestrictions } from './opencodePermissions.js';

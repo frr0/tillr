@@ -1,7 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { helmConfigDir } from './legacy.js';
-import type { AgentType, TurnInterruption } from '@helm/shared';
+import type { AgentType, TurnInterruption } from '@tillr/shared';
 import { AGENT_TYPES } from './agents.js';
 
 const MAX_ENTRIES = 200;

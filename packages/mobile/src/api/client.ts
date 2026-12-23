@@ -48,7 +48,7 @@ import type {
   UpdateEnergySettingsRequest,
   SessionSettingsResponse,
   UpdateSessionRequest,
-} from '@helm/shared';
+} from '@tillr/shared';
 
 export interface TerminalHandlers {
   onData: (bytes: Uint8Array) => void;

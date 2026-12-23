@@ -11,7 +11,7 @@ import type {
   ProviderKeysResponse,
   QuotaResponse,
   ToggleExtensionRequest,
-} from '@helm/shared';
+} from '@tillr/shared';
 import { Plus, RefreshCw, Settings, Folder, Search } from 'lucide-react';
 import { AgentIcon } from '../components/AgentIcon';
 import { AGENT_ORDER, agentMeta } from '../agents';

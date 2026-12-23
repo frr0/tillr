@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { render, screen, fireEvent, within } from '@testing-library/react';
-import type { QuotaResponse } from '@helm/shared';
+import type { QuotaResponse } from '@tillr/shared';
 import { HomeQuotaBar, ChatQuotaPill } from '../src/components/QuotaStrip';
 
 const sampleQuota: QuotaResponse = {

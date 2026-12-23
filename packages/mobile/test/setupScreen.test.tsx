@@ -6,7 +6,7 @@ import type {
   ProviderKeyInfo,
   QuotaResponse,
   SystemMetricsResponse,
-} from '@helm/shared';
+} from '@tillr/shared';
 import { SetupScreen } from '../src/screens/SetupScreen';
 
 const sampleMetrics: SystemMetricsResponse = {

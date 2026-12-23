@@ -8,7 +8,7 @@ import type {
   ProviderKeyInfo,
   QuotaResponse,
   UpdateNativeConfigRequest,
-} from '@helm/shared';
+} from '@tillr/shared';
 import { ChevronDown, ChevronRight } from 'lucide-react';
 import { AGENT_META, AGENT_ORDER, AGENT_SUBSCRIPTION } from '../agents';
 import { HelmClient, type ConnectionConfig } from '../api/client';

@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { helmConfigDir } from './legacy.js';
-import type { AgentType, HarnessEvent, HarnessEventPayload, ImageAttachment } from '@helm/shared';
+import type { AgentType, HarnessEvent, HarnessEventPayload, ImageAttachment } from '@tillr/shared';
 import { isAgentType } from './agents.js';
 
 export function defaultHarnessLogDir(): string {

@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 import { render, screen, fireEvent, act, waitFor } from '@testing-library/react';
-import type { SequencedEvent, TurnInterruption } from '@helm/shared';
+import type { SequencedEvent, TurnInterruption } from '@tillr/shared';
 import type { HelmClient, StreamHandlers } from '../src/api/client';
 import { ChatScreen } from '../src/screens/ChatScreen';
 import { reopenConversation } from '../src/reopenChat';

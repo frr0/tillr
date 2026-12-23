@@ -1,4 +1,4 @@
-import type { PermissionEffect, PermissionPreset, PermissionRule } from '@helm/shared';
+import type { PermissionEffect, PermissionPreset, PermissionRule } from '@tillr/shared';
 
 export interface PresetDefinition {
   rules: PermissionRule[];

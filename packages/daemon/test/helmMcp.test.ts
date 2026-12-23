@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
-import type { StreamEventPayload } from '@helm/shared';
+import type { StreamEventPayload } from '@tillr/shared';
 import { approvalPreview } from '../src/helmMcp/tools.js';
 import { HelmMcpHost } from '../src/helmMcp/host.js';
 import { helmMcpConfigPath, writeHelmMcpConfig } from '../src/helmMcp/config.js';

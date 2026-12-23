@@ -10,7 +10,7 @@ import type {
   HandoffRequest,
   NativeBillingMode,
   StreamEventPayload,
-} from '@helm/shared';
+} from '@tillr/shared';
 import { normalizeHandoffConfig, type DaemonConfig } from './config.js';
 import type { SessionEventContext } from './sessions/sessionManager.js';
 

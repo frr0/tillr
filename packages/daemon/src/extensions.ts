@@ -18,7 +18,7 @@ import type {
   ExtensionItem,
   ExtensionsResponse,
   ToggleExtensionRequest,
-} from '@helm/shared';
+} from '@tillr/shared';
 
 const execFileAsync = promisify(execFile);
 

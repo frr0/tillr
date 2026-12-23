@@ -6,18 +6,18 @@
     "packages/*"
   ],
   "scripts": {
-    "build": "npm --workspace=@helm/shared run build && npm --workspace=@helm/daemon run build && npm --workspace=@helm/mobile run build",
-    "build:apk": "npm run build && npm --workspace=@helm/mobile exec -- cap sync android && (cd packages/mobile/android && ./gradlew assembleDebug)",
-    "build:apk:release": "npm run build && npm --workspace=@helm/mobile exec -- cap sync android && (cd packages/mobile/android && ./gradlew assembleRelease)",
+    "build": "npm --workspace=@tillr/shared run build && npm --workspace=@tillr/daemon run build && npm --workspace=@tillr/mobile run build",
+    "build:apk": "npm run build && npm --workspace=@tillr/mobile exec -- cap sync android && (cd packages/mobile/android && ./gradlew assembleDebug)",
+    "build:apk:release": "npm run build && npm --workspace=@tillr/mobile exec -- cap sync android && (cd packages/mobile/android && ./gradlew assembleRelease)",
     "build:tui": "cargo build --release --manifest-path tui/Cargo.toml",
     "install:tui": "cargo build --release --manifest-path tui/Cargo.toml && install -Dm755 tui/target/release/lazyhelm ~/.local/bin/lazyhelm",
     "build:desktop": "cargo build --release --manifest-path desktop/Cargo.toml",
     "install:desktop": "cargo build --release --manifest-path desktop/Cargo.toml && install -Dm755 desktop/target/release/helm ~/.local/bin/helm",
-    "test": "npm --workspace=@helm/shared test && npm --workspace=@helm/daemon test && npm --workspace=@helm/mobile test",
-    "dev:daemon": "npm --workspace=@helm/daemon run dev",
-    "dev:mobile": "npm --workspace=@helm/mobile run dev",
+    "test": "npm --workspace=@tillr/shared test && npm --workspace=@tillr/daemon test && npm --workspace=@tillr/mobile test",
+    "dev:daemon": "npm --workspace=@tillr/daemon run dev",
+    "dev:mobile": "npm --workspace=@tillr/mobile run dev",
     "restart:daemon": "./scripts/restart-daemon.sh",
-    "build:daemon-bin": "npm run build:sea -w @helm/daemon"
+    "build:daemon-bin": "npm run build:sea -w @tillr/daemon"
   },
   "devDependencies": {
     "@types/node": "^22.10.0",

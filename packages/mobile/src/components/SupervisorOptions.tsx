@@ -5,7 +5,7 @@ import type {
   ProjectVerifySettings,
   SessionSupervisorSettings,
   VerifyCheck,
-} from '@helm/shared';
+} from '@tillr/shared';
 import { ChevronDown, ChevronRight, ChevronUp, Loader2, ShieldCheck, X } from 'lucide-react';
 import { BottomSheet } from './BottomSheet';
 import { ToggleSwitch } from './ToggleSwitch';

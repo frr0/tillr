@@ -3,7 +3,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import type { SequencedEvent, StreamEventPayload } from '@helm/shared';
+import type { SequencedEvent, StreamEventPayload } from '@tillr/shared';
 import type { AgentAdapter, AgentProcess, SpawnOptions } from '../src/adapters/types.js';
 import { SessionBusyError, SessionManager, TooManySessionsError } from '../src/sessions/sessionManager.js';
 import { CheckpointStore } from '../src/checkpoints.js';

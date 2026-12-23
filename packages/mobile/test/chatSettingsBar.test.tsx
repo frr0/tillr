@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 import { act, render, screen, fireEvent, within } from '@testing-library/react';
-import type { AgentType, EffortLevel } from '@helm/shared';
+import type { AgentType, EffortLevel } from '@tillr/shared';
 import type { HelmClient } from '../src/api/client';
 import { ChatSettingsBar } from '../src/components/ChatSettingsBar';
 

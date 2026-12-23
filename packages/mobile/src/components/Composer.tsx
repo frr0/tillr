@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import type { ImageAttachment } from '@helm/shared';
+import type { ImageAttachment } from '@tillr/shared';
 import { ArrowUp, Plus, Square, X } from 'lucide-react';
 import { slashQuery, type SlashEntry } from '../slashCommands';
 

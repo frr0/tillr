@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import type { StreamEventPayload } from '@helm/shared';
+import type { StreamEventPayload } from '@tillr/shared';
 import { NdjsonLineSplitter } from '../src/adapters/ndjsonLineSplitter.js';
 import { AgyAdapter } from '../src/adapters/agyAdapter.js';
 import { ClaudeAdapter } from '../src/adapters/claudeAdapter.js';

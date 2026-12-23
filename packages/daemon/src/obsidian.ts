@@ -2,7 +2,7 @@ import { constants as fsConstants } from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import type { OpenObsidianRequest, OpenObsidianResponse } from '@helm/shared';
+import type { OpenObsidianRequest, OpenObsidianResponse } from '@tillr/shared';
 import type { DaemonConfig } from './config.js';
 
 export class ObsidianValidationError extends Error {

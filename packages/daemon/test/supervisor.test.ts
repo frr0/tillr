@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { StreamEventPayload } from '@helm/shared';
+import type { StreamEventPayload } from '@tillr/shared';
 import type { SessionEventContext, SessionManager } from '../src/sessions/sessionManager.js';
 import { runVerificationCommand, Supervisor, SupervisorConflictError, type CheckRunner } from '../src/supervisor.js';
 import { VerifyStore } from '../src/verifyStore.js';

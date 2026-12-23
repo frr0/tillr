@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 import os from 'node:os';
-import type { PermissionPolicy, PermissionRule } from '@helm/shared';
+import type { PermissionPolicy, PermissionRule } from '@tillr/shared';
 import { DESTRUCTIVE_COMMANDS, presetFor } from '../permissions/presets.js';
 
 /**

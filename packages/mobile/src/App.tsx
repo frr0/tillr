@@ -15,7 +15,7 @@ import type {
   TurnInterruption,
   QuotaResponse,
   SessionSupervisorSettings,
-} from '@helm/shared';
+} from '@tillr/shared';
 import { HelmClient, type ConnectionConfig } from './api/client';
 import { loadConnectionConfig, saveConnectionConfig } from './store/connectionStore';
 import { SetupScreen } from './screens/SetupScreen';

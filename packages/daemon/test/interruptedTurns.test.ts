@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import type { SequencedEvent, StreamEventPayload } from '@helm/shared';
+import type { SequencedEvent, StreamEventPayload } from '@tillr/shared';
 import type { AgentAdapter, AgentProcess, SpawnOptions } from '../src/adapters/types.js';
 import { SessionManager } from '../src/sessions/sessionManager.js';
 import { HarnessEventLog } from '../src/harnessLog.js';

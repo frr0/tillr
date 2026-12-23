@@ -3,7 +3,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import type { FastifyInstance } from 'fastify';
-import type { ProviderKeysResponse } from '@helm/shared';
+import type { ProviderKeysResponse } from '@tillr/shared';
 import {
   applyProviderKey,
   buildProviderEnv,

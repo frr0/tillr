@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { parsePairingUri, type AgentType } from '@helm/shared';
+import { parsePairingUri, type AgentType } from '@tillr/shared';
 import {
   Activity,
   AlertCircle,

@@ -1,4 +1,4 @@
-import type { ImageAttachment } from '@helm/shared';
+import type { ImageAttachment } from '@tillr/shared';
 import type { ImagePart } from './modelProvider.js';
 
 export const MAX_IMAGES_PER_MESSAGE = 5;

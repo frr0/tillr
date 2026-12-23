@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { formatPairingUri } from '@helm/shared';
+import { formatPairingUri } from '@tillr/shared';
 import { resolveExecStart } from './cli.js';
 import { defaultDetectTailscaleIpAsync, saveConfigAtomic, type DaemonConfig } from './config.js';
 import { createLinuxServiceManager, defaultRunner, isHelmManagedUnit, linuxUnitPath, SERVICE_NAME } from './platform/linux.js';

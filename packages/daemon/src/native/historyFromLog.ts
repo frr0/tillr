@@ -1,4 +1,4 @@
-import type { HarnessEvent } from '@helm/shared';
+import type { HarnessEvent } from '@tillr/shared';
 import type { ChatMessage, ToolCall } from './modelProvider.js';
 
 /** Text that stands in for image payloads in history; shared by the resumed and the live paths. */

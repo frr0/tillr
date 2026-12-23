@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import type { PermissionPolicy, StreamEventPayload } from '@helm/shared';
+import type { PermissionPolicy, StreamEventPayload } from '@tillr/shared';
 import { HelmMcpHost } from '../src/helmMcp/host.js';
 import { MAX_READ_BYTES, runFsTool } from '../src/native/fsTools.js';
 import { compositeToolExecutor, fsShellToolExecutor } from '../src/native/permissionGate.js';

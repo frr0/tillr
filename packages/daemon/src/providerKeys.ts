@@ -3,7 +3,7 @@ import type {
   CliLoginStatus,
   ProviderKeyInfo,
   ProviderKeysResponse,
-} from '@helm/shared';
+} from '@tillr/shared';
 import { AGENT_TYPES } from './agents.js';
 import type { DaemonConfig } from './config.js';
 

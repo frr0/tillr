@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { NotificationStreamEvent } from '@helm/shared';
+import type { NotificationStreamEvent } from '@tillr/shared';
 import { NotificationStore } from '../src/notifications.js';
 
 describe('NotificationStore', () => {

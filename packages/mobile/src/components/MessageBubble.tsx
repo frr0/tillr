@@ -3,7 +3,7 @@ import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import hljs from 'highlight.js';
 import { Clipboard } from '@capacitor/clipboard';
-import type { ChatMessage, CheckpointListItem, ToolCallBlock } from '@helm/shared';
+import type { ChatMessage, CheckpointListItem, ToolCallBlock } from '@tillr/shared';
 import { Check, Copy, ChevronDown, ChevronRight, Brain, MoreHorizontal } from 'lucide-react';
 import { ToolCallCard } from './ToolCallCard';
 import { isDelegateToolCovered, type DelegationEntry } from './DelegationCard';

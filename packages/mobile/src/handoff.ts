@@ -1,4 +1,4 @@
-import type { AgentType, ChatMessage } from '@helm/shared';
+import type { AgentType, ChatMessage } from '@tillr/shared';
 import { AGENT_ORDER } from './agents';
 
 /** Every harness except the current one, in display order (agy, claude, opencode, codex, native). */

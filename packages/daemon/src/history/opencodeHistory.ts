@@ -1,7 +1,7 @@
 import { DatabaseSync } from 'node:sqlite';
 import os from 'node:os';
 import path from 'node:path';
-import type { ChatMessage, ConversationSummary, MessagePart, ToolCallBlock } from '@helm/shared';
+import type { ChatMessage, ConversationSummary, MessagePart, ToolCallBlock } from '@tillr/shared';
 
 const LIST_LIMIT = 200;
 

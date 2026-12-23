@@ -1,5 +1,5 @@
 {
-  "name": "@helm/daemon",
+  "name": "@tillr/daemon",
   "version": "0.1.0",
   "type": "module",
   "scripts": {
@@ -12,7 +12,7 @@
   "dependencies": {
     "@fastify/cors": "^10.0.2",
     "@fastify/websocket": "^11.0.1",
-    "@helm/shared": "0.1.0",
+    "@tillr/shared": "0.1.0",
     "@modelcontextprotocol/sdk": "^1.32.3",
     "fastify": "^5.2.1",
     "jsonc-parser": "^3.3.1",

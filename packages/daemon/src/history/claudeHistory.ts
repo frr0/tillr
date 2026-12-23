@@ -1,7 +1,7 @@
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import type { ChatMessage, ConversationSummary, MessagePart, ToolCallBlock } from '@helm/shared';
+import type { ChatMessage, ConversationSummary, MessagePart, ToolCallBlock } from '@tillr/shared';
 import { parseStopHookUsage } from '../usageLine.js';
 import { claudeContextTokens } from '../adapters/streamJsonProcess.js';
 import { classifyAutomated, isReviewerPrompt, type AutomationContext, type AutomationSignals } from './automation.js';

@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import type { AgentQuota, QuotaResponse } from '@helm/shared';
+import type { AgentQuota, QuotaResponse } from '@tillr/shared';
 import { recordAgyQuota } from './usageLine.js';
 
 const execFileAsync = promisify(execFile);

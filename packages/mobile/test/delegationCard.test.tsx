@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { render, screen, fireEvent, waitFor, act } from '@testing-library/react';
-import type { ChatMessage, StreamEventPayload } from '@helm/shared';
+import type { ChatMessage, StreamEventPayload } from '@tillr/shared';
 import {
   DelegationCard,
   applyDelegationEvent,

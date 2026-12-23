@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import { z } from 'zod';
-import type { StreamEventPayload } from '@helm/shared';
+import type { StreamEventPayload } from '@tillr/shared';
 import type { ToolSpec } from '../native/modelProvider.js';
 import type { McpResolution } from './requestRegistry.js';
 

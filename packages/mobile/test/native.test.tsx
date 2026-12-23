@@ -3,7 +3,7 @@ import { describe, it, expect, vi } from 'vitest';
 import { render, screen, fireEvent, waitFor, within, renderHook, act } from '@testing-library/react';
 import { runSlash } from './slashHelpers';
 import { useNativeBilling } from '../src/nativeBilling';
-import type { ProviderKeysResponse } from '@helm/shared';
+import type { ProviderKeysResponse } from '@tillr/shared';
 import type { HelmClient } from '../src/api/client';
 import { NewChatPage } from '../src/screens/NewChatPage';
 import { NewChatSheet } from '../src/components/NewChatSheet';

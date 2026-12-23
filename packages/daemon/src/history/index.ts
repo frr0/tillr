@@ -1,4 +1,4 @@
-import type { AgentType, ConversationSummary } from '@helm/shared';
+import type { AgentType, ConversationSummary } from '@tillr/shared';
 import type { AutomationContext } from './automation.js';
 import {
   defaultAgyBrainDir,

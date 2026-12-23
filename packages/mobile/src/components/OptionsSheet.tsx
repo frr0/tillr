@@ -4,7 +4,7 @@ import type {
   ClaudePermissionMode,
   EffortLevel,
   ExtensionsResponse,
-} from '@helm/shared';
+} from '@tillr/shared';
 import { Check, ChevronDown, ChevronRight, Globe } from 'lucide-react';
 import { effortLabel } from '../effort';
 import { BottomSheet } from './BottomSheet';

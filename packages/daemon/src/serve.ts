@@ -1,4 +1,4 @@
-import { formatPairingUri } from '@helm/shared';
+import { formatPairingUri } from '@tillr/shared';
 import { defaultGeneralDir, loadOrCreateConfigWithStatus } from './config.js';
 import { migrateLegacyConfigDir } from './legacy.js';
 import { ensureGeneralDir } from './projects.js';

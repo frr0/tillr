@@ -13,7 +13,7 @@ import type {
   SessionSupervisorSettings,
   SubagentInfo,
   TurnInterruption,
-} from '@helm/shared';
+} from '@tillr/shared';
 import {
   ArrowLeft,
   ArrowRightLeft,

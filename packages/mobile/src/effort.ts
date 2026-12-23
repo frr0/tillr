@@ -1,4 +1,4 @@
-import type { EffortLevel, ModelOption } from '@helm/shared';
+import type { EffortLevel, ModelOption } from '@tillr/shared';
 
 const DEFAULT_EFFORTS: EffortLevel[] = ['low', 'medium', 'high'];
 

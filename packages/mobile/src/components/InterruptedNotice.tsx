@@ -1,4 +1,4 @@
-import type { TurnInterruption } from '@helm/shared';
+import type { TurnInterruption } from '@tillr/shared';
 import { AlertTriangle } from 'lucide-react';
 
 export const RESUME_PROMPT = 'Continue from where you left off.';

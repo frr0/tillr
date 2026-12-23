@@ -1,7 +1,7 @@
 import React from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, render, screen, waitFor } from '@testing-library/react';
-import type { NotificationItem } from '@helm/shared';
+import type { NotificationItem } from '@tillr/shared';
 
 const mocks = vi.hoisted(() => {
   const localAddListener = vi.fn();
