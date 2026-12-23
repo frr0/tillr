@@ -282,13 +282,13 @@ impl HelmApp {
                     let target = parse_target(&url).map_err(|e| e.to_string())?;
                     let url = target.url;
                     let token = target.token.unwrap_or(token);
+                    if token.is_empty() {
+                        return Err("URL and token are required".to_string());
+                    }
                     test_connection(&url, &token).await?;
                     settings.mode = Mode::Remote;
                     settings.remote_url = url.clone();
                     settings.remote_token = token.clone();
-                    if token.is_empty() {
-                        return Err("URL and token are required".to_string());
-                    }
                     let cfg = AppConfig {
                         base_url: url,
                         auth_token: token,
@@ -319,6 +319,7 @@ impl HelmApp {
                 .await
                 .map_err(|e| e.to_string())?
                 .map_err(|e| format!("{e:#}"))?;
+                test_connection(&cfg.base_url, &cfg.auth_token).await?;
                 settings.mode = Mode::Local;
                 settings
                     .save()
