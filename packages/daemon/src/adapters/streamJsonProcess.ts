@@ -587,7 +587,7 @@ export function spawnStreamJsonProcess(
   };
 
   const saveImagesToTmp = (images: ImageAttachment[]): string[] => {
-    const dir = path.join(os.homedir(), '.cache', 'helm', 'uploads');
+    const dir = path.join(os.homedir(), '.cache', 'tillr', 'uploads');
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
     pruneOldUploads(dir);
     return images.map((img, idx) => {

@@ -200,6 +200,18 @@ pub struct AutostartParams {
     pub config_path: Option<PathBuf>,
 }
 
+impl AutostartParams {
+    /// Config path to use right now. Re-resolved when not explicit, because starting the daemon
+    /// can migrate `~/.config/helm/config.json` to `~/.config/tillr/` after this was captured.
+    pub fn config_path(&self) -> Option<PathBuf> {
+        if self.config_explicit {
+            self.config_path.clone()
+        } else {
+            crate::config::default_daemon_config_path()
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

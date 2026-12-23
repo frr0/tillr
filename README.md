@@ -10,7 +10,7 @@ npm run build
 npm --workspace=@tillr/daemon run start
 ```
 
-On first run, the daemon creates `~/.config/helm/config.json` with a random 64-char Bearer token, binds to your Tailscale IPv4 (`tailscale ip -4`), and prints a pairing URI:
+On first run, the daemon creates `~/.config/tillr/config.json` with a random 64-char Bearer token, binds to your Tailscale IPv4 (`tailscale ip -4`), and prints a pairing URI:
 
 ```text
 Pairing URI: tillr://100.x.y.z:7890?token=...
@@ -26,7 +26,7 @@ tillr-daemon service uninstall
 
 `service install` writes `~/.config/systemd/user/tillr-daemon.service` (honours `XDG_CONFIG_HOME`) pointing at the current binary, then enables and starts it. If a legacy `helm-daemon.service` is already installed, `service install` updates that unit in place (keeping its name) unless you uninstall it first. Other useful commands: `tillr-daemon pair` (pairing URI plus QR code), `tillr-daemon serve --local-only` (bind only 127.0.0.1) and `tillr-daemon version`. By default the daemon listens on 127.0.0.1 and on the configured host (e.g. your Tailscale IP). New configs default the projects root to `$TILLR_PROJECTS_ROOT`, else `~/Progetti` if it exists, else your home directory.
 
-**Migrating from `shellgui-daemon.service`:** stop and disable the old unit first (`systemctl --user disable --now shellgui-daemon`), then run `service install` as above. On start the daemon moves the contents of `~/.config/shellgui` into `~/.config/helm` (entries already present in the new dir are left behind with a warning). `~/.config/shellgui/worktrees` and `~/.local/share/shellgui` (the General folder) stay where they are, because session history and git worktrees are keyed by path. Legacy `SHELLGUI_*` environment variables and `shellgui://` pairing URIs are still accepted.
+**Migrating from `shellgui-daemon.service`:** stop and disable the old unit first (`systemctl --user disable --now shellgui-daemon`), then run `service install` as above. On start the daemon moves the contents of `~/.config/shellgui` (and of `~/.config/helm`, from before the rename to tillr) into `~/.config/tillr` (entries already present in the new dir are left behind with a warning). `~/.config/{shellgui,helm}/worktrees` and `~/.local/share/{shellgui,helm}` (the General folder) stay where they are, because session history and git worktrees are keyed by path. Legacy `SHELLGUI_*` environment variables and `shellgui://` pairing URIs are still accepted.
 
 **Legacy names:** the product was previously called Helm. Environment variables are read as `TILLR_*` first, then the legacy `HELM_*`, then `SHELLGUI_*`. `helm://` pairing URIs and an installed `helm-daemon.service` keep working; `service install` writes `tillr-daemon.service`.
 
@@ -67,10 +67,10 @@ adb install -r packages/mobile/android/app/build/outputs/apk/debug/app-debug.apk
 
 ### Desktop and terminal clients
 
-`tillr` (desktop) and `lazytillr` (TUI) auto-start a local `tillr-daemon serve --local-only` when nothing is listening on the configured local port (default 7890). The daemon keeps running after the client exits, and concurrent clients share one daemon through `~/.config/helm/daemon.lock`.
+`tillr` (desktop) and `lazytillr` (TUI) auto-start a local `tillr-daemon serve --local-only` when nothing is listening on the configured local port (default 7890). The daemon keeps running after the client exits, and concurrent clients share one daemon through `~/.config/tillr/daemon.lock`.
 
 - The binary is looked up in `$TILLR_DAEMON_BIN`, next to the client executable, `~/.local/bin`, then `PATH`.
-- Daemon output goes to `~/.local/state/helm/daemon.log` (falls back to `~/.config/helm/daemon.log`).
+- Daemon output goes to `~/.local/state/tillr/daemon.log` (falls back to `~/.config/tillr/daemon.log`).
 - Auto-start is skipped with `--url`/`TILLR_URL`, when `config.json` points at a non-local host, or with `--no-autostart` / `TILLR_NO_AUTOSTART=1`.
 - A warning is shown when the daemon and client versions are incompatible.
 
@@ -90,7 +90,7 @@ Claude chats start without the claude.ai account connectors (Notion, Calendar, .
 tillr is a control plane, not a model client: it never calls the Anthropic, OpenAI or Google model APIs itself. Each chat runs the **official CLI** (`claude`, `codex`, `agy`, `opencode`) as a local subprocess, and that CLI signs in and talks to its provider.
 
 - **No credential handling.** tillr does not read, copy, proxy or redistribute OAuth tokens or session cookies from any CLI. Sign in to each CLI yourself, on your own machine (`claude`, `codex login`, `agy`, `opencode auth login`). The settings screen only asks each CLI for its own login status (`claude auth status`, `codex login status`, `agy login --status`, `opencode auth list`); it never reads credential files.
-- **Optional API keys (BYOK).** You can save a provider API key per agent (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`, `OPENCODE_API_KEY`). The key is stored in `~/.config/helm/config.json` (written with mode `0600`, and an existing file is re-tightened to `0600` on load) and only passed to that agent's CLI as an environment variable. With a key set, usage is billed per token to your provider account. With no key, the CLI keeps using its own login / subscription.
+- **Optional API keys (BYOK).** You can save a provider API key per agent (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`, `OPENCODE_API_KEY`). The key is stored in `~/.config/tillr/config.json` (written with mode `0600`, and an existing file is re-tightened to `0600` on load) and only passed to that agent's CLI as an environment variable. With a key set, usage is billed per token to your provider account. With no key, the CLI keeps using its own login / subscription.
 - **Subscriptions.** Whether a consumer plan (Claude Pro/Max, ChatGPT Plus/Pro, Google AI Pro/Ultra) covers a session is decided by the provider for its own CLI, not by tillr. These rules change often. Check them before you rely on a plan, especially for headless or automated use (`claude -p`, scheduled automations):
   - Anthropic: [Consumer Terms](https://www.anthropic.com/legal/consumer-terms) and [using the Agent SDK / `claude -p` with your Claude plan](https://support.claude.com/en/articles/15036540-use-the-claude-agent-sdk-with-your-claude-plan)
   - Google: [Google AI Ultra in eligible coding agents](https://blog.google/innovation-and-ai/technology/developers-tools/google-ai-ultra-eligible-coding-agents/) and the [Antigravity Terms](https://antigravity.google/terms). These terms allow running the unmodified Antigravity harness through its supported interfaces (a third-party UI via the Agent Client Protocol, headless mode, MCP servers, hooks, plugins). They forbid using Antigravity OAuth tokens outside the official runtime and repurposing the harness as a raw model proxy. tillr drives agy through `agy acp` (when the `tillr` MCP server is injected) or `agy --print`, and agy keeps its own sign-in.

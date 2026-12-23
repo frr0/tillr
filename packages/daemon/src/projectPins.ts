@@ -1,9 +1,9 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { helmConfigDir } from './legacy.js';
+import { tillrConfigDir } from './legacy.js';
 
 export function defaultProjectPinsPath(): string {
-  return path.join(helmConfigDir(), 'pins.json');
+  return path.join(tillrConfigDir(), 'pins.json');
 }
 
 /** Pinned project paths, stored on the PC so every client shares them. */

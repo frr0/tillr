@@ -5,7 +5,7 @@ import path from 'node:path';
 import { toClaudeMcpEntry, type ManagedMcpServers } from '../managedMcp.js';
 
 export function helmMcpConfigPath(sessionId: string): string {
-  return path.join(os.tmpdir(), 'helm-mcp', `helm-${sessionId}.json`);
+  return path.join(os.tmpdir(), 'tillr-mcp', `tillr-${sessionId}.json`);
 }
 
 /** Writes the per-session Claude `--mcp-config` file (0600, it contains the bearer token). */

@@ -3,10 +3,11 @@ import os from 'node:os';
 import path from 'node:path';
 
 /**
- * Backward compatibility with the pre-rename "shellgui" names.
+ * Backward compatibility with the pre-rename "helm" and "shellgui" names.
  * - Env vars: `TILLR_X` wins, then `HELM_X`, then `SHELLGUI_X`.
- * - Dirs: `~/.config/shellgui` entries are moved to `~/.config/helm` by `migrateLegacyConfigDir`
- *   (called only from the daemon entry point); `worktrees/` and `~/.local/share/shellgui` stay put.
+ * - Dirs: entries of `~/.config/helm` and `~/.config/shellgui` are moved to `~/.config/tillr` by
+ *   `migrateLegacyConfigDir` (called only from the daemon entry point); `worktrees/` and the legacy
+ *   `~/.local/share/{helm,shellgui}` stay put.
  */
 
 /** Reads `TILLR_<name>`, falling back to the legacy `HELM_<name>`, then `SHELLGUI_<name>`. */
@@ -23,33 +24,40 @@ function exists(p: string): boolean {
   }
 }
 
-/** Entries of the legacy config dir that must never move (session cwds / git worktree paths). */
+/** Entries of the legacy config dirs that must never move (session cwds / git worktree paths). */
 const PINNED_CONFIG_ENTRIES = new Set(['worktrees']);
 
+/** Legacy config dir names, newest first. */
+const LEGACY_NAMES = ['helm', 'shellgui'] as const;
+
 /**
- * `~/.config/helm`. Pure: never touches the filesystem. Falls back to the legacy
- * `~/.config/shellgui` only when the new dir is missing and the legacy one exists
- * (e.g. the startup migration could not run).
+ * `~/.config/tillr`. Pure: never touches the filesystem. Falls back to the legacy
+ * `~/.config/helm`, then `~/.config/shellgui`, when `~/.config/tillr/config.json` is missing:
+ * first to a legacy dir holding a `config.json`, otherwise (only if the new dir is missing) to the
+ * first legacy dir that exists (e.g. the startup migration could not run).
  */
-export function helmConfigDir(home: string = os.homedir()): string {
-  const next = path.join(home, '.config', 'helm');
-  const legacy = path.join(home, '.config', 'shellgui');
-  if (!exists(next)) return exists(legacy) ? legacy : next;
+export function tillrConfigDir(home: string = os.homedir()): string {
+  const next = path.join(home, '.config', 'tillr');
+  const legacy = LEGACY_NAMES.map((n) => path.join(home, '.config', n));
   // A failed move can leave config.json behind; never fall through to a fresh token.
-  if (!exists(path.join(next, 'config.json')) && exists(path.join(legacy, 'config.json'))) return legacy;
+  if (!exists(path.join(next, 'config.json'))) {
+    const withConfig = legacy.find((d) => exists(path.join(d, 'config.json')));
+    if (withConfig) return withConfig;
+  }
+  if (!exists(next)) return legacy.find(exists) ?? next;
   return next;
 }
 
-/** Worktrees stay where they are: legacy dir if it exists, else the new one. */
-export function helmWorktreesDir(home: string = os.homedir()): string {
-  const legacy = path.join(home, '.config', 'shellgui', 'worktrees');
-  return exists(legacy) ? legacy : path.join(home, '.config', 'helm', 'worktrees');
+/** Worktrees stay where they are: oldest existing legacy location, else `~/.config/tillr/worktrees`. */
+export function tillrWorktreesDir(home: string = os.homedir()): string {
+  const candidates = [...LEGACY_NAMES].reverse().map((n) => path.join(home, '.config', n, 'worktrees'));
+  return candidates.find(exists) ?? path.join(home, '.config', 'tillr', 'worktrees');
 }
 
-/** Not migrated (General folder is a session cwd): legacy dir if it exists, else `~/.local/share/helm`. */
-export function helmDataDir(home: string = os.homedir()): string {
-  const legacy = path.join(home, '.local', 'share', 'shellgui');
-  return exists(legacy) ? legacy : path.join(home, '.local', 'share', 'helm');
+/** Not migrated (General folder is a session cwd): oldest existing legacy dir, else `~/.local/share/tillr`. */
+export function tillrDataDir(home: string = os.homedir()): string {
+  const candidates = [...LEGACY_NAMES].reverse().map((n) => path.join(home, '.local', 'share', n));
+  return candidates.find(exists) ?? path.join(home, '.local', 'share', 'tillr');
 }
 
 export interface MigrationResult {
@@ -58,46 +66,51 @@ export interface MigrationResult {
 }
 
 /**
- * Daemon-startup only. Moves entries of `~/.config/shellgui` that are missing from
- * `~/.config/helm`; conflicting entries and `worktrees/` stay in the legacy dir, with a warning.
+ * Daemon-startup only. Moves entries of `~/.config/helm`, then `~/.config/shellgui`, that are
+ * missing from `~/.config/tillr`; conflicting entries and `worktrees/` stay in the legacy dir,
+ * with a warning. Never overwrites, never throws.
  */
 export function migrateLegacyConfigDir(home: string = os.homedir()): MigrationResult {
   const result: MigrationResult = { moved: [], leftBehind: [] };
-  const legacy = path.join(home, '.config', 'shellgui');
-  const next = path.join(home, '.config', 'helm');
-  if (!exists(legacy)) return result;
-  try {
-    fs.mkdirSync(next, { recursive: true });
-  } catch (err) {
-    console.warn(`[legacy] Cannot create ${next}; keeping ${legacy}:`, err);
-    return result;
-  }
-  let entries: string[];
-  try {
-    entries = fs.readdirSync(legacy);
-  } catch (err) {
-    console.warn(`[legacy] Cannot read ${legacy}; skipping migration:`, err);
-    return result;
-  }
-  for (const entry of entries) {
-    if (PINNED_CONFIG_ENTRIES.has(entry)) continue;
-    const from = path.join(legacy, entry);
-    const to = path.join(next, entry);
-    if (exists(to)) {
-      result.leftBehind.push(entry);
+  const next = path.join(home, '.config', 'tillr');
+  for (const name of LEGACY_NAMES) {
+    const legacy = path.join(home, '.config', name);
+    if (!exists(legacy)) continue;
+    try {
+      fs.mkdirSync(next, { recursive: true });
+    } catch (err) {
+      console.warn(`[legacy] Cannot create ${next}; keeping ${legacy}:`, err);
       continue;
     }
+    let entries: string[];
     try {
-      fs.renameSync(from, to);
-      result.moved.push(entry);
-    } catch {
-      result.leftBehind.push(entry);
+      entries = fs.readdirSync(legacy);
+    } catch (err) {
+      console.warn(`[legacy] Cannot read ${legacy}; skipping migration:`, err);
+      continue;
     }
-  }
-  if (result.leftBehind.length > 0) {
-    console.warn(
-      `[legacy] Left in ${legacy} (already present in ${next} or not movable): ${result.leftBehind.join(', ')}`,
-    );
+    const leftBehind: string[] = [];
+    for (const entry of entries) {
+      if (PINNED_CONFIG_ENTRIES.has(entry)) continue;
+      const from = path.join(legacy, entry);
+      const to = path.join(next, entry);
+      if (exists(to)) {
+        leftBehind.push(entry);
+        continue;
+      }
+      try {
+        fs.renameSync(from, to);
+        result.moved.push(entry);
+      } catch {
+        leftBehind.push(entry);
+      }
+    }
+    for (const e of leftBehind) if (!result.leftBehind.includes(e)) result.leftBehind.push(e);
+    if (leftBehind.length > 0) {
+      console.warn(
+        `[legacy] Left in ${legacy} (already present in ${next} or not movable): ${leftBehind.join(', ')}`,
+      );
+    }
   }
   return result;
 }

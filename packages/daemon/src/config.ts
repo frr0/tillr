@@ -8,7 +8,7 @@ import type { AgentType, HandoffConfig, NativeBillingMode, PermissionPolicy } fr
 import { DEFAULT_PERMISSION_POLICY, NATIVE_BILLING_MODES } from '@tillr/shared';
 import { isAgentType } from './agents.js';
 import { validateManagedMcp, type ManagedMcpConfig } from './managedMcp.js';
-import { helmConfigDir, helmDataDir, tillrEnv } from './legacy.js';
+import { tillrConfigDir, tillrDataDir, tillrEnv } from './legacy.js';
 
 export interface DaemonConfig {
   host: string;
@@ -103,12 +103,12 @@ export function defaultProjectsRoot(home: string = os.homedir()): string {
 }
 
 export function defaultConfigPath(): string {
-  return path.join(helmConfigDir(), 'config.json');
+  return path.join(tillrConfigDir(), 'config.json');
 }
 
 /** The basename doubles as the label clients derive from a cwd, hence the capital letter. */
 export function defaultGeneralDir(): string {
-  return path.join(helmDataDir(), 'General');
+  return path.join(tillrDataDir(), 'General');
 }
 
 export interface LoadConfigResult {
