@@ -10,6 +10,7 @@ mod markdown;
 mod notify_claim;
 mod popup;
 mod protocol;
+mod remote;
 mod settings;
 mod theme;
 mod ui;
@@ -42,12 +43,19 @@ use tokio::sync::mpsc;
 #[tokio::main]
 async fn main() -> Result<()> {
     let args = CliArgs::parse().with_legacy_env();
+    let config_path = effective_config_path(&args);
     let local_url = daemon_launcher::ensure_local_daemon(
         args.url.is_some(),
         args.no_autostart,
         args.config.is_some(),
-        effective_config_path(&args).as_deref(),
+        config_path.as_deref(),
     )?;
+    let autostart = remote::AutostartParams {
+        url_given: args.url.is_some(),
+        no_autostart: args.no_autostart,
+        config_explicit: args.config.is_some(),
+        config_path,
+    };
     let mut cfg = load_config(&args)?;
     if let Some(url) = local_url {
         cfg.base_url = url;
@@ -91,6 +99,7 @@ async fn main() -> Result<()> {
         projects_root,
         args.agent,
         version_warning,
+        autostart,
     )
     .await;
 
@@ -118,6 +127,7 @@ async fn run_loop(
     projects_root: Option<String>,
     agent_override: Option<AgentType>,
     version_warning: Option<String>,
+    autostart: remote::AutostartParams,
 ) -> Result<()> {
     let (action_tx, mut action_rx) = mpsc::unbounded_channel::<AppAction>();
     let (stream_tx, mut stream_rx) = mpsc::unbounded_channel::<StreamSignal>();
@@ -125,6 +135,7 @@ async fn run_loop(
     let launch_cwd_for_draft = launch_cwd.clone();
     let mut app = App::new(client, action_tx, stream_tx, launch_cwd, projects_root);
     app.set_state_path(default_state_path());
+    app.autostart = Some(autostart);
     // Launch always opens a fresh draft in the launch folder; existing chats live in /chats.
     let agent = agent_override.unwrap_or(app.last_agent);
     app.start_draft(agent, launch_cwd_for_draft, None);

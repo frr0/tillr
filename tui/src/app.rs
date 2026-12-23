@@ -329,6 +329,7 @@ pub enum Modal {
     Handoff(crate::handoff::HandoffModal),
     Input(InputModal),
     Rewind(RewindModal),
+    Remote(crate::remote::RemoteModal),
 }
 
 #[derive(Debug)]
@@ -360,6 +361,14 @@ pub enum AppAction {
     SystemLoaded(Result<SystemMetricsResponse, String>),
     ProviderKeysLoaded(Result<ProviderKeysResponse, String>),
     HandoffConfigLoaded(Result<HandoffConfigResponse, String>),
+    /// `gen_id` identifies the request; `recovery` marks the post-toggle restart watcher.
+    RemoteLoaded {
+        gen_id: u64,
+        recovery: bool,
+        result: Result<RemoteAccessStatus, String>,
+    },
+    /// Result of `POST /api/remote-access` (Ok carries the requested state).
+    RemoteToggled(Result<bool, String>),
     /// Result of `POST /api/sessions/:id/handoff` (the outcome itself is a stream event).
     HandoffStarted(Result<(), String>),
     /// Result of a settings mutation (energy edit/reset, provider key set/clear).
@@ -518,6 +527,13 @@ pub struct App {
     /// New session of a handoff this client did not wait for (offered via Alt+o).
     pub handoff_continued: Option<HandoffTarget>,
     pub handoff_config: Option<HandoffConfigResponse>,
+    pub remote_access: Option<RemoteAccessStatus>,
+    /// Launch parameters used to restart the local daemon after remote access is turned off.
+    pub autostart: Option<crate::remote::AutostartParams>,
+    /// Toggle in flight (survives closing the modal, blocks duplicate toggles).
+    pub remote_phase: crate::remote::Phase,
+    remote_gen: u64,
+    remote_recovery: u64,
     settings_req_counter: u64,
     pub spinner_tick: usize,
     pub unread_notifications: Vec<NotificationItem>,
@@ -599,6 +615,11 @@ impl App {
             handoff_busy: false,
             handoff_continued: None,
             handoff_config: None,
+            remote_access: None,
+            autostart: None,
+            remote_phase: crate::remote::Phase::Idle,
+            remote_gen: 0,
+            remote_recovery: 0,
             settings_req_counter: 0,
             spinner_tick: 0,
             unread_notifications: Vec::new(),
@@ -2508,6 +2529,7 @@ impl App {
             unread: self.unread_notifications.len(),
             keys: self.provider_keys.as_deref(),
             handoff: self.handoff_config.as_ref(),
+            remote: self.remote_access.as_ref(),
         })
     }
 
@@ -2520,6 +2542,192 @@ impl App {
         self.fetch_health();
         self.fetch_provider_keys();
         self.fetch_handoff_config();
+        self.fetch_remote_access_if_idle();
+    }
+
+    fn fetch_remote_access(&mut self) {
+        self.remote_gen += 1;
+        let gen_id = self.remote_gen;
+        let client = self.client.clone();
+        let tx = self.action_tx.clone();
+        tokio::spawn(async move {
+            let result = client.get_remote_access().await.map_err(|e| e.to_string());
+            let _ = tx.send(AppAction::RemoteLoaded {
+                gen_id,
+                recovery: false,
+                result,
+            });
+        });
+    }
+
+    fn set_remote_phase(&mut self, phase: crate::remote::Phase) {
+        if let Some(Modal::Remote(m)) = &mut self.modal {
+            m.phase = phase.clone();
+        }
+        self.remote_phase = phase;
+    }
+
+    fn open_remote_modal(&mut self, back: (Vec<usize>, usize)) {
+        let mut m = crate::remote::RemoteModal::new(back);
+        m.status = self.remote_access.clone();
+        m.phase = self.remote_phase.clone();
+        self.modal = Some(Modal::Remote(m));
+        self.fetch_remote_access_if_idle();
+    }
+
+    /// Plain refreshes are skipped while a toggle is in flight: the recovery watcher owns it.
+    fn fetch_remote_access_if_idle(&mut self) {
+        if self.remote_phase.is_idle() {
+            self.fetch_remote_access();
+        }
+    }
+
+    fn handle_remote_key(&mut self, mut m: crate::remote::RemoteModal, key: KeyEvent) {
+        use crate::remote::{Phase, toggle_state};
+        let idle = self.remote_phase.is_idle();
+        match key.code {
+            KeyCode::Esc | KeyCode::Char('q') => {
+                self.show_settings_at(m.back);
+                return;
+            }
+            KeyCode::Char('r' | 'R') if idle => {
+                m.error = None;
+                self.modal = Some(Modal::Remote(m));
+                self.fetch_remote_access();
+                return;
+            }
+            KeyCode::Enter if idle => {
+                if let Some(s) = &m.status
+                    && toggle_state(s).can_toggle()
+                {
+                    let enable = !s.enabled;
+                    m.error = None;
+                    self.modal = Some(Modal::Remote(m));
+                    self.set_remote_phase(Phase::Sending);
+                    let client = self.client.clone();
+                    let tx = self.action_tx.clone();
+                    tokio::spawn(async move {
+                        let res = client.set_remote_access(enable).await.map(|()| enable);
+                        let _ = tx.send(AppAction::RemoteToggled(res));
+                    });
+                    return;
+                }
+            }
+            _ => {}
+        }
+        self.modal = Some(Modal::Remote(m));
+    }
+
+    fn finish_remote_toggle(&mut self, res: Result<bool, String>) {
+        use crate::remote::Phase;
+        match res {
+            Ok(enabled) => {
+                self.set_remote_phase(Phase::Restarting(enabled));
+                self.spawn_remote_recovery(enabled);
+            }
+            Err(e) => {
+                self.set_remote_phase(Phase::Idle);
+                if let Some(Modal::Remote(m)) = &mut self.modal {
+                    m.error = Some(e);
+                }
+            }
+        }
+    }
+
+    fn finish_remote_load(
+        &mut self,
+        gen_id: u64,
+        recovery: bool,
+        result: Result<RemoteAccessStatus, String>,
+    ) {
+        let accepted = if recovery {
+            gen_id == self.remote_recovery
+        } else {
+            gen_id == self.remote_gen && self.remote_phase.is_idle()
+        };
+        if !accepted {
+            return;
+        }
+        if recovery {
+            self.set_remote_phase(crate::remote::Phase::Idle);
+            // Plain fetches issued while restarting may still be in flight: make them stale.
+            self.remote_gen += 1;
+        }
+        match result {
+            Ok(s) => {
+                self.remote_access = Some(s.clone());
+                if let Some(Modal::Remote(m)) = &mut self.modal {
+                    m.status = Some(s);
+                    m.error = None;
+                }
+                self.refresh_settings_popup();
+            }
+            Err(err) => {
+                if let Some(Modal::Remote(m)) = &mut self.modal {
+                    m.error = Some(err);
+                }
+            }
+        }
+    }
+
+    /// After the daemon accepted a toggle it restarts within seconds: wait for it, re-run the
+    /// local auto-start when it stays down (OFF), then publish the fresh status.
+    fn spawn_remote_recovery(&mut self, enabled: bool) {
+        self.remote_recovery += 1;
+        let gen_id = self.remote_recovery;
+        let client = self.client.clone();
+        let tx = self.action_tx.clone();
+        let autostart = self.autostart.clone();
+        tokio::spawn(async move {
+            use std::time::Duration;
+            let send = |result| {
+                let _ = tx.send(AppAction::RemoteLoaded {
+                    gen_id,
+                    recovery: true,
+                    result,
+                });
+            };
+            let step = Duration::from_secs(1);
+            if !enabled {
+                // Wait (up to ~10s) for the old daemon to go away, then bring a local one back.
+                for _ in 0..10 {
+                    tokio::time::sleep(step).await;
+                    if client.health().await.is_err() {
+                        break;
+                    }
+                }
+                if let Some(a) = autostart {
+                    let started = tokio::task::spawn_blocking(move || {
+                        crate::daemon_launcher::ensure_local_daemon(
+                            a.url_given,
+                            a.no_autostart,
+                            a.config_explicit,
+                            a.config_path.as_deref(),
+                        )
+                    })
+                    .await;
+                    match started {
+                        Ok(Ok(_)) => {}
+                        Ok(Err(e)) => {
+                            return send(Err(format!("Local daemon restart failed: {e:#}")));
+                        }
+                        Err(e) => return send(Err(format!("Local daemon restart failed: {e}"))),
+                    }
+                }
+            } else {
+                tokio::time::sleep(Duration::from_secs(2)).await;
+            }
+            let mut last = "Daemon did not come back, press r to retry".to_string();
+            for _ in 0..15 {
+                match client.get_remote_access().await {
+                    Ok(s) if s.enabled == enabled => return send(Ok(s)),
+                    Ok(_) => {}
+                    Err(e) => last = e.to_string(),
+                }
+                tokio::time::sleep(step).await;
+            }
+            send(Err(last));
+        });
     }
 
     fn fetch_handoff_config(&self) {
@@ -2591,6 +2799,7 @@ impl App {
                 };
                 self.modal = Some(Modal::Input(InputModal::new(kind, &initial, back)));
             }
+            "remote:open" => self.open_remote_modal(back),
             "handoff:mode" => {
                 let Some(cfg) = self.handoff_config.as_ref() else {
                     return;
@@ -2975,6 +3184,12 @@ impl App {
                     self.status_banner = format!("Handoff settings error: {err}");
                 }
             }
+            AppAction::RemoteLoaded {
+                gen_id,
+                recovery,
+                result,
+            } => self.finish_remote_load(gen_id, recovery, result),
+            AppAction::RemoteToggled(res) => self.finish_remote_toggle(res),
             AppAction::HandoffStarted(Ok(())) => {}
             AppAction::HandoffStarted(Err(err)) => {
                 self.handoff_busy = false;
@@ -4569,6 +4784,7 @@ impl App {
                     | Modal::Popup(_)
                     | Modal::Handoff(_)
                     | Modal::Input(_)
+                    | Modal::Remote(_)
                     | Modal::Question(_)
             )
         {
@@ -4600,6 +4816,7 @@ impl App {
                 }
             }
             Modal::Input(m) => self.handle_input_key(m, key),
+            Modal::Remote(m) => self.handle_remote_key(m, key),
             Modal::Question(m) => self.handle_question_key(m, key),
             Modal::Rewind(m) => match key.code {
                 KeyCode::Char('y' | 'Y') | KeyCode::Enter => self.confirm_rewind(m.seq),
@@ -6157,6 +6374,156 @@ mod tests {
         );
         app.focus = Focus::Chat;
         app
+    }
+
+    /// App pointed at a closed port so remote-access requests can never reach a real daemon.
+    fn remote_app() -> App {
+        let cfg = crate::config::TuiConfig {
+            base_url: "http://127.0.0.1:1".into(),
+            auth_token: "test".into(),
+            projects_root: None,
+        };
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let (stx, _srx) = mpsc::unbounded_channel();
+        App::new(
+            DaemonClient::new(&cfg).unwrap(),
+            tx,
+            stx,
+            String::new(),
+            None,
+        )
+    }
+
+    fn remote_status(enabled: bool) -> RemoteAccessStatus {
+        RemoteAccessStatus {
+            supported: true,
+            service: "active".into(),
+            enabled,
+            tailscale_ip: Some("100.64.1.2".into()),
+            host: "h".into(),
+            port: 7777,
+            pairing_uri: Some("helm://pair".into()),
+            qr_text: None,
+            apk_url: None,
+            apk_available: false,
+            local_only: !enabled,
+        }
+    }
+
+    fn remote_modal(app: &App) -> &crate::remote::RemoteModal {
+        match &app.modal {
+            Some(Modal::Remote(m)) => m,
+            other => panic!("expected remote modal, got {other:?}"),
+        }
+    }
+
+    fn load(app: &mut App, gen_id: u64, recovery: bool, enabled: bool) {
+        app.handle_action(AppAction::RemoteLoaded {
+            gen_id,
+            recovery,
+            result: Ok(remote_status(enabled)),
+        });
+    }
+
+    #[tokio::test]
+    async fn remote_enter_toggles_once_and_esc_returns_to_settings() {
+        use crate::remote::Phase;
+        let mut app = remote_app();
+        app.remote_access = Some(remote_status(false));
+        app.open_remote_modal((vec![], 0));
+        assert_eq!(app.remote_phase, Phase::Idle);
+        app.handle_key(key(KeyCode::Enter));
+        assert_eq!(app.remote_phase, Phase::Sending);
+        assert_eq!(remote_modal(&app).phase, Phase::Sending);
+        // Close and reopen: the in-flight phase must survive, and Enter must not re-toggle.
+        app.handle_key(key(KeyCode::Esc));
+        assert!(app.popup_kind_open(PopupKind::Settings));
+        app.open_remote_modal((vec![], 0));
+        assert_eq!(remote_modal(&app).phase, Phase::Sending);
+        app.handle_key(key(KeyCode::Char('R')));
+        app.handle_key(key(KeyCode::Enter));
+        assert_eq!(app.remote_phase, Phase::Sending);
+    }
+
+    #[tokio::test]
+    async fn remote_enter_is_ignored_when_blocked() {
+        let mut app = remote_app();
+        let mut s = remote_status(false);
+        s.tailscale_ip = None;
+        app.remote_access = Some(s);
+        app.open_remote_modal((vec![], 0));
+        app.handle_key(key(KeyCode::Enter));
+        assert!(app.remote_phase.is_idle());
+    }
+
+    #[tokio::test]
+    async fn remote_toggle_result_transitions() {
+        use crate::remote::Phase;
+        let mut app = remote_app();
+        app.open_remote_modal((vec![], 0));
+        app.set_remote_phase(Phase::Sending);
+        app.handle_action(AppAction::RemoteToggled(Err(
+            "Tailscale not detected".into()
+        )));
+        assert!(app.remote_phase.is_idle());
+        assert_eq!(
+            remote_modal(&app).error.as_deref(),
+            Some("Tailscale not detected")
+        );
+        app.set_remote_phase(Phase::Sending);
+        app.handle_action(AppAction::RemoteToggled(Ok(true)));
+        assert_eq!(app.remote_phase, Phase::Restarting(true));
+        assert_eq!(remote_modal(&app).phase, Phase::Restarting(true));
+    }
+
+    #[tokio::test]
+    async fn stale_remote_loads_are_ignored() {
+        use crate::remote::Phase;
+        let mut app = remote_app();
+        app.open_remote_modal((vec![], 0));
+        let stale = app.remote_gen;
+        app.fetch_remote_access();
+        // Older generation is dropped.
+        load(&mut app, stale, false, true);
+        assert!(app.remote_access.is_none());
+        // A plain load while Restarting must not reset the phase or the status.
+        app.handle_action(AppAction::RemoteToggled(Ok(true)));
+        let cur = app.remote_gen;
+        load(&mut app, cur, false, false);
+        assert_eq!(app.remote_phase, Phase::Restarting(true));
+        assert!(app.remote_access.is_none());
+        // Only the current recovery result finishes it; an older recovery id is ignored.
+        let rec = app.remote_recovery;
+        load(&mut app, rec + 1, true, true);
+        assert_eq!(app.remote_phase, Phase::Restarting(true));
+        load(&mut app, rec, true, true);
+        assert!(app.remote_phase.is_idle());
+        assert!(app.remote_access.as_ref().unwrap().enabled);
+        assert!(remote_modal(&app).status.as_ref().unwrap().enabled);
+        // A plain fetch that was in flight before recovery finished is now stale.
+        let before = app.remote_access.clone();
+        let g = app.remote_gen;
+        load(&mut app, g - 1, false, false);
+        assert_eq!(
+            app.remote_access.as_ref().unwrap().enabled,
+            before.unwrap().enabled
+        );
+        // Reopening while a toggle is in flight must not start a fetch.
+        app.set_remote_phase(Phase::Restarting(true));
+        let g = app.remote_gen;
+        app.open_remote_modal((vec![], 0));
+        assert_eq!(app.remote_gen, g);
+        app.set_remote_phase(Phase::Idle);
+        // Recovery errors surface and unblock the modal.
+        app.handle_action(AppAction::RemoteToggled(Ok(false)));
+        let rec = app.remote_recovery;
+        app.handle_action(AppAction::RemoteLoaded {
+            gen_id: rec,
+            recovery: true,
+            result: Err("boom".into()),
+        });
+        assert!(app.remote_phase.is_idle());
+        assert_eq!(remote_modal(&app).error.as_deref(), Some("boom"));
     }
 
     fn type_text(app: &mut App, text: &str) {

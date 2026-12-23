@@ -117,6 +117,7 @@ pub struct SettingsData<'a> {
     pub unread: usize,
     pub keys: Option<&'a [ProviderKeyInfo]>,
     pub handoff: Option<&'a HandoffConfigResponse>,
+    pub remote: Option<&'a crate::protocol::RemoteAccessStatus>,
 }
 
 pub fn settings_popup(d: &SettingsData) -> Popup {
@@ -214,9 +215,11 @@ pub fn settings_popup(d: &SettingsData) -> Popup {
             ],
         ),
     };
+    let remote = PopupItem::action("Remote access / Android app", "remote:open")
+        .with_value(crate::remote::row_value(d.remote));
     Popup::new(
         "Settings",
-        vec![system, connection, notifications, keys, handoff],
+        vec![system, connection, notifications, keys, handoff, remote],
     )
 }
 
@@ -456,6 +459,7 @@ mod tests {
                 threshold_pct: 70.0,
                 vault_path: "/v".into(),
             }),
+            remote: None,
         });
         let names: Vec<_> = p.items().iter().map(|i| i.label.as_str()).collect();
         assert_eq!(
@@ -465,7 +469,8 @@ mod tests {
                 "Connection",
                 "Notifications",
                 "Provider keys",
-                "Auto handoff"
+                "Auto handoff",
+                "Remote access / Android app"
             ]
         );
         assert_eq!(p.items()[4].value.as_deref(), Some("ask · 70%"));

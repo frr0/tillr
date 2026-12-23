@@ -53,6 +53,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
             Modal::Handoff(ref m) => draw_handoff_modal(frame, m),
             Modal::Input(ref m) => draw_input_modal(frame, m),
             Modal::Rewind(ref m) => draw_rewind_modal(frame, m),
+            Modal::Remote(ref m) => draw_remote_modal(frame, m),
         };
         app.layout.modal = Some(modal_rect);
     }
@@ -2012,6 +2013,96 @@ fn draw_input_modal(frame: &mut Frame, m: &crate::settings::InputModal) -> Rect 
         Paragraph::new(lines).wrap(Wrap { trim: false }).block(
             Block::default()
                 .title(format!(" {} ", m.title))
+                .borders(Borders::ALL)
+                .border_style(Style::default().fg(theme::ACCENT))
+                .style(Style::default().bg(theme::BG_POPUP).fg(theme::TEXT_BODY)),
+        ),
+        area,
+    );
+    area
+}
+
+/// "Remote access / Android app" detail: toggle state, pairing QR, pair URI and APK link.
+fn draw_remote_modal(frame: &mut Frame, m: &crate::remote::RemoteModal) -> Rect {
+    use crate::remote::{Phase, Tone, body_lines};
+    let screen = frame.area();
+    let width = 72
+        .min(screen.width.saturating_sub(2))
+        .max(20)
+        .min(screen.width);
+    let inner_w = (width as usize).saturating_sub(2);
+    let max_h = screen.height.saturating_sub(2).max(3);
+    let mut lines = vec![
+        Line::from(Span::styled(
+            m.toggle_line(),
+            Style::default().fg(theme::TEXT_PRIMARY),
+        )),
+        Line::from(Span::styled(
+            "─".repeat(inner_w),
+            Style::default().fg(theme::BORDER_STRONG),
+        )),
+    ];
+    if let Some(s) = &m.status {
+        for (tone, text) in body_lines(s, inner_w.saturating_sub(1), max_h as usize) {
+            let style = match tone {
+                Tone::Normal => Style::default().fg(theme::TEXT_BODY),
+                Tone::Dim => Style::default().fg(theme::TEXT_DIM),
+                Tone::Warn => Style::default().fg(theme::AMBER_SOFT),
+                Tone::Qr => Style::default().fg(theme::TEXT_PRIMARY),
+            };
+            lines.push(Line::from(Span::styled(format!(" {text}"), style)));
+        }
+    }
+    lines.push(Line::from(""));
+    match (&m.phase, &m.error) {
+        (Phase::Sending, _) => lines.push(Line::from(Span::styled(
+            " Sending...",
+            Style::default().fg(theme::TEXT_DIM),
+        ))),
+        (Phase::Restarting(on), _) => lines.push(Line::from(Span::styled(
+            format!(
+                " Daemon restarting ({})...",
+                if *on { "enabling" } else { "disabling" }
+            ),
+            Style::default().fg(theme::AMBER_SOFT),
+        ))),
+        (_, Some(e)) => lines.push(Line::from(Span::styled(
+            format!(" ⚠ {e}"),
+            Style::default().fg(theme::RED),
+        ))),
+        _ => lines.push(Line::from("")),
+    }
+    let can_toggle = m
+        .status
+        .as_ref()
+        .is_some_and(|s| crate::remote::toggle_state(s).can_toggle());
+    lines.push(Line::from(Span::styled(
+        if can_toggle {
+            " Enter toggle · r refresh · Esc back"
+        } else {
+            " r refresh · Esc back"
+        },
+        Style::default().fg(theme::TEXT_DIM),
+    )));
+    let rows: usize = lines
+        .iter()
+        .map(|l| l.width().div_ceil(inner_w.max(1)).max(1))
+        .sum();
+    let height = (rows as u16)
+        .saturating_add(2)
+        .min(max_h)
+        .min(screen.height);
+    let area = Rect {
+        x: screen.x + screen.width.saturating_sub(width) / 2,
+        y: screen.y + screen.height.saturating_sub(height) / 2,
+        width,
+        height,
+    };
+    frame.render_widget(Clear, area);
+    frame.render_widget(
+        Paragraph::new(lines).wrap(Wrap { trim: false }).block(
+            Block::default()
+                .title(" Remote access ")
                 .borders(Borders::ALL)
                 .border_style(Style::default().fg(theme::ACCENT))
                 .style(Style::default().bg(theme::BG_POPUP).fg(theme::TEXT_BODY)),
