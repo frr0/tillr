@@ -4,13 +4,16 @@ import { fileURLToPath } from 'node:url';
 import { formatPairingUri } from '@tillr/shared';
 import { resolveExecStart } from './cli.js';
 import { defaultDetectTailscaleIpAsync, saveConfigAtomic, type DaemonConfig } from './config.js';
-import { createLinuxServiceManager, defaultRunner, isTillrManagedUnit, linuxUnitPath, serviceNameForUnitPath } from './platform/linux.js';
-import type { CommandRunner } from './platform/types.js';
+import { getServiceManager } from './platform/index.js';
+import { defaultRunner, defaultSpawnDetached } from './platform/runner.js';
+import type { CommandRunner, DetachedSpawner, ServiceManager } from './platform/types.js';
+import type { DarwinServiceOptions } from './platform/darwin.js';
+import type { LinuxServiceOptions } from './platform/linux.js';
 
 export type RemoteServiceState = 'not-installed' | 'active' | 'inactive' | 'external';
 
 export interface RemoteAccessStatus {
-  /** False on platforms without service management (anything but Linux). */
+  /** False on platforms without service management (anything but Linux and macOS). */
   supported: boolean;
   /** `external` = a tillr-daemon.service (or legacy helm-daemon.service) exists that tillr did not write; it is never touched. */
   service: RemoteServiceState;
@@ -62,10 +65,15 @@ export interface RemoteAccessDeps {
   platform?: NodeJS.Platform;
   detectTailscaleIp?: () => string | null | Promise<string | null>;
   run?: CommandRunner;
+  /** Unit file (Linux) or plist (macOS) path override. */
   unitPath?: string;
+  /** Starts detached helper scripts on macOS. */
+  spawnDetached?: DetachedSpawner;
+  /** Extra service-manager options (home, uid, env) for tests. */
+  serviceOptions?: LinuxServiceOptions & DarwinServiceOptions;
   readUnit?: (unitPath: string) => string | null;
   saveConfig?: (configPath: string, config: DaemonConfig) => void;
-  /** Writes (without starting) the tillr unit. Defaults to the Linux service manager. */
+  /** Writes (without starting) the tillr unit. Defaults to the platform service manager. */
   installUnit?: (execStart: string[]) => Promise<void>;
   execStart?: () => string[];
   apkPath?: string;
@@ -73,7 +81,7 @@ export interface RemoteAccessDeps {
   makeQr?: (uri: string) => Promise<{ png: string; text: string }>;
   /** Terminates this process shortly after the HTTP response (default: SIGTERM to self). */
   scheduleExit?: () => void;
-  /** Seconds before the detached systemd job fires. Must exceed the exit delay. */
+  /** Seconds before the detached restart job fires. Must exceed the exit delay. */
   detachedDelaySec?: number;
 }
 
@@ -103,9 +111,16 @@ export function createRemoteAccessController(deps: RemoteAccessDeps): RemoteAcce
   const detect = deps.detectTailscaleIp ?? defaultDetectTailscaleIpAsync;
   const run = deps.run ?? defaultRunner;
   /** Resolved per operation so a unit installed or removed after startup is picked up. */
-  const resolveUnit = (): { unitPath: string; SERVICE_NAME: string } => {
-    const unitPath = deps.unitPath ?? linuxUnitPath();
-    return { unitPath, SERVICE_NAME: serviceNameForUnitPath(unitPath) };
+  const manager = (): ServiceManager =>
+    getServiceManager(platform, {
+      ...deps.serviceOptions,
+      run,
+      spawnDetached: deps.spawnDetached ?? defaultSpawnDetached,
+      ...(deps.unitPath ? { unitPath: deps.unitPath, plistPath: deps.unitPath } : {}),
+    });
+  const resolveUnit = (): { svc: ServiceManager; unitPath: string; SERVICE_NAME: string } => {
+    const svc = manager();
+    return { svc, unitPath: svc.unitPath(), SERVICE_NAME: svc.serviceName() };
   };
   const readUnit = deps.readUnit ?? readUnitFile;
   const save = deps.saveConfig ?? saveConfigAtomic;
@@ -114,28 +129,16 @@ export function createRemoteAccessController(deps: RemoteAccessDeps): RemoteAcce
   const makeQr = deps.makeQr ?? defaultQr;
   const scheduleExit = deps.scheduleExit ?? (() => void setTimeout(() => process.kill(process.pid, 'SIGTERM'), 1000));
   const delay = deps.detachedDelaySec ?? 4;
-  const supported = platform === 'linux';
+  const supported = platform === 'linux' || platform === 'darwin';
 
   const persist = (): void => {
     if (deps.configPath) save(deps.configPath, config);
   };
-  const systemctl = (...args: string[]) => run('systemctl', ['--user', ...args]);
-  /** Runs a command from a transient systemd unit, outside this process's cgroup. */
-  const detached = async (cmd: string[]): Promise<void> => {
-    const r = await run('systemd-run', ['--user', `--on-active=${delay}s`, '--collect', '--quiet', '--', ...cmd]);
-    if (r.code !== 0) throw new Error(`systemd-run failed: ${(r.stderr || r.stdout).trim()}`);
-  };
-
-  const unitState = (unitPath: string): { state: RemoteServiceState; content: string | null } => {
+  const unitState = (svc: ServiceManager, unitPath: string): { state: RemoteServiceState; content: string | null } => {
     if (!supported) return { state: 'not-installed', content: null };
     const content = readUnit(unitPath);
     if (content === null) return { state: 'not-installed', content };
-    return { state: isTillrManagedUnit(content) ? 'inactive' : 'external', content };
-  };
-
-  const isThisProcessTheService = async (SERVICE_NAME: string): Promise<boolean> => {
-    const r = await systemctl('show', '--property=MainPID', '--value', SERVICE_NAME);
-    return r.code === 0 && r.stdout.trim() === String(process.pid);
+    return { state: svc.isManaged(content) ? 'inactive' : 'external', content };
   };
 
   // Serializes toggles: one in flight at a time, and none after a handoff has been scheduled.
@@ -153,14 +156,17 @@ export function createRemoteAccessController(deps: RemoteAccessDeps): RemoteAcce
 
   return {
     async status() {
-      const { SERVICE_NAME, unitPath } = resolveUnit();
       const tailscaleIp = await detect();
-      let { state } = unitState(unitPath);
+      let state: RemoteServiceState = 'not-installed';
       let enabled = false;
-      if (state === 'inactive') {
-        const active = (await systemctl('is-active', SERVICE_NAME)).stdout.trim() === 'active';
-        if (active) state = 'active';
-        enabled = (await systemctl('is-enabled', SERVICE_NAME)).stdout.trim() === 'enabled';
+      if (supported) {
+        const { svc, unitPath } = resolveUnit();
+        state = unitState(svc, unitPath).state;
+        if (state === 'inactive') {
+          const q = await svc.queryState();
+          if (q.active) state = 'active';
+          enabled = q.enabled;
+        }
       }
       const pairingUri = tailscaleIp ? formatPairingUri({ host: tailscaleIp, port: config.port, token: config.authToken }) : null;
       const qr = pairingUri ? await makeQr(pairingUri) : null;
@@ -181,25 +187,25 @@ export function createRemoteAccessController(deps: RemoteAccessDeps): RemoteAcce
     },
 
     enable: () => exclusive(async () => {
-      if (!supported) throw new RemoteAccessError('unsupported-platform', 'Remote access setup is only supported on Linux.');
-      const { SERVICE_NAME, unitPath } = resolveUnit();
+      if (!supported) throw new RemoteAccessError('unsupported-platform', 'Remote access setup is only supported on Linux and macOS.');
+      const { svc, SERVICE_NAME, unitPath } = resolveUnit();
       const ip = await detect();
       if (!ip) throw new RemoteAccessError('tailscale-not-detected', 'Tailscale is not running or has no IPv4 address on this machine.');
-      if (unitState(unitPath).state === 'external') {
+      if (unitState(svc, unitPath).state === 'external') {
         throw new RemoteAccessError('managed-externally', `${SERVICE_NAME} exists but was not written by tillr; it is left untouched.`);
       }
-      const isService = await isThisProcessTheService(SERVICE_NAME);
+      const isService = await svc.isCurrentProcessService();
       const execStart = (deps.execStart ?? resolveExecStart)();
       const pathEnv = process.env.PATH ?? '';
       if (deps.installUnit) await deps.installUnit(execStart);
-      else await createLinuxServiceManager({ run, unitPath }).install({ execStart, pathEnv, start: false });
+      else await svc.install({ execStart, pathEnv, start: false });
       config.host = ip;
       config.remoteAccess = true;
       persist();
       if (isService) {
-        await detached(['systemctl', '--user', 'restart', SERVICE_NAME]);
+        await svc.scheduleRestart(delay);
       } else {
-        await detached(['systemctl', '--user', 'start', SERVICE_NAME]);
+        await svc.scheduleStart(delay);
         scheduleExit();
       }
       handoffScheduled = true;
@@ -207,19 +213,17 @@ export function createRemoteAccessController(deps: RemoteAccessDeps): RemoteAcce
     }),
 
     disable: () => exclusive(async () => {
-      if (!supported) throw new RemoteAccessError('unsupported-platform', 'Remote access setup is only supported on Linux.');
-      const { SERVICE_NAME, unitPath } = resolveUnit();
-      const { state } = unitState(unitPath);
+      if (!supported) throw new RemoteAccessError('unsupported-platform', 'Remote access setup is only supported on Linux and macOS.');
+      const { svc, SERVICE_NAME, unitPath } = resolveUnit();
+      const { state } = unitState(svc, unitPath);
       if (state === 'external') {
         throw new RemoteAccessError('managed-externally', `${SERVICE_NAME} exists but was not written by tillr; it is left untouched.`);
       }
-      const isService = state === 'inactive' && (await isThisProcessTheService(SERVICE_NAME));
+      const isService = state === 'inactive' && (await svc.isCurrentProcessService());
       config.remoteAccess = false;
       persist();
       if (state === 'inactive') {
-        const script =
-          'systemctl --user disable --now "$1"; rm -f "$2"; systemctl --user daemon-reload';
-        await detached(['/bin/sh', '-c', script, 'sh', SERVICE_NAME, unitPath]);
+        await svc.scheduleUninstall(delay);
       }
       // A manually started daemon still serves the Tailscale bind: stop it so a restart honours the flag.
       if (!isService && !deps.localOnly) scheduleExit();

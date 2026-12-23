@@ -4,6 +4,8 @@ import os from 'node:os';
 import path from 'node:path';
 import type { DaemonConfig } from '../src/config.js';
 import { createRemoteAccessController, RemoteAccessError, type RemoteAccessDeps } from '../src/remoteAccess.js';
+import { resolveTailscaleBin, MAC_TAILSCALE_APP_CLI } from '../src/config.js';
+import { renderPlist } from '../src/platform/darwin.js';
 import { isTillrManagedUnit, renderUnit, UNIT_MARKER } from '../src/platform/linux.js';
 import { buildServer } from '../src/server.js';
 import { SessionManager } from '../src/sessions/sessionManager.js';
@@ -82,8 +84,8 @@ describe('remote access status', () => {
     expect((await setup({ unit: EXTERNAL_UNIT }).ctl.status())).toMatchObject({ service: 'external', enabled: false });
   });
 
-  it('is unsupported off Linux', async () => {
-    const { ctl, run } = setup({ platform: 'darwin' });
+  it('is unsupported off Linux and macOS', async () => {
+    const { ctl, run } = setup({ platform: 'win32' });
     expect(await ctl.status()).toMatchObject({ supported: false, service: 'not-installed' });
     expect(run).not.toHaveBeenCalled();
   });
@@ -91,7 +93,7 @@ describe('remote access status', () => {
 
 describe('remote access enable', () => {
   it('rejects unsupported platforms, missing tailscale and external units with 409 codes', async () => {
-    await expect(setup({ platform: 'darwin' }).ctl.enable()).rejects.toMatchObject({ status: 409, code: 'unsupported-platform' });
+    await expect(setup({ platform: 'win32' }).ctl.enable()).rejects.toMatchObject({ status: 409, code: 'unsupported-platform' });
     await expect(setup({ detectTailscaleIp: () => null }).ctl.enable()).rejects.toMatchObject({ code: 'tailscale-not-detected' });
     const ext = setup({ unit: EXTERNAL_UNIT });
     await expect(ext.ctl.enable()).rejects.toBeInstanceOf(RemoteAccessError);
@@ -230,5 +232,81 @@ describe('/api/remote-access routes', () => {
     expect(conflict.statusCode).toBe(409);
     expect(conflict.json()).toEqual({ error: 'nope', code: 'managed-externally' });
     await app.close();
+  });
+});
+
+describe('remote access on macOS (launchd)', () => {
+  const PLIST = renderPlist({ execStart: ['/usr/bin/node', 'serve'], pathEnv: '/usr/bin' }, '/Users/u');
+  const mac = (over: Partial<RemoteAccessDeps> & { plist?: string | null; launchctlPrint?: string } = {}) => {
+    const spawned: Array<[string, string[]]> = [];
+    const t = setup({
+      platform: 'darwin',
+      unitPath: '/Users/u/Library/LaunchAgents/dev.tillr.daemon.plist',
+      unit: over.plist === undefined ? null : over.plist,
+      serviceOptions: { uid: 501, home: '/Users/u' },
+      spawnDetached: (c, a) => void spawned.push([c, a]),
+      ...over,
+    });
+    t.run.mockImplementation(async (cmd: string, args: string[]) => {
+      t.calls.push([cmd, ...args]);
+      if (args[0] === 'print') return { code: 0, stdout: over.launchctlPrint ?? '', stderr: '' };
+      if (args[0] === 'print-disabled') return { code: 0, stdout: '', stderr: '' };
+      return { code: 0, stdout: '', stderr: '' };
+    });
+    return { ...t, spawned };
+  };
+
+  it('is supported and reports service state through launchctl', async () => {
+    expect(await mac({ plist: null }).ctl.status()).toMatchObject({ supported: true, service: 'not-installed' });
+    const running = mac({ plist: PLIST, launchctlPrint: '\tstate = running\n\tpid = 1\n' });
+    expect(await running.ctl.status()).toMatchObject({ service: 'active', enabled: true });
+    expect(running.calls).toContainEqual(['launchctl', 'print', 'gui/501/dev.tillr.daemon']);
+    expect(await mac({ plist: PLIST }).ctl.status()).toMatchObject({ service: 'inactive' });
+    expect(await mac({ plist: '<plist>external</plist>' }).ctl.status()).toMatchObject({ service: 'external' });
+  });
+
+  it('enable bootstraps via a detached script and exits when not the service', async () => {
+    const t = mac({ plist: null });
+    await t.ctl.enable();
+    expect(t.calls.some((c) => c[0] === 'systemd-run')).toBe(false);
+    expect(t.spawned).toHaveLength(1);
+    const [cmd, args] = t.spawned[0];
+    expect(cmd).toBe('/bin/sh');
+    expect(args.join(' ')).toContain('sleep 4; launchctl bootstrap "$1" "$2"');
+    expect(args.slice(-2)).toEqual(['gui/501', '/Users/u/Library/LaunchAgents/dev.tillr.daemon.plist']);
+    expect(t.exit).toHaveBeenCalledOnce();
+    expect(t.config).toMatchObject({ host: '100.64.0.5', remoteAccess: true });
+  });
+
+  it('enable restarts with kickstart -k when this process is the service', async () => {
+    const t = mac({ plist: PLIST, launchctlPrint: `\tpid = ${process.pid}\n` });
+    await t.ctl.enable();
+    expect(t.spawned[0][1].join(' ')).toContain('launchctl kickstart -k "$1"');
+    expect(t.spawned[0][1].at(-1)).toBe('gui/501/dev.tillr.daemon');
+    expect(t.exit).not.toHaveBeenCalled();
+  });
+
+  it('disable boots out and removes the plist in a detached script', async () => {
+    const t = mac({ plist: PLIST });
+    await t.ctl.disable();
+    expect(t.config.remoteAccess).toBe(false);
+    const args = t.spawned[0][1];
+    expect(args.join(' ')).toContain('launchctl bootout "$1"; rm -f "$2"');
+    expect(args.slice(-2)).toEqual(['gui/501/dev.tillr.daemon', '/Users/u/Library/LaunchAgents/dev.tillr.daemon.plist']);
+    expect(t.exit).toHaveBeenCalledOnce();
+  });
+
+  it('409s for an external plist', async () => {
+    await expect(mac({ plist: '<plist/>' }).ctl.disable()).rejects.toMatchObject({ code: 'managed-externally' });
+  });
+});
+
+describe('tailscale CLI resolution', () => {
+  it('prefers PATH, falls back to the macOS app bundle only on darwin', () => {
+    const only = (p: string) => (x: string) => x === p;
+    expect(resolveTailscaleBin('darwin', { PATH: '/usr/bin' }, only('/usr/bin/tailscale'))).toBe('tailscale');
+    expect(resolveTailscaleBin('darwin', { PATH: '/usr/bin' }, only(MAC_TAILSCALE_APP_CLI))).toBe(MAC_TAILSCALE_APP_CLI);
+    expect(resolveTailscaleBin('linux', { PATH: '/usr/bin' }, only(MAC_TAILSCALE_APP_CLI))).toBe('tailscale');
+    expect(resolveTailscaleBin('darwin', { PATH: '/usr/bin' }, () => false)).toBe('tailscale');
   });
 });
