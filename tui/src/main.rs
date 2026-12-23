@@ -3,6 +3,7 @@ mod client;
 mod clipboard;
 mod commands;
 mod config;
+mod daemon_launcher;
 mod handoff;
 mod items;
 mod markdown;
@@ -15,7 +16,9 @@ mod ui;
 
 use crate::app::{App, AppAction};
 use crate::client::{DaemonClient, StreamSignal};
-use crate::config::{CliArgs, default_state_path, load_config, resolve_launch_cwd};
+use crate::config::{
+    CliArgs, default_state_path, effective_config_path, load_config, resolve_launch_cwd,
+};
 use crate::protocol::AgentType;
 use anyhow::Result;
 use clap::Parser;
@@ -39,10 +42,27 @@ use tokio::sync::mpsc;
 #[tokio::main]
 async fn main() -> Result<()> {
     let args = CliArgs::parse().with_legacy_env();
-    let cfg = load_config(&args)?;
+    let local_url = daemon_launcher::ensure_local_daemon(
+        args.url.is_some(),
+        args.no_autostart,
+        args.config.is_some(),
+        effective_config_path(&args).as_deref(),
+    )?;
+    let mut cfg = load_config(&args)?;
+    if let Some(url) = local_url {
+        cfg.base_url = url;
+    }
     let launch_cwd = resolve_launch_cwd(args.path.as_deref());
     let projects_root = cfg.projects_root.clone();
     let client = DaemonClient::new(&cfg)?;
+    let version_warning = tokio::time::timeout(std::time::Duration::from_secs(2), client.health())
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .and_then(|h| daemon_launcher::version_warning(env!("CARGO_PKG_VERSION"), &h.version));
+    if let Some(w) = &version_warning {
+        eprintln!("warning: {w}");
+    }
 
     enable_raw_mode()?;
     let mut stdout = io::stdout();
@@ -64,7 +84,15 @@ async fn main() -> Result<()> {
     let backend = CrosstermBackend::new(stdout);
     let mut terminal = Terminal::new(backend)?;
 
-    let res = run_loop(&mut terminal, client, launch_cwd, projects_root, args.agent).await;
+    let res = run_loop(
+        &mut terminal,
+        client,
+        launch_cwd,
+        projects_root,
+        args.agent,
+        version_warning,
+    )
+    .await;
 
     disable_raw_mode()?;
     if keyboard_enhanced {
@@ -89,6 +117,7 @@ async fn run_loop(
     launch_cwd: String,
     projects_root: Option<String>,
     agent_override: Option<AgentType>,
+    version_warning: Option<String>,
 ) -> Result<()> {
     let (action_tx, mut action_rx) = mpsc::unbounded_channel::<AppAction>();
     let (stream_tx, mut stream_rx) = mpsc::unbounded_channel::<StreamSignal>();
@@ -100,6 +129,9 @@ async fn run_loop(
     let agent = agent_override.unwrap_or(app.last_agent);
     app.start_draft(agent, launch_cwd_for_draft, None);
     app.fetch_initial_data();
+    if let Some(w) = version_warning {
+        app.status_banner = w;
+    }
 
     let mut events = EventStream::new();
     let mut sys_tick = tokio::time::interval(Duration::from_secs(3));

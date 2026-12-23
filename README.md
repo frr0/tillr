@@ -63,6 +63,15 @@ adb install -r packages/mobile/android/app/build/outputs/apk/debug/app-debug.apk
 2. Open **Helm** on your phone and paste the `helm://...` pairing URI printed by the daemon.
 3. Tap **Test & Connect**, then tap **New Chat** to launch `agy` (`--sandbox --dangerously-skip-permissions`) or `claude` (`auto` / `bypassPermissions` / `plan`) in any project under `/home/francesco/Progetti`.
 
+### Desktop and terminal clients
+
+`helm` (desktop) and `lazyhelm` (TUI) auto-start a local `helm-daemon serve --local-only` when nothing is listening on the configured local port (default 7890). The daemon keeps running after the client exits, and concurrent clients share one daemon through `~/.config/helm/daemon.lock`.
+
+- The binary is looked up in `$HELM_DAEMON_BIN`, next to the client executable, `~/.local/bin`, then `PATH`.
+- Daemon output goes to `~/.local/state/helm/daemon.log` (falls back to `~/.config/helm/daemon.log`).
+- Auto-start is skipped with `--url`/`HELM_URL`, when `config.json` points at a non-local host, or with `--no-autostart` / `HELM_NO_AUTOSTART=1`.
+- A warning is shown when the daemon and client versions are incompatible.
+
 ### OpenCode
 
 OpenCode chats need `opencode` installed (`~/.opencode/bin/opencode`, or set `HELM_OPENCODE_BIN`) and signed in with `opencode auth login`. Only OpenCode (`opencode/*`) and GitHub Copilot (`github-copilot/*`) models are offered; other providers are hidden because they may bill per token. Tool permissions are auto-approved.
