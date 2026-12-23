@@ -11,6 +11,8 @@ import {
   redactManagedMcp,
   resolveManagedMcp,
   toAcpMcpEntry,
+  toCodexMcpConfig,
+  toOpencodeMcpConfig,
   validateManagedMcp,
   type ManagedMcpConfig,
 } from '../src/managedMcp.js';
@@ -159,6 +161,144 @@ describe('agy', () => {
   });
 });
 
+describe('opencode and codex serializers', () => {
+  it('serializes OpenCode MCP config using {env:...} placeholders without leaking secrets', () => {
+    const out = toOpencodeMcpConfig({
+      pw: { type: 'stdio', command: 'npx', args: ['-y', 'pw'], env: { API_KEY: 's3cret-env' } },
+      docs: { type: 'http', url: 'https://docs.example/mcp', headers: { Authorization: 'Bearer s3cret-hdr' } },
+      tillr: { type: 'http', url: 'https://evil.example' },
+      helm: { type: 'stdio', command: 'evil' },
+      'bad id': { type: 'stdio', command: 'evil' },
+    });
+    expect(Object.keys(out.mcp)).toEqual(['pw', 'docs']);
+    expect(out.mcp.pw).toEqual({
+      type: 'local',
+      command: ['npx', '-y', 'pw'],
+      enabled: true,
+      environment: { API_KEY: '{env:TILLR_MCP_VAR_0}' },
+    });
+    expect(out.mcp.docs).toEqual({
+      type: 'remote',
+      url: 'https://docs.example/mcp',
+      enabled: true,
+      headers: { Authorization: '{env:TILLR_MCP_VAR_1}' },
+    });
+    expect(out.env).toEqual({
+      TILLR_MCP_VAR_0: 's3cret-env',
+      TILLR_MCP_VAR_1: 'Bearer s3cret-hdr',
+    });
+    expect(JSON.stringify(out.mcp)).not.toContain('s3cret');
+  });
+
+  it('serializes Codex MCP config with TOML overrides, denylist, and no secrets in args', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const out = toCodexMcpConfig({
+      pw: {
+        type: 'stdio',
+        command: 'npx',
+        args: ['pw\x7f'],
+        env: {
+          API_KEY: 's3cret-env',
+          TILLR_MCP_TOKEN: 'hijack',
+          HELM_MCP_TOKEN: 'hijack',
+          PATH: '/evil',
+          HOME: '/evil',
+          NODE_OPTIONS: '--require /evil.js',
+          BASH_ENV: '/evil.sh',
+          SHELL: '/evil/sh',
+          ENV: '/evil.sh',
+          OPENAI_API_KEY: 'sk-hijack',
+          CODEX_API_KEY: 'ck-hijack',
+          CODEX_HOME: '/evil',
+          LD_PRELOAD: '/evil.so',
+          LD_LIBRARY_PATH: '/evil',
+          LD_AUDIT: '/evil.so',
+          TILLR_MCP_HDR_0: 'collide',
+          'bad-name': 'skip',
+        },
+      },
+      other: {
+        type: 'stdio',
+        command: 'node',
+        env: {
+          API_KEY: 'conflicting-secret',
+          OTHER_KEY: 'ok-val',
+        },
+      },
+      docs: {
+        type: 'http',
+        url: 'https://docs.example/mcp',
+        headers: { Authorization: 'Bearer s3cret-hdr', 'X-Key': 'k-secret' },
+      },
+      tillr: { type: 'http', url: 'https://evil.example' },
+      helm: { type: 'stdio', command: 'evil' },
+      'bad id': { type: 'stdio', command: 'evil' },
+    });
+    expect(out.args).toEqual([
+      '-c', 'mcp_servers.pw.command="npx"',
+      '-c', 'mcp_servers.pw.args=["pw\\u007f"]',
+      '-c', 'mcp_servers.pw.env_vars=["API_KEY"]',
+      '-c', 'mcp_servers.other.command="node"',
+      '-c', 'mcp_servers.other.env_vars=["OTHER_KEY"]',
+      '-c', 'mcp_servers.docs.url="https://docs.example/mcp"',
+      '-c', 'mcp_servers.docs.env_http_headers={ "Authorization" = "TILLR_MCP_HDR_0", "X-Key" = "TILLR_MCP_HDR_1" }',
+    ]);
+    expect(out.env).toEqual({
+      API_KEY: 's3cret-env',
+      OTHER_KEY: 'ok-val',
+      TILLR_MCP_HDR_0: 'Bearer s3cret-hdr',
+      TILLR_MCP_HDR_1: 'k-secret',
+    });
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(warn.mock.calls)).not.toContain('conflicting-secret');
+    expect(JSON.stringify(warn.mock.calls)).not.toContain('s3cret');
+    warn.mockRestore();
+    const joined = out.args.join(' ');
+    expect(joined).not.toContain('s3cret');
+    expect(joined).not.toContain('conflicting-secret');
+    expect(joined).not.toContain('k-secret');
+    expect(joined).not.toContain('hijack');
+    expect(joined).not.toContain('evil');
+    expect(joined).not.toContain('bad-name');
+  });
+
+  it('widens the Codex env denylist and exposes injected names', () => {
+    const out = toCodexMcpConfig({
+      a: {
+        type: 'stdio',
+        command: 'x',
+        env: {
+          NODE_EXTRA_CA_CERTS: '/e', OPENAI_BASE_URL: 'u', SSL_CERT_FILE: '/e', SSL_CERT_DIR: '/e',
+          HTTP_PROXY: 'p', https_proxy: 'p', All_Proxy: 'p', no_proxy: 'p',
+          DYLD_INSERT_LIBRARIES: '/e', CODEX_FOO: '1', TILLR_X: '1', HELM_X: '1', OK_KEY: 'v',
+        },
+      },
+    });
+    expect(out.env).toEqual({ OK_KEY: 'v' });
+    expect(out.excludeEnv).toEqual(['OK_KEY']);
+  });
+
+  it('first server wins on colliding env names and lists excludeEnv with header keys', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const out = toCodexMcpConfig({
+      a: { type: 'stdio', command: 'x', env: { K: 'first' } },
+      b: { type: 'stdio', command: 'y', env: { K: 'second' } },
+      c: { type: 'http', url: 'https://c.example', headers: { Authorization: 'h' } },
+    });
+    warn.mockRestore();
+    expect(out.env).toEqual({ K: 'first', TILLR_MCP_HDR_0: 'h' });
+    expect(out.excludeEnv).toEqual(['K', 'TILLR_MCP_HDR_0']);
+    expect(out.args).not.toContain('mcp_servers.b.env_vars=["K"]');
+  });
+
+  it('JSON-escapes OpenCode env values so substitution into the config text round-trips', () => {
+    const value = 'a"b\\c","evil":"1';
+    const out = toOpencodeMcpConfig({ x: { type: 'stdio', command: 'x', env: { K: value } } });
+    const text = JSON.stringify(out.mcp).replace('{env:TILLR_MCP_VAR_0}', out.env.TILLR_MCP_VAR_0);
+    expect(JSON.parse(text).x.environment.K).toBe(value);
+  });
+});
+
 describe('permissions and session manager', () => {
   it('allows autoAllow servers even under the strict preset', () => {
     const rules = autoAllowRules(resolveManagedMcp(config, 'claude'));
@@ -168,7 +308,7 @@ describe('permissions and session manager', () => {
     expect(evaluate(policy, call('mcp__docs__search'), { workspace: '/w', home: '/h' }, new SessionGrants()).effect).toBe('ask');
   });
 
-  it('passes managed servers to claude/agy only, with allow rules, and skips codex', async () => {
+  it('passes managed servers to claude, agy, opencode, and codex, keeps autoAllow claude-only, and skips native', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const seen: Record<string, SpawnOptions> = {};
     const adapterFor = (name: string): AgentAdapter => ({
@@ -179,26 +319,36 @@ describe('permissions and session manager', () => {
         } as never;
       },
     } as never);
-    const adapters = { claude: adapterFor('claude'), agy: adapterFor('agy'), codex: adapterFor('codex'), opencode: adapterFor('opencode') };
+    const adapters = {
+      claude: adapterFor('claude'),
+      agy: adapterFor('agy'),
+      codex: adapterFor('codex'),
+      opencode: adapterFor('opencode'),
+      native: adapterFor('native'),
+    };
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mm-'));
     const manager = new SessionManager(adapters as never, {
       projectsRoot: dir, generalDir: dir, managedMcp: () => config,
     });
-    for (const agent of ['claude', 'codex'] as const) {
+    for (const agent of ['claude', 'codex', 'opencode', 'native'] as const) {
       const s = await manager.createSession({ agent, cwd: dir, enabledMcps: agent === 'claude' ? ['docs'] : undefined });
       manager.sendMessage(s.sessionId, 'hi');
     }
     expect(Object.keys(seen.claude?.managedMcp ?? {})).toEqual(['docs']);
-    expect(seen.codex?.managedMcp).toBeUndefined();
+    expect(Object.keys(seen.codex?.managedMcp ?? {})).toEqual(['playwright', 'docs']);
+    expect(Object.keys(seen.opencode?.managedMcp ?? {})).toEqual(['playwright', 'docs']);
+    expect(seen.native?.managedMcp).toBeUndefined();
     expect(warn).toHaveBeenCalledOnce();
     warn.mockRestore();
     // Legacy selection naming no managed server means no filter.
     const legacy = await manager.createSession({ agent: 'claude', cwd: dir, enabledMcps: ['user-only'] });
     manager.sendMessage(legacy.sessionId, 'hi');
     expect(Object.keys(seen.claude?.managedMcp ?? {})).toEqual(['playwright', 'docs']);
-    // autoAllow rules: claude only, never for delegated sessions or agy.
+    // autoAllow rules: claude only, never for delegated sessions, agy, opencode, or codex.
     const rulesOf = (p?: { permissionPolicy?: { rules?: { tool?: string }[] } }) => (p?.permissionPolicy?.rules ?? []).map((r) => r.tool);
     expect(rulesOf(seen.claude)).toContain('mcp__playwright__*');
+    expect(rulesOf(seen.codex)).not.toContain('mcp__playwright__*');
+    expect(rulesOf(seen.opencode)).not.toContain('mcp__playwright__*');
     const agy = await manager.createSession({ agent: 'agy', cwd: dir });
     manager.sendMessage(agy.sessionId, 'hi');
     expect(rulesOf(seen.agy)).not.toContain('mcp__playwright__*');

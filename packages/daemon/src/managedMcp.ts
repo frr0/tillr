@@ -41,6 +41,168 @@ function urlHasPlaceholder(raw: string): boolean {
   }
 }
 const BAD_TEXT_RE = /[\r\n\0]/;
+const ENV_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
+const CODEX_ENV_DENYLIST = new Set([
+  'PATH',
+  'HOME',
+  'NODE_OPTIONS',
+  'NODE_EXTRA_CA_CERTS',
+  'BASH_ENV',
+  'SHELL',
+  'ENV',
+  'OPENAI_API_KEY',
+  'OPENAI_BASE_URL',
+  'CODEX_API_KEY',
+  'SSL_CERT_FILE',
+  'SSL_CERT_DIR',
+]);
+// Proxy variables are matched case-insensitively (http_proxy and HTTP_PROXY are both honored by tools).
+const CODEX_ENV_DENYLIST_CI = new Set(['HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'NO_PROXY']);
+const CODEX_ENV_DENY_PREFIXES = ['OPENAI_', 'CODEX_', 'DYLD_', 'LD_', 'TILLR_', 'HELM_'];
+
+function isDeniedCodexEnv(name: string): boolean {
+  return (
+    CODEX_ENV_DENYLIST.has(name) ||
+    CODEX_ENV_DENYLIST_CI.has(name.toUpperCase()) ||
+    CODEX_ENV_DENY_PREFIXES.some((prefix) => name.startsWith(prefix))
+  );
+}
+
+/** Valid TOML 1.0 basic string (JSON.stringify leaves DEL U+007F unescaped). */
+function tomlString(value: string): string {
+  return JSON.stringify(value).replace(/\x7f/g, '\\u007f');
+}
+
+export function tomlStringArray(values: string[]): string {
+  return `[${values.map(tomlString).join(',')}]`;
+}
+
+function isInjectableId(id: string): boolean {
+  return ID_RE.test(id) && !RESERVED_IDS.has(id);
+}
+
+/**
+ * OpenCode `mcp` config fragment plus synthetic env vars referenced via `{env:TILLR_MCP_VAR_<n>}`,
+ * so secrets never appear verbatim in `OPENCODE_CONFIG_CONTENT`.
+ */
+export function toOpencodeMcpConfig(servers: ManagedMcpServers): {
+  mcp: Record<string, unknown>;
+  env: Record<string, string>;
+} {
+  const mcp: Record<string, unknown> = {};
+  const env: Record<string, string> = {};
+  let idx = 0;
+  const stash = (value: string): string => {
+    const key = `TILLR_MCP_VAR_${idx++}`;
+    // OpenCode substitutes {env:VAR} into the raw config text before JSON parsing (older versions never
+    // escape; newer ones only escape when the raw text fails to parse). Store the JSON-escaped form so the
+    // substituted text is always a valid string literal that parses back to the original value.
+    env[key] = JSON.stringify(value).slice(1, -1);
+    return `{env:${key}}`;
+  };
+  for (const [id, server] of Object.entries(servers)) {
+    if (!isInjectableId(id)) continue;
+    if (server.type === 'http') {
+      let headers: Record<string, string> | undefined;
+      if (server.headers && Object.keys(server.headers).length > 0) {
+        headers = {};
+        for (const [name, value] of Object.entries(server.headers)) {
+          if (!name || BAD_TEXT_RE.test(name) || BAD_TEXT_RE.test(value)) continue;
+          headers[name] = stash(value);
+        }
+        if (Object.keys(headers).length === 0) headers = undefined;
+      }
+      mcp[id] = {
+        type: 'remote',
+        url: server.url,
+        enabled: true,
+        ...(headers ? { headers } : {}),
+      };
+    } else {
+      let environment: Record<string, string> | undefined;
+      if (server.env && Object.keys(server.env).length > 0) {
+        environment = {};
+        for (const [name, value] of Object.entries(server.env)) {
+          if (!name || BAD_TEXT_RE.test(name) || BAD_TEXT_RE.test(value)) continue;
+          environment[name] = stash(value);
+        }
+        if (Object.keys(environment).length === 0) environment = undefined;
+      }
+      mcp[id] = {
+        type: 'local',
+        command: [server.command, ...(server.args ?? [])],
+        enabled: true,
+        ...(environment ? { environment } : {}),
+      };
+    }
+  }
+  return { mcp, env };
+}
+
+/**
+ * Codex `-c` CLI override args plus child-process env vars. Secret values are never placed in argv:
+ * stdio env vars are forwarded by name via `env_vars`, and HTTP headers via synthetic `env_http_headers`.
+ * `excludeEnv` lists every injected env name so callers can hide them from codex's shell tool.
+ *
+ * Limitation: `-c mcp_servers.<id>.*` overrides are merged key-by-key with a same-id entry from the user's
+ * `~/.codex/config.toml`, so keys we do not set (e.g. extra args/env of the user's entry) stay in effect.
+ */
+export function toCodexMcpConfig(servers: ManagedMcpServers): {
+  args: string[];
+  env: Record<string, string>;
+  excludeEnv: string[];
+} {
+  const args: string[] = [];
+  const env: Record<string, string> = {};
+  let hdrIdx = 0;
+  const allocHeaderKey = (value: string): string => {
+    let key = `TILLR_MCP_HDR_${hdrIdx++}`;
+    while (key in env) key = `TILLR_MCP_HDR_${hdrIdx++}`;
+    env[key] = value;
+    return key;
+  };
+  for (const [id, server] of Object.entries(servers)) {
+    if (!isInjectableId(id)) continue;
+    if (server.type === 'http') {
+      args.push('-c', `mcp_servers.${id}.url=${tomlString(server.url)}`);
+      if (server.headers && Object.keys(server.headers).length > 0) {
+        const pairs: string[] = [];
+        for (const [name, value] of Object.entries(server.headers)) {
+          if (!name || BAD_TEXT_RE.test(name) || BAD_TEXT_RE.test(value)) continue;
+          const envKey = allocHeaderKey(value);
+          pairs.push(`${tomlString(name)} = ${tomlString(envKey)}`);
+        }
+        if (pairs.length > 0) {
+          args.push('-c', `mcp_servers.${id}.env_http_headers={ ${pairs.join(', ')} }`);
+        }
+      }
+    } else {
+      args.push('-c', `mcp_servers.${id}.command=${tomlString(server.command)}`);
+      if (server.args && server.args.length > 0) {
+        args.push('-c', `mcp_servers.${id}.args=${tomlStringArray(server.args)}`);
+      }
+      if (server.env && Object.keys(server.env).length > 0) {
+        const keys: string[] = [];
+        for (const [name, value] of Object.entries(server.env)) {
+          if (!ENV_NAME_RE.test(name) || isDeniedCodexEnv(name) || BAD_TEXT_RE.test(value)) {
+            continue;
+          }
+          // First server wins: a later server cannot override an already-injected value.
+          if (name in env && env[name] !== value) {
+            console.warn(`[tillr] Skipping conflicting MCP env var "${name}" for Codex server "${id}"`);
+            continue;
+          }
+          env[name] = value;
+          keys.push(name);
+        }
+        if (keys.length > 0) {
+          args.push('-c', `mcp_servers.${id}.env_vars=${tomlStringArray(keys)}`);
+        }
+      }
+    }
+  }
+  return { args, env, excludeEnv: Object.keys(env) };
+}
 
 /** Effective set for an engine, optionally filtered by the per-chat `enabledMcps` selection. */
 export function resolveManagedMcp(

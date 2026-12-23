@@ -40,7 +40,7 @@ describe('McpServersSettingsCard', () => {
     expect(screen.getByRole('button', { name: 'Edit ctx' })).toBeInTheDocument();
     expect(screen.getByText('Common (all engines)')).toBeInTheDocument();
     expect(screen.getByText('Claude Code only')).toBeInTheDocument();
-    expect(screen.getByText(/Codex \/ OpenCode: not supported/)).toBeInTheDocument();
+    expect(screen.queryByText(/Codex \/ OpenCode: not supported/)).not.toBeInTheDocument();
     expect(onCount).toHaveBeenLastCalledWith(2);
   });
 
@@ -59,6 +59,7 @@ describe('McpServersSettingsCard', () => {
     fireEvent.change(screen.getByLabelText('Command'), { target: { value: 'node' } });
     fireEvent.click(screen.getByRole('button', { name: '+ arg' }));
     fireEvent.change(screen.getByLabelText('Arg 1'), { target: { value: 'srv.js' } });
+    expect(screen.getByText(/Antigravity, OpenCode, Codex, and delegated sessions still ask/)).toBeInTheDocument();
     fireEvent.click(screen.getByRole('switch'));
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
     await waitFor(() => expect(puts).toHaveLength(1));

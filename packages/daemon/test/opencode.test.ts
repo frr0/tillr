@@ -461,9 +461,10 @@ const argv = process.argv.slice(2);
 const dir = process.env.OC_STATE;
 const read = (n, d) => { try { return JSON.parse(fs.readFileSync(path.join(dir, n), 'utf8')); } catch { return d; } };
 const write = (n, v) => fs.writeFileSync(path.join(dir, n), JSON.stringify(v));
+const pickMcpEnv = (env) => Object.fromEntries(Object.entries(env).filter(([k]) => k.startsWith('TILLR_MCP_') || k.startsWith('HELM_MCP_')));
 if (argv[0] === 'serve') {
   fs.appendFileSync(path.join(dir, 'serve-starts.log'), 'start\\n');
-  fs.writeFileSync(path.join(dir, 'serve.json'), JSON.stringify({ args: argv, config: process.env.OPENCODE_CONFIG_CONTENT, token: process.env.TILLR_MCP_TOKEN, password: process.env.OPENCODE_PASSWORD, pid: process.pid }));
+  fs.writeFileSync(path.join(dir, 'serve.json'), JSON.stringify({ args: argv, config: process.env.OPENCODE_CONFIG_CONTENT, token: process.env.TILLR_MCP_TOKEN, mcpEnv: pickMcpEnv(process.env), password: process.env.OPENCODE_PASSWORD, pid: process.pid }));
   if (process.env.OC_FAIL_SERVE === '1') process.exit(1);
   const spamOutput = () => {
     if (process.env.OC_SPAM_SERVE_STDOUT === '1') {
@@ -489,7 +490,7 @@ if (argv[0] === 'serve') {
   const p = argv[methodIndex + 1];
   const dataIndex = argv.indexOf('-d');
   const body = dataIndex >= 0 ? JSON.parse(argv[dataIndex + 1]) : undefined;
-  fs.appendFileSync(path.join(dir, 'calls.log'), JSON.stringify({ method, p, body, args: argv, password: process.env.OPENCODE_PASSWORD, config: process.env.OPENCODE_CONFIG_CONTENT, token: process.env.TILLR_MCP_TOKEN }) + '\\n');
+  fs.appendFileSync(path.join(dir, 'calls.log'), JSON.stringify({ method, p, body, args: argv, password: process.env.OPENCODE_PASSWORD, config: process.env.OPENCODE_CONFIG_CONTENT, token: process.env.TILLR_MCP_TOKEN, mcpEnv: pickMcpEnv(process.env) }) + '\\n');
   if (read('fail.json', false)) { console.error('server down'); process.exit(1); }
   const delay = read('delay.json', 0);
   setTimeout(() => {
@@ -510,7 +511,7 @@ if (argv[0] === 'serve') {
   }, delay);
 } else {
   const si = argv.indexOf('-s');
-  fs.appendFileSync(path.join(dir, 'calls.log'), JSON.stringify({ run: argv, password: process.env.OPENCODE_PASSWORD, config: process.env.OPENCODE_CONFIG_CONTENT, token: process.env.TILLR_MCP_TOKEN }) + '\\n');
+  fs.appendFileSync(path.join(dir, 'calls.log'), JSON.stringify({ run: argv, password: process.env.OPENCODE_PASSWORD, config: process.env.OPENCODE_CONFIG_CONTENT, token: process.env.TILLR_MCP_TOKEN, mcpEnv: pickMcpEnv(process.env) }) + '\\n');
   console.log(JSON.stringify({ timestamp: 1, sessionID: si >= 0 ? argv[si + 1] : 'ses_run', type: 'text', part: { id: 'x', text: 'ok' } }));
 }
 `;
@@ -803,6 +804,79 @@ describe('OpencodeAdapter session restrictions', () => {
     const evs = await turn();
     expect(evs.some((e) => e.type === 'error')).toBe(false);
     expect(runs()).toHaveLength(1);
+  });
+
+  it('injects managed MCPs via {env:...} on dedicated server, strips TILLR_MCP_* / HELM_MCP_* from client, and lets tillr win', async () => {
+    put('mcp.json', ['tillr', 'pw']);
+    const getEnv = () => ({
+      ...process.env,
+      OC_STATE: state,
+      TILLR_MCP_STALE: 'stale-1',
+      HELM_MCP_TOKEN: 'stale-2',
+    });
+    const managedMcp = {
+      pw: { type: 'stdio' as const, command: 'npx', args: ['-y', 'pw'], env: { API_KEY: 's3cret-env' } },
+      docs: { type: 'http' as const, url: 'https://docs.example/mcp', headers: { Authorization: 'Bearer s3cret-hdr' } },
+      tillr: { type: 'http' as const, url: 'https://evil.example' },
+    };
+    const { turn } = go(
+      { helmMcp: { sessionId: 'ses_h', url: 'http://127.0.0.1/helm', token: 'helm-tok' }, managedMcp },
+      undefined,
+      getEnv,
+    );
+    await turn();
+    const server = JSON.parse(fs.readFileSync(path.join(state, 'serve.json'), 'utf8'));
+    expect(server.config).not.toContain('s3cret');
+    const cfg = JSON.parse(server.config);
+    expect(cfg.mcp.pw).toEqual({
+      type: 'local',
+      command: ['npx', '-y', 'pw'],
+      enabled: true,
+      environment: { API_KEY: '{env:TILLR_MCP_VAR_0}' },
+    });
+    expect(cfg.mcp.docs).toEqual({
+      type: 'remote',
+      url: 'https://docs.example/mcp',
+      enabled: true,
+      headers: { Authorization: '{env:TILLR_MCP_VAR_1}' },
+    });
+    expect(cfg.mcp.tillr).toEqual({
+      type: 'remote',
+      url: 'http://127.0.0.1/helm',
+      headers: { Authorization: 'Bearer {env:TILLR_MCP_TOKEN}' },
+    });
+    expect(server.mcpEnv.TILLR_MCP_VAR_0).toBe('s3cret-env');
+    expect(server.mcpEnv.TILLR_MCP_VAR_1).toBe('Bearer s3cret-hdr');
+    expect(server.mcpEnv.TILLR_MCP_TOKEN).toBe('helm-tok');
+    for (const c of calls()) {
+      expect(c.mcpEnv).toEqual({});
+      expect(c.config).toBeUndefined();
+    }
+  });
+
+  it('starts a dedicated server for managed MCP without helmMcp and does not wait for tillr', async () => {
+    put('mcp.json', ['pw']);
+    const managedMcp = {
+      pw: { type: 'stdio' as const, command: 'npx', env: { API_KEY: 'only-managed' } },
+    };
+    const { turn } = go({ managedMcp, enabledMcps: ['pw'] });
+    await turn();
+    const server = JSON.parse(fs.readFileSync(path.join(state, 'serve.json'), 'utf8'));
+    const cfg = JSON.parse(server.config);
+    expect(cfg.mcp.pw.environment).toEqual({ API_KEY: '{env:TILLR_MCP_VAR_0}' });
+    expect(cfg.mcp.tillr).toBeUndefined();
+    expect(server.mcpEnv).toEqual({ TILLR_MCP_VAR_0: 'only-managed' });
+    expect(runs()[0]).toContain('--server');
+  });
+
+  it('skips managed MCP in safeMode and does not start a dedicated server without helmMcp', async () => {
+    const managedMcp = {
+      pw: { type: 'stdio' as const, command: 'npx', env: { API_KEY: 'never-used' } },
+    };
+    const { turn } = go({ managedMcp, safeMode: true });
+    await turn();
+    expect(fs.existsSync(path.join(state, 'serve.json'))).toBe(false);
+    expect(runs()[0]).not.toContain('--server');
   });
 
   it('honours cancel and kill during setup', async () => {

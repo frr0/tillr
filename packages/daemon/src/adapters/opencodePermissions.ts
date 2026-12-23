@@ -247,6 +247,7 @@ async function listServerNames(
   signal?: AbortSignal,
   env?: Record<string, string | undefined>,
   server?: string,
+  waitForTillr?: boolean,
 ): Promise<string[]> {
   const list = async () => {
     const res = await opencodeApi(
@@ -264,7 +265,7 @@ async function listServerNames(
     return data.map((s: any) => s?.name).filter((n: unknown): n is string => typeof n === 'string');
   };
 
-  if (!server) return list();
+  if (!server || !waitForTillr) return list();
   const deadline = Date.now() + MCP_READY_TIMEOUT_MS;
   while (true) {
     const names = await list();
@@ -329,12 +330,12 @@ export async function prepareOpencodeSession(input: PrepareSessionInput): Promis
 
   if (!input.sessionId) {
     if (!restricted) {
-      if (server) await listServerNames(binary, cwd, signal, env, server);
+      if (server && input.helmEnabled) await listServerNames(binary, cwd, signal, env, server, input.helmEnabled);
       return undefined;
     }
     const serverNames =
       input.server !== undefined || input.enabledMcps !== undefined
-        ? await listServerNames(binary, cwd, signal, env, server)
+        ? await listServerNames(binary, cwd, signal, env, server, input.helmEnabled)
         : [];
     const permissions = [
       ...buildOpencodeRules({
@@ -371,7 +372,7 @@ export async function prepareOpencodeSession(input: PrepareSessionInput): Promis
     ? [...(stored as OpencodeRule[]), ...policyRules]
     : fallbackOwned;
   const needNames = server !== undefined || input.enabledMcps !== undefined || hasMcpLikeRule(existing);
-  const serverNames = needNames ? await listServerNames(binary, cwd, signal, env, server) : [];
+  const serverNames = needNames ? await listServerNames(binary, cwd, signal, env, server, input.helmEnabled) : [];
   if (!restricted && existing.length === 0) return undefined;
   const next = [
     ...stripOwnedRules(existing, serverNames, ownedPolicyRules),

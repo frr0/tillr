@@ -823,8 +823,13 @@ describe('daemon HTTP/WS server', () => {
       managed: true,
       summary: 'npx -y pw',
     });
-    const other = await app.inject({ method: 'GET', url: '/api/extensions?agent=opencode', headers });
+    for (const agent of ['opencode', 'codex'] as const) {
+      const ext = await app.inject({ method: 'GET', url: `/api/extensions?agent=${agent}`, headers });
+      expect(ext.json().mcps.map((m: { id: string }) => m.id).sort()).toEqual(['pw', 'web']);
+    }
+    const other = await app.inject({ method: 'GET', url: '/api/extensions?agent=native', headers });
     expect(other.json().mcps).toEqual([]);
+    expect((await app.inject({ method: 'PUT', url: '/api/mcp/servers', headers, payload: {} })).statusCode).toBe(200);
   });
 
   it('serves opencode models, empty extensions and rejects its extension toggles', async () => {
