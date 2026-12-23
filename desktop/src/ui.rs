@@ -12,9 +12,9 @@ use crate::protocol::{
     UpdateEnergySettingsRequest, UpdateSessionRequest,
 };
 use crate::state::{
-    ActiveSession, Focus, HandoffStep, HelmApp, LaunchOptions, LaunchPreset, McpSelectionMode,
-    Modal, NATIVE_NO_KEY_WARNING, SettingsSection, detect_launch_preset_for, parse_handoff_context,
-    toggle_mcp_id,
+    ActiveSession, Focus, HandoffStep, LaunchOptions, LaunchPreset, McpSelectionMode, Modal,
+    NATIVE_NO_KEY_WARNING, SettingsSection, TillrApp, detect_launch_preset_for,
+    parse_handoff_context, toggle_mcp_id,
 };
 use crate::theme;
 use egui::{
@@ -24,7 +24,7 @@ use egui::{
 
 const MAX_CHAT_COL_W: f32 = 820.0;
 
-impl eframe::App for HelmApp {
+impl eframe::App for TillrApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.set_window_focused(ctx.input(|i| i.viewport().focused).unwrap_or(true));
         self.poll_channels();
@@ -171,7 +171,7 @@ impl eframe::App for HelmApp {
     }
 }
 
-fn handle_keyboard(app: &mut HelmApp, ctx: &egui::Context) {
+fn handle_keyboard(app: &mut TillrApp, ctx: &egui::Context) {
     // While the embedded terminal has focus every key belongs to the shell (Ctrl+R, Ctrl+N,
     // Esc, Ctrl+V…); only Alt+T is kept, to close the drawer.
     if app.show_terminal
@@ -438,7 +438,7 @@ fn handle_keyboard(app: &mut HelmApp, ctx: &egui::Context) {
         // First Esc in the focused composer enters vim normal mode; a second Esc
         // (already in normal mode) falls through to the usual unfocus behaviour.
         if wants_text && app.focus == Focus::Composer && !app.composer_vim.is_normal() {
-            let id = ctx.data(|d| d.get_temp::<egui::Id>(egui::Id::new("helm_composer_id")));
+            let id = ctx.data(|d| d.get_temp::<egui::Id>(egui::Id::new("tillr_composer_id")));
             if id.is_some_and(|id| ctx.memory(|m| m.has_focus(id))) {
                 let cursor = composer_cursor(ctx, id.unwrap(), &app.composer);
                 let new_cur = app.composer_vim.enter_normal(&app.composer, cursor);
@@ -542,12 +542,12 @@ fn handle_keyboard(app: &mut HelmApp, ctx: &egui::Context) {
     }
 
     // If a modal or folder picker popup is open, or user is typing in a TextEdit,
-    // skip single-key LazyHelm navigation
+    // skip single-key LazyTillr navigation
     if app.modal.is_some() || app.home_folder_popup_was_open || wants_text {
         return;
     }
 
-    // LazyHelm Vim/Normal-mode keyboard handling
+    // LazyTillr Vim/Normal-mode keyboard handling
     let events: Vec<egui::Event> = ctx.input(|i| i.events.clone());
     let mut consumed_slash = false;
     for ev in events {
@@ -594,7 +594,7 @@ fn handle_keyboard(app: &mut HelmApp, ctx: &egui::Context) {
     }
 }
 
-fn handle_normal_key(app: &mut HelmApp, key: Key, mods: egui::Modifiers) {
+fn handle_normal_key(app: &mut TillrApp, key: Key, mods: egui::Modifiers) {
     let no_ctrl_alt = !mods.ctrl && !mods.alt && !mods.command;
 
     // 1. Pending Ctrl+w window-switch chord
@@ -665,7 +665,7 @@ fn handle_normal_key(app: &mut HelmApp, key: Key, mods: egui::Modifiers) {
         }
     }
 
-    // 4. Global single-key LazyHelm actions
+    // 4. Global single-key LazyTillr actions
     if no_ctrl_alt && !mods.shift {
         match key {
             Key::Q => {
@@ -911,7 +911,7 @@ fn handle_normal_key(app: &mut HelmApp, key: Key, mods: egui::Modifiers) {
     }
 }
 
-fn handle_dropped_files(app: &mut HelmApp, ctx: &egui::Context) {
+fn handle_dropped_files(app: &mut TillrApp, ctx: &egui::Context) {
     let dropped: Vec<std::path::PathBuf> = ctx.input(|i| {
         i.raw
             .dropped_files
@@ -924,7 +924,7 @@ fn handle_dropped_files(app: &mut HelmApp, ctx: &egui::Context) {
     }
 }
 
-fn draw_sidebar(app: &mut HelmApp, ui: &mut Ui) {
+fn draw_sidebar(app: &mut TillrApp, ui: &mut Ui) {
     // Top header: tillr wordmark (the monogram is the t) + Refresh icon + Hide Sidebar button
     ui.horizontal(|ui| {
         let brand_resp = icons::draw_wordmark(ui, 20.0).on_hover_text("Home");
@@ -973,7 +973,7 @@ fn draw_sidebar(app: &mut HelmApp, ui: &mut Ui) {
 
     ui.add_space(10.0);
 
-    // Helm APK-style rounded-2xl Search Input
+    // Tillr APK-style rounded-2xl Search Input
     let search_id = ui.make_persistent_id("sidebar_search_input");
     let search_focused = ui.memory(|m| m.has_focus(search_id));
     // Search bar with a round "New chat" button (n / Ctrl+N) of the same height on its right.
@@ -1585,7 +1585,7 @@ fn relative_time(ts: &str) -> Option<String> {
 }
 
 /// Daemon-driven handoff status: suggestion with actions, "preparing note" busy state, or failure.
-fn draw_handoff_banner(app: &mut HelmApp, ui: &mut Ui) {
+fn draw_handoff_banner(app: &mut TillrApp, ui: &mut Ui) {
     let Some(active_id) = app.active_session.as_ref().map(|s| s.session_id.clone()) else {
         return;
     };
@@ -1693,7 +1693,7 @@ fn agent_accent(agent: AgentType) -> Color32 {
 }
 
 /// "Continue with another subscription" icon button: opens the two-step handoff modal.
-fn draw_handoff_button(app: &mut HelmApp, ui: &mut Ui) {
+fn draw_handoff_button(app: &mut TillrApp, ui: &mut Ui) {
     if icons::icon_button(
         ui,
         30.0,
@@ -1728,7 +1728,7 @@ fn header_session_title<'a>(project: &str, title: &'a str) -> &'a str {
     title
 }
 
-fn draw_terminal_toggle_button(app: &mut HelmApp, ui: &mut Ui) {
+fn draw_terminal_toggle_button(app: &mut TillrApp, ui: &mut Ui) {
     let active = app.show_terminal;
     if icons::icon_button(
         ui,
@@ -1753,7 +1753,7 @@ fn draw_terminal_toggle_button(app: &mut HelmApp, ui: &mut Ui) {
     }
 }
 
-/// "Helm" wordmark shown top-left while the left sidebar is hidden; clicking it opens the sidebar.
+/// "Tillr" wordmark shown top-left while the left sidebar is hidden; clicking it opens the sidebar.
 fn draw_open_sidebar_wordmark(ui: &mut Ui) -> egui::Response {
     let resp = icons::draw_wordmark(ui, 20.0).on_hover_text("Show sidebar (b / Ctrl+B)");
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Open sidebar"));
@@ -1763,7 +1763,7 @@ fn draw_open_sidebar_wordmark(ui: &mut Ui) -> egui::Response {
     resp
 }
 
-fn draw_session_header(app: &mut HelmApp, ui: &mut Ui) {
+fn draw_session_header(app: &mut TillrApp, ui: &mut Ui) {
     ui.horizontal_centered(|ui| {
         if !app.show_sidebar {
             if draw_open_sidebar_wordmark(ui).clicked() {
@@ -2028,7 +2028,7 @@ fn summarize_tool_input(input: &serde_json::Value) -> Option<String> {
     None
 }
 
-fn draw_chat_messages(app: &mut HelmApp, ui: &mut Ui) {
+fn draw_chat_messages(app: &mut TillrApp, ui: &mut Ui) {
     let mut selected_option: Option<String> = None;
     let mut copied_code: Option<String> = None;
     let mut clicked_link: Option<String> = None;
@@ -2679,7 +2679,7 @@ fn draw_chat_messages(app: &mut HelmApp, ui: &mut Ui) {
                                     );
                                 }
 
-                                // Quick Reply chips (1..9 numbered like LazyHelm!)
+                                // Quick Reply chips (1..9 numbered like LazyTillr!)
                                 if let Some(ref opts) = msg.question_options
                                     && quick_replies_ok
                                     && !opts.is_empty()
@@ -3396,7 +3396,7 @@ fn set_composer_cursor(ctx: &egui::Context, id: egui::Id, idx: usize) {
 /// Feeds typed characters to the composer vim normal mode and hides them (and
 /// text-mutating keys) from the `TextEdit`. Navigation keys, Ctrl/Cmd chords and
 /// Enter-to-send (consumed earlier) are untouched.
-fn composer_normal_input(ctx: &egui::Context, app: &mut HelmApp, id: egui::Id) {
+fn composer_normal_input(ctx: &egui::Context, app: &mut TillrApp, id: egui::Id) {
     let mut chars = String::new();
     ctx.input_mut(|i| {
         i.events.retain(|ev| match ev {
@@ -3436,7 +3436,7 @@ fn composer_card_width(col_w: f32) -> f32 {
     col_w.max(180.0)
 }
 
-fn draw_composer(app: &mut HelmApp, ui: &mut Ui) {
+fn draw_composer(app: &mut TillrApp, ui: &mut Ui) {
     let is_running = app
         .active_session
         .as_ref()
@@ -3762,9 +3762,9 @@ fn draw_composer(app: &mut HelmApp, ui: &mut Ui) {
             }
 
             const MAX_COMPOSER_H: f32 = 160.0;
-            let composer_id = ui.make_persistent_id("helm_composer_input");
-            let composer_row_h_id = ui.make_persistent_id("helm_composer_row_h");
-            ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("helm_composer_id"), composer_id));
+            let composer_id = ui.make_persistent_id("tillr_composer_input");
+            let composer_row_h_id = ui.make_persistent_id("tillr_composer_row_h");
+            ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("tillr_composer_id"), composer_id));
             let has_focus = ui.memory(|m| m.has_focus(composer_id));
             if has_focus {
                 app.focus = Focus::Composer;
@@ -3778,7 +3778,7 @@ fn draw_composer(app: &mut HelmApp, ui: &mut Ui) {
             ui.with_layout(Layout::left_to_right(Align::TOP), |ui| {
                 ui.spacing_mut().item_spacing.x = 0.0;
 
-                // Sleek floating composer card (Helm APK rounded-3xl pill)
+                // Sleek floating composer card (Tillr APK rounded-3xl pill)
                 ui.allocate_ui_with_layout(
                     vec2(card_w, 0.0),
                     Layout::top_down(Align::LEFT),
@@ -3917,7 +3917,7 @@ fn draw_composer(app: &mut HelmApp, ui: &mut Ui) {
                                             Layout::top_down(Align::LEFT),
                                             |ui| {
                                                 ScrollArea::vertical()
-                                                    .id_salt("helm_composer_scroll")
+                                                    .id_salt("tillr_composer_scroll")
                                                     .min_scrolled_height(0.0)
                                                     .max_height(MAX_COMPOSER_H)
                                                     .max_width(input_w)
@@ -4140,7 +4140,7 @@ fn draw_composer(app: &mut HelmApp, ui: &mut Ui) {
 }
 
 fn slash_id() -> egui::Id {
-    egui::Id::new("helm_slash_popup")
+    egui::Id::new("tillr_slash_popup")
 }
 
 /// Per-frame state of the slash autocomplete.
@@ -4152,7 +4152,7 @@ struct SlashFrame {
 
 /// Computes the slash popup state for this frame and handles its keys (Up/Down move,
 /// Tab completes, Enter runs, Esc dismisses). Must run before the composer text edit.
-fn slash_prepare(ctx: &egui::Context, app: &mut HelmApp, has_focus: bool) -> SlashFrame {
+fn slash_prepare(ctx: &egui::Context, app: &mut TillrApp, has_focus: bool) -> SlashFrame {
     let id = slash_id();
     let hovered = ctx.data(|d| d.get_temp::<bool>(id.with("hover")).unwrap_or(false));
     let stored_dismissed: Option<String> = ctx.data(|d| d.get_temp(id.with("dismissed")));
@@ -4256,7 +4256,7 @@ fn slash_prepare(ctx: &egui::Context, app: &mut HelmApp, has_focus: bool) -> Sla
 /// Draws the autocomplete popup above the composer input and runs a clicked entry.
 fn slash_popup(
     ctx: &egui::Context,
-    app: &mut HelmApp,
+    app: &mut TillrApp,
     slash: &SlashFrame,
     input_rect: egui::Rect,
     card_w: f32,
@@ -4300,7 +4300,7 @@ fn slash_popup(
                     // rely on auto-shrink after the list was filtered down.
                     let list_h = crate::slash::popup_list_height(slash.entries.len());
                     ScrollArea::vertical()
-                        .id_salt("helm_slash_scroll")
+                        .id_salt("tillr_slash_scroll")
                         .min_scrolled_height(list_h)
                         .max_height(list_h)
                         .auto_shrink([false, false])
@@ -4390,11 +4390,11 @@ fn slash_popup(
     }
 }
 
-/// Runs a slash entry: Helm commands act on the app, agent commands send or insert.
-fn run_slash_entry(ctx: &egui::Context, app: &mut HelmApp, entry: &crate::slash::SlashEntry) {
+/// Runs a slash entry: Tillr commands act on the app, agent commands send or insert.
+fn run_slash_entry(ctx: &egui::Context, app: &mut TillrApp, entry: &crate::slash::SlashEntry) {
     app.composer.clear();
     match entry.action {
-        crate::slash::SlashAction::Helm(cmd) => run_helm_command(app, cmd),
+        crate::slash::SlashAction::Tillr(cmd) => run_tillr_command(app, cmd),
         crate::slash::SlashAction::Agent(cmd) => app.run_quick_command(cmd),
     }
     // A command that was restored into the composer (Home / busy chat) must not reopen
@@ -4409,9 +4409,9 @@ fn run_slash_entry(ctx: &egui::Context, app: &mut HelmApp, entry: &crate::slash:
     });
 }
 
-/// Maps a Helm slash command to its desktop action.
-fn run_helm_command(app: &mut HelmApp, cmd: crate::slash::HelmCommand) {
-    use crate::slash::HelmCommand as C;
+/// Maps a Tillr slash command to its desktop action.
+fn run_tillr_command(app: &mut TillrApp, cmd: crate::slash::TillrCommand) {
+    use crate::slash::TillrCommand as C;
     let in_chat = app.active_session.is_some();
     match cmd {
         C::Model => app.open_model_picker(),
@@ -4515,7 +4515,7 @@ fn composer_chip_kind(chat: bool, running: bool, idx: usize) -> ChipKind {
 /// composer card, on the home screen (`chat == false`, launch controls) and in
 /// an open chat (`chat == true`, controls of the active session). Chips are
 /// packed into as many rows as the card width requires.
-fn draw_composer_controls(app: &mut HelmApp, ui: &mut Ui, chat: bool) {
+fn draw_composer_controls(app: &mut TillrApp, ui: &mut Ui, chat: bool) {
     const GAP: f32 = 4.0;
     let session = if chat {
         match app.active_session.clone() {
@@ -4901,7 +4901,7 @@ fn home_agent_short_label(ag: AgentType) -> &'static str {
 }
 
 /// Agent dropdown chip of the home controls (opens `Modal::AgentPicker`).
-fn draw_home_agent_chip(app: &mut HelmApp, ui: &mut Ui, max_label_w: f32) -> egui::Rect {
+fn draw_home_agent_chip(app: &mut TillrApp, ui: &mut Ui, max_label_w: f32) -> egui::Rect {
     let ag = app.home_agent;
     let open = app.is_agent_picker_open();
     let (resp, _) = home_chip(
@@ -4926,7 +4926,7 @@ fn draw_home_agent_chip(app: &mut HelmApp, ui: &mut Ui, max_label_w: f32) -> egu
 
 /// Model chip of the home controls (opens the launch model picker modal).
 fn draw_home_model_chip(
-    app: &mut HelmApp,
+    app: &mut TillrApp,
     ui: &mut Ui,
     max_label_w: f32,
     open_model_picker: &mut bool,
@@ -4963,7 +4963,7 @@ fn draw_home_model_chip(
 /// Folder chip of the home controls plus its searchable project popup, which
 /// opens upwards because the chip lives in the composer at the window bottom.
 fn draw_home_folder_chip(
-    app: &mut HelmApp,
+    app: &mut TillrApp,
     ui: &mut Ui,
     cwd: &str,
     folder: &str,
@@ -5415,7 +5415,7 @@ fn draw_home_folder_chip(
     trigger_resp.rect
 }
 
-fn draw_status_bar(app: &mut HelmApp, ui: &mut Ui) {
+fn draw_status_bar(app: &mut TillrApp, ui: &mut Ui) {
     ui.horizontal_centered(|ui| {
         ui.spacing_mut().item_spacing.x = 8.0;
 
@@ -5707,7 +5707,7 @@ fn shorten_home(path: &str) -> String {
     path.to_string()
 }
 
-fn draw_modals(app: &mut HelmApp, ctx: &egui::Context) {
+fn draw_modals(app: &mut TillrApp, ctx: &egui::Context) {
     let Some(modal) = app.modal.clone() else {
         return;
     };
@@ -6141,7 +6141,7 @@ fn draw_modals(app: &mut HelmApp, ctx: &egui::Context) {
                                             );
                                         });
 
-                                    // Keyboard handling inside NewChat modal (LazyHelm parity!)
+                                    // Keyboard handling inside NewChat modal (LazyTillr parity!)
                                     let mut moved_selection = false;
                                     ui.input(|i| {
                                         if i.key_pressed(Key::Escape) {
@@ -8594,7 +8594,7 @@ enum SelectorTone {
 }
 
 /// "Auto handoff" settings: mode, context threshold and the read-only vault path.
-fn draw_handoff_settings_card(app: &mut HelmApp, ui: &mut Ui) {
+fn draw_handoff_settings_card(app: &mut TillrApp, ui: &mut Ui) {
     let mut set_mode: Option<crate::protocol::HandoffMode> = None;
     let mut save_threshold: Option<u32> = None;
     egui::Frame::new()
@@ -8686,7 +8686,7 @@ fn draw_handoff_settings_card(app: &mut HelmApp, ui: &mut Ui) {
     }
 }
 
-fn draw_remote_access_card(ui: &mut Ui, app: &mut HelmApp) {
+fn draw_remote_access_card(ui: &mut Ui, app: &mut TillrApp) {
     use crate::remote_access as ra;
     let mut toggle_to: Option<bool> = None;
     let mut copy: Option<(String, &'static str)> = None;
@@ -9076,7 +9076,7 @@ fn launch_opts_override_count(opts: &LaunchOptions, agent: AgentType) -> usize {
 }
 
 fn apply_session_options_action(
-    app: &mut HelmApp,
+    app: &mut TillrApp,
     session: &ActiveSession,
     ext_data: Option<&ExtensionsResponse>,
     action: SessionOptionsAction,
@@ -10711,7 +10711,7 @@ fn native_text_field(ui: &mut Ui, label: &str, value: &mut String, hint: &str, e
 }
 
 /// Default billing toggle and the API-mode endpoint fields of the native card.
-fn draw_native_api_fields(app: &mut HelmApp, ui: &mut Ui) {
+fn draw_native_api_fields(app: &mut TillrApp, ui: &mut Ui) {
     let saving = app.right_sidebar.native_saving;
     ui.horizontal(|ui| {
         ui.label(
@@ -10761,7 +10761,7 @@ fn draw_native_api_fields(app: &mut HelmApp, ui: &mut Ui) {
 }
 
 /// Local-mode endpoint fields and the Save button of the native card.
-fn draw_native_local_fields(app: &mut HelmApp, ui: &mut Ui) {
+fn draw_native_local_fields(app: &mut TillrApp, ui: &mut Ui) {
     let saving = app.right_sidebar.native_saving;
     ui.label(
         RichText::new("Local mode")
@@ -10788,7 +10788,7 @@ fn draw_native_local_fields(app: &mut HelmApp, ui: &mut Ui) {
 }
 
 /// Config-load error, Retry and Save button of the native settings.
-fn draw_native_save(app: &mut HelmApp, ui: &mut Ui) {
+fn draw_native_save(app: &mut TillrApp, ui: &mut Ui) {
     let saving = app.right_sidebar.native_saving;
     ui.add_space(4.0);
     if let Some(err) = app.native_config_error.clone() {
@@ -10825,7 +10825,7 @@ fn draw_native_save(app: &mut HelmApp, ui: &mut Ui) {
 }
 
 fn draw_settings_models_section(
-    app: &mut HelmApp,
+    app: &mut TillrApp,
     ui: &mut Ui,
     do_refresh_models: &mut bool,
     key_action: &mut Option<ProviderKeyUiAction>,
@@ -10836,7 +10836,7 @@ fn draw_settings_models_section(
     }
 }
 
-fn draw_subscription_list(app: &mut HelmApp, ui: &mut Ui, do_refresh_models: &mut bool) {
+fn draw_subscription_list(app: &mut TillrApp, ui: &mut Ui, do_refresh_models: &mut bool) {
     ui.horizontal(|ui| {
         ui.label(
             RichText::new("Modelli & Abbonamenti")
@@ -10984,7 +10984,7 @@ fn draw_provider_icon(ui: &mut Ui, agent: AgentType) {
 }
 
 fn draw_subscription_detail(
-    app: &mut HelmApp,
+    app: &mut TillrApp,
     ui: &mut Ui,
     agent: AgentType,
     key_action: &mut Option<ProviderKeyUiAction>,
@@ -11405,7 +11405,7 @@ fn draw_collapsible_header(ui: &mut Ui, title: &str, open: bool) -> bool {
     resp.clicked()
 }
 
-fn draw_right_sidebar(app: &mut HelmApp, ui: &mut Ui) {
+fn draw_right_sidebar(app: &mut TillrApp, ui: &mut Ui) {
     let mut close = false;
     let mut do_refresh = false;
     let mut do_refresh_models = false;
@@ -11564,7 +11564,7 @@ fn draw_right_sidebar(app: &mut HelmApp, ui: &mut Ui) {
                     draw_settings_models_section(app, ui, &mut do_refresh_models, &mut key_action);
                 }
                 Some(SettingsSection::System) => {
-                    // 1. PC Status & Power card (matching Helm APK SystemStatusCard)
+                    // 1. PC Status & Power card (matching Tillr APK SystemStatusCard)
                     egui::Frame::new()
                         .fill(theme::BG_SURFACE)
                         .stroke(Stroke::new(1.0_f32, theme::BORDER))
@@ -12622,7 +12622,7 @@ mod tests {
             projects_root: None,
         };
         let client = crate::client::DaemonClient::new(&cfg).unwrap();
-        let mut app = super::HelmApp::new(
+        let mut app = super::TillrApp::new(
             tokio::runtime::Handle::current(),
             client,
             "/tmp".into(),

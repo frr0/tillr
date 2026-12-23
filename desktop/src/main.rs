@@ -22,7 +22,7 @@ mod vim;
 
 use crate::client::DaemonClient;
 use crate::config::{CliArgs, effective_config_path, load_config, resolve_launch_cwd};
-use crate::state::HelmApp;
+use crate::state::TillrApp;
 use anyhow::Result;
 use clap::Parser;
 use std::process::{Command, Stdio};
@@ -118,7 +118,7 @@ fn main() -> Result<()> {
         native_options,
         Box::new(move |cc| {
             theme::apply_theme(&cc.egui_ctx);
-            let mut app = HelmApp::new(
+            let mut app = TillrApp::new(
                 rt_handle,
                 client,
                 launch_cwd,

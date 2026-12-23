@@ -1,6 +1,6 @@
 use egui::{Color32, CornerRadius, Pos2, Rect, Response, Sense, Stroke, Ui, Vec2, pos2, vec2};
 
-/// Helper that allocates a circular icon button (Helm APK style) and returns its `Response`.
+/// Helper that allocates a circular icon button (Tillr APK style) and returns its `Response`.
 pub fn icon_button(
     ui: &mut Ui,
     size: f32,
