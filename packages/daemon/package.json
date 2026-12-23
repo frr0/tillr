@@ -6,7 +6,8 @@
     "build": "tsc -p tsconfig.json",
     "dev": "tsx watch src/index.ts",
     "start": "node dist/index.js",
-    "test": "vitest run"
+    "test": "vitest run",
+    "build:sea": "node scripts/build-sea.mjs"
   },
   "dependencies": {
     "@fastify/cors": "^10.0.2",
@@ -20,6 +21,7 @@
   },
   "devDependencies": {
     "@types/qrcode": "^1.5.6",
+    "esbuild": "^0.25.12",
     "tsx": "^4.19.2"
   }
 }
