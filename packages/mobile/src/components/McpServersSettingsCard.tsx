@@ -541,7 +541,7 @@ export function McpServersSettingsCard({ config, onCountChange }: McpServersSett
   return (
     <div className="space-y-4">
       <p className="text-xs text-zinc-400">
-        tillr-managed servers are injected per session (replaces Claude Code&apos;s config; merges on other engines).
+        tillr-managed servers are injected per session (replaces Claude Code&apos;s config; merges on other engines). On OpenCode and Codex, managed credentials are passed via the engine process environment and Codex merges keys over ~/.codex/config.toml.
       </p>
 
       {loading && <p className="text-xs text-zinc-500">Loading…</p>}

@@ -191,6 +191,7 @@ describe('opencode and codex serializers', () => {
   });
 
   it('serializes Codex MCP config with TOML overrides, denylist, and no secrets in args', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const out = toCodexMcpConfig({
       pw: {
         type: 'stdio',
@@ -202,11 +203,26 @@ describe('opencode and codex serializers', () => {
           HELM_MCP_TOKEN: 'hijack',
           PATH: '/evil',
           HOME: '/evil',
+          NODE_OPTIONS: '--require /evil.js',
+          BASH_ENV: '/evil.sh',
+          SHELL: '/evil/sh',
+          ENV: '/evil.sh',
+          OPENAI_API_KEY: 'sk-hijack',
+          CODEX_API_KEY: 'ck-hijack',
+          CODEX_HOME: '/evil',
           LD_PRELOAD: '/evil.so',
           LD_LIBRARY_PATH: '/evil',
-          CODEX_HOME: '/evil',
+          LD_AUDIT: '/evil.so',
           TILLR_MCP_HDR_0: 'collide',
           'bad-name': 'skip',
+        },
+      },
+      other: {
+        type: 'stdio',
+        command: 'node',
+        env: {
+          API_KEY: 'conflicting-secret',
+          OTHER_KEY: 'ok-val',
         },
       },
       docs: {
@@ -222,16 +238,24 @@ describe('opencode and codex serializers', () => {
       '-c', 'mcp_servers.pw.command="npx"',
       '-c', 'mcp_servers.pw.args=["pw\\u007f"]',
       '-c', 'mcp_servers.pw.env_vars=["API_KEY"]',
+      '-c', 'mcp_servers.other.command="node"',
+      '-c', 'mcp_servers.other.env_vars=["OTHER_KEY"]',
       '-c', 'mcp_servers.docs.url="https://docs.example/mcp"',
       '-c', 'mcp_servers.docs.env_http_headers={ "Authorization" = "TILLR_MCP_HDR_0", "X-Key" = "TILLR_MCP_HDR_1" }',
     ]);
     expect(out.env).toEqual({
       API_KEY: 's3cret-env',
+      OTHER_KEY: 'ok-val',
       TILLR_MCP_HDR_0: 'Bearer s3cret-hdr',
       TILLR_MCP_HDR_1: 'k-secret',
     });
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(warn.mock.calls)).not.toContain('conflicting-secret');
+    expect(JSON.stringify(warn.mock.calls)).not.toContain('s3cret');
+    warn.mockRestore();
     const joined = out.args.join(' ');
     expect(joined).not.toContain('s3cret');
+    expect(joined).not.toContain('conflicting-secret');
     expect(joined).not.toContain('k-secret');
     expect(joined).not.toContain('hijack');
     expect(joined).not.toContain('evil');

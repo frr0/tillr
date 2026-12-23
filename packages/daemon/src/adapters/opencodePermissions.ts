@@ -247,7 +247,7 @@ async function listServerNames(
   signal?: AbortSignal,
   env?: Record<string, string | undefined>,
   server?: string,
-  helmEnabled?: boolean,
+  waitForTillr?: boolean,
 ): Promise<string[]> {
   const list = async () => {
     const res = await opencodeApi(
@@ -265,7 +265,7 @@ async function listServerNames(
     return data.map((s: any) => s?.name).filter((n: unknown): n is string => typeof n === 'string');
   };
 
-  if (!server || !helmEnabled) return list();
+  if (!server || !waitForTillr) return list();
   const deadline = Date.now() + MCP_READY_TIMEOUT_MS;
   while (true) {
     const names = await list();

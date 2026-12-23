@@ -43,14 +43,18 @@ function urlHasPlaceholder(raw: string): boolean {
 const BAD_TEXT_RE = /[\r\n\0]/;
 const ENV_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const CODEX_ENV_DENYLIST = new Set([
-  'TILLR_MCP_TOKEN',
-  'HELM_MCP_TOKEN',
   'PATH',
   'HOME',
-  'LD_PRELOAD',
-  'LD_LIBRARY_PATH',
-  'CODEX_HOME',
+  'NODE_OPTIONS',
+  'BASH_ENV',
+  'SHELL',
+  'ENV',
 ]);
+const CODEX_ENV_DENY_PREFIXES = ['OPENAI_', 'CODEX_', 'LD_', 'TILLR_MCP_', 'HELM_MCP_'];
+
+function isDeniedCodexEnv(name: string): boolean {
+  return CODEX_ENV_DENYLIST.has(name) || CODEX_ENV_DENY_PREFIXES.some((prefix) => name.startsWith(prefix));
+}
 
 /** Valid TOML 1.0 basic string (JSON.stringify leaves DEL U+007F unescaped). */
 function tomlString(value: string): string {
@@ -160,12 +164,11 @@ export function toCodexMcpConfig(servers: ManagedMcpServers): {
       if (server.env && Object.keys(server.env).length > 0) {
         const keys: string[] = [];
         for (const [name, value] of Object.entries(server.env)) {
-          if (
-            !ENV_NAME_RE.test(name) ||
-            CODEX_ENV_DENYLIST.has(name) ||
-            name.startsWith('TILLR_MCP_HDR_') ||
-            BAD_TEXT_RE.test(value)
-          ) {
+          if (!ENV_NAME_RE.test(name) || isDeniedCodexEnv(name) || BAD_TEXT_RE.test(value)) {
+            continue;
+          }
+          if (name in env && env[name] !== value) {
+            console.warn(`[tillr] Skipping conflicting MCP env var "${name}" for Codex server "${id}"`);
             continue;
           }
           env[name] = value;
