@@ -2515,7 +2515,11 @@ impl HelmApp {
             h.abort();
         }
         self.go_home();
-        while self.stream_rx.try_recv().is_ok() {}
+        // Fresh channels act as the connection generation: tasks of the old client still
+        // hold the old senders, whose receivers are dropped here, so their late responses
+        // and stream signals are discarded instead of touching the new connection's state.
+        (self.action_tx, self.action_rx) = mpsc::unbounded_channel();
+        (self.stream_tx, self.stream_rx) = mpsc::unbounded_channel();
         self.client = client;
         self.projects.clear();
         self.conversations.clear();
@@ -9532,6 +9536,25 @@ mod tests {
             local_base_url: None,
             local_model: None,
         }
+    }
+
+    #[tokio::test]
+    async fn swap_client_discards_responses_of_the_old_connection() {
+        let mut app = quick_reply_app();
+        let old_tx = app.action_tx.clone();
+        let cfg = crate::config::AppConfig {
+            base_url: "http://127.0.0.1:1".into(),
+            auth_token: "t".into(),
+            projects_root: None,
+        };
+        app.swap_client(&cfg, crate::connection::ClientSettings::default());
+        assert!(old_tx.send(AppAction::ProjectsLoaded(Ok(vec![]))).is_err());
+        assert!(old_tx.is_closed());
+        app.poll_channels();
+        assert!(app.projects.is_empty());
+        assert_eq!(app.client.base_url(), "http://127.0.0.1:1");
+        // The new connection's own channel still works.
+        assert!(!app.action_tx.is_closed());
     }
 
     #[tokio::test]
