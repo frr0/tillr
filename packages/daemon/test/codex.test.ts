@@ -48,7 +48,7 @@ if (prompt === 'AUTH_FAIL') {
   out({ type: 'item.completed', item: { id: 'fc1', type: 'file_change', changes: [{ path: 'src/a.ts', kind: 'update' }], status: 'completed' } });
   out({ type: 'item.updated', item: { id: 'm1', type: 'agent_message', text: 'Hello ' } });
   out({ type: 'item.completed', item: { id: 'm1', type: 'agent_message', text: 'Hello world' } });
-  out({ type: 'item.completed', item: { id: 'm2', type: 'agent_message', text: JSON.stringify({ argv, prompt, apiKey: process.env.OPENAI_API_KEY ?? null, helmToken: process.env.TILLR_MCP_TOKEN ?? null }) } });
+  out({ type: 'item.completed', item: { id: 'm2', type: 'agent_message', text: JSON.stringify({ argv, prompt, apiKey: process.env.OPENAI_API_KEY ?? null, helmToken: process.env.TILLR_MCP_TOKEN ?? null, managedKey: process.env.MANAGED_KEY ?? null, hdr0: process.env.TILLR_MCP_HDR_0 ?? null }) } });
   out({ type: 'turn.completed', usage: { input_tokens: 1000, cached_input_tokens: 500, output_tokens: 50 } });
 }
 `;
@@ -66,6 +66,8 @@ function start(
     conversationId?: string;
     permissionMode?: 'auto' | 'bypassPermissions' | 'plan';
     helmMcp?: { sessionId: string; url: string; token: string };
+    managedMcp?: Record<string, import('@tillr/shared').ManagedMcpServer>;
+    safeMode?: boolean;
   } = {},
   getEnv?: () => Record<string, string | undefined>,
 ) {
@@ -165,6 +167,43 @@ describe('CodexAdapter', () => {
     expect(resumedPayload.argv.slice(0, 3)).toEqual(['exec', 'resume', '--json']);
     expect(resumedPayload.argv).toContain(configArgs[1]);
     expect(resumedPayload.argv).not.toContain(helmMcp.token);
+  });
+
+  it('injects managed MCPs before helm MCP with secrets only in env and respects safeMode', async () => {
+    const helmMcp = { sessionId: 's1', url: 'http://127.0.0.1:4123/mcp', token: 'real-helm-token' };
+    const managedMcp = {
+      pw: { type: 'stdio' as const, command: 'npx', args: ['pw'], env: { MANAGED_KEY: 's3cret-env', TILLR_MCP_TOKEN: 'hijack' } },
+      docs: { type: 'http' as const, url: 'https://docs.example/mcp', headers: { Authorization: 'Bearer s3cret-hdr' } },
+    };
+    const adapter = new CodexAdapter();
+    const args = adapter.buildArgs({ cwd: '/work', helmMcp, managedMcp });
+    const joined = args.join(' ');
+    expect(joined).not.toContain('s3cret');
+    expect(joined).not.toContain('hijack');
+    const pwIdx = args.indexOf('mcp_servers.pw.command="npx"');
+    const helmIdx = args.indexOf(`mcp_servers.tillr.url=${JSON.stringify(helmMcp.url)}`);
+    expect(pwIdx).toBeGreaterThan(-1);
+    expect(helmIdx).toBeGreaterThan(pwIdx);
+    expect(args).toContain('mcp_servers.docs.env_http_headers={ "Authorization" = "TILLR_MCP_HDR_0" }');
+
+    const safeArgs = adapter.buildArgs({ cwd: '/work', helmMcp, managedMcp, safeMode: true });
+    expect(safeArgs.join(' ')).not.toContain('mcp_servers.pw');
+    expect(safeArgs.join(' ')).not.toContain('mcp_servers.docs');
+
+    const running = start({ helmMcp, managedMcp });
+    const evs = await running.turn('hi');
+    const payload = JSON.parse((evs.filter((e) => e.type === 'text_delta').pop() as { text: string }).text.trim());
+    expect(payload.argv.join(' ')).not.toContain('s3cret');
+    expect(payload.managedKey).toBe('s3cret-env');
+    expect(payload.hdr0).toBe('Bearer s3cret-hdr');
+    expect(payload.helmToken).toBe('real-helm-token');
+
+    const safe = start({ helmMcp, managedMcp, safeMode: true });
+    const safeEvs = await safe.turn('hi');
+    const safePayload = JSON.parse((safeEvs.filter((e) => e.type === 'text_delta').pop() as { text: string }).text.trim());
+    expect(safePayload.managedKey).toBeNull();
+    expect(safePayload.hdr0).toBeNull();
+    expect(safePayload.argv.join(' ')).not.toContain('mcp_servers.pw');
   });
 
   it('leaves Codex args and environment unchanged when helm MCP is unset', async () => {

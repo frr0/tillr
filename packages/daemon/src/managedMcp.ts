@@ -41,6 +41,144 @@ function urlHasPlaceholder(raw: string): boolean {
   }
 }
 const BAD_TEXT_RE = /[\r\n\0]/;
+const ENV_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
+const CODEX_ENV_DENYLIST = new Set([
+  'TILLR_MCP_TOKEN',
+  'HELM_MCP_TOKEN',
+  'PATH',
+  'HOME',
+  'LD_PRELOAD',
+  'LD_LIBRARY_PATH',
+  'CODEX_HOME',
+]);
+
+/** Valid TOML 1.0 basic string (JSON.stringify leaves DEL U+007F unescaped). */
+function tomlString(value: string): string {
+  return JSON.stringify(value).replace(/\x7f/g, '\\u007f');
+}
+
+function tomlStringArray(values: string[]): string {
+  return `[${values.map(tomlString).join(',')}]`;
+}
+
+function isInjectableId(id: string): boolean {
+  return ID_RE.test(id) && !RESERVED_IDS.has(id);
+}
+
+/**
+ * OpenCode `mcp` config fragment plus synthetic env vars referenced via `{env:TILLR_MCP_VAR_<n>}`,
+ * so secrets never appear verbatim in `OPENCODE_CONFIG_CONTENT`.
+ */
+export function toOpencodeMcpConfig(servers: ManagedMcpServers): {
+  mcp: Record<string, unknown>;
+  env: Record<string, string>;
+} {
+  const mcp: Record<string, unknown> = {};
+  const env: Record<string, string> = {};
+  let idx = 0;
+  const stash = (value: string): string => {
+    const key = `TILLR_MCP_VAR_${idx++}`;
+    env[key] = value;
+    return `{env:${key}}`;
+  };
+  for (const [id, server] of Object.entries(servers)) {
+    if (!isInjectableId(id)) continue;
+    if (server.type === 'http') {
+      let headers: Record<string, string> | undefined;
+      if (server.headers && Object.keys(server.headers).length > 0) {
+        headers = {};
+        for (const [name, value] of Object.entries(server.headers)) {
+          if (!name || BAD_TEXT_RE.test(name) || BAD_TEXT_RE.test(value)) continue;
+          headers[name] = stash(value);
+        }
+        if (Object.keys(headers).length === 0) headers = undefined;
+      }
+      mcp[id] = {
+        type: 'remote',
+        url: server.url,
+        enabled: true,
+        ...(headers ? { headers } : {}),
+      };
+    } else {
+      let environment: Record<string, string> | undefined;
+      if (server.env && Object.keys(server.env).length > 0) {
+        environment = {};
+        for (const [name, value] of Object.entries(server.env)) {
+          if (!name || BAD_TEXT_RE.test(name) || BAD_TEXT_RE.test(value)) continue;
+          environment[name] = stash(value);
+        }
+        if (Object.keys(environment).length === 0) environment = undefined;
+      }
+      mcp[id] = {
+        type: 'local',
+        command: [server.command, ...(server.args ?? [])],
+        enabled: true,
+        ...(environment ? { environment } : {}),
+      };
+    }
+  }
+  return { mcp, env };
+}
+
+/**
+ * Codex `-c` CLI override args plus child-process env vars. Secret values are never placed in argv:
+ * stdio env vars are forwarded by name via `env_vars`, and HTTP headers via synthetic `env_http_headers`.
+ */
+export function toCodexMcpConfig(servers: ManagedMcpServers): {
+  args: string[];
+  env: Record<string, string>;
+} {
+  const args: string[] = [];
+  const env: Record<string, string> = {};
+  let hdrIdx = 0;
+  const allocHeaderKey = (value: string): string => {
+    let key = `TILLR_MCP_HDR_${hdrIdx++}`;
+    while (key in env) key = `TILLR_MCP_HDR_${hdrIdx++}`;
+    env[key] = value;
+    return key;
+  };
+  for (const [id, server] of Object.entries(servers)) {
+    if (!isInjectableId(id)) continue;
+    if (server.type === 'http') {
+      args.push('-c', `mcp_servers.${id}.url=${tomlString(server.url)}`);
+      if (server.headers && Object.keys(server.headers).length > 0) {
+        const pairs: string[] = [];
+        for (const [name, value] of Object.entries(server.headers)) {
+          if (!name || BAD_TEXT_RE.test(name) || BAD_TEXT_RE.test(value)) continue;
+          const envKey = allocHeaderKey(value);
+          pairs.push(`${tomlString(name)} = ${tomlString(envKey)}`);
+        }
+        if (pairs.length > 0) {
+          args.push('-c', `mcp_servers.${id}.env_http_headers={ ${pairs.join(', ')} }`);
+        }
+      }
+    } else {
+      args.push('-c', `mcp_servers.${id}.command=${tomlString(server.command)}`);
+      if (server.args && server.args.length > 0) {
+        args.push('-c', `mcp_servers.${id}.args=${tomlStringArray(server.args)}`);
+      }
+      if (server.env && Object.keys(server.env).length > 0) {
+        const keys: string[] = [];
+        for (const [name, value] of Object.entries(server.env)) {
+          if (
+            !ENV_NAME_RE.test(name) ||
+            CODEX_ENV_DENYLIST.has(name) ||
+            name.startsWith('TILLR_MCP_HDR_') ||
+            BAD_TEXT_RE.test(value)
+          ) {
+            continue;
+          }
+          env[name] = value;
+          keys.push(name);
+        }
+        if (keys.length > 0) {
+          args.push('-c', `mcp_servers.${id}.env_vars=${tomlStringArray(keys)}`);
+        }
+      }
+    }
+  }
+  return { args, env };
+}
 
 /** Effective set for an engine, optionally filtered by the per-chat `enabledMcps` selection. */
 export function resolveManagedMcp(

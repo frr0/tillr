@@ -679,6 +679,6 @@ export interface ManagedMcpConfig {
 }
 
 /** Engines with a per-session MCP injection path. */
-export const MANAGED_MCP_ENGINES: readonly AgentType[] = ['claude', 'agy'];
+export const MANAGED_MCP_ENGINES: readonly AgentType[] = ['claude', 'agy', 'opencode', 'codex'];
 /** Placeholder returned in place of secret values by `GET /api/mcp/servers`. */
 export const MANAGED_MCP_REDACTED = '********';

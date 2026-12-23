@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import type { ImageAttachment, StreamEventPayload } from '@tillr/shared';
 import { tillrEnv } from '../legacy.js';
+import { toCodexMcpConfig } from '../managedMcp.js';
 import { NdjsonLineSplitter } from './ndjsonLineSplitter.js';
 import type { AgentAdapter, AgentProcess, SpawnOptions } from './types.js';
 
@@ -96,6 +97,8 @@ export class CodexAdapter implements AgentAdapter {
     if (sandbox === 'workspace-write') {
       permissionConfigArgs.push('-c', 'sandbox_workspace_write.network_access=false');
     }
+    const managedConfigArgs =
+      !opts.safeMode && opts.managedMcp ? toCodexMcpConfig(opts.managedMcp).args : [];
     const helmConfigArgs = opts.helmMcp
       ? [
           '-c',
@@ -106,16 +109,17 @@ export class CodexAdapter implements AgentAdapter {
           `mcp_servers.tillr.default_tools_approval_mode=${JSON.stringify('approve')}`,
         ]
       : [];
+    const mcpConfigArgs = [...managedConfigArgs, ...helmConfigArgs];
     if (opts.conversationId) {
       const args = ['exec', 'resume', '--json', '--skip-git-repo-check'];
       if (opts.model) args.push('-m', opts.model);
       args.push('-c', `sandbox_mode=${JSON.stringify(sandbox)}`, ...permissionConfigArgs);
-      args.push(...imgFlags, ...helmConfigArgs, '--', opts.conversationId);
+      args.push(...imgFlags, ...mcpConfigArgs, '--', opts.conversationId);
       return args;
     }
     const args = ['exec', '--json', '--skip-git-repo-check', '--color', 'never'];
     if (opts.model) args.push('-m', opts.model);
-    args.push('-C', opts.cwd, '-s', sandbox, ...permissionConfigArgs, ...imgFlags, ...helmConfigArgs, '--');
+    args.push('-C', opts.cwd, '-s', sandbox, ...permissionConfigArgs, ...imgFlags, ...mcpConfigArgs, '--');
     return args;
   }
 
@@ -447,10 +451,17 @@ export function spawnCodexProcess(
       }
       const args = buildArgs({ ...opts, conversationId: sessionId }, imagePaths);
       args.push('-');
+      const managedEnv =
+        !opts.safeMode && opts.managedMcp ? toCodexMcpConfig(opts.managedMcp).env : undefined;
+      const env: Record<string, string | undefined> = {
+        ...getEnv(),
+        ...(managedEnv ?? {}),
+        ...(opts.helmMcp ? { TILLR_MCP_TOKEN: opts.helmMcp.token } : {}),
+      };
       child = spawn(binary, args, {
         cwd: opts.cwd,
         stdio: ['pipe', 'pipe', 'pipe'],
-        env: opts.helmMcp ? { ...getEnv(), TILLR_MCP_TOKEN: opts.helmMcp.token } : getEnv(),
+        env,
       });
     } catch (err) {
       return finish(null, null, err as Error);

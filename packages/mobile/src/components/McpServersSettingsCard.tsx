@@ -472,7 +472,7 @@ export function McpServersSettingsCard({ config, onCountChange }: McpServersSett
             />
           </label>
           <p className="mt-1.5 text-[11px] text-zinc-500">
-            Claude Code only; Antigravity and delegated sessions still ask.
+            Claude Code only; Antigravity, OpenCode, Codex, and delegated sessions still ask.
           </p>
         </div>
 
@@ -541,7 +541,7 @@ export function McpServersSettingsCard({ config, onCountChange }: McpServersSett
   return (
     <div className="space-y-4">
       <p className="text-xs text-zinc-400">
-        tillr-managed servers replace each engine&apos;s own MCP config when present.
+        tillr-managed servers are injected per session (replaces Claude Code&apos;s config; merges on other engines).
       </p>
 
       {loading && <p className="text-xs text-zinc-500">Loading…</p>}
@@ -600,12 +600,6 @@ export function McpServersSettingsCard({ config, onCountChange }: McpServersSett
             </section>
           );
         })}
-
-      {cfg && (
-        <p className="text-[11px] text-amber-300/80">
-          ⚠ Codex / OpenCode: not supported yet, they keep using their own config.
-        </p>
-      )}
 
       {cfg && (
         <button

@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import type { ImageAttachment, StreamEventPayload } from '@tillr/shared';
 import { tillrEnv } from '../legacy.js';
+import { toOpencodeMcpConfig } from '../managedMcp.js';
 import { NdjsonLineSplitter } from './ndjsonLineSplitter.js';
 import { prepareOpencodeSession, wantsRestrictions } from './opencodePermissions.js';
 import type { AgentAdapter, AgentProcess, SpawnOptions } from './types.js';
@@ -24,9 +25,10 @@ type Json = Record<string, any>;
 
 const OPENCODE_SERVER_START_TIMEOUT_MS = 20_000;
 
-function withHelmMcpConfig(
+function withOpencodeMcpConfig(
   baseEnv: Record<string, string | undefined>,
-  helmMcp: NonNullable<SpawnOptions['helmMcp']>,
+  helmMcp?: SpawnOptions['helmMcp'],
+  managedMcp?: Record<string, unknown>,
 ): string {
   let config: Json = {};
   try {
@@ -35,14 +37,21 @@ function withHelmMcpConfig(
   } catch {
     // Replace invalid user-provided config with the required tillr MCP config.
   }
-  const mcp = config.mcp && typeof config.mcp === 'object' && !Array.isArray(config.mcp) ? config.mcp : {};
-  // A daemon-written entry from before the rename would duplicate the server under its old name.
-  if (JSON.stringify(mcp.helm ?? '').includes('HELM_MCP_TOKEN')) delete mcp.helm;
-  mcp.tillr = {
-    type: 'remote',
-    url: helmMcp.url,
-    headers: { Authorization: 'Bearer {env:TILLR_MCP_TOKEN}' },
-  };
+  const mcp = config.mcp && typeof config.mcp === 'object' && !Array.isArray(config.mcp) ? { ...config.mcp } : {};
+  if (managedMcp) {
+    for (const [id, entry] of Object.entries(managedMcp)) {
+      mcp[id] = entry;
+    }
+  }
+  if (helmMcp) {
+    // A daemon-written entry from before the rename would duplicate the server under its old name.
+    if (JSON.stringify(mcp.helm ?? '').includes('HELM_MCP_TOKEN')) delete mcp.helm;
+    mcp.tillr = {
+      type: 'remote',
+      url: helmMcp.url,
+      headers: { Authorization: 'Bearer {env:TILLR_MCP_TOKEN}' },
+    };
+  }
   config.mcp = mcp;
   return JSON.stringify(config);
 }
@@ -53,8 +62,11 @@ function clientEnvForServer(
 ): Record<string, string | undefined> {
   const env: Record<string, string | undefined> = { ...baseEnv, OPENCODE_PASSWORD: password };
   delete env.OPENCODE_CONFIG_CONTENT;
-  delete env.TILLR_MCP_TOKEN;
-  delete env.HELM_MCP_TOKEN;
+  for (const key of Object.keys(env)) {
+    if (key.startsWith('TILLR_MCP_') || key.startsWith('HELM_MCP_')) {
+      delete env[key];
+    }
+  }
   return env;
 }
 
@@ -188,7 +200,11 @@ export function spawnOpencodeProcess(
   let serveStartup: Promise<string | undefined> | null = null;
   // After dedicated startup or lifetime failure, latch shared fallback instead of restarting with stale rules.
   let sharedFallback = false;
-  const servePassword = opts.helmMcp ? randomBytes(32).toString('hex') : undefined;
+  const managedOpencode =
+    !opts.safeMode && opts.managedMcp ? toOpencodeMcpConfig(opts.managedMcp) : undefined;
+  const hasManagedMcp = Boolean(managedOpencode && Object.keys(managedOpencode.mcp).length > 0);
+  const needsDedicatedServer = Boolean(opts.helmMcp || hasManagedMcp);
+  const servePassword = needsDedicatedServer ? randomBytes(32).toString('hex') : undefined;
 
   const stopServe = () => {
     const proc = serveChild;
@@ -206,7 +222,7 @@ export function spawnOpencodeProcess(
     baseEnv: Record<string, string | undefined>,
     signal?: AbortSignal,
   ): Promise<string | undefined> => {
-    if (!opts.helmMcp || !servePassword || sharedFallback) return undefined;
+    if (!needsDedicatedServer || !servePassword || sharedFallback) return undefined;
     if (serveChild && (serveChild.exitCode !== null || serveChild.signalCode !== null)) {
       serveChild = null;
       serveUrl = null;
@@ -219,11 +235,12 @@ export function spawnOpencodeProcess(
     const startup = (async (): Promise<string | undefined> => {
       let proc: ChildProcess;
       try {
-        const serverEnv = {
+        const serverEnv: Record<string, string | undefined> = {
           ...baseEnv,
-          TILLR_MCP_TOKEN: opts.helmMcp!.token,
+          ...(managedOpencode?.env ?? {}),
+          ...(opts.helmMcp ? { TILLR_MCP_TOKEN: opts.helmMcp.token } : {}),
           OPENCODE_PASSWORD: servePassword,
-          OPENCODE_CONFIG_CONTENT: withHelmMcpConfig(baseEnv, opts.helmMcp!),
+          OPENCODE_CONFIG_CONTENT: withOpencodeMcpConfig(baseEnv, opts.helmMcp, managedOpencode?.mcp),
         };
         proc = spawn(binary, ['serve', '--hostname', '127.0.0.1', '--port', '0'], {
           cwd: opts.cwd,
@@ -233,7 +250,7 @@ export function spawnOpencodeProcess(
       } catch (err) {
         if (!signal?.aborted && !killed) {
           sharedFallback = true;
-          console.warn('Could not start the OpenCode tillr MCP server:', err);
+          console.warn('Could not start the dedicated OpenCode MCP server:', err);
         }
         return undefined;
       }
@@ -456,7 +473,7 @@ export function spawnOpencodeProcess(
             }
             rulesApplied = true;
           } catch (err) {
-            if ((restricted || server !== undefined) && !cancelled && !killed) {
+            if ((restricted || (server !== undefined && opts.helmMcp)) && !cancelled && !killed) {
               emitError(`Could not apply the skills/MCP/permission options: ${(err as Error).message}`);
               return finish(null, null);
             }
