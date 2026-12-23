@@ -50,6 +50,7 @@ fn main() -> Result<()> {
     let local_url = daemon_launcher::ensure_local_daemon(
         args.url.is_some(),
         args.no_autostart,
+        args.config.is_some(),
         effective_config_path(&args).as_deref(),
     )?;
     let mut cfg = load_config(&args)?;
@@ -68,8 +69,12 @@ fn main() -> Result<()> {
         .build()?;
     let rt_handle = rt.handle().clone();
     let version_warning = rt
-        .block_on(client.health())
+        .block_on(tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            client.health(),
+        ))
         .ok()
+        .and_then(Result::ok)
         .and_then(|h| daemon_launcher::version_warning(env!("CARGO_PKG_VERSION"), &h.version));
     if let Some(w) = &version_warning {
         eprintln!("warning: {w}");

@@ -39,9 +39,11 @@ pub fn local_target_port(url_given: bool, config_path: Option<&Path>) -> Option<
     if url_given {
         return None;
     }
-    let env_port = std::env::var("HELM_PORT")
-        .ok()
-        .and_then(|p| p.trim().parse::<u16>().ok());
+    let env_port = ["HELM_PORT", "SHELLGUI_PORT"].iter().find_map(|k| {
+        std::env::var(k)
+            .ok()
+            .and_then(|p| p.trim().parse::<u16>().ok())
+    });
     local_target_port_from(config_path, env_port)
 }
 
@@ -219,15 +221,39 @@ fn ensure_port_up(
     }
 }
 
-fn spawn_daemon(bin: &Path, log: &Path) -> Result<Option<Child>> {
-    if let Some(dir) = log.parent() {
-        fs::create_dir_all(dir).with_context(|| format!("Failed to create {}", dir.display()))?;
+fn create_private_dir(dir: &Path) -> Result<()> {
+    let mut b = fs::DirBuilder::new();
+    b.recursive(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        b.mode(0o700);
     }
-    let out = OpenOptions::new()
-        .create(true)
-        .append(true)
+    b.create(dir)
+        .with_context(|| format!("Failed to create {}", dir.display()))
+}
+
+fn spawn_daemon(bin: &Path, log: &Path) -> Result<Option<Child>> {
+    // The daemon prints the pairing URI (with the token) to stdout: keep the log private.
+    if let Some(dir) = log.parent() {
+        create_private_dir(dir)?;
+    }
+    let mut opts = OpenOptions::new();
+    opts.create(true).append(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let out = opts
         .open(log)
         .with_context(|| format!("Failed to open {}", log.display()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        out.set_permissions(fs::Permissions::from_mode(0o600))
+            .with_context(|| format!("Failed to chmod {}", log.display()))?;
+    }
     let err = out.try_clone()?;
     let mut cmd = Command::new(bin);
     cmd.args(["serve", "--local-only"])
@@ -261,12 +287,14 @@ fn wait_for_file(path: &Path, timeout: Duration) {
 
 /// Starts a local daemon if the target is local and nothing listens yet.
 /// Returns the loopback base URL to use when the target is local, `None` otherwise.
+/// An explicit `--config` disables auto-start: the daemon always uses `~/.config/helm/config.json`.
 pub fn ensure_local_daemon(
     url_given: bool,
     no_autostart: bool,
+    config_explicit: bool,
     config_path: Option<&Path>,
 ) -> Result<Option<String>> {
-    if no_autostart {
+    if no_autostart || config_explicit {
         return Ok(None);
     }
     let Some(port) = local_target_port(url_given, config_path) else {
@@ -275,6 +303,9 @@ pub fn ensure_local_daemon(
     if is_listening(port) {
         return Ok(Some(local_base_url(port)));
     }
+    // Only wait for the config the daemon creates when none (new or legacy) exists yet;
+    // a legacy-only config is migrated by the daemon and still loads meanwhile.
+    let wait_for_config = config_path.is_none_or(|p| !p.exists());
     let log = log_path().ok_or_else(|| anyhow!("Cannot determine the home directory"))?;
     let lock = lock_path().ok_or_else(|| anyhow!("Cannot determine the home directory"))?;
     let result = ensure_port_up(port, &lock, LOCK_TIMEOUT, STARTUP_TIMEOUT, || {
@@ -288,8 +319,8 @@ pub fn ensure_local_daemon(
         spawn_daemon(&bin, &log)
     });
     result.with_context(|| format!("Failed to auto-start helm-daemon (log: {})", log.display()))?;
-    if let Some(cfg) = config_path {
-        wait_for_file(cfg, CONFIG_WAIT);
+    if wait_for_config && let Some(dir) = helm_config_dir() {
+        wait_for_file(&dir.join("config.json"), CONFIG_WAIT);
     }
     Ok(Some(local_base_url(port)))
 }
@@ -433,6 +464,83 @@ mod tests {
         )
         .unwrap();
         assert_eq!(spawned, 1);
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn early_exit_is_reported() {
+        let d = tmp("early");
+        #[cfg(unix)]
+        let child = Command::new("true").spawn().unwrap();
+        #[cfg(windows)]
+        let child = Command::new("cmd").args(["/C", "exit 0"]).spawn().unwrap();
+        let err = ensure_port_up(
+            free_port(),
+            &d.join("daemon.lock"),
+            Duration::from_secs(1),
+            Duration::from_secs(5),
+            || Ok(Some(child)),
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("exited early"));
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn concurrent_callers_spawn_once() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let d = tmp("concurrent");
+        let lock = d.join("daemon.lock");
+        let port = free_port();
+        let spawns = Arc::new(AtomicUsize::new(0));
+        let handles: Vec<_> = (0..2)
+            .map(|_| {
+                let (lock, spawns) = (lock.clone(), spawns.clone());
+                std::thread::spawn(move || {
+                    ensure_port_up(
+                        port,
+                        &lock,
+                        Duration::from_secs(5),
+                        Duration::from_secs(5),
+                        || {
+                            spawns.fetch_add(1, Ordering::SeqCst);
+                            let l = TcpListener::bind(("127.0.0.1", port)).unwrap();
+                            std::thread::spawn(move || {
+                                std::thread::sleep(Duration::from_secs(3));
+                                drop(l);
+                            });
+                            Ok(None)
+                        },
+                    )
+                })
+            })
+            .collect();
+        for h in handles {
+            h.join().unwrap().unwrap();
+        }
+        assert_eq!(spawns.load(Ordering::SeqCst), 1);
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn log_is_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = tmp("log");
+        let log = d.join("state").join("daemon.log");
+        let missing = d.join("nope-helm-daemon");
+        // Pre-existing permissive log gets tightened even if the spawn fails.
+        fs::create_dir_all(log.parent().unwrap()).unwrap();
+        fs::write(&log, "x").unwrap();
+        fs::set_permissions(&log, fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(spawn_daemon(&missing, &log).is_err());
+        let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&log), 0o600);
+        let fresh = d.join("new").join("daemon.log");
+        assert!(spawn_daemon(&missing, &fresh).is_err());
+        assert_eq!(mode(&fresh), 0o600);
+        assert_eq!(mode(fresh.parent().unwrap()), 0o700);
         let _ = fs::remove_dir_all(&d);
     }
 
