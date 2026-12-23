@@ -142,6 +142,7 @@ function main(argv) {
 function lockVersions() {
   const lock = JSON.parse(read('package-lock.json'));
   const out = [];
+  if (lock.version !== undefined) out.push({ key: '(top-level)', version: lock.version });
   for (const k of lockKeys(packageJsons)) {
     const entry = lock.packages?.[k];
     if (!entry) continue;
@@ -154,6 +155,7 @@ function lockVersions() {
 
 function syncPackageLock(version) {
   const lock = JSON.parse(read('package-lock.json'));
+  if (lock.version !== undefined) lock.version = version;
   for (const k of lockKeys(packageJsons)) {
     if (lock.packages?.[k]) lock.packages[k].version = version;
     const deps = lock.packages?.[k]?.dependencies;

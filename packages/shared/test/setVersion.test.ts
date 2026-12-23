@@ -63,6 +63,7 @@ describe('scripts/set-version.mjs', () => {
     expect(read(root, 'desktop/Cargo.lock')).toMatch(/name = "helm"\nversion = "1.2.3"/);
     expect(read(root, 'tui/Cargo.toml')).toMatch(/\nversion = "1.2.3"/);
     const lock = JSON.parse(read(root, 'package-lock.json'));
+    expect(lock.version).toBe('1.2.3');
     expect(lock.packages[''].version).toBe('1.2.3');
     expect(lock.packages['packages/daemon'].dependencies['@helm/shared']).toBe('1.2.3');
     expect(JSON.parse(read(root, 'packages/daemon/package.json')).dependencies['@helm/shared']).toBe('1.2.3');
