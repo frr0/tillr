@@ -49,11 +49,20 @@ fn read_mac_text() -> Result<ClipboardContent> {
     let out = Command::new("pbpaste")
         .output()
         .map_err(|e| anyhow!("pbpaste unavailable: {e}"))?;
+    if !out.status.success() {
+        return Err(anyhow!("pbpaste failed ({})", out.status));
+    }
     let text = String::from_utf8_lossy(&out.stdout).to_string();
-    if out.status.success() && !text.is_empty() {
-        Ok(ClipboardContent::Text(text))
-    } else {
+    if let Some((attachment, bytes_len)) = try_load_image_from_text(&text) {
+        return Ok(ClipboardContent::Image {
+            attachment,
+            bytes_len,
+        });
+    }
+    if text.is_empty() {
         Err(anyhow!("Clipboard is empty"))
+    } else {
+        Ok(ClipboardContent::Text(text))
     }
 }
 

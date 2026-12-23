@@ -204,6 +204,9 @@ fn process_cwd(pid: u32) -> Option<String> {
             .arg(pid.to_string())
             .output()
             .ok()?;
+        if !out.status.success() {
+            return None;
+        }
         parse_lsof_cwd(&String::from_utf8_lossy(&out.stdout))
     }
 }
@@ -1045,5 +1048,6 @@ mod lsof_tests {
             Some("/Users/me/proj dir")
         );
         assert_eq!(parse_lsof_cwd("p123\n"), None);
+        assert_eq!(parse_lsof_cwd("p123\nn\n"), None);
     }
 }
