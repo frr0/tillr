@@ -16,6 +16,10 @@ pub struct CliArgs {
     #[arg(long, env = "HELM_URL")]
     pub url: Option<String>,
 
+    /// Do not auto-start a local helm-daemon when none is running
+    #[arg(long, env = "HELM_NO_AUTOSTART")]
+    pub no_autostart: bool,
+
     /// Bearer auth token
     #[arg(long, env = "HELM_TOKEN")]
     pub token: Option<String>,
@@ -152,8 +156,12 @@ pub fn resolve_launch_cwd(path_arg: Option<&Path>) -> String {
         .to_string()
 }
 
+pub fn effective_config_path(args: &CliArgs) -> Option<PathBuf> {
+    args.config.clone().or_else(default_daemon_config_path)
+}
+
 pub fn load_config(args: &CliArgs) -> Result<TuiConfig> {
-    let config_path = args.config.clone().or_else(default_daemon_config_path);
+    let config_path = effective_config_path(args);
     load_config_from_path(
         args.url.as_deref(),
         args.token.as_deref(),

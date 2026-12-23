@@ -3,6 +3,7 @@ mod client;
 mod clipboard;
 mod commands;
 mod config;
+mod daemon_launcher;
 mod delegation;
 mod icons;
 mod markdown;
@@ -18,7 +19,7 @@ mod ui;
 mod vim;
 
 use crate::client::DaemonClient;
-use crate::config::{CliArgs, load_config, resolve_launch_cwd};
+use crate::config::{CliArgs, effective_config_path, load_config, resolve_launch_cwd};
 use crate::state::HelmApp;
 use anyhow::Result;
 use clap::Parser;
@@ -46,7 +47,15 @@ fn maybe_detach_from_terminal(foreground: bool) -> Result<bool> {
 
 fn main() -> Result<()> {
     let args = CliArgs::parse().with_legacy_env();
-    let cfg = load_config(&args)?;
+    let local_url = daemon_launcher::ensure_local_daemon(
+        args.url.is_some(),
+        args.no_autostart,
+        effective_config_path(&args).as_deref(),
+    )?;
+    let mut cfg = load_config(&args)?;
+    if let Some(url) = local_url {
+        cfg.base_url = url;
+    }
     if maybe_detach_from_terminal(args.foreground)? {
         return Ok(());
     }
@@ -58,6 +67,13 @@ fn main() -> Result<()> {
         .enable_all()
         .build()?;
     let rt_handle = rt.handle().clone();
+    let version_warning = rt
+        .block_on(client.health())
+        .ok()
+        .and_then(|h| daemon_launcher::version_warning(env!("CARGO_PKG_VERSION"), &h.version));
+    if let Some(w) = &version_warning {
+        eprintln!("warning: {w}");
+    }
 
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("Helm")
@@ -85,6 +101,9 @@ fn main() -> Result<()> {
                 Some(cc.egui_ctx.clone()),
             );
             app.start_background_pollers();
+            if let Some(w) = version_warning {
+                app.status_text = w;
+            }
             Ok(Box::new(app))
         }),
     )
