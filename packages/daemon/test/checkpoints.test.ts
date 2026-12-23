@@ -23,7 +23,7 @@ describe('CheckpointStore', () => {
   let store: CheckpointStore;
 
   beforeEach(async () => {
-    root = await fs.mkdtemp(path.join(os.tmpdir(), 'helm-checkpoints-'));
+    root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'helm-checkpoints-')));
     cwd = path.join(root, 'repo');
     await fs.mkdir(cwd);
     await git(cwd, 'init', '-q');

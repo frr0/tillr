@@ -30,6 +30,10 @@ describe('selectBindHosts', () => {
   });
 });
 
+// macOS only routes 127.0.0.1; other 127.x aliases are not configured, so use ::1 there.
+const EXTRA_LOOPBACK = process.platform === 'darwin' ? '::1' : '127.0.0.2';
+const EXTRA_URL_HOST = EXTRA_LOOPBACK.includes(':') ? `[${EXTRA_LOOPBACK}]` : EXTRA_LOOPBACK;
+
 describe('listenExtra', () => {
   it('forwards http requests and websocket upgrades to the primary server', async () => {
     const app = Fastify();
@@ -40,12 +44,12 @@ describe('listenExtra', () => {
     });
     await app.listen({ host: '127.0.0.1', port: 0 });
     // Same machine: use another loopback address as the "extra" host.
-    const extra = await listenExtra(app.server, '127.0.0.2', 0);
+    const extra = await listenExtra(app.server, EXTRA_LOOPBACK, 0);
     expect(extra).not.toBeNull();
     const port = (extra!.address() as AddressInfo).port;
 
     const body = await new Promise<string>((resolve, reject) => {
-      http.get({ host: '127.0.0.2', port, path: '/ping' }, (res) => {
+      http.get({ host: EXTRA_LOOPBACK, port, path: '/ping' }, (res) => {
         let d = '';
         res.on('data', (c) => (d += c));
         res.on('end', () => resolve(d));
@@ -54,7 +58,7 @@ describe('listenExtra', () => {
     expect(JSON.parse(body)).toEqual({ ok: true });
 
     const reply = await new Promise<string>((resolve, reject) => {
-      const ws = new WebSocket(`ws://127.0.0.2:${port}/ws`);
+      const ws = new WebSocket(`ws://${EXTRA_URL_HOST}:${port}/ws`);
       ws.on('open', () => ws.send('hi'));
       ws.on('message', (m) => {
         resolve(String(m));
@@ -85,13 +89,13 @@ describe('extra bind behaviour', () => {
     });
     app.get('/ws', { websocket: true }, () => {});
     await app.listen({ host: '127.0.0.1', port: 0 });
-    const extra = (await listenExtra(app.server, '127.0.0.2', 0))!;
+    const extra = (await listenExtra(app.server, EXTRA_LOOPBACK, 0))!;
     expect(extra.requestTimeout).toBe(app.server.requestTimeout);
     expect(extra.keepAliveTimeout).toBe(app.server.keepAliveTimeout);
     const port = (extra.address() as AddressInfo).port;
 
     const status = await new Promise<number>((resolve, reject) => {
-      http.get({ host: '127.0.0.2', port, path: '/x' }, (res) => {
+      http.get({ host: EXTRA_LOOPBACK, port, path: '/x' }, (res) => {
         res.resume();
         resolve(res.statusCode ?? 0);
       }).on('error', reject);
@@ -99,7 +103,7 @@ describe('extra bind behaviour', () => {
     expect(status).toBe(401);
 
     const wsStatus = await new Promise<number>((resolve) => {
-      const ws = new WebSocket(`ws://127.0.0.2:${port}/ws`);
+      const ws = new WebSocket(`ws://${EXTRA_URL_HOST}:${port}/ws`);
       ws.on('unexpected-response', (_req, res) => resolve(res.statusCode ?? 0));
       ws.on('error', () => {});
     });

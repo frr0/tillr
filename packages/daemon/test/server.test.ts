@@ -50,7 +50,7 @@ describe('daemon HTTP/WS server', () => {
   const token = 'test-secret-token-1234';
 
   beforeEach(async () => {
-    tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'helm-srv-'));
+    tmpDir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'helm-srv-')));
     await fs.mkdir(path.join(tmpDir, 'projA'));
     const adapter = new EchoAdapter();
     worktreesRoot = path.join(tmpDir, 'worktrees');

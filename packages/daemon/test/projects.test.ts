@@ -11,7 +11,7 @@ describe('projects', () => {
   let tmpDir: string;
 
   beforeEach(async () => {
-    tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'helm-proj-'));
+    tmpDir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'helm-proj-')));
     await fs.mkdir(path.join(tmpDir, 'zeta'));
     await fs.mkdir(path.join(tmpDir, 'alpha'));
     await fs.mkdir(path.join(tmpDir, '.hidden'));
