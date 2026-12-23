@@ -64,7 +64,7 @@ pub const HELM_COMMANDS: [(&str, &str, HelmCommand); 19] = [
     ),
     ("help", "Show keybindings and commands", HelmCommand::Help),
     ("cancel", "Stop the running turn", HelmCommand::Cancel),
-    ("quit", "Quit lazyhelm", HelmCommand::Quit),
+    ("quit", "Quit lazytillr", HelmCommand::Quit),
     ("system", "System and energy details", HelmCommand::System),
     (
         "quota",
@@ -298,7 +298,7 @@ pub fn filter_commands(agent: Option<AgentType>, query: &str) -> Vec<CommandGrou
     );
     if !helm.is_empty() {
         groups.push(CommandGroup {
-            title: "HELM".to_string(),
+            title: "TILLR".to_string(),
             entries: helm,
         });
     }
@@ -369,7 +369,7 @@ mod tests {
     fn empty_query_lists_helm_then_agent_group() {
         let g = filter_commands(Some(AgentType::Claude), "");
         assert_eq!(g.len(), 2);
-        assert_eq!(g[0].title, "HELM");
+        assert_eq!(g[0].title, "TILLR");
         assert_eq!(g[1].title, "CLAUDE");
         assert_eq!(g[0].entries.len(), HELM_COMMANDS.len());
         assert_eq!(g[1].entries.len(), 12);
@@ -391,7 +391,7 @@ mod tests {
     fn no_agent_means_only_helm_group() {
         let g = filter_commands(None, "");
         assert_eq!(g.len(), 1);
-        assert_eq!(g[0].title, "HELM");
+        assert_eq!(g[0].title, "TILLR");
     }
 
     #[test]

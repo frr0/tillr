@@ -20,7 +20,7 @@ describe('filterSlashCommands', () => {
   const labels = (agent: Parameters<typeof filterSlashCommands>[0], q: string, av = ALL) =>
     filterSlashCommands(agent, q, av).map((e) => e.label);
 
-  it('lists Helm commands first (no /quit) then agent commands', () => {
+  it('lists tillr commands first (no /quit) then agent commands', () => {
     const out = labels('claude', '');
     expect(out.slice(0, ALL.length)).toEqual(ALL.map((a) => `/${a}`));
     expect(out).not.toContain('/quit');
@@ -33,17 +33,17 @@ describe('filterSlashCommands', () => {
     expect(labels('claude', 'zzz')).toEqual([]);
   });
 
-  it('only offers the Helm actions available on the current screen', () => {
+  it('only offers the tillr actions available on the current screen', () => {
     expect(labels('agy', 'c', ['copy', 'chats'])).toContain('/copy');
     expect(labels('agy', 'model', ['copy'])).not.toContain('/model');
   });
 
-  it('keeps per-agent lists with send vs insert semantics and drops Helm duplicates', () => {
+  it('keeps per-agent lists with send vs insert semantics and drops tillr duplicates', () => {
     const claude = filterSlashCommands('claude', 'cost', ALL);
     expect(claude[0]).toMatchObject({ kind: 'agent', command: '/cost', mode: 'send' });
     expect(labels('agy', 'cost')).toEqual([]);
     expect(filterSlashCommands('agy', 'boost', ALL)[0]).toMatchObject({ mode: 'insert', command: '/boost ' });
-    // /compact clashes with nothing, /model is Helm-only
+    // /compact clashes with nothing, /model is tillr-only
     expect(QUICK_COMMANDS.claude.some((c) => c.id === 'model')).toBe(false);
   });
 

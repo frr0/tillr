@@ -31,7 +31,7 @@ function setup(over: Partial<RemoteAccessDeps> & { unit?: string | null; mainPid
     platform: 'linux',
     detectTailscaleIp: () => '100.64.0.5',
     run,
-    unitPath: '/u/helm-daemon.service',
+    unitPath: '/u/tillr-daemon.service',
     readUnit: () => (over.unit === undefined ? null : over.unit),
     saveConfig: save,
     installUnit: install,
@@ -49,8 +49,13 @@ describe('unit marker', () => {
     expect(HELM_UNIT.split('\n')[0]).toBe(UNIT_MARKER);
     expect(isHelmManagedUnit(HELM_UNIT)).toBe(true);
     expect(isHelmManagedUnit(`${UNIT_MARKER}\n[Unit]\n`)).toBe(true);
-    expect(isHelmManagedUnit('[Unit]\nDescription=Helm daemon\n')).toBe(true); // pre-marker Helm unit
+    expect(isHelmManagedUnit('[Unit]\nDescription=tillr daemon\n')).toBe(true); // pre-marker tillr unit
     expect(isHelmManagedUnit(EXTERNAL_UNIT)).toBe(false);
+  });
+
+  it('still recognises legacy helm-daemon units (marker and pre-marker description)', () => {
+    expect(isHelmManagedUnit('# Managed by helm-daemon\n[Unit]\n')).toBe(true);
+    expect(isHelmManagedUnit('[Unit]\nDescription=Helm daemon\n')).toBe(true);
   });
 });
 
@@ -102,14 +107,14 @@ describe('remote access enable', () => {
     expect(t.config).toMatchObject({ host: '100.64.0.5', remoteAccess: true });
     expect(t.save).toHaveBeenCalledWith('/cfg.json', t.config);
     const sr = t.calls.find((c) => c[0] === 'systemd-run')!;
-    expect(sr.join(' ')).toContain('systemctl --user start helm-daemon.service');
+    expect(sr.join(' ')).toContain('systemctl --user start tillr-daemon.service');
     expect(t.exit).toHaveBeenCalledOnce();
   });
 
   it('restarts detached without exiting when this process is the service', async () => {
     const t = setup({ unit: HELM_UNIT, mainPid: String(process.pid) });
     await t.ctl.enable();
-    expect(t.calls.find((c) => c[0] === 'systemd-run')!.join(' ')).toContain('systemctl --user restart helm-daemon.service');
+    expect(t.calls.find((c) => c[0] === 'systemd-run')!.join(' ')).toContain('systemctl --user restart tillr-daemon.service');
     expect(t.exit).not.toHaveBeenCalled();
   });
 });
@@ -128,7 +133,7 @@ describe('remote access serialization', () => {
 
   it('passes -- before the detached command and the unit path to the manager', async () => {
     const dir = mkdtempSync(path.join(os.tmpdir(), 'helm-ra-'));
-    const t = setup({ unit: null, installUnit: undefined, unitPath: path.join(dir, 'helm-daemon.service') });
+    const t = setup({ unit: null, installUnit: undefined, unitPath: path.join(dir, 'tillr-daemon.service') });
     await t.ctl.enable();
     const sr = t.calls.find((c) => c[0] === 'systemd-run')!;
     expect(sr[sr.indexOf('--') + 1]).toBe('systemctl');
@@ -148,7 +153,7 @@ describe('remote access disable', () => {
     expect(t.config.remoteAccess).toBe(false);
     const sr = t.calls.find((c) => c[0] === 'systemd-run')!;
     expect(sr.join(' ')).toContain('disable --now');
-    expect(sr).toContain('/u/helm-daemon.service');
+    expect(sr).toContain('/u/tillr-daemon.service');
     expect(t.exit).toHaveBeenCalledOnce();
   });
 

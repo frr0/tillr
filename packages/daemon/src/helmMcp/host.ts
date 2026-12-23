@@ -57,7 +57,7 @@ export interface HelmMcpRegistration {
 }
 
 /**
- * Loopback-only MCP server (`helm`) injected into Claude sessions. Each session gets its own
+ * Loopback-only MCP server (`tillr`) injected into Claude sessions. Each session gets its own
  * bearer token; the token identifies the session the tools act on.
  */
 export class HelmMcpHost {
@@ -85,7 +85,7 @@ export class HelmMcpHost {
   async start(): Promise<void> {
     const server = http.createServer((req, res) => {
       this.handle(req, res).catch((err) => {
-        console.warn('[helm-mcp] request failed:', (err as Error).message);
+        console.warn('[tillr-mcp] request failed:', (err as Error).message);
         if (!res.headersSent) res.writeHead(500).end();
         else res.end();
       });
@@ -337,7 +337,7 @@ export class HelmMcpHost {
       }
       answers[q.question] = r.answer ?? '';
     }
-    reply('allow', 'Answered via Helm', { ...input, answers });
+    reply('allow', 'Answered via tillr', { ...input, answers });
   }
 
   private async ask(
@@ -443,7 +443,7 @@ export class HelmMcpHost {
   }
 
   private createMcpServer(sessionId: string): McpServer {
-    const server = new McpServer({ name: 'helm', version: '0.1.0' });
+    const server = new McpServer({ name: 'tillr', version: '0.1.0' });
     const deps = this.toolDeps(sessionId);
     for (const def of HELM_TOOLS) {
       if (def.name === 'delegate' && this.noDelegate.has(sessionId)) continue;

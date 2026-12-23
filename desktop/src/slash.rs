@@ -67,7 +67,7 @@ pub const HELM_COMMANDS: [(&str, &str, HelmCommand); 18] = [
     ),
     ("help", "Show keybindings and commands", HelmCommand::Help),
     ("cancel", "Stop the running turn", HelmCommand::Cancel),
-    ("quit", "Quit Helm", HelmCommand::Quit),
+    ("quit", "Quit tillr", HelmCommand::Quit),
     ("system", "System and energy details", HelmCommand::System),
     (
         "quota",

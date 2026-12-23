@@ -541,7 +541,7 @@ export function McpServersSettingsCard({ config, onCountChange }: McpServersSett
   return (
     <div className="space-y-4">
       <p className="text-xs text-zinc-400">
-        Helm-managed servers replace each engine&apos;s own MCP config when present.
+        tillr-managed servers replace each engine&apos;s own MCP config when present.
       </p>
 
       {loading && <p className="text-xs text-zinc-500">Loading…</p>}
@@ -553,7 +553,7 @@ export function McpServersSettingsCard({ config, onCountChange }: McpServersSett
 
       {cfg && total === 0 && (
         <p className="rounded-xl bg-[#17171a] border border-white/[0.06] p-4 text-sm text-zinc-400">
-          No Helm-managed servers. Engines use their own MCP config.
+          No tillr-managed servers. Engines use their own MCP config.
         </p>
       )}
 

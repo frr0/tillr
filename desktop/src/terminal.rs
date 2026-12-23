@@ -104,7 +104,7 @@ impl PtyShell {
         cmd.cwd(&dir);
         cmd.env("TERM", "xterm-256color");
         cmd.env("COLORTERM", "truecolor");
-        cmd.env("TERM_PROGRAM", "Helm");
+        cmd.env("TERM_PROGRAM", "tillr");
         let child = pair.slave.spawn_command(cmd)?;
         drop(pair.slave);
 

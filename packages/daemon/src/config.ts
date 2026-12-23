@@ -8,7 +8,7 @@ import type { AgentType, HandoffConfig, NativeBillingMode, PermissionPolicy } fr
 import { DEFAULT_PERMISSION_POLICY, NATIVE_BILLING_MODES } from '@tillr/shared';
 import { isAgentType } from './agents.js';
 import { validateManagedMcp, type ManagedMcpConfig } from './managedMcp.js';
-import { helmConfigDir, helmDataDir, helmEnv } from './legacy.js';
+import { helmConfigDir, helmDataDir, tillrEnv } from './legacy.js';
 
 export interface DaemonConfig {
   host: string;
@@ -24,9 +24,9 @@ export interface DaemonConfig {
   /** Optional per-provider API keys injected into spawned agent processes. */
   providerKeys?: Partial<Record<AgentType, string>>;
   permissions?: PermissionPolicy;
-  /** Native agent loop settings. The API key lives in `providerKeys.native` (or HELM_NATIVE_API_KEY / OPENAI_API_KEY). */
+  /** Native agent loop settings. The API key lives in `providerKeys.native` (or TILLR_NATIVE_API_KEY / OPENAI_API_KEY). */
   native?: NativeConfig;
-  /** Helm-managed MCP servers; when non-empty for an engine they replace the user's MCP config. */
+  /** tillr-managed MCP servers; when non-empty for an engine they replace the user's MCP config. */
   mcpServers?: ManagedMcpConfig;
   /** Session handoff (continue in a fresh session with a note). Defaults to `{ mode: 'ask', thresholdPct: 60 }`. */
   handoff?: Partial<HandoffConfig>;
@@ -89,9 +89,9 @@ export function defaultDetectTailscaleIpAsync(): Promise<string | null> {
   });
 }
 
-/** HELM_PROJECTS_ROOT, else ~/Progetti when it exists, else the home directory. */
+/** TILLR_PROJECTS_ROOT, else ~/Progetti when it exists, else the home directory. */
 export function defaultProjectsRoot(home: string = os.homedir()): string {
-  const fromEnv = helmEnv('PROJECTS_ROOT');
+  const fromEnv = tillrEnv('PROJECTS_ROOT');
   if (fromEnv) return fromEnv;
   const candidate = path.join(home, 'Progetti');
   try {
@@ -121,11 +121,11 @@ function readObsidianConfigOverrides(
   parsed?: Partial<DaemonConfig>,
 ): Pick<DaemonConfig, 'obsidianVaultPath' | 'obsidianVaultName'> {
   const obsidianVaultPath =
-    helmEnv('OBSIDIAN_VAULT')?.trim() ||
+    tillrEnv('OBSIDIAN_VAULT')?.trim() ||
     (typeof parsed?.obsidianVaultPath === 'string' ? parsed.obsidianVaultPath.trim() : '') ||
     undefined;
   const obsidianVaultName =
-    helmEnv('OBSIDIAN_VAULT_NAME')?.trim() ||
+    tillrEnv('OBSIDIAN_VAULT_NAME')?.trim() ||
     (typeof parsed?.obsidianVaultName === 'string' ? parsed.obsidianVaultName.trim() : '') ||
     undefined;
   return {
@@ -246,7 +246,7 @@ export async function loadOrCreateConfigWithStatus(
       const native = readNativeConfig(parsed.native);
       const mcpServers = validateManagedMcp(parsed.mcpServers);
       if (parsed.mcpServers !== undefined && !mcpServers.ok) {
-        console.warn(`[helm] Ignoring invalid mcpServers config: ${mcpServers.error}`);
+        console.warn(`[tillr] Ignoring invalid mcpServers config: ${mcpServers.error}`);
       }
       return {
         config: {
@@ -275,10 +275,10 @@ export async function loadOrCreateConfigWithStatus(
 
   const detectedIp = detect();
   const config: DaemonConfig = {
-    host: helmEnv('HOST') ?? detectedIp ?? '127.0.0.1',
-    port: helmEnv('PORT') ? Number(helmEnv('PORT')) : 7890,
+    host: tillrEnv('HOST') ?? detectedIp ?? '127.0.0.1',
+    port: tillrEnv('PORT') ? Number(tillrEnv('PORT')) : 7890,
     authToken: crypto.randomBytes(32).toString('hex'),
-    projectsRoot: helmEnv('PROJECTS_ROOT') ?? defaultProjectsRoot(),
+    projectsRoot: tillrEnv('PROJECTS_ROOT') ?? defaultProjectsRoot(),
     ...readObsidianConfigOverrides(),
   };
 

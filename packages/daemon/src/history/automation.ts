@@ -16,7 +16,7 @@ export interface AutomationSignals {
 
 /** Per-request state for the registry-dependent part of the decision. Never cached. */
 export interface AutomationContext {
-  /** Conversation ids Helm itself started or resumed. */
+  /** Conversation ids tillr itself started or resumed. */
   registered: ReadonlySet<string>;
   /** Epoch ms when the registry was first created; null disables the time-based rule. */
   since: number | null;
@@ -54,7 +54,7 @@ export function classifyAutomated(input: ClassifyInput, ctx: AutomationContext):
   if (agent === 'agy' && ctx.agyParents.has(id)) return true;
   if ((agent === 'agy' || agent === 'claude') && signals.reviewerPrompt) return true;
   if (agent === 'claude' && signals.entrypoint === 'sdk-cli') {
-    // Helm's own chats also use sdk-cli, so a chat it started is never judged by that alone.
+    // tillr's own chats also use sdk-cli, so a chat it started is never judged by that alone.
     if (registered) return false;
     if (isInsideDir(cwd, ctx.tmpDir)) return true;
     if (ctx.since !== null && signals.firstTimestamp) {

@@ -283,7 +283,7 @@ export class HandoffManager {
       });
       this.options.manager.sendMessage(
         created.sessionId,
-        `${note}\n\n---\nContinue from here. (Handoff from a previous Helm session; full note saved at ${notePath}.)`,
+        `${note}\n\n---\nContinue from here. (Handoff from a previous tillr session; full note saved at ${notePath}.)`,
       );
       state.pendingNote = undefined;
       state.handedOff = true;

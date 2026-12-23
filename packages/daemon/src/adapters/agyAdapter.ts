@@ -64,7 +64,7 @@ export class AgyAdapter implements AgentAdapter {
       );
     }
     if (opts.managedMcp) {
-      console.warn('[helm] Helm-managed MCP servers skipped for agy --print: no per-session injection path');
+      console.warn('[tillr] tillr-managed MCP servers skipped for agy --print: no per-session injection path');
     }
     return spawnStreamJsonProcess(
       opts.binary ?? 'agy',

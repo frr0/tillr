@@ -29,7 +29,7 @@ export class ClaudeAdapter implements AgentAdapter {
     // Managed servers ride in the helm config file, so they need a helm registration and no safe mode.
     const managed = opts.helmMcp && !opts.safeMode ? opts.managedMcp : undefined;
     if (opts.managedMcp && !managed) {
-      console.warn('[helm] Helm-managed MCP servers skipped for claude: no helm MCP session or safe mode is on');
+      console.warn('[tillr] tillr-managed MCP servers skipped for claude: no helm MCP session or safe mode is on');
     }
     const args = [
       '--print',
@@ -81,11 +81,11 @@ export class ClaudeAdapter implements AgentAdapter {
       }
     }
     if (opts.helmMcp) {
-      // Injected regardless of safeMode/enabledMcps; keep Claude on Helm's approval tool.
+      // Injected regardless of safeMode/enabledMcps; keep Claude on tillr's approval tool.
       args.push('--mcp-config', helmMcpConfigPath(opts.helmMcp.sessionId));
-      args.push('--allowedTools', 'mcp__helm');
-      // autoAllow is enforced by the Helm policy via mcp__helm__approve, so Helm deny rules still win.
-      args.push('--permission-prompt-tool', 'mcp__helm__approve');
+      args.push('--allowedTools', 'mcp__tillr');
+      // autoAllow is enforced by the tillr policy via mcp__tillr__approve, so tillr deny rules still win.
+      args.push('--permission-prompt-tool', 'mcp__tillr__approve');
     }
     return args;
   }
@@ -101,7 +101,7 @@ export class ClaudeAdapter implements AgentAdapter {
       'claude',
       () => ({
         ...this.getEnv(),
-        ...(opts.helmMcp ? { HELM_HOOK_TOKEN: opts.helmMcp.token } : {}),
+        ...(opts.helmMcp ? { TILLR_HOOK_TOKEN: opts.helmMcp.token } : {}),
       }),
     );
   }

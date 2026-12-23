@@ -345,7 +345,7 @@ impl InputModal {
             ),
             InputKind::Pairing => (
                 "Pairing URI",
-                "helm://host:7890?token=... or a URL".to_string(),
+                "tillr://host:7890?token=... or a URL".to_string(),
                 true,
             ),
             InputKind::HandoffThreshold => (

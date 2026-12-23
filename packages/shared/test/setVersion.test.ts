@@ -36,7 +36,7 @@ function fixture(): string {
 
 function run(root: string, ...args: string[]) {
   return spawnSync(process.execPath, [script, ...args], {
-    env: { ...process.env, HELM_VERSION_ROOT: root },
+    env: { ...process.env, TILLR_VERSION_ROOT: root },
     encoding: 'utf8',
   });
 }

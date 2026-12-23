@@ -12,7 +12,7 @@ export const PROVIDER_KEY_ENV_VARS: Record<AgentType, string> = {
   claude: 'ANTHROPIC_API_KEY',
   opencode: 'OPENCODE_API_KEY',
   codex: 'OPENAI_API_KEY',
-  native: 'HELM_NATIVE_API_KEY',
+  native: 'TILLR_NATIVE_API_KEY',
 };
 
 const CONTROL_CHAR_RE = /[\r\n\0]/;
@@ -73,7 +73,11 @@ export function getProviderKeysResponse(
         ...loginField,
       };
     }
-    const fromEnv = (baseEnv[envVar] ?? (envVar.startsWith('HELM_') ? baseEnv[`SHELLGUI_${envVar.slice(5)}`] : undefined))?.trim();
+    const fromEnv = (baseEnv[envVar] ??
+      (envVar.startsWith('TILLR_')
+        ? (baseEnv[`HELM_${envVar.slice(6)}`] ?? baseEnv[`SHELLGUI_${envVar.slice(6)}`])
+        : undefined)
+    )?.trim();
     if (fromEnv) {
       return {
         agent,

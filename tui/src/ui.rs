@@ -2513,7 +2513,7 @@ fn draw_help_modal(frame: &mut Frame) -> Rect {
 
     let p = Paragraph::new(lines).block(
         Block::default()
-            .title(" LazyHelm Keybindings (Esc / q to close) ")
+            .title(" lazytillr Keybindings (Esc / q to close) ")
             .borders(Borders::ALL)
             .border_style(Style::default().fg(theme::ACCENT))
             .style(Style::default().bg(theme::BG_POPUP).fg(theme::TEXT_BODY)),

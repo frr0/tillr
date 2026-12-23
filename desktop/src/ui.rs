@@ -929,7 +929,7 @@ fn draw_sidebar(app: &mut HelmApp, ui: &mut Ui) {
     ui.horizontal(|ui| {
         let brand_resp = icons::draw_wordmark(ui, 20.0).on_hover_text("Home");
         brand_resp
-            .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Helm"));
+            .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "tillr"));
         if brand_resp.hovered() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         }
@@ -5476,7 +5476,7 @@ fn draw_status_bar(app: &mut HelmApp, ui: &mut Ui) {
                     egui::Button::new(RichText::new("? Keys").size(11.0).color(theme::TEXT_DIM))
                         .frame(false),
                 )
-                .on_hover_text("LazyHelm Keybindings (?)");
+                .on_hover_text("lazytillr Keybindings (?)");
             if help_r.hovered() {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
             }
@@ -8384,7 +8384,7 @@ fn draw_modals(app: &mut HelmApp, ctx: &egui::Context) {
 
                     ui.horizontal(|ui| {
                         ui.label(
-                            RichText::new("LazyHelm Keybindings")
+                            RichText::new("lazytillr Keybindings")
                                 .size(16.0)
                                 .strong()
                                 .color(theme::TEXT_PRIMARY),
@@ -8487,7 +8487,7 @@ fn draw_modals(app: &mut HelmApp, ctx: &egui::Context) {
                             ("u", "All subscriptions & quotas overview"),
                             ("s / Alt+S", "Toggle Settings & System right sidebar"),
                             ("Alt+T", "Toggle bottom terminal (chat or selected folder)"),
-                            ("q / ZZ", "Quit Helm"),
+                            ("q / ZZ", "Quit tillr"),
                         ],
                     );
                 });
@@ -8781,7 +8781,7 @@ fn draw_remote_access_card(ui: &mut Ui, app: &mut HelmApp) {
                     }
                     ui.vertical(|ui| {
                         ui.label(
-                            RichText::new("Scan with the Helm app to pair")
+                            RichText::new("Scan with the tillr app to pair")
                                 .size(11.5)
                                 .color(theme::TEXT_BODY),
                         );
@@ -11466,7 +11466,7 @@ fn draw_right_sidebar(app: &mut HelmApp, ui: &mut Ui) {
                     ui.spacing_mut().item_spacing.x = 5.0;
                     icons::draw_icon(ui, 7.0, theme::TEXT_PRIMARY, icons::paint_dot);
                     ui.label(
-                        RichText::new("Helm Agent Client")
+                        RichText::new("tillr Agent Client")
                             .size(10.8)
                             .strong()
                             .color(theme::TEXT_BODY),
@@ -12441,7 +12441,7 @@ fn draw_right_sidebar(app: &mut HelmApp, ui: &mut Ui) {
                             ui.add_space(4.0);
                             ui.label(
                         RichText::new(
-                            "Desktop notifications synced with the Helm APK via notify-send.",
+                            "Desktop notifications synced with the tillr APK via notify-send.",
                         )
                         .size(10.5)
                         .color(theme::TEXT_DIM),
@@ -12543,7 +12543,7 @@ fn draw_right_sidebar(app: &mut HelmApp, ui: &mut Ui) {
                     ui.add_space(12.0);
                     ui.vertical_centered(|ui| {
                         ui.label(
-                            RichText::new(format!("Helm Desktop v{}", env!("CARGO_PKG_VERSION")))
+                            RichText::new(format!("tillr Desktop v{}", env!("CARGO_PKG_VERSION")))
                                 .size(10.5)
                                 .monospace()
                                 .color(theme::TEXT_DIM),

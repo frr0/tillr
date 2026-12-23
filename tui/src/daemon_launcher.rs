@@ -39,11 +39,13 @@ pub fn local_target_port(url_given: bool, config_path: Option<&Path>) -> Option<
     if url_given {
         return None;
     }
-    let env_port = ["HELM_PORT", "SHELLGUI_PORT"].iter().find_map(|k| {
-        std::env::var(k)
-            .ok()
-            .and_then(|p| p.trim().parse::<u16>().ok())
-    });
+    let env_port = ["TILLR_PORT", "HELM_PORT", "SHELLGUI_PORT"]
+        .iter()
+        .find_map(|k| {
+            std::env::var(k)
+                .ok()
+                .and_then(|p| p.trim().parse::<u16>().ok())
+        });
     local_target_port_from(config_path, env_port)
 }
 
@@ -134,7 +136,9 @@ pub fn find_daemon_bin(
 fn locate_daemon_bin() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok();
     find_daemon_bin(
-        std::env::var_os("HELM_DAEMON_BIN").as_deref(),
+        std::env::var_os("TILLR_DAEMON_BIN")
+            .or_else(|| std::env::var_os("HELM_DAEMON_BIN"))
+            .as_deref(),
         exe.as_deref().and_then(Path::parent),
         dirs::home_dir().as_deref(),
         std::env::var_os("PATH").as_deref(),
@@ -311,8 +315,8 @@ pub fn ensure_local_daemon(
     let result = ensure_port_up(port, &lock, LOCK_TIMEOUT, STARTUP_TIMEOUT, || {
         let bin = locate_daemon_bin().ok_or_else(|| {
             anyhow!(
-                "tillr-daemon binary not found (looked at $HELM_DAEMON_BIN, next to this executable, ~/.local/bin and PATH).\n\
-                 Build it with `npm run build:daemon-bin` and copy it to ~/.local/bin, set HELM_DAEMON_BIN, \
+                "tillr-daemon binary not found (looked at $TILLR_DAEMON_BIN, next to this executable, ~/.local/bin and PATH).\n\
+                 Build it with `npm run build:daemon-bin` and copy it to ~/.local/bin, set TILLR_DAEMON_BIN, \
                  pass --url/--token for a remote daemon, or use --no-autostart."
             )
         })?;

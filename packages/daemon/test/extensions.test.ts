@@ -140,14 +140,14 @@ describe('extensions service', () => {
       type: 'http',
       url: 'http://127.0.0.1:1234/hooks/pre-tool-use',
       onFailure: 'block',
-      headers: { Authorization: 'Bearer $HELM_HOOK_TOKEN' },
-      allowedEnvVars: ['HELM_HOOK_TOKEN'],
+      headers: { Authorization: 'Bearer $TILLR_HOOK_TOKEN' },
+      allowedEnvVars: ['TILLR_HOOK_TOKEN'],
     };
     expect(withHook.hooks.PreToolUse).toEqual([
       { matcher: '^(?!AskUserQuestion$).*', hooks: [{ ...hookBase, timeout: 30 }] },
       { matcher: 'AskUserQuestion', hooks: [{ ...hookBase, timeout: 3600 }] },
     ]);
-    expect(withHook.httpHookAllowedEnvVars).toEqual(['HELM_HOOK_TOKEN']);
+    expect(withHook.httpHookAllowedEnvVars).toEqual(['TILLR_HOOK_TOKEN']);
 
     const args = new ClaudeAdapter().buildArgs({ cwd: '/tmp', enabledMcps: ['claude.ai'] });
     expect(args).toContain('--settings');

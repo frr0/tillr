@@ -235,7 +235,7 @@ describe('agy ACP process', () => {
       cwd: '/workspace',
       mcpServers: [{
         type: 'http',
-        name: 'helm',
+        name: 'tillr',
         url: helmMcp.url,
         headers: [{ name: 'Authorization', value: 'Bearer secret' }],
       }],
@@ -312,7 +312,7 @@ describe('agy ACP process', () => {
       proc.sendUserMessage('hi');
       await turn;
       const names = ((child.sent.find((m) => m.method === 'session/new')?.params as { mcpServers: { name: string }[] }).mcpServers).map((m) => m.name);
-      expect(names).toEqual(safeMode ? ['helm'] : ['pw', 'helm']);
+      expect(names).toEqual(safeMode ? ['tillr'] : ['pw', 'tillr']);
     }
   });
 
@@ -324,7 +324,7 @@ describe('agy ACP process', () => {
     expect(child.sent.find((message) => message.method === 'session/load')?.params).toMatchObject({
       sessionId: 'acp_existing',
       cwd: '/workspace',
-      mcpServers: [{ name: 'helm', url: helmMcp.url }],
+      mcpServers: [{ name: 'tillr', url: helmMcp.url }],
     });
     expect(child.sent.some((message) => message.method === 'session/new')).toBe(false);
     expect(events.find((event) => event.type === 'session_started')).toMatchObject({

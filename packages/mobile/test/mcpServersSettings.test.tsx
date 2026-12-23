@@ -47,7 +47,7 @@ describe('McpServersSettingsCard', () => {
   it('shows the empty state', async () => {
     stubFetch({});
     render(<McpServersSettingsCard config={CONFIG} />);
-    expect(await screen.findByText(/No Helm-managed servers/)).toBeInTheDocument();
+    expect(await screen.findByText(/No tillr-managed servers/)).toBeInTheDocument();
   });
 
   it('adds a stdio server and PUTs the full config', async () => {

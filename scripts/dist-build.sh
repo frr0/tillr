@@ -10,7 +10,7 @@ out="$root/packaging"
 cd "$root"
 
 version="$(node -p "require('./package.json').version")"
-export HELM_VERSION="$version"
+export TILLR_VERSION="$version"
 
 npm ci
 npm --workspace=@tillr/shared run build

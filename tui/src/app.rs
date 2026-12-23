@@ -212,7 +212,7 @@ pub struct NewChatModal {
 }
 
 /// Preview shown by the daemon-handoff modal (the note is written by the agent).
-const DAEMON_HANDOFF_PREVIEW: &str = "The agent writes a short handoff note, Helm saves it to your Obsidian vault and opens a fresh chat that starts from it.\n\nThe chat opens on the engine and model you pick below.";
+const DAEMON_HANDOFF_PREVIEW: &str = "The agent writes a short handoff note, tillr saves it to your Obsidian vault and opens a fresh chat that starts from it.\n\nThe chat opens on the engine and model you pick below.";
 
 const LOCKED_MSG: &str = "Locked while turn is running";
 
@@ -601,7 +601,7 @@ impl App {
             last_agent: AgentType::Agy,
             context_windows: HashMap::new(),
             state_path: None,
-            status_banner: "Connecting to helm-daemon...".to_string(),
+            status_banner: "Connecting to tillr-daemon...".to_string(),
             projects: Vec::new(),
             conversations: Vec::new(),
             pending_question: None,
@@ -5620,7 +5620,7 @@ pub fn fire_desktop_notification(item: &NotificationItem) {
     };
     let sync_hint = format!("string:x-canonical-private-synchronous:helm-{}", item.id);
     let _ = std::process::Command::new("notify-send")
-        .arg("--app-name=Helm")
+        .arg("--app-name=tillr")
         .arg("-u")
         .arg(urgency)
         .arg("-h")
@@ -6891,7 +6891,7 @@ mod tests {
         type_text(&mut app, "/");
         assert!(app.slash_active());
         let groups = app.slash_entries();
-        assert_eq!(groups[0].title, "HELM");
+        assert_eq!(groups[0].title, "TILLR");
         assert_eq!(groups[1].title, "AGY");
         // navigation
         app.handle_key(key(KeyCode::Down));

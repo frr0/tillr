@@ -560,9 +560,9 @@ describe('ClaudeAdapter helm MCP injection', () => {
       '--mcp-config',
       helmMcpConfigPath('sess-1'),
       '--allowedTools',
-      'mcp__helm',
+      'mcp__tillr',
       '--permission-prompt-tool',
-      'mcp__helm__approve',
+      'mcp__tillr__approve',
     ]);
   });
 
@@ -570,7 +570,7 @@ describe('ClaudeAdapter helm MCP injection', () => {
     const adapter = new ClaudeAdapter();
     const strict = adapter.buildArgs({ cwd: '/x', enabledMcps: [], helmMcp });
     expect(strict).toContain('--strict-mcp-config');
-    expect(strict).toContain('mcp__helm');
+    expect(strict).toContain('mcp__tillr');
     expect(adapter.buildArgs({ cwd: '/x', safeMode: true, helmMcp })).toContain(helmMcpConfigPath('sess-1'));
   });
 
@@ -587,8 +587,8 @@ describe('ClaudeAdapter helm MCP injection', () => {
             url: safeHelmMcp.hookUrl,
             timeout: 30,
             onFailure: 'block',
-            headers: { Authorization: 'Bearer $HELM_HOOK_TOKEN' },
-            allowedEnvVars: ['HELM_HOOK_TOKEN'],
+            headers: { Authorization: 'Bearer $TILLR_HOOK_TOKEN' },
+            allowedEnvVars: ['TILLR_HOOK_TOKEN'],
           }],
         }, {
           matcher: 'AskUserQuestion',
@@ -597,12 +597,12 @@ describe('ClaudeAdapter helm MCP injection', () => {
             url: safeHelmMcp.hookUrl,
             timeout: 3600,
             onFailure: 'block',
-            headers: { Authorization: 'Bearer $HELM_HOOK_TOKEN' },
-            allowedEnvVars: ['HELM_HOOK_TOKEN'],
+            headers: { Authorization: 'Bearer $TILLR_HOOK_TOKEN' },
+            allowedEnvVars: ['TILLR_HOOK_TOKEN'],
           }],
         }],
       },
-      httpHookAllowedEnvVars: ['HELM_HOOK_TOKEN'],
+      httpHookAllowedEnvVars: ['TILLR_HOOK_TOKEN'],
     });
   });
 
@@ -611,7 +611,7 @@ describe('ClaudeAdapter helm MCP injection', () => {
     try {
       expect((await fs.stat(file)).mode & 0o777).toBe(0o600);
       expect(JSON.parse(await fs.readFile(file, 'utf8'))).toEqual({
-        mcpServers: { helm: { type: 'http', url: helmMcp.url, headers: { Authorization: 'Bearer abc' } } },
+        mcpServers: { tillr: { type: 'http', url: helmMcp.url, headers: { Authorization: 'Bearer abc' } } },
       });
     } finally {
       await fs.rm(file, { force: true });

@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type { ImageAttachment, StreamEventPayload } from '@tillr/shared';
-import { helmEnv } from '../legacy.js';
+import { tillrEnv } from '../legacy.js';
 import { NdjsonLineSplitter } from './ndjsonLineSplitter.js';
 import type { AgentAdapter, AgentProcess, SpawnOptions } from './types.js';
 
@@ -12,7 +12,7 @@ export type EnvProvider = () => Record<string, string | undefined>;
 const defaultEnv: EnvProvider = () => ({ ...process.env, FORCE_COLOR: '0' });
 
 export function resolveCodexBinary(): string {
-  const fromEnv = helmEnv('CODEX_BIN')?.trim();
+  const fromEnv = tillrEnv('CODEX_BIN')?.trim();
   return fromEnv || 'codex';
 }
 
@@ -99,11 +99,11 @@ export class CodexAdapter implements AgentAdapter {
     const helmConfigArgs = opts.helmMcp
       ? [
           '-c',
-          `mcp_servers.helm.url=${JSON.stringify(opts.helmMcp.url)}`,
+          `mcp_servers.tillr.url=${JSON.stringify(opts.helmMcp.url)}`,
           '-c',
-          `mcp_servers.helm.bearer_token_env_var=${JSON.stringify('HELM_MCP_TOKEN')}`,
+          `mcp_servers.tillr.bearer_token_env_var=${JSON.stringify('TILLR_MCP_TOKEN')}`,
           '-c',
-          `mcp_servers.helm.default_tools_approval_mode=${JSON.stringify('approve')}`,
+          `mcp_servers.tillr.default_tools_approval_mode=${JSON.stringify('approve')}`,
         ]
       : [];
     if (opts.conversationId) {
@@ -405,7 +405,7 @@ export function spawnCodexProcess(
           const errCode = (spawnError as NodeJS.ErrnoException).code;
           const msg =
             errCode === 'ENOENT'
-              ? `Codex CLI not found (${binary}). Install it or set HELM_CODEX_BIN.`
+              ? `Codex CLI not found (${binary}). Install it or set TILLR_CODEX_BIN.`
               : `Failed to start codex: ${spawnError.message}`;
           emitError(msg);
         } else if (code !== 0 && !signal) {
@@ -450,7 +450,7 @@ export function spawnCodexProcess(
       child = spawn(binary, args, {
         cwd: opts.cwd,
         stdio: ['pipe', 'pipe', 'pipe'],
-        env: opts.helmMcp ? { ...getEnv(), HELM_MCP_TOKEN: opts.helmMcp.token } : getEnv(),
+        env: opts.helmMcp ? { ...getEnv(), TILLR_MCP_TOKEN: opts.helmMcp.token } : getEnv(),
       });
     } catch (err) {
       return finish(null, null, err as Error);

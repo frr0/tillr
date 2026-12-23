@@ -106,21 +106,21 @@ describe('defaultProjectsRoot', () => {
     await fs.rm(home, { recursive: true, force: true });
   });
 
-  it('prefers HELM_PROJECTS_ROOT', () => {
-    vi.stubEnv('HELM_PROJECTS_ROOT', '/srv/code');
+  it('prefers TILLR_PROJECTS_ROOT', () => {
+    vi.stubEnv('TILLR_PROJECTS_ROOT', '/srv/code');
     expect(defaultProjectsRoot(home)).toBe('/srv/code');
   });
 
   it('uses ~/Progetti when it exists', async () => {
-    vi.stubEnv('HELM_PROJECTS_ROOT', '');
-    delete process.env.HELM_PROJECTS_ROOT;
+    vi.stubEnv('TILLR_PROJECTS_ROOT', '');
+    delete process.env.TILLR_PROJECTS_ROOT;
     delete process.env.SHELLGUI_PROJECTS_ROOT;
     await fs.mkdir(path.join(home, 'Progetti'));
     expect(defaultProjectsRoot(home)).toBe(path.join(home, 'Progetti'));
   });
 
   it('falls back to the home directory', () => {
-    delete process.env.HELM_PROJECTS_ROOT;
+    delete process.env.TILLR_PROJECTS_ROOT;
     delete process.env.SHELLGUI_PROJECTS_ROOT;
     expect(defaultProjectsRoot(home)).toBe(home);
   });

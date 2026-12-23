@@ -11,16 +11,16 @@ export function formatPairingUri(config: PairingConfig): string {
     throw new Error('Port must be an integer between 1 and 65535');
   }
   if (!config.token.trim()) throw new Error('Token is required');
-  return `helm://${host}:${config.port}?token=${encodeURIComponent(config.token)}`;
+  return `tillr://${host}:${config.port}?token=${encodeURIComponent(config.token)}`;
 }
 
 export function parsePairingUri(uri: string): PairingConfig {
   const trimmed = uri.trim();
-  // `shellgui://` is the pre-rename scheme and is still accepted.
-  if (!/^(helm|shellgui):\/\//.test(trimmed)) {
-    throw new Error('Pairing URI must start with helm://');
+  // `helm://` and `shellgui://` are pre-rename schemes and are still accepted.
+  if (!/^(tillr|helm|shellgui):\/\//.test(trimmed)) {
+    throw new Error('Pairing URI must start with tillr://');
   }
-  const normalized = trimmed.replace(/^(?:helm|shellgui):\/\//, 'http://');
+  const normalized = trimmed.replace(/^(?:tillr|helm|shellgui):\/\//, 'http://');
   let parsed: URL;
   try {
     parsed = new URL(normalized);

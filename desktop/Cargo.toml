@@ -2,7 +2,7 @@
 name = "tillr"
 version = "0.1.0"
 edition = "2024"
-description = "Helm Desktop — Fast native Rust GUI client for the Helm daemon"
+description = "tillr Desktop — Fast native Rust GUI client for the tillr daemon"
 
 [[bin]]
 name = "tillr"

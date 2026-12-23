@@ -9,10 +9,10 @@ import { isAgentType } from './agents.js';
 const execFile = promisify(execFileCallback);
 export const MAX_CHECKPOINT_LABEL_LENGTH = 200;
 const AUTHOR_ENV = {
-  GIT_AUTHOR_NAME: 'Helm',
-  GIT_AUTHOR_EMAIL: 'helm@localhost',
-  GIT_COMMITTER_NAME: 'Helm',
-  GIT_COMMITTER_EMAIL: 'helm@localhost',
+  GIT_AUTHOR_NAME: 'tillr',
+  GIT_AUTHOR_EMAIL: 'tillr@localhost',
+  GIT_COMMITTER_NAME: 'tillr',
+  GIT_COMMITTER_EMAIL: 'tillr@localhost',
 };
 
 export interface Checkpoint {
@@ -202,7 +202,7 @@ export class CheckpointStore {
       // An unborn repository has no parent commit.
     }
     const message = [
-      'Helm checkpoint',
+      'tillr checkpoint',
       ...(sequence !== undefined ? [`seq: ${sequence}`] : []),
       ...(label ? [`label-base64: ${Buffer.from(label).toString('base64url')}`] : []),
     ].join('\n');

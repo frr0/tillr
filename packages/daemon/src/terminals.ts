@@ -44,7 +44,7 @@ if pid == 0:
     try:
         os.execvp(shell, [argv0])
     except OSError as e:
-        os.write(2, ("helm: cannot exec %s: %s\r\n" % (shell, e)).encode())
+        os.write(2, ("tillr: cannot exec %s: %s\r\n" % (shell, e)).encode())
         os._exit(127)
 
 os.close(slave)
@@ -188,7 +188,7 @@ export class TerminalManager {
       ...process.env,
       TERM: 'xterm-256color',
       COLORTERM: 'truecolor',
-      TERM_PROGRAM: 'Helm',
+      TERM_PROGRAM: 'tillr',
     };
     for (const key of ['TMUX', 'TMUX_PANE', 'STY', 'WINDOW', 'COLUMNS', 'LINES']) {
       delete env[key];
@@ -230,7 +230,7 @@ export class TerminalManager {
     };
     child.on('exit', (code) => finish(code));
     child.on('error', (err) => {
-      push(Buffer.from(`\r\nhelm: failed to start terminal helper (${this.python}): ${err.message}\r\n`));
+      push(Buffer.from(`\r\ntillr: failed to start terminal helper (${this.python}): ${err.message}\r\n`));
       finish(127);
     });
     return { ...entry.info };

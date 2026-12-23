@@ -6,9 +6,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-// HELM_VERSION_ROOT lets tests run the script against a fixture copy of the repo.
-const root = process.env.HELM_VERSION_ROOT
-  ? path.resolve(process.env.HELM_VERSION_ROOT)
+// TILLR_VERSION_ROOT lets tests run the script against a fixture copy of the repo.
+const root = process.env.TILLR_VERSION_ROOT
+  ? path.resolve(process.env.TILLR_VERSION_ROOT)
   : path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SEMVER = /^\d+\.\d+\.\d+$/;
 const lockKeys = (pjs) => ['', ...pjs.slice(1).map((p) => path.dirname(p))];

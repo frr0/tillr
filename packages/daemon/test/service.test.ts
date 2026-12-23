@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { getServiceManager } from '../src/platform/index.js';
-import { createLinuxServiceManager, quoteSystemdArg, renderUnit } from '../src/platform/linux.js';
+import { createLinuxServiceManager, linuxUnitPath, quoteSystemdArg, renderUnit } from '../src/platform/linux.js';
 import type { CommandRunner } from '../src/platform/types.js';
 
 describe('renderUnit', () => {
@@ -40,11 +40,33 @@ describe('linux service manager', () => {
   });
   afterEach(() => fs.rmSync(dir, { recursive: true, force: true }));
   const mk = () => createLinuxServiceManager({ run, env: { XDG_CONFIG_HOME: dir }, home: '/nonexistent' });
-  const unit = () => path.join(dir, 'systemd', 'user', 'helm-daemon.service');
+  const unit = () => path.join(dir, 'systemd', 'user', 'tillr-daemon.service');
+
+  it('targets a legacy helm-daemon.service when it is the installed unit', async () => {
+    const legacy = path.join(dir, 'systemd', 'user', 'helm-daemon.service');
+    fs.mkdirSync(path.dirname(legacy), { recursive: true });
+    fs.writeFileSync(legacy, '# Managed by helm-daemon\n[Unit]\n');
+    expect(linuxUnitPath({ XDG_CONFIG_HOME: dir }, '/nonexistent')).toBe(legacy);
+    const out = await mk().status();
+    expect(out).toContain(`Unit:      ${legacy}`);
+    expect(calls).toEqual(['systemctl --user is-enabled helm-daemon.service', 'systemctl --user is-active helm-daemon.service']);
+    calls = [];
+    await mk().uninstall();
+    expect(calls[0]).toBe('systemctl --user disable --now helm-daemon.service');
+    expect(fs.existsSync(legacy)).toBe(false);
+  });
+
+  it('prefers tillr-daemon.service when both units exist', () => {
+    const base = path.join(dir, 'systemd', 'user');
+    fs.mkdirSync(base, { recursive: true });
+    fs.writeFileSync(path.join(base, 'helm-daemon.service'), 'x');
+    fs.writeFileSync(path.join(base, 'tillr-daemon.service'), 'x');
+    expect(linuxUnitPath({ XDG_CONFIG_HOME: dir }, '/nonexistent')).toBe(path.join(base, 'tillr-daemon.service'));
+  });
 
   it('install({start:false}) enables without --now and never starts', async () => {
     await mk().install({ execStart: ['/usr/bin/node', 'serve'], pathEnv: '/usr/bin', start: false });
-    expect(calls).toEqual(['systemctl --user daemon-reload', 'systemctl --user enable helm-daemon.service']);
+    expect(calls).toEqual(['systemctl --user daemon-reload', 'systemctl --user enable tillr-daemon.service']);
     expect(calls.join('\n')).not.toMatch(/--now|start/);
   });
 
@@ -57,7 +79,7 @@ describe('linux service manager', () => {
   it('installs, enables and starts', async () => {
     await mk().install({ execStart: ['/usr/bin/node', '/x/index.js', 'serve'], pathEnv: '/usr/bin' });
     expect(fs.readFileSync(unit(), 'utf8')).toContain('ExecStart=/usr/bin/node /x/index.js serve');
-    expect(calls).toEqual(['systemctl --user daemon-reload', 'systemctl --user enable --now helm-daemon.service']);
+    expect(calls).toEqual(['systemctl --user daemon-reload', 'systemctl --user enable --now tillr-daemon.service']);
   });
   it('reports the previous ExecStart and a restart note when overwriting a running unit', async () => {
     const sm = mk();
@@ -72,7 +94,7 @@ describe('linux service manager', () => {
     calls = [];
     await sm.uninstall();
     expect(fs.existsSync(unit())).toBe(false);
-    expect(calls).toEqual(['systemctl --user disable --now helm-daemon.service', 'systemctl --user daemon-reload']);
+    expect(calls).toEqual(['systemctl --user disable --now tillr-daemon.service', 'systemctl --user daemon-reload']);
     const again = await sm.uninstall();
     expect(again[0]).toMatch(/not installed/);
   });

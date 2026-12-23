@@ -12,7 +12,7 @@ const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'))
 describe.skipIf(!fs.existsSync(binary))('SEA binary smoke', () => {
   it('prints the bundled version', () => {
     const out = execFileSync(binary, ['version'], { encoding: 'utf8' });
-    expect(out.trim()).toBe(`tillr-daemon ${process.env.HELM_VERSION || pkg.version}`);
+    expect(out.trim()).toBe(`tillr-daemon ${process.env.TILLR_VERSION || pkg.version}`);
   });
 
   it('prints usage with --help', () => {

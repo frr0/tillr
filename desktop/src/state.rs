@@ -1057,7 +1057,7 @@ impl HelmApp {
             projects_root,
             general_dir: None,
             launch_cwd,
-            status_text: "Connecting to helm-daemon...".to_string(),
+            status_text: "Connecting to tillr-daemon...".to_string(),
             should_quit: false,
             focus: Focus::Chat,
             pending_key: None,
@@ -1865,10 +1865,10 @@ impl HelmApp {
 
     pub fn send_test_notification(&mut self) {
         let res = std::process::Command::new("notify-send")
-            .arg("--app-name=Helm")
+            .arg("--app-name=tillr")
             .arg("-u")
             .arg("normal")
-            .arg("Helm · Test notifica")
+            .arg("tillr · Test notifica")
             .arg("Le notifiche desktop funzionano correttamente.")
             .spawn();
         match res {
@@ -5141,7 +5141,7 @@ pub fn fire_desktop_notification(item: &NotificationItem) {
     };
     let sync_hint = format!("string:x-canonical-private-synchronous:helm-{}", item.id);
     let _ = std::process::Command::new("notify-send")
-        .arg("--app-name=Helm")
+        .arg("--app-name=tillr")
         .arg("-u")
         .arg(urgency)
         .arg("-h")

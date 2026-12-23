@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { formatPairingUri } from '@tillr/shared';
 import { resolveExecStart } from './cli.js';
 import { defaultDetectTailscaleIpAsync, saveConfigAtomic, type DaemonConfig } from './config.js';
-import { createLinuxServiceManager, defaultRunner, isHelmManagedUnit, linuxUnitPath, SERVICE_NAME } from './platform/linux.js';
+import { createLinuxServiceManager, defaultRunner, isHelmManagedUnit, linuxUnitPath, serviceNameForUnitPath } from './platform/linux.js';
 import type { CommandRunner } from './platform/types.js';
 
 export type RemoteServiceState = 'not-installed' | 'active' | 'inactive' | 'external';
@@ -12,9 +12,9 @@ export type RemoteServiceState = 'not-installed' | 'active' | 'inactive' | 'exte
 export interface RemoteAccessStatus {
   /** False on platforms without service management (anything but Linux). */
   supported: boolean;
-  /** `external` = a helm-daemon.service exists that Helm did not write; it is never touched. */
+  /** `external` = a tillr-daemon.service (or legacy helm-daemon.service) exists that tillr did not write; it is never touched. */
   service: RemoteServiceState;
-  /** A Helm-managed unit is installed and enabled. */
+  /** A tillr-managed unit is installed and enabled. */
   enabled: boolean;
   tailscaleIp: string | null;
   host: string;
@@ -65,7 +65,7 @@ export interface RemoteAccessDeps {
   unitPath?: string;
   readUnit?: (unitPath: string) => string | null;
   saveConfig?: (configPath: string, config: DaemonConfig) => void;
-  /** Writes (without starting) the Helm unit. Defaults to the Linux service manager. */
+  /** Writes (without starting) the tillr unit. Defaults to the Linux service manager. */
   installUnit?: (execStart: string[]) => Promise<void>;
   execStart?: () => string[];
   apkPath?: string;
@@ -103,6 +103,7 @@ export function createRemoteAccessController(deps: RemoteAccessDeps): RemoteAcce
   const detect = deps.detectTailscaleIp ?? defaultDetectTailscaleIpAsync;
   const run = deps.run ?? defaultRunner;
   const unitPath = deps.unitPath ?? linuxUnitPath();
+  const SERVICE_NAME = serviceNameForUnitPath(unitPath);
   const readUnit = deps.readUnit ?? readUnitFile;
   const save = deps.saveConfig ?? saveConfigAtomic;
   const apkPath = deps.apkPath ?? DEFAULT_APK;
@@ -180,7 +181,7 @@ export function createRemoteAccessController(deps: RemoteAccessDeps): RemoteAcce
       const ip = await detect();
       if (!ip) throw new RemoteAccessError('tailscale-not-detected', 'Tailscale is not running or has no IPv4 address on this machine.');
       if (unitState().state === 'external') {
-        throw new RemoteAccessError('managed-externally', `${SERVICE_NAME} exists but was not written by Helm; it is left untouched.`);
+        throw new RemoteAccessError('managed-externally', `${SERVICE_NAME} exists but was not written by tillr; it is left untouched.`);
       }
       const isService = await isThisProcessTheService();
       const execStart = (deps.execStart ?? resolveExecStart)();
@@ -204,7 +205,7 @@ export function createRemoteAccessController(deps: RemoteAccessDeps): RemoteAcce
       if (!supported) throw new RemoteAccessError('unsupported-platform', 'Remote access setup is only supported on Linux.');
       const { state } = unitState();
       if (state === 'external') {
-        throw new RemoteAccessError('managed-externally', `${SERVICE_NAME} exists but was not written by Helm; it is left untouched.`);
+        throw new RemoteAccessError('managed-externally', `${SERVICE_NAME} exists but was not written by tillr; it is left untouched.`);
       }
       const isService = state === 'inactive' && (await isThisProcessTheService());
       config.remoteAccess = false;

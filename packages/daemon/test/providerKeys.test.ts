@@ -53,13 +53,22 @@ describe('providerKeys helpers', () => {
     expect(validateProviderKey(123).ok).toBe(false);
   });
 
+  it('reads the native key from TILLR_, then legacy HELM_ and SHELLGUI_ env vars', () => {
+    const source = (env: Record<string, string>) =>
+      getProviderKeysResponse({}, env).keys.find((k) => k.agent === 'native');
+    expect(source({ TILLR_NATIVE_API_KEY: 'sk-new-1111' })).toMatchObject({ configured: true, source: 'env' });
+    expect(source({ HELM_NATIVE_API_KEY: 'sk-old-2222' })).toMatchObject({ configured: true, source: 'env' });
+    expect(source({ SHELLGUI_NATIVE_API_KEY: 'sk-older-3333' })).toMatchObject({ configured: true, source: 'env' });
+    expect(source({})).toMatchObject({ configured: false });
+  });
+
   it('maps each agent to the right env var and prefers saved config keys over process.env', () => {
     expect(PROVIDER_KEY_ENV_VARS).toEqual({
       agy: 'GEMINI_API_KEY',
       claude: 'ANTHROPIC_API_KEY',
       opencode: 'OPENCODE_API_KEY',
       codex: 'OPENAI_API_KEY',
-      native: 'HELM_NATIVE_API_KEY',
+      native: 'TILLR_NATIVE_API_KEY',
     });
 
     const baseEnv = { OPENAI_API_KEY: 'sk-envkey-9999', PATH: '/usr/bin' };
@@ -149,7 +158,7 @@ describe('GET/PUT /api/providers/keys', () => {
     }
   });
 
-  it('stores Helm-managed MCP servers, redacts secrets on GET, and keeps them on redacted PUT', async () => {
+  it('stores tillr-managed MCP servers, redacts secrets on GET, and keeps them on redacted PUT', async () => {
     const payload = { common: { pw: { type: 'stdio', command: 'npx', env: { K: 'topsecret' }, autoAllow: true } } };
     const put = await app.inject({ method: 'PUT', url: '/api/mcp/servers', headers, payload });
     expect(put.statusCode).toBe(200);

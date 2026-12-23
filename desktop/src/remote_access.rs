@@ -77,7 +77,7 @@ pub fn summary_text(s: &RemoteAccessStatus) -> String {
     if let Some(reason) = disabled_reason(s) {
         return match reason {
             "Managed externally" => {
-                "A helm-daemon.service not created by Helm is installed; it is left untouched."
+                "A tillr-daemon.service (or legacy helm-daemon.service) not created by tillr is installed; it is left untouched."
                     .to_string()
             }
             other => format!("{other}. Local only (127.0.0.1)."),

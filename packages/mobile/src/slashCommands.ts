@@ -229,7 +229,7 @@ export const QUICK_COMMANDS: Record<AgentType, QuickCommand[]> = {
   native: [],
 };
 
-/** Helm actions a slash command can trigger (mirrors tui/src/commands.rs, minus /quit). */
+/** tillr actions a slash command can trigger (mirrors tui/src/commands.rs, minus /quit). */
 export type HelmAction =
   | 'model'
   | 'sub'
@@ -304,8 +304,8 @@ function ranked<T>(items: [number, T][]): T[] {
 }
 
 /**
- * Helm commands first, then the agent's quick commands (Helm names win on clashes).
- * `available` restricts which Helm actions the current screen can run.
+ * tillr commands first, then the agent's quick commands (tillr names win on clashes).
+ * `available` restricts which tillr actions the current screen can run.
  */
 export function filterSlashCommands(
   agent: AgentType,
@@ -327,6 +327,6 @@ export function filterSlashCommands(
       scored.push([r, { kind: 'agent', id: c.id, label: c.label, description: c.description, command: c.command, mode: c.mode }]);
     }
   }
-  // Prefix matches first across both groups; registry order (Helm first) within a rank.
+  // Prefix matches first across both groups; registry order (tillr first) within a rank.
   return ranked(scored);
 }

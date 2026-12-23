@@ -422,7 +422,8 @@ describe('permission evaluation', () => {
   });
 
   it('always allows helm MCP tools and lets user rules override preset defaults', () => {
-    expect(evaluateCall({ preset: 'strict' }, 'mcp__helm__approve', {}).effect).toBe('allow');
+    expect(evaluateCall({ preset: 'strict' }, 'mcp__tillr__approve', {}).effect).toBe('allow');
+    expect(evaluateCall({ preset: 'strict' }, 'mcp__helm__approve', {}).effect).toBe('allow'); // pre-rename prefix
     expect(
       evaluateCall(
         { preset: 'strict', rules: [{ effect: 'allow', tool: 'Bash' }] },

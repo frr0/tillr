@@ -4,14 +4,14 @@ import path from 'node:path';
 
 /**
  * Backward compatibility with the pre-rename "shellgui" names.
- * - Env vars: `HELM_X` wins, `SHELLGUI_X` is still honoured.
+ * - Env vars: `TILLR_X` wins, then `HELM_X`, then `SHELLGUI_X`.
  * - Dirs: `~/.config/shellgui` entries are moved to `~/.config/helm` by `migrateLegacyConfigDir`
  *   (called only from the daemon entry point); `worktrees/` and `~/.local/share/shellgui` stay put.
  */
 
-/** Reads `HELM_<name>`, falling back to the legacy `SHELLGUI_<name>`. */
-export function helmEnv(name: string, env: NodeJS.ProcessEnv = process.env): string | undefined {
-  return env[`HELM_${name}`] ?? env[`SHELLGUI_${name}`];
+/** Reads `TILLR_<name>`, falling back to the legacy `HELM_<name>`, then `SHELLGUI_<name>`. */
+export function tillrEnv(name: string, env: NodeJS.ProcessEnv = process.env): string | undefined {
+  return env[`TILLR_${name}`] ?? env[`HELM_${name}`] ?? env[`SHELLGUI_${name}`];
 }
 
 function exists(p: string): boolean {

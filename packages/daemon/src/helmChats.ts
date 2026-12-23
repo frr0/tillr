@@ -15,7 +15,7 @@ export interface HelmChatsSnapshot {
 }
 
 /**
- * Conversation ids that Helm itself started or resumed. Used to tell the user's chats from the
+ * Conversation ids that tillr itself started or resumed. Used to tell the user's chats from the
  * ones started by automation, which share the same transcript folders.
  */
 export class HelmChatRegistry {

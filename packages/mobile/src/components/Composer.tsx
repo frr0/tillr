@@ -35,7 +35,7 @@ interface ComposerProps {
   resetSeq?: number;
   /** Returns slash-command suggestions for the text after the leading `/`. */
   getSlashEntries?: (query: string) => SlashEntry[];
-  /** Runs a selected slash entry; the composer clears its draft for Helm and send entries. */
+  /** Runs a selected slash entry; the composer clears its draft for tillr and send entries. */
   onSlashSelect?: (entry: SlashEntry) => void;
   /** Return false to ignore an entry (the draft is then left untouched). */
   canRunSlash?: (entry: SlashEntry) => boolean;

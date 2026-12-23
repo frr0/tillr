@@ -4,7 +4,7 @@ import type { PermissionPolicy, PermissionRule } from '@tillr/shared';
 import { DESTRUCTIVE_COMMANDS, presetFor } from '../permissions/presets.js';
 
 /**
- * Per-session restrictions for opencode. Helm-enabled processes use a dedicated configured server;
+ * Per-session restrictions for opencode. tillr-enabled processes use a dedicated configured server;
  * otherwise the shared background server is used. Session permission rules are applied through the API.
  * Rules are ordered and the last matching one wins.
  */
@@ -27,7 +27,7 @@ export interface OpencodeRuleInput {
 const API_TIMEOUT_MS = 15_000;
 const MCP_READY_TIMEOUT_MS = 15_000;
 const MCP_READY_POLL_MS = 500;
-/** Session metadata key holding the Helm-owned rules last applied. */
+/** Session metadata key holding the tillr-owned rules last applied. */
 const HELM_RULES_KEY = 'helmRules';
 // Pre-rename metadata key; still read so rules applied by older versions get cleaned up.
 const LEGACY_HELM_RULES_KEY = 'shellguiHelmRules';
@@ -54,7 +54,7 @@ export function buildOpencodeRules(input: OpencodeRuleInput): OpencodeRule[] {
   const byNs = new Map<string, boolean>();
   for (const name of input.serverNames) {
     const ns = mcpNamespace(name);
-    const injectedHelmNamespace = input.helmEnabled && ns === mcpNamespace('helm');
+    const injectedHelmNamespace = input.helmEnabled && ns === mcpNamespace('tillr');
     const denied = injectedHelmNamespace ? false : !enabledNames.has(name);
     byNs.set(ns, (byNs.get(ns) ?? false) || denied);
   }
@@ -131,9 +131,9 @@ export function effectivePolicy(policy: PermissionPolicy, permissionMode?: strin
 }
 
 /**
- * Translates the Helm permission policy to OpenCode's session-scoped permission rules. OpenCode is
+ * Translates the tillr permission policy to OpenCode's session-scoped permission rules. OpenCode is
  * last-match-wins, so allows come first and every deny (preset, strict, explicit deny/ask) last,
- * which keeps Helm's deny > ask > allow precedence.
+ * which keeps tillr's deny > ask > allow precedence.
  */
 export function buildPolicyRules(policy: PermissionPolicy, options: PolicyRuleOptions): OpencodeRule[] {
   const allows: OpencodeRule[] = [];
@@ -268,9 +268,9 @@ async function listServerNames(
   const deadline = Date.now() + MCP_READY_TIMEOUT_MS;
   while (true) {
     const names = await list();
-    if (names.includes('helm')) return names;
+    if (names.includes('tillr')) return names;
     const remaining = deadline - Date.now();
-    if (remaining <= 0) throw new Error('opencode helm MCP did not become ready before timeout');
+    if (remaining <= 0) throw new Error('opencode tillr MCP did not become ready before timeout');
     await new Promise<void>((resolve, reject) => {
       const finish = (error?: Error) => {
         clearTimeout(timer);
@@ -365,7 +365,7 @@ export async function prepareOpencodeSession(input: PrepareSessionInput): Promis
   const existing: OpencodeRule[] = Array.isArray(session?.data?.permissions)
     ? session.data.permissions
     : [];
-  // Exact set of Helm rules applied last time (metadata), else the bare presets as a fallback.
+  // Exact set of tillr rules applied last time (metadata), else the bare presets as a fallback.
   const stored = session?.data?.metadata?.[HELM_RULES_KEY] ?? session?.data?.metadata?.[LEGACY_HELM_RULES_KEY];
   const ownedPolicyRules: OpencodeRule[] = Array.isArray(stored)
     ? [...(stored as OpencodeRule[]), ...policyRules]

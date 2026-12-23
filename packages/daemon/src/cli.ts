@@ -101,7 +101,7 @@ async function pairCommand(out: (line: string) => void, err: (line: string) => v
   if (isLoopbackHost(config.host)) {
     err(
       `Warning: host ${config.host} is loopback, so remote clients cannot reach it. ` +
-        'Set HELM_HOST or join Tailscale, then update host in the config file.',
+        'Set TILLR_HOST or join Tailscale, then update host in the config file.',
     );
   }
   const { default: QRCode } = await import('qrcode');

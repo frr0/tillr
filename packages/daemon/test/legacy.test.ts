@@ -7,7 +7,7 @@ import { defaultWorktreesRoot } from '../src/checkpoints.js';
 import {
   helmConfigDir,
   helmDataDir,
-  helmEnv,
+  tillrEnv,
   helmWorktreesDir,
   migrateLegacyConfigDir,
 } from '../src/legacy.js';
@@ -25,10 +25,11 @@ describe('legacy shellgui compatibility', () => {
     vi.restoreAllMocks();
   });
 
-  it('helmEnv prefers HELM_ and falls back to SHELLGUI_', () => {
-    expect(helmEnv('X', { HELM_X: 'a', SHELLGUI_X: 'b' })).toBe('a');
-    expect(helmEnv('X', { SHELLGUI_X: 'b' })).toBe('b');
-    expect(helmEnv('X', {})).toBeUndefined();
+  it('tillrEnv prefers TILLR_, then HELM_, then SHELLGUI_', () => {
+    expect(tillrEnv('X', { TILLR_X: 't', HELM_X: 'a', SHELLGUI_X: 'b' })).toBe('t');
+    expect(tillrEnv('X', { HELM_X: 'a', SHELLGUI_X: 'b' })).toBe('a');
+    expect(tillrEnv('X', { SHELLGUI_X: 'b' })).toBe('b');
+    expect(tillrEnv('X', {})).toBeUndefined();
   });
 
   it('loadConfig and default path helpers never move or create directories', async () => {
