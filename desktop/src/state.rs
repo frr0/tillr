@@ -462,9 +462,47 @@ pub struct HandoffModal {
     /// Explicit model choice: `None` = untouched (keep current default),
     /// `Some(None)` = "Default (auto)", `Some(Some(opt))` = that model.
     pub model_choice: Option<Option<ModelOption>>,
+    /// Daemon-driven handoff ("New chat with handoff"): the daemon asks the agent for a note
+    /// and opens a fresh session; no client-side transcript summary is built.
+    pub daemon: bool,
+}
+
+/// A pending handoff suggestion for one session (banner above the composer).
+#[derive(Debug, Clone, PartialEq)]
+pub struct HandoffSuggestion {
+    pub session_id: String,
+    pub reason: HandoffReason,
+    pub context_pct: Option<f64>,
+}
+
+impl HandoffSuggestion {
+    pub fn banner_text(&self) -> String {
+        match (self.reason, self.context_pct) {
+            (HandoffReason::Context, Some(pct)) => {
+                format!(
+                    "Context {}% — continue in a fresh chat?",
+                    pct.round() as i64
+                )
+            }
+            (HandoffReason::Context, None) => {
+                "Context is getting large — continue in a fresh chat?".to_string()
+            }
+            _ => "The agent proposes handing off to a fresh chat.".to_string(),
+        }
+    }
 }
 
 impl HandoffModal {
+    /// Harnesses selectable in step 1: every other one for the usage-limit flow, all of them
+    /// (current first-class choice) for the daemon flow.
+    pub fn targets(&self) -> Vec<AgentType> {
+        if self.daemon {
+            AGENT_ORDER.to_vec()
+        } else {
+            AgentType::handoff_targets(self.source)
+        }
+    }
+
     pub fn step(&self) -> HandoffStep {
         if self.target.is_some() {
             HandoffStep::Compose
@@ -711,6 +749,13 @@ pub enum AppAction {
         title: String,
         result: Result<CreateSessionResponse, String>,
     },
+    /// The daemon accepted (or rejected) a handoff request; the outcome arrives as stream events.
+    HandoffStarted {
+        session_id: String,
+        result: Result<(), String>,
+    },
+    HandoffConfigLoaded(Result<HandoffConfigInfo, String>),
+    HandoffConfigSaved(Result<HandoffConfigInfo, String>),
     MessageSent(Result<(), String>),
     SessionUpdated(Result<SessionSettingsResponse, String>),
     TurnCancelled(Result<bool, String>),
@@ -908,6 +953,21 @@ pub struct HelmApp {
     /// Daemon native settings (default billing mode, endpoints); loaded lazily.
     pub native_config: Option<NativeConfigInfo>,
     pub native_config_loading: bool,
+    /// Handoff suggested by the daemon/agent for the active chat; cleared on dismiss/switch.
+    pub handoff_suggestion: Option<HandoffSuggestion>,
+    /// Session whose daemon handoff is being prepared (note being written).
+    pub handoff_busy: Option<String>,
+    /// Harness chosen for the in-flight daemon handoff (used to label the new session).
+    pub handoff_target: Option<AgentType>,
+    /// Handoff finished without this client waiting for it: (old session, new session, note path).
+    pub handoff_continued: Option<(String, String, String)>,
+    /// Last handoff failure, shown in the banner area until dismissed.
+    pub handoff_error: Option<String>,
+    pub handoff_config: Option<HandoffConfigInfo>,
+    pub handoff_config_loading: bool,
+    pub handoff_config_error: Option<String>,
+    /// Threshold slider value being edited (saved on release).
+    pub handoff_threshold_draft: u32,
     /// Last native config load error; cleared by the next attempt.
     pub native_config_error: Option<String>,
     /// Invalidates in-flight config GETs (a Save bumps it so older GETs cannot overwrite it).
@@ -1032,6 +1092,15 @@ impl HelmApp {
             home_agent: AgentType::Agy,
             native_config: None,
             native_config_loading: false,
+            handoff_suggestion: None,
+            handoff_busy: None,
+            handoff_target: None,
+            handoff_error: None,
+            handoff_continued: None,
+            handoff_config: None,
+            handoff_config_loading: false,
+            handoff_config_error: None,
+            handoff_threshold_draft: 75,
             native_config_error: None,
             native_config_req_id: 0,
             native_billing_choice: None,
@@ -1535,8 +1604,10 @@ impl HelmApp {
             SettingsSection::System => {
                 self.fetch_system();
             }
-            SettingsSection::Connection | SettingsSection::Notifications | SettingsSection::App => {
+            SettingsSection::App => {
+                self.fetch_handoff_config();
             }
+            SettingsSection::Connection | SettingsSection::Notifications => {}
         }
     }
 
@@ -3538,7 +3609,197 @@ impl HelmApp {
             model_open: false,
             model_filter: String::new(),
             model_choice: None,
+            daemon: false,
         }));
+    }
+
+    /// Opens the handoff modal in daemon mode ("New chat with handoff"): the harness picker
+    /// starts on the current engine and confirming calls `POST /api/sessions/:id/handoff`.
+    pub fn open_daemon_handoff_modal(&mut self) {
+        let Some(session) = self.active_session.clone() else {
+            return;
+        };
+        if self.opening_session {
+            self.status_text = "Starting session, please wait...".to_string();
+            return;
+        }
+        if self.handoff_busy.is_some() {
+            self.status_text = "Preparing handoff note…".to_string();
+            return;
+        }
+        let mut modal = HandoffModal {
+            source: session.agent,
+            cwd: session.cwd,
+            context: String::new(),
+            target: None,
+            next_request: String::new(),
+            focus_request: false,
+            models: Vec::new(),
+            models_loading: false,
+            models_error: None,
+            model_open: false,
+            model_filter: String::new(),
+            model_choice: None,
+            daemon: true,
+        };
+        self.handoff_choose(&mut modal, session.agent);
+        modal.focus_request = false;
+        self.modal = Some(Modal::Handoff(modal));
+    }
+
+    /// Confirms a daemon-mode handoff: asks the daemon to write the note and open a new session.
+    pub fn confirm_daemon_handoff(&mut self, handoff: &HandoffModal) {
+        let (Some(target), Some(session)) = (handoff.target, self.active_session.clone()) else {
+            return;
+        };
+        if self.handoff_busy.is_some() {
+            return;
+        }
+        match &handoff.model_choice {
+            Some(Some(opt)) => self.launch_opts.set_model_for(
+                target,
+                Some(opt.value.clone()),
+                Some(opt.label.clone()),
+                opt.efforts.clone(),
+            ),
+            Some(None) => self.launch_opts.set_model_for(target, None, None, None),
+            None => {}
+        }
+        let model = match &handoff.model_choice {
+            Some(Some(opt)) => Some(opt.value.clone()),
+            Some(None) => None,
+            None if target == session.agent => None,
+            None => self.launch_opts.model_for(target).map(str::to_string),
+        };
+        let req = HandoffRequest {
+            agent: Some(target),
+            effort: model
+                .as_ref()
+                .and_then(|_| self.launch_opts.effort_for(target)),
+            model,
+            billing_mode: (target == AgentType::Native).then(|| self.native_billing_mode()),
+            note: None,
+        };
+        self.handoff_busy = Some(session.session_id.clone());
+        self.handoff_target = Some(target);
+        self.handoff_error = None;
+        self.handoff_suggestion = None;
+        self.status_text = "Preparing handoff note…".to_string();
+        self.modal = None;
+        let client = self.client.clone();
+        let tx = self.action_tx.clone();
+        let repaint = self.repaint_ctx.clone();
+        let session_id = session.session_id;
+        self.rt.spawn(async move {
+            let result = client
+                .start_handoff(&session_id, &req)
+                .await
+                .map_err(|e| e.to_string());
+            Self::send_action(
+                &tx,
+                &repaint,
+                AppAction::HandoffStarted { session_id, result },
+            );
+        });
+    }
+
+    /// Hides the handoff suggestion banner (or a stale failure message).
+    pub fn dismiss_handoff_banner(&mut self) {
+        self.handoff_suggestion = None;
+        self.handoff_error = None;
+        self.handoff_continued = None;
+    }
+
+    /// Switches the UI to the session the daemon created for a handoff. The daemon already sent
+    /// the note as the first message, so nothing is sent from here.
+    pub fn switch_to_handoff_session(&mut self, new_session_id: String, note_path: String) {
+        let Some(old) = self.active_session.clone() else {
+            return;
+        };
+        let agent = self.handoff_target.take().unwrap_or(old.agent);
+        self.handoff_busy = None;
+        self.handoff_suggestion = None;
+        self.handoff_error = None;
+        self.handoff_continued = None;
+        self.stash_active_queue();
+        self.rewind.reset();
+        self.open_req_id = self.open_req_id.wrapping_add(1);
+        if let Some(handle) = self.stream_handle.take() {
+            handle.abort();
+        }
+        self.interrupted = None;
+        self.interrupted_before_send = None;
+        self.lost_reopen = None;
+        self.opening_session = false;
+        self.pending_initial_message = None;
+        self.queued_messages.clear();
+        self.subagents.clear();
+        self.clear_delegations();
+        self.approvals.clear();
+        self.questions.clear();
+        self.last_dispatched_queued = None;
+        self.pending_interrupt_send = false;
+        self.messages.clear();
+        self.expanded_thinking.clear();
+        self.expanded_tools.clear();
+        self.start_new_assistant = true;
+        self.scroll_to_bottom = true;
+        self.close_transient_modals();
+        self.active_session = Some(ActiveSession {
+            session_id: new_session_id.clone(),
+            agent,
+            cwd: old.cwd,
+            conversation_id: None,
+            title: "Handoff".to_string(),
+            status: SessionStatus::Idle,
+            model: None,
+            chrome: false,
+            effort: None,
+            disable_skills: false,
+            safe_mode: false,
+            enabled_mcps: None,
+            billing_mode: None,
+            last_seq: 0,
+            resume_user_seq: None,
+        });
+        self.connect_stream(new_session_id, 0);
+        self.fetch_checkpoints();
+        self.fetch_conversations();
+        self.status_text = format!("Handoff note saved to {note_path}");
+    }
+
+    pub fn fetch_handoff_config(&mut self) {
+        if self.handoff_config_loading {
+            return;
+        }
+        self.handoff_config_loading = true;
+        self.handoff_config_error = None;
+        let client = self.client.clone();
+        let tx = self.action_tx.clone();
+        let repaint = self.repaint_ctx.clone();
+        self.rt.spawn(async move {
+            let res = client.get_handoff_config().await.map_err(|e| e.to_string());
+            Self::send_action(&tx, &repaint, AppAction::HandoffConfigLoaded(res));
+        });
+    }
+
+    pub fn save_handoff_config(&mut self, req: UpdateHandoffConfigRequest) {
+        self.handoff_config_error = None;
+        let client = self.client.clone();
+        let tx = self.action_tx.clone();
+        let repaint = self.repaint_ctx.clone();
+        self.rt.spawn(async move {
+            let res = client
+                .update_handoff_config(&req)
+                .await
+                .map_err(|e| e.to_string());
+            Self::send_action(&tx, &repaint, AppAction::HandoffConfigSaved(res));
+        });
+    }
+
+    fn apply_handoff_config(&mut self, cfg: HandoffConfigInfo) {
+        self.handoff_threshold_draft = cfg.threshold_pct.round().clamp(10.0, 95.0) as u32;
+        self.handoff_config = Some(cfg);
     }
 
     /// Picks the handoff target and starts loading its model list asynchronously.
@@ -3862,6 +4123,30 @@ impl HelmApp {
                     }
                 }
             }
+            AppAction::HandoffStarted { session_id, result } => {
+                if let Err(err) = result
+                    && self.handoff_busy.as_deref() == Some(session_id.as_str())
+                {
+                    self.handoff_busy = None;
+                    self.handoff_target = None;
+                    self.handoff_error = Some(err.clone());
+                    self.status_text = format!("Handoff failed: {err}");
+                }
+            }
+            AppAction::HandoffConfigLoaded(result) => {
+                self.handoff_config_loading = false;
+                match result {
+                    Ok(cfg) => self.apply_handoff_config(cfg),
+                    Err(err) => self.handoff_config_error = Some(err),
+                }
+            }
+            AppAction::HandoffConfigSaved(result) => match result {
+                Ok(cfg) => self.apply_handoff_config(cfg),
+                Err(err) => {
+                    self.handoff_config_error = Some(err);
+                    self.fetch_handoff_config();
+                }
+            },
             AppAction::RetryReopen { req_id } => {
                 if req_id == self.open_req_id
                     && !self.opening_session
@@ -4397,6 +4682,42 @@ impl HelmApp {
                             .record_user_message(&self.messages, text, event.seq);
                     }
                     StreamEventPayload::TurnComplete { .. } => self.fetch_checkpoints(),
+                    StreamEventPayload::HandoffSuggested {
+                        reason,
+                        context_pct,
+                        ..
+                    } => {
+                        self.handoff_suggestion = Some(HandoffSuggestion {
+                            session_id: session_id.clone(),
+                            reason: *reason,
+                            context_pct: *context_pct,
+                        });
+                    }
+                    StreamEventPayload::HandoffCompleted {
+                        new_session_id,
+                        note_path,
+                    } => {
+                        if self.handoff_busy.as_deref() == Some(session_id.as_str()) {
+                            self.switch_to_handoff_session(
+                                new_session_id.clone(),
+                                note_path.clone(),
+                            );
+                            return;
+                        }
+                        // Replay, auto mode or another client: let the user choose.
+                        self.handoff_suggestion = None;
+                        self.handoff_continued = Some((
+                            session_id.clone(),
+                            new_session_id.clone(),
+                            note_path.clone(),
+                        ));
+                    }
+                    StreamEventPayload::HandoffFailed { error } => {
+                        self.handoff_busy = None;
+                        self.handoff_target = None;
+                        self.handoff_error = Some(error.clone());
+                        self.status_text = format!("Handoff failed: {error}");
+                    }
                     StreamEventPayload::Rewound {
                         seq,
                         conversation_rewound,
@@ -4678,7 +4999,7 @@ pub fn apply_stream_event(
             }
             false
         }
-        StreamEventPayload::UserMessage { text, images } => {
+        StreamEventPayload::UserMessage { text, images, .. } => {
             *start_new_assistant = true;
             let ev_norm = normalize_user_text_for_dedup(text);
             // Dedup against any trailing run of consecutive user messages (e.g. back-to-back optimistic sends)
@@ -4877,6 +5198,9 @@ pub fn apply_stream_event(
         | StreamEventPayload::DelegationFinished { .. }
         | StreamEventPayload::ApprovalRequested { .. }
         | StreamEventPayload::McpRequestResolved { .. }
+        | StreamEventPayload::HandoffSuggested { .. }
+        | StreamEventPayload::HandoffCompleted { .. }
+        | StreamEventPayload::HandoffFailed { .. }
         | StreamEventPayload::UserQuestion { .. }
         | StreamEventPayload::Unknown => false,
     }
@@ -5449,6 +5773,131 @@ mod tests {
         app
     }
 
+    fn handoff_event(app: &mut HelmApp, seq: u64, event: StreamEventPayload) {
+        app.handle_stream_signal(StreamSignal::Event {
+            session_id: "s1".into(),
+            event: SequencedEvent {
+                seq,
+                timestamp: "t".into(),
+                event,
+            },
+        });
+    }
+
+    #[tokio::test]
+    async fn handoff_suggestion_event_shows_banner_state() {
+        let mut app = handoff_app(AgentType::Claude).await;
+        handoff_event(
+            &mut app,
+            3,
+            StreamEventPayload::HandoffSuggested {
+                reason: HandoffReason::Context,
+                context_pct: Some(82.4),
+                note: None,
+            },
+        );
+        let sug = app.handoff_suggestion.clone().expect("suggestion");
+        assert_eq!(sug.session_id, "s1");
+        assert_eq!(sug.banner_text(), "Context 82% — continue in a fresh chat?");
+        app.dismiss_handoff_banner();
+        assert!(app.handoff_suggestion.is_none());
+        let agent = HandoffSuggestion {
+            session_id: "s1".into(),
+            reason: HandoffReason::Agent,
+            context_pct: None,
+        };
+        assert_eq!(
+            agent.banner_text(),
+            "The agent proposes handing off to a fresh chat."
+        );
+    }
+
+    #[tokio::test]
+    async fn daemon_handoff_modal_preselects_current_engine_and_confirm_goes_busy() {
+        let mut app = handoff_app(AgentType::Claude).await;
+        app.open_daemon_handoff_modal();
+        let Some(Modal::Handoff(mut m)) = app.modal.clone() else {
+            panic!("modal must open");
+        };
+        assert!(m.daemon);
+        assert_eq!(m.target, Some(AgentType::Claude));
+        assert!(m.targets().contains(&AgentType::Claude));
+        m.back();
+        app.handoff_choose(&mut m, AgentType::Codex);
+        app.confirm_daemon_handoff(&m);
+        assert!(app.modal.is_none());
+        assert_eq!(app.handoff_busy.as_deref(), Some("s1"));
+        assert_eq!(app.handoff_target, Some(AgentType::Codex));
+        // The endpoint rejected the request: busy state clears and the error surfaces.
+        app.handle_action(AppAction::HandoffStarted {
+            session_id: "s1".into(),
+            result: Err("HTTP 409: in progress".into()),
+        });
+        assert!(app.handoff_busy.is_none());
+        assert_eq!(app.handoff_error.as_deref(), Some("HTTP 409: in progress"));
+    }
+
+    #[tokio::test]
+    async fn handoff_failed_event_clears_busy() {
+        let mut app = handoff_app(AgentType::Claude).await;
+        app.handoff_busy = Some("s1".into());
+        handoff_event(
+            &mut app,
+            3,
+            StreamEventPayload::HandoffFailed {
+                error: "no note".into(),
+            },
+        );
+        assert!(app.handoff_busy.is_none());
+        assert_eq!(app.handoff_error.as_deref(), Some("no note"));
+    }
+
+    #[tokio::test]
+    async fn handoff_completed_event_switches_to_new_session() {
+        let mut app = handoff_app(AgentType::Claude).await;
+        app.handoff_busy = Some("s1".into());
+        app.handoff_target = Some(AgentType::Codex);
+        handoff_event(
+            &mut app,
+            3,
+            StreamEventPayload::HandoffCompleted {
+                new_session_id: "s2".into(),
+                note_path: "/vault/Progetti/alpha/handoff.md".into(),
+            },
+        );
+        let s = app.active_session.as_ref().expect("session");
+        assert_eq!(s.session_id, "s2");
+        assert_eq!(s.agent, AgentType::Codex);
+        assert!(app.messages.is_empty());
+        assert!(app.pending_initial_message.is_none());
+        assert!(app.handoff_busy.is_none());
+        assert_eq!(
+            app.status_text,
+            "Handoff note saved to /vault/Progetti/alpha/handoff.md"
+        );
+    }
+
+    #[tokio::test]
+    async fn handoff_completed_without_busy_offers_open_instead_of_switching() {
+        let mut app = handoff_app(AgentType::Claude).await;
+        handoff_event(
+            &mut app,
+            3,
+            StreamEventPayload::HandoffCompleted {
+                new_session_id: "s2".into(),
+                note_path: "/n.md".into(),
+            },
+        );
+        assert_eq!(app.active_session.as_ref().unwrap().session_id, "s1");
+        assert_eq!(
+            app.handoff_continued,
+            Some(("s1".into(), "s2".into(), "/n.md".into()))
+        );
+        app.switch_to_handoff_session("s2".into(), "/n.md".into());
+        assert_eq!(app.active_session.as_ref().unwrap().session_id, "s2");
+        assert!(app.handoff_continued.is_none());
+    }
+
     fn cp_item(seq: u64, files: &[&str]) -> CheckpointItem {
         CheckpointItem {
             seq,
@@ -5667,6 +6116,7 @@ mod tests {
             StreamEventPayload::UserMessage {
                 text: "third".into(),
                 images: None,
+                source: None,
             },
         ));
         assert_eq!(app.rewind.msg_seq.get("local-1"), Some(&30));
@@ -6055,6 +6505,7 @@ mod tests {
                 event: StreamEventPayload::UserMessage {
                     text: "look ".into(),
                     images: None,
+                    source: None,
                 },
             },
         );
@@ -6116,6 +6567,7 @@ mod tests {
             StreamEventPayload::UserMessage {
                 text: "question".into(),
                 images: None,
+                source: None,
             },
             StreamEventPayload::TextDelta {
                 text: "full reply".into(),
@@ -7179,6 +7631,7 @@ mod tests {
             StreamEventPayload::UserMessage {
                 text: "go".into(),
                 images: None,
+                source: None,
             },
         );
         assert!(app.interrupted.is_none());
@@ -7418,6 +7871,7 @@ mod tests {
                 event: StreamEventPayload::UserMessage {
                     text: "from apk".into(),
                     images: None,
+                    source: None,
                 },
             },
         });
@@ -7478,6 +7932,7 @@ mod tests {
                 event: StreamEventPayload::UserMessage {
                     text: "urgent change".into(),
                     images: None,
+                    source: None,
                 },
             },
         });
@@ -7624,6 +8079,7 @@ mod tests {
                 StreamEventPayload::UserMessage {
                     text: "status?".into(),
                     images: None,
+                    source: None,
                 },
             ),
         );
@@ -7738,6 +8194,7 @@ mod tests {
                 StreamEventPayload::UserMessage {
                     text: "next".into(),
                     images: None,
+                    source: None,
                 },
             ),
         );

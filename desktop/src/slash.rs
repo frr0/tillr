@@ -11,6 +11,7 @@ pub enum HelmCommand {
     Model,
     Sub,
     Handoff,
+    HandoffNote,
     Copy,
     Chats,
     Options,
@@ -29,7 +30,7 @@ pub enum HelmCommand {
 
 /// Helm commands available on the desktop. `/queue` is omitted: queued
 /// messages are always listed (and removable) right above the composer.
-pub const HELM_COMMANDS: [(&str, &str, HelmCommand); 17] = [
+pub const HELM_COMMANDS: [(&str, &str, HelmCommand); 18] = [
     ("model", "Change model", HelmCommand::Model),
     (
         "sub",
@@ -40,6 +41,11 @@ pub const HELM_COMMANDS: [(&str, &str, HelmCommand); 17] = [
         "handoff",
         "Switch subscription, carrying context over",
         HelmCommand::Handoff,
+    ),
+    (
+        "handoff-note",
+        "New chat with a handoff note (saved to Obsidian)",
+        HelmCommand::HandoffNote,
     ),
     ("copy", "Copy the last reply", HelmCommand::Copy),
     ("chats", "Switch chat", HelmCommand::Chats),
