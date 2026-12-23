@@ -82,14 +82,26 @@ describe('connectionStore', () => {
       });
     });
 
-    it('rejects malformed or incomplete JSON and never migrates it', async () => {
+    it('rejects malformed JSON under the current key', async () => {
       window.localStorage.setItem('tillr_connection_config', '{bad');
       expect(await loadConnectionConfig()).toBeNull();
-      window.localStorage.clear();
-      vi.mocked(Preferences.get).mockRejectedValueOnce(new Error('unavailable'));
+    });
+
+    it('never migrates an incomplete legacy value', async () => {
       window.localStorage.setItem('shellgui_connection_config', JSON.stringify({ host: 'h' }));
       expect(await loadConnectionConfig()).toBeNull();
       expect(window.localStorage.getItem('tillr_connection_config')).toBeNull();
+    });
+
+    it('returns null when localStorage throws as well', async () => {
+      const throwing = {
+        ...storage,
+        getItem: () => {
+          throw new Error('SecurityError');
+        },
+      };
+      vi.stubGlobal('window', { localStorage: throwing });
+      expect(await loadConnectionConfig()).toBeNull();
     });
   });
 });

@@ -32,15 +32,20 @@ export async function loadConnectionConfig(): Promise<ConnectionConfig | null> {
     return config;
   } catch {
     // Preferences unavailable (e.g. plain browser): use localStorage.
-    const raw = window.localStorage.getItem(STORAGE_KEY);
-    if (raw) return parseConfig(raw);
-    const legacy = window.localStorage.getItem(LEGACY_STORAGE_KEY);
-    const config = parseConfig(legacy);
-    if (config) {
-      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(config));
-      window.localStorage.removeItem(LEGACY_STORAGE_KEY);
+    try {
+      const raw = window.localStorage.getItem(STORAGE_KEY);
+      if (raw) return parseConfig(raw);
+      const legacy = window.localStorage.getItem(LEGACY_STORAGE_KEY);
+      const config = parseConfig(legacy);
+      if (config) {
+        window.localStorage.setItem(STORAGE_KEY, JSON.stringify(config));
+        window.localStorage.removeItem(LEGACY_STORAGE_KEY);
+      }
+      return config;
+    } catch {
+      // localStorage unavailable too (restricted WebView, quota): treat as not configured.
+      return null;
     }
-    return config;
   }
 }
 
