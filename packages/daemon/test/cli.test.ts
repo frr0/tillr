@@ -63,6 +63,9 @@ describe('resolveExecStart', () => {
       'serve',
     ]);
   });
+  it('refuses TypeScript sources', () => {
+    expect(() => resolveExecStart(false, '/usr/bin/node', '/x/src/index.ts')).toThrow(/npm run build/);
+  });
   it('uses only the binary under SEA', () => {
     expect(resolveExecStart(true, '/usr/local/bin/helm-daemon', '/ignored')).toEqual(['/usr/local/bin/helm-daemon', 'serve']);
   });

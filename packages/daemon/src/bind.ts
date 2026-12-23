@@ -28,6 +28,7 @@ function isWildcardHost(host: string): boolean {
 export function selectBindHosts(configHost: string, localOnly: boolean): BindPlan {
   if (localOnly) return { primary: LOOPBACK_HOST };
   if (isWildcardHost(configHost)) return { primary: configHost.trim() };
+  if (configHost.trim().replace(/^\[|\]$/g, '') === '::1') return { primary: LOOPBACK_HOST, extra: '::1' };
   if (isLoopbackHost(configHost)) return { primary: LOOPBACK_HOST };
   return { primary: LOOPBACK_HOST, extra: configHost.trim() };
 }
@@ -44,10 +45,15 @@ export function listenExtra(
 ): Promise<Server | null> {
   return new Promise((resolve) => {
     const extra = http.createServer();
+    extra.requestTimeout = target.requestTimeout;
+    extra.headersTimeout = target.headersTimeout;
+    extra.keepAliveTimeout = target.keepAliveTimeout;
+    extra.timeout = target.timeout;
     extra.on('request', (req, res) => target.emit('request', req, res));
     extra.on('upgrade', (req, socket, head) => target.emit('upgrade', req, socket, head));
     extra.once('error', (err) => {
       warn(`Could not bind ${host}:${port} (${(err as Error).message}); serving on loopback only.`);
+      extra.close();
       resolve(null);
     });
     extra.listen({ host, port }, () => {
@@ -55,4 +61,75 @@ export function listenExtra(
       resolve(extra);
     });
   });
+}
+
+export interface ExtraListenerHandle {
+  /** Stops retrying and closes the extra server, dropping open connections. */
+  close(): Promise<void>;
+  readonly server: Server | null;
+}
+
+export interface RetryOptions {
+  warn?: (msg: string) => void;
+  log?: (msg: string) => void;
+  listen?: (target: Server, host: string, port: number, warn: (msg: string) => void) => Promise<Server | null>;
+  initialDelayMs?: number;
+  maxDelayMs?: number;
+}
+
+/** Binds the extra host, retrying in the background with capped exponential backoff until it succeeds. */
+export function listenExtraWithRetry(
+  target: Server,
+  host: string,
+  port: number,
+  opts: RetryOptions = {},
+): ExtraListenerHandle {
+  const warn = opts.warn ?? console.warn;
+  const log = opts.log ?? console.log;
+  const listen = opts.listen ?? listenExtra;
+  const maxDelay = opts.maxDelayMs ?? 60_000;
+  let delay = opts.initialDelayMs ?? 2_000;
+  let current: Server | null = null;
+  let stopped = false;
+  let timer: NodeJS.Timeout | undefined;
+  let failures = 0;
+
+  const attempt = async (): Promise<void> => {
+    timer = undefined;
+    if (stopped) return;
+    const srv = await listen(target, host, port, (m) => {
+      if (failures === 0) warn(m);
+    });
+    if (stopped) {
+      srv?.close();
+      srv?.closeAllConnections();
+      return;
+    }
+    if (srv) {
+      current = srv;
+      if (failures > 0) log(`Now also listening on http://${host}:${port}`);
+      return;
+    }
+    failures++;
+    timer = setTimeout(() => void attempt(), delay);
+    timer.unref?.();
+    delay = Math.min(delay * 2, maxDelay);
+  };
+  const first = attempt();
+
+  return {
+    get server() {
+      return current;
+    },
+    async close() {
+      stopped = true;
+      if (timer) clearTimeout(timer);
+      await first;
+      if (current) {
+        current.close();
+        current.closeAllConnections();
+        current = null;
+      }
+    },
+  };
 }

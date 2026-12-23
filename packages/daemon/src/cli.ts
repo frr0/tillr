@@ -80,6 +80,9 @@ export function resolveExecStart(
   script: string | undefined = process.argv[1],
 ): string[] {
   if (sea || !script) return [execPath, 'serve'];
+  if (script.endsWith('.ts')) {
+    throw new Error(`Cannot install a service that runs TypeScript source (${script}). Run \`npm run build\` and use dist/index.js instead.`);
+  }
   return [execPath, path.resolve(script), 'serve'];
 }
 

@@ -22,6 +22,7 @@ describe('renderUnit', () => {
     expect(quoteSystemdArg('/usr/bin/node')).toBe('/usr/bin/node');
     expect(quoteSystemdArg('a"b')).toBe('"a\\"b"');
     expect(quoteSystemdArg('50%')).toBe('50%%');
+    expect(() => quoteSystemdArg('a\nExecStartPre=evil')).toThrow(/control/);
     expect(quoteSystemdArg('$HOME x')).toBe('"$$HOME x"');
   });
 });
@@ -45,6 +46,13 @@ describe('linux service manager', () => {
     await mk().install({ execStart: ['/usr/bin/node', '/x/index.js', 'serve'], pathEnv: '/usr/bin' });
     expect(fs.readFileSync(unit(), 'utf8')).toContain('ExecStart=/usr/bin/node /x/index.js serve');
     expect(calls).toEqual(['systemctl --user daemon-reload', 'systemctl --user enable --now helm-daemon.service']);
+  });
+  it('reports the previous ExecStart and a restart note when overwriting a running unit', async () => {
+    const sm = mk();
+    await sm.install({ execStart: ['/usr/bin/node', '/old.js', 'serve'], pathEnv: '' });
+    const out = (await sm.install({ execStart: ['/usr/bin/node', '/new.js', 'serve'], pathEnv: '' })).join('\n');
+    expect(out).toContain('previous ExecStart=/usr/bin/node /old.js serve');
+    expect(out).toMatch(/restart/);
   });
   it('uninstalls and is idempotent', async () => {
     const sm = mk();

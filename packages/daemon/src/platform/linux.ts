@@ -16,6 +16,8 @@ export const defaultRunner: CommandRunner = (cmd, args) =>
 
 /** Quotes one systemd word (ExecStart argument or Environment assignment). */
 export function quoteSystemdArg(arg: string): string {
+  // eslint-disable-next-line no-control-regex
+  if (/[\x00-\x1f\x7f]/.test(arg)) throw new Error('Refusing to write a systemd unit with control characters in an argument.');
   const escaped = arg.replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/%/g, '%%').replace(/\$/g, '$$$$');
   return /^[A-Za-z0-9_@%:.,/+=-]+$/.test(arg) && !arg.includes('$') ? escaped : `"${escaped}"`;
 }
@@ -67,11 +69,30 @@ export function createLinuxServiceManager(options: LinuxServiceOptions = {}): Se
 
   return {
     async install(opts) {
+      const content = renderUnit(opts);
+      const notes: string[] = [];
+      let previous: string | undefined;
+      try {
+        previous = fs.readFileSync(unitPath, 'utf8');
+      } catch {
+        // No existing unit.
+      }
+      if (previous !== undefined) {
+        const prevExec = previous.split('\n').find((l) => l.startsWith('ExecStart='));
+        notes.push(`Overwriting existing unit; previous ${prevExec ?? 'ExecStart=<none>'}`);
+      }
       fs.mkdirSync(path.dirname(unitPath), { recursive: true });
-      fs.writeFileSync(unitPath, renderUnit(opts), { mode: 0o644 });
+      fs.writeFileSync(unitPath, content, { mode: 0o644 });
       await must('daemon-reload');
+      const wasActive = previous !== undefined && (await systemctl('is-active', SERVICE_NAME)).stdout.trim() === 'active';
       await must('enable', '--now', SERVICE_NAME);
-      return [`Installed ${unitPath}`, `Enabled and started ${SERVICE_NAME}`];
+      const out = [...notes, `Installed ${unitPath}`, `Enabled and started ${SERVICE_NAME}`];
+      if (wasActive) {
+        out.push(
+          'The service was already running: restart it to apply the new unit (systemctl --user restart helm-daemon, or npm run restart:daemon from inside Helm).',
+        );
+      }
+      return out;
     },
     async uninstall() {
       const existed = fs.existsSync(unitPath);

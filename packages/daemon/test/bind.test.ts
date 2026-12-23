@@ -4,7 +4,8 @@ import type { AddressInfo } from 'node:net';
 import Fastify from 'fastify';
 import websocket from '@fastify/websocket';
 import { WebSocket } from 'ws';
-import { isLoopbackHost, listenExtra, selectBindHosts } from '../src/bind.js';
+import { vi } from 'vitest';
+import { isLoopbackHost, listenExtra, listenExtraWithRetry, selectBindHosts } from '../src/bind.js';
 
 describe('selectBindHosts', () => {
   it('serves loopback plus the configured host', () => {
@@ -13,10 +14,12 @@ describe('selectBindHosts', () => {
   it('local-only ignores the configured host', () => {
     expect(selectBindHosts('100.88.1.5', true)).toEqual({ primary: '127.0.0.1' });
   });
+  it('also binds ::1 when configured', () => {
+    expect(selectBindHosts('::1', false)).toEqual({ primary: '127.0.0.1', extra: '::1' });
+  });
   it('does not duplicate loopback hosts', () => {
     expect(selectBindHosts('127.0.0.1', false)).toEqual({ primary: '127.0.0.1' });
     expect(selectBindHosts('localhost', false)).toEqual({ primary: '127.0.0.1' });
-    expect(selectBindHosts('::1', false)).toEqual({ primary: '127.0.0.1' });
   });
   it('binds wildcard hosts alone', () => {
     expect(selectBindHosts('0.0.0.0', false)).toEqual({ primary: '0.0.0.0' });
@@ -70,5 +73,82 @@ describe('listenExtra', () => {
     const extra = await listenExtra(http.createServer(), '203.0.113.9', 0, (m) => warnings.push(m));
     expect(extra).toBeNull();
     expect(warnings[0]).toMatch(/loopback only/);
+  });
+});
+
+describe('extra bind behaviour', () => {
+  it('applies onRequest auth to HTTP and WS upgrades and copies timeouts', async () => {
+    const app = Fastify();
+    await app.register(websocket);
+    app.addHook('onRequest', async (_req, reply) => {
+      reply.code(401).send({ error: 'unauthorized' });
+    });
+    app.get('/ws', { websocket: true }, () => {});
+    await app.listen({ host: '127.0.0.1', port: 0 });
+    const extra = (await listenExtra(app.server, '127.0.0.2', 0))!;
+    expect(extra.requestTimeout).toBe(app.server.requestTimeout);
+    expect(extra.keepAliveTimeout).toBe(app.server.keepAliveTimeout);
+    const port = (extra.address() as AddressInfo).port;
+
+    const status = await new Promise<number>((resolve, reject) => {
+      http.get({ host: '127.0.0.2', port, path: '/x' }, (res) => {
+        res.resume();
+        resolve(res.statusCode ?? 0);
+      }).on('error', reject);
+    });
+    expect(status).toBe(401);
+
+    const wsStatus = await new Promise<number>((resolve) => {
+      const ws = new WebSocket(`ws://127.0.0.2:${port}/ws`);
+      ws.on('unexpected-response', (_req, res) => resolve(res.statusCode ?? 0));
+      ws.on('error', () => {});
+    });
+    expect(wsStatus).toBe(401);
+    extra.close();
+    extra.closeAllConnections();
+    await app.close();
+  });
+
+  it('retries in the background with backoff until the bind succeeds, then stops on close', async () => {
+    vi.useFakeTimers();
+    try {
+      const fake = http.createServer();
+      const listen = vi
+        .fn()
+        .mockResolvedValueOnce(null)
+        .mockResolvedValueOnce(null)
+        .mockResolvedValueOnce(fake);
+      const warn = vi.fn();
+      const log = vi.fn();
+      const handle = listenExtraWithRetry(http.createServer(), '100.1.1.1', 7890, { listen, warn, log });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(listen).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(listen).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(3_999);
+      expect(listen).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(listen).toHaveBeenCalledTimes(3);
+      expect(handle.server).toBe(fake);
+      expect(log).toHaveBeenCalledOnce();
+      await handle.close();
+      expect(handle.server).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('stops retrying after close', async () => {
+    vi.useFakeTimers();
+    try {
+      const listen = vi.fn().mockResolvedValue(null);
+      const handle = listenExtraWithRetry(http.createServer(), '100.1.1.1', 7890, { listen, warn: () => {}, log: () => {} });
+      await vi.advanceTimersByTimeAsync(0);
+      await handle.close();
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(listen).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

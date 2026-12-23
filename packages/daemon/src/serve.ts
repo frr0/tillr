@@ -21,7 +21,7 @@ import { DelegationManager } from './delegation/delegationManager.js';
 import { SystemMonitor } from './systemMonitor.js';
 import { HandoffManager } from './handoff.js';
 import { buildServer } from './server.js';
-import { listenExtra, selectBindHosts } from './bind.js';
+import { listenExtraWithRetry, selectBindHosts } from './bind.js';
 
 export interface ServeOptions {
   localOnly: boolean;
@@ -116,10 +116,10 @@ export async function serve(options: ServeOptions): Promise<void> {
   const server = buildServer({ config, configPath, sessionManager, systemMonitor, modelService, harnessLog, helmMcp, quotaService, delegationManager, handoffManager });
   const bind = selectBindHosts(config.host, options.localOnly);
   await server.listen({ host: bind.primary, port: config.port });
-  const extraServer = bind.extra ? await listenExtra(server.server, bind.extra, config.port) : null;
+  const extra = bind.extra ? listenExtraWithRetry(server.server, bind.extra, config.port) : undefined;
 
   console.log(`Helm daemon listening on http://${bind.primary}:${config.port}`);
-  if (extraServer && bind.extra) console.log(`Also listening on http://${bind.extra}:${config.port}`);
+  if (bind.extra) console.log(`Also serving http://${bind.extra}:${config.port} (retrying in the background if unavailable)`);
   console.log(`Projects root: ${config.projectsRoot}`);
   if (created || options.showPairing) {
     const pairingUri = formatPairingUri({
@@ -134,8 +134,8 @@ export async function serve(options: ServeOptions): Promise<void> {
 
   const shutdown = async () => {
     delegationManager?.cancelAll();
-    await new Promise<void>((resolve) => (extraServer ? extraServer.close(() => resolve()) : resolve()));
     await server.close();
+    await extra?.close();
     await helmMcp?.close();
     await harnessLog.flush();
     process.exit(0);
