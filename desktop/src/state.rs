@@ -770,6 +770,11 @@ pub enum AppAction {
         result: Result<crate::remote_access::RemoteAccessStatus, String>,
     },
     RemoteAccessToggled(Result<crate::remote_access::RemoteAccessStatus, String>),
+    ConnectionTested(u64, Result<String, String>),
+    ConnectionApplied(
+        u64,
+        Result<(crate::config::AppConfig, crate::connection::ClientSettings), String>,
+    ),
     HandoffConfigLoaded(Result<HandoffConfigInfo, String>),
     HandoffConfigSaved(Result<HandoffConfigInfo, String>),
     MessageSent(Result<(), String>),
@@ -1023,6 +1028,8 @@ pub struct HelmApp {
     pub rewind: crate::rewind::RewindState,
     pub remote: crate::remote_access::RemoteAccessUi,
     pub autostart: Option<crate::remote_access::AutostartParams>,
+    pub connection: crate::connection::ConnectionUi,
+    poller_handles: Vec<JoinHandle<()>>,
 }
 
 impl HelmApp {
@@ -1154,6 +1161,11 @@ impl HelmApp {
             rewind: crate::rewind::RewindState::default(),
             remote: crate::remote_access::RemoteAccessUi::default(),
             autostart: None,
+            connection: crate::connection::ConnectionUi::new(
+                crate::connection::ClientSettings::default(),
+                crate::connection::Source::Local,
+            ),
+            poller_handles: Vec::new(),
         }
     }
 
@@ -1181,8 +1193,10 @@ impl HelmApp {
 
         // Global synced notifications stream
         let (notif_tx, mut notif_rx) = mpsc::unbounded_channel();
-        self.client
-            .spawn_notifications_stream(&self.rt, notif_tx, self.repaint_ctx.clone());
+        let notif_handle =
+            self.client
+                .spawn_notifications_stream(&self.rt, notif_tx, self.repaint_ctx.clone());
+        self.poller_handles.push(notif_handle);
         let action_tx_notif = self.action_tx.clone();
         let repaint_notif = self.repaint_ctx.clone();
         self.rt.spawn(async move {
@@ -1199,7 +1213,7 @@ impl HelmApp {
         let client = self.client.clone();
         let tx = self.action_tx.clone();
         let repaint = self.repaint_ctx.clone();
-        self.rt.spawn(async move {
+        let poll_handle = self.rt.spawn(async move {
             let mut sys_tick = tokio::time::interval(std::time::Duration::from_secs(4));
             let mut conv_tick = tokio::time::interval(std::time::Duration::from_secs(10));
             let mut quota_tick = tokio::time::interval(std::time::Duration::from_secs(60));
@@ -1225,6 +1239,7 @@ impl HelmApp {
                 }
             }
         });
+        self.poller_handles.push(poll_handle);
     }
 
     pub fn poll_channels(&mut self) {
@@ -2479,6 +2494,49 @@ impl HelmApp {
             }
             None => self.go_home(),
         }
+    }
+
+    /// Replaces the daemon client: stops the pollers and streams, drops the old daemon's
+    /// state and starts everything again against the new one.
+    pub fn swap_client(
+        &mut self,
+        cfg: &crate::config::AppConfig,
+        settings: crate::connection::ClientSettings,
+    ) {
+        let req_id = self.connection.req_id;
+        let client = match DaemonClient::new(cfg) {
+            Ok(c) => c,
+            Err(e) => {
+                self.connection.finish(req_id, false, format!("✗ {e}"));
+                return;
+            }
+        };
+        for h in self.poller_handles.drain(..) {
+            h.abort();
+        }
+        self.go_home();
+        while self.stream_rx.try_recv().is_ok() {}
+        self.client = client;
+        self.projects.clear();
+        self.conversations.clear();
+        self.quota = None;
+        self.system = None;
+        self.remote.status = None;
+        self.remote.error = None;
+        self.daemon_online = false;
+        self.daemon_version = None;
+        self.projects_root = cfg.projects_root.clone();
+        let source = match settings.mode {
+            crate::connection::Mode::Local => crate::connection::Source::Local,
+            crate::connection::Mode::Remote => crate::connection::Source::Settings,
+        };
+        self.connection.source = source;
+        self.connection.settings = settings;
+        self.connection
+            .finish(req_id, true, "✓ Connected".to_string());
+        self.start_background_pollers();
+        self.fetch_remote_access();
+        self.status_text = format!("Connected to {}", self.client.base_url());
     }
 
     pub fn go_home(&mut self) {
@@ -4220,6 +4278,22 @@ impl HelmApp {
                     self.handoff_target = None;
                     self.handoff_error = Some((session_id.clone(), err.clone()));
                     self.status_text = format!("Handoff failed: {err}");
+                }
+            }
+            AppAction::ConnectionTested(req_id, r) => {
+                let (ok, text) = match r {
+                    Ok(v) => (true, format!("✓ OK (daemon v{v})")),
+                    Err(e) => (false, format!("✗ {e}")),
+                };
+                self.connection.finish(req_id, ok, text);
+            }
+            AppAction::ConnectionApplied(req_id, r) => {
+                if req_id != self.connection.req_id {
+                    return;
+                }
+                match r {
+                    Ok((cfg, settings)) => self.swap_client(&cfg, settings),
+                    Err(e) => self.connection.finish(req_id, false, format!("✗ {e}")),
                 }
             }
             AppAction::RemoteAccessLoaded {

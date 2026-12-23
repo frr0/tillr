@@ -1,0 +1,487 @@
+//! Choice between the local daemon and a remote one, persisted in `~/.config/helm/client.json`.
+
+use crate::client::DaemonClient;
+use crate::config::{AppConfig, load_config_from_path};
+use crate::remote_access::AutostartParams;
+use crate::state::{AppAction, HelmApp};
+use crate::theme;
+use anyhow::{Context, Result, anyhow, bail};
+use egui::{RichText, Ui};
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+const DEFAULT_PORT: u16 = 7890;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Mode {
+    #[default]
+    Local,
+    Remote,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ClientSettings {
+    pub mode: Mode,
+    pub remote_url: String,
+    pub remote_token: String,
+}
+
+/// Where the active connection comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Source {
+    Flag,
+    Settings,
+    Local,
+}
+
+impl Source {
+    pub fn label(self) -> &'static str {
+        match self {
+            Source::Flag => "--url",
+            Source::Settings => "settings",
+            Source::Local => "local",
+        }
+    }
+}
+
+pub fn settings_path() -> Option<PathBuf> {
+    dirs::home_dir().map(|h| h.join(".config").join("helm").join("client.json"))
+}
+
+impl ClientSettings {
+    pub fn load_from(path: &Path) -> Self {
+        std::fs::read_to_string(path)
+            .ok()
+            .and_then(|raw| serde_json::from_str(&raw).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn load() -> Self {
+        settings_path().map_or_else(Self::default, |p| Self::load_from(&p))
+    }
+
+    /// Writes the file with 0600 permissions, also when it already existed.
+    pub fn save_to(&self, path: &Path) -> Result<()> {
+        use std::io::Write;
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut opts, 0o600);
+        let mut file = opts.open(path)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+        }
+        file.write_all(serde_json::to_string_pretty(self)?.as_bytes())?;
+        Ok(())
+    }
+
+    pub fn save(&self) -> Result<()> {
+        self.save_to(
+            &settings_path().ok_or_else(|| anyhow!("Cannot determine the home directory"))?,
+        )
+    }
+
+    /// The saved remote target, when remote mode is selected and complete.
+    pub fn remote_config(&self) -> Option<AppConfig> {
+        (self.mode == Mode::Remote
+            && !self.remote_url.trim().is_empty()
+            && !self.remote_token.trim().is_empty())
+        .then(|| AppConfig {
+            base_url: self.remote_url.trim().trim_end_matches('/').to_string(),
+            auth_token: self.remote_token.trim().to_string(),
+            projects_root: None,
+        })
+    }
+}
+
+/// CLI `--url`/`HELM_URL` > saved remote setting > local daemon.
+pub fn resolve_source(url_flag: Option<&str>, settings: &ClientSettings) -> Source {
+    if url_flag.is_some() {
+        Source::Flag
+    } else if settings.remote_config().is_some() {
+        Source::Settings
+    } else {
+        Source::Local
+    }
+}
+
+/// A connection target and, when the input carried one, its token.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Target {
+    pub url: String,
+    pub token: Option<String>,
+}
+
+/// Parses `helm://host[:port]?token=...` (or legacy `shellgui://`, default port 7890) or a plain http(s) URL.
+pub fn parse_target(input: &str) -> Result<Target> {
+    let s = input.trim();
+    let paired = ["helm://", "shellgui://"]
+        .iter()
+        .find_map(|p| s.strip_prefix(p));
+    if let Some(rest) = paired {
+        let u = url::Url::parse(&format!("http://{rest}"))
+            .map_err(|_| anyhow!("Invalid pairing URI"))?;
+        let host = u
+            .host_str()
+            .filter(|h| !h.is_empty())
+            .context("Missing host in pairing URI")?;
+        let port = u.port().unwrap_or(DEFAULT_PORT);
+        let token = u
+            .query_pairs()
+            .find(|(k, _)| k == "token")
+            .map(|(_, v)| v.trim().to_string())
+            .filter(|t| !t.is_empty())
+            .context("Missing token in pairing URI")?;
+        return Ok(Target {
+            url: format!("http://{host}:{port}"),
+            token: Some(token),
+        });
+    }
+    match url::Url::parse(s) {
+        Ok(u) if matches!(u.scheme(), "http" | "https") && u.host_str().is_some() => Ok(Target {
+            url: s.trim_end_matches('/').to_string(),
+            token: None,
+        }),
+        _ => bail!("Expected a helm:// pairing URI or an http(s) URL"),
+    }
+}
+
+pub fn is_loopback_url(base_url: &str) -> bool {
+    url::Url::parse(base_url)
+        .ok()
+        .and_then(|u| u.host_str().map(str::to_string))
+        .is_some_and(|h| matches!(h.as_str(), "localhost" | "127.0.0.1" | "[::1]"))
+}
+
+/// `Ok(version)` or the user-facing failure text.
+pub async fn test_connection(url: &str, token: &str) -> Result<String, String> {
+    let cfg = AppConfig {
+        base_url: url.to_string(),
+        auth_token: token.to_string(),
+        projects_root: None,
+    };
+    let client = DaemonClient::new(&cfg).map_err(|e| format!("Unreachable: {e}"))?;
+    match tokio::time::timeout(Duration::from_secs(5), client.health()).await {
+        Err(_) => Err("Unreachable: timed out".to_string()),
+        Ok(Ok(h)) => Ok(h.version),
+        Ok(Err(e)) => {
+            let msg = e.to_string();
+            Err(if msg.starts_with("HTTP 401") {
+                "Auth failed (401)".to_string()
+            } else if msg.starts_with("HTTP 429") {
+                "Rate limited".to_string()
+            } else {
+                format!("Unreachable: {msg}")
+            })
+        }
+    }
+}
+
+/// UI state of the Connection settings.
+#[derive(Debug)]
+pub struct ConnectionUi {
+    pub source: Source,
+    pub settings: ClientSettings,
+    pub remote: bool,
+    pub pairing: String,
+    pub url: String,
+    pub token: String,
+    pub show_token: bool,
+    pub busy: bool,
+    pub req_id: u64,
+    /// (ok, text)
+    pub result: Option<(bool, String)>,
+}
+
+impl ConnectionUi {
+    pub fn new(settings: ClientSettings, source: Source) -> Self {
+        Self {
+            source,
+            remote: settings.mode == Mode::Remote,
+            url: settings.remote_url.clone(),
+            token: settings.remote_token.clone(),
+            settings,
+            pairing: String::new(),
+            show_token: false,
+            busy: false,
+            req_id: 0,
+            result: None,
+        }
+    }
+
+    pub fn finish(&mut self, req_id: u64, ok: bool, text: String) {
+        if req_id == self.req_id {
+            self.busy = false;
+            self.result = Some((ok, text));
+        }
+    }
+}
+
+impl HelmApp {
+    fn begin_connection_op(&mut self) -> u64 {
+        self.connection.req_id = self.connection.req_id.wrapping_add(1);
+        self.connection.busy = true;
+        self.connection.result = None;
+        self.connection.req_id
+    }
+
+    pub fn test_remote_connection(&mut self, ctx: egui::Context) {
+        let req_id = self.begin_connection_op();
+        let (url, token) = (self.connection.url.clone(), self.connection.token.clone());
+        let tx = self.action_tx.clone();
+        self.rt.spawn(async move {
+            let r = test_connection(url.trim().trim_end_matches('/'), token.trim()).await;
+            let _ = tx.send(AppAction::ConnectionTested(req_id, r));
+            ctx.request_repaint();
+        });
+    }
+
+    /// Tests (remote) or starts (local) the target; only on success is it saved and swapped in.
+    pub fn apply_connection(&mut self, ctx: egui::Context) {
+        let req_id = self.begin_connection_op();
+        let mut settings = self.connection.settings.clone();
+        let autostart: Option<AutostartParams> = self.autostart.clone();
+        let remote = self.connection.remote;
+        let (url, token) = (
+            self.connection.url.trim().trim_end_matches('/').to_string(),
+            self.connection.token.trim().to_string(),
+        );
+        let tx = self.action_tx.clone();
+        self.rt.spawn(async move {
+            let result: Result<(AppConfig, ClientSettings), String> = async {
+                if remote {
+                    if url.is_empty() || token.is_empty() {
+                        return Err("URL and token are required".to_string());
+                    }
+                    parse_target(&url).map_err(|e| e.to_string())?;
+                    test_connection(&url, &token).await?;
+                    settings.mode = Mode::Remote;
+                    settings.remote_url = url.clone();
+                    settings.remote_token = token.clone();
+                    let cfg = AppConfig {
+                        base_url: url,
+                        auth_token: token,
+                        projects_root: None,
+                    };
+                    settings
+                        .save()
+                        .map_err(|e| format!("Cannot save settings: {e}"))?;
+                    return Ok((cfg, settings));
+                }
+                let cfg = tokio::task::spawn_blocking(move || -> Result<AppConfig> {
+                    let path = autostart.as_ref().and_then(|a| a.config_path.clone());
+                    let local = match &autostart {
+                        Some(a) => crate::daemon_launcher::ensure_local_daemon(
+                            false,
+                            a.no_autostart,
+                            a.config_explicit,
+                            a.config_path.as_deref(),
+                        )?,
+                        None => None,
+                    };
+                    let mut cfg = load_config_from_path(None, None, path.as_deref())?;
+                    if let Some(u) = local {
+                        cfg.base_url = u;
+                    }
+                    Ok(cfg)
+                })
+                .await
+                .map_err(|e| e.to_string())?
+                .map_err(|e| format!("{e:#}"))?;
+                settings.mode = Mode::Local;
+                settings
+                    .save()
+                    .map_err(|e| format!("Cannot save settings: {e}"))?;
+                Ok((cfg, settings))
+            }
+            .await;
+            let _ = tx.send(AppAction::ConnectionApplied(req_id, result));
+            ctx.request_repaint();
+        });
+    }
+}
+
+pub fn draw_controls(ui: &mut Ui, app: &mut HelmApp) {
+    let flag = app.connection.source == Source::Flag;
+    let ctx = ui.ctx().clone();
+    let (mut test, mut apply, mut fill) = (false, false, false);
+    ui.add_space(8.0);
+    if flag {
+        ui.label(
+            RichText::new("Overridden by --url")
+                .size(11.0)
+                .color(theme::TEXT_MUTED),
+        );
+    }
+    ui.add_enabled_ui(!flag && !app.connection.busy, |ui| {
+        let c = &mut app.connection;
+        ui.horizontal(|ui| {
+            ui.radio_value(&mut c.remote, false, "Local daemon");
+            ui.radio_value(&mut c.remote, true, "Remote daemon");
+        });
+        if c.remote {
+            ui.label(
+                RichText::new("Pairing URI")
+                    .size(10.5)
+                    .color(theme::TEXT_MUTED),
+            );
+            ui.horizontal(|ui| {
+                ui.add(
+                    egui::TextEdit::singleline(&mut c.pairing)
+                        .hint_text("helm://host:7890?token=..."),
+                );
+                fill = ui.button("Fill").clicked();
+            });
+            ui.label(RichText::new("URL").size(10.5).color(theme::TEXT_MUTED));
+            ui.add(egui::TextEdit::singleline(&mut c.url).hint_text("http://host:7890"));
+            ui.label(RichText::new("Token").size(10.5).color(theme::TEXT_MUTED));
+            ui.horizontal(|ui| {
+                ui.add(egui::TextEdit::singleline(&mut c.token).password(!c.show_token));
+                let label = if c.show_token { "Hide" } else { "Show" };
+                if ui.button(label).clicked() {
+                    c.show_token = !c.show_token;
+                }
+            });
+            test = ui.button("Test connection").clicked();
+        }
+        apply = ui.button("Apply & reconnect").clicked();
+    });
+    let c = &mut app.connection;
+    if fill {
+        match parse_target(&c.pairing) {
+            Ok(t) => {
+                c.url = t.url;
+                if let Some(tok) = t.token {
+                    c.token = tok;
+                }
+                c.result = None;
+            }
+            Err(e) => c.result = Some((false, format!("✗ {e}"))),
+        }
+    }
+    if c.busy {
+        ui.label(
+            RichText::new("Working...")
+                .size(11.0)
+                .color(theme::TEXT_MUTED),
+        );
+    } else if let Some((ok, msg)) = &c.result {
+        let col = if *ok { theme::EMERALD_SOFT } else { theme::RED };
+        ui.label(RichText::new(msg).size(11.0).color(col));
+    }
+    ui.label(
+        RichText::new(format!(
+            "Active: {} · source: {}",
+            app.client.base_url(),
+            app.connection.source.label()
+        ))
+        .size(10.5)
+        .color(theme::TEXT_MUTED),
+    );
+    if test {
+        app.test_remote_connection(ctx);
+    } else if apply {
+        app.apply_connection(ctx);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tmp(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("helm-conn-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        d
+    }
+
+    fn remote() -> ClientSettings {
+        ClientSettings {
+            mode: Mode::Remote,
+            remote_url: "http://100.1.2.3:7890".into(),
+            remote_token: "tok".into(),
+        }
+    }
+
+    #[test]
+    fn settings_round_trip_with_0600() {
+        let dir = tmp("rt");
+        let path = dir.join("client.json");
+        remote().save_to(&path).unwrap();
+        assert_eq!(ClientSettings::load_from(&path), remote());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            // A pre-existing loose file is tightened too.
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+            remote().save_to(&path).unwrap();
+            let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+        assert_eq!(
+            ClientSettings::load_from(&dir.join("missing.json")),
+            ClientSettings::default()
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn parses_pairing_uris() {
+        let t = parse_target("helm://100.1.2.3:9000?token=a%2Bb%20c").unwrap();
+        assert_eq!(t.url, "http://100.1.2.3:9000");
+        assert_eq!(t.token.as_deref(), Some("a+b c"));
+        let t = parse_target(" shellgui://host.ts.net?token=x ").unwrap();
+        assert_eq!(t.url, "http://host.ts.net:7890");
+        assert_eq!(t.token.as_deref(), Some("x"));
+        let t = parse_target("https://example.com/").unwrap();
+        assert_eq!((t.url.as_str(), t.token), ("https://example.com", None));
+    }
+
+    #[test]
+    fn rejects_invalid_targets() {
+        for bad in [
+            "",
+            "helm://host:7890",
+            "helm://?token=x",
+            "helm://h:99999?token=x",
+            "ftp://h",
+            "nonsense",
+        ] {
+            assert!(parse_target(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn precedence_flag_over_settings_over_local() {
+        assert_eq!(resolve_source(Some("http://x"), &remote()), Source::Flag);
+        assert_eq!(resolve_source(None, &remote()), Source::Settings);
+        assert_eq!(
+            resolve_source(None, &ClientSettings::default()),
+            Source::Local
+        );
+        let incomplete = ClientSettings {
+            remote_token: String::new(),
+            ..remote()
+        };
+        assert_eq!(resolve_source(None, &incomplete), Source::Local);
+        let local_mode = ClientSettings {
+            mode: Mode::Local,
+            ..remote()
+        };
+        assert_eq!(resolve_source(None, &local_mode), Source::Local);
+    }
+
+    #[test]
+    fn loopback_detection() {
+        assert!(is_loopback_url("http://127.0.0.1:7890"));
+        assert!(!is_loopback_url("http://100.1.2.3:7890"));
+    }
+}

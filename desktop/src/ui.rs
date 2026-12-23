@@ -8733,7 +8733,12 @@ fn draw_remote_access_card(ui: &mut Ui, app: &mut HelmApp) {
                 }
                 return;
             };
-            let reason = ra::disabled_reason(st);
+            let remote_managed = !crate::connection::is_loopback_url(app.client.base_url());
+            let reason = if remote_managed {
+                Some("Managed on the remote machine")
+            } else {
+                ra::disabled_reason(st)
+            };
             ui.horizontal_top(|ui| {
                 let tip = reason.unwrap_or(if st.enabled {
                     "Turn remote access off"
@@ -8751,9 +8756,13 @@ fn draw_remote_access_card(ui: &mut Ui, app: &mut HelmApp) {
                 }
                 ui.vertical(|ui| {
                     ui.label(
-                        RichText::new(ra::summary_text(st))
-                            .size(11.5)
-                            .color(theme::TEXT_BODY),
+                        RichText::new(if remote_managed {
+                            "Managed on the remote machine".to_string()
+                        } else {
+                            ra::summary_text(st)
+                        })
+                        .size(11.5)
+                        .color(theme::TEXT_BODY),
                     );
                     if busy {
                         ui.label(
@@ -12244,6 +12253,7 @@ fn draw_right_sidebar(app: &mut HelmApp, ui: &mut Ui) {
                                 });
                             });
 
+                            crate::connection::draw_controls(ui, app);
                             ui.add_space(8.0);
                             ui.label(
                                 RichText::new("Daemon URL")
