@@ -355,6 +355,13 @@ pub enum QueueOp {
 #[derive(Debug)]
 pub enum AppAction {
     HealthLoaded(Result<HealthResponse, String>),
+    /// Result of testing the draft remote target (daemon version).
+    ConnectionTested(u64, Result<String, String>),
+    /// Result of "Apply & reconnect": the new config and the settings to adopt.
+    ConnectionApplied(
+        u64,
+        Result<(crate::config::TuiConfig, crate::connection::ClientSettings), String>,
+    ),
     ProjectsLoaded(Result<Vec<ProjectInfo>, String>),
     ConversationsLoaded(Result<Vec<ConversationSummary>, String>),
     QuotaLoaded(Result<QuotaResponse, String>),
@@ -448,11 +455,21 @@ pub enum AppAction {
     },
 }
 
+pub type Receivers = (
+    mpsc::UnboundedReceiver<AppAction>,
+    mpsc::UnboundedReceiver<StreamSignal>,
+);
+
 pub struct App {
     pub client: DaemonClient,
     pub action_tx: mpsc::UnboundedSender<AppAction>,
     pub stream_tx: mpsc::UnboundedSender<StreamSignal>,
     stream_handle: Option<JoinHandle<()>>,
+    /// Notification stream and forwarder of the current connection.
+    bg_handles: Vec<JoinHandle<()>>,
+    /// Receivers of the channels created by the last connection swap (taken by the event loop).
+    new_receivers: Option<Receivers>,
+    pub connection: crate::connection::ConnectionUi,
 
     pub should_quit: bool,
     pub mouse_captured: bool,
@@ -567,6 +584,12 @@ impl App {
             action_tx,
             stream_tx,
             stream_handle: None,
+            bg_handles: Vec::new(),
+            new_receivers: None,
+            connection: crate::connection::ConnectionUi::new(
+                Default::default(),
+                crate::connection::Source::Local,
+            ),
             should_quit: false,
             mouse_captured: true,
             focus: Focus::Composer,
@@ -1174,7 +1197,7 @@ impl App {
             .filter(|opts| !opts.is_empty())
     }
 
-    pub fn fetch_initial_data(&self) {
+    pub fn fetch_initial_data(&mut self) {
         self.fetch_health();
         self.fetch_projects();
         self.fetch_conversations();
@@ -1182,13 +1205,14 @@ impl App {
         self.fetch_system();
 
         let (notif_tx, mut notif_rx) = mpsc::unbounded_channel();
-        self.client.spawn_notifications_stream(notif_tx);
+        let stream = self.client.spawn_notifications_stream(notif_tx);
         let action_tx = self.action_tx.clone();
-        tokio::spawn(async move {
+        let forwarder = tokio::spawn(async move {
             while let Some(ev) = notif_rx.recv().await {
                 let _ = action_tx.send(AppAction::NotificationEvent(ev));
             }
         });
+        self.bg_handles.extend([stream, forwarder]);
     }
 
     pub fn set_terminal_focused(&mut self, focused: bool) {
@@ -2530,6 +2554,7 @@ impl App {
             keys: self.provider_keys.as_deref(),
             handoff: self.handoff_config.as_ref(),
             remote: self.remote_access.as_ref(),
+            conn: &self.connection,
         })
     }
 
@@ -2825,9 +2850,20 @@ impl App {
                     back,
                 )));
             }
-            "conn:test" => {
-                self.status_banner = "Testing connection...".to_string();
-                self.fetch_health();
+            "conn:test" => self.test_connection(),
+            "conn:apply" => self.apply_connection(),
+            "conn:mode" => {
+                self.connection.remote = !self.connection.remote;
+                self.connection.result = None;
+                self.refresh_settings_popup();
+            }
+            "conn:url" | "conn:token" | "conn:pair" => {
+                let (kind, initial) = match id {
+                    "conn:url" => (InputKind::RemoteUrl, self.connection.url.clone()),
+                    "conn:token" => (InputKind::RemoteToken, self.connection.token.clone()),
+                    _ => (InputKind::Pairing, String::new()),
+                };
+                self.modal = Some(Modal::Input(InputModal::new(kind, &initial, back)));
             }
             "notif:all" => {
                 self.mark_notifications_read(MarkNotificationsReadRequest {
@@ -2899,9 +2935,184 @@ impl App {
         Some(id)
     }
 
+    /// Applies a connection draft edit (no request involved).
+    fn submit_connection_field(&mut self, mut m: InputModal, submit: InputSubmit) {
+        let c = &mut self.connection;
+        match submit {
+            InputSubmit::RemoteUrl(v) => match crate::connection::parse_target(&v) {
+                Ok(t) => {
+                    c.url = t.url;
+                    if let Some(tok) = t.token {
+                        c.token = tok;
+                    }
+                }
+                Err(e) => {
+                    m.error = Some(e.to_string());
+                    self.modal = Some(Modal::Input(m));
+                    return;
+                }
+            },
+            InputSubmit::RemoteToken(v) => c.token = v,
+            InputSubmit::Pairing(v) => {
+                if let Err(e) = c.fill_from(&v) {
+                    m.error = Some(e.to_string());
+                    self.modal = Some(Modal::Input(m));
+                    return;
+                }
+            }
+            _ => {}
+        }
+        c.result = None;
+        self.show_settings_at(m.back);
+    }
+
+    fn test_connection(&mut self) {
+        if !self.connection.remote || self.connection.source == crate::connection::Source::Flag {
+            self.status_banner = "Testing connection...".to_string();
+            self.fetch_health();
+            return;
+        }
+        if self.connection.busy {
+            return;
+        }
+        let req_id = self.connection.begin();
+        let (url, token) = (
+            self.connection.url.trim().trim_end_matches('/').to_string(),
+            self.connection.token.trim().to_string(),
+        );
+        self.refresh_settings_popup();
+        let tx = self.action_tx.clone();
+        tokio::spawn(async move {
+            let r = if url.is_empty() || token.is_empty() {
+                Err("URL and token are required".to_string())
+            } else {
+                crate::connection::test_connection(&url, &token).await
+            };
+            let _ = tx.send(AppAction::ConnectionTested(req_id, r));
+        });
+    }
+
+    fn apply_connection(&mut self) {
+        if self.connection.busy || self.connection.source == crate::connection::Source::Flag {
+            return;
+        }
+        let req_id = self.connection.begin();
+        let c = &self.connection;
+        let fut = crate::connection::apply(
+            c.remote,
+            c.url.clone(),
+            c.token.clone(),
+            c.settings.clone(),
+            self.autostart.clone(),
+            self.state_path.clone(),
+        );
+        self.refresh_settings_popup();
+        let tx = self.action_tx.clone();
+        tokio::spawn(async move {
+            let _ = tx.send(AppAction::ConnectionApplied(req_id, fut.await));
+        });
+    }
+
+    /// Hands the receivers of the channels created by a swap to the event loop.
+    pub fn take_new_receivers(&mut self) -> Option<Receivers> {
+        self.new_receivers.take()
+    }
+
+    /// Switches to another daemon: drops every task and cache of the old connection.
+    pub fn swap_client(
+        &mut self,
+        cfg: &crate::config::TuiConfig,
+        settings: crate::connection::ClientSettings,
+    ) {
+        let client = match DaemonClient::new(cfg) {
+            Ok(c) => c,
+            Err(e) => {
+                let id = self.connection.req_id;
+                self.connection.finish(id, false, format!("{e}"));
+                self.refresh_settings_popup();
+                return;
+            }
+        };
+        for h in self.bg_handles.drain(..) {
+            h.abort();
+        }
+        // Fresh channels act as the connection generation: tasks of the old client keep
+        // the old senders, whose receivers the event loop drops, so late responses are lost.
+        let (atx, arx) = mpsc::unbounded_channel();
+        let (stx, srx) = mpsc::unbounded_channel();
+        self.action_tx = atx;
+        self.stream_tx = stx;
+        self.new_receivers = Some((arx, srx));
+        self.client = client;
+        let back = match &self.modal {
+            Some(Modal::Popup(st)) if st.kind == PopupKind::Settings => Some(st.popup.position()),
+            _ => None,
+        };
+        self.modal = None;
+        // Reset every in-flight guard and daemon-scoped cache (completions of the old
+        // connection are discarded, so a guard left set would stay stuck).
+        let (agent, cwd) = (self.last_agent, self.launch_cwd.clone());
+        self.start_draft(agent, cwd, None);
+        self.projects.clear();
+        self.conversations.clear();
+        self.quota = None;
+        self.system = None;
+        self.provider_keys = None;
+        self.handoff_config = None;
+        self.handoff_suggestion = None;
+        self.handoff_busy = false;
+        self.handoff_continued = None;
+        self.remote_access = None;
+        self.remote_phase = crate::remote::Phase::Idle;
+        self.remote_gen = self.remote_gen.wrapping_add(1);
+        self.remote_recovery = self.remote_recovery.wrapping_add(1);
+        self.settings_pending = None;
+        self.options_in_flight = false;
+        self.models_cache.clear();
+        self.extensions_cache = None;
+        self.pending_question = None;
+        self.unread_notifications.clear();
+        self.daemon_online = false;
+        self.daemon_version = None;
+        self.projects_root = cfg.projects_root.clone();
+        self.connection.source = if settings.mode == crate::connection::Mode::Remote {
+            crate::connection::Source::Settings
+        } else {
+            crate::connection::Source::Local
+        };
+        self.connection.remote = settings.mode == crate::connection::Mode::Remote;
+        self.connection.url = settings.remote_url.clone();
+        self.connection.token = settings.remote_token.clone();
+        self.connection.settings = settings;
+        let id = self.connection.req_id;
+        self.connection
+            .finish(id, true, format!("Connected to {}", cfg.base_url));
+        self.fetch_initial_data();
+        if let Some(back) = back {
+            self.show_settings_at(back);
+            self.fetch_provider_keys();
+            self.fetch_handoff_config();
+            self.fetch_remote_access_if_idle();
+        }
+    }
+
     fn handle_input_key(&mut self, mut m: InputModal, key: KeyEvent) {
         match m.handle_key(key) {
             InputOutcome::Cancel => self.show_settings_at(m.back),
+            InputOutcome::Submit
+                if matches!(
+                    m.kind,
+                    InputKind::RemoteUrl | InputKind::RemoteToken | InputKind::Pairing
+                ) =>
+            {
+                match m.validate() {
+                    Ok(sub) => self.submit_connection_field(m, sub),
+                    Err(e) => {
+                        m.error = Some(e);
+                        self.modal = Some(Modal::Input(m));
+                    }
+                }
+            }
             InputOutcome::Submit if m.req_id.is_some() || self.settings_pending.is_some() => {
                 self.status_banner = "Wait for the previous settings change".to_string();
                 self.modal = Some(Modal::Input(m));
@@ -2919,6 +3130,7 @@ impl App {
                     m.req_id = self.submit_key(agent, Some(key));
                     self.modal = Some(Modal::Input(m));
                 }
+                Ok(_) => self.modal = Some(Modal::Input(m)),
                 Err(e) => {
                     m.error = Some(e);
                     self.modal = Some(Modal::Input(m));
@@ -3133,6 +3345,27 @@ impl App {
                 self.daemon_online = false;
                 self.status_banner = format!("Daemon unreachable: {err}");
                 self.refresh_settings_popup();
+            }
+            AppAction::ConnectionTested(id, res) => {
+                let (ok, text) = match res {
+                    Ok(v) => (true, format!("OK (daemon v{v})")),
+                    Err(e) => (false, e),
+                };
+                if self.connection.finish(id, ok, text) {
+                    self.refresh_settings_popup();
+                }
+            }
+            AppAction::ConnectionApplied(id, res) => {
+                if id != self.connection.req_id {
+                    return;
+                }
+                match res {
+                    Ok((cfg, settings)) => self.swap_client(&cfg, settings),
+                    Err(e) => {
+                        self.connection.finish(id, false, e);
+                        self.refresh_settings_popup();
+                    }
+                }
             }
             AppAction::ProjectsLoaded(Ok(projects)) => {
                 self.projects = projects;
@@ -7180,6 +7413,37 @@ mod tests {
             r#"{{"sessionId":"sess-1","agent":"{agent}","cwd":"/tmp/proj","status":"idle"}}"#
         ))
         .unwrap()
+    }
+
+    #[tokio::test]
+    async fn swap_client_clears_stuck_guards_and_replaces_channels() {
+        use crate::connection::{ClientSettings, Mode, Source};
+        let mut app = mk_app();
+        app.settings_pending = Some(7);
+        app.options_in_flight = true;
+        app.remote_phase = crate::remote::Phase::Restarting(true);
+        app.daemon_online = true;
+        app.projects_root = Some("/old".into());
+        app.connection.begin();
+        let cfg = crate::config::TuiConfig {
+            base_url: "http://100.1.2.3:7890".into(),
+            auth_token: "tok".into(),
+            projects_root: None,
+        };
+        let settings = ClientSettings {
+            mode: Mode::Remote,
+            remote_url: cfg.base_url.clone(),
+            remote_token: "tok".into(),
+        };
+        app.swap_client(&cfg, settings);
+        assert_eq!(app.client.base_url(), "http://100.1.2.3:7890");
+        assert!(app.settings_pending.is_none() && !app.options_in_flight);
+        assert!(app.remote_phase.is_idle() && !app.daemon_online);
+        assert!(app.projects_root.is_none());
+        assert!(!app.connection.busy);
+        assert_eq!(app.connection.source, Source::Settings);
+        assert!(app.take_new_receivers().is_some());
+        assert!(app.take_new_receivers().is_none());
     }
 
     fn temp_state_path() -> std::path::PathBuf {
