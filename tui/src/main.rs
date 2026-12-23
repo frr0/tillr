@@ -3,6 +3,7 @@ mod client;
 mod clipboard;
 mod commands;
 mod config;
+mod connection;
 mod daemon_launcher;
 mod handoff;
 mod items;
@@ -44,22 +45,36 @@ use tokio::sync::mpsc;
 async fn main() -> Result<()> {
     let args = CliArgs::parse().with_legacy_env();
     let config_path = effective_config_path(&args);
-    let local_url = daemon_launcher::ensure_local_daemon(
-        args.url.is_some(),
-        args.no_autostart,
-        args.config.is_some(),
-        config_path.as_deref(),
-    )?;
+    let settings = default_state_path()
+        .map(|p| connection::ClientSettings::load_from(&p))
+        .unwrap_or_default();
+    // --url/HELM_URL > explicit --config/HELM_CONFIG > saved remote > local daemon.
+    let source = connection::resolve_source(args.url.as_deref(), args.config.is_some(), &settings);
     let autostart = remote::AutostartParams {
         url_given: args.url.is_some(),
         no_autostart: args.no_autostart,
         config_explicit: args.config.is_some(),
-        config_path,
+        config_path: config_path.clone(),
     };
-    let mut cfg = load_config(&args)?;
-    if let Some(url) = local_url {
-        cfg.base_url = url;
-    }
+    let cfg = match settings
+        .remote_config()
+        .filter(|_| source == connection::Source::Settings)
+    {
+        Some(cfg) => cfg,
+        None => {
+            let local_url = daemon_launcher::ensure_local_daemon(
+                args.url.is_some(),
+                args.no_autostart,
+                args.config.is_some(),
+                config_path.as_deref(),
+            )?;
+            let mut cfg = load_config(&args)?;
+            if let Some(url) = local_url {
+                cfg.base_url = url;
+            }
+            cfg
+        }
+    };
     let launch_cwd = resolve_launch_cwd(args.path.as_deref());
     let projects_root = cfg.projects_root.clone();
     let client = DaemonClient::new(&cfg)?;
@@ -100,6 +115,7 @@ async fn main() -> Result<()> {
         args.agent,
         version_warning,
         autostart,
+        connection::ConnectionUi::new(settings, source),
     )
     .await;
 
@@ -120,6 +136,7 @@ async fn main() -> Result<()> {
     res
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn run_loop(
     terminal: &mut Terminal<CrosstermBackend<io::Stdout>>,
     client: DaemonClient,
@@ -128,6 +145,7 @@ async fn run_loop(
     agent_override: Option<AgentType>,
     version_warning: Option<String>,
     autostart: remote::AutostartParams,
+    connection: connection::ConnectionUi,
 ) -> Result<()> {
     let (action_tx, mut action_rx) = mpsc::unbounded_channel::<AppAction>();
     let (stream_tx, mut stream_rx) = mpsc::unbounded_channel::<StreamSignal>();
@@ -136,6 +154,7 @@ async fn run_loop(
     let mut app = App::new(client, action_tx, stream_tx, launch_cwd, projects_root);
     app.set_state_path(default_state_path());
     app.autostart = Some(autostart);
+    app.connection = connection;
     // Launch always opens a fresh draft in the launch folder; existing chats live in /chats.
     let agent = agent_override.unwrap_or(app.last_agent);
     app.start_draft(agent, launch_cwd_for_draft, None);
@@ -202,6 +221,11 @@ async fn run_loop(
             }
             Some(action) = action_rx.recv() => {
                 app.handle_action(action);
+                // A connection swap replaced the channels: late messages of the old one are dropped.
+                if let Some((a, s)) = app.take_new_receivers() {
+                    action_rx = a;
+                    stream_rx = s;
+                }
             }
             Some(sig) = stream_rx.recv() => {
                 app.handle_stream_signal(sig);

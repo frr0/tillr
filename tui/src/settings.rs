@@ -118,6 +118,7 @@ pub struct SettingsData<'a> {
     pub keys: Option<&'a [ProviderKeyInfo]>,
     pub handoff: Option<&'a HandoffConfigResponse>,
     pub remote: Option<&'a crate::protocol::RemoteAccessStatus>,
+    pub conn: &'a crate::connection::ConnectionUi,
 }
 
 pub fn settings_popup(d: &SettingsData) -> Popup {
@@ -164,16 +165,60 @@ pub fn settings_popup(d: &SettingsData) -> Popup {
             )
         }
     };
-    let connection = submenu(
-        "Connection",
-        Some(if d.online { "Online" } else { "Offline" }.into()),
-        vec![
-            info("Status", if d.online { "Online" } else { "Offline" }),
-            info("Daemon URL", d.url),
-            info("Projects folder", d.projects_root.unwrap_or("unknown")),
-            PopupItem::action("Test connection", "conn:test"),
-        ],
+    let kind = if crate::connection::is_loopback_url(d.url) {
+        "local"
+    } else {
+        "remote"
+    };
+    let status = format!(
+        "{} · {kind} ({})",
+        if d.online { "connected" } else { "offline" },
+        d.conn.source.label()
     );
+    let mut conn_items = vec![info("Status", status.clone())];
+    if d.conn.overridden() {
+        conn_items.push(info("Daemon URL", d.url));
+        conn_items.push(info(
+            "Remote connection",
+            format!("Overridden by {}", d.conn.source.label()),
+        ));
+    } else {
+        let c = d.conn;
+        let mode = if c.remote {
+            "Remote daemon"
+        } else {
+            "Local daemon"
+        };
+        let url = if c.url.is_empty() { "not set" } else { &c.url };
+        let token = if c.token.is_empty() {
+            "not set".to_string()
+        } else {
+            "•".repeat(6)
+        };
+        conn_items.push(PopupItem::action("Mode", "conn:mode").with_value(mode));
+        if c.remote {
+            conn_items.push(PopupItem::action("Remote URL", "conn:url").with_value(url));
+            conn_items.push(PopupItem::action("Remote token", "conn:token").with_value(token));
+            conn_items.push(PopupItem::action("Paste pairing URI…", "conn:pair"));
+        }
+        if let Some((ok, text)) = &c.result {
+            conn_items.push(info(if *ok { "Result" } else { "Error" }, text));
+        }
+        let busy = |label: &str, id: &str| {
+            if c.busy {
+                info(label, "working…")
+            } else {
+                PopupItem::action(label, id)
+            }
+        };
+        conn_items.push(busy("Test connection", "conn:test"));
+        conn_items.push(busy("Apply & reconnect", "conn:apply"));
+    }
+    conn_items.push(info(
+        "Projects folder",
+        d.projects_root.unwrap_or("unknown"),
+    ));
+    let connection = submenu("Connection", Some(status), conn_items);
     let notifications = submenu(
         "Notifications",
         Some(format!("{} unread", d.unread)),
@@ -215,8 +260,15 @@ pub fn settings_popup(d: &SettingsData) -> Popup {
             ],
         ),
     };
-    let remote = PopupItem::action("Remote access / Android app", "remote:open")
-        .with_value(crate::remote::row_value(d.remote));
+    let remote = if kind == "remote" {
+        info(
+            "Remote access / Android app",
+            "Managed on the remote machine",
+        )
+    } else {
+        PopupItem::action("Remote access / Android app", "remote:open")
+            .with_value(crate::remote::row_value(d.remote))
+    };
     Popup::new(
         "Settings",
         vec![system, connection, notifications, keys, handoff, remote],
@@ -229,6 +281,9 @@ pub enum InputKind {
     Watts,
     ProviderKey(String),
     HandoffThreshold,
+    RemoteUrl,
+    RemoteToken,
+    Pairing,
 }
 
 /// What a confirmed input asks the app to send.
@@ -237,6 +292,9 @@ pub enum InputSubmit {
     Energy(UpdateEnergySettingsRequest),
     Key { agent: String, key: String },
     Handoff(UpdateHandoffConfigRequest),
+    RemoteUrl(String),
+    RemoteToken(String),
+    Pairing(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -275,6 +333,21 @@ impl InputModal {
                 false,
             ),
             InputKind::ProviderKey(a) => ("Provider key", format!("API key for {a}"), true),
+            InputKind::RemoteUrl => (
+                "Remote URL",
+                "Daemon URL (http://host:7890)".to_string(),
+                false,
+            ),
+            InputKind::RemoteToken => (
+                "Remote token",
+                "Bearer token of the remote daemon".to_string(),
+                true,
+            ),
+            InputKind::Pairing => (
+                "Pairing URI",
+                "helm://host:7890?token=... or a URL".to_string(),
+                true,
+            ),
             InputKind::HandoffThreshold => (
                 "Handoff threshold",
                 "Context usage % that triggers a handoff (10 - 95)".to_string(),
@@ -355,6 +428,17 @@ impl InputModal {
                     ..Default::default()
                 }))
             }
+            InputKind::RemoteUrl | InputKind::RemoteToken | InputKind::Pairing => {
+                let v = self.buf.trim().to_string();
+                if v.is_empty() {
+                    return Err("Value cannot be empty".to_string());
+                }
+                Ok(match self.kind {
+                    InputKind::RemoteUrl => InputSubmit::RemoteUrl(v),
+                    InputKind::RemoteToken => InputSubmit::RemoteToken(v),
+                    _ => InputSubmit::Pairing(v),
+                })
+            }
             InputKind::ProviderKey(agent) => {
                 let key = self.buf.trim();
                 if key.is_empty() {
@@ -381,6 +465,7 @@ impl InputModal {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::connection::Source;
     use crate::protocol::QuotaBreakdown;
 
     fn agent_quota() -> AgentQuota {
@@ -428,6 +513,51 @@ mod tests {
     }
 
     #[test]
+    fn connection_rows_follow_source_and_mode() {
+        let rows = |url: &str, c: &crate::connection::ConnectionUi| {
+            let p = settings_popup(&SettingsData {
+                system: None,
+                online: true,
+                url,
+                projects_root: None,
+                unread: 0,
+                keys: None,
+                handoff: None,
+                remote: None,
+                conn: c,
+            });
+            let ItemKind::Submenu(items) = &p.items()[1].kind else {
+                panic!("connection submenu");
+            };
+            let remote = p.items().last().unwrap().clone();
+            (
+                items.iter().map(|i| i.label.clone()).collect::<Vec<_>>(),
+                remote,
+            )
+        };
+        let flag = crate::connection::ConnectionUi::new(Default::default(), Source::Config);
+        assert_eq!(flag.source.label(), "--config");
+        let (labels, _) = rows("http://127.0.0.1:1", &flag);
+        assert!(labels.contains(&"Remote connection".to_string()));
+        assert!(!labels.contains(&"Apply & reconnect".to_string()));
+        let mut c = crate::connection::ConnectionUi::new(Default::default(), Source::Local);
+        c.remote = true;
+        let (labels, remote) = rows("http://100.1.2.3:7890", &c);
+        for l in [
+            "Remote URL",
+            "Remote token",
+            "Paste pairing URI…",
+            "Apply & reconnect",
+        ] {
+            assert!(labels.contains(&l.to_string()), "{l}");
+        }
+        assert_eq!(
+            remote.value.as_deref(),
+            Some("Managed on the remote machine")
+        );
+    }
+
+    #[test]
     fn settings_popup_has_four_sections_and_key_actions() {
         let keys = vec![
             ProviderKeyInfo {
@@ -460,6 +590,7 @@ mod tests {
                 vault_path: "/v".into(),
             }),
             remote: None,
+            conn: &crate::connection::ConnectionUi::new(Default::default(), Source::Local),
         });
         let names: Vec<_> = p.items().iter().map(|i| i.label.as_str()).collect();
         assert_eq!(
@@ -474,7 +605,10 @@ mod tests {
             ]
         );
         assert_eq!(p.items()[4].value.as_deref(), Some("ask · 70%"));
-        assert_eq!(p.items()[1].value.as_deref(), Some("Online"));
+        assert_eq!(
+            p.items()[1].value.as_deref(),
+            Some("connected · remote (local)")
+        );
         assert_eq!(p.items()[2].value.as_deref(), Some("3 unread"));
         let ItemKind::Submenu(agents) = &p.items()[3].kind else {
             panic!("keys submenu");

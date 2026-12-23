@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -172,6 +172,42 @@ describe('daemon HTTP/WS server', () => {
     expect(none.apkUrl).toBeNull();
     expect(none.apkUrlExpiresInMs).toBeUndefined();
     await raApp.close();
+  });
+
+  it('reissues the reusable APK ticket only when under 2 minutes remain', async () => {
+    const status = {
+      supported: true, service: 'active', enabled: true, tailscaleIp: '100.1.2.3',
+      host: '127.0.0.1', port: 0, pairingUri: null, qrPng: null, qrText: null,
+      apkUrl: 'http://100.1.2.3:1/api/apk', apkAvailable: false, localOnly: false,
+    };
+    const raApp = buildServer({
+      config: { host: '127.0.0.1', port: 0, authToken: token, projectsRoot: tmpDir },
+      configPath: path.join(tmpDir, 'config.json'),
+      sessionManager: new SessionManager({} as never),
+      systemMonitor: new SystemMonitor({ statePath: path.join(tmpDir, 'energy4.json') }),
+      remoteAccess: { status: async () => status as never, enable: async () => ({ accepted: true, enabled: true }), disable: async () => ({ accepted: true, enabled: false }) },
+    });
+    const headers = { authorization: `Bearer ${token}` };
+    const get = async () => (await raApp.inject({ method: 'GET', url: '/api/remote-access', headers })).json();
+    const base = Date.now();
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(base);
+      const first = await get();
+      // 3 minutes remain after 7 minutes: still above the 2 minute threshold, so it is kept.
+      vi.setSystemTime(base + 7 * 60_000);
+      const kept = await get();
+      expect(kept.apkUrl).toBe(first.apkUrl);
+      expect(kept.apkUrlExpiresInMs).toBe(3 * 60_000);
+      // Under 2 minutes remain: a fresh ticket with a full TTL is issued.
+      vi.setSystemTime(base + 8 * 60_000 + 1);
+      const renewed = await get();
+      expect(renewed.apkUrl).not.toBe(first.apkUrl);
+      expect(renewed.apkUrlExpiresInMs).toBe(10 * 60_000);
+    } finally {
+      vi.useRealTimers();
+      await raApp.close();
+    }
   });
 
   it('serves the harness event log with validation', async () => {

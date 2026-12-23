@@ -33,6 +33,8 @@ pub struct ClientSettings {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Source {
     Flag,
+    /// Explicit `--config`/`HELM_CONFIG`.
+    Config,
     Settings,
     Local,
 }
@@ -41,6 +43,7 @@ impl Source {
     pub fn label(self) -> &'static str {
         match self {
             Source::Flag => "--url",
+            Source::Config => "--config",
             Source::Settings => "settings",
             Source::Local => "local",
         }
@@ -70,19 +73,23 @@ impl ClientSettings {
             std::fs::create_dir_all(dir)?;
         }
         let tmp = path.with_extension("json.tmp");
-        let mut opts = std::fs::OpenOptions::new();
-        opts.write(true).create(true).truncate(true);
-        #[cfg(unix)]
-        std::os::unix::fs::OpenOptionsExt::mode(&mut opts, 0o600);
-        let mut file = opts.open(&tmp)?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
-        }
-        file.write_all(serde_json::to_string_pretty(self)?.as_bytes())?;
-        file.sync_all()?;
-        std::fs::rename(&tmp, path).inspect_err(|_| {
+        let write = || -> Result<()> {
+            let mut opts = std::fs::OpenOptions::new();
+            opts.write(true).create(true).truncate(true);
+            #[cfg(unix)]
+            std::os::unix::fs::OpenOptionsExt::mode(&mut opts, 0o600);
+            let mut file = opts.open(&tmp)?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+            }
+            file.write_all(serde_json::to_string_pretty(self)?.as_bytes())?;
+            file.sync_all()?;
+            std::fs::rename(&tmp, path)?;
+            Ok(())
+        };
+        write().inspect_err(|_| {
             let _ = std::fs::remove_file(&tmp);
         })?;
         Ok(())
@@ -107,10 +114,16 @@ impl ClientSettings {
     }
 }
 
-/// CLI `--url`/`HELM_URL` > saved remote setting > local daemon.
-pub fn resolve_source(url_flag: Option<&str>, settings: &ClientSettings) -> Source {
+/// CLI `--url`/`HELM_URL` > explicit `--config`/`HELM_CONFIG` > saved remote setting > local daemon.
+pub fn resolve_source(
+    url_flag: Option<&str>,
+    config_flag: bool,
+    settings: &ClientSettings,
+) -> Source {
     if url_flag.is_some() {
         Source::Flag
+    } else if config_flag {
+        Source::Config
     } else if settings.remote_config().is_some() {
         Source::Settings
     } else {
@@ -334,13 +347,13 @@ impl HelmApp {
 }
 
 pub fn draw_controls(ui: &mut Ui, app: &mut HelmApp) {
-    let flag = app.connection.source == Source::Flag;
+    let flag = matches!(app.connection.source, Source::Flag | Source::Config);
     let ctx = ui.ctx().clone();
     let (mut test, mut apply, mut fill) = (false, false, false);
     ui.add_space(8.0);
     if flag {
         ui.label(
-            RichText::new("Overridden by --url")
+            RichText::new(format!("Overridden by {}", app.connection.source.label()))
                 .size(11.0)
                 .color(theme::TEXT_MUTED),
         );
@@ -485,22 +498,30 @@ mod tests {
 
     #[test]
     fn precedence_flag_over_settings_over_local() {
-        assert_eq!(resolve_source(Some("http://x"), &remote()), Source::Flag);
-        assert_eq!(resolve_source(None, &remote()), Source::Settings);
         assert_eq!(
-            resolve_source(None, &ClientSettings::default()),
+            resolve_source(Some("http://x"), false, &remote()),
+            Source::Flag
+        );
+        assert_eq!(resolve_source(None, false, &remote()), Source::Settings);
+        assert_eq!(resolve_source(None, true, &remote()), Source::Config);
+        assert_eq!(
+            resolve_source(Some("http://x"), true, &remote()),
+            Source::Flag
+        );
+        assert_eq!(
+            resolve_source(None, false, &ClientSettings::default()),
             Source::Local
         );
         let incomplete = ClientSettings {
             remote_token: String::new(),
             ..remote()
         };
-        assert_eq!(resolve_source(None, &incomplete), Source::Local);
+        assert_eq!(resolve_source(None, false, &incomplete), Source::Local);
         let local_mode = ClientSettings {
             mode: Mode::Local,
             ..remote()
         };
-        assert_eq!(resolve_source(None, &local_mode), Source::Local);
+        assert_eq!(resolve_source(None, false, &local_mode), Source::Local);
     }
 
     #[test]

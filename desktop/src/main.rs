@@ -50,7 +50,7 @@ fn maybe_detach_from_terminal(foreground: bool) -> Result<bool> {
 fn main() -> Result<()> {
     let args = CliArgs::parse().with_legacy_env();
     let settings = connection::ClientSettings::load();
-    let source = connection::resolve_source(args.url.as_deref(), &settings);
+    let source = connection::resolve_source(args.url.as_deref(), args.config.is_some(), &settings);
     let autostart = remote_access::AutostartParams {
         url_given: args.url.is_some(),
         no_autostart: args.no_autostart,

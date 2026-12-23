@@ -1,3 +1,4 @@
+use crate::connection::Mode;
 use crate::protocol::AgentType;
 use anyhow::{Context, Result, bail};
 use clap::Parser;
@@ -54,30 +55,64 @@ pub fn default_state_path() -> Option<PathBuf> {
 
 #[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct StateFile {
+pub struct StateFile {
     #[serde(default)]
-    last_agent: Option<AgentType>,
+    pub last_agent: Option<AgentType>,
+    #[serde(default)]
+    pub mode: Mode,
+    #[serde(default)]
+    pub remote_url: String,
+    #[serde(default)]
+    pub remote_token: String,
+}
+
+/// The whole state file; missing or unreadable files yield the defaults.
+pub fn load_state(path: &Path) -> StateFile {
+    fs::read_to_string(path)
+        .ok()
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+        .unwrap_or_default()
+}
+
+/// Atomically writes the state file (0600 temp file, then rename).
+pub fn save_state(path: &Path, state: &StateFile) -> Result<()> {
+    use std::io::Write;
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir)?;
+    }
+    let tmp = path.with_extension("json.tmp");
+    let write = || -> Result<()> {
+        let mut opts = fs::OpenOptions::new();
+        opts.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut opts, 0o600);
+        let mut file = opts.open(&tmp)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            file.set_permissions(fs::Permissions::from_mode(0o600))?;
+        }
+        file.write_all(serde_json::to_string_pretty(state)?.as_bytes())?;
+        file.sync_all()?;
+        fs::rename(&tmp, path)?;
+        Ok(())
+    };
+    write().inspect_err(|_| {
+        let _ = fs::remove_file(&tmp);
+    })?;
+    Ok(())
 }
 
 /// Last used subscription; `None` when the file is missing or unreadable.
 pub fn load_last_agent(path: &Path) -> Option<AgentType> {
-    let raw = fs::read_to_string(path).ok()?;
-    serde_json::from_str::<StateFile>(&raw).ok()?.last_agent
+    load_state(path).last_agent
 }
 
-/// Persists the last used subscription (best effort).
+/// Persists the last used subscription, keeping the saved connection (best effort).
 pub fn save_last_agent(path: &Path, agent: AgentType) -> Result<()> {
-    if let Some(dir) = path.parent() {
-        fs::create_dir_all(dir)?;
-    }
-    let raw = serde_json::to_string_pretty(&StateFile {
-        last_agent: Some(agent),
-    })?;
-    // Atomic: write a sibling temp file, then rename over the target.
-    let tmp = path.with_extension("json.tmp");
-    fs::write(&tmp, raw)?;
-    fs::rename(&tmp, path)?;
-    Ok(())
+    let mut state = load_state(path);
+    state.last_agent = Some(agent);
+    save_state(path, &state)
 }
 
 #[derive(Debug, Clone, Deserialize)]
