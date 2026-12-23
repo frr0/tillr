@@ -25,8 +25,10 @@ export interface RemoteAccessStatus {
   qrPng: string | null;
   /** QR code of `pairingUri` rendered with unicode block characters. */
   qrText: string | null;
-  /** APK download URL (needs an `apk` ticket from /api/auth/ticket); null without a Tailscale IP. */
+  /** APK download URL; the HTTP route appends a reusable `ticket` query param. Null without a Tailscale IP. */
   apkUrl: string | null;
+  /** Set by the HTTP route when apkUrl carries a ticket: ms until that link expires. */
+  apkUrlExpiresInMs?: number;
   apkAvailable: boolean;
   /** This process serves loopback only. */
   localOnly: boolean;

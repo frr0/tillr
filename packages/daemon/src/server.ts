@@ -707,7 +707,24 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
     deps.remoteAccess ??
     createRemoteAccessController({ config, configPath, localOnly: deps.localOnly ?? false });
 
-  app.get('/api/remote-access', async () => remoteAccess.status());
+  const APK_LINK_TTL_MS = 10 * 60_000;
+  const APK_LINK_MIN_REMAINING_MS = 2 * 60_000;
+  let apkLink: { ticket: string; expiresAt: number } | null = null;
+  app.get('/api/remote-access', async () => {
+    const status = await remoteAccess.status();
+    if (!status.apkUrl) return status;
+    const now = Date.now();
+    if (!apkLink || apkLink.expiresAt - now <= APK_LINK_MIN_REMAINING_MS) {
+      const issued = ticketStore.issue('apk', undefined, { ttlMs: APK_LINK_TTL_MS, reusable: true });
+      apkLink = { ticket: issued.ticket, expiresAt: now + issued.expiresInMs };
+    }
+    const sep = status.apkUrl.includes('?') ? '&' : '?';
+    return {
+      ...status,
+      apkUrl: `${status.apkUrl}${sep}ticket=${apkLink.ticket}`,
+      apkUrlExpiresInMs: apkLink.expiresAt - now,
+    };
+  });
 
   app.post('/api/remote-access', async (request, reply) => {
     const body = request.body as { enabled?: unknown } | undefined;
