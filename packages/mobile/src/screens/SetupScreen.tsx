@@ -4,6 +4,7 @@ import {
   Activity,
   AlertCircle,
   ArrowLeft,
+  ArrowRightLeft,
   Bell,
   CheckCircle2,
   ChevronRight,
@@ -19,12 +20,13 @@ import { HelmClient, type ConnectionConfig } from '../api/client';
 import { HelmWordmark } from '../components/HelmLogo';
 import { McpServersSettingsCard } from '../components/McpServersSettingsCard';
 import { ModelsSettingsCard } from '../components/ModelsSettingsCard';
+import { HandoffSettingsCard } from '../components/HandoffSettingsCard';
 import { SystemStatusCard } from '../components/SystemStatusCard';
 import { getNotificationPermission, sendTestNotification } from '../notifications';
 import { countServers } from '../mcpServers';
 import { formatAppVersion } from '../version';
 
-type SettingsSection = 'models' | 'mcp' | 'system' | 'connection' | 'notifications' | 'app';
+type SettingsSection = 'models' | 'mcp' | 'handoff' | 'system' | 'connection' | 'notifications' | 'app';
 
 const SETTINGS_SECTIONS: ReadonlyArray<{
   id: SettingsSection;
@@ -33,6 +35,7 @@ const SETTINGS_SECTIONS: ReadonlyArray<{
 }> = [
   { id: 'models', label: 'Models', icon: Cpu },
   { id: 'mcp', label: 'MCP servers', icon: Plug },
+  { id: 'handoff', label: 'Auto handoff', icon: ArrowRightLeft },
   { id: 'system', label: 'System', icon: Activity },
   { id: 'connection', label: 'Connection', icon: Wifi },
   { id: 'notifications', label: 'Notifications', icon: Bell },
@@ -252,6 +255,8 @@ export function SetupScreen({ initialConfig, onConnected, onClose }: SetupScreen
         {activeSection === 'mcp' && (
           <McpServersSettingsCard config={initialConfig} onCountChange={setMcpCount} />
         )}
+
+        {activeSection === 'handoff' && <HandoffSettingsCard config={initialConfig} />}
 
         {activeSection === 'system' &&
           (initialConfig?.host && initialConfig?.token ? (

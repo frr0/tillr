@@ -34,6 +34,9 @@ pub struct HandoffModal {
     pub list_open: bool,
     pub filter: String,
     pub selected: usize,
+    /// Daemon-handoff mode: confirming calls `POST /api/sessions/:id/handoff` (the agent writes
+    /// the note) instead of starting a draft with the client-side transcript summary.
+    pub daemon: bool,
 }
 
 /// Label of the "agent default model" entry.
@@ -432,6 +435,7 @@ mod tests {
             list_open: false,
             filter: String::new(),
             selected: 0,
+            daemon: false,
         }
     }
 

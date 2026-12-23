@@ -265,6 +265,36 @@ impl DaemonClient {
         Ok(())
     }
 
+    /// Starts a daemon-driven handoff; the result arrives as stream events on the session.
+    pub async fn start_handoff(&self, session_id: &str, req: &HandoffRequest) -> Result<()> {
+        let path = format!("/api/sessions/{session_id}/handoff");
+        let resp = self.http.post(self.url(&path)).json(req).send().await?;
+        let _: serde_json::Value = Self::parse_response(resp).await?;
+        Ok(())
+    }
+
+    pub async fn get_handoff_config(&self) -> Result<HandoffConfigInfo> {
+        let resp = self
+            .http
+            .get(self.url("/api/handoff/config"))
+            .send()
+            .await?;
+        Self::parse_response(resp).await
+    }
+
+    pub async fn update_handoff_config(
+        &self,
+        req: &UpdateHandoffConfigRequest,
+    ) -> Result<HandoffConfigInfo> {
+        let resp = self
+            .http
+            .put(self.url("/api/handoff/config"))
+            .json(req)
+            .send()
+            .await?;
+        Self::parse_response(resp).await
+    }
+
     pub async fn cancel_turn(&self, session_id: &str) -> Result<bool> {
         let path = format!("/api/sessions/{session_id}/cancel");
         let resp = self.http.post(self.url(&path)).send().await?;

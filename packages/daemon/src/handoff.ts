@@ -287,7 +287,13 @@ export class HandoffManager {
       );
       state.pendingNote = undefined;
       state.handedOff = true;
-      this.options.manager.emitSessionEvent(sessionId, { type: 'handoff_completed', newSessionId: created.sessionId, notePath });
+      this.options.manager.emitSessionEvent(sessionId, {
+        type: 'handoff_completed',
+        newSessionId: created.sessionId,
+        notePath,
+        agent,
+        ...(model ? { model } : {}),
+      });
       return { sessionId: created.sessionId, notePath };
     } catch (err) {
       try {

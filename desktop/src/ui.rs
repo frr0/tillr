@@ -1584,6 +1584,104 @@ fn relative_time(ts: &str) -> Option<String> {
     })
 }
 
+/// Daemon-driven handoff status: suggestion with actions, "preparing note" busy state, or failure.
+fn draw_handoff_banner(app: &mut HelmApp, ui: &mut Ui) {
+    let Some(active_id) = app.active_session.as_ref().map(|s| s.session_id.clone()) else {
+        return;
+    };
+    let busy = app.handoff_busy.as_deref() == Some(active_id.as_str());
+    let suggestion = app
+        .handoff_suggestion
+        .clone()
+        .filter(|s| s.session_id == active_id);
+    let error = app
+        .handoff_error
+        .clone()
+        .filter(|(sid, _)| *sid == active_id)
+        .map(|(_, e)| e);
+    let continued = app
+        .handoff_continued
+        .clone()
+        .filter(|c| c.old_session_id == active_id);
+    let (text, color) = if busy {
+        ("Preparing handoff note…".to_string(), theme::TEXT_BODY)
+    } else if let Some(err) = error.as_ref() {
+        (format!("Handoff failed: {err}"), theme::AMBER)
+    } else if continued.is_some() {
+        ("Continued in a new chat".to_string(), theme::TEXT_BODY)
+    } else if let Some(sug) = suggestion.as_ref() {
+        (sug.banner_text(), theme::TEXT_BODY)
+    } else {
+        return;
+    };
+    let can_act = !busy && error.is_none() && (suggestion.is_some() || continued.is_some());
+    let mut open = false;
+    let mut dismiss = false;
+    egui::Frame::new()
+        .fill(theme::BG_SUBTLE)
+        .stroke(Stroke::new(1.0_f32, theme::AMBER_SOFT))
+        .corner_radius(CornerRadius::same(theme::RADIUS_CARD))
+        .inner_margin(Margin::symmetric(12, 8))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                if busy {
+                    ui.add(egui::Spinner::new().size(14.0));
+                }
+                ui.label(RichText::new(text).size(12.0).color(color));
+                if busy {
+                    return;
+                }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let dismiss_btn = ui.add(
+                        egui::Button::new(
+                            RichText::new("Dismiss").size(12.0).color(theme::TEXT_BODY),
+                        )
+                        .fill(theme::BG_ELEVATED)
+                        .corner_radius(CornerRadius::same(theme::RADIUS_PILL)),
+                    );
+                    if dismiss_btn.hovered() {
+                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                    }
+                    if dismiss_btn.clicked() {
+                        dismiss = true;
+                    }
+                    if can_act {
+                        let btn = ui.add(
+                            egui::Button::new(
+                                RichText::new(if continued.is_some() {
+                                    "Open"
+                                } else {
+                                    "Continue in new chat"
+                                })
+                                .size(12.0)
+                                .color(theme::TEXT_PRIMARY),
+                            )
+                            .fill(theme::ACCENT_SOFT)
+                            .corner_radius(CornerRadius::same(theme::RADIUS_PILL)),
+                        );
+                        if btn.hovered() {
+                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                        }
+                        if btn.clicked() {
+                            open = true;
+                        }
+                    }
+                });
+            });
+        });
+    ui.add_space(6.0);
+    if dismiss {
+        app.dismiss_handoff_banner();
+    }
+    if open && let Some(c) = continued {
+        app.switch_to_handoff_session(c.new_session_id, c.note_path, c.agent, c.model);
+    } else if open {
+        app.open_daemon_handoff_modal();
+    }
+}
+
 fn agent_accent(agent: AgentType) -> Color32 {
     match agent {
         AgentType::Agy => theme::AGY,
@@ -1747,6 +1845,20 @@ fn draw_session_header(app: &mut HelmApp, ui: &mut Ui) {
 
                 if !app.messages.is_empty() {
                     draw_handoff_button(app, ui);
+                }
+                if app.active_session.is_some()
+                    && icons::icon_button(
+                        ui,
+                        30.0,
+                        theme::BG_ELEVATED,
+                        "New chat with handoff: the agent writes a note, saved to Obsidian",
+                        icons::paint_layers,
+                        theme::TEXT_MUTED,
+                        theme::TEXT_PRIMARY,
+                    )
+                    .clicked()
+                {
+                    app.open_daemon_handoff_modal();
                 }
 
                 if !app.messages.is_empty() {
@@ -3361,6 +3473,8 @@ fn draw_composer(app: &mut HelmApp, ui: &mut Ui) {
                 app.answer_question(answer);
             }
 
+            draw_handoff_banner(app, ui);
+
             // Usage-limit banner: offer to continue the chat with another subscription
             if !is_running
                 && let Some(current) = app.active_session.as_ref().map(|s| s.agent)
@@ -4311,6 +4425,13 @@ fn run_helm_command(app: &mut HelmApp, cmd: crate::slash::HelmCommand) {
         C::Handoff => {
             if in_chat {
                 app.open_handoff_modal();
+            } else {
+                app.status_text = "Open a chat first to hand it off".to_string();
+            }
+        }
+        C::HandoffNote => {
+            if in_chat {
+                app.open_daemon_handoff_modal();
             } else {
                 app.status_text = "Open a chat first to hand it off".to_string();
             }
@@ -7531,7 +7652,11 @@ fn draw_modals(app: &mut HelmApp, ctx: &egui::Context) {
                                 ui.vertical(|ui| {
                                     ui.spacing_mut().item_spacing.y = 2.0;
                                     ui.label(
-                                        RichText::new("Continue with another subscription")
+                                        RichText::new(if handoff.daemon {
+                                            "New chat with handoff"
+                                        } else {
+                                            "Continue with another subscription"
+                                        })
                                             .size(15.5)
                                             .strong()
                                             .color(theme::TEXT_PRIMARY),
@@ -7563,7 +7688,7 @@ fn draw_modals(app: &mut HelmApp, ctx: &egui::Context) {
                             });
                             ui.add_space(10.0);
 
-                            for target in AgentType::handoff_targets(handoff.source) {
+                            for target in handoff.targets() {
                                 let accent = agent_accent(target);
                                 let row_id = ui.id().with(("handoff_row", target.as_str()));
                                 let hovered = ui.rect_contains_pointer(
@@ -7635,19 +7760,24 @@ fn draw_modals(app: &mut HelmApp, ctx: &egui::Context) {
                                 ui.vertical(|ui| {
                                     ui.spacing_mut().item_spacing.y = 2.0;
                                     ui.label(
-                                        RichText::new(format!(
-                                            "Continue with {}",
-                                            target.label()
-                                        ))
+                                        RichText::new(if handoff.daemon {
+                                            format!("New chat with {}", target.label())
+                                        } else {
+                                            format!("Continue with {}", target.label())
+                                        })
                                         .size(15.5)
                                         .strong()
                                         .color(theme::TEXT_PRIMARY),
                                     );
                                     ui.label(
-                                        RichText::new(format!(
-                                            "New session in the same folder, handoff from {}",
-                                            handoff.source.label()
-                                        ))
+                                        RichText::new(if handoff.daemon {
+                                            "The agent writes a short note, saved to Obsidian and sent as the first message".to_string()
+                                        } else {
+                                            format!(
+                                                "New session in the same folder, handoff from {}",
+                                                handoff.source.label()
+                                            )
+                                        })
                                         .size(11.0)
                                         .color(theme::TEXT_DIM),
                                     );
@@ -7670,6 +7800,7 @@ fn draw_modals(app: &mut HelmApp, ctx: &egui::Context) {
                             });
                             ui.add_space(14.0);
 
+                            if !handoff.daemon {
                             ui.label(
                                 RichText::new("Summary that will be sent")
                                     .size(11.0)
@@ -7748,6 +7879,7 @@ fn draw_modals(app: &mut HelmApp, ctx: &egui::Context) {
                             );
                             prep.end(ui);
                             ui.add_space(12.0);
+                            }
 
                             ui.label(
                                 RichText::new("Model")
@@ -7921,10 +8053,11 @@ fn draw_modals(app: &mut HelmApp, ctx: &egui::Context) {
                                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                     let btn = ui.add(
                                         egui::Button::new(
-                                            RichText::new(format!(
-                                                "Continue with {}",
-                                                target.label()
-                                            ))
+                                            RichText::new(if handoff.daemon {
+                                                "Start handoff".to_string()
+                                            } else {
+                                                format!("Continue with {}", target.label())
+                                            })
                                             .size(12.5)
                                             .strong()
                                             .color(theme::BG_BASE),
@@ -7949,7 +8082,9 @@ fn draw_modals(app: &mut HelmApp, ctx: &egui::Context) {
             if let Some(target) = chosen_target {
                 app.handoff_choose(&mut handoff, target);
             }
-            if confirm {
+            if confirm && handoff.daemon {
+                app.confirm_daemon_handoff(&handoff);
+            } else if confirm {
                 app.confirm_handoff(&handoff);
             } else if close {
                 app.modal = None;
@@ -8456,6 +8591,99 @@ fn draw_quota_bar_row(ui: &mut Ui, label: &str, pct: Option<f64>, resets: Option
 enum SelectorTone {
     Neutral,
     Accent,
+}
+
+/// "Auto handoff" settings: mode, context threshold and the read-only vault path.
+fn draw_handoff_settings_card(app: &mut HelmApp, ui: &mut Ui) {
+    let mut set_mode: Option<crate::protocol::HandoffMode> = None;
+    let mut save_threshold: Option<u32> = None;
+    egui::Frame::new()
+        .fill(theme::BG_SURFACE)
+        .stroke(Stroke::new(1.0_f32, theme::BORDER))
+        .corner_radius(CornerRadius::same(12))
+        .inner_margin(Margin::same(12))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(
+                RichText::new("Auto handoff")
+                    .size(13.0)
+                    .strong()
+                    .color(theme::TEXT_PRIMARY),
+            );
+            ui.label(
+                RichText::new("Continue in a fresh chat with a note when context gets large")
+                    .size(11.0)
+                    .color(theme::TEXT_DIM),
+            );
+            ui.add_space(8.0);
+            let Some(cfg) = app.handoff_config.clone() else {
+                let msg = app
+                    .handoff_config_error
+                    .clone()
+                    .map(|e| format!("Could not load: {e}"))
+                    .unwrap_or_else(|| "Loading…".to_string());
+                ui.label(RichText::new(msg).size(11.5).color(theme::TEXT_MUTED));
+                return;
+            };
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                for mode in crate::protocol::HandoffMode::ALL {
+                    let on = cfg.mode == mode;
+                    let btn = ui.add(
+                        egui::Button::new(RichText::new(mode.label()).size(11.5).color(if on {
+                            theme::TEXT_PRIMARY
+                        } else {
+                            theme::TEXT_BODY
+                        }))
+                        .fill(if on {
+                            theme::ACCENT_SOFT
+                        } else {
+                            theme::BG_ELEVATED
+                        })
+                        .stroke(Stroke::new(1.0_f32, theme::BORDER_STRONG))
+                        .corner_radius(CornerRadius::same(8)),
+                    );
+                    if btn.hovered() {
+                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                    }
+                    if btn.clicked() && !on {
+                        set_mode = Some(mode);
+                    }
+                }
+            });
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new("Threshold")
+                        .size(11.5)
+                        .color(theme::TEXT_BODY),
+                );
+                let resp = ui
+                    .add(egui::Slider::new(&mut app.handoff_threshold_draft, 10..=95).suffix("%"));
+                if resp.drag_stopped() || (resp.changed() && !resp.dragged()) {
+                    save_threshold = Some(app.handoff_threshold_draft);
+                }
+            });
+            if !cfg.vault_path.is_empty() {
+                ui.add_space(6.0);
+                ui.label(
+                    RichText::new(format!("Vault: {}", cfg.vault_path))
+                        .size(10.5)
+                        .monospace()
+                        .color(theme::TEXT_DIM),
+                );
+            }
+            if let Some(err) = app.handoff_config_error.as_ref() {
+                ui.add_space(4.0);
+                ui.label(RichText::new(err).size(11.0).color(theme::AMBER));
+            }
+        });
+    if set_mode.is_some() || save_threshold.is_some() {
+        app.save_handoff_config(crate::protocol::UpdateHandoffConfigRequest {
+            mode: set_mode,
+            threshold_pct: save_threshold,
+        });
+    }
 }
 
 fn draw_toggle_switch(ui: &mut Ui, on: bool, tooltip: &str) -> egui::Response {
@@ -12080,6 +12308,8 @@ fn draw_right_sidebar(app: &mut HelmApp, ui: &mut Ui) {
                         });
                 }
                 Some(SettingsSection::App) => {
+                    draw_handoff_settings_card(app, ui);
+                    ui.add_space(10.0);
                     // 4. Strumenti rapidi card
                     egui::Frame::new()
                         .fill(theme::BG_SURFACE)

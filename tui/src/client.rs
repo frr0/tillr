@@ -335,6 +335,40 @@ impl DaemonClient {
         Self::parse_response(resp).await
     }
 
+    pub async fn start_handoff(&self, session_id: &str, req: &HandoffRequest) -> Result<()> {
+        let resp = self
+            .http
+            .post(self.url(&format!("/api/sessions/{session_id}/handoff")))
+            .json(req)
+            .send()
+            .await?;
+        Self::parse_response::<HandoffResponse>(resp)
+            .await
+            .map(|_| ())
+    }
+
+    pub async fn get_handoff_config(&self) -> Result<HandoffConfigResponse> {
+        let resp = self
+            .http
+            .get(self.url("/api/handoff/config"))
+            .send()
+            .await?;
+        Self::parse_response(resp).await
+    }
+
+    pub async fn update_handoff_config(
+        &self,
+        req: &UpdateHandoffConfigRequest,
+    ) -> Result<HandoffConfigResponse> {
+        let resp = self
+            .http
+            .put(self.url("/api/handoff/config"))
+            .json(req)
+            .send()
+            .await?;
+        Self::parse_response(resp).await
+    }
+
     pub async fn mark_notifications_read(&self, req: &MarkNotificationsReadRequest) -> Result<()> {
         let resp = self
             .http

@@ -6,6 +6,7 @@ import { AgentIcon } from './AgentIcon';
 import { agentMeta, agentSubscription } from '../agents';
 import { MarkdownBlock } from './MessageBubble';
 import { handoffTargets, parseHandoffContext } from '../handoff';
+import { AGENT_ORDER } from '../agents';
 import { NATIVE_MODELS_UNAVAILABLE } from '../nativeBilling';
 
 const DEFAULT_MODEL_LABEL = 'Default (auto)';
@@ -22,6 +23,11 @@ interface HandoffSheetProps {
   onConfirm: (target: AgentType, nextRequest: string, model?: string) => void | Promise<void>;
   /** Loads the models of the target subscription; without it the model row is hidden. */
   onListModels?: (agent: AgentType) => Promise<ModelsResponse>;
+  /**
+   * Daemon handoff mode: every harness is selectable (current one preselected), and the
+   * agent writes the note itself, so the summary and next-request fields are hidden.
+   */
+  daemonMode?: boolean;
 }
 
 /**
@@ -36,6 +42,7 @@ export function HandoffSheet({
   busy = false,
   onConfirm,
   onListModels,
+  daemonMode = false,
 }: HandoffSheetProps) {
   const [target, setTarget] = useState<AgentType | null>(null);
   const [nextRequest, setNextRequest] = useState('');
@@ -48,11 +55,12 @@ export function HandoffSheet({
 
   useEffect(() => {
     if (!open) return;
-    setTarget(null);
+    setTarget(daemonMode ? agent : null);
     setNextRequest('');
     setModel(undefined);
     setPickingModel(false);
     setModelFilter('');
+  // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
 
   // Load the target's models as soon as it is chosen; the default stays usable meanwhile.
@@ -103,6 +111,7 @@ export function HandoffSheet({
 
   const targetLabel = target ? agentMeta(target).label : '';
   const sections = parseHandoffContext(context);
+  const candidates = daemonMode ? AGENT_ORDER : handoffTargets(agent);
 
   return (
     <BottomSheet
@@ -113,13 +122,17 @@ export function HandoffSheet({
           ? pickingModel
             ? 'Choose model'
             : `Continue with ${targetLabel}`
-          : 'Continue with another subscription'
+          : daemonMode
+            ? 'New chat with handoff'
+            : 'Continue with another subscription'
       }
       subtitle={
         target
           ? pickingModel
             ? `Model for ${targetLabel}`
-            : 'Review the summary and add what to do next'
+            : daemonMode
+              ? 'The agent writes a handoff note and the new chat starts from it'
+              : 'Review the summary and add what to do next'
           : 'Choose the harness that will continue this chat'
       }
       bodyClassName="space-y-4"
@@ -141,7 +154,7 @@ export function HandoffSheet({
               aria-busy={busy}
               className="flex-1 rounded-full bg-zinc-100 text-[#0a0a0b] text-xs font-medium px-4 py-2 active:scale-95 disabled:opacity-60 transition-all"
             >
-              Continue with {targetLabel}
+              {busy && daemonMode ? 'Preparing handoff note…' : `Continue with ${targetLabel}`}
             </button>
           </div>
         ) : undefined
@@ -149,7 +162,7 @@ export function HandoffSheet({
     >
       {!target ? (
         <div className="rounded-xl overflow-hidden bg-[#0a0a0b] border border-white/[0.06] divide-y divide-white/[0.04]">
-          {handoffTargets(agent).map((candidate) => {
+          {candidates.map((candidate) => {
             const meta = agentMeta(candidate);
             return (
               <button
@@ -270,6 +283,7 @@ export function HandoffSheet({
             </section>
           )}
 
+          {!daemonMode && (<>
           <section className="space-y-1.5">
             <h3 className="px-1 text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
               Summary that will be sent
@@ -317,6 +331,7 @@ export function HandoffSheet({
               className="w-full resize-none rounded-xl bg-[#0a0a0b] border border-white/[0.08] px-3.5 py-2.5 text-sm text-[#f4f4f5] placeholder:text-zinc-600 focus:outline-none focus:border-white/[0.2] disabled:opacity-50"
             />
           </section>
+          </>)}
         </>
       )}
     </BottomSheet>

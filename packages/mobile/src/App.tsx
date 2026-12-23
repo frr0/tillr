@@ -20,7 +20,7 @@ import { HelmClient, type ConnectionConfig } from './api/client';
 import { loadConnectionConfig, saveConnectionConfig } from './store/connectionStore';
 import { SetupScreen } from './screens/SetupScreen';
 import { NewChatPage } from './screens/NewChatPage';
-import { ChatScreen } from './screens/ChatScreen';
+import { ChatScreen, type HandoffCompletedInfo } from './screens/ChatScreen';
 import { reopenConversation } from './reopenChat';
 import type { ComposerDraft } from './components/Composer';
 import { ChatsDrawer } from './components/ChatsDrawer';
@@ -61,6 +61,8 @@ interface ActiveChat {
   /** First message to send automatically (handoff or first prompt from NewChatPage). */
   initialPrompt?: string;
   initialImages?: ImageAttachment[];
+  /** One-off notice shown in the chat (e.g. where a handoff note was saved). */
+  initialNotice?: string;
 }
 
 export function App() {
@@ -484,6 +486,24 @@ export function App() {
     });
   };
 
+  /** The daemon already created the handoff session and sent the note: just open it. */
+  const handleHandoffCompleted = (info: HandoffCompletedInfo) => {
+    const from = stateRef.current.activeChat;
+    if (!from) return;
+    setActiveChat({
+      sessionId: info.newSessionId,
+      agent: info.agent,
+      cwd: from.projectCwd ?? from.cwd,
+      title: `Handoff from ${from.agent}`,
+      initialMessages: [],
+      // Replay the whole stream: it carries the handoff note the daemon sent.
+      initialSinceSeq: 0,
+      ...(info.model ? { model: info.model } : {}),
+      ...(info.agent === 'native' && info.billingMode ? { billingMode: info.billingMode } : {}),
+      initialNotice: `Handoff note saved to ${info.notePath}`,
+    });
+  };
+
   /** The daemon forgot this chat's session (restart): open the conversation again and swap it in. */
   const handleSessionLost = async (
     conversationId?: string,
@@ -637,6 +657,8 @@ export function App() {
           onInitialPromptConsumed={handleInitialPromptConsumed}
           onNewChatHere={handleNewChatHere}
           onHandoff={handleHandoff}
+          onHandoffCompleted={handleHandoffCompleted}
+          initialNotice={activeChat.initialNotice}
           onOpenDrawer={openDrawer}
           onNewChat={() => setActiveChat(null)}
           onOpenSettings={() => setShowSetup(true)}

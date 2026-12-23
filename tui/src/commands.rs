@@ -9,6 +9,7 @@ pub enum HelmCommand {
     Model,
     Sub,
     Handoff,
+    HandoffNew,
     Copy,
     Chats,
     Options,
@@ -26,7 +27,7 @@ pub enum HelmCommand {
     Rewind,
 }
 
-pub const HELM_COMMANDS: [(&str, &str, HelmCommand); 18] = [
+pub const HELM_COMMANDS: [(&str, &str, HelmCommand); 19] = [
     ("model", "Change model", HelmCommand::Model),
     (
         "sub",
@@ -37,6 +38,11 @@ pub const HELM_COMMANDS: [(&str, &str, HelmCommand); 18] = [
         "handoff",
         "Switch subscription, carrying context over",
         HelmCommand::Handoff,
+    ),
+    (
+        "handoff-note",
+        "New chat with a handoff note",
+        HelmCommand::HandoffNew,
     ),
     ("copy", "Copy chat, reply or code block", HelmCommand::Copy),
     ("chats", "Switch chat", HelmCommand::Chats),

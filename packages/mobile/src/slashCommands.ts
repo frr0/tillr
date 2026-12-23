@@ -234,6 +234,7 @@ export type HelmAction =
   | 'model'
   | 'sub'
   | 'handoff'
+  | 'handoff-note'
   | 'copy'
   | 'chats'
   | 'options'
@@ -251,6 +252,7 @@ export const HELM_COMMANDS: readonly { name: HelmAction; description: string }[]
   { name: 'model', description: 'Change model' },
   { name: 'sub', description: 'Change subscription (new chats only)' },
   { name: 'handoff', description: 'Switch subscription, carrying context over' },
+  { name: 'handoff-note', description: 'New chat with a handoff note' },
   { name: 'copy', description: 'Copy chat' },
   { name: 'chats', description: 'Switch chat' },
   { name: 'options', description: 'Effort, MCP, skills and presets' },

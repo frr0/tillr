@@ -139,7 +139,7 @@ describe('HandoffManager.handoff', () => {
     expect(f.manager.sent[0].id).toBe('new1');
     expect(f.manager.sent[0].text).toContain('# Title of work');
     expect(f.manager.sent[0].text).toContain(res.notePath);
-    expect(f.manager.events.at(-1)?.event).toEqual({ type: 'handoff_completed', newSessionId: 'new1', notePath: res.notePath });
+    expect(f.manager.events.at(-1)?.event).toEqual({ type: 'handoff_completed', newSessionId: 'new1', notePath: res.notePath, agent: 'claude', model: 'opus' });
 
     // Second handoff overwrites the note and appends to the log.
     f.manager.noteAnswer = 'plain first line';

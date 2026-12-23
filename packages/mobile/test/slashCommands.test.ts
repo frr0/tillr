@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 import { QUICK_COMMANDS, filterSlashCommands, slashQuery, type HelmAction } from '../src/slashCommands';
 
 const ALL: HelmAction[] = [
-  'model', 'sub', 'handoff', 'copy', 'chats', 'options', 'extensions', 'new', 'new-in',
+  'model', 'sub', 'handoff', 'handoff-note', 'copy', 'chats', 'options', 'extensions', 'new', 'new-in',
   'cancel', 'system', 'quota', 'settings', 'resume', 'rewind',
 ];
 

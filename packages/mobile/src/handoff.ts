@@ -128,3 +128,13 @@ export function buildHandoffPrompt(from: AgentType, cwd: string, context: string
       'task. If nothing is left, wait for my next request.';
   return out;
 }
+
+/** Context percentage label for a daemon `handoff_suggested` event. */
+export function handoffSuggestionText(reason: 'context' | 'agent', contextPct?: number): string {
+  if (reason === 'context') {
+    return typeof contextPct === 'number'
+      ? `Context ${Math.round(contextPct)}% — continue in a fresh chat?`
+      : 'Context is getting large — continue in a fresh chat?';
+  }
+  return 'The agent proposes handing off to a fresh chat.';
+}

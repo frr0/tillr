@@ -97,6 +97,25 @@ fn draw_chat_area(frame: &mut Frame, app: &mut App, area: Rect) {
         .as_ref()
         .map(|s| chat_banner_lines(&s.queue, s.interrupted.as_ref(), area.width as usize))
         .unwrap_or_default();
+    if app.handoff_busy {
+        banner.push(Line::from(Span::styled(
+            " ⏳ Preparing handoff note…",
+            Style::default().fg(theme::AMBER),
+        )));
+    } else if app.handoff_continued.is_some() {
+        banner.push(Line::from(Span::styled(
+            " ⤳ Continued in a new chat — Alt+o open · Alt+d dismiss",
+            Style::default().fg(theme::AMBER),
+        )));
+    } else if let Some(h) = app.handoff_suggestion.as_ref() {
+        banner.push(Line::from(Span::styled(
+            cut_end(
+                &format!(" ⤳ {} · Alt+h continue · Alt+d dismiss", h.text()),
+                (area.width as usize).saturating_sub(1),
+            ),
+            Style::default().fg(theme::AMBER),
+        )));
+    }
     let spare = area.height.saturating_sub(4 + composer_height) as usize;
     banner.truncate(spare);
     let banner_height = banner.len() as u16;
@@ -2009,7 +2028,12 @@ fn draw_handoff_modal(frame: &mut Frame, m: &crate::handoff::HandoffModal) -> Re
     frame.render_widget(Clear, area);
     let block = Block::default()
         .title(format!(
-            " Handoff → {} ({}) ",
+            " {} → {} ({}) ",
+            if m.daemon {
+                "New chat with handoff"
+            } else {
+                "Handoff"
+            },
             m.target.label(),
             crate::handoff::subscription_subtitle(m.target)
         ))
@@ -2062,7 +2086,11 @@ fn draw_handoff_modal(frame: &mut Frame, m: &crate::handoff::HandoffModal) -> Re
 
     frame.render_widget(
         Paragraph::new(Span::styled(
-            "Next request (empty: continue the unfinished task)",
+            if m.daemon {
+                "The agent writes the note"
+            } else {
+                "Next request (empty: continue the unfinished task)"
+            },
             Style::default().fg(theme::TEXT_DIM),
         )),
         chunks[1],
