@@ -3801,7 +3801,7 @@ impl App {
             && let KeyCode::Char(c) = key.code
         {
             match c.to_ascii_lowercase() {
-                'h' => {
+                'h' if self.handoff_suggestion.is_some() => {
                     self.pending_key = None;
                     self.open_daemon_handoff_popup();
                     return;
