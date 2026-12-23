@@ -51,6 +51,7 @@ pub struct AutostartParams {
 /// UI-side state of the section.
 #[derive(Debug, Default)]
 pub struct RemoteAccessUi {
+    pub req_id: u64,
     pub status: Option<RemoteAccessStatus>,
     pub loading: bool,
     /// A toggle is in flight (request sent, waiting for the daemon to come back).
@@ -95,13 +96,14 @@ pub fn summary_text(s: &RemoteAccessStatus) -> String {
     }
 }
 
-/// Pairing details are shown only while remote access is on and a URI exists.
+/// Pairing details are shown whenever the daemon serves a pairing URI beyond loopback,
+/// including an externally managed service (which reports `enabled: false`).
 pub fn pairing_visible(s: &RemoteAccessStatus) -> bool {
-    s.enabled && s.pairing_uri.is_some()
+    !s.local_only && s.pairing_uri.is_some()
 }
 
 pub fn apk_line(s: &RemoteAccessStatus) -> Option<Result<String, &'static str>> {
-    if !s.enabled {
+    if !pairing_visible(s) {
         return None;
     }
     if !s.apk_available {
@@ -173,7 +175,11 @@ pub async fn toggle_flow(
         }
         tokio::time::sleep(Duration::from_secs(1)).await;
     }
-    Err(format!("Daemon did not come back in time: {last_err}"))
+    if saw_gone {
+        Err(format!("Daemon did not come back in time: {last_err}"))
+    } else {
+        Err("The daemon stayed reachable but the change was not applied".to_string())
+    }
 }
 
 #[cfg(test)]
@@ -229,7 +235,7 @@ mod tests {
     #[test]
     fn pairing_and_apk() {
         let mut s = status(
-            r#"{"supported":true,"enabled":true,"pairingUri":"helm://pair?x","apkUrl":"http://a/api/apk"}"#,
+            r#"{"supported":true,"enabled":true,"localOnly":false,"pairingUri":"helm://pair?x","apkUrl":"http://a/api/apk"}"#,
         );
         assert!(pairing_visible(&s));
         assert_eq!(
@@ -238,7 +244,12 @@ mod tests {
         );
         s.apk_available = true;
         assert_eq!(apk_line(&s), Some(Ok("http://a/api/apk".to_string())));
+        // Externally managed service: reports enabled=false but still serves pairing data.
         s.enabled = false;
+        s.service = ServiceState::External;
+        assert!(pairing_visible(&s));
+        assert_eq!(disabled_reason(&s), Some("Managed externally"));
+        s.local_only = true;
         assert!(!pairing_visible(&s));
         assert_eq!(apk_line(&s), None);
     }

@@ -8744,7 +8744,8 @@ fn draw_remote_access_card(ui: &mut Ui, app: &mut HelmApp) {
                     .add_enabled_ui(reason.is_none() && !busy, |ui| {
                         draw_toggle_switch(ui, st.enabled, tip)
                     })
-                    .inner;
+                    .inner
+                    .on_disabled_hover_text(reason.unwrap_or("Applying..."));
                 if resp.clicked() {
                     toggle_to = Some(!st.enabled);
                 }
@@ -8767,11 +8768,7 @@ fn draw_remote_access_card(ui: &mut Ui, app: &mut HelmApp) {
                 ui.add_space(8.0);
                 ui.horizontal_top(|ui| {
                     if let Some(tex) = &qr_tex {
-                        ui.add(
-                            egui::Image::new(tex)
-                                .fit_to_exact_size(vec2(150.0, 150.0))
-                                .texture_options(egui::TextureOptions::NEAREST),
-                        );
+                        ui.add(egui::Image::new(tex).fit_to_exact_size(vec2(150.0, 150.0)));
                     }
                     ui.vertical(|ui| {
                         ui.label(

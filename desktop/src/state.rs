@@ -764,7 +764,11 @@ pub enum AppAction {
         session_id: String,
         result: Result<(), String>,
     },
-    RemoteAccessLoaded(Result<crate::remote_access::RemoteAccessStatus, String>),
+    RemoteAccessLoaded {
+        req_id: u64,
+        keep_error: bool,
+        result: Result<crate::remote_access::RemoteAccessStatus, String>,
+    },
     RemoteAccessToggled(Result<crate::remote_access::RemoteAccessStatus, String>),
     HandoffConfigLoaded(Result<HandoffConfigInfo, String>),
     HandoffConfigSaved(Result<HandoffConfigInfo, String>),
@@ -3807,16 +3811,31 @@ impl HelmApp {
     }
 
     pub fn fetch_remote_access(&mut self) {
-        if self.remote.loading || self.remote.toggling {
+        self.fetch_remote_access_impl(false);
+    }
+
+    /// `keep_error` preserves an existing error (set by a failed toggle) when the refresh succeeds.
+    fn fetch_remote_access_impl(&mut self, keep_error: bool) {
+        if self.remote.toggling {
             return;
         }
+        let req_id = self.remote.req_id.wrapping_add(1);
+        self.remote.req_id = req_id;
         self.remote.loading = true;
         let client = self.client.clone();
         let tx = self.action_tx.clone();
         let repaint = self.repaint_ctx.clone();
         self.rt.spawn(async move {
-            let res = client.get_remote_access().await.map_err(|e| e.to_string());
-            Self::send_action(&tx, &repaint, AppAction::RemoteAccessLoaded(res));
+            let result = client.get_remote_access().await.map_err(|e| e.to_string());
+            Self::send_action(
+                &tx,
+                &repaint,
+                AppAction::RemoteAccessLoaded {
+                    req_id,
+                    keep_error,
+                    result,
+                },
+            );
         });
     }
 
@@ -3825,6 +3844,8 @@ impl HelmApp {
             return;
         }
         self.remote.toggling = true;
+        self.remote.loading = false;
+        self.remote.req_id = self.remote.req_id.wrapping_add(1);
         self.remote.error = None;
         let client = self.client.clone();
         let autostart = self.autostart.clone();
@@ -4201,14 +4222,27 @@ impl HelmApp {
                     self.status_text = format!("Handoff failed: {err}");
                 }
             }
-            AppAction::RemoteAccessLoaded(result) => {
+            AppAction::RemoteAccessLoaded {
+                req_id,
+                keep_error,
+                result,
+            } => {
+                if req_id != self.remote.req_id || self.remote.toggling {
+                    return;
+                }
                 self.remote.loading = false;
                 match result {
                     Ok(st) => {
                         self.remote.status = Some(st);
-                        self.remote.error = None;
+                        if !keep_error {
+                            self.remote.error = None;
+                        }
                     }
-                    Err(err) => self.remote.error = Some(err),
+                    Err(err) => {
+                        if !keep_error || self.remote.error.is_none() {
+                            self.remote.error = Some(err);
+                        }
+                    }
                 }
             }
             AppAction::RemoteAccessToggled(result) => {
@@ -4221,7 +4255,7 @@ impl HelmApp {
                     }
                     Err(err) => {
                         self.remote.error = Some(err);
-                        self.fetch_remote_access();
+                        self.fetch_remote_access_impl(true);
                     }
                 }
             }
@@ -9424,6 +9458,60 @@ mod tests {
             local_base_url: None,
             local_model: None,
         }
+    }
+
+    #[tokio::test]
+    async fn remote_access_toggle_error_survives_refresh_and_stale_loads_drop() {
+        use crate::remote_access::RemoteAccessStatus;
+        let mut app = quick_reply_app();
+        app.remote.req_id = 5;
+        // A load in flight when the user toggles is invalidated.
+        app.toggle_remote_access(true);
+        assert!(app.remote.toggling);
+        let stale = app.remote.req_id.wrapping_sub(1);
+        app.handle_action(AppAction::RemoteAccessLoaded {
+            req_id: stale,
+            keep_error: false,
+            result: Ok(RemoteAccessStatus::default()),
+        });
+        assert!(app.remote.status.is_none());
+        // Loads are ignored while toggling, even with the current id.
+        app.handle_action(AppAction::RemoteAccessLoaded {
+            req_id: app.remote.req_id,
+            keep_error: false,
+            result: Ok(RemoteAccessStatus::default()),
+        });
+        assert!(app.remote.status.is_none());
+        // Failed toggle: error shown, follow-up refresh must not clear it.
+        app.handle_action(AppAction::RemoteAccessToggled(Err(
+            "Tailscale not detected".into(),
+        )));
+        assert!(!app.remote.toggling);
+        assert_eq!(app.remote.error.as_deref(), Some("Tailscale not detected"));
+        let id = app.remote.req_id;
+        app.handle_action(AppAction::RemoteAccessLoaded {
+            req_id: id,
+            keep_error: true,
+            result: Ok(RemoteAccessStatus::default()),
+        });
+        assert!(app.remote.status.is_some());
+        assert_eq!(app.remote.error.as_deref(), Some("Tailscale not detected"));
+        // A user-initiated load clears it.
+        app.fetch_remote_access();
+        let id = app.remote.req_id;
+        app.handle_action(AppAction::RemoteAccessLoaded {
+            req_id: id,
+            keep_error: false,
+            result: Ok(RemoteAccessStatus::default()),
+        });
+        assert!(app.remote.error.is_none());
+        // Successful toggle clears the error too.
+        app.remote.error = Some("x".into());
+        app.remote.toggling = true;
+        app.handle_action(AppAction::RemoteAccessToggled(Ok(
+            RemoteAccessStatus::default(),
+        )));
+        assert!(app.remote.error.is_none());
     }
 
     #[tokio::test]
