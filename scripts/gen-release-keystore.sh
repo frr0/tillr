@@ -6,7 +6,7 @@ set -euo pipefail
 dir="${TILLR_KEYSTORE_DIR:-${HELM_KEYSTORE_DIR:-$HOME/.config/tillr-release}}"
 ks="$dir/tillr-release.jks"
 alias_name="tillr-release"
-repo="${TILLR_REPO:-${HELM_REPO:-frr0/helm}}"
+repo="${TILLR_REPO:-${HELM_REPO:-frr0/tillr}}"
 
 command -v keytool >/dev/null || { echo "keytool not found (install a JDK)" >&2; exit 1; }
 if [ -e "$ks" ]; then

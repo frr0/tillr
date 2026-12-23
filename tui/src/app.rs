@@ -4,7 +4,7 @@ use crate::clipboard::{
     try_load_image_from_text,
 };
 use crate::commands::{
-    self, AgentCommandMode, CommandEntry, CommandGroup, EntryAction, HelmCommand, Parsed,
+    self, AgentCommandMode, CommandEntry, CommandGroup, EntryAction, Parsed, TillrCommand,
 };
 use crate::popup::{ItemKind, Popup, PopupItem, PopupOutcome};
 use crate::protocol::*;
@@ -1410,8 +1410,8 @@ impl App {
         self.composer.clear();
         self.composer_cursor = 0;
         self.slash_dismissed_for = None;
-        if let Parsed::Helm(cmd) = commands::parse_submission(&text) {
-            self.execute_helm_command(cmd);
+        if let Parsed::Tillr(cmd) = commands::parse_submission(&text) {
+            self.execute_tillr_command(cmd);
             return;
         }
         let images: Vec<ImageAttachment> =
@@ -2179,7 +2179,7 @@ impl App {
             KeyCode::Tab => {
                 if let Some(entry) = self.current_slash_entry() {
                     self.composer = match entry.action {
-                        EntryAction::Helm(_) => entry.label.clone(),
+                        EntryAction::Tillr(_) => entry.label.clone(),
                         EntryAction::Agent(c) => c.text.to_string(),
                     };
                     self.composer_cursor = self.composer.chars().count();
@@ -2202,12 +2202,12 @@ impl App {
 
     fn run_slash_entry(&mut self, entry: CommandEntry) {
         match entry.action {
-            EntryAction::Helm(cmd) => {
+            EntryAction::Tillr(cmd) => {
                 self.slash_dismissed_for = None;
                 self.composer.clear();
                 self.composer_cursor = 0;
                 self.slash_selected = 0;
-                self.execute_helm_command(cmd);
+                self.execute_tillr_command(cmd);
             }
             EntryAction::Agent(c) => {
                 self.slash_selected = 0;
@@ -2225,27 +2225,27 @@ impl App {
         }
     }
 
-    pub fn execute_helm_command(&mut self, cmd: HelmCommand) {
+    pub fn execute_tillr_command(&mut self, cmd: TillrCommand) {
         match cmd {
-            HelmCommand::Model => self.open_model_picker(),
-            HelmCommand::Sub => self.open_subscription_change(),
-            HelmCommand::Handoff => self.open_handoff_popup(),
-            HelmCommand::HandoffNew => self.open_daemon_handoff_popup(),
-            HelmCommand::Copy => self.open_copy_popup(),
-            HelmCommand::Chats => self.open_chats_popup(),
-            HelmCommand::Options => self.open_options_popup(),
-            HelmCommand::Extensions => self.open_extensions_popup(),
-            HelmCommand::New => self.start_default_draft(),
-            HelmCommand::NewIn => self.open_new_chat_modal(),
-            HelmCommand::Help => self.modal = Some(Modal::Help),
-            HelmCommand::Cancel => self.cancel_active_turn(),
-            HelmCommand::Quit => self.should_quit = true,
-            HelmCommand::Quota => self.open_quota_popup(),
-            HelmCommand::Settings => self.open_settings_popup(),
-            HelmCommand::Queue => self.open_queue_popup(),
-            HelmCommand::Resume => self.resume_interrupted(),
-            HelmCommand::Rewind => self.open_rewind_popup(),
-            HelmCommand::System => {
+            TillrCommand::Model => self.open_model_picker(),
+            TillrCommand::Sub => self.open_subscription_change(),
+            TillrCommand::Handoff => self.open_handoff_popup(),
+            TillrCommand::HandoffNew => self.open_daemon_handoff_popup(),
+            TillrCommand::Copy => self.open_copy_popup(),
+            TillrCommand::Chats => self.open_chats_popup(),
+            TillrCommand::Options => self.open_options_popup(),
+            TillrCommand::Extensions => self.open_extensions_popup(),
+            TillrCommand::New => self.start_default_draft(),
+            TillrCommand::NewIn => self.open_new_chat_modal(),
+            TillrCommand::Help => self.modal = Some(Modal::Help),
+            TillrCommand::Cancel => self.cancel_active_turn(),
+            TillrCommand::Quit => self.should_quit = true,
+            TillrCommand::Quota => self.open_quota_popup(),
+            TillrCommand::Settings => self.open_settings_popup(),
+            TillrCommand::Queue => self.open_queue_popup(),
+            TillrCommand::Resume => self.resume_interrupted(),
+            TillrCommand::Rewind => self.open_rewind_popup(),
+            TillrCommand::System => {
                 self.fetch_system();
                 self.modal = Some(Modal::SystemDetail);
             }
@@ -5618,7 +5618,7 @@ pub fn fire_desktop_notification(item: &NotificationItem) {
         NotificationKind::Error => "critical",
         _ => "normal",
     };
-    let sync_hint = format!("string:x-canonical-private-synchronous:helm-{}", item.id);
+    let sync_hint = format!("string:x-canonical-private-synchronous:tillr-{}", item.id);
     let _ = std::process::Command::new("notify-send")
         .arg("--app-name=tillr")
         .arg("-u")
@@ -6993,7 +6993,7 @@ mod tests {
     }
 
     #[test]
-    fn slash_enter_runs_helm_command_locally() {
+    fn slash_enter_runs_tillr_command_locally() {
         let mut app = mk_app();
         app.focus = Focus::Composer;
         type_text(&mut app, "/qu");
@@ -7475,7 +7475,7 @@ mod tests {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        std::env::temp_dir().join(format!("lazyhelm-app-test-{nanos}/state.json"))
+        std::env::temp_dir().join(format!("lazytillr-app-test-{nanos}/state.json"))
     }
 
     #[test]
@@ -7680,15 +7680,15 @@ mod tests {
     #[test]
     fn handoff_refused_without_session_draft_or_context() {
         let mut app = mk_app();
-        app.execute_helm_command(HelmCommand::Handoff);
+        app.execute_tillr_command(TillrCommand::Handoff);
         assert!(app.modal.is_none());
         app.start_draft(AgentType::Claude, "/tmp/proj".into(), None);
-        app.execute_helm_command(HelmCommand::Handoff);
+        app.execute_tillr_command(TillrCommand::Handoff);
         assert!(app.modal.is_none());
         assert!(app.status_banner.contains("/sub"));
         // Created session but no messages yet.
         app.active_session.as_mut().unwrap().draft = false;
-        app.execute_helm_command(HelmCommand::Handoff);
+        app.execute_tillr_command(TillrCommand::Handoff);
         assert!(app.modal.is_none());
         assert_eq!(app.status_banner, "Nothing to hand off yet");
     }
@@ -7699,7 +7699,7 @@ mod tests {
         app.start_draft(AgentType::Claude, "/tmp/proj".into(), None);
         app.composer = "hello".into();
         app.send_composer_message();
-        app.execute_helm_command(HelmCommand::Handoff);
+        app.execute_tillr_command(TillrCommand::Handoff);
         assert!(app.modal.is_none());
         assert_eq!(app.status_banner, "Creating the session...");
     }
@@ -7717,7 +7717,7 @@ mod tests {
             },
             3,
         ));
-        app.execute_helm_command(HelmCommand::Handoff);
+        app.execute_tillr_command(TillrCommand::Handoff);
         let Some(Modal::Popup(st)) = &app.modal else {
             panic!("expected target popup");
         };
@@ -7763,7 +7763,7 @@ mod tests {
     #[tokio::test]
     async fn handoff_paste_scroll_and_click_outside() {
         let mut app = app_with_started_chat().await;
-        app.execute_helm_command(HelmCommand::Handoff);
+        app.execute_tillr_command(TillrCommand::Handoff);
         app.run_popup_action(PopupKind::Handoff, "agy");
         app.handle_paste("line1\r\nline2".into());
         let Some(Modal::Handoff(m)) = &app.modal else {
@@ -7797,7 +7797,7 @@ mod tests {
     #[tokio::test]
     async fn handoff_esc_goes_back_to_popup_then_closes() {
         let mut app = app_with_started_chat().await;
-        app.execute_helm_command(HelmCommand::Handoff);
+        app.execute_tillr_command(TillrCommand::Handoff);
         app.run_popup_action(PopupKind::Handoff, "agy");
         type_text(&mut app, "abc");
         app.handle_key(key(KeyCode::Esc));
@@ -7827,7 +7827,7 @@ mod tests {
     #[tokio::test]
     async fn handoff_chosen_model_reaches_create_request() {
         let mut app = app_with_started_chat().await;
-        app.execute_helm_command(HelmCommand::Handoff);
+        app.execute_tillr_command(TillrCommand::Handoff);
         app.run_popup_action(PopupKind::Handoff, "codex");
         {
             let Some(Modal::Handoff(m)) = &mut app.modal else {
@@ -7859,7 +7859,7 @@ mod tests {
     #[tokio::test]
     async fn handoff_model_load_error_keeps_default() {
         let mut app = app_with_started_chat().await;
-        app.execute_helm_command(HelmCommand::Handoff);
+        app.execute_tillr_command(TillrCommand::Handoff);
         app.run_popup_action(PopupKind::Handoff, "agy");
         app.handle_action(AppAction::HandoffModelsLoaded {
             agent: AgentType::Agy,
@@ -7879,7 +7879,7 @@ mod tests {
     #[tokio::test]
     async fn handoff_esc_collapses_model_list_before_closing() {
         let mut app = app_with_started_chat().await;
-        app.execute_helm_command(HelmCommand::Handoff);
+        app.execute_tillr_command(TillrCommand::Handoff);
         app.run_popup_action(PopupKind::Handoff, "agy");
         app.handle_key(key(KeyCode::Tab));
         type_text(&mut app, "zz");
@@ -7898,7 +7898,7 @@ mod tests {
         let mut app = mk_app();
         app.start_draft(AgentType::Agy, "/tmp/proj".into(), None);
         app.active_session.as_mut().unwrap().model = Some("gemini".into());
-        app.execute_helm_command(HelmCommand::Sub);
+        app.execute_tillr_command(TillrCommand::Sub);
         assert!(matches!(
             app.modal,
             Some(Modal::Popup(PopupState {
@@ -7987,7 +7987,7 @@ mod tests {
     #[tokio::test]
     async fn sub_command_in_started_chat_opens_handoff_picker() {
         let mut app = app_with_started_chat().await;
-        app.execute_helm_command(HelmCommand::Sub);
+        app.execute_tillr_command(TillrCommand::Sub);
         let Some(Modal::Popup(st)) = &app.modal else {
             panic!("expected popup, got {:?}", app.modal.is_some());
         };
@@ -7997,7 +7997,7 @@ mod tests {
         assert!(matches!(app.modal, Some(Modal::Handoff(_))));
 
         let mut app = mk_app();
-        app.execute_helm_command(HelmCommand::Sub);
+        app.execute_tillr_command(TillrCommand::Sub);
         assert!(app.modal.is_none());
         assert!(app.status_banner.contains("Start a chat first"));
     }
@@ -8324,17 +8324,17 @@ mod tests {
     fn running_turn_locks_model_and_options_but_not_extensions() {
         let mut app = mk_app();
         app.active_session = Some(mk_session()); // Running
-        app.execute_helm_command(HelmCommand::Options);
+        app.execute_tillr_command(TillrCommand::Options);
         assert_eq!(app.status_banner, LOCKED_MSG);
         app.status_banner.clear();
-        app.execute_helm_command(HelmCommand::Model);
+        app.execute_tillr_command(TillrCommand::Model);
         assert_eq!(app.status_banner, LOCKED_MSG);
         assert!(app.modal.is_none());
         // Without a session both ask to open one first.
         let mut app = mk_app();
-        app.execute_helm_command(HelmCommand::Options);
+        app.execute_tillr_command(TillrCommand::Options);
         assert_eq!(app.status_banner, "Open or create a session first");
-        app.execute_helm_command(HelmCommand::Extensions);
+        app.execute_tillr_command(TillrCommand::Extensions);
         assert_eq!(app.status_banner, "Open or create a session first");
     }
 
@@ -8815,23 +8815,23 @@ mod tests {
     #[tokio::test]
     async fn resume_requires_interruption_and_idle() {
         let mut app = queue_app(SessionStatus::Idle);
-        app.execute_helm_command(HelmCommand::Resume);
+        app.execute_tillr_command(TillrCommand::Resume);
         assert_eq!(app.status_banner, "Nothing to resume");
         app.active_session.as_mut().unwrap().interrupted = Some(TurnInterruption {
             reason: InterruptionReason::ProcessExit,
             at: "t".into(),
         });
-        app.execute_helm_command(HelmCommand::Resume);
+        app.execute_tillr_command(TillrCommand::Resume);
         assert_eq!(app.messages.last().unwrap().text, RESUME_PROMPT);
         // Now running: refuses to resume again.
-        app.execute_helm_command(HelmCommand::Resume);
+        app.execute_tillr_command(TillrCommand::Resume);
         assert_eq!(app.status_banner, "Turn is already running");
     }
 
     #[tokio::test]
     async fn queue_popup_lists_deletes_and_closes() {
         let mut app = queue_app(SessionStatus::Running);
-        app.execute_helm_command(HelmCommand::Queue);
+        app.execute_tillr_command(TillrCommand::Queue);
         assert!(app.modal.is_none());
         assert_eq!(app.status_banner, "Queue is empty");
 
@@ -8839,7 +8839,7 @@ mod tests {
         multi.images = Some(vec![]);
         app.active_session.as_mut().unwrap().queue =
             vec![multi, qitem("q2", ""), qitem("q3", "third")];
-        app.execute_helm_command(HelmCommand::Queue);
+        app.execute_tillr_command(TillrCommand::Queue);
         let Some(Modal::Popup(st)) = &app.modal else {
             panic!("popup expected");
         };
@@ -9141,7 +9141,7 @@ mod tests {
         let mut app = rewind_app(AgentType::Claude);
         app.checkpoints.clear();
         app.remap_checkpoints();
-        app.execute_helm_command(HelmCommand::Rewind);
+        app.execute_tillr_command(TillrCommand::Rewind);
         assert!(app.modal.is_none());
         assert_eq!(app.status_banner, "No checkpoints for this session");
         assert!(app.msg_checkpoint.is_empty());
@@ -9887,7 +9887,7 @@ mod tests {
         app.active_session.as_mut().unwrap().session_id = "s9".into();
         app.models_cache.insert(AgentType::Codex, Vec::new());
 
-        app.execute_helm_command(HelmCommand::HandoffNew);
+        app.execute_tillr_command(TillrCommand::HandoffNew);
         app.run_popup_action(PopupKind::HandoffNew, "codex");
         let Some(Modal::Handoff(m)) = &app.modal else {
             panic!("expected handoff modal");

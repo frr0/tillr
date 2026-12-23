@@ -1,11 +1,11 @@
-//! Slash-command registry: Helm commands (run locally) and per-agent quick
+//! Slash-command registry: Tillr commands (run locally) and per-agent quick
 //! commands (sent to the agent, mirroring `desktop/src/commands.rs`).
 
 use crate::protocol::AgentType;
 
-/// Commands handled by lazyhelm itself.
+/// Commands handled by lazytillr itself.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum HelmCommand {
+pub enum TillrCommand {
     Model,
     Sub,
     Handoff,
@@ -27,65 +27,65 @@ pub enum HelmCommand {
     Rewind,
 }
 
-pub const HELM_COMMANDS: [(&str, &str, HelmCommand); 19] = [
-    ("model", "Change model", HelmCommand::Model),
+pub const TILLR_COMMANDS: [(&str, &str, TillrCommand); 19] = [
+    ("model", "Change model", TillrCommand::Model),
     (
         "sub",
         "Change subscription or hand off chat",
-        HelmCommand::Sub,
+        TillrCommand::Sub,
     ),
     (
         "handoff",
         "Switch subscription, carrying context over",
-        HelmCommand::Handoff,
+        TillrCommand::Handoff,
     ),
     (
         "handoff-note",
         "New chat with a handoff note",
-        HelmCommand::HandoffNew,
+        TillrCommand::HandoffNew,
     ),
-    ("copy", "Copy chat, reply or code block", HelmCommand::Copy),
-    ("chats", "Switch chat", HelmCommand::Chats),
+    ("copy", "Copy chat, reply or code block", TillrCommand::Copy),
+    ("chats", "Switch chat", TillrCommand::Chats),
     (
         "options",
         "Effort, MCP, skills and presets",
-        HelmCommand::Options,
+        TillrCommand::Options,
     ),
     (
         "extensions",
         "Enable MCP servers and plugins",
-        HelmCommand::Extensions,
+        TillrCommand::Extensions,
     ),
-    ("new", "Start a new chat", HelmCommand::New),
+    ("new", "Start a new chat", TillrCommand::New),
     (
         "new-in",
         "Start a new chat in another folder",
-        HelmCommand::NewIn,
+        TillrCommand::NewIn,
     ),
-    ("help", "Show keybindings and commands", HelmCommand::Help),
-    ("cancel", "Stop the running turn", HelmCommand::Cancel),
-    ("quit", "Quit lazytillr", HelmCommand::Quit),
-    ("system", "System and energy details", HelmCommand::System),
+    ("help", "Show keybindings and commands", TillrCommand::Help),
+    ("cancel", "Stop the running turn", TillrCommand::Cancel),
+    ("quit", "Quit lazytillr", TillrCommand::Quit),
+    ("system", "System and energy details", TillrCommand::System),
     (
         "quota",
         "Subscription quota (5h / weekly)",
-        HelmCommand::Quota,
+        TillrCommand::Quota,
     ),
     (
         "settings",
         "System, connection, notifications, provider keys",
-        HelmCommand::Settings,
+        TillrCommand::Settings,
     ),
-    ("queue", "Manage queued messages", HelmCommand::Queue),
+    ("queue", "Manage queued messages", TillrCommand::Queue),
     (
         "resume",
         "Continue an interrupted turn",
-        HelmCommand::Resume,
+        TillrCommand::Resume,
     ),
     (
         "rewind",
         "Rewind files (and chat) to an earlier turn",
-        HelmCommand::Rewind,
+        TillrCommand::Rewind,
     ),
 ];
 
@@ -231,7 +231,7 @@ pub fn agent_commands(agent: AgentType) -> &'static [AgentCommand] {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EntryAction {
-    Helm(HelmCommand),
+    Tillr(TillrCommand),
     Agent(AgentCommand),
 }
 
@@ -245,7 +245,7 @@ pub struct CommandEntry {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CommandGroup {
-    /// `HELM` or the upper-cased agent name.
+    /// `TILLR` or the upper-cased agent name.
     pub title: String,
     pub entries: Vec<CommandEntry>,
 }
@@ -275,12 +275,12 @@ fn rank_sorted(mut v: Vec<(u8, CommandEntry)>) -> Vec<CommandEntry> {
     v.into_iter().map(|(_, e)| e).collect()
 }
 
-/// Filters the registry by `query` (the text after the leading `/`). Helm group first, then
-/// the agent group. Helm names win on clashes. Empty groups are omitted.
+/// Filters the registry by `query` (the text after the leading `/`). Tillr group first, then
+/// the agent group. Tillr names win on clashes. Empty groups are omitted.
 pub fn filter_commands(agent: Option<AgentType>, query: &str) -> Vec<CommandGroup> {
     let mut groups = Vec::new();
-    let helm = rank_sorted(
-        HELM_COMMANDS
+    let tillr = rank_sorted(
+        TILLR_COMMANDS
             .iter()
             .filter_map(|(name, desc, cmd)| {
                 match_rank(name, query).map(|r| {
@@ -289,24 +289,24 @@ pub fn filter_commands(agent: Option<AgentType>, query: &str) -> Vec<CommandGrou
                         CommandEntry {
                             label: format!("/{name}"),
                             description: desc,
-                            action: EntryAction::Helm(*cmd),
+                            action: EntryAction::Tillr(*cmd),
                         },
                     )
                 })
             })
             .collect(),
     );
-    if !helm.is_empty() {
+    if !tillr.is_empty() {
         groups.push(CommandGroup {
             title: "TILLR".to_string(),
-            entries: helm,
+            entries: tillr,
         });
     }
     if let Some(agent) = agent {
         let entries = rank_sorted(
             agent_commands(agent)
                 .iter()
-                .filter(|c| !HELM_COMMANDS.iter().any(|(n, _, _)| *n == c.id))
+                .filter(|c| !TILLR_COMMANDS.iter().any(|(n, _, _)| *n == c.id))
                 .filter_map(|c| {
                     match_rank(c.id, query).map(|r| {
                         (
@@ -342,8 +342,8 @@ pub fn flatten(groups: &[CommandGroup]) -> Vec<&CommandEntry> {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Parsed {
-    Helm(HelmCommand),
-    /// Not a Helm command: send to the agent unchanged.
+    Tillr(TillrCommand),
+    /// Not a Tillr command: send to the agent unchanged.
     Passthrough,
 }
 
@@ -354,10 +354,10 @@ pub fn parse_submission(text: &str) -> Parsed {
         return Parsed::Passthrough;
     };
     let name = rest.split_whitespace().next().unwrap_or("");
-    HELM_COMMANDS
+    TILLR_COMMANDS
         .iter()
         .find(|(n, _, _)| n.eq_ignore_ascii_case(name))
-        .map(|(_, _, c)| Parsed::Helm(*c))
+        .map(|(_, _, c)| Parsed::Tillr(*c))
         .unwrap_or(Parsed::Passthrough)
 }
 
@@ -366,12 +366,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn empty_query_lists_helm_then_agent_group() {
+    fn empty_query_lists_tillr_then_agent_group() {
         let g = filter_commands(Some(AgentType::Claude), "");
         assert_eq!(g.len(), 2);
         assert_eq!(g[0].title, "TILLR");
         assert_eq!(g[1].title, "CLAUDE");
-        assert_eq!(g[0].entries.len(), HELM_COMMANDS.len());
+        assert_eq!(g[0].entries.len(), TILLR_COMMANDS.len());
         assert_eq!(g[1].entries.len(), 12);
     }
 
@@ -379,16 +379,16 @@ mod tests {
     fn registry_includes_options_and_extensions() {
         assert_eq!(
             parse_submission("/options"),
-            Parsed::Helm(HelmCommand::Options)
+            Parsed::Tillr(TillrCommand::Options)
         );
         assert_eq!(
             parse_submission("/extensions"),
-            Parsed::Helm(HelmCommand::Extensions)
+            Parsed::Tillr(TillrCommand::Extensions)
         );
     }
 
     #[test]
-    fn no_agent_means_only_helm_group() {
+    fn no_agent_means_only_tillr_group() {
         let g = filter_commands(None, "");
         assert_eq!(g.len(), 1);
         assert_eq!(g[0].title, "TILLR");
@@ -397,8 +397,8 @@ mod tests {
     #[test]
     fn prefix_beats_substring_and_fuzzy() {
         let g = filter_commands(Some(AgentType::Claude), "co");
-        let helm: Vec<_> = g[0].entries.iter().map(|e| e.label.as_str()).collect();
-        assert_eq!(helm, vec!["/copy"]);
+        let tillr: Vec<_> = g[0].entries.iter().map(|e| e.label.as_str()).collect();
+        assert_eq!(tillr, vec!["/copy"]);
         let agent: Vec<_> = g[1].entries.iter().map(|e| e.label.as_str()).collect();
         assert_eq!(agent[0], "/compact");
         assert_eq!(agent[1], "/context");
@@ -412,14 +412,14 @@ mod tests {
     }
 
     #[test]
-    fn helm_wins_on_name_clash() {
-        // A fake clash: the helm "model" must never be duplicated by an agent entry.
+    fn tillr_wins_on_name_clash() {
+        // A fake clash: the tillr "model" must never be duplicated by an agent entry.
         for agent in [AgentType::Claude, AgentType::Agy] {
             let g = filter_commands(Some(agent), "");
             let agent_group = &g[1];
             for e in &agent_group.entries {
                 assert!(
-                    !HELM_COMMANDS
+                    !TILLR_COMMANDS
                         .iter()
                         .any(|(n, _, _)| format!("/{n}") == e.label)
                 );
@@ -429,7 +429,7 @@ mod tests {
         assert_eq!(g.len(), 1);
         assert_eq!(
             g[0].entries[0].action,
-            EntryAction::Helm(HelmCommand::Model)
+            EntryAction::Tillr(TillrCommand::Model)
         );
     }
 
@@ -453,26 +453,38 @@ mod tests {
     }
 
     #[test]
-    fn parser_distinguishes_helm_from_passthrough() {
-        assert_eq!(parse_submission("/model"), Parsed::Helm(HelmCommand::Model));
+    fn parser_distinguishes_tillr_from_passthrough() {
+        assert_eq!(
+            parse_submission("/model"),
+            Parsed::Tillr(TillrCommand::Model)
+        );
         assert_eq!(
             parse_submission("/handoff"),
-            Parsed::Helm(HelmCommand::Handoff)
+            Parsed::Tillr(TillrCommand::Handoff)
         );
         assert_eq!(
             parse_submission("  /Copy  "),
-            Parsed::Helm(HelmCommand::Copy)
+            Parsed::Tillr(TillrCommand::Copy)
         );
-        assert_eq!(parse_submission("/new foo"), Parsed::Helm(HelmCommand::New));
-        assert_eq!(parse_submission("/quota"), Parsed::Helm(HelmCommand::Quota));
+        assert_eq!(
+            parse_submission("/new foo"),
+            Parsed::Tillr(TillrCommand::New)
+        );
+        assert_eq!(
+            parse_submission("/quota"),
+            Parsed::Tillr(TillrCommand::Quota)
+        );
         assert_eq!(
             parse_submission("/Settings x"),
-            Parsed::Helm(HelmCommand::Settings)
+            Parsed::Tillr(TillrCommand::Settings)
         );
-        assert_eq!(parse_submission("/queue"), Parsed::Helm(HelmCommand::Queue));
+        assert_eq!(
+            parse_submission("/queue"),
+            Parsed::Tillr(TillrCommand::Queue)
+        );
         assert_eq!(
             parse_submission("/resume"),
-            Parsed::Helm(HelmCommand::Resume)
+            Parsed::Tillr(TillrCommand::Resume)
         );
         assert_eq!(parse_submission("/compact"), Parsed::Passthrough);
         assert_eq!(parse_submission("/xyz arg"), Parsed::Passthrough);

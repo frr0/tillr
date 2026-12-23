@@ -35,8 +35,8 @@ pub const TEXT_PRIMARY: Color32 = Color32::from_rgb(245, 244, 239); // #f5f4ef
 pub const TEXT_BODY: Color32 = Color32::from_rgb(228, 227, 221); // #e4e3dd
 pub const TEXT_MUTED: Color32 = Color32::from_rgb(156, 155, 150); // warm zinc-400
 pub const TEXT_DIM: Color32 = Color32::from_rgb(112, 111, 107); // warm zinc-500
-pub const TEXT_ACCENT: Color32 = Color32::from_rgb(217, 119, 87); // #d97757 Helm terracotta for markdown links/headings
-pub const BRAND_TERRACOTTA: Color32 = Color32::from_rgb(0xd9, 0x77, 0x57); // #d97757 Helm logo crossbar
+pub const TEXT_ACCENT: Color32 = Color32::from_rgb(217, 119, 87); // #d97757 Tillr terracotta for markdown links/headings
+pub const BRAND_TERRACOTTA: Color32 = Color32::from_rgb(0xd9, 0x77, 0x57); // #d97757 Tillr logo crossbar
 // Inline `code`: low-contrast chip, readable but not shouting
 pub const BG_INLINE_CODE: Color32 = Color32::from_rgb(35, 34, 32); // #232220
 pub const TEXT_INLINE_CODE: Color32 = Color32::from_rgb(0xfd, 0xe6, 0x8a); // amber-200 #fde68a
@@ -95,11 +95,11 @@ fn load_system_fonts(ctx: &egui::Context) {
     for path in proportional_candidates {
         if let Ok(bytes) = std::fs::read(path) {
             fonts.font_data.insert(
-                "helm_sans".to_owned(),
+                "tillr_sans".to_owned(),
                 Arc::new(FontData::from_owned(bytes)),
             );
             if let Some(fam) = fonts.families.get_mut(&FontFamily::Proportional) {
-                fam.insert(0, "helm_sans".to_owned());
+                fam.insert(0, "tillr_sans".to_owned());
             }
             break;
         }
@@ -114,11 +114,11 @@ fn load_system_fonts(ctx: &egui::Context) {
     for path in mono_candidates {
         if let Ok(bytes) = std::fs::read(path) {
             fonts.font_data.insert(
-                "helm_mono".to_owned(),
+                "tillr_mono".to_owned(),
                 Arc::new(FontData::from_owned(bytes)),
             );
             if let Some(fam) = fonts.families.get_mut(&FontFamily::Monospace) {
-                fam.insert(0, "helm_mono".to_owned());
+                fam.insert(0, "tillr_mono".to_owned());
             }
             break;
         }
@@ -133,7 +133,7 @@ fn load_system_fonts(ctx: &egui::Context) {
     .enumerate()
     {
         if let Ok(bytes) = std::fs::read(path) {
-            let key = format!("helm_sym_{idx}");
+            let key = format!("tillr_sym_{idx}");
             fonts
                 .font_data
                 .insert(key.clone(), Arc::new(FontData::from_owned(bytes)));
@@ -156,7 +156,7 @@ fn load_system_fonts(ctx: &egui::Context) {
     for (family, key, candidates) in [
         (
             BOLD_FAMILY,
-            "helm_sans_bold",
+            "tillr_sans_bold",
             [
                 "/usr/share/fonts/noto/NotoSans-Bold.ttf",
                 "/usr/share/fonts/TTF/DejaVuSans-Bold.ttf",
@@ -165,7 +165,7 @@ fn load_system_fonts(ctx: &egui::Context) {
         ),
         (
             ITALIC_FAMILY,
-            "helm_sans_italic",
+            "tillr_sans_italic",
             [
                 "/usr/share/fonts/noto/NotoSans-Italic.ttf",
                 "/usr/share/fonts/TTF/DejaVuSans-Oblique.ttf",
@@ -189,8 +189,8 @@ fn load_system_fonts(ctx: &egui::Context) {
     ctx.set_fonts(fonts);
 }
 
-const BOLD_FAMILY: &str = "helm_bold";
-const ITALIC_FAMILY: &str = "helm_italic";
+const BOLD_FAMILY: &str = "tillr_bold";
+const ITALIC_FAMILY: &str = "tillr_italic";
 
 pub fn bold_family() -> FontFamily {
     FontFamily::Name(BOLD_FAMILY.into())

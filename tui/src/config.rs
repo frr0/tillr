@@ -405,7 +405,7 @@ mod tests {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let path = std::env::temp_dir().join(format!("helm-tui-test-{nanos}.json"));
+        let path = std::env::temp_dir().join(format!("tillr-tui-test-{nanos}.json"));
         fs::write(&path, contents).unwrap();
         path
     }

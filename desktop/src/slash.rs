@@ -1,5 +1,5 @@
 //! Slash-command registry of the composer autocomplete, mirroring the TUI
-//! (`tui/src/commands.rs`): Helm commands run locally, per-agent quick commands
+//! (`tui/src/commands.rs`): Tillr commands run locally, per-agent quick commands
 //! reuse `crate::commands` (send vs insert semantics).
 
 use crate::commands::{QuickCommand, quick_commands_for_agent};
@@ -7,7 +7,7 @@ use crate::protocol::AgentType;
 
 /// Commands handled by the desktop app itself.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum HelmCommand {
+pub enum TillrCommand {
     Model,
     Sub,
     Handoff,
@@ -28,72 +28,72 @@ pub enum HelmCommand {
     Rewind,
 }
 
-/// Helm commands available on the desktop. `/queue` is omitted: queued
+/// Tillr commands available on the desktop. `/queue` is omitted: queued
 /// messages are always listed (and removable) right above the composer.
-pub const HELM_COMMANDS: [(&str, &str, HelmCommand); 18] = [
-    ("model", "Change model", HelmCommand::Model),
+pub const TILLR_COMMANDS: [(&str, &str, TillrCommand); 18] = [
+    ("model", "Change model", TillrCommand::Model),
     (
         "sub",
         "Change subscription or hand off chat",
-        HelmCommand::Sub,
+        TillrCommand::Sub,
     ),
     (
         "handoff",
         "Switch subscription, carrying context over",
-        HelmCommand::Handoff,
+        TillrCommand::Handoff,
     ),
     (
         "handoff-note",
         "New chat with a handoff note (saved to Obsidian)",
-        HelmCommand::HandoffNote,
+        TillrCommand::HandoffNote,
     ),
-    ("copy", "Copy the last reply", HelmCommand::Copy),
-    ("chats", "Switch chat", HelmCommand::Chats),
+    ("copy", "Copy the last reply", TillrCommand::Copy),
+    ("chats", "Switch chat", TillrCommand::Chats),
     (
         "options",
         "Effort, MCP, skills, billing (Ctrl+O)",
-        HelmCommand::Options,
+        TillrCommand::Options,
     ),
     (
         "extensions",
         "Enable MCP servers and plugins",
-        HelmCommand::Extensions,
+        TillrCommand::Extensions,
     ),
-    ("new", "Start a new chat", HelmCommand::New),
+    ("new", "Start a new chat", TillrCommand::New),
     (
         "new-in",
         "Start a new chat in another folder",
-        HelmCommand::NewIn,
+        TillrCommand::NewIn,
     ),
-    ("help", "Show keybindings and commands", HelmCommand::Help),
-    ("cancel", "Stop the running turn", HelmCommand::Cancel),
-    ("quit", "Quit tillr", HelmCommand::Quit),
-    ("system", "System and energy details", HelmCommand::System),
+    ("help", "Show keybindings and commands", TillrCommand::Help),
+    ("cancel", "Stop the running turn", TillrCommand::Cancel),
+    ("quit", "Quit tillr", TillrCommand::Quit),
+    ("system", "System and energy details", TillrCommand::System),
     (
         "quota",
         "Subscription quota (5h / weekly)",
-        HelmCommand::Quota,
+        TillrCommand::Quota,
     ),
     (
         "settings",
         "Connection, notifications, provider keys",
-        HelmCommand::Settings,
+        TillrCommand::Settings,
     ),
     (
         "resume",
         "Continue an interrupted turn",
-        HelmCommand::Resume,
+        TillrCommand::Resume,
     ),
     (
         "rewind",
         "Rewind files (and chat) to the latest turn",
-        HelmCommand::Rewind,
+        TillrCommand::Rewind,
     ),
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SlashAction {
-    Helm(HelmCommand),
+    Tillr(TillrCommand),
     Agent(&'static QuickCommand),
 }
 
@@ -131,12 +131,12 @@ pub fn is_slash_query(text: &str) -> bool {
     text.starts_with('/') && !text.contains(char::is_whitespace)
 }
 
-/// Filters the registry by composer text (e.g. `/co`). Helm commands come before the
+/// Filters the registry by composer text (e.g. `/co`). Tillr commands come before the
 /// agent's quick commands within the same match rank, and prefix matches are listed
-/// before substring and fuzzy ones across both groups. Helm names win on clashes.
+/// before substring and fuzzy ones across both groups. Tillr names win on clashes.
 pub fn filter(agent: Option<AgentType>, text: &str) -> Vec<SlashEntry> {
     let query = text.trim_start_matches('/');
-    let mut all: Vec<(u8, SlashEntry)> = HELM_COMMANDS
+    let mut all: Vec<(u8, SlashEntry)> = TILLR_COMMANDS
         .iter()
         .filter_map(|(name, desc, cmd)| {
             match_rank(name, query).map(|r| {
@@ -145,7 +145,7 @@ pub fn filter(agent: Option<AgentType>, text: &str) -> Vec<SlashEntry> {
                     SlashEntry {
                         label: format!("/{name}"),
                         description: desc,
-                        action: SlashAction::Helm(*cmd),
+                        action: SlashAction::Tillr(*cmd),
                     },
                 )
             })
@@ -155,7 +155,7 @@ pub fn filter(agent: Option<AgentType>, text: &str) -> Vec<SlashEntry> {
         all.extend(
             quick_commands_for_agent(agent)
                 .iter()
-                .filter(|c| !HELM_COMMANDS.iter().any(|(n, _, _)| *n == c.id))
+                .filter(|c| !TILLR_COMMANDS.iter().any(|(n, _, _)| *n == c.id))
                 .filter_map(|c| {
                     match_rank(c.id, query).map(|r| {
                         (
@@ -170,7 +170,7 @@ pub fn filter(agent: Option<AgentType>, text: &str) -> Vec<SlashEntry> {
                 }),
         );
     }
-    all.sort_by_key(|(r, _)| *r); // stable: Helm first, then registry order, within a rank
+    all.sort_by_key(|(r, _)| *r); // stable: Tillr first, then registry order, within a rank
     all.into_iter().map(|(_, e)| e).collect()
 }
 
@@ -257,20 +257,20 @@ mod tests {
     }
 
     #[test]
-    fn empty_query_lists_helm_then_agent_commands() {
+    fn empty_query_lists_tillr_then_agent_commands() {
         let all = filter(Some(AgentType::Claude), "/");
-        assert!(all.len() > HELM_COMMANDS.len());
+        assert!(all.len() > TILLR_COMMANDS.len());
         assert_eq!(all[0].label, "/model");
         assert!(matches!(
             all[0].action,
-            SlashAction::Helm(HelmCommand::Model)
+            SlashAction::Tillr(TillrCommand::Model)
         ));
         assert!(
-            all[HELM_COMMANDS.len()..]
+            all[TILLR_COMMANDS.len()..]
                 .iter()
                 .all(|e| matches!(e.action, SlashAction::Agent(_)))
         );
-        assert_eq!(filter(None, "/").len(), HELM_COMMANDS.len());
+        assert_eq!(filter(None, "/").len(), TILLR_COMMANDS.len());
     }
 
     #[test]
@@ -286,7 +286,7 @@ mod tests {
 
     #[test]
     fn prefix_matches_rank_before_fuzzy_across_groups() {
-        // "/pl" is a prefix of the agent's /plan but only a substring/fuzzy hit of Helm names.
+        // "/pl" is a prefix of the agent's /plan but only a substring/fuzzy hit of Tillr names.
         let r = filter(Some(AgentType::Claude), "/pl");
         assert_eq!(r[0].label, "/plan");
     }
@@ -317,10 +317,10 @@ mod tests {
     }
 
     #[test]
-    fn helm_names_are_not_duplicated_by_agent_commands() {
+    fn tillr_names_are_not_duplicated_by_agent_commands() {
         for agent in [AgentType::Claude, AgentType::Agy] {
             let r = filter(Some(agent), "/");
-            for (n, _, _) in HELM_COMMANDS {
+            for (n, _, _) in TILLR_COMMANDS {
                 assert_eq!(
                     r.iter().filter(|e| e.label == format!("/{n}")).count(),
                     1,

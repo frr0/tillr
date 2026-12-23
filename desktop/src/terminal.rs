@@ -32,7 +32,7 @@ pub fn folder_terminal_key(cwd: &str) -> String {
 
 /// Stable widget id of the terminal surface (only one drawer is visible at a time).
 pub fn surface_id() -> egui::Id {
-    egui::Id::new("helm_pty_terminal_surface")
+    egui::Id::new("tillr_pty_terminal_surface")
 }
 
 pub fn shorten_home(path: &str) -> String {
@@ -121,7 +121,7 @@ impl PtyShell {
             let parser = parser.clone();
             let exited = exited.clone();
             std::thread::Builder::new()
-                .name("helm-pty-reader".into())
+                .name("tillr-pty-reader".into())
                 .spawn(move || {
                     let mut buf = [0u8; 16 * 1024];
                     loop {
@@ -991,13 +991,13 @@ mod tests {
         // Plain `sh`: the user's login shell rc may exec tmux or print banners.
         let cmd = CommandBuilder::new("sh");
         let mut sh = PtyShell::spawn_cmd(cmd, "/tmp", 10, 60, ctx).expect("spawn shell");
-        sh.write(b"echo helm-pty-$((40+2))\r");
+        sh.write(b"echo tillr-pty-$((40+2))\r");
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
             let found = sh
                 .parser
                 .lock()
-                .map(|p| p.screen().contents().contains("helm-pty-42"))
+                .map(|p| p.screen().contents().contains("tillr-pty-42"))
                 .unwrap_or(false);
             if found {
                 break;

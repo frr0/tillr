@@ -309,7 +309,7 @@ mod tests {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let path = std::env::temp_dir().join(format!("lazyhelm test {nanos}.png"));
+        let path = std::env::temp_dir().join(format!("lazytillr test {nanos}.png"));
         fs::write(&path, b"\x89PNG\r\n\x1a\nfake").unwrap();
 
         let quoted = format!("'{}'", path.display());

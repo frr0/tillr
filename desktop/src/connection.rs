@@ -3,7 +3,7 @@
 use crate::client::DaemonClient;
 use crate::config::{AppConfig, load_config_from_path};
 use crate::remote_access::AutostartParams;
-use crate::state::{AppAction, HelmApp};
+use crate::state::{AppAction, TillrApp};
 use crate::theme;
 use anyhow::{Context, Result, anyhow, bail};
 use egui::{RichText, Ui};
@@ -269,7 +269,7 @@ impl ConnectionUi {
     }
 }
 
-impl HelmApp {
+impl TillrApp {
     fn begin_connection_op(&mut self) -> u64 {
         self.connection.req_id = self.connection.req_id.wrapping_add(1);
         self.connection.busy = true;
@@ -359,7 +359,7 @@ impl HelmApp {
     }
 }
 
-pub fn draw_controls(ui: &mut Ui, app: &mut HelmApp) {
+pub fn draw_controls(ui: &mut Ui, app: &mut TillrApp) {
     let flag = matches!(app.connection.source, Source::Flag | Source::Config);
     let ctx = ui.ctx().clone();
     let (mut test, mut apply, mut fill) = (false, false, false);
@@ -448,7 +448,7 @@ mod tests {
     use super::*;
 
     fn tmp(name: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("helm-conn-{}-{name}", std::process::id()));
+        let d = std::env::temp_dir().join(format!("tillr-conn-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         d
     }

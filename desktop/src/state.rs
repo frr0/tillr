@@ -878,7 +878,7 @@ impl QueuedMessage {
     }
 }
 
-pub struct HelmApp {
+pub struct TillrApp {
     pub rt: tokio::runtime::Handle,
     pub client: DaemonClient,
     pub action_tx: mpsc::UnboundedSender<AppAction>,
@@ -1032,7 +1032,7 @@ pub struct HelmApp {
     poller_handles: Vec<JoinHandle<()>>,
 }
 
-impl HelmApp {
+impl TillrApp {
     pub fn new(
         rt: tokio::runtime::Handle,
         client: DaemonClient,
@@ -5139,7 +5139,7 @@ pub fn fire_desktop_notification(item: &NotificationItem) {
         NotificationKind::Error => "critical",
         _ => "normal",
     };
-    let sync_hint = format!("string:x-canonical-private-synchronous:helm-{}", item.id);
+    let sync_hint = format!("string:x-canonical-private-synchronous:tillr-{}", item.id);
     let _ = std::process::Command::new("notify-send")
         .arg("--app-name=tillr")
         .arg("-u")
@@ -5732,14 +5732,14 @@ fn open_external_uri(uri: &str) -> std::io::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    fn quick_reply_app() -> HelmApp {
+    fn quick_reply_app() -> TillrApp {
         let cfg = crate::config::AppConfig {
             base_url: "http://127.0.0.1:7890".into(),
             auth_token: "test".into(),
             projects_root: None,
         };
         let client = DaemonClient::new(&cfg).unwrap();
-        let mut app = HelmApp::new(
+        let mut app = TillrApp::new(
             tokio::runtime::Handle::current(),
             client,
             "/tmp".into(),
@@ -5840,7 +5840,7 @@ mod tests {
             projects_root: None,
         };
         let client = DaemonClient::new(&cfg).unwrap();
-        let mut app = HelmApp::new(
+        let mut app = TillrApp::new(
             tokio::runtime::Handle::current(),
             client,
             "/tmp".into(),
@@ -5874,7 +5874,7 @@ mod tests {
             projects_root: None,
         };
         let client = DaemonClient::new(&cfg).unwrap();
-        let mut app = HelmApp::new(
+        let mut app = TillrApp::new(
             tokio::runtime::Handle::current(),
             client,
             "/tmp".into(),
@@ -5993,7 +5993,7 @@ mod tests {
         }
     }
 
-    async fn handoff_app(agent: AgentType) -> HelmApp {
+    async fn handoff_app(agent: AgentType) -> TillrApp {
         let mut app = general_app("/home/francesco/Progetti/alpha", Some(GENERAL)).await;
         app.active_session = Some(ActiveSession {
             session_id: "s1".into(),
@@ -6019,7 +6019,7 @@ mod tests {
         app
     }
 
-    fn handoff_event(app: &mut HelmApp, seq: u64, event: StreamEventPayload) {
+    fn handoff_event(app: &mut TillrApp, seq: u64, event: StreamEventPayload) {
         app.handle_stream_signal(StreamSignal::Event {
             session_id: "s1".into(),
             event: SequencedEvent {
@@ -6181,7 +6181,7 @@ mod tests {
     }
 
     /// Chat with two user turns; turn 2 (`u2`) has checkpoint seq 20.
-    async fn rewind_app(agent: AgentType) -> HelmApp {
+    async fn rewind_app(agent: AgentType) -> TillrApp {
         let mut app = handoff_app(agent).await;
         let mut u1 = handoff_msg(MessageRole::User, "first");
         u1.id = "u1".into();
@@ -6673,7 +6673,7 @@ mod tests {
             projects_root: Some("/home/francesco/Progetti".into()),
         };
         let client = DaemonClient::new(&cfg).unwrap();
-        let mut app = HelmApp::new(
+        let mut app = TillrApp::new(
             tokio::runtime::Handle::current(),
             client,
             "/home/francesco/Progetti/shellgui/desktop".into(),
@@ -6684,7 +6684,7 @@ mod tests {
             ConversationSummary {
                 id: "c1".into(),
                 agent: AgentType::Agy,
-                title: "Helm desktop".into(),
+                title: "Tillr desktop".into(),
                 cwd: "/home/francesco/Progetti/shellgui".into(),
                 updated_at: "2026-12-15T09:00:00Z".into(),
                 running: false,
@@ -6890,7 +6890,7 @@ mod tests {
             projects_root: None,
         };
         let client = DaemonClient::new(&cfg).unwrap();
-        let mut app = HelmApp::new(
+        let mut app = TillrApp::new(
             tokio::runtime::Handle::current(),
             client,
             String::new(),
@@ -6938,7 +6938,7 @@ mod tests {
             projects_root: None,
         };
         let client = DaemonClient::new(&cfg).unwrap();
-        let mut app = HelmApp::new(
+        let mut app = TillrApp::new(
             tokio::runtime::Handle::current(),
             client,
             String::new(),
@@ -7003,7 +7003,7 @@ mod tests {
             projects_root: Some("/home/francesco/Progetti".into()),
         };
         let client = DaemonClient::new(&cfg).unwrap();
-        let mut app = HelmApp::new(
+        let mut app = TillrApp::new(
             tokio::runtime::Handle::current(),
             client,
             "/home/francesco/Progetti/other-project".into(),
@@ -7042,7 +7042,7 @@ mod tests {
             projects_root: Some("/home/francesco/Progetti".into()),
         };
         let client = DaemonClient::new(&cfg).unwrap();
-        let app = HelmApp::new(
+        let app = TillrApp::new(
             tokio::runtime::Handle::current(),
             client,
             "/srv/elsewhere".into(),
@@ -7052,14 +7052,14 @@ mod tests {
         assert_eq!(app.active_cwd(), "/home/francesco/Progetti");
     }
 
-    async fn general_app(launch: &str, general: Option<&str>) -> HelmApp {
+    async fn general_app(launch: &str, general: Option<&str>) -> TillrApp {
         let cfg = crate::config::AppConfig {
             base_url: "http://127.0.0.1:7890".into(),
             auth_token: "test".into(),
             projects_root: Some("/home/francesco/Progetti".into()),
         };
         let client = DaemonClient::new(&cfg).unwrap();
-        let mut app = HelmApp::new(
+        let mut app = TillrApp::new(
             tokio::runtime::Handle::current(),
             client,
             launch.into(),
@@ -7158,7 +7158,7 @@ mod tests {
         }
     }
 
-    fn order(app: &HelmApp, q: &str) -> Vec<String> {
+    fn order(app: &TillrApp, q: &str) -> Vec<String> {
         app.project_entries(q)
             .iter()
             .map(|e| format!("{}:{:?}", e.name, e.section))
@@ -7264,7 +7264,7 @@ mod tests {
         let mut app = general_app("/home/francesco", None).await;
         app.projects = vec![proj("a", false), proj("b", false), proj("c", false)];
         let target = "/home/francesco/Progetti/c";
-        let idx = |app: &HelmApp| {
+        let idx = |app: &TillrApp| {
             app.project_entries("")
                 .iter()
                 .position(|e| e.path == target)
@@ -7301,7 +7301,7 @@ mod tests {
         };
         let client = DaemonClient::new(&cfg).unwrap();
         let rt = tokio::runtime::Handle::current();
-        let mut app = HelmApp::new(rt, client, "/tmp".into(), None, None);
+        let mut app = TillrApp::new(rt, client, "/tmp".into(), None, None);
 
         app.update_chat_scroll(100.0, 100.0);
         app.update_chat_scroll(100.0, 180.0);
@@ -7329,7 +7329,7 @@ mod tests {
             projects_root: Some("/home/francesco/Progetti".into()),
         };
         let client = DaemonClient::new(&cfg).unwrap();
-        let mut app = HelmApp::new(
+        let mut app = TillrApp::new(
             tokio::runtime::Handle::current(),
             client,
             "/home/francesco/Progetti/shellgui".into(),
@@ -7361,7 +7361,7 @@ mod tests {
             started_at: "2026-01-01T00:00:00Z".into(),
             ended_at: None,
         };
-        let send = |app: &mut HelmApp, seq, list| {
+        let send = |app: &mut TillrApp, seq, list| {
             app.handle_stream_signal(StreamSignal::Event {
                 session_id: "s1".into(),
                 event: SequencedEvent {
@@ -7407,7 +7407,7 @@ mod tests {
             projects_root: None,
         };
         let client = DaemonClient::new(&cfg).unwrap();
-        let mut app = HelmApp::new(
+        let mut app = TillrApp::new(
             tokio::runtime::Handle::current(),
             client,
             "/tmp".into(),
@@ -7431,7 +7431,7 @@ mod tests {
             last_seq: 0,
             resume_user_seq: None,
         });
-        let send = |app: &mut HelmApp, seq, event| {
+        let send = |app: &mut TillrApp, seq, event| {
             app.handle_stream_signal(StreamSignal::Event {
                 session_id: "s1".into(),
                 event: SequencedEvent {
@@ -7544,7 +7544,7 @@ mod tests {
     #[tokio::test]
     async fn approval_cards_follow_stream_and_clear_on_reset() {
         let mut app = interrupted_test_app(None);
-        let send = |app: &mut HelmApp, seq, event| {
+        let send = |app: &mut TillrApp, seq, event| {
             app.handle_stream_signal(StreamSignal::Event {
                 session_id: "s1".into(),
                 event: SequencedEvent {
@@ -7628,7 +7628,7 @@ mod tests {
     #[tokio::test]
     async fn question_cards_follow_stream_answer_and_clear() {
         let mut app = interrupted_test_app(None);
-        let send = |app: &mut HelmApp, seq, event| {
+        let send = |app: &mut TillrApp, seq, event| {
             app.handle_stream_signal(StreamSignal::Event {
                 session_id: "s1".into(),
                 event: SequencedEvent {
@@ -7738,7 +7738,7 @@ mod tests {
         );
     }
 
-    fn pending_request(app: &mut HelmApp, id: &str, seq: u64) {
+    fn pending_request(app: &mut TillrApp, id: &str, seq: u64) {
         app.approvals.apply(
             &StreamEventPayload::ApprovalRequested {
                 request_id: id.into(),
@@ -7826,14 +7826,14 @@ mod tests {
         );
     }
 
-    fn interrupted_test_app(conversation_id: Option<&str>) -> HelmApp {
+    fn interrupted_test_app(conversation_id: Option<&str>) -> TillrApp {
         let cfg = crate::config::AppConfig {
             base_url: "http://127.0.0.1:1".into(),
             auth_token: "test".into(),
             projects_root: Some("/home/francesco/Progetti".into()),
         };
         let client = DaemonClient::new(&cfg).unwrap();
-        let mut app = HelmApp::new(
+        let mut app = TillrApp::new(
             tokio::runtime::Handle::current(),
             client,
             "/home/francesco/Progetti/shellgui".into(),
@@ -7860,7 +7860,7 @@ mod tests {
         app
     }
 
-    fn push_event(app: &mut HelmApp, seq: u64, event: StreamEventPayload) {
+    fn push_event(app: &mut TillrApp, seq: u64, event: StreamEventPayload) {
         app.handle_stream_signal(StreamSignal::Event {
             session_id: "s1".into(),
             event: SequencedEvent {
@@ -8075,7 +8075,7 @@ mod tests {
             projects_root: Some("/home/francesco/Progetti".into()),
         };
         let client = DaemonClient::new(&cfg).unwrap();
-        let mut app = HelmApp::new(
+        let mut app = TillrApp::new(
             tokio::runtime::Handle::current(),
             client,
             "/home/francesco/Progetti/shellgui".into(),
@@ -8161,7 +8161,7 @@ mod tests {
             projects_root: Some("/home/francesco/Progetti".into()),
         };
         let client = DaemonClient::new(&cfg).unwrap();
-        let mut app = HelmApp::new(
+        let mut app = TillrApp::new(
             tokio::runtime::Handle::current(),
             client,
             "/home/francesco/Progetti/shellgui".into(),
@@ -8237,7 +8237,7 @@ mod tests {
             projects_root: Some("/home/francesco/Progetti".into()),
         };
         let client = DaemonClient::new(&cfg).unwrap();
-        let mut app = HelmApp::new(
+        let mut app = TillrApp::new(
             tokio::runtime::Handle::current(),
             client,
             "/home/francesco/Progetti/shellgui".into(),
@@ -8646,7 +8646,7 @@ mod tests {
         };
         let client = DaemonClient::new(&cfg).unwrap();
         let rt = tokio::runtime::Handle::current();
-        let mut app = HelmApp::new(rt, client, "/tmp".into(), None, None);
+        let mut app = TillrApp::new(rt, client, "/tmp".into(), None, None);
         app.handle_action(AppAction::ExtensionsLoaded {
             agent: AgentType::Agy,
             result: Err("agy boom".into()),
@@ -8722,7 +8722,7 @@ mod tests {
         };
         let client = DaemonClient::new(&cfg).unwrap();
         let rt = tokio::runtime::Handle::current();
-        let mut app = HelmApp::new(rt, client, "/tmp".into(), None, None);
+        let mut app = TillrApp::new(rt, client, "/tmp".into(), None, None);
 
         // Fresh state should allow auto-fetch for all agents.
         assert!(app.should_auto_fetch_extensions(AgentType::Agy));
@@ -8784,7 +8784,7 @@ mod tests {
         };
         let client = DaemonClient::new(&cfg).unwrap();
         let rt = tokio::runtime::Handle::current();
-        let mut app = HelmApp::new(rt, client, String::new(), None, None);
+        let mut app = TillrApp::new(rt, client, String::new(), None, None);
 
         // Insert command sets composer, closes card, focuses input, and moves caret to end.
         let plan_cmd = crate::commands::quick_commands_for_agent(AgentType::Claude)
@@ -8934,7 +8934,7 @@ mod tests {
         };
         let client = DaemonClient::new(&cfg).unwrap();
         let rt = tokio::runtime::Handle::current();
-        let mut app = HelmApp::new(rt, client, String::new(), None, None);
+        let mut app = TillrApp::new(rt, client, String::new(), None, None);
         app.home_agent = AgentType::Agy;
         app.focus_composer = false;
 
@@ -9105,7 +9105,7 @@ mod tests {
             projects_root: None,
         };
         let client = DaemonClient::new(&cfg).unwrap();
-        let mut app = HelmApp::new(
+        let mut app = TillrApp::new(
             tokio::runtime::Handle::current(),
             client,
             "/tmp".into(),
@@ -9140,7 +9140,7 @@ mod tests {
             projects_root: None,
         };
         let client = DaemonClient::new(&cfg).unwrap();
-        let mut app = HelmApp::new(
+        let mut app = TillrApp::new(
             tokio::runtime::Handle::current(),
             client,
             "/tmp".into(),
@@ -9199,7 +9199,7 @@ mod tests {
             projects_root: None,
         };
         let client = DaemonClient::new(&cfg).unwrap();
-        let mut app = HelmApp::new(
+        let mut app = TillrApp::new(
             tokio::runtime::Handle::current(),
             client,
             "/tmp".into(),
@@ -9273,7 +9273,7 @@ mod tests {
             projects_root: None,
         };
         let client = DaemonClient::new(&cfg).unwrap();
-        let mut app = HelmApp::new(
+        let mut app = TillrApp::new(
             tokio::runtime::Handle::current(),
             client,
             "/tmp".into(),
@@ -9364,7 +9364,7 @@ mod tests {
             projects_root: None,
         };
         let client = DaemonClient::new(&cfg).unwrap();
-        let mut app = HelmApp::new(
+        let mut app = TillrApp::new(
             tokio::runtime::Handle::current(),
             client,
             "/tmp".into(),
@@ -9502,7 +9502,7 @@ mod tests {
             projects_root: None,
         };
         let client = DaemonClient::new(&cfg).unwrap();
-        let mut app = HelmApp::new(
+        let mut app = TillrApp::new(
             tokio::runtime::Handle::current(),
             client,
             "/tmp".into(),
@@ -9540,7 +9540,7 @@ mod tests {
             projects_root: None,
         };
         let client = DaemonClient::new(&cfg).unwrap();
-        let mut app = HelmApp::new(
+        let mut app = TillrApp::new(
             tokio::runtime::Handle::current(),
             client,
             "/tmp".into(),
@@ -9663,7 +9663,7 @@ mod tests {
             projects_root: None,
         };
         let client = DaemonClient::new(&cfg).unwrap();
-        let mut app = HelmApp::new(
+        let mut app = TillrApp::new(
             tokio::runtime::Handle::current(),
             client,
             "/tmp".into(),
@@ -9696,7 +9696,7 @@ mod tests {
             projects_root: None,
         };
         let client = DaemonClient::new(&cfg).unwrap();
-        let mut app = HelmApp::new(
+        let mut app = TillrApp::new(
             tokio::runtime::Handle::current(),
             client,
             "/tmp".into(),
