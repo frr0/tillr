@@ -211,6 +211,9 @@ pub struct NewChatModal {
     pub searching: bool,
 }
 
+/// Preview shown by the daemon-handoff modal (the note is written by the agent).
+const DAEMON_HANDOFF_PREVIEW: &str = "The agent writes a short handoff note, Helm saves it to your Obsidian vault and opens a fresh chat that starts from it.\n\nThe note below is optional: leave it empty to let the agent write it.";
+
 const LOCKED_MSG: &str = "Locked while turn is running";
 
 /// Value of the picker entry that goes back to the agent's default model.
@@ -240,12 +243,34 @@ pub enum PopupKind {
     Chats,
     Sub,
     Handoff,
+    /// Daemon-side handoff ("New chat with handoff").
+    HandoffNew,
     Options,
     Extensions,
     Quota,
     Settings,
     Queue,
     Rewind,
+}
+
+/// A daemon `handoff_suggested` event waiting for the user's decision.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HandoffSuggestion {
+    pub reason: HandoffReason,
+    pub context_pct: Option<f64>,
+}
+
+impl HandoffSuggestion {
+    /// Banner text (without key hints).
+    pub fn text(&self) -> String {
+        match (self.reason, self.context_pct) {
+            (HandoffReason::Context, Some(p)) => {
+                format!("Context {p:.0}% — continue in a fresh chat?")
+            }
+            (HandoffReason::Context, None) => "Context is large — continue in a fresh chat?".into(),
+            (HandoffReason::Agent, _) => "The agent proposes handing off to a fresh chat.".into(),
+        }
+    }
 }
 
 /// Confirmation shown before a checkpoint rewind.
@@ -300,6 +325,7 @@ pub enum Modal {
 pub enum SettingsMutation {
     Energy(Box<SystemMetricsResponse>),
     Keys(ProviderKeysResponse),
+    Handoff(HandoffConfigResponse),
 }
 
 /// Which queue operation a `QueueSynced` result belongs to (drives the status banner).
@@ -323,6 +349,9 @@ pub enum AppAction {
     QuotaLoaded(Result<QuotaResponse, String>),
     SystemLoaded(Result<SystemMetricsResponse, String>),
     ProviderKeysLoaded(Result<ProviderKeysResponse, String>),
+    HandoffConfigLoaded(Result<HandoffConfigResponse, String>),
+    /// Result of `POST /api/sessions/:id/handoff` (the outcome itself is a stream event).
+    HandoffStarted(Result<(), String>),
     /// Result of a settings mutation (energy edit/reset, provider key set/clear).
     SettingsMutated {
         id: u64,
@@ -472,6 +501,13 @@ pub struct App {
     pub provider_keys: Option<Vec<ProviderKeyInfo>>,
     /// Id of the in-flight settings mutation, if any (one at a time).
     settings_pending: Option<u64>,
+    /// Pending `handoff_suggested` of the active chat (drives the banner).
+    pub handoff_suggestion: Option<HandoffSuggestion>,
+    /// A daemon handoff is running: waiting for `handoff_completed` / `handoff_failed`.
+    pub handoff_busy: bool,
+    /// New session of a handoff this client did not wait for (offered via Alt+o).
+    pub handoff_continued: Option<String>,
+    pub handoff_config: Option<HandoffConfigResponse>,
     settings_req_counter: u64,
     pub spinner_tick: usize,
     pub unread_notifications: Vec<NotificationItem>,
@@ -549,6 +585,10 @@ impl App {
             system: None,
             provider_keys: None,
             settings_pending: None,
+            handoff_suggestion: None,
+            handoff_busy: false,
+            handoff_continued: None,
+            handoff_config: None,
             settings_req_counter: 0,
             spinner_tick: 0,
             unread_notifications: Vec::new(),
@@ -729,6 +769,15 @@ impl App {
 
     /// `/handoff` step 1: pick the subscription that continues this chat.
     pub fn open_handoff_popup(&mut self) {
+        self.open_handoff_picker(false);
+    }
+
+    /// "New chat with handoff": same picker, but the daemon writes the note and creates the chat.
+    pub fn open_daemon_handoff_popup(&mut self) {
+        self.open_handoff_picker(true);
+    }
+
+    fn open_handoff_picker(&mut self, daemon: bool) {
         let Some(session) = self.active_session.as_ref() else {
             self.status_banner = "Start a chat first (press 'n')".to_string();
             return;
@@ -743,29 +792,59 @@ impl App {
                     .to_string();
             return;
         }
-        if crate::handoff::handoff_context_from_messages(&self.messages).is_empty() {
+        if daemon && self.handoff_busy {
+            self.status_banner = "Preparing handoff note...".to_string();
+            return;
+        }
+        if !daemon && crate::handoff::handoff_context_from_messages(&self.messages).is_empty() {
             self.status_banner = "Nothing to hand off yet".to_string();
             return;
         }
-        let items = crate::handoff::handoff_targets(session.agent)
+        let current = session.agent;
+        let agents: Vec<AgentType> = if daemon {
+            AgentType::ALL.to_vec()
+        } else {
+            crate::handoff::handoff_targets(current)
+        };
+        let preselect = agents.iter().position(|a| *a == current).unwrap_or(0);
+        let items = agents
             .into_iter()
             .map(|a| {
                 PopupItem::action(a.label(), a.as_str())
                     .with_value(crate::handoff::subscription_subtitle(a))
             })
             .collect();
+        let mut popup = Popup::new(
+            if daemon {
+                "New chat with handoff"
+            } else {
+                "Handoff to"
+            },
+            items,
+        );
+        if daemon {
+            popup.restore(Vec::new(), preselect);
+        }
         self.modal = Some(Modal::Popup(PopupState {
-            kind: PopupKind::Handoff,
-            popup: Popup::new("Handoff to", items),
+            kind: if daemon {
+                PopupKind::HandoffNew
+            } else {
+                PopupKind::Handoff
+            },
+            popup,
         }));
     }
 
     /// `/handoff` step 2: preview + next request, prefilled from the composer.
-    fn open_handoff_compose(&mut self, target: AgentType) {
+    fn open_handoff_compose(&mut self, target: AgentType, daemon: bool) {
         let Some(session) = self.active_session.as_ref() else {
             return;
         };
-        let context = crate::handoff::handoff_context_from_messages(&self.messages);
+        let context = if daemon {
+            DAEMON_HANDOFF_PREVIEW.to_string()
+        } else {
+            crate::handoff::handoff_context_from_messages(&self.messages)
+        };
         if context.is_empty() {
             self.status_banner = "Nothing to hand off yet".to_string();
             return;
@@ -786,6 +865,7 @@ impl App {
             list_open: false,
             filter: String::new(),
             selected: 0,
+            daemon,
         }));
         if cached.is_none() {
             let client = self.client.clone();
@@ -843,7 +923,11 @@ impl App {
                 m.next_request.push('\n');
             }
             (KeyCode::Enter, _) => {
-                self.confirm_handoff(&m);
+                if m.daemon {
+                    self.confirm_daemon_handoff(&m);
+                } else {
+                    self.confirm_handoff(&m);
+                }
                 return;
             }
             (KeyCode::PageUp, _) => m.scroll_by(-5, area),
@@ -865,8 +949,106 @@ impl App {
 
     /// Back to step 1, keeping the typed request in the composer.
     fn close_handoff_to_popup(&mut self, m: &crate::handoff::HandoffModal) {
+        if m.daemon {
+            // The note field is not the composer: leave the composer alone.
+            self.open_daemon_handoff_popup();
+            return;
+        }
         self.save_handoff_request(m);
         self.open_handoff_popup();
+    }
+
+    /// Asks the daemon to write the note, save it and open a fresh chat (see
+    /// `handle_handoff_event`). The old chat stays as it is until the result arrives.
+    fn confirm_daemon_handoff(&mut self, m: &crate::handoff::HandoffModal) {
+        let Some(session_id) = self
+            .active_session
+            .as_ref()
+            .filter(|s| !s.draft)
+            .map(|s| s.session_id.clone())
+        else {
+            return;
+        };
+        let note = m.next_request.trim();
+        let req = HandoffRequest {
+            agent: Some(m.target),
+            model: m.model.clone(),
+            note: (!note.is_empty()).then(|| note.to_string()),
+            ..Default::default()
+        };
+        self.remember_agent(m.target, false);
+        self.handoff_busy = true;
+        self.status_banner = "Preparing handoff note...".to_string();
+        let client = self.client.clone();
+        let tx = self.action_tx.clone();
+        tokio::spawn(async move {
+            let res = client
+                .start_handoff(&session_id, &req)
+                .await
+                .map_err(|e| e.to_string());
+            let _ = tx.send(AppAction::HandoffStarted(res));
+        });
+    }
+
+    /// Reacts to the daemon handoff stream events of the active chat.
+    fn handle_handoff_event(&mut self, event: &StreamEventPayload) {
+        match event {
+            StreamEventPayload::HandoffSuggested {
+                reason,
+                context_pct,
+                ..
+            } => {
+                self.handoff_suggestion = Some(HandoffSuggestion {
+                    reason: *reason,
+                    context_pct: *context_pct,
+                });
+            }
+            StreamEventPayload::HandoffFailed { error } => {
+                self.handoff_busy = false;
+                self.status_banner = format!("Handoff failed: {error}");
+            }
+            StreamEventPayload::HandoffCompleted {
+                new_session_id,
+                note_path,
+            } => {
+                if self.handoff_busy {
+                    self.switch_to_handoff_session(new_session_id.clone());
+                    self.status_banner = format!("Handoff note saved to {note_path}");
+                } else {
+                    // Replay, auto mode or another client: let the user decide.
+                    self.handoff_suggestion = None;
+                    self.handoff_continued = Some(new_session_id.clone());
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Opens the session created by a handoff like a new chat; the daemon already sent the
+    /// first message, which arrives through the replayed stream.
+    fn switch_to_handoff_session(&mut self, session_id: String) {
+        let Some(old) = self.active_session.as_ref() else {
+            return;
+        };
+        let (agent, cwd, perm) = (old.agent, old.cwd.clone(), old.permission_mode);
+        let mut s = ActiveSession::new_draft(agent, cwd, perm);
+        s.draft = false;
+        s.session_id = session_id.clone();
+        s.status = SessionStatus::Running;
+        self.open_req_id = self.open_req_id.wrapping_add(1);
+        self.active_session = Some(s);
+        self.handoff_busy = false;
+        self.handoff_suggestion = None;
+        self.reset_rewind_state();
+        self.messages.clear();
+        self.reset_item_state();
+        self.start_new_assistant = true;
+        self.auto_scroll = true;
+        self.chat_scroll = 0;
+        self.fetch_checkpoints();
+        self.connect_stream(session_id, 0);
+        self.focus = Focus::Composer;
+        self.composer_mode = ComposerMode::Insert;
     }
 
     fn save_handoff_request(&mut self, m: &crate::handoff::HandoffModal) {
@@ -1092,6 +1274,9 @@ impl App {
             handle.abort();
         }
         self.active_session = None;
+        self.handoff_suggestion = None;
+        self.handoff_continued = None;
+        self.handoff_busy = false;
         self.reset_rewind_state();
         self.messages.clear();
         self.reset_item_state();
@@ -1973,6 +2158,7 @@ impl App {
             HelmCommand::Model => self.open_model_picker(),
             HelmCommand::Sub => self.open_subscription_change(),
             HelmCommand::Handoff => self.open_handoff_popup(),
+            HelmCommand::HandoffNew => self.open_daemon_handoff_popup(),
             HelmCommand::Copy => self.open_copy_popup(),
             HelmCommand::Chats => self.open_chats_popup(),
             HelmCommand::Options => self.open_options_popup(),
@@ -2294,6 +2480,7 @@ impl App {
             projects_root: self.projects_root.as_deref(),
             unread: self.unread_notifications.len(),
             keys: self.provider_keys.as_deref(),
+            handoff: self.handoff_config.as_ref(),
         })
     }
 
@@ -2305,6 +2492,31 @@ impl App {
         self.fetch_system();
         self.fetch_health();
         self.fetch_provider_keys();
+        self.fetch_handoff_config();
+    }
+
+    fn fetch_handoff_config(&self) {
+        let client = self.client.clone();
+        let tx = self.action_tx.clone();
+        tokio::spawn(async move {
+            let res = client.get_handoff_config().await.map_err(|e| e.to_string());
+            let _ = tx.send(AppAction::HandoffConfigLoaded(res));
+        });
+    }
+
+    fn submit_handoff_config(&mut self, req: UpdateHandoffConfigRequest) -> Option<u64> {
+        let id = self.begin_settings_mutation("Updating handoff settings...")?;
+        let client = self.client.clone();
+        let tx = self.action_tx.clone();
+        tokio::spawn(async move {
+            let result = client
+                .update_handoff_config(&req)
+                .await
+                .map(SettingsMutation::Handoff)
+                .map_err(|e| e.to_string());
+            let _ = tx.send(AppAction::SettingsMutated { id, result });
+        });
+        Some(id)
     }
 
     fn refresh_settings_popup(&mut self) {
@@ -2351,6 +2563,31 @@ impl App {
                     (InputKind::Watts, sys.power.overhead_watts.to_string())
                 };
                 self.modal = Some(Modal::Input(InputModal::new(kind, &initial, back)));
+            }
+            "handoff:mode" => {
+                let Some(cfg) = self.handoff_config.as_ref() else {
+                    return;
+                };
+                let next = match cfg.mode {
+                    HandoffMode::Off => HandoffMode::Ask,
+                    HandoffMode::Ask => HandoffMode::Auto,
+                    HandoffMode::Auto => HandoffMode::Off,
+                };
+                self.submit_handoff_config(UpdateHandoffConfigRequest {
+                    mode: Some(next),
+                    ..Default::default()
+                });
+            }
+            "handoff:threshold" => {
+                let Some(cfg) = self.handoff_config.as_ref() else {
+                    return;
+                };
+                let initial = cfg.threshold_pct.to_string();
+                self.modal = Some(Modal::Input(InputModal::new(
+                    InputKind::HandoffThreshold,
+                    &initial,
+                    back,
+                )));
             }
             "conn:test" => {
                 self.status_banner = "Testing connection...".to_string();
@@ -2438,6 +2675,10 @@ impl App {
                     m.req_id = self.submit_energy(req);
                     self.modal = Some(Modal::Input(m));
                 }
+                Ok(InputSubmit::Handoff(req)) => {
+                    m.req_id = self.submit_handoff_config(req);
+                    self.modal = Some(Modal::Input(m));
+                }
                 Ok(InputSubmit::Key { agent, key }) => {
                     m.req_id = self.submit_key(agent, Some(key));
                     self.modal = Some(Modal::Input(m));
@@ -2463,6 +2704,7 @@ impl App {
                 match mutation {
                     SettingsMutation::Energy(m) => self.system = Some(*m),
                     SettingsMutation::Keys(k) => self.provider_keys = Some(k.keys),
+                    SettingsMutation::Handoff(h) => self.handoff_config = Some(h),
                 }
                 self.status_banner = "Settings updated".to_string();
                 match self.modal.take() {
@@ -2498,7 +2740,12 @@ impl App {
             }
             PopupKind::Handoff => {
                 if let Some(target) = AgentType::parse(id) {
-                    self.open_handoff_compose(target);
+                    self.open_handoff_compose(target, false);
+                }
+            }
+            PopupKind::HandoffNew => {
+                if let Some(target) = AgentType::parse(id) {
+                    self.open_handoff_compose(target, true);
                 }
             }
             PopupKind::Options => self.run_options_action(id, true),
@@ -2616,6 +2863,9 @@ impl App {
             worktree_branch: resp.worktree_branch,
         });
         self.options_in_flight = false;
+        self.handoff_suggestion = None;
+        self.handoff_continued = None;
+        self.handoff_busy = false;
         self.reset_rewind_state();
         self.fetch_checkpoints();
         self.connect_stream(session_id, since_seq);
@@ -2688,6 +2938,20 @@ impl App {
                 if self.popup_kind_open(PopupKind::Settings) {
                     self.status_banner = format!("Provider keys error: {err}");
                 }
+            }
+            AppAction::HandoffConfigLoaded(Ok(c)) => {
+                self.handoff_config = Some(c);
+                self.refresh_settings_popup();
+            }
+            AppAction::HandoffConfigLoaded(Err(err)) => {
+                if self.popup_kind_open(PopupKind::Settings) {
+                    self.status_banner = format!("Handoff settings error: {err}");
+                }
+            }
+            AppAction::HandoffStarted(Ok(())) => {}
+            AppAction::HandoffStarted(Err(err)) => {
+                self.handoff_busy = false;
+                self.status_banner = format!("Handoff failed: {err}");
             }
             AppAction::SettingsMutated { id, result } => self.finish_settings_mutation(id, result),
             AppAction::HistoryLoaded { req_id, result } => {
@@ -3325,6 +3589,7 @@ impl App {
                 if matches!(event.event, StreamEventPayload::QueueUpdated { .. }) {
                     self.refresh_queue_popup();
                 }
+                self.handle_handoff_event(&event.event);
                 match &event.event {
                     StreamEventPayload::Rewound { .. } => self.clear_question(),
                     StreamEventPayload::UserQuestion {
@@ -3491,6 +3756,36 @@ impl App {
             self.pending_key = None;
             self.open_chats_popup();
             return;
+        }
+
+        // "Continued in a new chat" notice: Alt+o opens the new session.
+        if key.modifiers.contains(KeyModifiers::ALT)
+            && matches!(key.code, KeyCode::Char('o' | 'O'))
+            && let Some(id) = self.handoff_continued.take()
+        {
+            self.pending_key = None;
+            self.switch_to_handoff_session(id);
+            return;
+        }
+
+        // Handoff banner: Alt+h continues in a fresh chat, Alt+d dismisses the suggestion.
+        if self.handoff_suggestion.is_some()
+            && key.modifiers.contains(KeyModifiers::ALT)
+            && let KeyCode::Char(c) = key.code
+        {
+            match c.to_ascii_lowercase() {
+                'h' => {
+                    self.pending_key = None;
+                    self.open_daemon_handoff_popup();
+                    return;
+                }
+                'd' => {
+                    self.pending_key = None;
+                    self.handoff_suggestion = None;
+                    return;
+                }
+                _ => {}
+            }
         }
 
         // Vim window-switch chord: Ctrl+w followed by h/j/k/l/w
@@ -5126,7 +5421,7 @@ pub fn apply_stream_event(
             }
             false
         }
-        StreamEventPayload::UserMessage { text, images } => {
+        StreamEventPayload::UserMessage { text, images, .. } => {
             *start_new_assistant = true;
             if let Some(s) = session {
                 s.interrupted = None;
@@ -5325,7 +5620,10 @@ pub fn apply_stream_event(
             }
             false
         }
-        StreamEventPayload::Rewound { .. } => false,
+        StreamEventPayload::Rewound { .. }
+        | StreamEventPayload::HandoffSuggested { .. }
+        | StreamEventPayload::HandoffCompleted { .. }
+        | StreamEventPayload::HandoffFailed { .. } => false,
         StreamEventPayload::StatusChange { status } => {
             if let Some(s) = session {
                 s.status = *status;
@@ -6459,6 +6757,7 @@ mod tests {
                 event: StreamEventPayload::UserMessage {
                     text: "fallo".into(),
                     images: None,
+                    source: None,
                 },
             },
         );
@@ -7670,6 +7969,7 @@ mod tests {
                 StreamEventPayload::UserMessage {
                     text: "go".into(),
                     images: None,
+                    source: None,
                 },
             ),
         );
@@ -8002,6 +8302,7 @@ mod tests {
             StreamEventPayload::UserMessage {
                 text: "hello".into(),
                 images: None,
+                source: None,
             },
         );
         apply_stream_event(&mut messages, Some(&mut session), &mut start, &event);
@@ -8790,5 +9091,151 @@ mod tests {
         app.active_session.as_mut().unwrap().status = SessionStatus::Idle;
         app.active_session.as_mut().unwrap().queue.clear();
         assert!(app.messages[0].question_options.is_none());
+    }
+
+    fn handoff_event(session_id: &str, seq: u64, event: StreamEventPayload) -> StreamSignal {
+        StreamSignal::Event {
+            session_id: session_id.to_string(),
+            event: ev(seq, event),
+        }
+    }
+
+    #[tokio::test]
+    async fn handoff_suggestion_shows_banner_and_can_be_dismissed() {
+        let mut app = app_with_started_chat().await;
+        let sid = app.active_session.as_ref().unwrap().session_id.clone();
+        app.handle_stream_signal(handoff_event(
+            &sid,
+            90,
+            StreamEventPayload::HandoffSuggested {
+                reason: HandoffReason::Context,
+                context_pct: Some(72.0),
+                note: None,
+            },
+        ));
+        let s = app.handoff_suggestion.clone().expect("suggestion");
+        assert_eq!(s.text(), "Context 72% — continue in a fresh chat?");
+        assert!(
+            HandoffSuggestion {
+                reason: HandoffReason::Agent,
+                context_pct: None
+            }
+            .text()
+            .contains("agent proposes")
+        );
+        // Alt+h opens the daemon-handoff picker with the current engine preselected.
+        app.handle_key(KeyEvent::new(KeyCode::Char('h'), KeyModifiers::ALT));
+        let Some(Modal::Popup(st)) = &app.modal else {
+            panic!("expected picker");
+        };
+        assert_eq!(st.kind, PopupKind::HandoffNew);
+        assert_eq!(st.popup.items().len(), AgentType::ALL.len());
+        app.modal = None;
+        app.handle_key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::ALT));
+        assert!(app.handoff_suggestion.is_none());
+    }
+
+    #[tokio::test]
+    async fn handoff_completed_switches_to_the_new_session() {
+        let mut app = app_with_started_chat().await;
+        let sid = app.active_session.as_ref().unwrap().session_id.clone();
+        app.handoff_busy = true;
+        app.handle_stream_signal(handoff_event(
+            &sid,
+            91,
+            StreamEventPayload::HandoffCompleted {
+                new_session_id: "new-1".into(),
+                note_path: "/vault/handoff.md".into(),
+            },
+        ));
+        let s = app.active_session.as_ref().unwrap();
+        assert_eq!(s.session_id, "new-1");
+        assert!(!s.draft);
+        assert!(app.messages.is_empty());
+        assert!(!app.handoff_busy);
+        assert_eq!(app.status_banner, "Handoff note saved to /vault/handoff.md");
+        // A failure clears the busy state and reports the error.
+        app.handoff_busy = true;
+        app.handle_stream_signal(handoff_event(
+            "new-1",
+            1,
+            StreamEventPayload::HandoffFailed {
+                error: "boom".into(),
+            },
+        ));
+        assert!(!app.handoff_busy);
+        assert_eq!(app.status_banner, "Handoff failed: boom");
+    }
+
+    #[tokio::test]
+    async fn daemon_handoff_confirm_posts_chosen_agent() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let (req_tx, mut req_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+        tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut buf = vec![0u8; 8192];
+            let n = sock.read(&mut buf).await.unwrap_or(0);
+            let _ = req_tx.send(String::from_utf8_lossy(&buf[..n]).to_string());
+            let body = r#"{"status":"started"}"#;
+            let resp = format!(
+                "HTTP/1.1 202 Accepted\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = sock.write_all(resp.as_bytes()).await;
+        });
+        let client = DaemonClient::new(&crate::config::TuiConfig {
+            base_url: url,
+            auth_token: "t".into(),
+            projects_root: None,
+        })
+        .unwrap();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let (stx, _srx) = mpsc::unbounded_channel();
+        let mut app = App::new(client, tx, stx, String::new(), None);
+        app.start_draft(AgentType::Claude, "/tmp/proj".into(), None);
+        app.active_session.as_mut().unwrap().draft = false;
+        app.active_session.as_mut().unwrap().session_id = "s9".into();
+        app.models_cache.insert(AgentType::Codex, Vec::new());
+
+        app.execute_helm_command(HelmCommand::HandoffNew);
+        app.run_popup_action(PopupKind::HandoffNew, "codex");
+        let Some(Modal::Handoff(m)) = &app.modal else {
+            panic!("expected handoff modal");
+        };
+        assert!(m.daemon && m.target == AgentType::Codex);
+        app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        assert!(app.handoff_busy);
+        assert_eq!(app.status_banner, "Preparing handoff note...");
+
+        let raw = req_rx.recv().await.unwrap();
+        assert!(raw.starts_with("POST /api/sessions/s9/handoff"), "{raw}");
+        assert!(raw.contains(r#""agent":"codex""#), "{raw}");
+        assert!(!raw.contains("\"note\""), "{raw}");
+        let AppAction::HandoffStarted(res) = rx.recv().await.unwrap() else {
+            panic!("expected HandoffStarted");
+        };
+        assert!(res.is_ok());
+    }
+
+    #[tokio::test]
+    async fn handoff_completed_without_waiting_offers_alt_o_instead_of_switching() {
+        let mut app = app_with_started_chat().await;
+        let sid = app.active_session.as_ref().unwrap().session_id.clone();
+        assert!(!app.handoff_busy);
+        app.handle_stream_signal(handoff_event(
+            &sid,
+            92,
+            StreamEventPayload::HandoffCompleted {
+                new_session_id: "new-2".into(),
+                note_path: "/vault/handoff.md".into(),
+            },
+        ));
+        assert_eq!(app.active_session.as_ref().unwrap().session_id, sid);
+        assert_eq!(app.handoff_continued.as_deref(), Some("new-2"));
+        app.handle_key(KeyEvent::new(KeyCode::Char('o'), KeyModifiers::ALT));
+        assert_eq!(app.active_session.as_ref().unwrap().session_id, "new-2");
+        assert!(app.handoff_continued.is_none());
     }
 }

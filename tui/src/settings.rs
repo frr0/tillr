@@ -2,7 +2,8 @@
 
 use crate::popup::{ItemKind, Popup, PopupItem};
 use crate::protocol::{
-    AgentQuota, ProviderKeyInfo, QuotaResponse, SystemMetricsResponse, UpdateEnergySettingsRequest,
+    AgentQuota, HandoffConfigResponse, ProviderKeyInfo, QuotaResponse, SystemMetricsResponse,
+    UpdateEnergySettingsRequest, UpdateHandoffConfigRequest,
 };
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
@@ -115,6 +116,7 @@ pub struct SettingsData<'a> {
     pub projects_root: Option<&'a str>,
     pub unread: usize,
     pub keys: Option<&'a [ProviderKeyInfo]>,
+    pub handoff: Option<&'a HandoffConfigResponse>,
 }
 
 pub fn settings_popup(d: &SettingsData) -> Popup {
@@ -194,7 +196,28 @@ pub fn settings_popup(d: &SettingsData) -> Popup {
                 .collect(),
         ),
     };
-    Popup::new("Settings", vec![system, connection, notifications, keys])
+    let handoff = match d.handoff {
+        None => submenu(
+            "Auto handoff",
+            Some("loading...".into()),
+            vec![info("Loading...", "")],
+        ),
+        Some(h) => submenu(
+            "Auto handoff",
+            Some(format!("{} · {}%", h.mode.label(), h.threshold_pct)),
+            vec![
+                PopupItem::action("Mode (off / ask / auto)", "handoff:mode")
+                    .with_value(h.mode.label()),
+                PopupItem::action("Threshold %", "handoff:threshold")
+                    .with_value(format!("{}%", h.threshold_pct)),
+                info("Vault", &h.vault_path),
+            ],
+        ),
+    };
+    Popup::new(
+        "Settings",
+        vec![system, connection, notifications, keys, handoff],
+    )
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -202,6 +225,7 @@ pub enum InputKind {
     Price,
     Watts,
     ProviderKey(String),
+    HandoffThreshold,
 }
 
 /// What a confirmed input asks the app to send.
@@ -209,6 +233,7 @@ pub enum InputKind {
 pub enum InputSubmit {
     Energy(UpdateEnergySettingsRequest),
     Key { agent: String, key: String },
+    Handoff(UpdateHandoffConfigRequest),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -247,6 +272,11 @@ impl InputModal {
                 false,
             ),
             InputKind::ProviderKey(a) => ("Provider key", format!("API key for {a}"), true),
+            InputKind::HandoffThreshold => (
+                "Handoff threshold",
+                "Context usage % that triggers a handoff (10 - 95)".to_string(),
+                false,
+            ),
         };
         Self {
             kind,
@@ -308,6 +338,20 @@ impl InputModal {
                 overhead_watts: Some(num(500.0)?),
                 ..Default::default()
             })),
+            InputKind::HandoffThreshold => {
+                let v: u32 = self
+                    .buf
+                    .trim()
+                    .parse()
+                    .map_err(|_| "Enter a whole number".to_string())?;
+                if !(10..=95).contains(&v) {
+                    return Err("Must be between 10 and 95".to_string());
+                }
+                Ok(InputSubmit::Handoff(UpdateHandoffConfigRequest {
+                    threshold_pct: Some(v),
+                    ..Default::default()
+                }))
+            }
             InputKind::ProviderKey(agent) => {
                 let key = self.buf.trim();
                 if key.is_empty() {
@@ -407,12 +451,24 @@ mod tests {
             projects_root: Some("/p"),
             unread: 3,
             keys: Some(&keys),
+            handoff: Some(&HandoffConfigResponse {
+                mode: crate::protocol::HandoffMode::Ask,
+                threshold_pct: 70,
+                vault_path: "/v".into(),
+            }),
         });
         let names: Vec<_> = p.items().iter().map(|i| i.label.as_str()).collect();
         assert_eq!(
             names,
-            ["System", "Connection", "Notifications", "Provider keys"]
+            [
+                "System",
+                "Connection",
+                "Notifications",
+                "Provider keys",
+                "Auto handoff"
+            ]
         );
+        assert_eq!(p.items()[4].value.as_deref(), Some("ask · 70%"));
         assert_eq!(p.items()[1].value.as_deref(), Some("Online"));
         assert_eq!(p.items()[2].value.as_deref(), Some("3 unread"));
         let ItemKind::Submenu(agents) = &p.items()[3].kind else {
@@ -548,5 +604,21 @@ mod tests {
         assert_eq!(m.buf, "axy");
         assert_eq!(m.handle_key(k(KeyCode::Enter)), InputOutcome::Submit);
         assert_eq!(m.handle_key(k(KeyCode::Esc)), InputOutcome::Cancel);
+    }
+
+    #[test]
+    fn handoff_threshold_input_validates_range() {
+        let mut m = InputModal::new(InputKind::HandoffThreshold, "80", (vec![4], 1));
+        assert_eq!(
+            m.validate(),
+            Ok(InputSubmit::Handoff(UpdateHandoffConfigRequest {
+                threshold_pct: Some(80),
+                ..Default::default()
+            }))
+        );
+        m.buf = "5".into();
+        assert!(m.validate().is_err());
+        m.buf = "abc".into();
+        assert!(m.validate().is_err());
     }
 }

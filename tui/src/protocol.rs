@@ -223,6 +223,9 @@ pub enum StreamEventPayload {
         text: String,
         #[serde(default)]
         images: Option<Vec<ImageAttachment>>,
+        /// `user`, `supervisor` or `handoff` (the daemon's note prompt); `None` = user.
+        #[serde(default)]
+        source: Option<String>,
     },
     #[serde(rename = "text_delta")]
     TextDelta { text: String },
@@ -291,6 +294,23 @@ pub enum StreamEventPayload {
         reason: InterruptionReason,
         at: String,
     },
+    /// The daemon proposes continuing in a fresh chat (context is large or the agent asked).
+    #[serde(rename = "handoff_suggested", rename_all = "camelCase")]
+    HandoffSuggested {
+        reason: HandoffReason,
+        #[serde(default)]
+        context_pct: Option<f64>,
+        #[serde(default)]
+        note: Option<String>,
+    },
+    /// The handoff finished: the note was saved and `new_session_id` carries on.
+    #[serde(rename = "handoff_completed", rename_all = "camelCase")]
+    HandoffCompleted {
+        new_session_id: String,
+        note_path: String,
+    },
+    #[serde(rename = "handoff_failed")]
+    HandoffFailed { error: String },
     /// A checkpoint rewind happened (possibly started by another client).
     #[serde(rename = "rewound", rename_all = "camelCase")]
     Rewound {
@@ -298,6 +318,71 @@ pub enum StreamEventPayload {
         #[serde(default)]
         conversation_rewound: bool,
     },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum HandoffReason {
+    Context,
+    Agent,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum HandoffMode {
+    Off,
+    Ask,
+    Auto,
+}
+
+impl HandoffMode {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Ask => "ask",
+            Self::Auto => "auto",
+        }
+    }
+}
+
+/// `POST /api/sessions/:id/handoff` body; the result arrives as stream events.
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HandoffRequest {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agent: Option<AgentType>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub effort: Option<EffortLevel>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub billing_mode: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct HandoffResponse {
+    pub status: String,
+}
+
+/// `GET/PUT /api/handoff/config` response.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HandoffConfigResponse {
+    pub mode: HandoffMode,
+    pub threshold_pct: u32,
+    #[serde(default)]
+    pub vault_path: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateHandoffConfigRequest {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mode: Option<HandoffMode>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub threshold_pct: Option<u32>,
 }
 
 /// One restorable turn, as listed by `GET /api/sessions/:id/checkpoints`.
@@ -519,6 +604,8 @@ pub struct CreateSessionResponse {
     pub interrupted: Option<TurnInterruption>,
     #[serde(default)]
     pub subagents: Option<Vec<SubagentInfo>>,
+    #[serde(default)]
+    pub handoff_from_session_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -1033,5 +1120,39 @@ mod tests {
         )
         .unwrap();
         assert_eq!(b.running_subagents, 0);
+    }
+
+    #[test]
+    fn handoff_events_and_config_parse() {
+        let ev: StreamEventPayload = serde_json::from_str(
+            r#"{"type":"handoff_suggested","reason":"context","contextPct":72.4}"#,
+        )
+        .unwrap();
+        assert!(matches!(
+            ev,
+            StreamEventPayload::HandoffSuggested { reason: HandoffReason::Context, context_pct: Some(p), note: None } if p > 72.0
+        ));
+        let ev: StreamEventPayload = serde_json::from_str(
+            r#"{"type":"handoff_completed","newSessionId":"n1","notePath":"/v/handoff.md"}"#,
+        )
+        .unwrap();
+        assert!(matches!(
+            ev,
+            StreamEventPayload::HandoffCompleted { ref new_session_id, ref note_path }
+                if new_session_id == "n1" && note_path == "/v/handoff.md"
+        ));
+        let ev: StreamEventPayload =
+            serde_json::from_str(r#"{"type":"handoff_failed","error":"boom"}"#).unwrap();
+        assert!(matches!(ev, StreamEventPayload::HandoffFailed { ref error } if error == "boom"));
+        let ev: StreamEventPayload =
+            serde_json::from_str(r#"{"type":"user_message","text":"x","source":"handoff"}"#)
+                .unwrap();
+        assert!(matches!(
+            ev,
+            StreamEventPayload::UserMessage { source: Some(ref s), .. } if s == "handoff"
+        ));
+        let cfg: HandoffConfigResponse =
+            serde_json::from_str(r#"{"mode":"ask","thresholdPct":70,"vaultPath":"/v"}"#).unwrap();
+        assert_eq!((cfg.mode, cfg.threshold_pct), (HandoffMode::Ask, 70));
     }
 }
