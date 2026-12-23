@@ -650,8 +650,8 @@ fn build_chat_lines(v: &ChatView) -> (Vec<Line<'static>>, Option<usize>) {
     (lines, selected_line)
 }
 
-/// 7-row Unicode block-art `"Helm"` wordmark with a terracotta `H` crossbar.
-const EMPTY_WORDMARK_WIDTH: usize = 36;
+/// 7-row Unicode block-art `"tillr"` wordmark with a terracotta `T` crossbar.
+const EMPTY_WORDMARK_WIDTH: usize = 30;
 const EMPTY_WORDMARK_HEIGHT: usize = 7;
 
 fn empty_wordmark_lines(width: usize, height: usize) -> Vec<Line<'static>> {
@@ -660,12 +660,12 @@ fn empty_wordmark_lines(width: usize, height: usize) -> Vec<Line<'static>> {
 
     if width < EMPTY_WORDMARK_WIDTH || height < EMPTY_WORDMARK_HEIGHT {
         let top_pad = height.saturating_sub(1) / 2;
-        let left_pad = width.saturating_sub(4) / 2;
+        let left_pad = width.saturating_sub(5) / 2;
         let mut lines = vec![Line::from(""); top_pad];
         lines.push(Line::from(vec![
             Span::raw(" ".repeat(left_pad)),
-            Span::styled("H", terra.add_modifier(Modifier::BOLD)),
-            Span::styled("elm", dim),
+            Span::styled("t", terra.add_modifier(Modifier::BOLD)),
+            Span::styled("illr", dim),
         ]));
         return lines;
     }
@@ -674,29 +674,35 @@ fn empty_wordmark_lines(width: usize, height: usize) -> Vec<Line<'static>> {
     let left_pad = width.saturating_sub(EMPTY_WORDMARK_WIDTH) / 2;
     let pad = || Span::raw(" ".repeat(left_pad));
 
-    // H (10) + 2 + e (8) + 2 + l (2) + 2 + m (10) = 36 columns.
-    const ROWS: [&str; EMPTY_WORDMARK_HEIGHT] = [
-        "██      ██            ██            ",
-        "██      ██            ██            ",
-        "██      ██  ████████  ██  ██████████",
-        "", // crossbar row, built below
-        "██      ██  ████████  ██  ██  ██  ██",
-        "██      ██  ██        ██  ██  ██  ██",
-        "██      ██  ████████  ██  ██  ██  ██",
+    // T (10) + 2 + i (2) + 2 + l (2) + 2 + l (2) + 2 + r (6) = 30 columns.
+    // The T crossbar (row 0) is terracotta, like the app icon.
+    const T_ROWS: [&str; EMPTY_WORDMARK_HEIGHT] = [
+        "██████████",
+        "          ",
+        "    ██    ",
+        "    ██    ",
+        "    ██    ",
+        "    ██    ",
+        "    ██    ",
+    ];
+    const ILLR_ROWS: [&str; EMPTY_WORDMARK_HEIGHT] = [
+        "  ██  ██  ██        ",
+        "      ██  ██        ",
+        "  ██  ██  ██  ██████",
+        "  ██  ██  ██  ██    ",
+        "  ██  ██  ██  ██    ",
+        "  ██  ██  ██  ██    ",
+        "  ██  ██  ██  ██    ",
     ];
 
     let mut lines = vec![Line::from(""); top_pad];
-    for (i, row) in ROWS.iter().enumerate() {
-        if i == 3 {
-            lines.push(Line::from(vec![
-                pad(),
-                Span::styled("██", dim),
-                Span::styled("██████", terra),
-                Span::styled("██  ██    ██  ██  ██  ██  ██", dim),
-            ]));
-        } else {
-            lines.push(Line::from(vec![pad(), Span::styled(*row, dim)]));
-        }
+    for (i, (t, rest)) in T_ROWS.iter().zip(ILLR_ROWS.iter()).enumerate() {
+        let t_style = if i == 0 { terra } else { dim };
+        lines.push(Line::from(vec![
+            pad(),
+            Span::styled(*t, t_style),
+            Span::styled(*rest, dim),
+        ]));
     }
     lines
 }
@@ -2971,40 +2977,40 @@ mod tests {
     }
 
     #[test]
-    fn empty_chat_renders_centered_helm_wordmark_with_terracotta_crossbar() {
+    fn empty_chat_renders_centered_tillr_wordmark_with_terracotta_crossbar() {
         let lines = empty_wordmark_lines(60, 15);
         assert!(
             lines.iter().any(|l| l
                 .spans
                 .iter()
-                .any(|s| s.content == "██████" && s.style.fg == Some(theme::BRAND_ACCENT))),
-            "missing terracotta H crossbar"
+                .any(|s| s.content == "██████████" && s.style.fg == Some(theme::BRAND_ACCENT))),
+            "missing terracotta T crossbar"
         );
         let mut term = Terminal::new(TestBackend::new(60, 15)).unwrap();
         term.draw(|f| draw_empty_wordmark(f, f.area())).unwrap();
         let buf = term.backend().buffer();
-        let mid_row = row(buf, 7);
+        let top_row = row(buf, 4);
+        let start_col = top_row.find("██████████").unwrap();
+        assert!((13..=17).contains(&start_col), "not centered: {start_col}");
+        let x_row = row(buf, 6);
         assert!(
-            mid_row.contains("██████████  ██    ██  ██  ██  ██  ██"),
-            "{mid_row:?}"
+            x_row.contains("    ██      ██  ██  ██  ██████"),
+            "{x_row:?}"
         );
-        let start_col = mid_row.find("██████████").unwrap();
-        assert!((10..=14).contains(&start_col), "not centered: {start_col}");
     }
 
     #[test]
-    fn empty_chat_wordmark_e_has_square_corners() {
-        let text: Vec<String> = empty_wordmark_lines(36, 7)
+    fn empty_chat_wordmark_r_has_shoulder() {
+        let text: Vec<String> = empty_wordmark_lines(30, 7)
             .iter()
             .map(|l| l.spans.iter().map(|s| s.content.as_ref()).collect())
             .collect();
-        // The "e" occupies columns 12..20; top, crossbar and bottom rows are full.
-        let e = |i: usize| text[i].chars().skip(12).take(8).collect::<String>();
-        assert_eq!(e(2), "████████");
-        assert_eq!(e(3), "██    ██");
-        assert_eq!(e(4), "████████");
-        assert_eq!(e(5), "██      ");
-        assert_eq!(e(6), "████████");
+        // The "r" occupies columns 24..30: full shoulder row, then a single stem.
+        let r = |i: usize| text[i].chars().skip(24).take(6).collect::<String>();
+        assert_eq!(r(1), "      ");
+        assert_eq!(r(2), "██████");
+        assert_eq!(r(3), "██    ");
+        assert_eq!(r(6), "██    ");
     }
 
     #[test]
@@ -3014,7 +3020,7 @@ mod tests {
         term.draw(|f| f.render_widget(Paragraph::new(lines), f.area()))
             .unwrap();
         let r = row(term.backend().buffer(), 1);
-        assert!(r.contains("Helm"), "{r:?}");
+        assert!(r.contains("tillr"), "{r:?}");
     }
 
     #[test]
@@ -3687,7 +3693,7 @@ mod tests {
         let mut term = Terminal::new(TestBackend::new(100, 20)).unwrap();
         term.draw(|f| draw(f, &mut app)).unwrap();
         let buf = term.backend().buffer().clone();
-        assert!(!row(&buf, 0).contains("Helm  "), "{:?}", row(&buf, 0));
+        assert!(!row(&buf, 0).contains("tillr  "), "{:?}", row(&buf, 0));
         let last = row(&buf, 19);
         assert!(last.contains("idle") && last.contains("? keys"), "{last:?}");
         // Composer: rule above and below, no prompt glyph.
