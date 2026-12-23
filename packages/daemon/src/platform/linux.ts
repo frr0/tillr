@@ -89,7 +89,31 @@ export function createLinuxServiceManager(options: LinuxServiceOptions = {}): Se
     }
   };
 
+  /** Runs a command from a transient systemd unit, outside this process's cgroup. */
+  const detached = async (delaySec: number, cmd: string[]): Promise<void> => {
+    const r = await run('systemd-run', ['--user', `--on-active=${delaySec}s`, '--collect', '--quiet', '--', ...cmd]);
+    if (r.code !== 0) throw new Error(`systemd-run failed: ${(r.stderr || r.stdout).trim()}`);
+  };
+
   return {
+    unitPath: () => unitPath,
+    serviceName: () => SERVICE_NAME,
+    isManaged: isTillrManagedUnit,
+    async queryState() {
+      const active = (await systemctl('is-active', SERVICE_NAME)).stdout.trim() === 'active';
+      const enabled = (await systemctl('is-enabled', SERVICE_NAME)).stdout.trim() === 'enabled';
+      return { active, enabled };
+    },
+    async isCurrentProcessService() {
+      const r = await systemctl('show', '--property=MainPID', '--value', SERVICE_NAME);
+      return r.code === 0 && r.stdout.trim() === String(process.pid);
+    },
+    scheduleStart: (delaySec) => detached(delaySec, ['systemctl', '--user', 'start', SERVICE_NAME]),
+    scheduleRestart: (delaySec) => detached(delaySec, ['systemctl', '--user', 'restart', SERVICE_NAME]),
+    scheduleUninstall: (delaySec) =>
+      detached(delaySec, [
+        '/bin/sh', '-c', 'systemctl --user disable --now "$1"; rm -f "$2"; systemctl --user daemon-reload', 'sh', SERVICE_NAME, unitPath,
+      ]),
     async install(opts) {
       const content = renderUnit(opts);
       const notes: string[] = [];

@@ -1,8 +1,8 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { defaultRunner } from './runner.js';
-import type { CommandRunner, InstallOptions, ServiceManager } from './types.js';
+import { defaultRunner, defaultSpawnDetached } from './runner.js';
+import type { CommandRunner, DetachedSpawner, InstallOptions, ServiceManager } from './types.js';
 
 export const LAUNCHD_LABEL = 'dev.tillr.daemon';
 
@@ -46,6 +46,8 @@ export function renderPlist(opts: InstallOptions, home: string = os.homedir()): 
     '  <true/>',
     '  <key>KeepAlive</key>',
     '  <true/>',
+    '  <key>AbandonProcessGroup</key>',
+    '  <true/>',
     '  <key>ThrottleInterval</key>',
     '  <integer>3</integer>',
     '  <key>StandardOutPath</key>',
@@ -62,6 +64,8 @@ export interface DarwinServiceOptions {
   run?: CommandRunner;
   home?: string;
   uid?: number;
+  /** Starts the detached helper scripts (default: setsid-style child_process.spawn). */
+  spawnDetached?: DetachedSpawner;
   /** Explicit plist path; overrides the home derived default. */
   plistPath?: string;
 }
@@ -80,7 +84,33 @@ export function createDarwinServiceManager(options: DarwinServiceOptions = {}): 
     if (r.code !== 0) throw new Error(`launchctl ${args.join(' ')} failed: ${(r.stderr || r.stdout).trim()}`);
   };
 
+  const RELOAD = 'launchctl bootout "$1" 2>/dev/null; launchctl bootstrap "$2" "$3"';
+  const spawnDetached = options.spawnDetached ?? defaultSpawnDetached;
+  /** Runs a shell script after a delay in its own session, so it outlives the daemon being killed. */
+  const detached = async (delaySec: number, script: string, ...args: string[]): Promise<void> => {
+    spawnDetached('/bin/sh', ['-c', `sleep ${Math.max(0, Math.floor(delaySec))}; ${script}`, 'sh', ...args]);
+  };
+
   return {
+    unitPath: () => plistPath,
+    serviceName: () => LAUNCHD_LABEL,
+    isManaged: (content) => content.includes('<!-- Managed by tillr-daemon -->'),
+    async queryState() {
+      const r = await launchctl('print', target);
+      const active = r.code === 0 && /^\s*state = running$/m.test(r.stdout);
+      const dis = await launchctl('print-disabled', domain);
+      const enabled = dis.code === 0 && !new RegExp(`"${LAUNCHD_LABEL.replace(/\./g, '\\.')}"\\s*=>\\s*(true|disabled)`).test(dis.stdout);
+      return { active, enabled };
+    },
+    async isCurrentProcessService() {
+      const r = await launchctl('print', target);
+      return r.code === 0 && /^\s*pid = (\d+)/m.exec(r.stdout)?.[1] === String(process.pid);
+    },
+    // bootout (best effort) then bootstrap: loads a not-yet-loaded job and picks up a rewritten plist; RunAtLoad starts it.
+    scheduleStart: (delaySec) => detached(delaySec, RELOAD, target, domain, plistPath),
+    scheduleRestart: (delaySec) => detached(delaySec, RELOAD, target, domain, plistPath),
+    // Plist first: bootout takes the service target, and removing it first leaves nothing stale if launchd kills the shell.
+    scheduleUninstall: (delaySec) => detached(delaySec, 'rm -f "$2"; launchctl bootout "$1"', target, plistPath),
     async install(opts) {
       const notes: string[] = [];
       try {

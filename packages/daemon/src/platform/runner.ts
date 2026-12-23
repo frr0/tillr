@@ -1,5 +1,5 @@
-import { execFile } from 'node:child_process';
-import type { CommandRunner } from './types.js';
+import { execFile, spawn } from 'node:child_process';
+import type { CommandRunner, DetachedSpawner } from './types.js';
 
 export const defaultRunner: CommandRunner = (cmd, args) =>
   new Promise((resolve) => {
@@ -8,3 +8,9 @@ export const defaultRunner: CommandRunner = (cmd, args) =>
       resolve({ code, stdout: String(stdout ?? ''), stderr: String(stderr ?? err?.message ?? '') });
     });
   });
+
+export const defaultSpawnDetached: DetachedSpawner = (cmd, args) => {
+  const child = spawn(cmd, args, { detached: true, stdio: 'ignore' });
+  child.on('error', () => {});
+  child.unref();
+};

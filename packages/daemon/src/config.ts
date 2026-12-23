@@ -64,9 +64,30 @@ export interface LoadConfigOptions {
   detectTailscaleIp?: () => string | null;
 }
 
+function isFile(p: string): boolean {
+  try {
+    return fs.statSync(p).isFile();
+  } catch {
+    return false;
+  }
+}
+
+export const MAC_TAILSCALE_APP_CLI = '/Applications/Tailscale.app/Contents/MacOS/Tailscale';
+
+/** `tailscale` from PATH; on macOS falls back to the app bundle's CLI when the PATH one is absent. */
+export function resolveTailscaleBin(
+  platform: NodeJS.Platform = process.platform,
+  env: NodeJS.ProcessEnv = process.env,
+  exists: (p: string) => boolean = isFile,
+): string {
+  const onPath = (env.PATH ?? '').split(path.delimiter).some((d) => d && exists(path.join(d, 'tailscale')));
+  if (!onPath && platform === 'darwin' && exists(MAC_TAILSCALE_APP_CLI)) return MAC_TAILSCALE_APP_CLI;
+  return 'tailscale';
+}
+
 export function defaultDetectTailscaleIp(): string | null {
   try {
-    const out = execFileSync('tailscale', ['ip', '-4'], {
+    const out = execFileSync(resolveTailscaleBin(), ['ip', '-4'], {
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'ignore'],
       timeout: 3000,
@@ -81,7 +102,7 @@ export function defaultDetectTailscaleIp(): string | null {
 /** Non-blocking variant of {@link defaultDetectTailscaleIp} for request handlers. */
 export function defaultDetectTailscaleIpAsync(): Promise<string | null> {
   return new Promise((resolve) => {
-    execFile('tailscale', ['ip', '-4'], { encoding: 'utf8', timeout: 3000 }, (err, stdout) => {
+    execFile(resolveTailscaleBin(), ['ip', '-4'], { encoding: 'utf8', timeout: 3000 }, (err, stdout) => {
       if (err) return resolve(null);
       const first = String(stdout).trim().split(/\r?\n/)[0]?.trim();
       resolve(first && /^\d+\.\d+\.\d+\.\d+$/.test(first) ? first : null);
