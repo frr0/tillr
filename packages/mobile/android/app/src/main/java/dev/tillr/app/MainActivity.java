@@ -1,4 +1,4 @@
-package dev.shellgui.app;
+package dev.tillr.app;
 
 import android.content.Intent;
 import android.os.Bundle;
@@ -7,10 +7,10 @@ import com.getcapacitor.BridgeActivity;
 public class MainActivity extends BridgeActivity {
     @Override
     public void onCreate(Bundle savedInstanceState) {
-        registerPlugin(HelmNotificationPlugin.class);
+        registerPlugin(TillrNotificationPlugin.class);
         super.onCreate(savedInstanceState);
         if (savedInstanceState == null) {
-            HelmNotificationPlugin.handleTapIntent(getIntent());
+            TillrNotificationPlugin.handleTapIntent(getIntent());
         }
     }
 
@@ -18,18 +18,18 @@ public class MainActivity extends BridgeActivity {
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         setIntent(intent);
-        HelmNotificationPlugin.handleTapIntent(intent);
+        TillrNotificationPlugin.handleTapIntent(intent);
     }
 
     @Override
     public void onResume() {
         super.onResume();
-        HelmNotificationPlugin.setActivityForeground(true);
+        TillrNotificationPlugin.setActivityForeground(true);
     }
 
     @Override
     public void onPause() {
-        HelmNotificationPlugin.setActivityForeground(false);
+        TillrNotificationPlugin.setActivityForeground(false);
         super.onPause();
     }
 }

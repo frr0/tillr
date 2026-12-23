@@ -1,7 +1,7 @@
 <?xml version='1.0' encoding='utf-8'?>
 <resources>
-    <string name="app_name">Helm</string>
-    <string name="title_activity_main">Helm</string>
-    <string name="package_name">dev.shellgui.app</string>
-    <string name="custom_url_scheme">dev.shellgui.app</string>
+    <string name="app_name">tillr</string>
+    <string name="title_activity_main">tillr</string>
+    <string name="package_name">dev.tillr.app</string>
+    <string name="custom_url_scheme">dev.tillr.app</string>
 </resources>

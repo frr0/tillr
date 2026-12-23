@@ -22,14 +22,14 @@ jobs:
     env:
       TAG: ${{ github.ref_name }}
       KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
-      HELM_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-      HELM_ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-      HELM_ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+      TILLR_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+      TILLR_ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+      TILLR_ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
     steps:
       - name: Check signing secrets
         run: |
           missing=0
-          for v in KEYSTORE_B64 HELM_ANDROID_KEYSTORE_PASSWORD HELM_ANDROID_KEY_ALIAS HELM_ANDROID_KEY_PASSWORD; do
+          for v in KEYSTORE_B64 TILLR_ANDROID_KEYSTORE_PASSWORD TILLR_ANDROID_KEY_ALIAS TILLR_ANDROID_KEY_PASSWORD; do
             if [ -z "${!v}" ]; then
               echo "::error::Missing secret for $v in the 'release' environment (see docs/RELEASING.md)"
               missing=1
@@ -54,9 +54,9 @@ jobs:
       - name: Decode keystore
         run: |
           umask 077
-          ks="$RUNNER_TEMP/helm-release.jks"
+          ks="$RUNNER_TEMP/tillr-release.jks"
           printf %s "$KEYSTORE_B64" | tr -d '[:space:]' | base64 -d > "$ks"
-          echo "HELM_ANDROID_KEYSTORE=$ks" >> "$GITHUB_ENV"
+          echo "TILLR_ANDROID_KEYSTORE=$ks" >> "$GITHUB_ENV"
       - name: Build release APK
         run: npm run build:apk:release
       - name: Name and checksum the APK
@@ -67,7 +67,7 @@ jobs:
           (cd apk-out && sha256sum "tillr-${version}.apk" > "tillr-${version}.apk.sha256")
       - name: Remove keystore
         if: always()
-        run: rm -f "$RUNNER_TEMP/helm-release.jks"
+        run: rm -f "$RUNNER_TEMP/tillr-release.jks"
       - uses: actions/upload-artifact@v4
         with:
           # dist's host job downloads every `artifacts-*` artifact into the release.

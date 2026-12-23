@@ -23,7 +23,7 @@ Commit via PR, merge to `main`.
 scripts/gen-release-keystore.sh
 ```
 
-It creates `~/.config/helm-release/helm-release.jks` (never overwrites) and prints the
+It creates `~/.config/tillr-release/tillr-release.jks` (never overwrites) and prints the
 `gh secret set --env release ...` commands to run. Back up the keystore and both
 passwords in a password manager: losing them means users cannot update the app.
 
@@ -47,7 +47,7 @@ signing secret is missing.
 - The first release APK is signed with a different key than the debug APK: uninstall
   the debug build from the phone once before installing it.
 - `versionCode` is derived as `X*10000 + Y*100 + Z`.
-- Local release build (needs the `HELM_ANDROID_KEYSTORE`, `HELM_ANDROID_KEYSTORE_PASSWORD`,
-  `HELM_ANDROID_KEY_ALIAS`, `HELM_ANDROID_KEY_PASSWORD` env vars): `npm run build:apk:release`.
+- Local release build (needs the `TILLR_ANDROID_KEYSTORE`, `TILLR_ANDROID_KEYSTORE_PASSWORD`,
+  `TILLR_ANDROID_KEY_ALIAS`, `TILLR_ANDROID_KEY_PASSWORD` env vars): `npm run build:apk:release`.
 - Local dry run of the dist build step: `scripts/dist-build.sh` (places the binaries in `packaging/`, git-ignored).
 - macOS/Windows/Homebrew/MSI are out of scope here (see issues #177/#178).

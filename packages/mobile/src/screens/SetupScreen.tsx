@@ -334,7 +334,7 @@ export function SetupScreen({ initialConfig, onConnected, onClose }: SetupScreen
                   required
                   value={token}
                   onChange={(e) => setToken(e.target.value)}
-                  placeholder="64-char token from ~/.config/helm/config.json"
+                  placeholder="64-char token from ~/.config/tillr/config.json"
                   className="w-full rounded-xl bg-[#141417] border border-zinc-800 px-3.5 py-3 text-sm text-zinc-100 placeholder:text-zinc-600 focus:outline-none focus:border-white/[0.2]"
                 />
               </div>

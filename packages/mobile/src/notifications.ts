@@ -5,7 +5,7 @@ import type { AgentType, NotificationItem } from '@tillr/shared';
 
 import { AGENT_ORDER } from './agents';
 
-const CHANNEL_ID = 'helm-agent-updates';
+const CHANNEL_ID = 'tillr-agent-updates';
 const TAP_DEDUPE_WINDOW_MS = 1500;
 let channelCreated = false;
 let nativeServiceActive = false;
@@ -20,7 +20,7 @@ export interface NotificationTapTarget {
   projectName?: string;
 }
 
-interface HelmNotificationsPlugin {
+interface TillrNotificationsPlugin {
   startService(options: { host: string; port: number; token: string }): Promise<{ running: boolean }>;
   stopService(): Promise<void>;
   setAppState(options: {
@@ -36,11 +36,11 @@ interface HelmNotificationsPlugin {
   ): Promise<{ remove: () => Promise<void> }>;
 }
 
-const HelmNotifications = registerPlugin<HelmNotificationsPlugin>('HelmNotifications');
+const TillrNotifications = registerPlugin<TillrNotificationsPlugin>('TillrNotifications');
 
 function isNativeNotificationsAvailable(): boolean {
   try {
-    return Capacitor.isNativePlatform() && Capacitor.isPluginAvailable('HelmNotifications');
+    return Capacitor.isNativePlatform() && Capacitor.isPluginAvailable('TillrNotifications');
   } catch {
     return false;
   }
@@ -61,7 +61,7 @@ export async function startBackgroundNotificationService(config: {
   }
   try {
     await initNotifications();
-    const res = await HelmNotifications.startService(config);
+    const res = await TillrNotifications.startService(config);
     nativeServiceActive = Boolean(res?.running);
     return nativeServiceActive;
   } catch {
@@ -74,7 +74,7 @@ export async function stopBackgroundNotificationService(): Promise<void> {
   nativeServiceActive = false;
   if (!isNativeNotificationsAvailable()) return;
   try {
-    await HelmNotifications.stopService();
+    await TillrNotifications.stopService();
   } catch {
     // Ignore when running outside native Android.
   }
@@ -87,7 +87,7 @@ export async function syncNotificationAppState(state: {
 }): Promise<void> {
   if (!isNativeNotificationsAvailable()) return;
   try {
-    await HelmNotifications.setAppState(state);
+    await TillrNotifications.setAppState(state);
   } catch {
     // Ignore when running outside native Android.
   }
@@ -160,11 +160,11 @@ export function registerNotificationTapListener(
   if (isNativeNotificationsAvailable()) {
     try {
       trackHandle(
-        HelmNotifications.addListener('notificationTapped', (target) => {
+        TillrNotifications.addListener('notificationTapped', (target) => {
           emit(target);
         }),
       );
-      HelmNotifications.consumePendingTap()
+      TillrNotifications.consumePendingTap()
         .then((res) => {
           if (res?.target) emit(res.target);
         })

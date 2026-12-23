@@ -1,4 +1,4 @@
-package dev.shellgui.app;
+package dev.tillr.app;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;

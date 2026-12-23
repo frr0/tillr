@@ -371,7 +371,7 @@ describe('notification helpers', () => {
     expect(mocks.localSchedule).toHaveBeenCalledTimes(1);
   });
 
-  it('listens to both LocalNotifications and native HelmNotifications, deduplicates, and cleans up', async () => {
+  it('listens to both LocalNotifications and native TillrNotifications, deduplicates, and cleans up', async () => {
     mocks.isNativePlatform.mockReturnValue(true);
     mocks.isPluginAvailable.mockReturnValue(true);
 

@@ -102,7 +102,7 @@ fn main() -> Result<()> {
 
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("tillr")
-        .with_app_id("helm")
+        .with_app_id("tillr")
         .with_inner_size([1240.0, 820.0])
         .with_min_inner_size([720.0, 500.0]);
     if let Some(icon) = icons::app_icon_data() {

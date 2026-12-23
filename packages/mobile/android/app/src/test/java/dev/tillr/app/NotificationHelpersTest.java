@@ -1,4 +1,4 @@
-package dev.shellgui.app;
+package dev.tillr.app;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
@@ -65,26 +65,26 @@ public class NotificationHelpersTest {
     @Test
     public void shouldSuppressUsesOrLogicWhenInForeground() {
         // Background never suppresses
-        HelmNotificationPlugin.setStateForTest(false, "sess-1", "conv-1");
-        assertFalse(HelmNotificationPlugin.shouldSuppress("sess-1", "conv-1"));
+        TillrNotificationPlugin.setStateForTest(false, "sess-1", "conv-1");
+        assertFalse(TillrNotificationPlugin.shouldSuppress("sess-1", "conv-1"));
 
         // Foreground: matches sessionId even if conversationId differs (OR logic)
-        HelmNotificationPlugin.setStateForTest(true, "sess-1", "conv-1");
-        assertTrue(HelmNotificationPlugin.shouldSuppress("sess-1", "conv-other"));
-        assertTrue(HelmNotificationPlugin.shouldSuppress("sess-1", null));
+        TillrNotificationPlugin.setStateForTest(true, "sess-1", "conv-1");
+        assertTrue(TillrNotificationPlugin.shouldSuppress("sess-1", "conv-other"));
+        assertTrue(TillrNotificationPlugin.shouldSuppress("sess-1", null));
 
         // Foreground: matches conversationId even if sessionId differs
-        assertTrue(HelmNotificationPlugin.shouldSuppress("sess-other", "conv-1"));
-        assertTrue(HelmNotificationPlugin.shouldSuppress(null, "conv-1"));
+        assertTrue(TillrNotificationPlugin.shouldSuppress("sess-other", "conv-1"));
+        assertTrue(TillrNotificationPlugin.shouldSuppress(null, "conv-1"));
 
         // Foreground: neither matches
-        assertFalse(HelmNotificationPlugin.shouldSuppress("sess-other", "conv-other"));
-        assertFalse(HelmNotificationPlugin.shouldSuppress(null, null));
+        assertFalse(TillrNotificationPlugin.shouldSuppress("sess-other", "conv-other"));
+        assertFalse(TillrNotificationPlugin.shouldSuppress(null, null));
 
         // Foreground: empty/null active values do not match empty/null incoming values
-        HelmNotificationPlugin.setStateForTest(true, null, null);
-        assertFalse(HelmNotificationPlugin.shouldSuppress(null, null));
-        assertFalse(HelmNotificationPlugin.shouldSuppress("", ""));
-        assertFalse(HelmNotificationPlugin.shouldSuppress("sess-1", "conv-1"));
+        TillrNotificationPlugin.setStateForTest(true, null, null);
+        assertFalse(TillrNotificationPlugin.shouldSuppress(null, null));
+        assertFalse(TillrNotificationPlugin.shouldSuppress("", ""));
+        assertFalse(TillrNotificationPlugin.shouldSuppress("sess-1", "conv-1"));
     }
 }
