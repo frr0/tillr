@@ -15,6 +15,7 @@ mod remote_access;
 mod rewind;
 mod slash;
 mod state;
+mod sys_notify;
 mod terminal;
 mod theme;
 mod ui;

@@ -12696,12 +12696,10 @@ fn draw_right_sidebar(app: &mut TillrApp, ui: &mut Ui) {
 
                             ui.add_space(4.0);
                             ui.label(
-                        RichText::new(
-                            "Desktop notifications synced with the tillr APK via notify-send.",
-                        )
-                        .size(10.5)
-                        .color(theme::TEXT_DIM),
-                    );
+                                RichText::new("Desktop notifications synced with the tillr APK.")
+                                    .size(10.5)
+                                    .color(theme::TEXT_DIM),
+                            );
                         });
                 }
                 Some(SettingsSection::App) => {

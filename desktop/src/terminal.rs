@@ -185,10 +185,36 @@ impl PtyShell {
             .process_group_leader()
             .map(|p| p as u32)
             .or_else(|| self.child.process_id())?;
+        process_cwd(pid)
+    }
+}
+
+/// Current working directory of `pid`: `/proc` on Linux, `lsof` elsewhere (macOS).
+fn process_cwd(pid: u32) -> Option<String> {
+    #[cfg(target_os = "linux")]
+    {
         std::fs::read_link(format!("/proc/{pid}/cwd"))
             .ok()
             .map(|p| p.to_string_lossy().to_string())
     }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let out = std::process::Command::new("lsof")
+            .args(["-a", "-d", "cwd", "-Fn", "-p"])
+            .arg(pid.to_string())
+            .output()
+            .ok()?;
+        parse_lsof_cwd(&String::from_utf8_lossy(&out.stdout))
+    }
+}
+
+/// Extracts the path from `lsof -Fn` output (the line prefixed with `n`).
+#[cfg_attr(target_os = "linux", allow(dead_code))]
+fn parse_lsof_cwd(out: &str) -> Option<String> {
+    out.lines()
+        .find_map(|l| l.strip_prefix('n'))
+        .filter(|p| !p.is_empty())
+        .map(str::to_string)
 }
 
 impl Drop for PtyShell {
@@ -1005,5 +1031,19 @@ mod tests {
             assert!(Instant::now() < deadline, "shell output not seen");
             std::thread::sleep(Duration::from_millis(50));
         }
+    }
+}
+
+#[cfg(test)]
+mod lsof_tests {
+    use super::parse_lsof_cwd;
+
+    #[test]
+    fn parses_lsof_field_output() {
+        assert_eq!(
+            parse_lsof_cwd("p123\nfcwd\nn/Users/me/proj dir\n").as_deref(),
+            Some("/Users/me/proj dir")
+        );
+        assert_eq!(parse_lsof_cwd("p123\n"), None);
     }
 }

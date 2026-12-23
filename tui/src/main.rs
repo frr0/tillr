@@ -13,6 +13,7 @@ mod popup;
 mod protocol;
 mod remote;
 mod settings;
+mod sys_notify;
 mod theme;
 mod ui;
 
