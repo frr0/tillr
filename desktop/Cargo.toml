@@ -3,11 +3,18 @@ name = "tillr"
 version = "0.1.0"
 edition = "2024"
 license = "GPL-3.0-or-later"
+repository = "https://github.com/frr0/tillr"
 description = "tillr Desktop — Fast native Rust GUI client for the tillr daemon"
 
 [[bin]]
 name = "tillr"
 path = "src/main.rs"
+
+# `cargo binstall --git https://github.com/frr0/tillr tillr` fetches the dist release archive.
+[package.metadata.binstall]
+pkg-url = "{ repo }/releases/download/v{ version }/{ name }-{ target }{ archive-suffix }"
+bin-dir = "{ name }-{ target }/{ bin }{ binary-ext }"
+pkg-fmt = "txz"
 
 [dependencies]
 anyhow = "1"

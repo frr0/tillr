@@ -2,6 +2,19 @@
 
 Mobile Android APK + Linux PC daemon to control `agy`, `claude` and `opencode` AI coding agents over Tailscale with a Claude-app-style chat interface.
 
+## Install
+
+| OS | Command |
+| --- | --- |
+| Linux (x86_64, aarch64) | `curl --proto '=https' --tlsv1.2 -LsSf https://github.com/frr0/tillr/releases/latest/download/tillr-installer.sh \| sh` (or `wget -qO- <same URL> \| sh`) |
+| Linux with Node | `npx tillr` or `npm i -g tillr` (prebuilt binaries) |
+| Linux, via binstall | `cargo binstall --git https://github.com/frr0/tillr tillr` (installs only the `tillr` desktop client; use the shell installer for `lazytillr` and `tillr-daemon`) |
+| Android | Download the signed APK from the [latest release](https://github.com/frr0/tillr/releases/latest), or add `https://github.com/frr0/tillr` in [Obtainium](https://github.com/ImranR98/Obtainium) to get updates |
+| macOS | Coming soon (#177) |
+| Windows | Coming soon (#178) |
+
+The installers put `tillr`, `lazytillr` and `tillr-daemon` in `~/.local/bin`. Plain `cargo install` is not supported: it builds from source and cannot ship the bundled daemon. Prereleases (`vX.Y.Z-beta.N`) are on the [releases page](https://github.com/frr0/tillr/releases); see `docs/RELEASING.md`.
+
 ## 1. Start the PC Daemon
 
 ```bash

@@ -8,9 +8,12 @@ cargo-dist-version = "0.33.1"
 # CI backends to support
 ci = "github"
 # The installers to generate for each app
-installers = ["shell"]
+installers = ["shell", "npm"]
 # Target platforms to build apps for (Rust target-triple syntax)
-targets = ["x86_64-unknown-linux-gnu"]
+targets = ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu"]
+# Publish the npm package (needs the NPM_TOKEN secret, see docs/RELEASING.md).
+# dist skips it for prerelease tags.
+publish-jobs = ["npm"]
 # Custom job building the signed release APK
 global-artifacts-jobs = ["./build-apk"]
 # Extra steps run before `dist build` (Node toolchain for the daemon)
@@ -23,3 +26,6 @@ install-updater = false
 # compatibility; the Node SEA daemon must be built natively on each arch.
 [dist.github-custom-runners.x86_64-unknown-linux-gnu]
 runner = "ubuntu-22.04"
+
+[dist.github-custom-runners.aarch64-unknown-linux-gnu]
+runner = "ubuntu-22.04-arm"

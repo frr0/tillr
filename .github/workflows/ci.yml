@@ -15,8 +15,53 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # Path filters live at job level (not workflow level) so that skipped required
+  # checks report success instead of blocking the merge.
+  changes:
+    name: changes
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      node: ${{ steps.f.outputs.node }}
+      desktop: ${{ steps.f.outputs.desktop }}
+      tui: ${{ steps.f.outputs.tui }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: f
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          if [ "$EVENT" != "pull_request" ]; then
+            echo "node=true" >> "$GITHUB_OUTPUT"
+            echo "desktop=true" >> "$GITHUB_OUTPUT"
+            echo "tui=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          files=$(git diff --name-only "$BASE...$HEAD")
+          echo "$files"
+          # Shared inputs: anything here runs every job.
+          shared='^(packages/shared/|package(-lock)?\.json$|\.github/workflows/ci\.yml$|scripts/|dist-workspace\.toml$|packaging/)'
+          all=false
+          grep -Eq "$shared" <<<"$files" && all=true
+          flag() { # name, regex
+            if [ "$all" = true ] || grep -Eq "$2" <<<"$files"; then
+              echo "$1=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "$1=false" >> "$GITHUB_OUTPUT"
+            fi
+          }
+          flag node '^(packages/|tsconfig\.base\.json$)'
+          flag desktop '^desktop/'
+          flag tui '^tui/'
+
   node:
     name: daemon + mobile (build, test)
+    needs: changes
+    if: needs.changes.outputs.node == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -33,17 +78,17 @@ jobs:
           npm run build:daemon-bin
           npm test -w @tillr/daemon -- seaBinary
 
-  rust:
-    name: ${{ matrix.crate }} (clippy, test)
+  # Separate jobs (not a matrix): a skipped matrix job loses its expanded name and
+  # would leave the required check pending.
+  desktop:
+    name: desktop (clippy, test)
+    needs: changes
+    if: needs.changes.outputs.desktop == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    strategy:
-      fail-fast: false
-      matrix:
-        crate: [desktop, tui]
     defaults:
       run:
-        working-directory: ${{ matrix.crate }}
+        working-directory: desktop
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -51,7 +96,28 @@ jobs:
           components: clippy, rustfmt
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: ${{ matrix.crate }}
+          workspaces: desktop
+      - run: cargo fmt --check
+      - run: cargo clippy --all-targets --locked -- -D warnings
+      - run: cargo test --locked
+
+  tui:
+    name: tui (clippy, test)
+    needs: changes
+    if: needs.changes.outputs.tui == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: tui
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: tui
       - run: cargo fmt --check
       - run: cargo clippy --all-targets --locked -- -D warnings
       - run: cargo test --locked
