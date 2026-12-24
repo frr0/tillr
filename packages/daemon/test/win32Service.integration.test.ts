@@ -22,7 +22,7 @@ describe.skipIf(!enabled)('win32 service (real Task Scheduler)', () => {
   });
 
   it('installs, runs through conhost and the launcher, and uninstalls', async () => {
-    await sm.install({ execStart: [process.execPath, '-e', 'setTimeout(()=>{}, 60000)'], pathEnv: process.env.PATH ?? '', start: false });
+    await sm.install({ execStart: [process.execPath, '-e', '/*tillr-int-marker*/setTimeout(()=>{}, 60000)'], pathEnv: process.env.PATH ?? '', start: false });
     expect(await sm.queryState()).toEqual({ active: false, enabled: true });
     expect((await defaultRunner('schtasks', ['/Query', '/TN', 'tillr-daemon', '/XML'])).code).toBe(0);
 
@@ -40,5 +40,15 @@ describe.skipIf(!enabled)('win32 service (real Task Scheduler)', () => {
     expect(await sm.queryState()).toEqual({ active: false, enabled: false });
     expect(fs.existsSync(xml)).toBe(false);
     expect(fs.existsSync(cmd)).toBe(false);
+
+    // Ending the task must also stop the daemon (grandchild of conhost -> cmd), not only the action process.
+    let survivors = '';
+    for (let i = 0; i < 20; i++) {
+      survivors = (await defaultRunner('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
+        "Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -like '*tillr-int-marker*' -and $_.Name -eq 'node.exe' } | ForEach-Object { $_.ProcessId }"])).stdout.trim();
+      if (!survivors) break;
+      await new Promise((res) => setTimeout(res, 500));
+    }
+    expect(survivors).toBe('');
   }, 60_000);
 });
