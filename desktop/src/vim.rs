@@ -172,6 +172,16 @@ impl Vim {
         if cur > s0 { cur - 1 } else { cur }
     }
 
+    /// True while an operator (`d`, `y`, `g`...) waits for its second key.
+    pub fn has_pending(&self) -> bool {
+        self.pending.is_some()
+    }
+
+    /// Drops a pending operator without touching the mode or the cursor.
+    pub fn clear_pending(&mut self) {
+        self.pending = None;
+    }
+
     pub fn enter_insert(&mut self) {
         self.mode = Mode::Insert;
         self.pending = None;

@@ -4648,6 +4648,7 @@ impl App {
 
     fn handle_composer_normal_key(&mut self, key: KeyEvent) {
         self.composer_anchor = None;
+        let had_pending = self.pending_key.is_some();
         if let Some(p) = self.pending_key.take() {
             match (p, key.code) {
                 ('d', KeyCode::Char('d')) => {
@@ -4673,8 +4674,18 @@ impl App {
             (KeyCode::Char('q'), KeyModifiers::NONE) => {
                 self.should_quit = true;
             }
-            (KeyCode::Esc, _) => {
+            // Esc is a harmless no-op here (the pending operator is already cleared).
+            (KeyCode::Esc, _) => {}
+            // `v` right after a pending operator (d/y/g) only cancels it.
+            (KeyCode::Char('v'), KeyModifiers::NONE) if had_pending => {}
+            // `v` jumps to the responses pane with the cursor on the last item.
+            (KeyCode::Char('v'), KeyModifiers::NONE) => {
                 self.focus = Focus::Chat;
+                let items = crate::items::collapsible_items(&self.messages);
+                if let Some(last) = items.last() {
+                    self.item_cursor = Some(last.clone());
+                    self.reveal_item_cursor = true;
+                }
             }
             (KeyCode::Char('g'), KeyModifiers::NONE) => {
                 self.pending_key = Some('g');
@@ -6568,6 +6579,52 @@ mod tests {
         assert_eq!(app.item_cursor, None);
         app.handle_key(key(KeyCode::Enter));
         assert_eq!(app.focus, Focus::Composer);
+    }
+
+    #[test]
+    fn v_in_composer_normal_enters_chat_on_last_item() {
+        let mut app = app_with_collapsible_items();
+        app.focus = Focus::Composer;
+        app.composer_mode = ComposerMode::Normal;
+        app.handle_key(key(KeyCode::Char('v')));
+        assert_eq!(app.focus, Focus::Chat);
+        assert_eq!(app.item_cursor, Some(crate::items::ItemKey::tool("m1", 0)));
+        assert!(app.reveal_item_cursor);
+    }
+
+    #[test]
+    fn v_after_pending_operator_stays_in_composer() {
+        for op in ['d', 'y', 'g'] {
+            let mut app = app_with_collapsible_items();
+            app.focus = Focus::Composer;
+            app.composer_mode = ComposerMode::Normal;
+            app.handle_key(key(KeyCode::Char(op)));
+            app.handle_key(key(KeyCode::Char('v')));
+            assert_eq!(app.focus, Focus::Composer, "{op}v");
+            assert_eq!(app.item_cursor, None);
+            assert_eq!(app.pending_key, None);
+        }
+    }
+
+    #[test]
+    fn v_without_items_still_enters_chat() {
+        let mut app = mk_app();
+        app.focus = Focus::Composer;
+        app.composer_mode = ComposerMode::Normal;
+        app.handle_key(key(KeyCode::Char('v')));
+        assert_eq!(app.focus, Focus::Chat);
+        assert_eq!(app.item_cursor, None);
+    }
+
+    #[test]
+    fn esc_in_composer_normal_stays_in_composer() {
+        let mut app = app_with_collapsible_items();
+        app.focus = Focus::Composer;
+        app.composer_mode = ComposerMode::Normal;
+        app.handle_key(key(KeyCode::Esc));
+        app.handle_key(key(KeyCode::Esc));
+        assert_eq!(app.focus, Focus::Composer);
+        assert_eq!(app.composer_mode, ComposerMode::Normal);
     }
 
     #[test]

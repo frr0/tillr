@@ -468,8 +468,9 @@ pub fn paint_tillr_monogram(p: &egui::Painter, r: Rect, bars: Color32, crossbar:
 const WORDMARK_CAP_RATIO: f32 = 0.74;
 /// Width / height ratio of the monogram bounding box (40x42).
 const MONOGRAM_ASPECT: f32 = 40.0 / 42.0;
-/// Gap between the monogram and "illr", relative to the font size.
-const WORDMARK_GAP_RATIO: f32 = 0.05;
+/// Gap between the monogram and "ıllr", relative to the font size. Negative so
+/// the dotless ı tucks under the right end of the T crossbar (APK: -0.16em).
+const WORDMARK_GAP_RATIO: f32 = -0.16;
 
 /// Geometry of the "tillr" wordmark, where the monogram *is* the letter t.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -482,7 +483,7 @@ pub struct WordmarkLayout {
     pub total_w: f32,
 }
 
-/// Lays out the wordmark for `font_size`, given the width of the "illr" text.
+/// Lays out the wordmark for `font_size`, given the width of the "ıllr" text.
 pub fn wordmark_layout(font_size: f32, text_w: f32) -> WordmarkLayout {
     let mark_h = font_size * WORDMARK_CAP_RATIO;
     let mark = vec2(mark_h * MONOGRAM_ASPECT, mark_h);
@@ -495,11 +496,11 @@ pub fn wordmark_layout(font_size: f32, text_w: f32) -> WordmarkLayout {
 }
 
 /// Paints the "tillr" wordmark at the cursor: the grey/orange monogram standing
-/// in for the t, followed by "illr" in grey. The monogram rests on the text
+/// in for the t, followed by dotless "ıllr" in grey. The monogram rests on the text
 /// baseline taken from the real font layout. Returns the click-sensing response.
 pub fn draw_wordmark(ui: &mut Ui, font_size: f32) -> egui::Response {
     let galley = ui.painter().layout_no_wrap(
-        "illr".to_string(),
+        "\u{0131}llr".to_string(),
         egui::FontId::proportional(font_size),
         crate::theme::TEXT_DIM,
     );
@@ -736,10 +737,10 @@ mod tests {
     }
 
     #[test]
-    fn wordmark_text_follows_monogram_with_small_gap() {
+    fn wordmark_text_tucks_under_crossbar() {
         let l = wordmark_layout(44.0, 70.0);
         let gap = l.text_dx - l.mark.x;
-        assert!(gap > 0.0 && gap < 44.0 * 0.15, "gap {gap}");
+        assert!((gap + 44.0 * 0.16).abs() < 1e-4, "gap {gap}");
         assert!((l.total_w - (l.text_dx + 70.0)).abs() < 1e-4);
     }
 }
