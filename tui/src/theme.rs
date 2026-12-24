@@ -1,5 +1,5 @@
 //! Central color palette, mirroring the desktop GUI (`desktop/src/theme.rs`):
-//! dark gray surfaces with a soft yellow accent.
+//! dark gray surfaces with a terracotta accent.
 
 use ratatui::style::Color;
 
@@ -11,7 +11,7 @@ pub const BG_CODE: Color = Color::Rgb(26, 27, 30); // #1a1b1e code blocks
 pub const BORDER: Color = Color::Rgb(58, 59, 64); // #3a3b40 subtle separator
 pub const BORDER_STRONG: Color = Color::Rgb(74, 75, 82); // #4a4b52 code blocks, tables, modals
 pub const ACCENT: Color = Color::Rgb(228, 228, 231); // #e4e4e7 monochrome accent
-pub const TEXT_ACCENT: Color = Color::Rgb(229, 192, 123); // #e5c07b soft yellow links/headings/inline code
+pub const TEXT_ACCENT: Color = Color::Rgb(217, 119, 87); // #d97757 terracotta links/headings/inline code
 pub const BRAND_ACCENT: Color = Color::Rgb(229, 192, 123); // #e5c07b Tillr logo crossbar
 pub const AGY: Color = Color::Rgb(125, 211, 252); // sky-300 #7dd3fc
 pub const OPENCODE: Color = Color::Rgb(110, 231, 183); // emerald-300 #6ee7b7

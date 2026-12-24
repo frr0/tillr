@@ -169,7 +169,7 @@ export function SetupScreen({ initialConfig, onConnected, onClose }: SetupScreen
   const inSubscriptionPage = activeSection === 'models' && modelsAgent !== null;
 
   return (
-    <div className="h-full overflow-y-auto px-5 py-6 safe-top safe-bottom bg-[#0a0a0b]">
+    <div className="h-full overflow-y-auto px-5 py-6 safe-top safe-bottom bg-surface-base">
       <div className="max-w-md w-full mx-auto space-y-5">
         <div className="flex items-center justify-between gap-2 min-h-[36px]">
           {currentSectionMeta ? (
@@ -361,7 +361,7 @@ export function SetupScreen({ initialConfig, onConnected, onClose }: SetupScreen
               <button
                 type="submit"
                 disabled={testing}
-                className="w-full rounded-xl bg-zinc-100 hover:bg-white active:scale-[0.99] disabled:opacity-50 py-3.5 text-sm font-semibold text-[#0a0a0b] transition-all"
+                className="w-full rounded-xl bg-zinc-100 hover:bg-white active:scale-[0.99] disabled:opacity-50 py-3.5 text-sm font-semibold text-surface-base transition-all"
               >
                 {testing ? 'Connecting...' : 'Test & Connect'}
               </button>

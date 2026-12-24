@@ -583,7 +583,7 @@ export function ModelsSettingsCard({
                         onClick={() => updateNativeDraft({ billingMode: mode })}
                         className={`rounded-full px-2.5 py-1 text-[11px] font-medium whitespace-nowrap transition-colors disabled:opacity-50 ${
                           nativeDraft?.billingMode === mode
-                            ? 'bg-violet-500/20 text-violet-200 ring-1 ring-violet-400/35'
+                            ? 'bg-accent/20 text-accent-soft ring-1 ring-accent/40'
                             : 'text-zinc-400 hover:text-zinc-200'
                         }`}
                       >
@@ -689,7 +689,7 @@ export function ModelsSettingsCard({
                       <button
                         type="submit"
                         disabled={isSaving || !keyDraft.trim()}
-                        className="text-[11px] font-medium px-2.5 py-1.5 rounded-md bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-300 border border-emerald-500/30 transition-colors disabled:opacity-50"
+                        className="text-[11px] font-medium px-2.5 py-1.5 rounded-md bg-accent/20 hover:bg-accent/30 text-accent-soft border border-accent/30 transition-colors disabled:opacity-50"
                       >
                         Save
                       </button>
@@ -819,7 +819,7 @@ export function ModelsSettingsCard({
                     type="button"
                     onClick={() => void saveNativeConfig()}
                     disabled={nativeControlsDisabled}
-                    className="text-[11px] font-medium px-2.5 py-1.5 rounded-md bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-300 border border-emerald-500/30 transition-colors disabled:opacity-50"
+                    className="text-[11px] font-medium px-2.5 py-1.5 rounded-md bg-accent/20 hover:bg-accent/30 text-accent-soft border border-accent/30 transition-colors disabled:opacity-50"
                   >
                     Save
                   </button>

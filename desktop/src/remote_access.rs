@@ -125,6 +125,7 @@ pub fn apk_line(s: &RemoteAccessStatus) -> Option<Result<String, &'static str>> 
 }
 
 /// Shortens `s` to at most `max` chars, replacing the middle with an ellipsis.
+#[allow(dead_code)]
 pub fn truncate_middle(s: &str, max: usize) -> String {
     let chars: Vec<char> = s.chars().collect();
     if chars.len() <= max || max < 3 {

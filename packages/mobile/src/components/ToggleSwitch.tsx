@@ -19,14 +19,14 @@ export function ToggleSwitch({
       onClick={onClick}
       className={`inline-flex items-center gap-2 rounded-full pl-2.5 pr-1 py-1 text-[11px] font-medium border transition-colors disabled:opacity-50 shrink-0 ${
         checked
-          ? 'bg-emerald-500/15 border-emerald-400/35 text-emerald-200'
+          ? 'bg-accent/15 border-accent/40 text-accent-soft'
           : 'bg-[#17171a] border-white/[0.08] text-zinc-400 hover:text-zinc-200'
       }`}
     >
       <span>{checked ? 'On' : 'Off'}</span>
       <span
         className={`relative inline-flex h-4 w-7 items-center rounded-full transition-colors ${
-          checked ? 'bg-emerald-400/85' : 'bg-zinc-600'
+          checked ? 'bg-accent' : 'bg-zinc-600'
         }`}
       >
         <span

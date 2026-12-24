@@ -28,3 +28,11 @@ html, body, #root {
 .safe-bottom {
   padding-bottom: env(safe-area-inset-bottom, 0px);
 }
+
+@theme {
+  /* Single accent (terracotta) for toggles, selection and primary actions. */
+  --color-accent: #d97757;
+  --color-accent-soft: #e58f72;
+  --color-surface-base: #0a0a0b;
+  --color-surface-card: #17171a;
+}

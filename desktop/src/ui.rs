@@ -9683,25 +9683,24 @@ fn draw_remote_access_card(ui: &mut Ui, app: &mut TillrApp) {
                         .color(theme::TEXT_BODY),
                 )
                 .id_salt("remote-access-pairing")
-                .default_open(false)
+                .default_open(st.enabled)
                 .show(ui, |ui| {
-                    ui.horizontal_top(|ui| {
-                        if let Some(tex) = &qr_tex {
-                            ui.add(egui::Image::new(tex).fit_to_exact_size(vec2(150.0, 150.0)));
-                        }
-                        ui.vertical(|ui| {
-                            ui.label(
-                                RichText::new("Scan with the tillr app to pair")
-                                    .size(11.5)
-                                    .color(theme::TEXT_BODY),
-                            );
-                            if let Some(uri) = &st.pairing_uri
-                                && draw_copy_row(ui, "Link", uri)
-                            {
-                                copy = Some((uri.clone(), "pairing link"));
-                            }
-                        });
-                    });
+                    if let Some(tex) = &qr_tex {
+                        ui.add(egui::Image::new(tex).fit_to_exact_size(vec2(150.0, 150.0)));
+                    }
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new("Scan with the tillr app to pair")
+                                .size(11.5)
+                                .color(theme::TEXT_BODY),
+                        )
+                        .wrap(),
+                    );
+                    if let Some(uri) = &st.pairing_uri
+                        && draw_copy_row(ui, "Link", uri)
+                    {
+                        copy = Some((uri.clone(), "pairing link"));
+                    }
                 });
             }
             match ra::apk_line(st) {
@@ -9739,17 +9738,20 @@ fn draw_copy_row(ui: &mut Ui, label: &str, value: &str) -> bool {
     let mut clicked = false;
     ui.horizontal(|ui| {
         ui.label(RichText::new(label).size(10.5).color(theme::TEXT_MUTED));
-        ui.add(
-            egui::Label::new(
-                RichText::new(crate::remote_access::truncate_middle(value, 40))
-                    .size(10.5)
-                    .monospace()
-                    .color(theme::TEXT_MUTED),
+        // Copy button on the right; the value takes the remaining width and truncates.
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            clicked = ui.small_button("Copy").clicked();
+            ui.add(
+                egui::Label::new(
+                    RichText::new(value)
+                        .size(10.5)
+                        .monospace()
+                        .color(theme::TEXT_MUTED),
+                )
+                .truncate(),
             )
-            .truncate(),
-        )
-        .on_hover_text(value);
-        clicked = ui.small_button("Copy").clicked();
+            .on_hover_text(value);
+        });
     });
     clicked
 }
@@ -9767,9 +9769,9 @@ fn draw_toggle_switch(ui: &mut Ui, on: bool, tooltip: &str) -> egui::Response {
         let p = ui.painter();
         if on {
             let fill = if hovered {
-                theme::EMERALD_SOFT
+                theme::TERRACOTTA_SOFT
             } else {
-                theme::EMERALD
+                theme::TERRACOTTA
             };
             p.rect_filled(rect, radius, fill);
         } else {
@@ -11648,7 +11650,7 @@ fn draw_native_api_fields(app: &mut TillrApp, ui: &mut Ui) {
             {
                 app.right_sidebar.native_draft.billing_mode = Some(mode);
                 if mode == NativeBillingMode::Local {
-                    // Local mode needs the endpoint fields in the "Modelli" section.
+                    // Local mode needs the endpoint fields in the "Models" section.
                     app.settings_models_open = true;
                 }
             }
@@ -11752,7 +11754,7 @@ fn draw_settings_models_section(
 fn draw_subscription_list(app: &mut TillrApp, ui: &mut Ui, do_refresh_models: &mut bool) {
     ui.horizontal(|ui| {
         ui.label(
-            RichText::new("Modelli & Abbonamenti")
+            RichText::new("Models & Subscriptions")
                 .size(13.0)
                 .strong()
                 .color(theme::TEXT_PRIMARY),
@@ -12238,10 +12240,10 @@ fn draw_subscription_detail(
                         }
                     });
 
-                // Collapsible "Modelli" section (collapsed by default, not persisted)
+                // Collapsible "Models" section (collapsed by default, not persisted)
                 ui.add_space(8.0);
                 let open = app.settings_models_open;
-                if draw_collapsible_header(ui, "Modelli", open) {
+                if draw_collapsible_header(ui, "Models", open) {
                     app.toggle_settings_models();
                 }
                 if open {
