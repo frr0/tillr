@@ -1,17 +1,4 @@
 /**
- * tillr brand monogram: a "T" with a golden crossbar and a neutral stem
- * (currentColor). Same "T" as the app icon, without the square background.
- */
-export function TillrMark({ className = 'w-8 h-8' }: { className?: string }) {
-  return (
-    <svg viewBox="34 33 40 42" className={className} aria-hidden="true" focusable="false">
-      <rect x="34" y="33" width="40" height="10" fill="#e5c07b" />
-      <rect x="49" y="46" width="10" height="29" fill="currentColor" />
-    </svg>
-  );
-}
-
-/**
  * Geometric wordmark (accessible name "tillr"): square bars on a 20-unit grid.
  * A golden crossbar spans the "t" stem and the dotless "ı", followed by two tall
  * "l" bars and an "r" made of a stem plus a right arm. Bars use currentColor;

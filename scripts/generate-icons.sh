@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Regenerates tillr app icons (desktop PNGs, Android mipmaps and splash screens)
-# from the T monogram geometry. Requires rsvg-convert and magick.
+# from the wordmark geometry. Requires rsvg-convert and magick.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -13,9 +13,15 @@ BAR="#706F6B"
 ACCENT="#E5C07B"
 BG_FLAT="#171715"
 
-# Monogram paths in the 108x108 adaptive-icon viewport (same as ic_launcher_foreground.xml).
-MARK="<rect x=\"34\" y=\"33\" width=\"40\" height=\"10\" fill=\"$ACCENT\"/>
-<rect x=\"49\" y=\"46\" width=\"10\" height=\"29\" fill=\"$BAR\"/>"
+# Wordmark (260x160 grid scaled to 56 wide, centred; inside the 66% safe zone) in the 108x108 adaptive-icon viewport (same as ic_launcher_foreground.xml).
+MARK="<g transform=\"translate(26 36.77) scale(0.21538)\">
+<rect x=\"0\" y=\"0\" width=\"100\" height=\"22\" fill=\"$ACCENT\"/>
+<rect x=\"40\" y=\"46\" width=\"20\" height=\"114\" fill=\"$BAR\"/>
+<rect x=\"80\" y=\"46\" width=\"20\" height=\"114\" fill=\"$BAR\"/>
+<rect x=\"120\" y=\"0\" width=\"20\" height=\"160\" fill=\"$BAR\"/>
+<rect x=\"160\" y=\"0\" width=\"20\" height=\"160\" fill=\"$BAR\"/>
+<rect x=\"200\" y=\"46\" width=\"20\" height=\"114\" fill=\"$BAR\"/>
+<rect x=\"200\" y=\"46\" width=\"60\" height=\"22\" fill=\"$BAR\"/></g>"
 GRAD='<defs><linearGradient id="bg" x1="16" y1="10" x2="92" y2="98" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#282623"/><stop offset="1" stop-color="#111110"/></linearGradient></defs>'
 
 # Square icon (rounded), cropped to the 72dp safe zone.

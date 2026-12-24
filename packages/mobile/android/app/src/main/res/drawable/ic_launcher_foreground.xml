@@ -5,13 +5,18 @@
     android:viewportWidth="108"
     android:viewportHeight="108">
 
-    <!-- Gold crossbar of T (square corners) -->
-    <path
-        android:pathData="M34,33 L74,33 L74,43 L34,43 Z"
-        android:fillColor="#FFE5C07B" />
-
-    <!-- Stem of T -->
-    <path
-        android:pathData="M49,46 L59,46 L59,75 L49,75 Z"
-        android:fillColor="#706F6B" />
+    <!-- tillr wordmark, 56 units wide, centred inside the 66% safe zone -->
+    <group
+        android:translateX="26"
+        android:translateY="36.77"
+        android:scaleX="0.21538"
+        android:scaleY="0.21538">
+        <path android:pathData="M0,0 L100,0 L100,22 L0,22 Z" android:fillColor="#FFE5C07B" />
+        <path android:pathData="M40,46 L60,46 L60,160 L40,160 Z" android:fillColor="#FF706F6B" />
+        <path android:pathData="M80,46 L100,46 L100,160 L80,160 Z" android:fillColor="#FF706F6B" />
+        <path android:pathData="M120,0 L140,0 L140,160 L120,160 Z" android:fillColor="#FF706F6B" />
+        <path android:pathData="M160,0 L180,0 L180,160 L160,160 Z" android:fillColor="#FF706F6B" />
+        <path android:pathData="M200,46 L220,46 L220,160 L200,160 Z" android:fillColor="#FF706F6B" />
+        <path android:pathData="M200,46 L260,46 L260,68 L200,68 Z" android:fillColor="#FF706F6B" />
+    </group>
 </vector>
