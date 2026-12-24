@@ -8,12 +8,14 @@ cargo-dist-version = "0.33.1"
 # CI backends to support
 ci = "github"
 # The installers to generate for each app
-installers = ["shell", "npm"]
+installers = ["shell", "npm", "homebrew"]
 # Target platforms to build apps for (Rust target-triple syntax)
-targets = ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu"]
-# Publish the npm package (needs the NPM_TOKEN secret, see docs/RELEASING.md).
-# dist skips it for prerelease tags.
-publish-jobs = ["npm"]
+targets = ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu", "aarch64-apple-darwin", "x86_64-apple-darwin"]
+# Homebrew formula is pushed to this tap (needs the HOMEBREW_TAP_TOKEN secret).
+tap = "frr0/homebrew-tillr"
+# Publish the npm package and the Homebrew formula (need the NPM_TOKEN and
+# HOMEBREW_TAP_TOKEN secrets, see docs/RELEASING.md). dist skips both for prerelease tags.
+publish-jobs = ["npm", "homebrew"]
 # Custom job building the signed release APK
 global-artifacts-jobs = ["./build-apk"]
 # Extra steps run before `dist build` (Node toolchain for the daemon)
@@ -29,3 +31,9 @@ runner = "ubuntu-22.04"
 
 [dist.github-custom-runners.aarch64-unknown-linux-gnu]
 runner = "ubuntu-22.04-arm"
+
+[dist.github-custom-runners.aarch64-apple-darwin]
+runner = "macos-latest"
+
+[dist.github-custom-runners.x86_64-apple-darwin]
+runner = "macos-15-intel"
