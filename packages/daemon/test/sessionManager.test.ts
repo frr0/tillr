@@ -877,5 +877,51 @@ describe('SessionManager', () => {
       expect(seen[0]).toEqual({ type: 'subagents_updated', subagents: [] });
       sm.shutdownAll();
     });
+
+    it('keeps finished delegations across agent updates and prunes them on the next user turn', async () => {
+      const { sm, session, proc } = await setup();
+      sm.updateExternalSubagent(session.sessionId, 'del-1', {
+        id: 'del-1',
+        name: 'Fix tests',
+        kind: 'delegation',
+        engine: 'claude',
+        branch: 'helm/delegate-del-1',
+        status: 'running',
+        startedAt: '2026-01-01T00:00:00.000Z',
+      });
+      expect(sm.getRunningSubagentCounts().get('conv-1')).toBe(1);
+
+      sm.updateExternalSubagent(session.sessionId, 'del-1', {
+        id: 'del-1',
+        name: 'Fix tests',
+        kind: 'delegation',
+        engine: 'claude',
+        branch: 'helm/delegate-del-1',
+        status: 'done',
+        changedFiles: ['a.ts'],
+        summary: 'All green',
+        startedAt: '2026-01-01T00:00:00.000Z',
+        endedAt: '2026-01-01T00:01:00.000Z',
+      });
+      expect(sm.getRunningSubagentCounts().size).toBe(0);
+
+      // Process-owned updates preserve finished external delegations.
+      proc.emit({ type: 'subagents_updated', subagents: [agent('sub-run', 'running')] });
+      const again = await sm.createSession({ agent: 'claude', cwd: tmpDir, conversationId: 'conv-1' });
+      expect(again.subagents).toMatchObject([
+        { id: 'sub-run', status: 'running' },
+        { id: 'del-1', kind: 'delegation', engine: 'claude', status: 'done', changedFiles: ['a.ts'], summary: 'All green' },
+      ]);
+
+      // Next user turn prunes completed entries and preserves running ones.
+      const seen: StreamEventPayload[] = [];
+      sm.subscribe(session.sessionId, 999, (ev) => seen.push(ev.event));
+      sm.sendMessage(session.sessionId, 'next prompt');
+      expect(seen.find((e) => e.type === 'subagents_updated')).toMatchObject({
+        type: 'subagents_updated',
+        subagents: [{ id: 'sub-run', status: 'running' }],
+      });
+      sm.shutdownAll();
+    });
   });
 });

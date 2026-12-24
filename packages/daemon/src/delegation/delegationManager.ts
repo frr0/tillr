@@ -1,12 +1,19 @@
 import crypto from 'node:crypto';
 import path from 'node:path';
-import type { AgentType, ClaudePermissionMode, PermissionPolicy, StreamEventPayload, SubagentInfo } from '@tillr/shared';
+import type { ActivityToolSummary, AgentType, ClaudePermissionMode, PermissionPolicy, StreamEventPayload, SubagentInfo } from '@tillr/shared';
 import type { AgentAdapter, AgentProcess } from '../adapters/types.js';
 import {
   createSessionWorktree, defaultWorktreesRoot, delegationChangedFiles, delegationDiff, removeDelegationWorktree, worktreeHeadSha,
 } from '../checkpoints.js';
 import type { TillrMcpHost } from '../tillrMcp/host.js';
 import type { QuotaService } from '../quota.js';
+
+const MAX_DELEGATION_RECENT_TOOLS = 20;
+
+function summarizeTask(task: string): string {
+  const clean = task.replace(/\s+/g, ' ').trim();
+  return clean.length > 60 ? `${clean.slice(0, 57)}...` : clean;
+}
 
 export type DelegationAgent = 'claude' | 'codex' | 'agy';
 export type DelegationStatus = 'running' | 'done' | 'failed' | 'cancelled';
@@ -80,7 +87,7 @@ export class DelegationManager {
     this.maxFinishedRecords = options.maxFinishedRecords ?? 50;
   }
 
-  async delegate(parentSessionId: string, agent: DelegationAgent, task: string, signal: AbortSignal) {
+  async delegate(parentSessionId: string, agent: DelegationAgent, task: string, signal: AbortSignal, toolUseId?: string) {
     if (!task.trim()) throw new Error('Delegation task must not be empty');
     const cwd = this.options.getParentCwd(parentSessionId);
     if (!cwd) throw new Error('Parent session not found');
@@ -145,12 +152,32 @@ export class DelegationManager {
       };
       const record: DelegationRecord = { info, log: [], settled: false, releaseProcess };
       this.records.set(delegationId, record);
+      const taskName = summarizeTask(task);
+      let toolCount = 0;
+      const recentTools: ActivityToolSummary[] = [];
+      const buildSubagentInfo = (
+        overrides: Partial<SubagentInfo> & Pick<SubagentInfo, 'status'>,
+      ): SubagentInfo => ({
+        id: delegationId,
+        name: taskName,
+        kind: 'delegation',
+        engine: agent,
+        branch,
+        ...(toolUseId ? { toolUseId } : {}),
+        ...(toolCount > 0 ? { toolCount } : {}),
+        ...(recentTools.length > 0 ? { recentTools: recentTools.map((t) => ({ ...t })) } : {}),
+        startedAt: info.startedAt,
+        ...overrides,
+      });
+
       this.options.emit(parentSessionId, {
         type: 'delegation_started', delegationId, agent, task, branch, worktreePath: createdPath, startedAt: info.startedAt,
       });
-      this.options.updateSubagent(parentSessionId, delegationId, {
-        id: delegationId, name: `delegate ${agent}`, status: 'running', activity: 'Starting delegated task', startedAt: info.startedAt,
-      });
+      this.options.updateSubagent(
+        parentSessionId,
+        delegationId,
+        buildSubagentInfo({ status: 'running', activity: 'Starting delegated task' }),
+      );
 
       return await new Promise<{
         delegationId: string; status: 'done' | 'failed' | 'cancelled'; summary?: string; error?: string;
@@ -182,7 +209,17 @@ export class DelegationManager {
             type: 'delegation_finished', delegationId, status, ...(info.summary ? { summary: info.summary } : {}),
             ...(error ? { error } : {}), changedFiles: info.changedFiles, endedAt: info.endedAt,
           });
-          this.options.updateSubagent(parentSessionId, delegationId, null);
+          this.options.updateSubagent(
+            parentSessionId,
+            delegationId,
+            buildSubagentInfo({
+              status: status === 'done' ? 'done' : 'error',
+              changedFiles: [...info.changedFiles],
+              ...(info.summary ? { summary: info.summary } : {}),
+              ...(error ? { error } : {}),
+              endedAt: info.endedAt,
+            }),
+          );
           this.activeByParent.delete(parentSessionId);
           if (agent === 'agy') this.agyActive = false;
           const result: {
@@ -242,14 +279,32 @@ export class DelegationManager {
             return;
           }
           if (event.type === 'tool_use') {
+            const existing = recentTools.find((t) => t.id === event.id);
+            if (existing) {
+              existing.name = event.name;
+              existing.status = 'running';
+            } else {
+              toolCount++;
+              recentTools.push({ id: event.id, name: event.name, status: 'running' });
+              if (recentTools.length > MAX_DELEGATION_RECENT_TOOLS) {
+                recentTools.splice(0, recentTools.length - MAX_DELEGATION_RECENT_TOOLS);
+              }
+            }
             const activity = `Using ${event.name}`.slice(0, 120);
             const now = Date.now();
             if (now - lastProgressAt >= this.progressThrottleMs) {
               lastProgressAt = now;
               this.options.emit(parentSessionId, { type: 'delegation_progress', delegationId, activity });
-              this.options.updateSubagent(parentSessionId, delegationId, {
-                id: delegationId, name: `delegate ${agent}`, status: 'running', activity, startedAt: info.startedAt,
-              });
+              this.options.updateSubagent(
+                parentSessionId,
+                delegationId,
+                buildSubagentInfo({ status: 'running', activity }),
+              );
+            }
+          } else if (event.type === 'tool_result') {
+            const existing = recentTools.find((t) => t.id === event.id);
+            if (existing) {
+              existing.status = event.isError ? 'error' : 'done';
             }
           }
         });

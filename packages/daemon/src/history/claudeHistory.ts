@@ -385,6 +385,10 @@ export async function readClaudeConversation(
       const toolCalls: ToolCallBlock[] = [];
       const parts: MessagePart[] = [];
       const ctxTokens = claudeContextTokens(msg.usage);
+      const parentToolUseId =
+        typeof item.parent_tool_use_id === 'string' && item.parent_tool_use_id.trim()
+          ? item.parent_tool_use_id
+          : undefined;
 
       if (typeof content === 'string') {
         textParts.push(content);
@@ -410,6 +414,7 @@ export async function readClaudeConversation(
               name: String(block.name ?? 'tool'),
               input: block.input ?? {},
               status: 'done',
+              ...(parentToolUseId ? { parentToolUseId } : {}),
             };
             toolCalls.push(tc);
             toolMap.set(tcId, tc);

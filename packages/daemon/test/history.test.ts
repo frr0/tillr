@@ -300,6 +300,36 @@ describe('conversation history readers', () => {
     expect(await findClaudeResumeMessageId('conv-rewind', ['missing'], 0, claudeDir)).toBeNull();
   });
 
+  it('propagates parent_tool_use_id onto ToolCallBlock entries in claude history', async () => {
+    const file = path.join(claudeDir, '-home-user-projects-demo', 'claude-parent-tool.jsonl');
+    const lines = [
+      { type: 'user', message: { content: 'go' }, timestamp: '2026-01-01T00:00:00Z' },
+      {
+        type: 'assistant',
+        timestamp: '2026-01-01T00:00:01Z',
+        message: { content: [{ type: 'tool_use', id: 'main-1', name: 'Agent', input: { prompt: 'scan' } }] },
+      },
+      {
+        type: 'assistant',
+        parent_tool_use_id: 'main-1',
+        timestamp: '2026-01-01T00:00:02Z',
+        message: { content: [{ type: 'tool_use', id: 'child-1', name: 'Read', input: { file_path: 'a.ts' } }] },
+      },
+      {
+        type: 'user',
+        parent_tool_use_id: 'main-1',
+        timestamp: '2026-01-01T00:00:03Z',
+        message: { content: [{ type: 'tool_result', tool_use_id: 'child-1', content: 'ok' }] },
+      },
+    ];
+    await fs.writeFile(file, lines.map((l) => JSON.stringify(l)).join('\n') + '\n');
+    const msgs = await readClaudeConversation('claude-parent-tool', claudeDir);
+    const mainTool = msgs[1].toolCalls?.[0];
+    const childTool = msgs[2].toolCalls?.[0];
+    expect(mainTool).not.toHaveProperty('parentToolUseId');
+    expect(childTool).toMatchObject({ id: 'child-1', parentToolUseId: 'main-1', output: 'ok', status: 'done' });
+  });
+
   it('infers the General folder for agy chats that mention it more than any project', async () => {
     const general = path.join(tmpDir, 'General');
     const logs = path.join(brainDir, 'agy-general', '.system_generated', 'logs');

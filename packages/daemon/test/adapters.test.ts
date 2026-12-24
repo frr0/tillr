@@ -412,6 +412,7 @@ readline.createInterface({ input: process.stdin }).on('line', async () => {
       event: { type: 'content_block_delta', delta: { type: 'text_delta', text } },
     });
     const { events, text } = await playClaude('fake-claude-interleaved.mjs', [
+      [0, { type: 'system', subtype: 'task_started', task_id: 'a1', task_type: 'local_agent', description: 'Helper', tool_use_id: 'toolu_agent' }],
       [0, delta('Hel')],
       [0, delta('hidden', 'toolu_agent')],
       [
@@ -419,15 +420,47 @@ readline.createInterface({ input: process.stdin }).on('line', async () => {
         {
           type: 'assistant',
           parent_tool_use_id: 'toolu_agent',
-          message: { content: [{ type: 'tool_use', id: 'sub', name: 'Bash', input: {} }] },
+          message: { content: [{ type: 'tool_use', id: 'sub', name: 'Bash', input: { command: 'echo hi' } }] },
+        },
+      ],
+      [
+        0,
+        {
+          type: 'user',
+          parent_tool_use_id: 'toolu_agent',
+          message: { content: [{ type: 'tool_result', tool_use_id: 'sub', content: 'hi', is_error: false }] },
         },
       ],
       [0, delta('lo')],
       [0, say('Hello')],
+      [0, { type: 'assistant', parent_tool_use_id: null, message: { content: [{ type: 'tool_use', id: 'main-t', name: 'Read', input: {} }] } }],
+      [0, { type: 'system', subtype: 'task_notification', task_id: 'a1', status: 'completed' }],
       [0, result],
     ]);
     expect(text).toBe('Hello');
-    expect(events.some((e) => e.type === 'tool_use' && e.id === 'sub')).toBe(true);
+    expect(events.find((e) => e.type === 'tool_use' && e.id === 'sub')).toMatchObject({
+      type: 'tool_use',
+      id: 'sub',
+      parentToolUseId: 'toolu_agent',
+    });
+    expect(events.find((e) => e.type === 'tool_result' && e.id === 'sub')).toMatchObject({
+      type: 'tool_result',
+      id: 'sub',
+      parentToolUseId: 'toolu_agent',
+      isError: false,
+    });
+    expect(events.find((e) => e.type === 'tool_use' && e.id === 'main-t')).not.toHaveProperty('parentToolUseId');
+    const nonEmptySubs = events.flatMap((e) =>
+      e.type === 'subagents_updated' && e.subagents.length > 0 ? [e.subagents] : [],
+    );
+    expect(nonEmptySubs.at(-1)?.[0]).toMatchObject({
+      id: 'a1',
+      kind: 'subagent',
+      status: 'done',
+      toolUseId: 'toolu_agent',
+      toolCount: 1,
+      recentTools: [{ id: 'sub', name: 'Bash', summary: 'echo hi', status: 'done' }],
+    });
   });
 
   it('reports background subagents and clears them when the process exits', async () => {
@@ -445,19 +478,22 @@ readline.createInterface({ input: process.stdin }).on('line', async () => {
       true,
     );
     const lists = events.flatMap((e) => (e.type === 'subagents_updated' ? [e.subagents] : []));
-    expect(lists[0]).toMatchObject([{ id: 'a1', name: 'Scan repo', status: 'running' }]);
+    expect(lists[0]).toMatchObject([{ id: 'a1', name: 'Scan repo', status: 'running', kind: 'subagent' }]);
+    expect(lists.some((l) => l.some((a) => a.id === 'sh' && a.kind === 'background'))).toBe(true);
     expect(lists.at(-1)).toEqual([]);
     expect(events.filter((e) => e.type === 'session_started')).toHaveLength(0);
   });
 
   it('does not wait for background shells', async () => {
-    const { text } = await playClaude('fake-claude-shell.mjs', [
+    const { text, events } = await playClaude('fake-claude-shell.mjs', [
       [0, tasks('local_bash')],
       [0, say('Server up.')],
       [0, result],
       [300, say('late')],
     ]);
     expect(text).toBe('Server up.');
+    const lists = events.flatMap((e) => (e.type === 'subagents_updated' ? [e.subagents] : []));
+    expect(lists[0]).toMatchObject([{ id: 't0', kind: 'background', status: 'running' }]);
   });
 
   it('completes a held turn when Claude does not resume or exits', async () => {

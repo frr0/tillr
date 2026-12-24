@@ -393,7 +393,11 @@ export function spawnStreamJsonProcess(
 
     // Subagent messages carry parent_tool_use_id. Only their tool calls are shown: their text is
     // addressed to the main agent, and must not touch the text state of the main thread.
-    const fromSubagent = Boolean(obj.parent_tool_use_id);
+    const parentToolUseId =
+      typeof obj.parent_tool_use_id === 'string' && obj.parent_tool_use_id.trim()
+        ? obj.parent_tool_use_id
+        : undefined;
+    const fromSubagent = Boolean(parentToolUseId);
 
     if (type === 'stream_event' && fromSubagent) return;
 
@@ -452,8 +456,19 @@ export function spawnStreamJsonProcess(
             if (!fromSubagent && emittedThinkingInTurn) thinkingBlockBoundary = true;
             const name = String(block.name ?? 'tool');
             const id = String(block.id ?? `tool-${Date.now()}`);
-            emit({ type: 'tool_use', id, name, input: block.input ?? {} });
-            syncQuestionOptions(name, block.input);
+            const input = block.input ?? {};
+            emit({
+              type: 'tool_use',
+              id,
+              name,
+              input,
+              ...(parentToolUseId ? { parentToolUseId } : {}),
+            });
+            if (parentToolUseId) {
+              subagents.recordChildToolUse(parentToolUseId, { id, name, input });
+            } else {
+              syncQuestionOptions(name, block.input);
+            }
           }
         }
       }
@@ -470,12 +485,17 @@ export function spawnStreamJsonProcess(
       if (Array.isArray(msg.content)) {
         for (const block of msg.content as Record<string, unknown>[]) {
           if (block.type === 'tool_result' && typeof block.tool_use_id === 'string') {
+            const isError = Boolean(block.is_error);
             emit({
               type: 'tool_result',
               id: block.tool_use_id,
               output: stringifyContent(block.content),
-              isError: Boolean(block.is_error),
+              isError,
+              ...(parentToolUseId ? { parentToolUseId } : {}),
             });
+            if (parentToolUseId) {
+              subagents.recordChildToolResult(parentToolUseId, block.tool_use_id, isError);
+            }
           }
         }
       }
