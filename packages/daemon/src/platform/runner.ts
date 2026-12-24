@@ -10,7 +10,7 @@ export const defaultRunner: CommandRunner = (cmd, args) =>
   });
 
 export const defaultSpawnDetached: DetachedSpawner = (cmd, args) => {
-  const child = spawn(cmd, args, { detached: true, stdio: 'ignore' });
+  const child = spawn(cmd, args, { detached: true, stdio: 'ignore', windowsHide: true });
   child.on('error', () => {});
   child.unref();
 };

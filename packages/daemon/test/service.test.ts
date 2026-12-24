@@ -117,7 +117,8 @@ describe('linux service manager', () => {
 
 describe('getServiceManager', () => {
   it('rejects unsupported platforms', () => {
-    expect(() => getServiceManager('win32')).toThrow(/not supported yet/);
+    expect(() => getServiceManager('freebsd')).toThrow(/not supported yet/);
+    expect(getServiceManager('win32').serviceName()).toBe('tillr-daemon');
   });
 });
 
