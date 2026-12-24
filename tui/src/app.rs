@@ -1746,9 +1746,8 @@ impl App {
 
     /// True once the overlay has been visible long enough to accept answer-producing keys.
     fn question_armed(&self) -> bool {
-        self.question_shown_at.is_none_or(|t| {
-            t.elapsed() >= std::time::Duration::from_millis(QUESTION_ARM_MS)
-        })
+        self.question_shown_at
+            .is_none_or(|t| t.elapsed() >= std::time::Duration::from_millis(QUESTION_ARM_MS))
     }
 
     /// Sends `answer` for the front pending question and advances to the next queued one.
@@ -10446,7 +10445,10 @@ mod tests {
             let mut app = app_with_question(&["a", "b"]);
             app.question_shown_at = Some(std::time::Instant::now());
             app.handle_key(key(key_code));
-            assert!(app.current_question().is_some(), "{key_code:?} answered early");
+            assert!(
+                app.current_question().is_some(),
+                "{key_code:?} answered early"
+            );
             assert!(matches!(app.modal, Some(Modal::Question(_))));
             // Navigation still works while unarmed.
             app.handle_key(key(KeyCode::Char('j')));
@@ -10456,7 +10458,10 @@ mod tests {
             }
             arm_question(&mut app);
             app.handle_key(key(key_code));
-            assert!(app.current_question().is_none(), "{key_code:?} ignored once armed");
+            assert!(
+                app.current_question().is_none(),
+                "{key_code:?} ignored once armed"
+            );
         }
     }
 
@@ -10465,7 +10470,15 @@ mod tests {
         let mut app = mk_app();
         app.start_default_draft();
         app.active_session.as_mut().unwrap().session_id = "s1".into();
-        app.on_user_question("s1", "r1".into(), "?".into(), vec!["a".into()], true, None, None);
+        app.on_user_question(
+            "s1",
+            "r1".into(),
+            "?".into(),
+            vec!["a".into()],
+            true,
+            None,
+            None,
+        );
         app.handle_key(key(KeyCode::Char(' ')));
         app.handle_key(key(KeyCode::Char('1')));
         match &app.modal {
