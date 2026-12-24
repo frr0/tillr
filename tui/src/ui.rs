@@ -1479,7 +1479,14 @@ fn compute_composer_cursor_pos(app: &App, area: Rect, scroll_y: usize) -> (u16, 
 }
 
 fn draw_new_chat_modal(frame: &mut Frame, app: &App, m: &crate::app::NewChatModal) -> Rect {
-    let area = centered_rect(60, 65, frame.area());
+    let mut area = centered_rect(60, 65, frame.area());
+    // The agent row needs 56 columns; keep the modal wide enough on narrow terminals.
+    let full = frame.area();
+    let min_w = 60.min(full.width);
+    if area.width < min_w {
+        area.width = min_w;
+        area.x = full.x + (full.width - min_w) / 2;
+    }
     frame.render_widget(Clear, area);
 
     let title = if m.searching {

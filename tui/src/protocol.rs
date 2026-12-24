@@ -22,6 +22,18 @@ impl AgentType {
         AgentType::Copilot,
     ];
 
+    /// Next agent in picker order, wrapping around.
+    pub fn next(self) -> AgentType {
+        let i = Self::ALL.iter().position(|a| *a == self).unwrap_or(0);
+        Self::ALL[(i + 1) % Self::ALL.len()]
+    }
+
+    /// Previous agent in picker order, wrapping around.
+    pub fn prev(self) -> AgentType {
+        let i = Self::ALL.iter().position(|a| *a == self).unwrap_or(0);
+        Self::ALL[(i + Self::ALL.len() - 1) % Self::ALL.len()]
+    }
+
     /// Parses an agent name (case-insensitive).
     pub fn parse(s: &str) -> Option<AgentType> {
         let s = s.trim().to_lowercase();

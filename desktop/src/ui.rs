@@ -7067,23 +7067,9 @@ fn draw_modals(app: &mut TillrApp, ctx: &egui::Context) {
                                         }
                                         if i.key_pressed(Key::Tab) {
                                             m.agent = if i.modifiers.shift {
-                                                match m.agent {
-                                                    AgentType::Agy => AgentType::Native,
-                                                    AgentType::Claude => AgentType::Agy,
-                                                    AgentType::Opencode => AgentType::Claude,
-                                                    AgentType::Codex => AgentType::Opencode,
-                                                    AgentType::Native => AgentType::Copilot,
-                                                    AgentType::Copilot => AgentType::Codex,
-                                                }
+                                                m.agent.prev()
                                             } else {
-                                                match m.agent {
-                                                    AgentType::Agy => AgentType::Claude,
-                                                    AgentType::Claude => AgentType::Opencode,
-                                                    AgentType::Opencode => AgentType::Codex,
-                                                    AgentType::Codex => AgentType::Copilot,
-                                                    AgentType::Copilot => AgentType::Native,
-                                                    AgentType::Native => AgentType::Agy,
-                                                }
+                                                m.agent.next()
                                             };
                                         }
                                         if (i.key_pressed(Key::ArrowDown)
@@ -7114,26 +7100,12 @@ fn draw_modals(app: &mut TillrApp, ctx: &egui::Context) {
                                         if !search_focused
                                             && i.key_pressed(Key::L)
                                         {
-                                            m.agent = match m.agent {
-                                                AgentType::Agy => AgentType::Claude,
-                                                AgentType::Claude => AgentType::Opencode,
-                                                AgentType::Opencode => AgentType::Codex,
-                                                AgentType::Codex => AgentType::Copilot,
-                                                AgentType::Copilot => AgentType::Native,
-                                                AgentType::Native => AgentType::Agy,
-                                            };
+                                            m.agent = m.agent.next();
                                         }
                                         if !search_focused
                                             && i.key_pressed(Key::H)
                                         {
-                                            m.agent = match m.agent {
-                                                AgentType::Agy => AgentType::Native,
-                                                AgentType::Claude => AgentType::Agy,
-                                                AgentType::Opencode => AgentType::Claude,
-                                                AgentType::Codex => AgentType::Opencode,
-                                                AgentType::Native => AgentType::Copilot,
-                                                AgentType::Copilot => AgentType::Codex,
-                                            };
+                                            m.agent = m.agent.prev();
                                         }
                                         if i.key_pressed(Key::Enter)
                                             && let Some(p) =

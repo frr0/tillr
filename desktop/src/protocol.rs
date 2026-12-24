@@ -25,6 +25,18 @@ pub const AGENT_ORDER: [AgentType; 6] = [
 ];
 
 impl AgentType {
+    /// Next agent in picker order, wrapping around.
+    pub fn next(self) -> AgentType {
+        let i = AGENT_ORDER.iter().position(|a| *a == self).unwrap_or(0);
+        AGENT_ORDER[(i + 1) % AGENT_ORDER.len()]
+    }
+
+    /// Previous agent in picker order, wrapping around.
+    pub fn prev(self) -> AgentType {
+        let i = AGENT_ORDER.iter().position(|a| *a == self).unwrap_or(0);
+        AGENT_ORDER[(i + AGENT_ORDER.len() - 1) % AGENT_ORDER.len()]
+    }
+
     pub fn as_str(&self) -> &'static str {
         match self {
             AgentType::Agy => "agy",
@@ -1606,6 +1618,15 @@ mod tests {
                 AgentType::Native
             ]
         );
+    }
+
+    #[test]
+    fn agent_next_prev_follow_order_and_wrap() {
+        assert_eq!(AgentType::Codex.next(), AgentType::Copilot);
+        assert_eq!(AgentType::Copilot.next(), AgentType::Native);
+        assert_eq!(AgentType::Native.next(), AgentType::Agy);
+        assert_eq!(AgentType::Agy.prev(), AgentType::Native);
+        assert_eq!(AgentType::Copilot.prev(), AgentType::Codex);
     }
 
     #[test]
