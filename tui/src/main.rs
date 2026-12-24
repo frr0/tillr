@@ -38,7 +38,7 @@ use crossterm::terminal::{
 use futures_util::StreamExt;
 use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
-use std::io;
+use std::io::{self, Write};
 use std::time::Duration;
 use tokio::sync::mpsc;
 
@@ -104,6 +104,11 @@ async fn main() -> Result<()> {
             stdout,
             PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES)
         )?;
+    } else {
+        // tmux and xterm ignore the kitty protocol but honour modifyOtherKeys; with tmux's
+        // `extended-keys` on, Shift+Enter then arrives as CSI 13;2u instead of a bare CR.
+        stdout.write_all(MODIFY_OTHER_KEYS_ON)?;
+        stdout.flush()?;
     }
     let backend = CrosstermBackend::new(stdout);
     let mut terminal = Terminal::new(backend)?;
@@ -123,6 +128,8 @@ async fn main() -> Result<()> {
     disable_raw_mode()?;
     if keyboard_enhanced {
         execute!(terminal.backend_mut(), PopKeyboardEnhancementFlags)?;
+    } else {
+        terminal.backend_mut().write_all(MODIFY_OTHER_KEYS_OFF)?;
     }
     execute!(
         terminal.backend_mut(),
@@ -136,6 +143,10 @@ async fn main() -> Result<()> {
 
     res
 }
+
+/// XTMODKEYS: modifyOtherKeys level 1 (only keys that are otherwise ambiguous), and its reset.
+const MODIFY_OTHER_KEYS_ON: &[u8] = b"\x1b[>4;1m";
+const MODIFY_OTHER_KEYS_OFF: &[u8] = b"\x1b[>4m";
 
 fn create_anim_interval() -> tokio::time::Interval {
     let mut anim_tick = tokio::time::interval(Duration::from_millis(80));
