@@ -35,7 +35,7 @@ import {
   isToolTrackedInPanel,
 } from '../components/MessageBubble';
 import { Composer, type ComposerDraft, type QueuedComposerMessage } from '../components/Composer';
-import { filterSlashCommands, type TillrAction, type SlashEntry } from '../slashCommands';
+import { filterSlashCommands, TILLR_COMMANDS, type TillrAction, type SlashEntry } from '../slashCommands';
 import { ChatSettingsBar } from '../components/ChatSettingsBar';
 import { ChatQuotaSummary, QuotaDetailsSheet, hasChatQuota } from '../components/QuotaStrip';
 import { BottomSheet } from '../components/BottomSheet';
@@ -315,6 +315,8 @@ export function ChatScreen({
   const [copiedChat, setCopiedChat] = useState(false);
   const [showMenu, setShowMenu] = useState(false);
   const [showUsage, setShowUsage] = useState(false);
+  const [showHelp, setShowHelp] = useState(false);
+  const [showQueue, setShowQueue] = useState(false);
   const [running, setRunning] = useState(false);
   const runningRef = useRef(false);
   const [subagents, setSubagents] = useState<SubagentInfo[]>(initialSubagents ?? []);
@@ -1217,6 +1219,8 @@ export function ChatScreen({
   const availableSlash: TillrAction[] = [
     // Settings are locked while a turn runs, like the model chip.
     ...(running ? [] : (['model', 'options', 'extensions'] as const)),
+    'help',
+    'queue',
     'new',
     'new-in',
     'chats',
@@ -1235,7 +1239,10 @@ export function ChatScreen({
       handleSelectCommand(entry.command, entry.mode);
       return;
     }
-    const actions: Partial<Record<TillrAction, () => void>> = {
+    const actions: Record<TillrAction, () => void> = {
+      sub: () => openHandoff(),
+      help: () => setShowHelp(true),
+      queue: () => setShowQueue(true),
       model: () => requestSheet('models'),
       options: () => requestSheet('options'),
       extensions: () => requestSheet('options'),
@@ -1252,7 +1259,7 @@ export function ChatScreen({
       resume: () => void handleResume(),
       rewind: () => lastCheckpoint && setRewindTarget(lastCheckpoint),
     };
-    actions[entry.action]?.();
+    actions[entry.action]();
   };
 
   const handleSelectCommand = (command: string, mode: 'send' | 'insert') => {
@@ -1649,6 +1656,59 @@ export function ChatScreen({
           />
         }
       />
+
+      <BottomSheet open={showHelp} onClose={() => setShowHelp(false)} title="Slash commands">
+        <div className="-mx-5 -my-4 divide-y divide-white/[0.04]">
+          {TILLR_COMMANDS.map((c) => (
+            <div key={c.name} className="px-5 py-2.5">
+              <div className="text-sm text-zinc-100">/{c.name}</div>
+              <div className="text-xs text-zinc-500">{c.description}</div>
+            </div>
+          ))}
+        </div>
+      </BottomSheet>
+
+      <BottomSheet
+        open={showQueue}
+        onClose={() => setShowQueue(false)}
+        title="Queued messages"
+        footer={
+          queuedMessages.length > 0 ? (
+            <button
+              type="button"
+              onClick={() => {
+                setShowQueue(false);
+                void handleInterruptSend();
+              }}
+              className="w-full rounded-full bg-zinc-200/15 border border-white/[0.2] py-2 text-sm font-semibold text-zinc-200"
+            >
+              Send now
+            </button>
+          ) : undefined
+        }
+      >
+        {queuedMessages.length === 0 ? (
+          <div className="text-sm text-zinc-500">No queued messages.</div>
+        ) : (
+          <div className="space-y-2">
+            {queuedMessages.map((q, idx) => (
+              <div key={q.id} className="flex items-center justify-between gap-2 text-sm text-zinc-300">
+                <span className="truncate">
+                  {idx + 1}. {q.text || `[${q.images?.length ?? 0} image(s)]`}
+                </span>
+                <button
+                  type="button"
+                  aria-label="Remove queued message"
+                  onClick={() => void handleRemoveQueued(q.id)}
+                  className="text-xs text-zinc-500 hover:text-red-400 shrink-0"
+                >
+                  Remove
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+      </BottomSheet>
 
       <BottomSheet open={showMenu} onClose={() => setShowMenu(false)} title="Chat options">
         <div className="-mx-5 -my-4 divide-y divide-white/[0.04]">

@@ -5381,6 +5381,13 @@ fn run_tillr_command(app: &mut TillrApp, cmd: crate::slash::TillrCommand) {
             app.open_right_sidebar();
             app.close_settings_section();
         }
+        C::Queue => {
+            // Queued messages are always listed (and removable) right above the composer.
+            app.status_text = match app.queued_messages.len() {
+                0 => "No queued messages".to_string(),
+                n => format!("{n} queued message(s) are listed above the composer"),
+            };
+        }
         C::Resume => app.resume_interrupted(),
         C::Rewind => match app.rewind.checkpoints.last().map(|c| c.seq) {
             Some(seq) if app.can_rewind() => app.open_rewind_modal(seq),

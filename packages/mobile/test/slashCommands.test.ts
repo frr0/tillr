@@ -1,10 +1,15 @@
 import { describe, it, expect } from 'vitest';
-import { QUICK_COMMANDS, filterSlashCommands, slashQuery, type TillrAction } from '../src/slashCommands';
+import registry from '../../shared/src/commands.json';
+import {
+  QUICK_COMMANDS,
+  TILLR_ACTIONS,
+  TILLR_COMMANDS,
+  filterSlashCommands,
+  slashQuery,
+  type TillrAction,
+} from '../src/slashCommands';
 
-const ALL: TillrAction[] = [
-  'model', 'sub', 'handoff', 'handoff-note', 'copy', 'chats', 'options', 'extensions', 'new', 'new-in',
-  'cancel', 'system', 'quota', 'settings', 'resume', 'rewind',
-];
+const ALL: TillrAction[] = TILLR_COMMANDS.map((c) => c.name);
 
 describe('slashQuery', () => {
   it('returns the text after / only for a bare slash token', () => {
@@ -51,5 +56,13 @@ describe('filterSlashCommands', () => {
     for (const agent of ['opencode', 'codex', 'native'] as const) {
       expect(filterSlashCommands(agent, '', ALL).every((e) => e.kind === 'helm')).toBe(true);
     }
+  });
+});
+
+describe('shared command registry parity', () => {
+  it('mobile handles exactly the registry commands exposed to mobile', () => {
+    const names = registry.filter((c) => c.clients.includes('mobile')).map((c) => c.name);
+    expect([...TILLR_ACTIONS].sort()).toEqual([...names].sort());
+    expect(ALL).toEqual(names);
   });
 });

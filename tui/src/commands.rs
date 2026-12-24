@@ -27,67 +27,63 @@ pub enum TillrCommand {
     Rewind,
 }
 
-pub const TILLR_COMMANDS: [(&str, &str, TillrCommand); 19] = [
-    ("model", "Change model", TillrCommand::Model),
-    (
-        "sub",
-        "Change subscription or hand off chat",
-        TillrCommand::Sub,
-    ),
-    (
-        "handoff",
-        "Switch subscription, carrying context over",
-        TillrCommand::Handoff,
-    ),
-    (
-        "handoff-note",
-        "New chat with a handoff note",
-        TillrCommand::HandoffNew,
-    ),
-    ("copy", "Copy chat, reply or code block", TillrCommand::Copy),
-    ("chats", "Switch chat", TillrCommand::Chats),
-    (
-        "options",
-        "Effort, MCP, skills and presets",
-        TillrCommand::Options,
-    ),
-    (
-        "extensions",
-        "Enable MCP servers and plugins",
-        TillrCommand::Extensions,
-    ),
-    ("new", "Start a new chat", TillrCommand::New),
-    (
-        "new-in",
-        "Start a new chat in another folder",
-        TillrCommand::NewIn,
-    ),
-    ("help", "Show keybindings and commands", TillrCommand::Help),
-    ("cancel", "Stop the running turn", TillrCommand::Cancel),
-    ("quit", "Quit lazytillr", TillrCommand::Quit),
-    ("system", "System and energy details", TillrCommand::System),
-    (
-        "quota",
-        "Subscription quota (5h / weekly)",
-        TillrCommand::Quota,
-    ),
-    (
-        "settings",
-        "System, connection, notifications, provider keys",
-        TillrCommand::Settings,
-    ),
-    ("queue", "Manage queued messages", TillrCommand::Queue),
-    (
-        "resume",
-        "Continue an interrupted turn",
-        TillrCommand::Resume,
-    ),
-    (
-        "rewind",
-        "Rewind files (and chat) to an earlier turn",
-        TillrCommand::Rewind,
-    ),
+/// Shared registry (`packages/shared/src/commands.json`): name, description and the clients
+/// exposing each command. Handlers stay local to this client.
+const REGISTRY_JSON: &str = include_str!("../../packages/shared/src/commands.json");
+
+#[derive(serde::Deserialize)]
+struct RegistryEntry {
+    name: String,
+    description: String,
+    clients: Vec<String>,
+}
+
+/// Local handler of every command this client implements.
+const HANDLERS: [(&str, TillrCommand); 19] = [
+    ("model", TillrCommand::Model),
+    ("sub", TillrCommand::Sub),
+    ("handoff", TillrCommand::Handoff),
+    ("handoff-note", TillrCommand::HandoffNew),
+    ("copy", TillrCommand::Copy),
+    ("chats", TillrCommand::Chats),
+    ("options", TillrCommand::Options),
+    ("extensions", TillrCommand::Extensions),
+    ("new", TillrCommand::New),
+    ("new-in", TillrCommand::NewIn),
+    ("help", TillrCommand::Help),
+    ("cancel", TillrCommand::Cancel),
+    ("quit", TillrCommand::Quit),
+    ("system", TillrCommand::System),
+    ("quota", TillrCommand::Quota),
+    ("settings", TillrCommand::Settings),
+    ("queue", TillrCommand::Queue),
+    ("resume", TillrCommand::Resume),
+    ("rewind", TillrCommand::Rewind),
 ];
+
+/// Tillr commands exposed to this client, in registry order.
+pub fn tillr_commands() -> &'static [(&'static str, &'static str, TillrCommand)] {
+    static CELL: std::sync::OnceLock<Vec<(&'static str, &'static str, TillrCommand)>> =
+        std::sync::OnceLock::new();
+    CELL.get_or_init(|| {
+        let entries: Vec<RegistryEntry> =
+            serde_json::from_str(REGISTRY_JSON).expect("valid shared command registry");
+        entries
+            .into_iter()
+            .filter(|e| e.clients.iter().any(|c| c == "tui"))
+            .map(|e| {
+                let cmd = HANDLERS
+                    .iter()
+                    .find(|(n, _)| *n == e.name)
+                    .map(|(_, c)| *c)
+                    .unwrap_or_else(|| panic!("no handler for /{}", e.name));
+                let name: &'static str = Box::leak(e.name.into_boxed_str());
+                let desc: &'static str = Box::leak(e.description.into_boxed_str());
+                (name, desc, cmd)
+            })
+            .collect()
+    })
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AgentCommandMode {
@@ -280,7 +276,7 @@ fn rank_sorted(mut v: Vec<(u8, CommandEntry)>) -> Vec<CommandEntry> {
 pub fn filter_commands(agent: Option<AgentType>, query: &str) -> Vec<CommandGroup> {
     let mut groups = Vec::new();
     let tillr = rank_sorted(
-        TILLR_COMMANDS
+        tillr_commands()
             .iter()
             .filter_map(|(name, desc, cmd)| {
                 match_rank(name, query).map(|r| {
@@ -306,7 +302,7 @@ pub fn filter_commands(agent: Option<AgentType>, query: &str) -> Vec<CommandGrou
         let entries = rank_sorted(
             agent_commands(agent)
                 .iter()
-                .filter(|c| !TILLR_COMMANDS.iter().any(|(n, _, _)| *n == c.id))
+                .filter(|c| !tillr_commands().iter().any(|(n, _, _)| *n == c.id))
                 .filter_map(|c| {
                     match_rank(c.id, query).map(|r| {
                         (
@@ -354,7 +350,7 @@ pub fn parse_submission(text: &str) -> Parsed {
         return Parsed::Passthrough;
     };
     let name = rest.split_whitespace().next().unwrap_or("");
-    TILLR_COMMANDS
+    tillr_commands()
         .iter()
         .find(|(n, _, _)| n.eq_ignore_ascii_case(name))
         .map(|(_, _, c)| Parsed::Tillr(*c))
@@ -371,7 +367,7 @@ mod tests {
         assert_eq!(g.len(), 2);
         assert_eq!(g[0].title, "TILLR");
         assert_eq!(g[1].title, "CLAUDE");
-        assert_eq!(g[0].entries.len(), TILLR_COMMANDS.len());
+        assert_eq!(g[0].entries.len(), tillr_commands().len());
         assert_eq!(g[1].entries.len(), 12);
     }
 
@@ -419,7 +415,7 @@ mod tests {
             let agent_group = &g[1];
             for e in &agent_group.entries {
                 assert!(
-                    !TILLR_COMMANDS
+                    !tillr_commands()
                         .iter()
                         .any(|(n, _, _)| format!("/{n}") == e.label)
                 );
@@ -491,5 +487,22 @@ mod tests {
         assert_eq!(parse_submission("/"), Parsed::Passthrough);
         assert_eq!(parse_submission("hello /model"), Parsed::Passthrough);
         assert_eq!(parse_submission("/models"), Parsed::Passthrough);
+    }
+
+    #[test]
+    fn registry_and_handlers_are_in_parity() {
+        let reg: Vec<RegistryEntry> = serde_json::from_str(REGISTRY_JSON).unwrap();
+        let names: Vec<&str> = reg
+            .iter()
+            .filter(|e| e.clients.iter().any(|c| c == "tui"))
+            .map(|e| e.name.as_str())
+            .collect();
+        // Every registry command has a handler (tillr_commands() panics otherwise)...
+        assert_eq!(tillr_commands().len(), names.len());
+        // ...and no handler exists outside the registry.
+        for (n, _) in HANDLERS {
+            assert!(names.contains(&n), "handler /{n} missing from registry");
+        }
+        assert_eq!(HANDLERS.len(), names.len());
     }
 }
