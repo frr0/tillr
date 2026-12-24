@@ -6,6 +6,7 @@ use crate::clipboard::{
 use crate::commands::{
     self, AgentCommandMode, CommandEntry, CommandGroup, EntryAction, Parsed, TillrCommand,
 };
+use crate::extensions;
 use crate::popup::{ItemKind, Popup, PopupItem, PopupOutcome};
 use crate::protocol::*;
 use crate::settings::{self, InputKind, InputModal, InputOutcome, InputSubmit, SettingsData};
@@ -249,7 +250,6 @@ pub enum PopupKind {
     /// Daemon-side handoff ("New chat with handoff").
     HandoffNew,
     Options,
-    Extensions,
     Quota,
     Settings,
     Queue,
@@ -370,6 +370,7 @@ pub enum SettingsMutation {
     Energy(Box<SystemMetricsResponse>),
     Keys(ProviderKeysResponse),
     Handoff(HandoffConfigResponse),
+    Mcp(ManagedMcpConfig),
 }
 
 /// Which queue operation a `QueueSynced` result belongs to (drives the status banner).
@@ -474,11 +475,12 @@ pub enum AppAction {
         models: Option<Result<ModelsResponse, String>>,
         extensions: Result<ExtensionsResponse, String>,
     },
-    ExtensionsLoaded {
-        /// Open the popup (`/extensions`) instead of refreshing an open one.
-        open: bool,
-        result: Result<ExtensionsResponse, String>,
+    /// Settings › Extensions catalog of one engine (also sent after a toggle).
+    ExtCatalogLoaded {
+        agent: AgentType,
+        result: Result<ExtensionsCatalog, String>,
     },
+    McpConfigLoaded(Result<ManagedMcpConfig, String>),
     NotificationEvent(NotificationStreamEvent),
     CheckpointsLoaded {
         session_id: String,
@@ -594,6 +596,10 @@ pub struct App {
     /// New session of a handoff this client did not wait for (offered via Alt+o).
     pub handoff_continued: Option<HandoffTarget>,
     pub handoff_config: Option<HandoffConfigResponse>,
+    /// Engine shown in Settings › Extensions, its catalog and the tillr-managed MCP servers.
+    pub ext_agent: AgentType,
+    pub ext_catalog: Option<ExtensionsCatalog>,
+    pub mcp_config: Option<ManagedMcpConfig>,
     pub remote_access: Option<RemoteAccessStatus>,
     /// Launch parameters used to restart the local daemon after remote access is turned off.
     pub autostart: Option<crate::remote::AutostartParams>,
@@ -694,6 +700,9 @@ impl App {
             handoff_busy: false,
             handoff_continued: None,
             handoff_config: None,
+            ext_agent: AgentType::Claude,
+            ext_catalog: None,
+            mcp_config: None,
             remote_access: None,
             autostart: None,
             remote_phase: crate::remote::Phase::Idle,
@@ -2380,7 +2389,7 @@ impl App {
             TillrCommand::Copy => self.open_copy_popup(),
             TillrCommand::Chats => self.open_chats_popup(),
             TillrCommand::Options => self.open_options_popup(),
-            TillrCommand::Extensions => self.open_extensions_popup(),
+            TillrCommand::Extensions => self.open_extensions_settings(),
             TillrCommand::New => self.start_default_draft(),
             TillrCommand::NewIn => self.open_new_chat_modal(),
             TillrCommand::Help => self.modal = Some(Modal::Help),
@@ -2540,20 +2549,6 @@ impl App {
         }
     }
 
-    fn refresh_extensions_popup(&mut self) {
-        let Some(ext) = &self.extensions_cache else {
-            return;
-        };
-        let mut popup = build_extensions_popup(ext);
-        if let Some(Modal::Popup(st)) = &mut self.modal
-            && st.kind == PopupKind::Extensions
-        {
-            let (path, sel) = st.popup.position();
-            popup.restore(path, sel);
-            st.popup = popup;
-        }
-    }
-
     fn run_options_action(&mut self, id: &str, on: bool) {
         if id == "permissions" {
             self.status_banner = "Permission mode is set at chat creation".to_string();
@@ -2615,32 +2610,48 @@ impl App {
         });
     }
 
-    /// `/extensions`: global agent config, so it is not locked while a turn runs.
-    pub fn open_extensions_popup(&mut self) {
-        let Some(ref session) = self.active_session else {
-            self.status_banner = "Open or create a session first".to_string();
-            return;
-        };
-        let agent = session.agent;
-        self.status_banner = "Loading extensions...".to_string();
+    /// `/extensions`: Settings opened on its Extensions entry (global config, never locked).
+    pub fn open_extensions_settings(&mut self) {
+        self.open_settings_popup();
+        if let Some(Modal::Popup(st)) = &mut self.modal {
+            st.popup.restore(vec![0], 0);
+        }
+    }
+
+    fn fetch_extensions_data(&self) {
+        self.fetch_ext_catalog(self.ext_agent);
+        let client = self.client.clone();
+        let tx = self.action_tx.clone();
+        tokio::spawn(async move {
+            let res = client.get_mcp_servers().await.map_err(|e| e.to_string());
+            let _ = tx.send(AppAction::McpConfigLoaded(res));
+        });
+    }
+
+    fn fetch_ext_catalog(&self, agent: AgentType) {
         let client = self.client.clone();
         let tx = self.action_tx.clone();
         tokio::spawn(async move {
             let result = client
-                .get_extensions(agent)
+                .get_extensions_catalog(agent)
                 .await
                 .map_err(|e| e.to_string());
-            let _ = tx.send(AppAction::ExtensionsLoaded { open: true, result });
+            let _ = tx.send(AppAction::ExtCatalogLoaded { agent, result });
         });
     }
 
+    fn cycle_ext_agent(&mut self) {
+        self.ext_agent = self.ext_agent.next();
+        self.ext_catalog = None;
+        self.fetch_ext_catalog(self.ext_agent);
+        self.refresh_settings_popup();
+    }
+
     fn toggle_extension_item(&mut self, id: &str, on: bool) {
-        let Some(agent) = self.active_session.as_ref().map(|s| s.agent) else {
+        let Some((kind, ext_id)) = extensions::parse_toggle_id(id) else {
             return;
         };
-        let Some((kind, ext_id)) = id.split_once(':') else {
-            return;
-        };
+        let agent = self.ext_agent;
         let req = ToggleExtensionRequest {
             agent,
             kind: kind.to_string(),
@@ -2651,15 +2662,29 @@ impl App {
         let client = self.client.clone();
         let tx = self.action_tx.clone();
         tokio::spawn(async move {
-            let result = client
-                .toggle_extension(&req)
-                .await
-                .map_err(|e| e.to_string());
-            let _ = tx.send(AppAction::ExtensionsLoaded {
-                open: false,
-                result,
-            });
+            let result = match client.toggle_extension(&req).await {
+                Ok(_) => client.get_extensions_catalog(agent).await,
+                Err(e) => Err(e),
+            }
+            .map_err(|e| e.to_string());
+            let _ = tx.send(AppAction::ExtCatalogLoaded { agent, result });
         });
+    }
+
+    /// Writes the managed MCP config (add / edit / remove); the response replaces the cache.
+    fn submit_mcp_config(&mut self, next: ManagedMcpConfig) -> Option<u64> {
+        let id = self.begin_settings_mutation("Updating MCP servers...")?;
+        let client = self.client.clone();
+        let tx = self.action_tx.clone();
+        tokio::spawn(async move {
+            let result = client
+                .put_mcp_servers(&next)
+                .await
+                .map(SettingsMutation::Mcp)
+                .map_err(|e| e.to_string());
+            let _ = tx.send(AppAction::SettingsMutated { id, result });
+        });
+        Some(id)
     }
 
     fn popup_kind_open(&self, kind: PopupKind) -> bool {
@@ -2701,10 +2726,18 @@ impl App {
             handoff: self.handoff_config.as_ref(),
             remote: self.remote_access.as_ref(),
             conn: &self.connection,
+            ext: extensions::ExtensionsData {
+                agent: self.ext_agent,
+                catalog: self.ext_catalog.as_ref(),
+                config: self.mcp_config.as_ref(),
+            },
         })
     }
 
     pub fn open_settings_popup(&mut self) {
+        if let Some(s) = &self.active_session {
+            self.ext_agent = s.agent;
+        }
         self.modal = Some(Modal::Popup(PopupState {
             kind: PopupKind::Settings,
             popup: self.build_settings_popup(),
@@ -2713,6 +2746,7 @@ impl App {
         self.fetch_health();
         self.fetch_provider_keys();
         self.fetch_handoff_config();
+        self.fetch_extensions_data();
         self.fetch_remote_access_if_idle();
     }
 
@@ -2996,6 +3030,7 @@ impl App {
                     back,
                 )));
             }
+            "ext:agent" => self.cycle_ext_agent(),
             "conn:test" => self.test_connection(),
             "conn:apply" => self.apply_connection(),
             "conn:mode" | "conn:url" | "conn:token" | "conn:pair" if self.connection.busy => {}
@@ -3034,9 +3069,48 @@ impl App {
                     )));
                 } else if let Some(agent) = id.strip_prefix("key:clear:") {
                     self.submit_key(agent.to_string(), None);
+                } else if let Some(scope) = id.strip_prefix("ext:add:") {
+                    self.open_mcp_input(scope, None, String::new(), back);
+                } else if let Some((scope, name)) = id
+                    .strip_prefix("ext:edit:")
+                    .and_then(extensions::parse_scoped)
+                {
+                    let line = self
+                        .mcp_config
+                        .as_ref()
+                        .and_then(|c| extensions::get_server(c, scope, name))
+                        .map(|srv| extensions::format_target(&srv));
+                    if let Some(line) = line {
+                        self.open_mcp_input(scope, Some(name.to_string()), line, back);
+                    }
+                } else if let Some((scope, name)) = id
+                    .strip_prefix("ext:rm:")
+                    .and_then(extensions::parse_scoped)
+                    && let Some(cfg) = &self.mcp_config
+                {
+                    let next = extensions::remove_server(cfg, scope, name);
+                    self.submit_mcp_config(next);
                 }
             }
         }
+    }
+
+    fn open_mcp_input(
+        &mut self,
+        scope: &str,
+        edit: Option<String>,
+        initial: String,
+        back: (Vec<usize>, usize),
+    ) {
+        if self.mcp_config.is_none() {
+            self.status_banner = "MCP servers not loaded yet".to_string();
+            return;
+        }
+        let kind = InputKind::McpServer {
+            scope: scope.to_string(),
+            edit,
+        };
+        self.modal = Some(Modal::Input(InputModal::new(kind, &initial, back)));
     }
 
     /// Reserves the single mutation slot; `None` (with a banner) when one is already running.
@@ -3225,6 +3299,8 @@ impl App {
         self.options_in_flight = false;
         self.models_cache.clear();
         self.extensions_cache = None;
+        self.ext_catalog = None;
+        self.mcp_config = None;
         self.pending_questions.clear();
         self.unread_notifications.clear();
         self.daemon_online = false;
@@ -3290,6 +3366,23 @@ impl App {
                     m.req_id = self.submit_key(agent, Some(key));
                     self.modal = Some(Modal::Input(m));
                 }
+                Ok(InputSubmit::Mcp {
+                    scope,
+                    edit,
+                    name,
+                    server,
+                }) => {
+                    match self.mcp_config.as_ref() {
+                        Some(cfg) => {
+                            match extensions::upsert_server(cfg, &scope, edit, &name, server) {
+                                Ok(next) => m.req_id = self.submit_mcp_config(next),
+                                Err(e) => m.error = Some(e),
+                            }
+                        }
+                        None => m.error = Some("MCP servers not loaded yet".to_string()),
+                    }
+                    self.modal = Some(Modal::Input(m));
+                }
                 Ok(_) => self.modal = Some(Modal::Input(m)),
                 Err(e) => {
                     m.error = Some(e);
@@ -3313,6 +3406,10 @@ impl App {
                     SettingsMutation::Energy(m) => self.system = Some(*m),
                     SettingsMutation::Keys(k) => self.provider_keys = Some(k.keys),
                     SettingsMutation::Handoff(h) => self.handoff_config = Some(h),
+                    SettingsMutation::Mcp(c) => {
+                        self.mcp_config = Some(c);
+                        self.fetch_ext_catalog(self.ext_agent);
+                    }
                 }
                 self.status_banner = "Settings updated".to_string();
                 match self.modal.take() {
@@ -3357,7 +3454,7 @@ impl App {
                 }
             }
             PopupKind::Options => self.run_options_action(id, true),
-            PopupKind::Extensions | PopupKind::Quota => {}
+            PopupKind::Quota => {}
             PopupKind::Queue => self.send_queued_now(id),
             PopupKind::Rewind => self.open_rewind_confirm(id),
             PopupKind::Settings => self.run_settings_action(id),
@@ -3804,30 +3901,30 @@ impl App {
                     }));
                 }
             }
-            AppAction::ExtensionsLoaded { open, result } => match result {
-                Ok(ext) => {
-                    if self.active_session.as_ref().map(|s| s.agent) != Some(ext.agent) {
-                        return;
+            AppAction::ExtCatalogLoaded { agent, result } => match result {
+                Ok(cat) if agent == self.ext_agent => {
+                    if self.status_banner == "Updating extension..." {
+                        self.status_banner.clear();
                     }
-                    self.status_banner.clear();
-                    let popup = build_extensions_popup(&ext);
-                    self.extensions_cache = Some(ext);
-                    if open {
-                        self.modal = Some(Modal::Popup(PopupState {
-                            kind: PopupKind::Extensions,
-                            popup,
-                        }));
-                    } else {
-                        self.refresh_extensions_popup();
-                    }
+                    self.ext_catalog = Some(cat);
+                    self.refresh_settings_popup();
                 }
-                Err(err) => {
+                Ok(_) => {}
+                Err(err) if agent == self.ext_agent => {
                     self.status_banner = format!("Extensions error: {err}");
-                    if !open {
-                        self.refresh_extensions_popup();
-                    }
+                    self.refresh_settings_popup();
                 }
+                Err(_) => {}
             },
+            AppAction::McpConfigLoaded(Ok(c)) => {
+                self.mcp_config = Some(c);
+                self.refresh_settings_popup();
+            }
+            AppAction::McpConfigLoaded(Err(err)) => {
+                if self.popup_kind_open(PopupKind::Settings) {
+                    self.status_banner = format!("MCP servers error: {err}");
+                }
+            }
             AppAction::TurnCancelled(Ok(cancelled)) => {
                 if cancelled {
                     self.status_banner = "Turn cancelled".to_string();
@@ -5471,7 +5568,7 @@ impl App {
                     self.modal = Some(Modal::Popup(st));
                     match kind {
                         PopupKind::Options => self.run_options_action(&id, on),
-                        PopupKind::Extensions => self.toggle_extension_item(&id, on),
+                        PopupKind::Settings => self.toggle_extension_item(&id, on),
                         _ => {}
                     }
                 }
@@ -5891,25 +5988,6 @@ fn options_request(
         }
     }
     Some(r)
-}
-
-/// Builds the `/extensions` popup: MCP servers and plugins as toggles.
-fn build_extensions_popup(ext: &ExtensionsResponse) -> Popup {
-    let group = |label: &str, kind: &str, list: &[ExtensionItem]| {
-        let on = list.iter().filter(|i| i.enabled).count();
-        let children = list
-            .iter()
-            .map(|i| toggle_item(&i.name, &format!("{kind}:{}", i.id), i.enabled))
-            .collect();
-        submenu_item(label, format!("{on}/{} on", list.len()), children)
-    };
-    Popup::new(
-        "Extensions",
-        vec![
-            group("MCP servers", "mcp", &ext.mcps),
-            group("Plugins", "plugin", &ext.plugins),
-        ],
-    )
 }
 
 /// Formats the conversation as markdown: text only, tool calls summarized in one line.
@@ -6703,7 +6781,7 @@ mod tests {
             id: id.into(),
             name: id.into(),
             enabled,
-            summary: None,
+            ..Default::default()
         }
     }
 
@@ -8974,8 +9052,8 @@ mod tests {
         assert_eq!(allowed_efforts(&s, &[]), EffortLevel::DEFAULTS.to_vec());
     }
 
-    #[test]
-    fn running_turn_locks_model_and_options_but_not_extensions() {
+    #[tokio::test]
+    async fn running_turn_locks_model_and_options_but_not_extensions() {
         let mut app = mk_app();
         app.active_session = Some(mk_session()); // Running
         app.execute_tillr_command(TillrCommand::Options);
@@ -8988,27 +9066,10 @@ mod tests {
         let mut app = mk_app();
         app.execute_tillr_command(TillrCommand::Options);
         assert_eq!(app.status_banner, "Open or create a session first");
+        // `/extensions` is Settings, which needs no session.
+        app.status_banner.clear();
         app.execute_tillr_command(TillrCommand::Extensions);
-        assert_eq!(app.status_banner, "Open or create a session first");
-    }
-
-    #[test]
-    fn extensions_popup_builds_toggles_from_response() {
-        let ext = ExtensionsResponse {
-            agent: AgentType::Claude,
-            mcps: vec![mcp("a", true), mcp("b", false)],
-            plugins: vec![mcp("p", true)],
-        };
-        let mut p = build_extensions_popup(&ext);
-        assert_eq!(p.items()[0].value.as_deref(), Some("1/2 on"));
-        let down = key(KeyCode::Down);
-        assert_eq!(p.handle_key(key(KeyCode::Enter)), PopupOutcome::None);
-        assert_eq!(p.items().len(), 2);
-        p.handle_key(down);
-        assert_eq!(
-            p.handle_key(key(KeyCode::Char(' '))),
-            PopupOutcome::Toggled("mcp:b".into(), true)
-        );
+        assert!(app.popup_kind_open(PopupKind::Settings));
     }
 
     #[test]
@@ -9261,20 +9322,63 @@ mod tests {
     }
 
     #[test]
-    fn extensions_loaded_for_another_agent_is_ignored() {
+    fn extensions_catalog_for_another_agent_is_ignored() {
         let mut app = mk_app();
-        app.active_session = Some(idle_claude());
-        let ext = ExtensionsResponse {
-            agent: AgentType::Opencode,
+        app.ext_agent = AgentType::Claude;
+        let cat = |agent| ExtensionsCatalog {
+            agent,
             mcps: vec![mcp("a", true)],
             plugins: vec![],
+            skills: vec![],
         };
-        app.handle_action(AppAction::ExtensionsLoaded {
-            open: true,
-            result: Ok(ext),
+        app.handle_action(AppAction::ExtCatalogLoaded {
+            agent: AgentType::Opencode,
+            result: Ok(cat(AgentType::Opencode)),
         });
-        assert!(app.modal.is_none());
-        assert!(app.extensions_cache.is_none());
+        assert!(app.ext_catalog.is_none());
+        app.handle_action(AppAction::ExtCatalogLoaded {
+            agent: AgentType::Claude,
+            result: Ok(cat(AgentType::Claude)),
+        });
+        assert!(app.ext_catalog.is_some());
+    }
+
+    #[tokio::test]
+    async fn extensions_command_opens_settings_on_extensions_and_cycles_engine() {
+        let mut app = mk_app();
+        app.execute_tillr_command(TillrCommand::Extensions);
+        let Some(Modal::Popup(st)) = &app.modal else {
+            panic!("no popup")
+        };
+        assert_eq!(st.kind, PopupKind::Settings);
+        assert_eq!(st.popup.current_title(), "Extensions");
+        let before = app.ext_agent;
+        app.run_settings_action("ext:agent");
+        assert_eq!(app.ext_agent, before.next());
+        assert!(app.ext_catalog.is_none());
+    }
+
+    #[tokio::test]
+    async fn mcp_input_submit_sends_update_and_keeps_modal_until_answered() {
+        let mut app = mk_app();
+        app.mcp_config = Some(ManagedMcpConfig::default());
+        app.modal = Some(Modal::Input(InputModal::new(
+            InputKind::McpServer {
+                scope: "common".into(),
+                edit: None,
+            },
+            "gh npx -y gh-mcp",
+            (vec![0], 1),
+        )));
+        let Some(Modal::Input(m)) = app.modal.take() else {
+            panic!()
+        };
+        app.handle_input_key(m, key(KeyCode::Enter));
+        let Some(Modal::Input(m)) = &app.modal else {
+            panic!("modal closed before the daemon answered")
+        };
+        assert!(m.req_id.is_some());
+        assert!(app.settings_pending.is_some());
     }
 
     #[test]
@@ -11246,5 +11350,60 @@ mod tests {
         assert!(!app.activity_panel_open);
         assert_eq!(app.activity_selected, 0);
         assert!(app.activity_expanded_ids.is_empty());
+    }
+
+    #[tokio::test]
+    async fn mcp_add_duplicate_is_rejected_and_edit_never_renames() {
+        let mut app = mk_app();
+        let (_, srv) = extensions::parse_server_line("gh npx x").unwrap();
+        app.mcp_config = Some(ManagedMcpConfig {
+            common: Some([("gh".to_string(), srv)].into()),
+            engines: None,
+        });
+        let modal = |edit: Option<&str>, buf: &str| {
+            Modal::Input(InputModal::new(
+                InputKind::McpServer {
+                    scope: "common".into(),
+                    edit: edit.map(str::to_string),
+                },
+                buf,
+                (vec![0], 0),
+            ))
+        };
+        app.modal = Some(modal(None, "gh npx y"));
+        let Some(Modal::Input(m)) = app.modal.take() else {
+            panic!()
+        };
+        app.handle_input_key(m, key(KeyCode::Enter));
+        let Some(Modal::Input(m)) = &app.modal else {
+            panic!()
+        };
+        assert!(m.error.as_deref().unwrap().contains("already exists"));
+        assert!(app.settings_pending.is_none());
+        // Editing validates the target only; the name comes from the entry.
+        let m = InputModal::new(
+            InputKind::McpServer {
+                scope: "common".into(),
+                edit: Some("gh".into()),
+            },
+            "npx z",
+            (vec![0], 0),
+        );
+        assert!(matches!(
+            m.validate(),
+            Ok(InputSubmit::Mcp { name, edit: true, .. }) if name == "gh"
+        ));
+    }
+
+    #[tokio::test]
+    async fn catalog_error_for_another_engine_is_ignored() {
+        let mut app = mk_app();
+        app.ext_agent = AgentType::Claude;
+        let before = app.status_banner.clone();
+        app.handle_action(AppAction::ExtCatalogLoaded {
+            agent: AgentType::Agy,
+            result: Err("boom".into()),
+        });
+        assert_eq!(app.status_banner, before);
     }
 }

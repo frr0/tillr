@@ -5,6 +5,7 @@ mod commands;
 mod config;
 mod connection;
 mod daemon_launcher;
+mod extensions;
 mod handoff;
 mod items;
 mod markdown;
