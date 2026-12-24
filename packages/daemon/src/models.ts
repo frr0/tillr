@@ -122,8 +122,6 @@ export const CODEX_CURATED_MODELS: ModelOption[] = [
   },
 ];
 
-export const COPILOT_FALLBACK_MODELS: ModelOption[] = [{ value: 'auto', label: 'Auto', group: 'Copilot' }];
-
 /** Maps `session/new` `models.availableModels` to options, deduped by modelId. */
 export function parseCopilotModels(result: unknown): ModelOption[] {
   const available = (result as { models?: { availableModels?: unknown } } | null)?.models?.availableModels;
@@ -146,13 +144,13 @@ export function parseCopilotModels(result: unknown): ModelOption[] {
   return models;
 }
 
-/** Lists models via `copilot --acp` (initialize + session/new); falls back to 'auto' on any failure. */
+/** Lists models via `copilot --acp` (initialize + session/new); rejects on any failure. */
 export function fetchCopilotModels(
   getEnv: EnvForAgent = defaultEnvForAgent,
   spawnChild: typeof spawn = spawn,
   timeoutMs = 15_000,
 ): Promise<ModelsResponse> {
-  return new Promise((resolve) => {
+  return new Promise((resolve, reject) => {
     let child: ReturnType<typeof spawn>;
     try {
       child = spawnChild(resolveCopilotBinary(), ['--acp'], {
@@ -160,25 +158,32 @@ export function fetchCopilotModels(
         stdio: ['pipe', 'pipe', 'ignore'],
         env: getEnv('copilot'),
       });
-    } catch {
-      resolve({ agent: 'copilot', models: COPILOT_FALLBACK_MODELS });
+    } catch (err) {
+      reject(err);
       return;
     }
     const splitter = new NdjsonLineSplitter();
     let done = false;
-    const finish = (models: ModelOption[]) => {
+    // Failures reject so ModelService does not cache a fallback for 10 minutes (e.g. before login).
+    const finish = (models: ModelOption[] | Error) => {
       if (done) return;
       done = true;
       clearTimeout(timer);
-      child.kill('SIGTERM');
-      resolve({ agent: 'copilot', models: models.length ? models : COPILOT_FALLBACK_MODELS });
+      try {
+        child.kill('SIGTERM');
+      } catch {
+        // Already exited.
+      }
+      if (models instanceof Error) reject(models);
+      else if (models.length) resolve({ agent: 'copilot', models });
+      else reject(new Error('copilot returned no models'));
     };
-    const timer = setTimeout(() => finish([]), timeoutMs);
+    const timer = setTimeout(() => finish(new Error('timed out')), timeoutMs);
     const send = (id: number, method: string, params: Record<string, unknown>) =>
       child.stdin?.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n');
 
-    child.on('error', () => finish([]));
-    child.on('close', () => finish([]));
+    child.on('error', (err) => finish(err));
+    child.on('close', () => finish(new Error('copilot exited before listing models')));
     child.stdin?.on('error', () => {
       // The close handler reports the failure.
     });
@@ -190,7 +195,7 @@ export function fetchCopilotModels(
         } catch {
           continue;
         }
-        if (msg.error) finish([]);
+        if (msg.error) finish(new Error('copilot ACP error (not signed in?)'));
         else if (msg.id === 1) send(2, 'session/new', { cwd: os.tmpdir(), mcpServers: [] });
         else if (msg.id === 2) finish(parseCopilotModels(msg.result));
       }

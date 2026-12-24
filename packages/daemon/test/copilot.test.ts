@@ -92,11 +92,62 @@ describe('Copilot model listing', () => {
     expect(child.kill).toHaveBeenCalled();
   });
 
-  it('falls back to auto on spawn error', async () => {
+  it('rejects on a JSON-RPC error so the failure is not cached as a model list', async () => {
+    const { fetchCopilotModels } = await import('../src/models.js');
+    const child = Object.assign(new EventEmitter(), {
+      stdin: new PassThrough(),
+      stdout: new PassThrough(),
+      kill: vi.fn(() => {
+        throw new Error('already dead');
+      }),
+    });
+    child.stdin.on('data', (c: Buffer) => {
+      const m = JSON.parse(c.toString().split('\n')[0]);
+      child.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: m.id, error: { code: -32000, message: 'auth' } }) + '\n');
+    });
+    await expect(fetchCopilotModels(() => ({}), (() => child) as never)).rejects.toThrow(/not signed in/);
+  });
+
+  it('passes managed MCP servers to session/new without tillr MCP and skips thought_level', async () => {
+    const child = Object.assign(new EventEmitter(), {
+      stdin: new PassThrough(),
+      stdout: new PassThrough(),
+      stderr: new PassThrough(),
+      kill: vi.fn(() => true),
+    });
+    const sent: Array<{ id: number; method: string; params: Record<string, any> }> = [];
+    child.stdin.on('data', (c: Buffer) => {
+      for (const l of c.toString().split('\n').filter(Boolean)) {
+        const m = JSON.parse(l);
+        sent.push(m);
+        const result =
+          m.method === 'session/new'
+            ? { sessionId: 's1', configOptions: [{ id: 'thought_level', options: [{ value: 'high' }] }] }
+            : m.method === 'session/prompt'
+              ? { stopReason: 'end_turn' }
+              : {};
+        child.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: m.id, result }) + '\n');
+      }
+    });
+    const proc = new CopilotAdapter(() => ({}), (() => child) as never).spawn({
+      cwd: '/w',
+      binary: 'copilot',
+      effort: 'high',
+      managedMcp: { svc: { type: 'http', url: 'http://x/mcp' } },
+    } as never);
+    proc.sendUserMessage('hi');
+    await vi.waitFor(() => expect(sent.some((m) => m.method === 'session/prompt')).toBe(true));
+    expect(sent.find((m) => m.method === 'session/new')?.params.mcpServers).toEqual([
+      { type: 'http', name: 'svc', url: 'http://x/mcp', headers: [] },
+    ]);
+    expect(sent.some((m) => m.method === 'session/set_config_option')).toBe(false);
+  });
+
+  it('falls back to rejecting on spawn error', async () => {
     const { fetchCopilotModels } = await import('../src/models.js');
     const child = Object.assign(new EventEmitter(), { stdin: new PassThrough(), stdout: new PassThrough(), kill: vi.fn() });
     const p = fetchCopilotModels(() => ({}), (() => child) as never);
     child.emit('error', new Error('ENOENT'));
-    expect((await p).models).toEqual([{ value: 'auto', label: 'Auto', group: 'Copilot' }]);
+    await expect(p).rejects.toThrow('ENOENT');
   });
 });

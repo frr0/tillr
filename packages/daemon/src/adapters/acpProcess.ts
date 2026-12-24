@@ -326,17 +326,19 @@ export function spawnAcpProcess(
     notifyExit(code, signal, syntheticError);
   });
 
-  const mcpServers = opts.tillrMcp
-    ? [
-        ...Object.entries(opts.safeMode ? {} : opts.managedMcp ?? {}).map(([id, server]) => toAcpMcpEntry(id, server)),
-        {
-          type: 'http',
-          name: 'tillr',
-          url: opts.tillrMcp.url,
-          headers: [{ name: 'Authorization', value: `Bearer ${opts.tillrMcp.token}` }],
-        },
-      ]
-    : [];
+  const mcpServers = [
+    ...Object.entries(opts.safeMode ? {} : opts.managedMcp ?? {}).map(([id, server]) => toAcpMcpEntry(id, server)),
+    ...(opts.tillrMcp
+      ? [
+          {
+            type: 'http',
+            name: 'tillr',
+            url: opts.tillrMcp.url,
+            headers: [{ name: 'Authorization', value: `Bearer ${opts.tillrMcp.token}` }],
+          },
+        ]
+      : []),
+  ];
 
   const startup = (async () => {
     await request('initialize', {
