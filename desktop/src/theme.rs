@@ -38,7 +38,7 @@ pub const TEXT_BODY: Color32 = Color32::from_rgb(228, 227, 221); // #e4e3dd
 pub const TEXT_MUTED: Color32 = Color32::from_rgb(156, 155, 150); // warm zinc-400
 pub const TEXT_DIM: Color32 = Color32::from_rgb(112, 111, 107); // warm zinc-500
 pub const TEXT_ACCENT: Color32 = Color32::from_rgb(217, 119, 87); // #d97757 Tillr terracotta for markdown links/headings
-pub const BRAND_TERRACOTTA: Color32 = Color32::from_rgb(0xd9, 0x77, 0x57); // #d97757 Tillr logo crossbar
+pub const BRAND_GOLD: Color32 = Color32::from_rgb(0xe5, 0xc0, 0x7b); // #e5c07b Tillr logo crossbar
 // Inline `code`: low-contrast chip, readable but not shouting
 pub const BG_INLINE_CODE: Color32 = Color32::from_rgb(35, 34, 32); // #232220
 pub const TEXT_INLINE_CODE: Color32 = Color32::from_rgb(0xfd, 0xe6, 0x8a); // amber-200 #fde68a

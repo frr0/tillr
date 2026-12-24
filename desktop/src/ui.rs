@@ -5676,7 +5676,7 @@ fn run_tillr_command(app: &mut TillrApp, cmd: crate::slash::TillrCommand) {
 }
 
 /// Brand mark shown alone in the centre of the empty home screen: the "tillr"
-/// wordmark, whose t is the grey/orange monogram.
+/// wordmark, drawn as geometric bars.
 fn draw_home_brand(ui: &mut Ui, avail_h: f32) {
     const FONT_SIZE: f32 = 44.0;
     let row_h = ui.fonts(|f| f.row_height(&egui::FontId::proportional(FONT_SIZE)));

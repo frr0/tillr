@@ -10,12 +10,12 @@ TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 
 BAR="#706F6B"
-ACCENT="#D97757"
+ACCENT="#E5C07B"
 BG_FLAT="#171715"
 
 # Monogram paths in the 108x108 adaptive-icon viewport (same as ic_launcher_foreground.xml).
-MARK="<rect x=\"34\" y=\"33\" width=\"40\" height=\"10\" rx=\"3\" fill=\"$ACCENT\"/>
-<rect x=\"49\" y=\"46\" width=\"10\" height=\"29\" rx=\"3\" fill=\"$BAR\"/>"
+MARK="<rect x=\"34\" y=\"33\" width=\"40\" height=\"10\" fill=\"$ACCENT\"/>
+<rect x=\"49\" y=\"46\" width=\"10\" height=\"29\" fill=\"$BAR\"/>"
 GRAD='<defs><linearGradient id="bg" x1="16" y1="10" x2="92" y2="98" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#282623"/><stop offset="1" stop-color="#111110"/></linearGradient></defs>'
 
 # Square icon (rounded), cropped to the 72dp safe zone.
