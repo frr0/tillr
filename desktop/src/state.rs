@@ -426,14 +426,6 @@ pub struct CommandPaletteModal {
 }
 
 #[derive(Debug, Clone)]
-pub struct ExtensionsModal {
-    pub agent: AgentType,
-    pub toggling_id: Option<String>,
-    pub error: Option<String>,
-    pub global_defaults_open: bool,
-}
-
-#[derive(Debug, Clone)]
 pub struct OptionsModal {
     pub for_launch: bool,
     pub global_defaults_open: bool,
@@ -586,6 +578,7 @@ impl HandoffModal {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SettingsSection {
     Models,
+    Extensions,
     System,
     Connection,
     Notifications,
@@ -593,8 +586,9 @@ pub enum SettingsSection {
 }
 
 impl SettingsSection {
-    pub const ALL: [SettingsSection; 5] = [
+    pub const ALL: [SettingsSection; 6] = [
         SettingsSection::Models,
+        SettingsSection::Extensions,
         SettingsSection::System,
         SettingsSection::Connection,
         SettingsSection::Notifications,
@@ -604,6 +598,7 @@ impl SettingsSection {
     pub fn label(&self) -> &'static str {
         match self {
             SettingsSection::Models => "Models",
+            SettingsSection::Extensions => "Extensions",
             SettingsSection::System => "System",
             SettingsSection::Connection => "Connection",
             SettingsSection::Notifications => "Notifications",
@@ -742,7 +737,6 @@ pub enum Modal {
     #[allow(dead_code)]
     Commands(CommandsModal),
     CommandPalette(CommandPaletteModal),
-    Extensions(ExtensionsModal),
     Handoff(HandoffModal),
     Rewind(crate::rewind::RewindModal),
     QuotaDetail,
@@ -764,6 +758,16 @@ pub enum AppAction {
         agent: AgentType,
         result: Result<ExtensionsResponse, String>,
     },
+    ExtCatalogLoaded {
+        agent: AgentType,
+        result: Result<ExtensionsResponse, String>,
+    },
+    ExtToggled {
+        agent: AgentType,
+        result: Result<(), String>,
+    },
+    ExtMcpLoaded(Result<ManagedMcpConfig, String>),
+    ExtMcpSaved(Result<ManagedMcpConfig, String>),
     HistoryLoaded {
         req_id: u64,
         result: Result<Vec<ChatMessage>, String>,
@@ -918,6 +922,7 @@ pub struct TillrApp {
     pub show_sidebar: bool,
     pub show_right_sidebar: bool,
     pub settings_section: Option<SettingsSection>,
+    pub ext_settings: crate::extensions::ExtSettings,
     /// Subscription whose detail page is open in Settings › Models (`None` = list).
     pub settings_subscription: Option<AgentType>,
     /// Whether the "Models" section of the subscription page is expanded (not persisted).
@@ -1165,6 +1170,7 @@ impl TillrApp {
             extensions_loading_codex: false,
             extensions_loading_native: false,
             extensions_toggling_id: None,
+            ext_settings: Default::default(),
             extensions_error_agy: None,
             extensions_error_claude: None,
             extensions_error_opencode: None,
@@ -1645,6 +1651,13 @@ impl TillrApp {
         self.fetch_system();
     }
 
+    /// Opens the right sidebar on Settings › Extensions for `agent`.
+    pub fn open_extensions_settings(&mut self, agent: AgentType) {
+        self.open_right_sidebar();
+        self.ext_settings.agent = agent;
+        self.open_settings_section(SettingsSection::Extensions);
+    }
+
     pub fn close_right_sidebar(&mut self) {
         self.show_right_sidebar = false;
         self.settings_section = None;
@@ -1662,6 +1675,10 @@ impl TillrApp {
                 if self.quota.is_none() {
                     self.fetch_quota(false);
                 }
+            }
+            SettingsSection::Extensions => {
+                self.fetch_ext_catalog(self.ext_settings.agent);
+                self.fetch_ext_mcp();
             }
             SettingsSection::System => {
                 self.fetch_system();
@@ -2788,6 +2805,100 @@ impl TillrApp {
         }
     }
 
+    pub fn fetch_ext_catalog(&mut self, agent: AgentType) {
+        if matches!(agent, AgentType::Copilot) {
+            return;
+        }
+        self.ext_settings.loading = true;
+        self.ext_settings.error = None;
+        let client = self.client.clone();
+        let tx = self.action_tx.clone();
+        let repaint = self.repaint_ctx.clone();
+        self.rt.spawn(async move {
+            let result = client
+                .get_extensions_catalog(agent)
+                .await
+                .map_err(|e| e.to_string());
+            Self::send_action(&tx, &repaint, AppAction::ExtCatalogLoaded { agent, result });
+        });
+    }
+
+    pub fn fetch_ext_mcp(&mut self) {
+        let client = self.client.clone();
+        let tx = self.action_tx.clone();
+        let repaint = self.repaint_ctx.clone();
+        self.rt.spawn(async move {
+            let res = client.get_mcp_servers().await.map_err(|e| e.to_string());
+            Self::send_action(&tx, &repaint, AppAction::ExtMcpLoaded(res));
+        });
+    }
+
+    pub fn select_ext_agent(&mut self, agent: AgentType) {
+        self.ext_settings.agent = agent;
+        self.ext_settings.error = None;
+        self.fetch_ext_catalog(agent);
+    }
+
+    pub fn toggle_ext_row(&mut self, kind: crate::extensions::RowKind, id: String, enabled: bool) {
+        let agent = self.ext_settings.agent;
+        self.ext_settings.toggling = Some(format!("{}:{id}", kind.api_kind()));
+        self.ext_settings.error = None;
+        let client = self.client.clone();
+        let tx = self.action_tx.clone();
+        let repaint = self.repaint_ctx.clone();
+        let payload = ToggleExtensionRequest {
+            agent,
+            kind: kind.api_kind().to_string(),
+            id,
+            enabled,
+        };
+        self.rt.spawn(async move {
+            let result = client
+                .toggle_extension(&payload)
+                .await
+                .map(|_| ())
+                .map_err(|e| e.to_string());
+            Self::send_action(&tx, &repaint, AppAction::ExtToggled { agent, result });
+        });
+    }
+
+    /// Persists a new managed-MCP config; the draft stays open until the save succeeds.
+    pub fn save_ext_mcp(&mut self, cfg: ManagedMcpConfig) {
+        self.ext_settings.saving = true;
+        self.ext_settings.mcp_error = None;
+        let client = self.client.clone();
+        let tx = self.action_tx.clone();
+        let repaint = self.repaint_ctx.clone();
+        self.rt.spawn(async move {
+            let res = client
+                .put_mcp_servers(&cfg)
+                .await
+                .map_err(|e| e.to_string());
+            Self::send_action(&tx, &repaint, AppAction::ExtMcpSaved(res));
+        });
+    }
+
+    /// Validates the open draft and saves it.
+    pub fn submit_ext_draft(&mut self) {
+        let Some(draft) = self.ext_settings.draft.clone() else {
+            return;
+        };
+        let base = self.ext_settings.mcp.clone().unwrap_or_default();
+        match crate::extensions::apply_upsert(&base, &draft) {
+            Ok(cfg) => self.save_ext_mcp(cfg),
+            Err(e) => {
+                if let Some(d) = self.ext_settings.draft.as_mut() {
+                    d.error = Some(e);
+                }
+            }
+        }
+    }
+
+    pub fn delete_ext_mcp(&mut self, scope: &str, id: &str) {
+        let base = self.ext_settings.mcp.clone().unwrap_or_default();
+        self.save_ext_mcp(crate::extensions::apply_delete(&base, scope, id));
+    }
+
     pub fn fetch_extensions(&mut self, agent: AgentType) {
         if self.extensions_loading(agent) {
             return;
@@ -2873,17 +2984,6 @@ impl TillrApp {
         matches!(self.modal, Some(Modal::Commands(ref m)) if m.for_launch == for_launch)
     }
 
-    pub fn open_extensions_modal(&mut self, agent: AgentType) {
-        self.set_extensions_error(agent, None);
-        self.modal = Some(Modal::Extensions(ExtensionsModal {
-            agent,
-            toggling_id: self.extensions_toggling_id.clone(),
-            error: None,
-            global_defaults_open: true,
-        }));
-        self.fetch_extensions(agent);
-    }
-
     pub fn toggle_global_extension(
         &mut self,
         agent: AgentType,
@@ -2893,14 +2993,6 @@ impl TillrApp {
     ) {
         self.extensions_toggling_id = Some(id.clone());
         self.set_extensions_error(agent, None);
-        if let Some(Modal::Extensions(ref mut m)) = self.modal
-            && m.agent == agent
-        {
-            m.toggling_id = Some(id.clone());
-            m.error = None;
-        } else if let Some(Modal::Extensions(ref mut m)) = self.modal {
-            m.toggling_id = Some(id.clone());
-        }
         let client = self.client.clone();
         let tx = self.action_tx.clone();
         let repaint = self.repaint_ctx.clone();
@@ -4207,27 +4299,60 @@ impl TillrApp {
                             AgentType::Copilot => {}
                             AgentType::Native => self.native_extensions = Some(ext),
                         }
-                        if let Some(Modal::Extensions(ref mut m)) = self.modal
-                            && m.agent == agent
-                        {
-                            m.error = None;
-                        }
                     }
                     Err(err) => {
                         self.set_extensions_error(agent, Some(err.clone()));
-                        if let Some(Modal::Extensions(ref mut m)) = self.modal
-                            && m.agent == agent
-                        {
-                            m.error = Some(err);
+                    }
+                }
+            }
+            AppAction::ExtCatalogLoaded { agent, result } => {
+                if agent == self.ext_settings.agent {
+                    self.ext_settings.loading = false;
+                }
+                match result {
+                    Ok(cat) => {
+                        self.ext_settings.catalog.insert(agent, cat);
+                    }
+                    Err(e) if agent == self.ext_settings.agent => {
+                        self.ext_settings.error = Some(e);
+                    }
+                    Err(_) => {}
+                }
+            }
+            AppAction::ExtToggled { agent, result } => {
+                self.ext_settings.toggling = None;
+                match result {
+                    Ok(()) => self.fetch_ext_catalog(agent),
+                    Err(e) => self.ext_settings.error = Some(e),
+                }
+            }
+            AppAction::ExtMcpLoaded(result) => match result {
+                Ok(cfg) => {
+                    self.ext_settings.mcp = Some(cfg);
+                    self.ext_settings.mcp_error = None;
+                }
+                Err(e) => self.ext_settings.mcp_error = Some(e),
+            },
+            AppAction::ExtMcpSaved(result) => {
+                self.ext_settings.saving = false;
+                match result {
+                    Ok(cfg) => {
+                        self.ext_settings.mcp = Some(cfg);
+                        self.ext_settings.draft = None;
+                        let agent = self.ext_settings.agent;
+                        self.fetch_ext_catalog(agent);
+                    }
+                    Err(e) => {
+                        if let Some(d) = self.ext_settings.draft.as_mut() {
+                            d.error = Some(e);
+                        } else {
+                            self.ext_settings.mcp_error = Some(e);
                         }
                     }
                 }
             }
             AppAction::ExtensionToggled { agent, result } => {
                 self.extensions_toggling_id = None;
-                if let Some(Modal::Extensions(ref mut m)) = self.modal {
-                    m.toggling_id = None;
-                }
                 match result {
                     Ok(ext) => {
                         self.set_extensions_error(agent, None);
@@ -4239,20 +4364,10 @@ impl TillrApp {
                             AgentType::Copilot => {}
                             AgentType::Native => self.native_extensions = Some(ext),
                         }
-                        if let Some(Modal::Extensions(ref mut m)) = self.modal
-                            && m.agent == agent
-                        {
-                            m.error = None;
-                        }
                         self.status_text = "Extension updated".to_string();
                     }
                     Err(err) => {
                         self.set_extensions_error(agent, Some(err.clone()));
-                        if let Some(Modal::Extensions(ref mut m)) = self.modal
-                            && m.agent == agent
-                        {
-                            m.error = Some(err.clone());
-                        }
                         self.status_text = format!("Extension toggle failed: {err}");
                     }
                 }
@@ -8878,18 +8993,21 @@ mod tests {
                 name: "context7".into(),
                 enabled: true,
                 summary: None,
+                ..Default::default()
             },
             ExtensionItem {
                 id: "obsidian".into(),
                 name: "obsidian".into(),
                 enabled: false,
                 summary: None,
+                ..Default::default()
             },
             ExtensionItem {
                 id: "playwright".into(),
                 name: "playwright".into(),
                 enabled: true,
                 summary: None,
+                ..Default::default()
             },
         ];
 
@@ -8929,12 +9047,14 @@ mod tests {
                 name: "context7".into(),
                 enabled: true,
                 summary: None,
+                ..Default::default()
             },
             ExtensionItem {
                 id: "playwright".into(),
                 name: "playwright".into(),
                 enabled: false,
                 summary: None,
+                ..Default::default()
             },
         ];
         let mut opts = LaunchOptions::default();
@@ -8998,6 +9118,7 @@ mod tests {
         app.handle_action(AppAction::ExtensionsLoaded {
             agent: AgentType::Agy,
             result: Ok(ExtensionsResponse {
+                skills: vec![],
                 agent: AgentType::Agy,
                 mcps: vec![],
                 plugins: vec![],
@@ -9010,6 +9131,7 @@ mod tests {
         app.handle_action(AppAction::ExtensionToggled {
             agent: AgentType::Claude,
             result: Ok(ExtensionsResponse {
+                skills: vec![],
                 agent: AgentType::Claude,
                 mcps: vec![],
                 plugins: vec![],
@@ -9021,12 +9143,14 @@ mod tests {
         app.handle_action(AppAction::ExtensionToggled {
             agent: AgentType::Opencode,
             result: Ok(ExtensionsResponse {
+                skills: vec![],
                 agent: AgentType::Opencode,
                 mcps: vec![crate::protocol::ExtensionItem {
                     id: "shellgui".into(),
                     name: "shellgui".into(),
                     enabled: true,
                     summary: None,
+                    ..Default::default()
                 }],
                 plugins: vec![],
             }),
@@ -9071,6 +9195,7 @@ mod tests {
         app.handle_action(AppAction::ExtensionsLoaded {
             agent: AgentType::Opencode,
             result: Ok(ExtensionsResponse {
+                skills: vec![],
                 agent: AgentType::Opencode,
                 mcps: vec![],
                 plugins: vec![],
@@ -9093,6 +9218,7 @@ mod tests {
         app.handle_action(AppAction::ExtensionsLoaded {
             agent: AgentType::Agy,
             result: Ok(ExtensionsResponse {
+                skills: vec![],
                 agent: AgentType::Agy,
                 mcps: vec![],
                 plugins: vec![],
@@ -9411,10 +9537,54 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn ext_settings_actions_update_state() {
+        let cfg = crate::config::AppConfig {
+            base_url: "http://127.0.0.1:7890".into(),
+            auth_token: "test".into(),
+            projects_root: None,
+        };
+        let client = DaemonClient::new(&cfg).unwrap();
+        let rt = tokio::runtime::Handle::current();
+        let mut app = TillrApp::new(rt, client, "/tmp".into(), None, None);
+        app.ext_settings.agent = AgentType::Claude;
+        app.ext_settings.loading = true;
+        app.handle_action(AppAction::ExtCatalogLoaded {
+            agent: AgentType::Claude,
+            result: Err("boom".into()),
+        });
+        assert!(!app.ext_settings.loading);
+        assert_eq!(app.ext_settings.error.as_deref(), Some("boom"));
+        // A failure for another engine does not surface.
+        app.ext_settings.error = None;
+        app.handle_action(AppAction::ExtCatalogLoaded {
+            agent: AgentType::Agy,
+            result: Err("other".into()),
+        });
+        assert!(app.ext_settings.error.is_none());
+
+        let mut draft = crate::extensions::McpDraft::new("common");
+        draft.id = "srv".into();
+        app.ext_settings.draft = Some(draft);
+        app.submit_ext_draft();
+        assert!(app.ext_settings.draft.as_ref().unwrap().error.is_some());
+        app.handle_action(AppAction::ExtMcpSaved(Ok(ManagedMcpConfig::default())));
+        assert!(app.ext_settings.draft.is_none());
+        assert!(!app.ext_settings.saving);
+        assert!(app.ext_settings.mcp.is_some());
+    }
+
     #[test]
     fn settings_sections_have_single_word_labels() {
-        assert_eq!(SettingsSection::ALL.len(), 5);
-        let expected = ["Models", "System", "Connection", "Notifications", "App"];
+        assert_eq!(SettingsSection::ALL.len(), 6);
+        let expected = [
+            "Models",
+            "Extensions",
+            "System",
+            "Connection",
+            "Notifications",
+            "App",
+        ];
         for (section, exp) in SettingsSection::ALL.iter().zip(expected.iter()) {
             let lbl = section.label();
             assert_eq!(lbl, *exp);

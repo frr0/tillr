@@ -528,6 +528,31 @@ impl DaemonClient {
         Self::parse_response(resp).await
     }
 
+    pub async fn get_extensions_catalog(&self, agent: AgentType) -> Result<ExtensionsResponse> {
+        let resp = self
+            .http
+            .get(self.url("/api/extensions/catalog"))
+            .query(&[("agent", agent.as_str())])
+            .send()
+            .await?;
+        Self::parse_response(resp).await
+    }
+
+    pub async fn get_mcp_servers(&self) -> Result<ManagedMcpConfig> {
+        let resp = self.http.get(self.url("/api/mcp/servers")).send().await?;
+        Self::parse_response(resp).await
+    }
+
+    pub async fn put_mcp_servers(&self, cfg: &ManagedMcpConfig) -> Result<ManagedMcpConfig> {
+        let resp = self
+            .http
+            .put(self.url("/api/mcp/servers"))
+            .json(cfg)
+            .send()
+            .await?;
+        Self::parse_response(resp).await
+    }
+
     pub async fn toggle_extension(
         &self,
         payload: &ToggleExtensionRequest,
