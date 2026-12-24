@@ -160,3 +160,22 @@ jobs:
         run: |
           cargo clippy --all-targets --locked -- -D warnings
           cargo test --locked
+
+  # Not part of PR CI and not a required check: Windows runs only after merge to main
+  # (and on demand), like macOS. Node workspaces only for now; Rust/SEA come with the
+  # installer work.
+  windows:
+    name: Windows (build + daemon test)
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: lts/*
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - run: npm test -w @tillr/shared
+      - run: npm test -w @tillr/daemon
