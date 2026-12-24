@@ -9,7 +9,7 @@ import type {
   QuotaResponse,
   UpdateNativeConfigRequest,
 } from '@tillr/shared';
-import { Check, ChevronDown, ChevronRight } from 'lucide-react';
+import { ChevronDown, ChevronRight } from 'lucide-react';
 import { AGENT_META, AGENT_ORDER, AGENT_SUBSCRIPTION } from '../agents';
 import { TillrClient, type ConnectionConfig } from '../api/client';
 import { ChoiceList } from './ChoiceList';
@@ -57,13 +57,59 @@ function mapKeys(keys: ProviderKeyInfo[]): Partial<Record<AgentType, ProviderKey
 
 function quotaTextColor(pct: number | null): string {
   if (pct === null) return 'text-zinc-500';
-  if (pct <= 15) return 'text-red-400';
-  if (pct <= 40) return 'text-amber-300';
+  if (pct < 20) return 'text-red-400';
+  if (pct < 50) return 'text-amber-300';
   return 'text-emerald-300';
 }
 
+function quotaBarColor(pct: number | null): string {
+  if (pct === null) return 'bg-white/[0.08]';
+  if (pct < 20) return 'bg-red-400';
+  if (pct < 50) return 'bg-amber-400';
+  return 'bg-emerald-400';
+}
+
 function pctLabel(pct: number | null): string {
-  return pct === null ? '--' : `${pct}%`;
+  return pct === null ? '--' : `${Math.round(pct)}%`;
+}
+
+function QuotaBarRow({
+  label,
+  pct,
+  resets,
+}: {
+  label: string;
+  pct: number | null;
+  resets?: string;
+}) {
+  return (
+    <div className="space-y-1.5">
+      <div className="flex items-center justify-between gap-2 text-xs">
+        <div className="flex items-center gap-1.5 min-w-0">
+          <span className="text-zinc-400">{label}</span>
+          {resets && <span className="text-[11px] text-zinc-500 truncate">({resets})</span>}
+        </div>
+        <span className={`font-mono font-semibold shrink-0 ${quotaTextColor(pct)}`}>
+          {pctLabel(pct)}
+        </span>
+      </div>
+      <div
+        role="progressbar"
+        aria-label={`${label} quota remaining`}
+        aria-valuemin={0}
+        aria-valuemax={100}
+        aria-valuenow={pct === null ? undefined : Math.round(pct)}
+        className="h-1.5 w-full rounded bg-white/[0.08] overflow-hidden"
+      >
+        {pct !== null && pct > 0 && (
+          <div
+            className={`h-full rounded transition-all ${quotaBarColor(pct)}`}
+            style={{ width: `${Math.min(100, Math.max(0, pct))}%` }}
+          />
+        )}
+      </div>
+    </div>
+  );
 }
 
 function QuotaSummaryRow({ data }: { data: AgentQuota }) {
@@ -75,40 +121,35 @@ function QuotaSummaryRow({ data }: { data: AgentQuota }) {
 
   if (!hasPrimary && !hasSecondary) {
     return data.error ? (
-      <p className="text-[11px] text-zinc-500">Quota unavailable</p>
+      <p className="text-xs text-zinc-500 border-t border-white/[0.06] pt-4">
+        Quota unavailable
+      </p>
     ) : null;
   }
 
   return (
-    <div className="space-y-1">
+    <div className="border-t border-white/[0.06] pt-4 space-y-3">
       {hasPrimary && (
-        <div className="flex items-center justify-between gap-2 text-xs rounded-lg bg-[#0a0a0b] border border-white/[0.05] px-2.5 py-1.5">
-          <span className="text-zinc-400">Quota left</span>
-          <span className="font-mono">
-            <span className="text-zinc-500 mr-1">5h</span>
-            <span className={quotaTextColor(data.fiveHourRemaining)}>
-              {pctLabel(data.fiveHourRemaining)}
-            </span>
-            <span className="text-zinc-600 mx-1.5">·</span>
-            <span className="text-zinc-500 mr-1">7d</span>
-            <span className={quotaTextColor(data.weeklyRemaining)}>
-              {pctLabel(data.weeklyRemaining)}
-            </span>
-          </span>
+        <div className="space-y-2.5">
+          <QuotaBarRow label="5h" pct={data.fiveHourRemaining} resets={data.fiveHourResets} />
+          <QuotaBarRow label="7d" pct={data.weeklyRemaining} resets={data.weeklyResets} />
         </div>
       )}
       {hasSecondary && data.secondary && (
-        <div className="flex items-center justify-between gap-2 text-[11px] px-2.5">
-          <span className="text-zinc-200/85 truncate">+ {data.secondary.label}</span>
-          <span className="font-mono shrink-0">
-            <span className={quotaTextColor(data.secondary.fiveHourRemaining)}>
-              {pctLabel(data.secondary.fiveHourRemaining)}
-            </span>
-            <span className="text-zinc-600 mx-1">·</span>
-            <span className={quotaTextColor(data.secondary.weeklyRemaining)}>
-              {pctLabel(data.secondary.weeklyRemaining)}
-            </span>
-          </span>
+        <div className="space-y-2.5 pt-1">
+          <p className="text-[11px] font-medium uppercase tracking-wide text-zinc-500">
+            {data.secondary.label}
+          </p>
+          <QuotaBarRow
+            label="5h"
+            pct={data.secondary.fiveHourRemaining}
+            resets={data.secondary.fiveHourResets}
+          />
+          <QuotaBarRow
+            label="7d"
+            pct={data.secondary.weeklyRemaining}
+            resets={data.secondary.weeklyResets}
+          />
         </div>
       )}
     </div>
@@ -454,13 +495,13 @@ export function ModelsSettingsCard({
     <div data-testid="models-settings-card" className="space-y-3">
       {!selectedAgent &&
         (isConnected ? (
-          <div className="flex justify-end px-1">
+          <div className="flex justify-end">
             <button
               type="button"
               onClick={() => setRefreshTick((t) => t + 1)}
-              className="text-[11px] font-medium text-zinc-400 hover:text-[#f4f4f5] transition-colors"
+              className="rounded-lg border border-white/[0.08] px-2.5 py-1 text-xs font-medium text-zinc-300 hover:bg-white/[0.06] hover:text-[#f4f4f5] transition-colors"
             >
-              Aggiorna
+              Refresh
             </button>
           </div>
         ) : (
@@ -488,17 +529,13 @@ export function ModelsSettingsCard({
                 </span>
                 <span className="block text-xs text-zinc-400 truncate">
                   {AGENT_SUBSCRIPTION[agent]}
+                  {modelsByAgent[agent]?.plan && (
+                    <span className="text-zinc-500"> · {modelsByAgent[agent]?.plan}</span>
+                  )}
                 </span>
               </span>
             </span>
-            <span className="flex items-center gap-2 shrink-0">
-              {modelsByAgent[agent]?.plan && (
-                <span className="text-[10px] font-mono uppercase tracking-wide px-2 py-0.5 rounded-full bg-white/[0.06] text-zinc-300">
-                  {modelsByAgent[agent]?.plan}
-                </span>
-              )}
-              <ChevronRight className="w-4 h-4 text-zinc-500" />
-            </span>
+            <ChevronRight className="w-4 h-4 text-zinc-500 shrink-0" />
           </button>
         ))}
 
@@ -538,24 +575,18 @@ export function ModelsSettingsCard({
           <div
             key={agent}
             data-testid={`provider-card-${agent}`}
-            className="rounded-xl bg-surface-card border border-white/[0.06] p-4 space-y-3"
+            className="space-y-4"
           >
             <div className="flex items-start gap-3">
-              <div
-                className="w-9 h-9 rounded-lg bg-white/[0.05] border border-white/[0.06] flex items-center justify-center shrink-0 text-zinc-200"
-              >
+              <div className="w-9 h-9 rounded-lg bg-white/[0.05] flex items-center justify-center shrink-0 text-zinc-200">
                 <AgentIcon agent={agent} className="w-4 h-4" />
               </div>
               <div className="min-w-0 flex-1">
-                <div className="flex items-center justify-between gap-2">
-                  <h2 className="text-sm font-semibold text-[#f4f4f5] truncate">{meta.label}</h2>
-                  {state?.plan && (
-                    <span className="text-[10px] font-mono uppercase tracking-wide px-2 py-0.5 rounded-full bg-white/[0.06] text-zinc-300 shrink-0">
-                      {state.plan}
-                    </span>
-                  )}
-                </div>
-                <p className="text-xs text-zinc-400 truncate">{subscription}</p>
+                <h2 className="text-sm font-semibold text-[#f4f4f5] truncate">{meta.label}</h2>
+                <p className="text-xs text-zinc-400 truncate">
+                  {subscription}
+                  {state?.plan && <span className="text-zinc-500"> · {state.plan}</span>}
+                </p>
               </div>
             </div>
 
@@ -564,7 +595,7 @@ export function ModelsSettingsCard({
             {isConnected && isNative && (
               <div
                 data-testid="native-config-top"
-                className="space-y-3 rounded-lg bg-[#0a0a0b] border border-white/[0.05] px-2.5 py-2"
+                className="space-y-3 border-t border-white/[0.06] pt-4"
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="text-[11px] font-medium text-zinc-500 uppercase tracking-wide">
@@ -584,7 +615,7 @@ export function ModelsSettingsCard({
                   </div>
                 </div>
 
-                <div className="space-y-2 border-t border-white/[0.06] pt-2">
+                <div className="space-y-2 pt-1">
                   <p className="text-[11px] font-medium text-zinc-400">API key mode</p>
                   <label className="block space-y-1">
                     <span className="block text-[11px] text-zinc-500">Base URL</span>
@@ -597,7 +628,7 @@ export function ModelsSettingsCard({
                       placeholder="https://api.openai.com/v1"
                       autoCapitalize="none"
                       autoCorrect="off"
-                      className="w-full px-2.5 py-1.5 rounded-md bg-surface-card border border-white/[0.1] text-xs text-[#f4f4f5] placeholder:text-zinc-600 focus:outline-none focus:border-white/[0.25] disabled:opacity-50"
+                      className="w-full px-3 py-2 rounded-lg bg-[#141417] border border-white/[0.1] text-xs text-[#f4f4f5] placeholder:text-zinc-600 focus:outline-none focus:border-white/[0.25] disabled:opacity-50"
                     />
                   </label>
                 </div>
@@ -607,29 +638,30 @@ export function ModelsSettingsCard({
             {isConnected && (
               <div
                 data-testid={`provider-key-section-${agent}`}
-                className="space-y-2 rounded-lg bg-[#0a0a0b] border border-white/[0.05] px-2.5 py-2"
+                className="space-y-2 border-t border-white/[0.06] pt-4"
               >
                 <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-medium text-zinc-500 uppercase tracking-wide">
+                    API Key
+                  </span>
+                  {keyInfo?.envVar && (
+                    <span className="text-[11px] font-mono text-zinc-500 truncate">
+                      {keyInfo.envVar}
+                    </span>
+                  )}
+                </div>
+
+                <div className="flex items-start justify-between gap-3">
                   <div className="min-w-0">
-                    <div className="flex items-center gap-2">
-                      <span className="text-[11px] font-medium text-zinc-500 uppercase tracking-wide">
-                        API Key
-                      </span>
-                      {keyInfo?.envVar && (
-                        <span className="text-[10px] font-mono text-zinc-500 truncate">
-                          {keyInfo.envVar}
-                        </span>
-                      )}
-                    </div>
                     <p
                       data-testid={`provider-key-status-${agent}`}
-                      className="text-xs font-mono text-zinc-300 truncate mt-0.5"
+                      className="text-xs font-mono text-zinc-300 truncate"
                     >
                       {keyStatusText}
                     </p>
                     <p
                       data-testid={`provider-key-hint-${agent}`}
-                      className="text-[11px] text-zinc-500 leading-snug mt-0.5"
+                      className="text-xs text-zinc-500 leading-snug mt-0.5"
                     >
                       {keyHintText}
                     </p>
@@ -641,16 +673,16 @@ export function ModelsSettingsCard({
                         type="button"
                         onClick={() => openEditor(agent)}
                         disabled={isSaving}
-                        className="text-[11px] px-2 py-1 rounded-md bg-white/[0.06] hover:bg-white/[0.1] text-zinc-200 transition-colors disabled:opacity-50"
+                        className="text-xs px-2.5 py-1.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.1] text-zinc-200 transition-colors disabled:opacity-50"
                       >
-                        {keyInfo?.configured ? 'Modifica' : 'Aggiungi API key'}
+                        {keyInfo?.configured ? 'Edit' : 'Add API key'}
                       </button>
                       {source === 'config' && (
                         <button
                           type="button"
                           onClick={() => void removeKey(agent)}
                           disabled={isSaving}
-                          className="text-[11px] px-2 py-1 rounded-md bg-red-500/15 hover:bg-red-500/25 text-red-300 transition-colors disabled:opacity-50"
+                          className="text-xs px-2.5 py-1.5 rounded-lg bg-red-500/15 hover:bg-red-500/25 text-red-300 transition-colors disabled:opacity-50"
                         >
                           Remove
                         </button>
@@ -674,13 +706,13 @@ export function ModelsSettingsCard({
                       placeholder={keyInfo?.envVar ? `Paste ${keyInfo.envVar}` : 'Paste API key'}
                       aria-label={`${meta.label} API key`}
                       autoComplete="off"
-                      className="flex-1 min-w-0 px-2.5 py-1.5 rounded-md bg-surface-card border border-white/[0.1] text-xs font-mono text-[#f4f4f5] placeholder:text-zinc-500 focus:outline-none focus:border-white/[0.25]"
+                      className="flex-1 min-w-0 px-3 py-2 rounded-lg bg-[#141417] border border-white/[0.1] text-xs font-mono text-[#f4f4f5] placeholder:text-zinc-500 focus:outline-none focus:border-white/[0.25]"
                     />
                     <div className="flex items-center gap-1.5 shrink-0">
                       <button
                         type="submit"
                         disabled={isSaving || !keyDraft.trim()}
-                        className="text-[11px] font-medium px-2.5 py-1.5 rounded-md bg-accent/20 hover:bg-accent/30 text-accent-soft border border-accent/30 transition-colors disabled:opacity-50"
+                        className="text-xs font-medium px-3 py-2 rounded-lg bg-zinc-100 hover:bg-white text-[#0a0a0b] transition-colors disabled:opacity-50"
                       >
                         Save
                       </button>
@@ -688,7 +720,7 @@ export function ModelsSettingsCard({
                         type="button"
                         onClick={() => cancelEditor(agent)}
                         disabled={isSaving}
-                        className="text-[11px] px-2.5 py-1.5 rounded-md bg-white/[0.06] hover:bg-white/[0.1] text-zinc-300 transition-colors disabled:opacity-50"
+                        className="text-xs px-3 py-2 rounded-lg bg-white/[0.06] hover:bg-white/[0.1] text-zinc-300 transition-colors disabled:opacity-50"
                       >
                         Cancel
                       </button>
@@ -697,7 +729,7 @@ export function ModelsSettingsCard({
                 )}
 
                 {keyError && (
-                  <p role="alert" className="text-[11px] text-red-400">
+                  <p role="alert" className="text-xs text-red-400">
                     {keyError}
                   </p>
                 )}
@@ -707,7 +739,7 @@ export function ModelsSettingsCard({
             {isConnected && isNative && (
               <div
                 data-testid="native-config-local"
-                className="space-y-2 rounded-lg bg-[#0a0a0b] border border-white/[0.05] px-2.5 py-2"
+                className="space-y-2 border-t border-white/[0.06] pt-4"
               >
                 <p className="text-[11px] font-medium text-zinc-400">Local mode</p>
                 <label className="block space-y-1">
@@ -721,13 +753,16 @@ export function ModelsSettingsCard({
                     placeholder="http://localhost:11434/v1"
                     autoCapitalize="none"
                     autoCorrect="off"
-                    className="w-full px-2.5 py-1.5 rounded-md bg-surface-card border border-white/[0.1] text-xs text-[#f4f4f5] placeholder:text-zinc-600 focus:outline-none focus:border-white/[0.25] disabled:opacity-50"
+                    className="w-full px-3 py-2 rounded-lg bg-[#141417] border border-white/[0.1] text-xs text-[#f4f4f5] placeholder:text-zinc-600 focus:outline-none focus:border-white/[0.25] disabled:opacity-50"
                   />
                 </label>
               </div>
             )}
 
-            <div data-testid={`models-section-${agent}`} className="space-y-1.5">
+            <div
+              data-testid={`models-section-${agent}`}
+              className="space-y-2 border-t border-white/[0.06] pt-4"
+            >
               <button
                 type="button"
                 aria-expanded={modelsOpen}
@@ -742,12 +777,9 @@ export function ModelsSettingsCard({
                 )}
               </button>
               {modelsOpen && (
-                <div className="space-y-2">
+                <div className="space-y-3">
                   {isConnected && isNative && (
-                    <div
-                      data-testid="native-config-models"
-                      className="space-y-2 rounded-lg bg-[#0a0a0b] border border-white/[0.05] px-2.5 py-2"
-                    >
+                    <div data-testid="native-config-models" className="space-y-2">
                       <label className="block space-y-1">
                         <span className="block text-[11px] text-zinc-500">Model (API key)</span>
                         <input
@@ -759,7 +791,7 @@ export function ModelsSettingsCard({
                           placeholder="gpt-4o"
                           autoCapitalize="none"
                           autoCorrect="off"
-                          className="w-full px-2.5 py-1.5 rounded-md bg-surface-card border border-white/[0.1] text-xs text-[#f4f4f5] placeholder:text-zinc-600 focus:outline-none focus:border-white/[0.25] disabled:opacity-50"
+                          className="w-full px-3 py-2 rounded-lg bg-[#141417] border border-white/[0.1] text-xs text-[#f4f4f5] placeholder:text-zinc-600 focus:outline-none focus:border-white/[0.25] disabled:opacity-50"
                         />
                       </label>
                       <label className="block space-y-1">
@@ -773,7 +805,7 @@ export function ModelsSettingsCard({
                           placeholder="qwen2.5-coder"
                           autoCapitalize="none"
                           autoCorrect="off"
-                          className="w-full px-2.5 py-1.5 rounded-md bg-surface-card border border-white/[0.1] text-xs text-[#f4f4f5] placeholder:text-zinc-600 focus:outline-none focus:border-white/[0.25] disabled:opacity-50"
+                          className="w-full px-3 py-2 rounded-lg bg-[#141417] border border-white/[0.1] text-xs text-[#f4f4f5] placeholder:text-zinc-600 focus:outline-none focus:border-white/[0.25] disabled:opacity-50"
                         />
                       </label>
                     </div>
@@ -783,32 +815,34 @@ export function ModelsSettingsCard({
                   ) : state?.loading ? (
                     <p className="text-xs text-zinc-500">Loading models...</p>
                   ) : state?.models && state.models.length > 0 ? (
-                    <ul
+                    <div
                       data-testid={`models-list-${agent}`}
-                      className="rounded-lg bg-[#0a0a0b] border border-white/[0.05] divide-y divide-white/[0.05]"
+                      className="flex flex-wrap items-center gap-y-1 text-xs leading-relaxed"
                     >
-                      {state.models.map((model) => {
+                      {state.models.map((model, idx) => {
                         const activeModel =
-                          nativeDraft?.billingMode === 'local' ? nativeDraft.localModel : nativeDraft?.model;
+                          nativeDraft?.billingMode === 'local'
+                            ? nativeDraft.localModel
+                            : nativeDraft?.model;
                         const selected = isNative && activeModel === model.value;
                         return (
-                          <li
-                            key={model.value}
-                            title={model.description || model.value}
-                            aria-current={selected ? 'true' : undefined}
-                            className="flex items-center justify-between gap-3 px-3 py-2.5 text-sm text-zinc-200"
-                          >
-                            <span className="min-w-0 truncate">{model.label}</span>
-                            {selected && (
-                              <Check
-                                aria-label="Selected"
-                                className="w-4 h-4 text-accent shrink-0"
-                              />
+                          <span key={model.value} className="inline-flex items-center">
+                            {idx > 0 && (
+                              <span aria-hidden="true" className="text-zinc-600 mx-1.5">
+                                ·
+                              </span>
                             )}
-                          </li>
+                            <span
+                              title={model.description || model.value}
+                              aria-current={selected ? 'true' : undefined}
+                              className={selected ? 'text-[#f4f4f5] font-medium' : 'text-zinc-400'}
+                            >
+                              {model.label}
+                            </span>
+                          </span>
                         );
                       })}
-                    </ul>
+                    </div>
                   ) : (
                     <p className="text-xs text-zinc-500">
                       {state?.error ? 'Unavailable offline' : 'No models available'}
@@ -819,19 +853,22 @@ export function ModelsSettingsCard({
             </div>
 
             {isConnected && isNative && (
-              <div data-testid="native-config-footer" className="space-y-2">
+              <div
+                data-testid="native-config-footer"
+                className="space-y-2 border-t border-white/[0.06] pt-3"
+              >
                 <div className="flex justify-end">
                   <button
                     type="button"
                     onClick={() => void saveNativeConfig()}
                     disabled={nativeControlsDisabled}
-                    className="text-[11px] font-medium px-2.5 py-1.5 rounded-md bg-accent/20 hover:bg-accent/30 text-accent-soft border border-accent/30 transition-colors disabled:opacity-50"
+                    className="text-xs font-medium px-3.5 py-2 rounded-lg bg-zinc-100 hover:bg-white text-[#0a0a0b] transition-colors disabled:opacity-50"
                   >
                     Save
                   </button>
                 </div>
                 {nativeError && (
-                  <p role="alert" className="text-[11px] text-red-400">
+                  <p role="alert" className="text-xs text-red-400">
                     {nativeError}
                   </p>
                 )}

@@ -48,9 +48,9 @@ export function HandoffSettingsCard({ config, client: injected }: HandoffSetting
 
   if (!client) {
     return (
-      <div className="rounded-xl bg-surface-card border border-white/[0.06] p-4 text-sm text-zinc-400">
+      <p className="text-sm text-zinc-400">
         Connect to your daemon to configure auto handoff.
-      </div>
+      </p>
     );
   }
 
@@ -73,36 +73,38 @@ export function HandoffSettingsCard({ config, client: injected }: HandoffSetting
   const mode = cfg?.mode;
 
   return (
-    <div className="space-y-4 rounded-xl bg-surface-card border border-white/[0.06] p-4">
-      <div>
-        <h3 className="text-sm font-semibold text-[#f4f4f5]">Handoff</h3>
-        <p className="mt-1 text-xs text-zinc-400">
-          When the context is large, continue in a fresh chat that starts from a short note saved to Obsidian.
-        </p>
+    <div data-testid="handoff-settings-card" className="space-y-4">
+      <div className="space-y-3">
+        <div>
+          <h3 className="text-sm font-semibold text-[#f4f4f5]">Handoff</h3>
+          <p className="mt-1 text-xs text-zinc-400">
+            When the context is large, continue in a fresh chat that starts from a short note saved to Obsidian.
+          </p>
+        </div>
+
+        <div role="radiogroup" aria-label="Auto handoff mode" className="grid grid-cols-3 gap-2">
+          {MODES.map((m) => (
+            <button
+              key={m.id}
+              type="button"
+              role="radio"
+              aria-checked={mode === m.id}
+              disabled={!cfg || saving}
+              onClick={() => void save({ mode: m.id })}
+              className={`rounded-lg px-3 py-2 text-xs font-medium border transition-colors disabled:opacity-50 ${
+                mode === m.id
+                  ? 'bg-zinc-100 text-[#0a0a0b] border-zinc-100'
+                  : 'border-white/[0.12] text-zinc-300 hover:bg-white/[0.06]'
+              }`}
+            >
+              {m.label}
+            </button>
+          ))}
+        </div>
+        {mode && <p className="text-xs text-zinc-500">{MODES.find((m) => m.id === mode)?.hint}</p>}
       </div>
 
-      <div role="radiogroup" aria-label="Auto handoff mode" className="grid grid-cols-3 gap-2">
-        {MODES.map((m) => (
-          <button
-            key={m.id}
-            type="button"
-            role="radio"
-            aria-checked={mode === m.id}
-            disabled={!cfg || saving}
-            onClick={() => void save({ mode: m.id })}
-            className={`rounded-lg px-3 py-2 text-xs font-medium border transition-colors disabled:opacity-50 ${
-              mode === m.id
-                ? 'bg-zinc-100 text-[#0a0a0b] border-zinc-100'
-                : 'border-white/[0.12] text-zinc-300 hover:bg-white/[0.06]'
-            }`}
-          >
-            {m.label}
-          </button>
-        ))}
-      </div>
-      {mode && <p className="text-xs text-zinc-500">{MODES.find((m) => m.id === mode)?.hint}</p>}
-
-      <div className="space-y-1.5">
+      <div className="space-y-2 border-t border-white/[0.06] pt-4">
         <label
           htmlFor="handoff-threshold"
           className="block text-[11px] font-semibold uppercase tracking-wider text-zinc-400"
@@ -119,13 +121,14 @@ export function HandoffSettingsCard({ config, client: injected }: HandoffSetting
             value={threshold}
             disabled={!cfg || saving}
             onChange={(e) => setThreshold(e.target.value)}
-            className="w-24 rounded-xl bg-[#0a0a0b] border border-white/[0.08] px-3 py-2 text-sm text-[#f4f4f5] focus:outline-none focus:border-white/[0.2] disabled:opacity-50"
+            className="w-24 rounded-lg bg-[#141417] border border-white/[0.1] px-3 py-2 text-sm text-[#f4f4f5] focus:outline-none focus:border-white/[0.25] disabled:opacity-50"
           />
+          <span className="text-xs text-zinc-500">%</span>
           <button
             type="button"
             disabled={!cfg || saving || !thresholdValid || parsed === cfg.thresholdPct}
             onClick={() => void save({ thresholdPct: parsed })}
-            className="rounded-full bg-zinc-100 text-[#0a0a0b] text-xs font-medium px-4 py-2 active:scale-95 disabled:opacity-50 transition-all"
+            className="rounded-lg bg-zinc-100 text-[#0a0a0b] text-xs font-medium px-4 py-2 active:scale-95 disabled:opacity-50 transition-all"
           >
             Save
           </button>
@@ -134,9 +137,9 @@ export function HandoffSettingsCard({ config, client: injected }: HandoffSetting
       </div>
 
       {cfg && (
-        <div className="space-y-1">
+        <div className="space-y-1 border-t border-white/[0.06] pt-4">
           <p className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400">Obsidian vault</p>
-          <p data-testid="handoff-vault-path" className="text-xs text-zinc-300 break-all">
+          <p data-testid="handoff-vault-path" className="text-xs font-mono text-zinc-400 break-all">
             {cfg.vaultPath}
           </p>
         </div>

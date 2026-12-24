@@ -9476,19 +9476,15 @@ fn draw_quota_bar_row(ui: &mut Ui, label: &str, pct: Option<f64>, resets: Option
     });
 
     ui.add_space(3.0);
-    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 6.0), Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 5.0), Sense::hover());
     if ui.is_rect_visible(rect) {
         let p = ui.painter();
-        p.rect_filled(
-            rect,
-            CornerRadius::same(theme::RADIUS_SM),
-            theme::BG_ELEVATED,
-        );
+        p.rect_filled(rect, CornerRadius::same(3), theme::BG_ELEVATED);
         if let Some(v) = pct {
             let frac = (v as f32 / 100.0).clamp(0.0, 1.0);
             let fill_w = (rect.width() * frac).max(if frac > 0.0 { 4.0 } else { 0.0 });
             let fill_rect = egui::Rect::from_min_size(rect.min, vec2(fill_w, rect.height()));
-            p.rect_filled(fill_rect, CornerRadius::same(theme::RADIUS_SM), color);
+            p.rect_filled(fill_rect, CornerRadius::same(3), color);
         }
     }
 }
@@ -9509,108 +9505,169 @@ fn parse_handoff_threshold(text: &str) -> Option<u32> {
         .filter(|v| (HANDOFF_MIN_PCT..=HANDOFF_MAX_PCT).contains(v))
 }
 
+const SETTINGS_RADIUS: CornerRadius = CornerRadius::same(6);
+
+/// Overrides widget corner radii locally so Settings controls render as crisp rectangles (r=6)
+/// instead of inheriting the global pill radius from `theme.rs`.
+fn apply_flat_settings_radii(ui: &mut Ui) {
+    let w = &mut ui.visuals_mut().widgets;
+    w.noninteractive.corner_radius = SETTINGS_RADIUS;
+    w.inactive.corner_radius = SETTINGS_RADIUS;
+    w.hovered.corner_radius = SETTINGS_RADIUS;
+    w.active.corner_radius = SETTINGS_RADIUS;
+    w.open.corner_radius = SETTINGS_RADIUS;
+}
+
+/// Rectangular hover-fill icon button (r=6) for flat Settings headers.
+fn flat_rect_icon_button(
+    ui: &mut Ui,
+    size: f32,
+    tooltip: &str,
+    paint: impl FnOnce(&egui::Painter, egui::Rect, Color32),
+) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(vec2(size, size), Sense::click());
+    if ui.is_rect_visible(rect) {
+        let p = ui.painter();
+        if resp.hovered() {
+            p.rect_filled(rect, SETTINGS_RADIUS, theme::BG_ELEVATED);
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        let fg = if resp.hovered() {
+            theme::TEXT_PRIMARY
+        } else {
+            theme::TEXT_MUTED
+        };
+        paint(p, rect.shrink(size * 0.24), fg);
+    }
+    if !tooltip.is_empty() {
+        resp.on_hover_text(tooltip)
+    } else {
+        resp
+    }
+}
+
 /// "Auto handoff" settings: mode, context threshold and the read-only vault path.
 fn draw_handoff_settings_card(app: &mut TillrApp, ui: &mut Ui) {
     let mut set_mode: Option<crate::protocol::HandoffMode> = None;
     let mut save_threshold: Option<u32> = None;
-    egui::Frame::new()
-        .fill(theme::BG_SURFACE)
-        .stroke(Stroke::new(1.0_f32, theme::BORDER))
-        .corner_radius(CornerRadius::same(12))
-        .inner_margin(Margin::same(12))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.label(
-                RichText::new("Auto handoff")
-                    .size(13.0)
-                    .strong()
-                    .color(theme::TEXT_PRIMARY),
-            );
-            ui.label(
-                RichText::new("Continue in a fresh chat with a note when context gets large")
-                    .size(11.0)
-                    .color(theme::TEXT_DIM),
-            );
-            ui.add_space(8.0);
-            let Some(cfg) = app.handoff_config.clone() else {
-                let msg = app
-                    .handoff_config_error
-                    .clone()
-                    .map(|e| format!("Could not load: {e}"))
-                    .unwrap_or_else(|| "Loading…".to_string());
-                ui.label(RichText::new(msg).size(11.5).color(theme::TEXT_MUTED));
-                return;
-            };
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 6.0;
-                for mode in crate::protocol::HandoffMode::ALL {
-                    let on = cfg.mode == mode;
-                    let btn = ui.add(
-                        egui::Button::new(RichText::new(mode.label()).size(11.5).color(if on {
-                            theme::TEXT_PRIMARY
-                        } else {
-                            theme::TEXT_BODY
-                        }))
-                        .fill(if on {
-                            theme::ACCENT_SOFT
-                        } else {
-                            theme::BG_ELEVATED
-                        })
-                        .stroke(Stroke::new(1.0_f32, theme::BORDER_STRONG))
-                        .corner_radius(CornerRadius::same(8)),
-                    );
-                    if btn.hovered() {
-                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                    }
-                    if btn.clicked() && !on {
-                        set_mode = Some(mode);
-                    }
+    ui.scope(|ui| {
+        apply_flat_settings_radii(ui);
+        ui.set_width(ui.available_width());
+        ui.label(
+            RichText::new("Auto handoff")
+                .size(13.0)
+                .strong()
+                .color(theme::TEXT_PRIMARY),
+        );
+        ui.label(
+            RichText::new("Continue in a fresh chat with a note when context gets large")
+                .size(11.0)
+                .color(theme::TEXT_DIM),
+        );
+        ui.add_space(10.0);
+        let Some(cfg) = app.handoff_config.clone() else {
+            let msg = app
+                .handoff_config_error
+                .clone()
+                .map(|e| format!("Could not load: {e}"))
+                .unwrap_or_else(|| "Loading…".to_string());
+            ui.label(RichText::new(msg).size(11.5).color(theme::TEXT_MUTED));
+            return;
+        };
+        let saving = app.handoff_config_saving;
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            for mode in crate::protocol::HandoffMode::ALL {
+                let on = cfg.mode == mode;
+                let text = RichText::new(mode.label()).size(11.5).color(if on {
+                    theme::BG_BASE
+                } else {
+                    theme::TEXT_MUTED
+                });
+                let text = if on { text.strong() } else { text };
+                let btn = ui.add_enabled(
+                    !saving,
+                    egui::Button::new(text)
+                        .min_size(vec2(52.0, 26.0))
+                        .fill(if on { theme::ACCENT } else { theme::BG_SUBTLE })
+                        .stroke(Stroke::new(
+                            1.0_f32,
+                            if on {
+                                theme::ACCENT
+                            } else {
+                                theme::BORDER_STRONG
+                            },
+                        ))
+                        .corner_radius(SETTINGS_RADIUS),
+                );
+                if btn.hovered() && !saving {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                 }
-            });
-            ui.add_space(8.0);
-            ui.label(
-                RichText::new("CONTEXT THRESHOLD (%)")
-                    .size(10.5)
-                    .strong()
-                    .color(theme::TEXT_MUTED),
-            );
-            ui.horizontal(|ui| {
-                let edit = ui.add_sized(
-                    [64.0, 24.0],
-                    egui::TextEdit::singleline(&mut app.handoff_threshold_text)
-                        .margin(Margin::symmetric(6, 4)),
-                );
-                let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                let parsed = parse_handoff_threshold(&app.handoff_threshold_text);
-                let changed = parsed.is_some_and(|v| v as f64 != cfg.threshold_pct.round());
-                let save = ui.add_enabled(
-                    changed,
-                    egui::Button::new(RichText::new("Save").size(11.5))
-                        .corner_radius(CornerRadius::same(8)),
-                );
-                if changed && (save.clicked() || enter) {
-                    save_threshold = parsed;
+                if btn.clicked() && !on {
+                    set_mode = Some(mode);
                 }
-            });
-            ui.label(
-                RichText::new(format!("Between {HANDOFF_MIN_PCT} and {HANDOFF_MAX_PCT}."))
-                    .size(10.5)
-                    .color(theme::TEXT_DIM),
-            );
-            if !cfg.vault_path.is_empty() {
-                ui.add_space(6.0);
-                ui.label(
-                    RichText::new(format!("Vault: {}", cfg.vault_path))
-                        .size(10.5)
-                        .monospace()
-                        .color(theme::TEXT_DIM),
-                );
             }
-            if let Some(err) = app.handoff_config_error.as_ref() {
+            if saving {
                 ui.add_space(4.0);
-                ui.label(RichText::new(err).size(11.0).color(theme::AMBER));
+                ui.label(RichText::new("Saving…").size(10.5).color(theme::TEXT_DIM));
             }
         });
+        ui.add_space(10.0);
+        ui.separator();
+        ui.add_space(10.0);
+        ui.label(
+            RichText::new("CONTEXT THRESHOLD (%)")
+                .size(10.5)
+                .strong()
+                .color(theme::TEXT_MUTED),
+        );
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            let edit = ui.add_enabled(
+                !saving,
+                egui::TextEdit::singleline(&mut app.handoff_threshold_text)
+                    .desired_width(64.0)
+                    .min_size(vec2(64.0, 26.0))
+                    .margin(Margin::symmetric(8, 4)),
+            );
+            let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            let parsed = parse_handoff_threshold(&app.handoff_threshold_text);
+            let changed = parsed.is_some_and(|v| v as f64 != cfg.threshold_pct.round());
+            let can_save = !saving && changed;
+            let save = ui.add_enabled(
+                can_save,
+                egui::Button::new(RichText::new("Save").size(11.5))
+                    .min_size(vec2(52.0, 26.0))
+                    .corner_radius(SETTINGS_RADIUS),
+            );
+            if save.hovered() && can_save {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            }
+            if can_save && (save.clicked() || enter) {
+                save_threshold = parsed;
+            }
+        });
+        ui.add_space(4.0);
+        ui.label(
+            RichText::new(format!("Between {HANDOFF_MIN_PCT} and {HANDOFF_MAX_PCT}."))
+                .size(10.5)
+                .color(theme::TEXT_DIM),
+        );
+        if let Some(err) = app.handoff_config_error.as_ref() {
+            ui.add_space(6.0);
+            ui.label(RichText::new(err).size(11.0).color(theme::RED));
+        }
+        if !cfg.vault_path.is_empty() {
+            ui.add_space(10.0);
+            ui.label(
+                RichText::new(format!("Vault: {}", cfg.vault_path))
+                    .size(10.5)
+                    .monospace()
+                    .color(theme::TEXT_DIM),
+            );
+        }
+    });
     if set_mode.is_some() || save_threshold.is_some() {
         app.save_handoff_config(crate::protocol::UpdateHandoffConfigRequest {
             mode: set_mode,
@@ -9637,121 +9694,125 @@ fn draw_remote_access_card(ui: &mut Ui, app: &mut TillrApp) {
                 png.and_then(|b| crate::state::decode_base64_bytes(&b))
             })
         });
-    egui::Frame::new()
-        .fill(theme::BG_SURFACE)
-        .stroke(Stroke::new(1.0_f32, theme::BORDER))
-        .corner_radius(CornerRadius::same(12))
-        .inner_margin(Margin::same(12))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.label(
-                RichText::new("Remote access / Android app")
-                    .size(13.0)
-                    .strong()
-                    .color(theme::TEXT_PRIMARY),
-            );
-            ui.add_space(8.0);
-            let Some(st) = status.as_ref() else {
-                let msg = if app.remote.loading {
-                    "Loading..."
-                } else {
-                    "Status unavailable."
-                };
-                ui.label(RichText::new(msg).size(11.0).color(theme::TEXT_MUTED));
-                if !app.remote.loading && !busy && ui.small_button("Retry").clicked() {
-                    retry = true;
-                }
-                if let Some(err) = &app.remote.error {
-                    ui.label(RichText::new(err).size(11.0).color(theme::RED));
-                }
-                return;
-            };
-            let remote_managed = !crate::connection::is_loopback_url(app.client.base_url());
-            let reason = if remote_managed {
-                Some("Managed on the remote machine")
+    ui.scope(|ui| {
+        apply_flat_settings_radii(ui);
+        ui.set_width(ui.available_width());
+        ui.label(
+            RichText::new("Remote access / Android app")
+                .size(13.0)
+                .strong()
+                .color(theme::TEXT_PRIMARY),
+        );
+        ui.add_space(8.0);
+        let Some(st) = status.as_ref() else {
+            let msg = if app.remote.loading {
+                "Loading..."
             } else {
-                ra::disabled_reason(st)
+                "Status unavailable."
             };
-            ui.horizontal_top(|ui| {
-                let tip = reason.unwrap_or(if st.enabled {
-                    "Turn remote access off"
-                } else {
-                    "Turn remote access on"
-                });
-                let resp = ui
-                    .add_enabled_ui(reason.is_none() && !busy, |ui| {
-                        draw_toggle_switch(ui, st.enabled, tip)
-                    })
-                    .inner
-                    .on_disabled_hover_text(reason.unwrap_or("Applying..."));
-                if resp.clicked() {
-                    toggle_to = Some(!st.enabled);
-                }
-                ui.vertical(|ui| {
-                    ui.label(
-                        RichText::new(if remote_managed {
-                            "Managed on the remote machine".to_string()
-                        } else {
-                            ra::summary_text(st)
-                        })
-                        .size(11.5)
-                        .color(theme::TEXT_BODY),
-                    );
-                    if busy {
-                        ui.label(
-                            RichText::new("Applying — waiting for the daemon to restart...")
-                                .size(11.0)
-                                .color(theme::TEXT_MUTED),
-                        );
-                    }
-                });
-            });
-            if ra::pairing_visible(st) {
-                ui.add_space(4.0);
-                egui::CollapsingHeader::new(
-                    RichText::new("Pairing details")
-                        .size(11.5)
-                        .color(theme::TEXT_BODY),
-                )
-                .id_salt("remote-access-pairing")
-                .default_open(st.enabled)
-                .show(ui, |ui| {
-                    if let Some(tex) = &qr_tex {
-                        ui.add(egui::Image::new(tex).fit_to_exact_size(vec2(150.0, 150.0)));
-                    }
-                    ui.add(
-                        egui::Label::new(
-                            RichText::new("Scan with the tillr app to pair")
-                                .size(11.5)
-                                .color(theme::TEXT_BODY),
-                        )
-                        .wrap(),
-                    );
-                    if let Some(uri) = &st.pairing_uri
-                        && draw_copy_row(ui, "Link", uri)
-                    {
-                        copy = Some((uri.clone(), "pairing link"));
-                    }
-                });
-            }
-            match ra::apk_line(st) {
-                Some(Ok(url)) => {
-                    ui.add_space(6.0);
-                    if draw_copy_row(ui, "APK", &url) {
-                        copy = Some((url.clone(), "APK link"));
-                    }
-                }
-                Some(Err(msg)) => {
-                    ui.add_space(6.0);
-                    ui.label(RichText::new(msg).size(10.5).color(theme::TEXT_MUTED));
-                }
-                None => {}
+            ui.label(RichText::new(msg).size(11.0).color(theme::TEXT_MUTED));
+            if !app.remote.loading
+                && !busy
+                && ui
+                    .add(
+                        egui::Button::new(RichText::new("Retry").size(11.0))
+                            .corner_radius(SETTINGS_RADIUS),
+                    )
+                    .clicked()
+            {
+                retry = true;
             }
             if let Some(err) = &app.remote.error {
-                ui.add_space(6.0);
                 ui.label(RichText::new(err).size(11.0).color(theme::RED));
             }
+            return;
+        };
+        let remote_managed = !crate::connection::is_loopback_url(app.client.base_url());
+        let reason = if remote_managed {
+            Some("Managed on the remote machine")
+        } else {
+            ra::disabled_reason(st)
+        };
+        ui.horizontal_top(|ui| {
+            let tip = reason.unwrap_or(if st.enabled {
+                "Turn remote access off"
+            } else {
+                "Turn remote access on"
+            });
+            let resp = ui
+                .add_enabled_ui(reason.is_none() && !busy, |ui| {
+                    draw_toggle_switch(ui, st.enabled, tip)
+                })
+                .inner
+                .on_disabled_hover_text(reason.unwrap_or("Applying..."));
+            if resp.clicked() {
+                toggle_to = Some(!st.enabled);
+            }
+            ui.vertical(|ui| {
+                ui.label(
+                    RichText::new(if remote_managed {
+                        "Managed on the remote machine".to_string()
+                    } else {
+                        ra::summary_text(st)
+                    })
+                    .size(11.5)
+                    .color(theme::TEXT_BODY),
+                );
+                if busy {
+                    ui.label(
+                        RichText::new("Applying — waiting for the daemon to restart...")
+                            .size(11.0)
+                            .color(theme::TEXT_MUTED),
+                    );
+                }
+            });
         });
+        if ra::pairing_visible(st) {
+            ui.add_space(4.0);
+            egui::CollapsingHeader::new(
+                RichText::new("Pairing details")
+                    .size(11.5)
+                    .color(theme::TEXT_BODY),
+            )
+            .id_salt("remote-access-pairing")
+            .default_open(st.enabled)
+            .show(ui, |ui| {
+                if let Some(tex) = &qr_tex {
+                    ui.add(egui::Image::new(tex).fit_to_exact_size(vec2(150.0, 150.0)));
+                }
+                ui.add(
+                    egui::Label::new(
+                        RichText::new("Scan with the tillr app to pair")
+                            .size(11.5)
+                            .color(theme::TEXT_BODY),
+                    )
+                    .wrap(),
+                );
+                if let Some(uri) = &st.pairing_uri
+                    && draw_copy_row(ui, "Link", uri)
+                {
+                    copy = Some((uri.clone(), "pairing link"));
+                }
+            });
+        }
+        match ra::apk_line(st) {
+            Some(Ok(url)) => {
+                ui.add_space(6.0);
+                if draw_copy_row(ui, "APK", &url) {
+                    copy = Some((url.clone(), "APK link"));
+                }
+            }
+            Some(Err(msg)) => {
+                ui.add_space(6.0);
+                ui.label(RichText::new(msg).size(10.5).color(theme::TEXT_MUTED));
+            }
+            None => {}
+        }
+        if let Some(err) = &app.remote.error {
+            ui.add_space(6.0);
+            ui.label(RichText::new(err).size(11.0).color(theme::RED));
+        }
+    });
     if let Some((text, label)) = copy {
         app.copy_text(&text, label);
     }
@@ -11399,7 +11460,6 @@ fn settings_section_icon(
         SettingsSection::System => (icons::paint_terminal, theme::TEXT_BODY),
         SettingsSection::RemoteAccess => (icons::paint_paperclip, theme::TEXT_BODY),
         SettingsSection::Notifications => (icons::paint_bell, theme::TEXT_BODY),
-        SettingsSection::App => (icons::paint_settings, theme::TEXT_BODY),
     }
 }
 
@@ -11619,7 +11679,8 @@ fn draw_native_save(app: &mut TillrApp, ui: &mut Ui) {
                 RichText::new(if saving { "Saving..." } else { "Save" })
                     .size(10.5)
                     .strong(),
-            ),
+            )
+            .corner_radius(SETTINGS_RADIUS),
         )
         .clicked()
     {
@@ -11652,16 +11713,8 @@ fn draw_subscription_list(app: &mut TillrApp, ui: &mut Ui, do_refresh_models: &m
                 .color(theme::TEXT_PRIMARY),
         );
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if icons::icon_button(
-                ui,
-                24.0,
-                theme::BG_ELEVATED,
-                "Refresh models & quota",
-                icons::paint_refresh,
-                theme::TEXT_MUTED,
-                theme::TEXT_PRIMARY,
-            )
-            .clicked()
+            if flat_rect_icon_button(ui, 24.0, "Refresh models & quota", icons::paint_refresh)
+                .clicked()
             {
                 *do_refresh_models = true;
             }
@@ -11688,23 +11741,14 @@ fn draw_subscription_list(app: &mut TillrApp, ui: &mut Ui, do_refresh_models: &m
     }
 }
 
-fn draw_plan_badge(ui: &mut Ui, plan: &str) {
-    egui::Frame::new()
-        .fill(theme::BG_ELEVATED)
-        .stroke(Stroke::new(1.0_f32, theme::BORDER))
-        .corner_radius(CornerRadius::same(6))
-        .inner_margin(Margin::symmetric(6, 1))
-        .show(ui, |ui| {
-            ui.label(
-                RichText::new(plan)
-                    .size(9.5)
-                    .strong()
-                    .color(theme::TEXT_MUTED),
-            );
-        });
+fn provider_subtitle_with_plan(agent: AgentType, plan: Option<&str>) -> String {
+    match plan.map(str::trim).filter(|p| !p.is_empty()) {
+        Some(p) => format!("{} \u{b7} {p}", agent.subscription_subtitle()),
+        None => agent.subscription_subtitle().to_string(),
+    }
 }
 
-/// Clickable subscription row: icon, label, subtitle, plan badge, chevron.
+/// Clickable subscription row: icon, label, subtitle (with plan integrated), chevron.
 fn draw_subscription_row(ui: &mut Ui, agent: AgentType, plan: Option<&str>) -> bool {
     let card_id = ui
         .id()
@@ -11737,19 +11781,14 @@ fn draw_subscription_row(ui: &mut Ui, agent: AgentType, plan: Option<&str>) -> b
                 draw_provider_icon(ui, agent);
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 1.0;
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            RichText::new(provider_display_name(agent))
-                                .size(13.0)
-                                .strong()
-                                .color(theme::TEXT_PRIMARY),
-                        );
-                        if let Some(plan) = plan {
-                            draw_plan_badge(ui, plan);
-                        }
-                    });
                     ui.label(
-                        RichText::new(agent.subscription_subtitle())
+                        RichText::new(provider_display_name(agent))
+                            .size(13.0)
+                            .strong()
+                            .color(theme::TEXT_PRIMARY),
+                    );
+                    ui.label(
+                        RichText::new(provider_subtitle_with_plan(agent, plan))
                             .size(10.5)
                             .color(theme::TEXT_MUTED),
                     );
@@ -11821,364 +11860,334 @@ fn draw_subscription_detail(
         let models_error = app.settings_models_error(agent).map(str::to_string);
         let models_list = app.settings_models_for(agent).map(|r| r.models.clone());
 
-        egui::Frame::new()
-            .fill(theme::BG_SURFACE)
-            .stroke(Stroke::new(1.0_f32, theme::BORDER))
-            .corner_radius(CornerRadius::same(12))
-            .inner_margin(Margin::same(12))
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
+        ui.scope(|ui| {
+            apply_flat_settings_radii(ui);
+            ui.set_width(ui.available_width());
 
-                // Provider header: icon, name, optional plan pill
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 8.0;
-                    draw_provider_icon(ui, agent);
-                    ui.vertical(|ui| {
-                        ui.spacing_mut().item_spacing.y = 1.0;
-                        ui.horizontal(|ui| {
-                            ui.label(
-                                RichText::new(provider_display_name(agent))
-                                    .size(13.0)
-                                    .strong()
-                                    .color(theme::TEXT_PRIMARY),
-                            );
-                            if let Some(ref plan) = plan_opt {
-                                draw_plan_badge(ui, plan);
-                            }
-                        });
+            // Provider header: clean icon, name, subtitle with integrated plan text
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 10.0;
+                icons::draw_icon(ui, 20.0, theme::TEXT_BODY, |p, r, c| {
+                    icons::paint_agent_logo(agent, p, r, c);
+                });
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 1.0;
+                    ui.label(
+                        RichText::new(provider_display_name(agent))
+                            .size(13.5)
+                            .strong()
+                            .color(theme::TEXT_PRIMARY),
+                    );
+                    ui.label(
+                        RichText::new(provider_subtitle_with_plan(agent, plan_opt.as_deref()))
+                            .size(10.5)
+                            .color(theme::TEXT_MUTED),
+                    );
+                });
+            });
+
+            // Quota / usage summary (flat on panel background)
+            ui.add_space(10.0);
+            ui.separator();
+            ui.add_space(10.0);
+            if let Some(ref q) = quota_clone {
+                if let Some(ref err) = q.error {
+                    ui.label(RichText::new(err).size(10.5).color(theme::RED));
+                } else {
+                    draw_quota_bar_row(
+                        ui,
+                        "5h",
+                        q.five_hour_remaining,
+                        q.five_hour_resets.as_deref(),
+                    );
+                    ui.add_space(6.0);
+                    draw_quota_bar_row(
+                        ui,
+                        "7d",
+                        q.weekly_remaining,
+                        q.weekly_resets.as_deref(),
+                    );
+                    if let Some(ref sec) = q.secondary {
+                        ui.add_space(8.0);
                         ui.label(
-                            RichText::new(agent.subscription_subtitle())
+                            RichText::new(&sec.label)
                                 .size(10.5)
+                                .strong()
                                 .color(theme::TEXT_MUTED),
                         );
-                    });
-                });
-
-                // Quota / usage summary
-                ui.add_space(8.0);
-                if let Some(ref q) = quota_clone {
-                    if let Some(ref err) = q.error {
-                        ui.label(RichText::new(err).size(10.5).color(theme::RED));
-                    } else {
-                        egui::Frame::new()
-                            .fill(theme::BG_BASE)
-                            .stroke(Stroke::new(1.0_f32, theme::BORDER))
-                            .corner_radius(CornerRadius::same(8))
-                            .inner_margin(Margin::same(8))
-                            .show(ui, |ui| {
-                                ui.set_width(ui.available_width());
-                                draw_quota_bar_row(
-                                    ui,
-                                    "5h",
-                                    q.five_hour_remaining,
-                                    q.five_hour_resets.as_deref(),
-                                );
-                                ui.add_space(4.0);
-                                draw_quota_bar_row(
-                                    ui,
-                                    "7d",
-                                    q.weekly_remaining,
-                                    q.weekly_resets.as_deref(),
-                                );
-                                if let Some(ref sec) = q.secondary {
-                                    ui.add_space(5.0);
-                                    ui.label(
-                                        RichText::new(&sec.label)
-                                            .size(10.0)
-                                            .strong()
-                                            .color(theme::TEXT_MUTED),
-                                    );
-                                    ui.add_space(2.0);
-                                    draw_quota_bar_row(
-                                        ui,
-                                        "5h",
-                                        sec.five_hour_remaining,
-                                        sec.five_hour_resets.as_deref(),
-                                    );
-                                    ui.add_space(3.0);
-                                    draw_quota_bar_row(
-                                        ui,
-                                        "7d",
-                                        sec.weekly_remaining,
-                                        sec.weekly_resets.as_deref(),
-                                    );
-                                }
-                            });
-                    }
-                } else if matches!(
-                    agent,
-                    AgentType::Opencode | AgentType::Codex | AgentType::Native
-                ) {
-                    ui.label(
-                        RichText::new("No subscription quota limit.")
-                            .size(10.5)
-                            .color(theme::TEXT_DIM),
-                    );
-                } else {
-                    ui.label(
-                        RichText::new("Quota not loaded yet.")
-                            .size(10.5)
-                            .color(theme::TEXT_DIM),
-                    );
-                }
-
-                if agent == AgentType::Native {
-                    ui.add_space(8.0);
-                    draw_native_api_fields(app, ui);
-                }
-
-                // API Key management
-                ui.add_space(8.0);
-                egui::Frame::new()
-                    .fill(theme::BG_BASE)
-                    .stroke(Stroke::new(1.0_f32, theme::BORDER))
-                    .corner_radius(CornerRadius::same(8))
-                    .inner_margin(Margin::same(8))
-                    .show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        ui.horizontal(|ui| {
-                            ui.label(
-                                RichText::new("API Key")
-                                    .size(10.5)
-                                    .strong()
-                                    .color(theme::TEXT_MUTED),
-                            );
-                            if let Some(ref info) = key_info {
-                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    ui.label(
-                                        RichText::new(&info.env_var)
-                                            .size(9.5)
-                                            .monospace()
-                                            .color(theme::TEXT_DIM),
-                                    );
-                                });
-                            }
-                        });
                         ui.add_space(4.0);
-
-                        if editing_agent == Some(agent) {
-                            let hint = key_info
-                                .as_ref()
-                                .map(|k| k.env_var.as_str())
-                                .unwrap_or("API key");
-                            let resp = ui.add_enabled(
-                                !key_saving,
-                                egui::TextEdit::singleline(&mut app.right_sidebar.key_draft)
-                                    .password(true)
-                                    .hint_text(hint)
-                                    .desired_width(f32::INFINITY)
-                                    .margin(Margin::symmetric(6, 4)),
-                            );
-                            let enter_pressed =
-                                resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                            ui.add_space(4.0);
-                            let trimmed = app.right_sidebar.key_draft.trim().to_string();
-                            let can_save = !key_saving && !trimmed.is_empty();
-                            ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing.x = 6.0;
-                                if ui
-                                    .add_enabled(
-                                        can_save,
-                                        egui::Button::new(
-                                            RichText::new(if key_saving {
-                                                "Saving..."
-                                            } else {
-                                                "Save"
-                                            })
-                                            .size(10.5)
-                                            .strong(),
-                                        ),
-                                    )
-                                    .clicked()
-                                    || (enter_pressed && can_save)
-                                {
-                                    *key_action =
-                                        Some(ProviderKeyUiAction::Save(agent, Some(trimmed)));
-                                }
-                                if ui
-                                    .add_enabled(
-                                        !key_saving,
-                                        egui::Button::new(RichText::new("Cancel").size(10.5)),
-                                    )
-                                    .clicked()
-                                {
-                                    *key_action = Some(ProviderKeyUiAction::CancelEdit);
-                                }
-                            });
-                        } else if let Some(ref info) = key_info {
-                            let (status_text, status_color) = match info.source.as_str() {
-                                "config" => (
-                                    format!(
-                                        "API Key: {}",
-                                        info.masked_key.as_deref().unwrap_or("configured")
-                                    ),
-                                    theme::EMERALD_SOFT,
-                                ),
-                                "env" => (
-                                    format!(
-                                        "Env: {}",
-                                        info.masked_key.as_deref().unwrap_or("configured")
-                                    ),
-                                    theme::AMBER_SOFT,
-                                ),
-                                _ if agent == AgentType::Native => {
-                                    ("API key / Local".to_string(), theme::TEXT_DIM)
-                                }
-                                _ => ("Subscription / CLI".to_string(), theme::TEXT_DIM),
-                            };
-                            ui.label(RichText::new(status_text).size(10.5).color(status_color));
-                            let hint = match info.source.as_str() {
-                                "config" | "env" => {
-                                    "With an API key, usage is billed pay-as-you-go."
-                                }
-                                _ if agent == AgentType::Native => {
-                                    "Without an API key the native loop will not start: save a key or switch to Local."
-                                }
-                                _ => match info.cli_login.as_deref() {
-                                    Some("logged-in") => {
-                                        "Without an API key, uses the CLI login: subscription connected."
-                                    }
-                                    Some("logged-out") => {
-                                        "Without an API key, uses the CLI login: not connected, sign in from the CLI."
-                                    }
-                                    _ => "Without an API key, uses the CLI login / subscription.",
-                                },
-                            };
-                            ui.label(RichText::new(hint).size(9.5).color(theme::TEXT_DIM));
-                            ui.add_space(4.0);
-                            ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing.x = 6.0;
-                                let edit_label = if info.configured {
-                                    "Edit"
-                                } else {
-                                    "Add API key"
-                                };
-                                if ui
-                                    .add_enabled(
-                                        !key_saving,
-                                        egui::Button::new(RichText::new(edit_label).size(10.5)),
-                                    )
-                                    .clicked()
-                                {
-                                    *key_action = Some(ProviderKeyUiAction::StartEdit(agent));
-                                }
-                                if info.source == "config"
-                                    && ui
-                                        .add_enabled(
-                                            !key_saving,
-                                            egui::Button::new(
-                                                RichText::new(if key_saving {
-                                                    "Removing..."
-                                                } else {
-                                                    "Remove"
-                                                })
-                                                .size(10.5)
-                                                .color(theme::RED),
-                                            ),
-                                        )
-                                        .clicked()
-                                {
-                                    *key_action = Some(ProviderKeyUiAction::Save(agent, None));
-                                }
-                            });
-                        } else if keys_loading {
-                            ui.label(
-                                RichText::new("Loading...")
-                                    .size(10.5)
-                                    .monospace()
-                                    .color(theme::TEXT_DIM),
-                            );
-                        } else {
-                            ui.horizontal(|ui| {
-                                let unknown_hint = if agent == AgentType::Native {
-                                    "Without an API key the native loop will not start: save a key or switch to Local."
-                                } else {
-                                    "Without an API key, uses the CLI login / subscription."
-                                };
-                                let unknown_status = if agent == AgentType::Native {
-                                    "API key / Local"
-                                } else {
-                                    "Subscription / CLI"
-                                };
-                                ui.vertical(|ui| {
-                                    ui.label(
-                                        RichText::new(unknown_status)
-                                            .size(10.5)
-                                            .color(theme::TEXT_DIM),
-                                    );
-                                    ui.label(
-                                        RichText::new(unknown_hint)
-                                            .size(9.5)
-                                            .color(theme::TEXT_DIM),
-                                    );
-                                });
-                                if ui
-                                    .add_enabled(
-                                        !key_saving,
-                                        egui::Button::new(
-                                            RichText::new("Add API key").size(10.5),
-                                        ),
-                                    )
-                                    .clicked()
-                                {
-                                    *key_action = Some(ProviderKeyUiAction::StartEdit(agent));
-                                }
-                            });
-                        }
-
-                        if let Some(ref err) = key_error {
-                            ui.add_space(4.0);
-                            ui.label(RichText::new(err).size(10.0).color(theme::RED));
-                        }
-                    });
-
-                // Collapsible "Models" section (collapsed by default, not persisted)
-                ui.add_space(8.0);
-                let open = app.settings_models_open;
-                if draw_collapsible_header(ui, "Models", open) {
-                    app.toggle_settings_models();
-                }
-                if open {
-                    ui.add_space(6.0);
-                    if agent == AgentType::Native {
-                        draw_native_local_fields(app, ui);
-                        ui.add_space(8.0);
+                        draw_quota_bar_row(
+                            ui,
+                            "5h",
+                            sec.five_hour_remaining,
+                            sec.five_hour_resets.as_deref(),
+                        );
+                        ui.add_space(6.0);
+                        draw_quota_bar_row(
+                            ui,
+                            "7d",
+                            sec.weekly_remaining,
+                            sec.weekly_resets.as_deref(),
+                        );
                     }
-                    if models_loading {
+                }
+            } else if matches!(
+                agent,
+                AgentType::Opencode | AgentType::Codex | AgentType::Native
+            ) {
+                ui.label(
+                    RichText::new("No subscription quota limit.")
+                        .size(10.5)
+                        .color(theme::TEXT_DIM),
+                );
+            } else {
+                ui.label(
+                    RichText::new("Quota not loaded yet.")
+                        .size(10.5)
+                        .color(theme::TEXT_DIM),
+                );
+            }
+
+            if agent == AgentType::Native {
+                ui.add_space(10.0);
+                ui.separator();
+                ui.add_space(10.0);
+                draw_native_api_fields(app, ui);
+            }
+
+            // API Key management (flat on panel background)
+            ui.add_space(10.0);
+            ui.separator();
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new("API Key")
+                        .size(10.5)
+                        .strong()
+                        .color(theme::TEXT_MUTED),
+                );
+                if let Some(ref info) = key_info {
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         ui.label(
-                            RichText::new("Loading models...")
-                                .size(10.5)
+                            RichText::new(&info.env_var)
+                                .size(9.5)
                                 .monospace()
                                 .color(theme::TEXT_DIM),
                         );
-                    } else if let Some(ref err) = models_error {
-                        ui.label(RichText::new(err).size(10.5).color(theme::RED));
-                    } else if let Some(ref models) = models_list {
-                        if models.is_empty() {
-                            ui.label(
-                                RichText::new("No models available")
+                    });
+                }
+            });
+            ui.add_space(4.0);
+
+            if editing_agent == Some(agent) {
+                let hint = key_info
+                    .as_ref()
+                    .map(|k| k.env_var.as_str())
+                    .unwrap_or("API key");
+                let resp = ui.add_enabled(
+                    !key_saving,
+                    egui::TextEdit::singleline(&mut app.right_sidebar.key_draft)
+                        .password(true)
+                        .hint_text(hint)
+                        .desired_width(f32::INFINITY)
+                        .margin(Margin::symmetric(8, 5)),
+                );
+                let enter_pressed =
+                    resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                ui.add_space(6.0);
+                let trimmed = app.right_sidebar.key_draft.trim().to_string();
+                let can_save = !key_saving && !trimmed.is_empty();
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    if ui
+                        .add_enabled(
+                            can_save,
+                            egui::Button::new(
+                                RichText::new(if key_saving { "Saving..." } else { "Save" })
                                     .size(10.5)
-                                    .color(theme::TEXT_DIM),
-                            );
-                        } else {
-                            let selected = app.launch_opts.model_for(agent).map(str::to_string);
-                            draw_model_list(ui, models, selected.as_deref());
+                                    .strong(),
+                            )
+                            .corner_radius(SETTINGS_RADIUS),
+                        )
+                        .clicked()
+                        || (enter_pressed && can_save)
+                    {
+                        *key_action = Some(ProviderKeyUiAction::Save(agent, Some(trimmed)));
+                    }
+                    if ui
+                        .add_enabled(
+                            !key_saving,
+                            egui::Button::new(RichText::new("Cancel").size(10.5))
+                                .corner_radius(SETTINGS_RADIUS),
+                        )
+                        .clicked()
+                    {
+                        *key_action = Some(ProviderKeyUiAction::CancelEdit);
+                    }
+                });
+            } else if let Some(ref info) = key_info {
+                let (status_text, status_color) = match info.source.as_str() {
+                    "config" => (
+                        format!(
+                            "API Key: {}",
+                            info.masked_key.as_deref().unwrap_or("configured")
+                        ),
+                        theme::EMERALD_SOFT,
+                    ),
+                    "env" => (
+                        format!(
+                            "Env: {}",
+                            info.masked_key.as_deref().unwrap_or("configured")
+                        ),
+                        theme::AMBER_SOFT,
+                    ),
+                    _ if agent == AgentType::Native => {
+                        ("API key / Local".to_string(), theme::TEXT_DIM)
+                    }
+                    _ => ("Subscription / CLI".to_string(), theme::TEXT_DIM),
+                };
+                ui.label(RichText::new(status_text).size(10.5).color(status_color));
+                let hint = match info.source.as_str() {
+                    "config" | "env" => "With an API key, usage is billed pay-as-you-go.",
+                    _ if agent == AgentType::Native => {
+                        "Without an API key the native loop will not start: save a key or switch to Local."
+                    }
+                    _ => match info.cli_login.as_deref() {
+                        Some("logged-in") => {
+                            "Without an API key, uses the CLI login: subscription connected."
                         }
+                        Some("logged-out") => {
+                            "Without an API key, uses the CLI login: not connected, sign in from the CLI."
+                        }
+                        _ => "Without an API key, uses the CLI login / subscription.",
+                    },
+                };
+                ui.label(RichText::new(hint).size(9.5).color(theme::TEXT_DIM));
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    let edit_label = if info.configured {
+                        "Edit"
                     } else {
+                        "Add API key"
+                    };
+                    if ui
+                        .add_enabled(
+                            !key_saving,
+                            egui::Button::new(RichText::new(edit_label).size(10.5))
+                                .corner_radius(SETTINGS_RADIUS),
+                        )
+                        .clicked()
+                    {
+                        *key_action = Some(ProviderKeyUiAction::StartEdit(agent));
+                    }
+                    if info.source == "config"
+                        && ui
+                            .add_enabled(
+                                !key_saving,
+                                egui::Button::new(
+                                    RichText::new(if key_saving {
+                                        "Removing..."
+                                    } else {
+                                        "Remove"
+                                    })
+                                    .size(10.5)
+                                    .color(theme::RED),
+                                )
+                                .corner_radius(SETTINGS_RADIUS),
+                            )
+                            .clicked()
+                    {
+                        *key_action = Some(ProviderKeyUiAction::Save(agent, None));
+                    }
+                });
+            } else if keys_loading {
+                ui.label(
+                    RichText::new("Loading...")
+                        .size(10.5)
+                        .monospace()
+                        .color(theme::TEXT_DIM),
+                );
+            } else {
+                let unknown_hint = if agent == AgentType::Native {
+                    "Without an API key the native loop will not start: save a key or switch to Local."
+                } else {
+                    "Without an API key, uses the CLI login / subscription."
+                };
+                let unknown_status = if agent == AgentType::Native {
+                    "API key / Local"
+                } else {
+                    "Subscription / CLI"
+                };
+                ui.label(RichText::new(unknown_status).size(10.5).color(theme::TEXT_DIM));
+                ui.label(RichText::new(unknown_hint).size(9.5).color(theme::TEXT_DIM));
+                ui.add_space(6.0);
+                if ui
+                    .add_enabled(
+                        !key_saving,
+                        egui::Button::new(RichText::new("Add API key").size(10.5))
+                            .corner_radius(SETTINGS_RADIUS),
+                    )
+                    .clicked()
+                {
+                    *key_action = Some(ProviderKeyUiAction::StartEdit(agent));
+                }
+            }
+
+            if let Some(ref err) = key_error {
+                ui.add_space(4.0);
+                ui.label(RichText::new(err).size(10.0).color(theme::RED));
+            }
+
+            // Collapsible "Models" section (collapsed by default, not persisted)
+            ui.add_space(10.0);
+            ui.separator();
+            ui.add_space(10.0);
+            let open = app.settings_models_open;
+            if draw_collapsible_header(ui, "Models", open) {
+                app.toggle_settings_models();
+            }
+            if open {
+                ui.add_space(6.0);
+                if agent == AgentType::Native {
+                    draw_native_local_fields(app, ui);
+                    ui.add_space(8.0);
+                }
+                if models_loading {
+                    ui.label(
+                        RichText::new("Loading models...")
+                            .size(10.5)
+                            .monospace()
+                            .color(theme::TEXT_DIM),
+                    );
+                } else if let Some(ref err) = models_error {
+                    ui.label(RichText::new(err).size(10.5).color(theme::RED));
+                } else if let Some(ref models) = models_list {
+                    if models.is_empty() {
                         ui.label(
-                            RichText::new("Offline / not loaded yet.")
+                            RichText::new("No models available")
                                 .size(10.5)
                                 .color(theme::TEXT_DIM),
                         );
+                    } else {
+                        let selected = app.launch_opts.model_for(agent).map(str::to_string);
+                        draw_model_list(ui, models, selected.as_deref());
                     }
+                } else {
+                    ui.label(
+                        RichText::new("Offline / not loaded yet.")
+                            .size(10.5)
+                            .color(theme::TEXT_DIM),
+                    );
                 }
+            }
 
-                // Single Save footer for all native fields (API + local).
-                if agent == AgentType::Native {
-                    ui.add_space(8.0);
-                    draw_native_save(app, ui);
-                }
-            });
+            // Single Save footer for all native fields (API + local).
+            if agent == AgentType::Native {
+                ui.add_space(8.0);
+                draw_native_save(app, ui);
+            }
+        });
     }
 }
 
@@ -12743,6 +12752,9 @@ fn draw_system_status_rows(ui: &mut Ui, s: &crate::protocol::SystemMetricsRespon
         }
         rate_clicked = rate.clicked();
     });
+    ui.add_space(4.0);
+    ui.separator();
+    ui.add_space(4.0);
     let gib = 1024.0 * 1024.0 * 1024.0;
     sys_bar_row(
         ui,
@@ -12808,29 +12820,18 @@ fn draw_right_sidebar(app: &mut TillrApp, ui: &mut Ui) {
     let mut do_test_notif = false;
     let mut do_mark_all_read = false;
     let mut energy_update: Option<UpdateEnergySettingsRequest> = None;
-    let mut open_next: Option<Modal> = None;
     let mut open_section: Option<SettingsSection> = None;
     let mut go_back = false;
 
-    // Header (matching APK SetupScreen header)
+    // Header
     ui.horizontal(|ui| {
-        egui::Frame::new()
-            .fill(theme::BG_ELEVATED)
-            .stroke(Stroke::new(1.0_f32, theme::BORDER))
-            .corner_radius(CornerRadius::same(8))
-            .inner_margin(Margin::symmetric(8, 3))
-            .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 5.0;
-                    icons::draw_icon(ui, 7.0, theme::TEXT_PRIMARY, icons::paint_dot);
-                    ui.label(
-                        RichText::new("tillr Agent Client")
-                            .size(10.8)
-                            .strong()
-                            .color(theme::TEXT_BODY),
-                    );
-                });
-            });
+        ui.spacing_mut().item_spacing.x = 6.0;
+        icons::draw_icon(ui, 7.0, theme::TEXT_DIM, icons::paint_dot);
+        ui.label(
+            RichText::new("tillr Agent Client")
+                .size(11.5)
+                .color(theme::TEXT_MUTED),
+        );
 
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             if icons::icon_button(
@@ -12917,6 +12918,24 @@ fn draw_right_sidebar(app: &mut TillrApp, ui: &mut Ui) {
                             open_section = Some(section);
                         }
                     }
+                    let version_line = match app.daemon_version.as_deref() {
+                        Some(v) => {
+                            format!(
+                                "tillr Desktop v{} \u{b7} Daemon v{v}",
+                                env!("CARGO_PKG_VERSION")
+                            )
+                        }
+                        None => format!("tillr Desktop v{}", env!("CARGO_PKG_VERSION")),
+                    };
+                    ui.add_space(16.0);
+                    ui.vertical_centered(|ui| {
+                        ui.label(
+                            RichText::new(version_line)
+                                .size(10.5)
+                                .monospace()
+                                .color(theme::TEXT_DIM),
+                        );
+                    });
                 }
                 Some(SettingsSection::Models) => {
                     draw_settings_models_section(app, ui, &mut do_refresh_models, &mut key_action);
@@ -12925,556 +12944,407 @@ fn draw_right_sidebar(app: &mut TillrApp, ui: &mut Ui) {
                     draw_settings_extensions_section(app, ui);
                 }
                 Some(SettingsSection::System) => {
-                    // 1. PC Status & Power card (matching Tillr APK SystemStatusCard)
-                    egui::Frame::new()
-                        .fill(theme::BG_SURFACE)
-                        .stroke(Stroke::new(1.0_f32, theme::BORDER))
-                        .corner_radius(CornerRadius::same(12))
-                        .inner_margin(Margin::same(12))
-                        .show(ui, |ui| {
-                            ui.set_width(ui.available_width());
+                    ui.scope(|ui| {
+                        apply_flat_settings_radii(ui);
+                        ui.set_width(ui.available_width());
 
-                            let mut rate_clicked = false;
-                            ui.horizontal(|ui| {
-                                ui.label(
-                                    RichText::new("PC Status & Power")
-                                        .size(13.0)
-                                        .strong()
-                                        .color(theme::TEXT_PRIMARY),
-                                );
-                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    if icons::icon_button(
-                                        ui,
-                                        24.0,
-                                        Color32::TRANSPARENT,
-                                        "Refresh PC status",
-                                        icons::paint_refresh,
-                                        theme::TEXT_MUTED,
-                                        theme::TEXT_PRIMARY,
-                                    )
-                                    .clicked()
-                                    {
-                                        do_refresh = true;
-                                    }
-                                    if let Some(ref s) = app.system {
-                                        ui.add(
-                                            egui::Label::new(
-                                                RichText::new(host_uptime_label(
-                                                    &s.hostname,
-                                                    s.uptime_seconds,
-                                                ))
-                                                .size(10.5)
-                                                .color(theme::TEXT_DIM),
-                                            )
-                                            .truncate(),
-                                        );
-                                    }
-                                });
-                            });
-                            ui.add_space(4.0);
-                            ui.separator();
-                            ui.add_space(4.0);
-
-                            if let Some(ref err) = app.right_sidebar.error {
-                                ui.add_space(6.0);
-                                egui::Frame::new()
-                                    .fill(Color32::from_rgba_unmultiplied(248, 113, 113, 24))
-                                    .stroke(Stroke::new(
-                                        1.0_f32,
-                                        Color32::from_rgba_unmultiplied(248, 113, 113, 70),
-                                    ))
-                                    .corner_radius(CornerRadius::same(8))
-                                    .inner_margin(Margin::symmetric(8, 5))
-                                    .show(ui, |ui| {
-                                        ui.set_width(ui.available_width());
-                                        ui.label(RichText::new(err).size(11.0).color(theme::RED));
-                                    });
-                            }
-
-                            // Collapsible inline rate & overhead editor
-                            if app.right_sidebar.show_tariff {
-                                ui.add_space(8.0);
-                                egui::Frame::new()
-                                    .fill(theme::BG_BASE)
-                                    .stroke(Stroke::new(1.0_f32, theme::BORDER))
-                                    .corner_radius(CornerRadius::same(10))
-                                    .inner_margin(Margin::same(10))
-                                    .show(ui, |ui| {
-                                        ui.set_width(ui.available_width());
-                                        ui.columns(2, |cols| {
-                                            cols[0].label(
-                                                RichText::new("Rate (€/kWh)")
-                                                    .size(10.5)
-                                                    .color(theme::TEXT_MUTED),
-                                            );
-                                            let w0 = cols[0].available_width();
-                                            cols[0].add(
-                                                TextEdit::singleline(
-                                                    &mut app.right_sidebar.price_input,
-                                                )
-                                                .desired_width(w0),
-                                            );
-
-                                            cols[1].label(
-                                                RichText::new("Overhead (W)")
-                                                    .size(10.5)
-                                                    .color(theme::TEXT_MUTED),
-                                            );
-                                            let w1 = cols[1].available_width();
-                                            cols[1].add(
-                                                TextEdit::singleline(
-                                                    &mut app.right_sidebar.overhead_input,
-                                                )
-                                                .desired_width(w1),
-                                            );
-                                        });
-                                        ui.add_space(8.0);
-                                        ui.horizontal_wrapped(|ui| {
-                                            ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
-                                            let saving = app.right_sidebar.saving;
-
-                                            let reset_today = egui::Frame::new()
-                                                .fill(theme::BG_ELEVATED)
-                                                .stroke(Stroke::new(1.0_f32, theme::BORDER_STRONG))
-                                                .corner_radius(CornerRadius::same(8))
-                                                .inner_margin(Margin::symmetric(8, 4))
-                                                .show(ui, |ui| {
-                                                    ui.label(
-                                                        RichText::new("Reset today")
-                                                            .size(10.5)
-                                                            .color(theme::TEXT_BODY),
-                                                    );
-                                                })
-                                                .response
-                                                .interact(Sense::click());
-                                            if reset_today.hovered() {
-                                                ui.ctx().set_cursor_icon(
-                                                    egui::CursorIcon::PointingHand,
-                                                );
-                                            }
-                                            if reset_today.clicked() && !saving {
-                                                energy_update = Some(UpdateEnergySettingsRequest {
-                                                    reset: Some("today".to_string()),
-                                                    ..Default::default()
-                                                });
-                                            }
-
-                                            let reset_month = egui::Frame::new()
-                                                .fill(theme::BG_ELEVATED)
-                                                .stroke(Stroke::new(1.0_f32, theme::BORDER_STRONG))
-                                                .corner_radius(CornerRadius::same(8))
-                                                .inner_margin(Margin::symmetric(8, 4))
-                                                .show(ui, |ui| {
-                                                    ui.label(
-                                                        RichText::new("Reset month")
-                                                            .size(10.5)
-                                                            .color(theme::TEXT_BODY),
-                                                    );
-                                                })
-                                                .response
-                                                .interact(Sense::click());
-                                            if reset_month.hovered() {
-                                                ui.ctx().set_cursor_icon(
-                                                    egui::CursorIcon::PointingHand,
-                                                );
-                                            }
-                                            if reset_month.clicked() && !saving {
-                                                energy_update = Some(UpdateEnergySettingsRequest {
-                                                    reset: Some("month".to_string()),
-                                                    ..Default::default()
-                                                });
-                                            }
-
-                                            let save_btn = egui::Frame::new()
-                                                .fill(theme::ACCENT)
-                                                .corner_radius(CornerRadius::same(8))
-                                                .inner_margin(Margin::symmetric(12, 4))
-                                                .show(ui, |ui| {
-                                                    ui.label(
-                                                        RichText::new(if saving {
-                                                            "Saving..."
-                                                        } else {
-                                                            "Save"
-                                                        })
-                                                        .size(11.0)
-                                                        .strong()
-                                                        .color(theme::BG_BASE),
-                                                    );
-                                                })
-                                                .response
-                                                .interact(Sense::click());
-                                            if save_btn.hovered() {
-                                                ui.ctx().set_cursor_icon(
-                                                    egui::CursorIcon::PointingHand,
-                                                );
-                                            }
-                                            if save_btn.clicked() && !saving {
-                                                let p = app
-                                                    .right_sidebar
-                                                    .price_input
-                                                    .replace(',', ".")
-                                                    .trim()
-                                                    .parse::<f64>();
-                                                let o = app
-                                                    .right_sidebar
-                                                    .overhead_input
-                                                    .replace(',', ".")
-                                                    .trim()
-                                                    .parse::<f64>();
-                                                match (p, o) {
-                                                    (Ok(pv), Ok(ov)) if pv >= 0.0 && ov >= 0.0 => {
-                                                        energy_update =
-                                                            Some(UpdateEnergySettingsRequest {
-                                                                price_per_kwh: Some(pv),
-                                                                overhead_watts: Some(ov),
-                                                                reset: None,
-                                                            });
-                                                    }
-                                                    _ => {
-                                                        app.right_sidebar.error = Some(
-                                                            "Enter valid numeric values (>= 0)."
-                                                                .to_string(),
-                                                        );
-                                                    }
-                                                }
-                                            }
-                                        });
-                                    });
-                            }
-
+                        let mut rate_clicked = false;
+                        ui.horizontal(|ui| {
                             if let Some(ref s) = app.system {
-                                rate_clicked = draw_system_status_rows(ui, s);
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(host_uptime_label(
+                                            &s.hostname,
+                                            s.uptime_seconds,
+                                        ))
+                                        .size(11.5)
+                                        .color(theme::TEXT_MUTED),
+                                    )
+                                    .truncate(),
+                                );
                             } else {
                                 ui.label(
-                                    RichText::new("Reading PC sensors...")
-                                        .size(11.0)
-                                        .monospace()
-                                        .color(theme::TEXT_DIM),
-                                );
-                            }
-                            if rate_clicked {
-                                app.right_sidebar.show_tariff = !app.right_sidebar.show_tariff;
-                                app.right_sidebar.error = None;
-                                if app.right_sidebar.show_tariff
-                                    && let Some(ref s) = app.system
-                                {
-                                    app.right_sidebar.price_input =
-                                        format!("{}", s.energy.price_per_kwh);
-                                    app.right_sidebar.overhead_input =
-                                        format!("{}", s.power.overhead_watts);
-                                }
-                            }
-                        });
-                }
-                Some(SettingsSection::RemoteAccess) => {
-                    draw_remote_access_card(ui, app);
-                    ui.add_space(10.0);
-                    egui::Frame::new()
-                        .fill(theme::BG_SURFACE)
-                        .stroke(Stroke::new(1.0_f32, theme::BORDER))
-                        .corner_radius(CornerRadius::same(12))
-                        .inner_margin(Margin::same(12))
-                        .show(ui, |ui| {
-                            ui.set_width(ui.available_width());
-                            ui.horizontal(|ui| {
-                                ui.label(
-                                    RichText::new("Daemon Connection")
-                                        .size(13.0)
-                                        .strong()
-                                        .color(theme::TEXT_PRIMARY),
-                                );
-                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    let (lbl, col) = if app.daemon_online {
-                                        ("Online", theme::EMERALD)
-                                    } else {
-                                        ("Offline", theme::RED)
-                                    };
-                                    ui.label(
-                                        RichText::new(lbl)
-                                            .size(11.0)
-                                            .monospace()
-                                            .strong()
-                                            .color(col),
-                                    );
-                                });
-                            });
-
-                            crate::connection::draw_controls(ui, app);
-                            if let Some(ref root) = app.projects_root {
-                                ui.add_space(6.0);
-                                ui.label(
-                                    RichText::new("Projects Root")
-                                        .size(10.5)
+                                    RichText::new("PC Status & Power")
+                                        .size(12.0)
                                         .color(theme::TEXT_MUTED),
                                 );
-                                egui::Frame::new()
-                                    .fill(theme::BG_BASE)
-                                    .stroke(Stroke::new(1.0_f32, theme::BORDER))
-                                    .corner_radius(CornerRadius::same(8))
-                                    .inner_margin(Margin::symmetric(9, 6))
-                                    .show(ui, |ui| {
-                                        ui.set_width(ui.available_width());
-                                        ui.add(
-                                            egui::Label::new(
-                                                RichText::new(shorten_home(root))
-                                                    .size(11.5)
-                                                    .monospace()
-                                                    .color(theme::TEXT_BODY),
-                                            )
-                                            .truncate(),
-                                        );
-                                    });
                             }
-
-                            if let Some((ok, ref msg)) = app.right_sidebar.connection_status {
-                                ui.add_space(8.0);
-                                let (bg, border, fg) = if ok {
-                                    (
-                                        Color32::from_rgba_unmultiplied(52, 211, 153, 22),
-                                        Color32::from_rgba_unmultiplied(52, 211, 153, 65),
-                                        theme::EMERALD_SOFT,
-                                    )
-                                } else {
-                                    (
-                                        Color32::from_rgba_unmultiplied(248, 113, 113, 22),
-                                        Color32::from_rgba_unmultiplied(248, 113, 113, 65),
-                                        theme::RED,
-                                    )
-                                };
-                                egui::Frame::new()
-                                    .fill(bg)
-                                    .stroke(Stroke::new(1.0_f32, border))
-                                    .corner_radius(CornerRadius::same(8))
-                                    .inner_margin(Margin::symmetric(9, 6))
-                                    .show(ui, |ui| {
-                                        ui.set_width(ui.available_width());
-                                        ui.vertical_centered(|ui| {
-                                            ui.label(RichText::new(msg).size(11.0).color(fg));
-                                        });
-                                    });
-                            }
-
-                            // The remote form has its own Test button.
-                            if !app.connection.remote {
-                                ui.add_space(8.0);
-                                let testing = app.right_sidebar.testing_connection;
-                                let test_btn = egui::Frame::new()
-                                    .fill(if testing {
-                                        theme::ACCENT_HOVER
-                                    } else {
-                                        theme::ACCENT
-                                    })
-                                    .corner_radius(CornerRadius::same(10))
-                                    .inner_margin(Margin::symmetric(12, 8))
-                                    .show(ui, |ui| {
-                                        ui.set_width(ui.available_width());
-                                        ui.vertical_centered(|ui| {
-                                            ui.label(
-                                                RichText::new(if testing {
-                                                    "Checking..."
-                                                } else {
-                                                    "Test connection"
-                                                })
-                                                .size(12.0)
-                                                .strong()
-                                                .color(theme::BG_BASE),
-                                            );
-                                        });
-                                    })
-                                    .response
-                                    .interact(Sense::click());
-                                if test_btn.hovered() {
-                                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if flat_rect_icon_button(
+                                    ui,
+                                    24.0,
+                                    "Refresh PC status",
+                                    icons::paint_refresh,
+                                )
+                                .clicked()
+                                {
+                                    do_refresh = true;
                                 }
-                                if test_btn.clicked() && !testing {
-                                    do_test_conn = true;
-                                }
-                            }
+                            });
                         });
-                }
-                Some(SettingsSection::Notifications) => {
-                    // 3. Notifications card (matching APK SetupScreen Notifications card)
-                    egui::Frame::new()
-                        .fill(theme::BG_SURFACE)
-                        .stroke(Stroke::new(1.0_f32, theme::BORDER))
-                        .corner_radius(CornerRadius::same(12))
-                        .inner_margin(Margin::same(12))
-                        .show(ui, |ui| {
-                            ui.set_width(ui.available_width());
-                            let unread_count = app.unread_notifications.len();
-                            ui.horizontal(|ui| {
-                                ui.label(
-                                    RichText::new("Notifications")
-                                        .size(13.0)
-                                        .strong()
-                                        .color(theme::TEXT_PRIMARY),
-                                );
-                                ui.label(
-                                    RichText::new(if unread_count == 0 {
-                                        "(0 unread)".to_string()
-                                    } else {
-                                        format!("({unread_count} unread)")
-                                    })
-                                    .size(10.5)
-                                    .monospace()
-                                    .color(
-                                        if unread_count > 0 {
-                                            theme::TEXT_PRIMARY
-                                        } else {
-                                            theme::TEXT_DIM
-                                        },
-                                    ),
-                                );
-                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    let test_notif_btn = egui::Frame::new()
-                                        .fill(theme::BG_ELEVATED)
-                                        .stroke(Stroke::new(1.0_f32, theme::BORDER_STRONG))
-                                        .corner_radius(CornerRadius::same(8))
-                                        .inner_margin(Margin::symmetric(9, 4))
-                                        .show(ui, |ui| {
-                                            ui.label(
-                                                RichText::new("Test")
-                                                    .size(11.0)
-                                                    .color(theme::TEXT_BODY),
-                                            );
-                                        })
-                                        .response
-                                        .interact(Sense::click());
-                                    if test_notif_btn.hovered() {
-                                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                                    }
-                                    if test_notif_btn.clicked() {
-                                        do_test_notif = true;
-                                    }
+                        ui.add_space(6.0);
+                        ui.separator();
+                        ui.add_space(6.0);
 
-                                    if unread_count > 0 {
-                                        let mark_btn = egui::Frame::new()
-                                            .fill(theme::BG_ELEVATED)
-                                            .stroke(Stroke::new(1.0_f32, theme::BORDER_STRONG))
-                                            .corner_radius(CornerRadius::same(8))
-                                            .inner_margin(Margin::symmetric(8, 4))
-                                            .show(ui, |ui| {
-                                                ui.label(
-                                                    RichText::new("Mark read")
-                                                        .size(10.5)
-                                                        .color(theme::TEXT_MUTED),
-                                                );
-                                            })
-                                            .response
-                                            .interact(Sense::click());
-                                        if mark_btn.hovered() {
-                                            ui.ctx()
-                                                .set_cursor_icon(egui::CursorIcon::PointingHand);
-                                        }
-                                        if mark_btn.clicked() {
-                                            do_mark_all_read = true;
-                                        }
-                                    }
+                        if let Some(ref err) = app.right_sidebar.error {
+                            egui::Frame::new()
+                                .fill(Color32::from_rgba_unmultiplied(248, 113, 113, 24))
+                                .stroke(Stroke::new(
+                                    1.0_f32,
+                                    Color32::from_rgba_unmultiplied(248, 113, 113, 70),
+                                ))
+                                .corner_radius(SETTINGS_RADIUS)
+                                .inner_margin(Margin::symmetric(8, 5))
+                                .show(ui, |ui| {
+                                    ui.set_width(ui.available_width());
+                                    ui.label(RichText::new(err).size(11.0).color(theme::RED));
                                 });
-                            });
+                            ui.add_space(6.0);
+                        }
 
-                            if let Some((ok, ref msg)) = app.right_sidebar.notif_status {
-                                ui.add_space(4.0);
-                                ui.label(RichText::new(msg).size(11.0).color(if ok {
-                                    theme::EMERALD_SOFT
-                                } else {
-                                    theme::RED
-                                }));
-                            }
-
-                            ui.add_space(4.0);
+                        if let Some(ref s) = app.system {
+                            rate_clicked = draw_system_status_rows(ui, s);
+                        } else {
                             ui.label(
-                                RichText::new("Desktop notifications synced with the tillr APK.")
-                                    .size(10.5)
-                                    .color(theme::TEXT_DIM),
-                            );
-                        });
-                }
-                Some(SettingsSection::Handoff) => {
-                    draw_handoff_settings_card(app, ui);
-                }
-                Some(SettingsSection::App) => {
-                    // 4. Strumenti rapidi card
-                    egui::Frame::new()
-                        .fill(theme::BG_SURFACE)
-                        .stroke(Stroke::new(1.0_f32, theme::BORDER))
-                        .corner_radius(CornerRadius::same(12))
-                        .inner_margin(Margin::same(12))
-                        .show(ui, |ui| {
-                            ui.set_width(ui.available_width());
-                            ui.label(
-                                RichText::new("Strumenti")
-                                    .size(13.0)
-                                    .strong()
-                                    .color(theme::TEXT_PRIMARY),
-                            );
-                            ui.add_space(8.0);
-                            ui.horizontal_wrapped(|ui| {
-                                ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
-
-                                let quota_btn = egui::Frame::new()
-                                    .fill(theme::BG_ELEVATED)
-                                    .stroke(Stroke::new(1.0_f32, theme::BORDER_STRONG))
-                                    .corner_radius(CornerRadius::same(8))
-                                    .inner_margin(Margin::symmetric(10, 5))
-                                    .show(ui, |ui| {
-                                        ui.label(
-                                            RichText::new("Quota")
-                                                .size(11.5)
-                                                .color(theme::TEXT_BODY),
-                                        );
-                                    })
-                                    .response
-                                    .interact(Sense::click());
-                                if quota_btn.hovered() {
-                                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                                }
-                                if quota_btn.clicked() {
-                                    open_next = Some(Modal::QuotaDetail);
-                                }
-
-                                let help_btn = egui::Frame::new()
-                                    .fill(theme::BG_ELEVATED)
-                                    .stroke(Stroke::new(1.0_f32, theme::BORDER_STRONG))
-                                    .corner_radius(CornerRadius::same(8))
-                                    .inner_margin(Margin::symmetric(10, 5))
-                                    .show(ui, |ui| {
-                                        ui.label(
-                                            RichText::new("Shortcuts")
-                                                .size(11.5)
-                                                .color(theme::TEXT_BODY),
-                                        );
-                                    })
-                                    .response
-                                    .interact(Sense::click());
-                                if help_btn.hovered() {
-                                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                                }
-                                if help_btn.clicked() {
-                                    open_next = Some(Modal::Help);
-                                }
-                            });
-                        });
-
-                    // Footer: Version Info (matching APK SetupScreen)
-                    ui.add_space(12.0);
-                    ui.vertical_centered(|ui| {
-                        ui.label(
-                            RichText::new(format!("tillr Desktop v{}", env!("CARGO_PKG_VERSION")))
-                                .size(10.5)
-                                .monospace()
-                                .color(theme::TEXT_DIM),
-                        );
-                        if let Some(ref v) = app.daemon_version {
-                            ui.label(
-                                RichText::new(format!("Daemon v{v}"))
-                                    .size(10.5)
+                                RichText::new("Reading PC sensors...")
+                                    .size(11.0)
                                     .monospace()
                                     .color(theme::TEXT_DIM),
                             );
                         }
+
+                        // Collapsible inline rate & overhead editor (flat, no nested box)
+                        if app.right_sidebar.show_tariff {
+                            ui.add_space(8.0);
+                            ui.separator();
+                            ui.add_space(8.0);
+                            ui.columns(2, |cols| {
+                                cols[0].label(
+                                    RichText::new("Rate (€/kWh)")
+                                        .size(10.5)
+                                        .color(theme::TEXT_MUTED),
+                                );
+                                let w0 = cols[0].available_width();
+                                cols[0].add(
+                                    TextEdit::singleline(&mut app.right_sidebar.price_input)
+                                        .desired_width(w0)
+                                        .margin(Margin::symmetric(6, 4)),
+                                );
+
+                                cols[1].label(
+                                    RichText::new("Overhead (W)")
+                                        .size(10.5)
+                                        .color(theme::TEXT_MUTED),
+                                );
+                                let w1 = cols[1].available_width();
+                                cols[1].add(
+                                    TextEdit::singleline(&mut app.right_sidebar.overhead_input)
+                                        .desired_width(w1)
+                                        .margin(Margin::symmetric(6, 4)),
+                                );
+                            });
+                            ui.add_space(8.0);
+                            ui.horizontal_wrapped(|ui| {
+                                ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+                                let saving = app.right_sidebar.saving;
+
+                                let reset_today = ui.add_enabled(
+                                    !saving,
+                                    egui::Button::new(
+                                        RichText::new("Reset today")
+                                            .size(10.5)
+                                            .color(theme::TEXT_BODY),
+                                    )
+                                    .fill(theme::BG_ELEVATED)
+                                    .stroke(Stroke::new(1.0_f32, theme::BORDER_STRONG))
+                                    .corner_radius(SETTINGS_RADIUS),
+                                );
+                                if reset_today.hovered() && !saving {
+                                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                                }
+                                if reset_today.clicked() {
+                                    energy_update = Some(UpdateEnergySettingsRequest {
+                                        reset: Some("today".to_string()),
+                                        ..Default::default()
+                                    });
+                                }
+
+                                let reset_month = ui.add_enabled(
+                                    !saving,
+                                    egui::Button::new(
+                                        RichText::new("Reset month")
+                                            .size(10.5)
+                                            .color(theme::TEXT_BODY),
+                                    )
+                                    .fill(theme::BG_ELEVATED)
+                                    .stroke(Stroke::new(1.0_f32, theme::BORDER_STRONG))
+                                    .corner_radius(SETTINGS_RADIUS),
+                                );
+                                if reset_month.hovered() && !saving {
+                                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                                }
+                                if reset_month.clicked() {
+                                    energy_update = Some(UpdateEnergySettingsRequest {
+                                        reset: Some("month".to_string()),
+                                        ..Default::default()
+                                    });
+                                }
+
+                                let save_btn = ui.add_enabled(
+                                    !saving,
+                                    egui::Button::new(
+                                        RichText::new(if saving { "Saving..." } else { "Save" })
+                                            .size(11.0)
+                                            .strong()
+                                            .color(theme::BG_BASE),
+                                    )
+                                    .fill(theme::ACCENT)
+                                    .stroke(Stroke::new(1.0_f32, theme::ACCENT))
+                                    .corner_radius(SETTINGS_RADIUS),
+                                );
+                                if save_btn.hovered() && !saving {
+                                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                                }
+                                if save_btn.clicked() {
+                                    let p = app
+                                        .right_sidebar
+                                        .price_input
+                                        .replace(',', ".")
+                                        .trim()
+                                        .parse::<f64>();
+                                    let o = app
+                                        .right_sidebar
+                                        .overhead_input
+                                        .replace(',', ".")
+                                        .trim()
+                                        .parse::<f64>();
+                                    match (p, o) {
+                                        (Ok(pv), Ok(ov)) if pv >= 0.0 && ov >= 0.0 => {
+                                            energy_update = Some(UpdateEnergySettingsRequest {
+                                                price_per_kwh: Some(pv),
+                                                overhead_watts: Some(ov),
+                                                reset: None,
+                                            });
+                                        }
+                                        _ => {
+                                            app.right_sidebar.error = Some(
+                                                "Enter valid numeric values (>= 0).".to_string(),
+                                            );
+                                        }
+                                    }
+                                }
+                            });
+                        }
+
+                        if rate_clicked {
+                            app.right_sidebar.show_tariff = !app.right_sidebar.show_tariff;
+                            app.right_sidebar.error = None;
+                            if app.right_sidebar.show_tariff
+                                && let Some(ref s) = app.system
+                            {
+                                app.right_sidebar.price_input =
+                                    format!("{}", s.energy.price_per_kwh);
+                                app.right_sidebar.overhead_input =
+                                    format!("{}", s.power.overhead_watts);
+                            }
+                        }
                     });
-                    ui.add_space(8.0);
+                }
+                Some(SettingsSection::RemoteAccess) => {
+                    draw_remote_access_card(ui, app);
+                    ui.add_space(12.0);
+                    ui.separator();
+                    ui.add_space(12.0);
+                    ui.scope(|ui| {
+                        apply_flat_settings_radii(ui);
+                        ui.set_width(ui.available_width());
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new("Daemon Connection")
+                                    .size(13.0)
+                                    .strong()
+                                    .color(theme::TEXT_PRIMARY),
+                            );
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                let (lbl, col) = if app.daemon_online {
+                                    ("Online", theme::EMERALD)
+                                } else {
+                                    ("Offline", theme::RED)
+                                };
+                                ui.label(
+                                    RichText::new(lbl)
+                                        .size(11.0)
+                                        .monospace()
+                                        .strong()
+                                        .color(col),
+                                );
+                            });
+                        });
+
+                        crate::connection::draw_controls(ui, app);
+                        if let Some(ref root) = app.projects_root {
+                            ui.add_space(8.0);
+                            ui.label(
+                                RichText::new("Projects Root")
+                                    .size(10.5)
+                                    .color(theme::TEXT_MUTED),
+                            );
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(shorten_home(root))
+                                        .size(11.0)
+                                        .monospace()
+                                        .color(theme::TEXT_DIM),
+                                )
+                                .truncate(),
+                            );
+                        }
+
+                        if let Some((ok, ref msg)) = app.right_sidebar.connection_status {
+                            ui.add_space(8.0);
+                            let (bg, border, fg) = if ok {
+                                (
+                                    Color32::from_rgba_unmultiplied(52, 211, 153, 22),
+                                    Color32::from_rgba_unmultiplied(52, 211, 153, 65),
+                                    theme::EMERALD_SOFT,
+                                )
+                            } else {
+                                (
+                                    Color32::from_rgba_unmultiplied(248, 113, 113, 22),
+                                    Color32::from_rgba_unmultiplied(248, 113, 113, 65),
+                                    theme::RED,
+                                )
+                            };
+                            egui::Frame::new()
+                                .fill(bg)
+                                .stroke(Stroke::new(1.0_f32, border))
+                                .corner_radius(SETTINGS_RADIUS)
+                                .inner_margin(Margin::symmetric(9, 6))
+                                .show(ui, |ui| {
+                                    ui.set_width(ui.available_width());
+                                    ui.vertical_centered(|ui| {
+                                        ui.label(RichText::new(msg).size(11.0).color(fg));
+                                    });
+                                });
+                        }
+
+                        // The remote form has its own Test button.
+                        if !app.connection.remote {
+                            ui.add_space(8.0);
+                            let testing = app.right_sidebar.testing_connection;
+                            let test_btn = ui.add_enabled(
+                                !testing,
+                                egui::Button::new(
+                                    RichText::new(if testing {
+                                        "Checking..."
+                                    } else {
+                                        "Test connection"
+                                    })
+                                    .size(12.0)
+                                    .strong()
+                                    .color(theme::BG_BASE),
+                                )
+                                .min_size(vec2(ui.available_width(), 32.0))
+                                .fill(if testing {
+                                    theme::ACCENT_HOVER
+                                } else {
+                                    theme::ACCENT
+                                })
+                                .stroke(Stroke::new(1.0_f32, theme::ACCENT))
+                                .corner_radius(SETTINGS_RADIUS),
+                            );
+                            if test_btn.hovered() && !testing {
+                                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                            }
+                            if test_btn.clicked() {
+                                do_test_conn = true;
+                            }
+                        }
+                    });
+                }
+                Some(SettingsSection::Notifications) => {
+                    ui.scope(|ui| {
+                        apply_flat_settings_radii(ui);
+                        ui.set_width(ui.available_width());
+                        let unread_count = app.unread_notifications.len();
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new("Notifications")
+                                    .size(13.0)
+                                    .strong()
+                                    .color(theme::TEXT_PRIMARY),
+                            );
+                            ui.label(
+                                RichText::new(if unread_count == 0 {
+                                    "(0 unread)".to_string()
+                                } else {
+                                    format!("({unread_count} unread)")
+                                })
+                                .size(10.5)
+                                .monospace()
+                                .color(if unread_count > 0 {
+                                    theme::TEXT_PRIMARY
+                                } else {
+                                    theme::TEXT_DIM
+                                }),
+                            );
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                ui.spacing_mut().item_spacing.x = 6.0;
+                                let test_notif_btn = ui.add(
+                                    egui::Button::new(
+                                        RichText::new("Test").size(11.0).color(theme::TEXT_BODY),
+                                    )
+                                    .fill(theme::BG_ELEVATED)
+                                    .stroke(Stroke::new(1.0_f32, theme::BORDER_STRONG))
+                                    .corner_radius(SETTINGS_RADIUS),
+                                );
+                                if test_notif_btn.hovered() {
+                                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                                }
+                                if test_notif_btn.clicked() {
+                                    do_test_notif = true;
+                                }
+
+                                if unread_count > 0 {
+                                    let mark_btn = ui.add(
+                                        egui::Button::new(
+                                            RichText::new("Mark read")
+                                                .size(10.5)
+                                                .color(theme::TEXT_MUTED),
+                                        )
+                                        .fill(theme::BG_ELEVATED)
+                                        .stroke(Stroke::new(1.0_f32, theme::BORDER_STRONG))
+                                        .corner_radius(SETTINGS_RADIUS),
+                                    );
+                                    if mark_btn.hovered() {
+                                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                                    }
+                                    if mark_btn.clicked() {
+                                        do_mark_all_read = true;
+                                    }
+                                }
+                            });
+                        });
+
+                        if let Some((ok, ref msg)) = app.right_sidebar.notif_status {
+                            ui.add_space(6.0);
+                            ui.label(RichText::new(msg).size(11.0).color(if ok {
+                                theme::EMERALD_SOFT
+                            } else {
+                                theme::RED
+                            }));
+                        }
+
+                        ui.add_space(6.0);
+                        ui.label(
+                            RichText::new("Desktop notifications synced with the tillr APK.")
+                                .size(10.5)
+                                .color(theme::TEXT_DIM),
+                        );
+                    });
+                }
+                Some(SettingsSection::Handoff) => {
+                    draw_handoff_settings_card(app, ui);
                 }
             }
         });
@@ -13518,9 +13388,7 @@ fn draw_right_sidebar(app: &mut TillrApp, ui: &mut Ui) {
     if let Some(req) = energy_update {
         app.update_energy_settings(req);
     }
-    if let Some(next_modal) = open_next {
-        app.modal = Some(next_modal);
-    } else if close {
+    if close {
         app.close_right_sidebar();
     }
 }
