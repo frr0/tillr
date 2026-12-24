@@ -26,6 +26,9 @@ describe('legacy helm/shellgui compatibility', () => {
     vi.restoreAllMocks();
   });
 
+  // Legacy dir migration is POSIX-only by design; Windows uses APPDATA/LOCALAPPDATA (see platformDirs tests).
+  const posixIt = it.skipIf(process.platform === 'win32');
+
   it('tillrEnv prefers TILLR_, then HELM_, then SHELLGUI_', () => {
     expect(tillrEnv('X', { TILLR_X: 't', HELM_X: 'a', SHELLGUI_X: 'b' })).toBe('t');
     expect(tillrEnv('X', { HELM_X: 'a', SHELLGUI_X: 'b' })).toBe('a');
@@ -33,7 +36,7 @@ describe('legacy helm/shellgui compatibility', () => {
     expect(tillrEnv('X', {})).toBeUndefined();
   });
 
-  it('loadConfig and default path helpers never move or create directories', async () => {
+  posixIt('loadConfig and default path helpers never move or create directories', async () => {
     fs.mkdirSync(path.join(legacyCfg(), 'worktrees'), { recursive: true });
     fs.mkdirSync(path.join(home, '.local', 'share', 'shellgui', 'General'), { recursive: true });
     fs.writeFileSync(path.join(legacyCfg(), 'config.json'), '{"x":1}');
@@ -50,7 +53,7 @@ describe('legacy helm/shellgui compatibility', () => {
     expect(fs.existsSync(path.join(home, '.local', 'share', 'tillr'))).toBe(false);
   });
 
-  it('migration moves legacy entries into a missing new dir, except worktrees', () => {
+  posixIt('migration moves legacy entries into a missing new dir, except worktrees', () => {
     fs.mkdirSync(path.join(legacyCfg(), 'worktrees'), { recursive: true });
     fs.writeFileSync(path.join(legacyCfg(), 'config.json'), '{"a":1}');
     const res = migrateLegacyConfigDir(home);
@@ -60,7 +63,7 @@ describe('legacy helm/shellgui compatibility', () => {
     expect(fs.existsSync(path.join(newCfg(), 'worktrees'))).toBe(false);
   });
 
-  it('with both dirs present, moves missing entries and warns about conflicts', () => {
+  posixIt('with both dirs present, moves missing entries and warns about conflicts', () => {
     fs.mkdirSync(legacyCfg(), { recursive: true });
     fs.mkdirSync(newCfg(), { recursive: true });
     fs.writeFileSync(path.join(legacyCfg(), 'config.json'), 'old');
@@ -75,7 +78,7 @@ describe('legacy helm/shellgui compatibility', () => {
     expect(warn).toHaveBeenCalledWith(expect.stringContaining('config.json'));
   });
 
-  it('keeps config.json in legacy and resolves to it when rename fails', () => {
+  posixIt('keeps config.json in legacy and resolves to it when rename fails', () => {
     fs.mkdirSync(legacyCfg(), { recursive: true });
     fs.writeFileSync(path.join(legacyCfg(), 'config.json'), '{"a":1}');
     vi.spyOn(fs, 'renameSync').mockImplementation(() => {
@@ -90,7 +93,7 @@ describe('legacy helm/shellgui compatibility', () => {
     expect(warn).toHaveBeenCalledWith(expect.stringContaining('config.json'));
   });
 
-  it('counts dangling symlinks as existing conflicts', () => {
+  posixIt('counts dangling symlinks as existing conflicts', () => {
     fs.mkdirSync(legacyCfg(), { recursive: true });
     fs.mkdirSync(newCfg(), { recursive: true });
     fs.writeFileSync(path.join(legacyCfg(), 'link'), 'x');
@@ -99,12 +102,12 @@ describe('legacy helm/shellgui compatibility', () => {
     expect(migrateLegacyConfigDir(home).leftBehind).toEqual(['link']);
   });
 
-  it('is a no-op without a legacy dir', () => {
+  posixIt('is a no-op without a legacy dir', () => {
     expect(migrateLegacyConfigDir(home)).toEqual({ moved: [], leftBehind: [] });
     expect(fs.existsSync(newCfg())).toBe(false);
   });
 
-  it('worktrees and data dir resolve to the legacy location when it exists', () => {
+  posixIt('worktrees and data dir resolve to the legacy location when it exists', () => {
     expect(tillrWorktreesDir(home)).toBe(path.join(newCfg(), 'worktrees'));
     expect(tillrDataDir(home)).toBe(path.join(home, '.local', 'share', 'tillr'));
     fs.mkdirSync(path.join(legacyCfg(), 'worktrees'), { recursive: true });
@@ -113,7 +116,7 @@ describe('legacy helm/shellgui compatibility', () => {
     expect(tillrDataDir(home)).toBe(path.join(home, '.local', 'share', 'shellgui'));
   });
 
-  it('config dir resolves tillr, then helm, then shellgui', () => {
+  posixIt('config dir resolves tillr, then helm, then shellgui', () => {
     expect(tillrConfigDir(home)).toBe(newCfg());
     fs.mkdirSync(legacyCfg(), { recursive: true });
     expect(tillrConfigDir(home)).toBe(legacyCfg());
@@ -123,7 +126,7 @@ describe('legacy helm/shellgui compatibility', () => {
     expect(tillrConfigDir(home)).toBe(newCfg());
   });
 
-  it('config dir falls back to the legacy dir still holding config.json', () => {
+  posixIt('config dir falls back to the legacy dir still holding config.json', () => {
     fs.mkdirSync(newCfg(), { recursive: true });
     fs.mkdirSync(helmCfg(), { recursive: true });
     fs.writeFileSync(path.join(helmCfg(), 'config.json'), '{}');
@@ -132,7 +135,7 @@ describe('legacy helm/shellgui compatibility', () => {
     expect(tillrConfigDir(home)).toBe(newCfg());
   });
 
-  it('migrates helm into tillr, keeping worktrees and never overwriting', () => {
+  posixIt('migrates helm into tillr, keeping worktrees and never overwriting', () => {
     fs.mkdirSync(path.join(helmCfg(), 'worktrees'), { recursive: true });
     fs.mkdirSync(newCfg(), { recursive: true });
     fs.writeFileSync(path.join(helmCfg(), 'config.json'), 'helm-cfg');
@@ -149,7 +152,7 @@ describe('legacy helm/shellgui compatibility', () => {
     expect(migrateLegacyConfigDir(home).moved).toEqual([]);
   });
 
-  it('migrates both helm and shellgui, helm entries winning conflicts', () => {
+  posixIt('migrates both helm and shellgui, helm entries winning conflicts', () => {
     fs.mkdirSync(helmCfg(), { recursive: true });
     fs.mkdirSync(legacyCfg(), { recursive: true });
     fs.writeFileSync(path.join(helmCfg(), 'config.json'), 'helm');
@@ -162,21 +165,21 @@ describe('legacy helm/shellgui compatibility', () => {
     expect(fs.readFileSync(path.join(legacyCfg(), 'config.json'), 'utf8')).toBe('shellgui');
   });
 
-  it('worktrees and data dir prefer the oldest existing legacy location', () => {
+  posixIt('worktrees and data dir prefer the oldest existing legacy location', () => {
     fs.mkdirSync(path.join(helmCfg(), 'worktrees'), { recursive: true });
     fs.mkdirSync(path.join(home, '.local', 'share', 'helm'), { recursive: true });
     expect(tillrWorktreesDir(home)).toBe(path.join(helmCfg(), 'worktrees'));
     expect(tillrDataDir(home)).toBe(path.join(home, '.local', 'share', 'helm'));
   });
 
-  it('missing tillr dir prefers the legacy dir holding config.json', () => {
+  posixIt('missing tillr dir prefers the legacy dir holding config.json', () => {
     fs.mkdirSync(path.join(helmCfg(), 'worktrees'), { recursive: true });
     fs.mkdirSync(legacyCfg(), { recursive: true });
     fs.writeFileSync(path.join(legacyCfg(), 'config.json'), '{}');
     expect(tillrConfigDir(home)).toBe(legacyCfg());
   });
 
-  it('dedupes leftBehind across legacy dirs', () => {
+  posixIt('dedupes leftBehind across legacy dirs', () => {
     for (const d of [helmCfg(), legacyCfg()]) {
       fs.mkdirSync(d, { recursive: true });
       fs.writeFileSync(path.join(d, 'pins.json'), 'x');

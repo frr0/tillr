@@ -46,6 +46,7 @@ describe('obsidian path normalization & vault resolution', () => {
 
   afterEach(async () => {
     vi.restoreAllMocks();
+    vi.unstubAllEnvs();
     await fs.rm(tmpDir, { recursive: true, force: true });
   });
 
@@ -88,6 +89,7 @@ describe('obsidian path normalization & vault resolution', () => {
     );
 
     vi.spyOn(os, 'homedir').mockReturnValue(fakeHome);
+    vi.stubEnv('APPDATA', path.join(fakeHome, '.config'));
     const resolved = await resolveObsidianVault({});
     expect(resolved.vaultPath).toBe(path.resolve(openVault));
     expect(resolved.vaultName).toBe('OpenVault');
@@ -112,6 +114,7 @@ describe('obsidian path normalization & vault resolution', () => {
     );
 
     vi.spyOn(os, 'homedir').mockReturnValue(fakeHome);
+    vi.stubEnv('APPDATA', path.join(fakeHome, '.config'));
     const resolved = await resolveObsidianVault({});
     expect(resolved.vaultPath).toBe(path.resolve(newerVault));
   });

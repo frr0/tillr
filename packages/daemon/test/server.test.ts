@@ -115,7 +115,8 @@ describe('daemon HTTP/WS server', () => {
   afterEach(async () => {
     await app.close();
     sessionManager.shutdownAll();
-    await fs.rm(tmpDir, { recursive: true, force: true });
+    // Windows keeps a killed check's cwd locked for a moment.
+    await fs.rm(tmpDir, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
   });
 
   it('flags automated chats in the conversation list', async () => {

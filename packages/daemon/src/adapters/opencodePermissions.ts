@@ -1,7 +1,8 @@
-import { execFile } from 'node:child_process';
 import os from 'node:os';
 import type { PermissionPolicy, PermissionRule } from '@tillr/shared';
 import { DESTRUCTIVE_COMMANDS, presetFor } from '../permissions/presets.js';
+import { spawnCommand } from '../platform/spawnCommand.js';
+import { killChild } from '../platform/shell.js';
 
 /**
  * Per-session restrictions for opencode. tillr-enabled processes use a dedicated configured server;
@@ -215,31 +216,79 @@ export function opencodeApi(
   args.push(method, apiPath);
   if (body !== undefined) args.push('-d', JSON.stringify(body));
   return new Promise((resolve, reject) => {
-    execFile(
-      binary,
-      args,
-      {
-        cwd,
-        timeout: API_TIMEOUT_MS,
-        maxBuffer: 16 * 1024 * 1024,
-        signal,
-        env,
-      },
-      (err, stdout, stderr) => {
-        if (err) {
-          const detail = String(stderr || '').trim() || err.message;
-          reject(new Error(`opencode api ${method} ${apiPath} failed: ${detail}`));
-          return;
-        }
-        const text = String(stdout).trim();
+    if (signal?.aborted) {
+      reject(new Error(`opencode api ${method} ${apiPath} failed: aborted`));
+      return;
+    }
+    // spawnCommand (not execFile) so npm .cmd shims resolve on Windows.
+    let child: ReturnType<typeof spawnCommand>;
+    try {
+      child = spawnCommand(binary, args, { cwd, env, stdio: ['ignore', 'pipe', 'pipe'] });
+    } catch (err) {
+      reject(new Error(`opencode api ${method} ${apiPath} failed: ${(err as Error).message}`));
+      return;
+    }
+    const out: Buffer[] = [];
+    const err: Buffer[] = [];
+    let outBytes = 0;
+    let errBytes = 0;
+    let settled = false;
+    const done = (fn: () => void) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', onAbort);
+      fn();
+    };
+    const fail = (detail: string) => done(() => reject(new Error(`opencode api ${method} ${apiPath} failed: ${detail}`)));
+    // Reject only after the child is gone, so callers (and temp dir cleanup) never see it still running.
+    let killReason: string | undefined;
+    const afterKill = (detail: string) => {
+      if (killReason) return; // already killing: no repeated taskkill, the first reason wins
+      killReason = detail;
+      const killed = killChild(child);
+      if (killed) void killed.then(() => fail(detail));
+      else fail(detail);
+    };
+    const onAbort = () => afterKill('aborted');
+    const timer = setTimeout(() => {
+      afterKill(`timed out after ${API_TIMEOUT_MS}ms`);
+    }, API_TIMEOUT_MS);
+    signal?.addEventListener('abort', onAbort, { once: true });
+    const MAX = 16 * 1024 * 1024;
+    child.stdout!.on('data', (c: Buffer) => {
+      outBytes += c.length;
+      if (outBytes > MAX) {
+        afterKill('output too large');
+        return;
+      }
+      out.push(c);
+    });
+    child.stderr!.on('data', (c: Buffer) => {
+      err.push(c);
+      errBytes += c.length;
+      while (errBytes > 4000 && err.length > 1) errBytes -= err.shift()!.length;
+    });
+    // Once a kill is pending, only the kill outcome settles the call (close can precede taskkill's exit).
+    child.on('error', (e) => {
+      if (!killReason) fail(e.message);
+    });
+    child.on('close', (code, sig) => {
+      if (killReason) return;
+      if (code !== 0) {
+        const detail = Buffer.concat(err).toString('utf8').trim();
+        return fail(detail || (code === null ? `terminated by signal ${sig}` : `exit code ${code}`));
+      }
+      const text = Buffer.concat(out).toString('utf8').trim();
+      done(() => {
         if (!text) return resolve(undefined);
         try {
           resolve(JSON.parse(text));
         } catch {
           reject(new Error(`opencode api ${method} ${apiPath} returned invalid JSON`));
         }
-      },
-    );
+      });
+    });
   });
 }
 

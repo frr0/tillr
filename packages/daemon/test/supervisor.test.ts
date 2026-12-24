@@ -194,7 +194,27 @@ describe('Supervisor', () => {
       expect(await check).toMatchObject({ exitCode: 130 });
       await new Promise((resolve) => setTimeout(resolve, 50));
       expect(() => process.kill(childPid, 0)).toThrow();
-    } finally { controller.abort(); await fs.rm(root, { recursive: true, force: true }); }
+    } finally { controller.abort(); await fs.rm(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 }); }
+  });
+
+  it('settles a cancelled check with 130 only after the kill promise, even if the child closes first', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'helm-killwait-'));
+    const controller = new AbortController();
+    let releaseKill!: () => void;
+    const kills: number[] = [];
+    try {
+      const check = runVerificationCommand('exit 7', root, controller.signal, {
+        kill: () => { kills.push(1); return new Promise<void>((resolve) => { releaseKill = resolve; }); },
+      });
+      controller.abort();
+      let settled = false;
+      void check.then(() => { settled = true; });
+      await new Promise((resolve) => setTimeout(resolve, 600)); // the child has closed on its own by now
+      expect(settled).toBe(false);
+      releaseKill();
+      expect(await check).toMatchObject({ exitCode: 130 });
+      expect(kills).toHaveLength(1);
+    } finally { await fs.rm(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 }); }
   });
 
   it('aborts a running check on Stop and ignores a turn while rewinding', async () => {

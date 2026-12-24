@@ -5,7 +5,7 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type { StreamEventPayload } from '@tillr/shared';
 import { OpencodeAdapter, OPENCODE_FALLBACK_MODEL } from '../src/adapters/opencodeAdapter.js';
-import { buildOpencodeRules, buildPolicyRules, mcpNamespace, stripOwnedRules, wantsRestrictions } from '../src/adapters/opencodePermissions.js';
+import { opencodeApi, buildOpencodeRules, buildPolicyRules, mcpNamespace, stripOwnedRules, wantsRestrictions } from '../src/adapters/opencodePermissions.js';
 import { parseOpencodeModels, pickOpencodeDefaultModel } from '../src/models.js';
 import { isAgentType } from '../src/agents.js';
 import { isValidConversationId, listAllConversations } from '../src/history/index.js';
@@ -18,10 +18,20 @@ import { listExtensions, toggleExtension } from '../src/extensions.js';
 let tmp: string;
 let fake: string;
 
-/** Writes a fake CLI; on Windows also an npm-style `.cmd` shim next to it (the extensionless file runs as CommonJS). */
+/**
+ * Writes a fake CLI. On Windows it mimics an npm install: the script lives under `node_modules` and an
+ * npm-style `.cmd` shim next to `file` invokes it with node, which the daemon unwraps into a direct node spawn
+ * (so JSON arguments never travel through cmd.exe).
+ */
 function writeFakeBin(file: string, content: string) {
   fs.writeFileSync(file, content, { mode: 0o755 });
-  if (process.platform === 'win32') fs.writeFileSync(`${file}.cmd`, `@node "%~dp0${path.basename(file)}" %*\r\n`);
+  if (process.platform === 'win32') {
+    const base = path.basename(file);
+    const real = path.join(path.dirname(file), 'node_modules', `fake-${base}`, 'bin', base);
+    fs.mkdirSync(path.dirname(real), { recursive: true });
+    fs.writeFileSync(real, content);
+    fs.writeFileSync(`${file}.cmd`, `@node "%~dp0node_modules\\fake-${base}\\bin\\${base}" %*\r\n`);
+  }
 }
 
 // Fake `opencode`: the message decides the behaviour; by default it echoes its argv as text.
@@ -63,7 +73,7 @@ beforeAll(() => {
   fake = path.join(tmp, 'opencode');
   writeFakeBin(fake, FAKE_CLI);
 });
-afterAll(() => fs.rmSync(tmp, { recursive: true, force: true }));
+afterAll(() => fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 }));
 
 function start(opts: { model?: string; conversationId?: string } = {}, defaultModel?: () => Promise<string>) {
   const proc = new OpencodeAdapter(defaultModel).spawn({ cwd: tmp, binary: fake, ...opts });
@@ -710,7 +720,8 @@ describe('OpencodeAdapter session restrictions', () => {
       if (alive) await new Promise((resolve) => setTimeout(resolve, 10));
     }
     expect(alive).toBe(false);
-    expect(fs.readFileSync(path.join(state, 'serve-exit.log'), 'utf8')).toBe('stopped');
+    // taskkill /F is a hard kill on Windows: the server's SIGTERM handler never runs there.
+    if (process.platform !== 'win32') expect(fs.readFileSync(path.join(state, 'serve-exit.log'), 'utf8')).toBe('stopped');
   });
 
   it('creates the session with rules for a restricted new chat and keeps the default model', async () => {
@@ -943,6 +954,45 @@ describe('OpencodeAdapter session restrictions', () => {
   });
 });
 
+const FAKE_RAW_API_CLI = `#!/usr/bin/env node
+const p = process.argv[process.argv.indexOf('api') + 2];
+if (p === '/utf8') {
+  const buf = Buffer.from(JSON.stringify({ data: 'caf\u00e9 \u4e16\u754c \ud83d\ude00' }));
+  const cut = buf.indexOf(0xe4) + 1; // splits the 3-byte char U+4E16
+  process.stdout.write(buf.subarray(0, cut), () => setTimeout(() => process.stdout.write(buf.subarray(cut)), 50));
+} else if (p === '/fail') {
+  console.error('server down');
+  process.exit(3);
+} else {
+  setInterval(() => {}, 1000);
+}
+`;
+
+describe('opencodeApi', () => {
+  let bin: string;
+  beforeAll(() => {
+    bin = path.join(tmp, 'opencode-raw');
+    writeFakeBin(bin, FAKE_RAW_API_CLI);
+  });
+
+  it('decodes multibyte characters split across stdout chunks', async () => {
+    const res = await opencodeApi(bin, tmp, 'GET', '/utf8', undefined);
+    expect(res).toEqual({ data: 'caf\u00e9 \u4e16\u754c \ud83d\ude00' });
+  });
+
+  it('rejects with stderr on a non-zero exit', async () => {
+    await expect(opencodeApi(bin, tmp, 'GET', '/fail', undefined)).rejects.toThrow(/failed: server down/);
+  });
+
+  it('rejects when aborted while running and when already aborted', async () => {
+    const ac = new AbortController();
+    const pending = opencodeApi(bin, tmp, 'GET', '/hang', undefined, ac.signal);
+    setTimeout(() => ac.abort(), 200);
+    await expect(pending).rejects.toThrow(/aborted/);
+    await expect(opencodeApi(bin, tmp, 'GET', '/hang', undefined, ac.signal)).rejects.toThrow(/aborted/);
+  });
+});
+
 describe('opencode global MCP config', () => {
   let home: string;
   const dir = () => path.join(home, '.config', 'opencode');
@@ -983,7 +1033,7 @@ describe('opencode global MCP config', () => {
     expect(text).toContain('// keep me');
     expect(text).toContain('// trailing');
     expect(text).toContain('"theme": "x"');
-    expect(fs.statSync(file).mode & 0o777).toBe(0o640);
+    if (process.platform !== 'win32') expect(fs.statSync(file).mode & 0o777).toBe(0o640);
     await toggleExtension({ agent: 'opencode', kind: 'mcp', id: 'a', enabled: true }, home);
     text = fs.readFileSync(file, 'utf8');
     expect((await listExtensions('opencode', home)).mcps.find((m) => m.id === 'a')?.enabled).toBe(true);

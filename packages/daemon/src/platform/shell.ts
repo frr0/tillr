@@ -56,7 +56,8 @@ export function resolveShell(deps: ShellDeps = {}): ShellSpec {
 
 type Killable = { pid?: number; kill(sig?: NodeJS.Signals): boolean };
 
-function taskkillTree(child: Killable, spawnFn: typeof spawn): void {
+/** Resolves once taskkill has finished (or failed / timed out), so callers can wait for the tree to be gone. */
+function taskkillTree(child: Killable, spawnFn: typeof spawn): Promise<void> {
   const safeKill = () => {
     try {
       child.kill('SIGKILL');
@@ -64,16 +65,32 @@ function taskkillTree(child: Killable, spawnFn: typeof spawn): void {
       // Already exited.
     }
   };
-  try {
-    const tk = spawnFn('taskkill', ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true });
-    tk.on('error', safeKill);
-  } catch {
-    safeKill();
-  }
+  return new Promise<void>((resolve) => {
+    const timer = setTimeout(resolve, 5000);
+    timer.unref();
+    const done = () => {
+      clearTimeout(timer);
+      resolve();
+    };
+    try {
+      const tk = spawnFn('taskkill', ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true });
+      tk.on('error', () => {
+        safeKill();
+        done();
+      });
+      tk.on('close', done);
+    } catch {
+      safeKill();
+      done();
+    }
+  });
 }
 
-/** Kills a child and its descendants: process group on POSIX, `taskkill /T /F` on Windows. */
-export function killProcessTree(child: Killable, platform: NodeJS.Platform = process.platform, spawnFn: typeof spawn = spawn): void {
+/**
+ * Kills a child and its descendants: process group on POSIX (synchronous), `taskkill /T /F` on Windows, where the
+ * returned promise resolves once taskkill has exited.
+ */
+export function killProcessTree(child: Killable, platform: NodeJS.Platform = process.platform, spawnFn: typeof spawn = spawn): Promise<void> | void {
   if (!child.pid) return;
   if (platform === 'win32') return taskkillTree(child, spawnFn);
   try {
@@ -92,7 +109,7 @@ export function killChild(
   signal: NodeJS.Signals = 'SIGTERM',
   platform: NodeJS.Platform = process.platform,
   spawnFn: typeof spawn = spawn,
-): void {
+): Promise<void> | void {
   if (!child) return;
   if (platform === 'win32' && child.pid) return taskkillTree(child, spawnFn);
   child.kill(signal);
