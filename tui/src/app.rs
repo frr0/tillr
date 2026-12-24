@@ -38,6 +38,9 @@ pub enum ComposerMode {
     Insert,
 }
 
+/// How many times a chat lost to a daemon restart is reopened before giving up.
+const MAX_REOPEN_ATTEMPTS: u32 = 5;
+
 /// Prompt sent by `/resume` after an interrupted turn (same text as the desktop client).
 pub const RESUME_PROMPT: &str = "Continue from where you left off.";
 
@@ -414,6 +417,10 @@ pub enum AppAction {
         req_id: u64,
         result: Result<Vec<ChatMessage>, String>,
     },
+    /// Retry reopening a chat lost to a daemon restart.
+    RetryReopen {
+        req_id: u64,
+    },
     SessionCreated {
         req_id: u64,
         title: String,
@@ -527,6 +534,11 @@ pub struct App {
     /// A session PATCH from `/options` is awaiting its response.
     options_in_flight: bool,
     pub open_req_id: u64,
+    /// Conversation being reopened after the daemon lost its session, with the attempt number.
+    lost_reopen: Option<(ConversationSummary, u32)>,
+    /// Transcript length when a reopen kept the view: the next history load replaces that
+    /// prefix and keeps anything appended since (live events, user messages).
+    reopen_base_len: Option<usize>,
     pub messages: Vec<ChatMessage>,
     pub start_new_assistant: bool,
     pub chat_scroll: usize,
@@ -639,6 +651,8 @@ impl App {
             pending_questions: VecDeque::new(),
             active_session: None,
             open_req_id: 0,
+            lost_reopen: None,
+            reopen_base_len: None,
             messages: Vec::new(),
             start_new_assistant: true,
             chat_scroll: 0,
@@ -766,6 +780,7 @@ impl App {
     ) {
         // Invalidate any in-flight open/create.
         self.open_req_id = self.open_req_id.wrapping_add(1);
+        self.lost_reopen = None;
         if let Some(handle) = self.stream_handle.take() {
             handle.abort();
         }
@@ -1378,6 +1393,12 @@ impl App {
     }
 
     pub fn open_conversation(&mut self, conv: &ConversationSummary) {
+        self.lost_reopen = None;
+        self.open_conversation_impl(conv, false);
+    }
+
+    /// Opens a conversation; with `keep_view` the transcript stays visible until the history reloads.
+    fn open_conversation_impl(&mut self, conv: &ConversationSummary, keep_view: bool) {
         self.mark_notifications_read(MarkNotificationsReadRequest {
             conversation_id: Some(conv.id.clone()),
             ..Default::default()
@@ -1387,17 +1408,22 @@ impl App {
         if let Some(handle) = self.stream_handle.take() {
             handle.abort();
         }
-        self.active_session = None;
+        self.reopen_base_len = keep_view.then_some(self.messages.len());
+        if !keep_view {
+            self.active_session = None;
+        }
         self.handoff_suggestion = None;
         self.handoff_continued = None;
         self.handoff_busy = false;
         self.reset_rewind_state();
         self.reset_activity_state();
-        self.messages.clear();
+        if !keep_view {
+            self.messages.clear();
+            self.chat_scroll = 0;
+        }
         self.reset_item_state();
         self.start_new_assistant = true;
         self.auto_scroll = true;
-        self.chat_scroll = 0;
         self.status_banner = format!("Opening {} ({})...", conv.title, conv.agent.label());
 
         let client = self.client.clone();
@@ -3456,7 +3482,10 @@ impl App {
                 self.daemon_online = h.ok;
                 self.daemon_version = Some(h.version);
                 self.projects_root = Some(h.projects_root);
-                self.status_banner = format!("Connected to {}", self.client.base_url());
+                // Keep the reopen progress banners visible while a lost session is recovered.
+                if self.lost_reopen.is_none() && self.reopen_base_len.is_none() {
+                    self.status_banner = format!("Connected to {}", self.client.base_url());
+                }
                 self.refresh_settings_popup();
             }
             AppAction::HealthLoaded(Err(err)) => {
@@ -3553,7 +3582,22 @@ impl App {
                 }
                 match result {
                     Ok(msgs) => {
-                        if self.messages.is_empty() {
+                        if let Some(base) = self.reopen_base_len.take() {
+                            // Replace the stale transcript but keep what arrived after the reopen.
+                            let tail = self.messages.split_off(base.min(self.messages.len()));
+                            self.messages = msgs;
+                            for live in tail {
+                                let dup = self
+                                    .messages
+                                    .last()
+                                    .is_some_and(|m| m.role == live.role && m.text == live.text);
+                                if !dup {
+                                    self.messages.push(live);
+                                }
+                            }
+                            self.start_new_assistant = true;
+                            self.auto_scroll = true;
+                        } else if self.messages.is_empty() {
                             self.messages = msgs;
                             self.start_new_assistant = true;
                             self.auto_scroll = true;
@@ -3575,8 +3619,18 @@ impl App {
                         self.remap_checkpoints();
                     }
                     Err(err) => {
+                        self.reopen_base_len = None;
                         self.status_banner = format!("History error: {err}");
                     }
+                }
+            }
+            AppAction::RetryReopen { req_id } => {
+                if req_id == self.open_req_id
+                    && let Some((summary, attempt)) = self.lost_reopen.take()
+                {
+                    // open_conversation_impl does not know about retries, so the bookkeeping is put back.
+                    self.open_conversation_impl(&summary, true);
+                    self.lost_reopen = Some((summary, attempt));
                 }
             }
             AppAction::SessionCreated {
@@ -3590,11 +3644,24 @@ impl App {
                 }
                 match result {
                     Ok(resp) => {
+                        self.lost_reopen = None;
                         self.install_session(resp, title, permission_mode);
                         self.status_banner = "Session ready".to_string();
                     }
                     Err(err) => {
-                        self.status_banner = format!("Failed to open session: {err}");
+                        if self.schedule_reopen_retry() {
+                            self.status_banner =
+                                format!("Reopening session failed ({err}), retrying...");
+                        } else {
+                            self.lost_reopen = None;
+                            self.reopen_base_len = None;
+                            // The old session id is dead: leave a settled, non-running chat.
+                            if let Some(s) = self.active_session.as_mut() {
+                                s.status = SessionStatus::Idle;
+                            }
+                            self.clear_question();
+                            self.status_banner = format!("Failed to open session: {err}");
+                        }
                     }
                 }
             }
@@ -4144,8 +4211,72 @@ impl App {
         }
     }
 
+    /// Schedules another attempt to reopen a chat lost to a daemon restart, if attempts are left.
+    fn schedule_reopen_retry(&mut self) -> bool {
+        let Some((summary, attempt)) = self.lost_reopen.take() else {
+            return false;
+        };
+        if attempt >= MAX_REOPEN_ATTEMPTS {
+            return false;
+        }
+        self.lost_reopen = Some((summary, attempt.saturating_add(1)));
+        let req_id = self.open_req_id;
+        let tx = self.action_tx.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(1500 * u64::from(attempt))).await;
+            let _ = tx.send(AppAction::RetryReopen { req_id });
+        });
+        true
+    }
+
+    /// The daemon forgot the session (restart): reopen the same conversation, keeping the view.
+    fn reopen_lost_session(&mut self) {
+        let Some(s) = self.active_session.as_mut() else {
+            return;
+        };
+        // The cut-off turn will never finish: settle the chat whether or not it can be reopened.
+        s.status = SessionStatus::Idle;
+        let s = s.clone();
+        self.clear_question();
+        settle_running_tool_calls(&mut self.messages, ToolStatus::Done);
+        let Some(conversation_id) = s.conversation_id else {
+            self.status_banner = "Daemon restarted: session lost".to_string();
+            return;
+        };
+        let summary = ConversationSummary {
+            id: conversation_id,
+            agent: s.agent,
+            title: s.title,
+            cwd: s.cwd,
+            updated_at: String::new(),
+            running: false,
+            running_subagents: 0,
+            automated: false,
+        };
+        self.open_conversation_impl(&summary, true);
+        self.lost_reopen = Some((summary, 1));
+        self.status_banner = "Daemon restarted, reconnecting session...".to_string();
+    }
+
     pub fn handle_stream_signal(&mut self, signal: StreamSignal) {
         match signal {
+            StreamSignal::Connected { session_id } => {
+                if self.is_active_stream(&session_id) && !self.daemon_online {
+                    self.fetch_health();
+                }
+            }
+            StreamSignal::Reconnecting { session_id, reason } => {
+                if self.is_active_stream(&session_id) {
+                    self.daemon_online = false;
+                    self.status_banner = format!("Reconnecting... ({reason})");
+                }
+            }
+            StreamSignal::SessionLost { session_id } => {
+                if self.is_active_stream(&session_id) {
+                    self.reopen_lost_session();
+                    self.fetch_health();
+                }
+            }
             StreamSignal::Event { session_id, event } => {
                 let is_active = self
                     .active_session
@@ -4241,6 +4372,12 @@ impl App {
                 }
             }
         }
+    }
+
+    fn is_active_stream(&self, session_id: &str) -> bool {
+        self.active_session
+            .as_ref()
+            .is_some_and(|s| s.session_id == session_id)
     }
 
     pub fn handle_mouse(&mut self, mouse: MouseEvent) {
@@ -8814,6 +8951,183 @@ mod tests {
                 Err("boom".into())
             },
         }
+    }
+
+    fn lost_app() -> App {
+        let mut app = mk_app();
+        let resp: CreateSessionResponse = serde_json::from_str(
+            r#"{"sessionId":"old","agent":"claude","cwd":"/w","status":"idle","conversationId":"c1"}"#,
+        )
+        .unwrap();
+        app.install_session(resp, "Chat".into(), None);
+        app.messages
+            .push(serde_json::from_str(r#"{"id":"m1","role":"user","text":"hello"}"#).unwrap());
+        app
+    }
+
+    #[tokio::test]
+    async fn reconnecting_signal_marks_daemon_offline_for_active_session_only() {
+        let mut app = lost_app();
+        app.daemon_online = true;
+        app.handle_stream_signal(StreamSignal::Reconnecting {
+            session_id: "other".into(),
+            reason: "x".into(),
+        });
+        assert!(app.daemon_online);
+        app.handle_stream_signal(StreamSignal::Reconnecting {
+            session_id: "old".into(),
+            reason: "WS error".into(),
+        });
+        assert!(!app.daemon_online);
+        assert!(app.status_banner.starts_with("Reconnecting..."));
+    }
+
+    #[tokio::test]
+    async fn session_lost_reopens_same_conversation_keeping_transcript() {
+        let mut app = lost_app();
+        let before = app.open_req_id;
+        app.handle_stream_signal(StreamSignal::SessionLost {
+            session_id: "old".into(),
+        });
+        assert_eq!(app.open_req_id, before.wrapping_add(1));
+        let (conv, attempt) = app.lost_reopen.clone().unwrap();
+        assert_eq!(
+            (conv.id.as_str(), conv.cwd.as_str(), attempt),
+            ("c1", "/w", 1)
+        );
+        assert_eq!(app.messages.len(), 1);
+        assert!(app.active_session.is_some());
+        assert_eq!(app.reopen_base_len, Some(1));
+    }
+
+    #[tokio::test]
+    async fn session_lost_settles_the_chat_even_without_conversation_id() {
+        let mut app = lost_app();
+        {
+            let s = app.active_session.as_mut().unwrap();
+            s.conversation_id = None;
+            s.status = SessionStatus::Running;
+        }
+        app.handle_stream_signal(StreamSignal::SessionLost {
+            session_id: "old".into(),
+        });
+        assert_eq!(app.active_session.unwrap().status, SessionStatus::Idle);
+        assert!(app.lost_reopen.is_none());
+    }
+
+    #[tokio::test]
+    async fn exhausted_reopen_leaves_an_idle_session() {
+        let mut app = lost_app();
+        app.active_session.as_mut().unwrap().status = SessionStatus::Running;
+        app.handle_stream_signal(StreamSignal::SessionLost {
+            session_id: "old".into(),
+        });
+        for _ in 0..MAX_REOPEN_ATTEMPTS {
+            app.active_session.as_mut().unwrap().status = SessionStatus::Running;
+            app.handle_action(AppAction::SessionCreated {
+                req_id: app.open_req_id,
+                title: "Chat".into(),
+                permission_mode: None,
+                result: Err("down".into()),
+            });
+        }
+        assert!(app.lost_reopen.is_none());
+        assert_eq!(app.active_session.unwrap().status, SessionStatus::Idle);
+    }
+
+    #[tokio::test]
+    async fn history_after_reopen_keeps_messages_appended_meanwhile() {
+        let mut app = lost_app();
+        app.handle_stream_signal(StreamSignal::SessionLost {
+            session_id: "old".into(),
+        });
+        let req_id = app.open_req_id;
+        // The user typed something before the history response landed.
+        app.messages.push(
+            serde_json::from_str(r#"{"id":"m2","role":"user","text":"after reopen"}"#).unwrap(),
+        );
+        let history: Vec<ChatMessage> = serde_json::from_str(
+            r#"[{"id":"h1","role":"user","text":"hello"},{"id":"h2","role":"assistant","text":"hi"}]"#,
+        )
+        .unwrap();
+        app.handle_action(AppAction::HistoryLoaded {
+            req_id,
+            result: Ok(history),
+        });
+        let texts: Vec<_> = app.messages.iter().map(|m| m.text.as_str()).collect();
+        assert_eq!(texts, ["hello", "hi", "after reopen"]);
+    }
+
+    #[tokio::test]
+    async fn health_does_not_clobber_reopen_banner() {
+        let mut app = lost_app();
+        app.handle_stream_signal(StreamSignal::SessionLost {
+            session_id: "old".into(),
+        });
+        let banner = app.status_banner.clone();
+        app.handle_action(AppAction::HealthLoaded(Ok(serde_json::from_str(
+            r#"{"ok":true,"version":"1","projectsRoot":"/p"}"#,
+        )
+        .unwrap())));
+        assert!(app.daemon_online);
+        assert_eq!(app.status_banner, banner);
+    }
+
+    #[tokio::test]
+    async fn session_lost_for_inactive_session_is_ignored() {
+        let mut app = lost_app();
+        app.handle_stream_signal(StreamSignal::SessionLost {
+            session_id: "stale".into(),
+        });
+        assert!(app.lost_reopen.is_none());
+    }
+
+    #[tokio::test]
+    async fn reopen_response_with_interrupted_sets_banner_state() {
+        let mut app = lost_app();
+        app.handle_stream_signal(StreamSignal::SessionLost {
+            session_id: "old".into(),
+        });
+        let resp = serde_json::from_str(
+            r#"{"sessionId":"new","agent":"claude","cwd":"/w","status":"idle","conversationId":"c1",
+                "interrupted":{"reason":"daemon_restart","at":"2026-01-01T00:00:00Z"}}"#,
+        )
+        .unwrap();
+        app.handle_action(AppAction::SessionCreated {
+            req_id: app.open_req_id,
+            title: "Chat".into(),
+            permission_mode: None,
+            result: Ok(resp),
+        });
+        let s = app.active_session.as_ref().unwrap();
+        assert_eq!(s.session_id, "new");
+        assert!(s.interrupted.is_some());
+        assert!(app.lost_reopen.is_none());
+    }
+
+    #[tokio::test]
+    async fn failed_reopen_retries_until_attempts_run_out() {
+        let mut app = lost_app();
+        app.handle_stream_signal(StreamSignal::SessionLost {
+            session_id: "old".into(),
+        });
+        for expected in 2..=MAX_REOPEN_ATTEMPTS {
+            app.handle_action(AppAction::SessionCreated {
+                req_id: app.open_req_id,
+                title: "Chat".into(),
+                permission_mode: None,
+                result: Err("down".into()),
+            });
+            assert_eq!(app.lost_reopen.as_ref().map(|l| l.1), Some(expected));
+        }
+        app.handle_action(AppAction::SessionCreated {
+            req_id: app.open_req_id,
+            title: "Chat".into(),
+            permission_mode: None,
+            result: Err("down".into()),
+        });
+        assert!(app.lost_reopen.is_none());
+        assert!(app.status_banner.starts_with("Failed to open session"));
     }
 
     #[tokio::test]

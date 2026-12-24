@@ -6,8 +6,9 @@ use reqwest::header::{AUTHORIZATION, HeaderMap, HeaderValue};
 use serde::de::DeserializeOwned;
 use tokio::sync::mpsc;
 use tokio_tungstenite::connect_async;
-use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
+use tokio_tungstenite::tungstenite::{Error as WsError, Message};
 use url::Url;
 
 #[derive(Debug, Clone)]
@@ -23,10 +24,101 @@ pub enum StreamSignal {
         session_id: String,
         event: SequencedEvent,
     },
+    Connected {
+        session_id: String,
+    },
+    /// Transient failure: the stream retries on its own.
+    Reconnecting {
+        session_id: String,
+        reason: String,
+    },
+    /// The daemon no longer knows the session (it restarted): the chat can be reopened.
+    SessionLost {
+        session_id: String,
+    },
+    /// The stream is gone for good for another reason (credentials rejected, bad URL).
     Disconnected {
         session_id: String,
         reason: String,
     },
+}
+
+/// Why a single stream connection ended.
+enum StreamEnd {
+    Retry(String),
+    Fatal(String),
+    SessionLost,
+    ReceiverGone,
+}
+
+/// 1.5s growing by 1.5x per attempt up to 10s, same policy as the desktop and mobile clients.
+pub fn reconnect_delay(attempt: u32) -> std::time::Duration {
+    let ms = 1500.0 * 1.5_f64.powi(attempt.min(16) as i32);
+    std::time::Duration::from_millis(ms.min(10_000.0) as u64)
+}
+
+/// Runs one stream connection, advancing `last_seq` so the next one resumes without gaps.
+async fn run_stream_once(
+    base_url: &str,
+    token: &str,
+    session_id: &str,
+    last_seq: &mut u64,
+    attempt: &mut u32,
+    tx: &mpsc::UnboundedSender<StreamSignal>,
+) -> StreamEnd {
+    let mut request = match build_ws_url(base_url, session_id, *last_seq)
+        .and_then(|url| Ok(url.into_client_request()?))
+    {
+        Ok(r) => r,
+        Err(err) => return StreamEnd::Fatal(err.to_string()),
+    };
+    if let Ok(val) = format!("Bearer {token}").parse() {
+        request.headers_mut().insert("Authorization", val);
+    }
+
+    let mut stream = match connect_async(request).await {
+        Ok((stream, _)) => stream,
+        Err(WsError::Http(resp)) if matches!(resp.status().as_u16(), 401 | 403) => {
+            return StreamEnd::Fatal(format!("Daemon rejected stream: {}", resp.status()));
+        }
+        Err(err) => return StreamEnd::Retry(format!("WS connect failed: {err}")),
+    };
+    if tx
+        .send(StreamSignal::Connected {
+            session_id: session_id.to_string(),
+        })
+        .is_err()
+    {
+        return StreamEnd::ReceiverGone;
+    }
+
+    while let Some(msg) = stream.next().await {
+        match msg {
+            Ok(Message::Text(text)) => {
+                // Reset only once data flows, so an accept-then-drop daemon still backs off.
+                *attempt = 0;
+                if let Ok(event) = serde_json::from_str::<SequencedEvent>(&text) {
+                    *last_seq = (*last_seq).max(event.seq);
+                    if tx
+                        .send(StreamSignal::Event {
+                            session_id: session_id.to_string(),
+                            event,
+                        })
+                        .is_err()
+                    {
+                        return StreamEnd::ReceiverGone;
+                    }
+                }
+            }
+            Ok(Message::Close(Some(frame))) if frame.code == CloseCode::Policy => {
+                return StreamEnd::SessionLost;
+            }
+            Ok(Message::Close(_)) => break,
+            Ok(_) => {}
+            Err(err) => return StreamEnd::Retry(format!("WS error: {err}")),
+        }
+    }
+    StreamEnd::Retry("Stream closed".to_string())
 }
 
 impl DaemonClient {
@@ -468,74 +560,42 @@ impl DaemonClient {
         let token = self.token.clone();
 
         tokio::spawn(async move {
-            let ws_url = match build_ws_url(&base_url, &session_id, since_seq) {
-                Ok(u) => u,
-                Err(err) => {
-                    let _ = tx.send(StreamSignal::Disconnected {
-                        session_id,
-                        reason: err.to_string(),
-                    });
-                    return;
-                }
-            };
-
-            let mut request = match ws_url.into_client_request() {
-                Ok(r) => r,
-                Err(err) => {
-                    let _ = tx.send(StreamSignal::Disconnected {
-                        session_id,
-                        reason: err.to_string(),
-                    });
-                    return;
-                }
-            };
-
-            if let Ok(val) = format!("Bearer {token}").parse() {
-                request.headers_mut().insert("Authorization", val);
-            }
-
-            let (ws_stream, _) = match connect_async(request).await {
-                Ok(pair) => pair,
-                Err(err) => {
-                    let _ = tx.send(StreamSignal::Disconnected {
-                        session_id,
-                        reason: format!("WS connect failed: {err}"),
-                    });
-                    return;
-                }
-            };
-
-            let (_, mut read) = ws_stream.split();
-            while let Some(msg) = read.next().await {
-                match msg {
-                    Ok(Message::Text(text)) => {
-                        if let Ok(ev) = serde_json::from_str::<SequencedEvent>(&text)
-                            && tx
-                                .send(StreamSignal::Event {
-                                    session_id: session_id.clone(),
-                                    event: ev,
-                                })
-                                .is_err()
+            let mut last_seq = since_seq;
+            let mut attempt = 0;
+            loop {
+                match run_stream_once(
+                    &base_url,
+                    &token,
+                    &session_id,
+                    &mut last_seq,
+                    &mut attempt,
+                    &tx,
+                )
+                .await
+                {
+                    StreamEnd::ReceiverGone => return,
+                    StreamEnd::Fatal(reason) => {
+                        let _ = tx.send(StreamSignal::Disconnected { session_id, reason });
+                        return;
+                    }
+                    StreamEnd::SessionLost => {
+                        let _ = tx.send(StreamSignal::SessionLost { session_id });
+                        return;
+                    }
+                    StreamEnd::Retry(reason) => {
+                        if tx
+                            .send(StreamSignal::Reconnecting {
+                                session_id: session_id.clone(),
+                                reason,
+                            })
+                            .is_err()
                         {
-                            break;
+                            return;
                         }
                     }
-                    Ok(Message::Close(_)) => {
-                        let _ = tx.send(StreamSignal::Disconnected {
-                            session_id,
-                            reason: "Stream closed".to_string(),
-                        });
-                        return;
-                    }
-                    Ok(_) => {}
-                    Err(err) => {
-                        let _ = tx.send(StreamSignal::Disconnected {
-                            session_id,
-                            reason: format!("WS error: {err}"),
-                        });
-                        return;
-                    }
                 }
+                tokio::time::sleep(reconnect_delay(attempt)).await;
+                attempt += 1;
             }
         })
     }
@@ -583,5 +643,15 @@ mod tests {
             build_ws_url("https://example.ts.net", "sess-2", 0).unwrap(),
             "wss://example.ts.net/api/sessions/sess-2/stream?sinceSeq=0"
         );
+    }
+
+    #[test]
+    fn reconnect_delay_backs_off_up_to_ten_seconds() {
+        use std::time::Duration;
+        assert_eq!(reconnect_delay(0), Duration::from_millis(1500));
+        assert_eq!(reconnect_delay(1), Duration::from_millis(2250));
+        assert!(reconnect_delay(3) > reconnect_delay(2));
+        assert_eq!(reconnect_delay(6), Duration::from_secs(10));
+        assert_eq!(reconnect_delay(u32::MAX), Duration::from_secs(10));
     }
 }
