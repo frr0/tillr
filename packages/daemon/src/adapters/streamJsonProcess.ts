@@ -119,7 +119,6 @@ export function spawnStreamJsonProcess(
 
   // Claude ends its turn (`result`) while background agents are still working, then starts another
   // one when they report. The held turn_complete is sent only once no agent work is left.
-  let runningAgents = 0;
   let agentReportPending = false;
   let heldTurnComplete: StreamEventPayload | null = null;
   let wakeTimer: NodeJS.Timeout | null = null;
@@ -179,7 +178,7 @@ export function spawnStreamJsonProcess(
   /** Releases the held turn_complete if no agent is running and Claude does not resume shortly. */
   const scheduleHeldTurnRelease = () => {
     clearWakeTimer();
-    if (heldTurnComplete && runningAgents === 0) {
+    if (heldTurnComplete && !subagents.hasRunningAgents()) {
       wakeTimer = setTimeout(releaseHeldTurn, AGENT_WAKE_GRACE_MS);
     }
   };
@@ -370,13 +369,10 @@ export function spawnStreamJsonProcess(
     if (type === 'system' && subagents.handle(obj)) return;
 
     if (type === 'system' && obj.subtype === 'background_tasks_changed') {
-      subagents.sync(obj.tasks);
       // Background shells are ignored: a dev server may never end.
-      const agents = Array.isArray(obj.tasks)
-        ? obj.tasks.filter((t) => t?.task_type === 'local_agent').length
-        : 0;
-      if (agents < runningAgents) agentReportPending = true;
-      runningAgents = agents;
+      const prevAgents = subagents.runningSubagentCount;
+      subagents.sync(obj.tasks);
+      if (subagents.runningSubagentCount < prevAgents) agentReportPending = true;
       scheduleHeldTurnRelease();
       return;
     }
@@ -393,7 +389,11 @@ export function spawnStreamJsonProcess(
 
     // Subagent messages carry parent_tool_use_id. Only their tool calls are shown: their text is
     // addressed to the main agent, and must not touch the text state of the main thread.
-    const fromSubagent = Boolean(obj.parent_tool_use_id);
+    const parentToolUseId =
+      typeof obj.parent_tool_use_id === 'string' && obj.parent_tool_use_id.trim()
+        ? obj.parent_tool_use_id
+        : undefined;
+    const fromSubagent = Boolean(parentToolUseId);
 
     if (type === 'stream_event' && fromSubagent) return;
 
@@ -452,8 +452,19 @@ export function spawnStreamJsonProcess(
             if (!fromSubagent && emittedThinkingInTurn) thinkingBlockBoundary = true;
             const name = String(block.name ?? 'tool');
             const id = String(block.id ?? `tool-${Date.now()}`);
-            emit({ type: 'tool_use', id, name, input: block.input ?? {} });
-            syncQuestionOptions(name, block.input);
+            const input = block.input ?? {};
+            emit({
+              type: 'tool_use',
+              id,
+              name,
+              input,
+              ...(parentToolUseId ? { parentToolUseId } : {}),
+            });
+            if (parentToolUseId) {
+              subagents.recordChildToolUse(parentToolUseId, { id, name, input });
+            } else {
+              syncQuestionOptions(name, block.input);
+            }
           }
         }
       }
@@ -470,12 +481,17 @@ export function spawnStreamJsonProcess(
       if (Array.isArray(msg.content)) {
         for (const block of msg.content as Record<string, unknown>[]) {
           if (block.type === 'tool_result' && typeof block.tool_use_id === 'string') {
+            const isError = Boolean(block.is_error);
             emit({
               type: 'tool_result',
               id: block.tool_use_id,
               output: stringifyContent(block.content),
-              isError: Boolean(block.is_error),
+              isError,
+              ...(parentToolUseId ? { parentToolUseId } : {}),
             });
+            if (parentToolUseId) {
+              subagents.recordChildToolResult(parentToolUseId, block.tool_use_id, isError);
+            }
           }
         }
       }
@@ -506,7 +522,7 @@ export function spawnStreamJsonProcess(
       };
       turnUsage = undefined;
       turnContextTokens = undefined;
-      if (runningAgents > 0 || agentReportPending) {
+      if (subagents.hasRunningAgents() || agentReportPending) {
         sawTextDelta = false;
         sawThinkingDelta = false;
         scheduleHeldTurnRelease();

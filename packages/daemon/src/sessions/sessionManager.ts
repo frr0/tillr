@@ -170,6 +170,14 @@ export class TooManySessionsError extends Error {
   }
 }
 
+function cloneSubagent(a: SubagentInfo): SubagentInfo {
+  return {
+    ...a,
+    ...(a.recentTools ? { recentTools: a.recentTools.map((t) => ({ ...t })) } : {}),
+    ...(a.changedFiles ? { changedFiles: [...a.changedFiles] } : {}),
+  };
+}
+
 export class SessionManager {
   private sessions = new Map<string, ManagedSession>();
   /** Processes replaced after a settings change, whose remaining output is ignored. */
@@ -423,7 +431,7 @@ export class SessionManager {
             projectCwd: existing.projectCwd,
             ...(existing.handoffFromSessionId ? { handoffFromSessionId: existing.handoffFromSessionId } : {}),
             queuedMessages: this.cloneQueue(existing),
-            subagents: existing.subagents.map((a) => ({ ...a })),
+            subagents: existing.subagents.map(cloneSubagent),
             ...this.interruptedFor(existing.agent, existing.conversationId, existing.status),
           };
         }
@@ -564,7 +572,7 @@ export class SessionManager {
         s.turnOpen ||
         s.rewinding ||
         s.queue.length > 0 ||
-        s.subagents.length > 0
+        s.subagents.some((a) => a.status === 'running' && a.kind !== 'background')
       ) {
         continue;
       }
@@ -643,11 +651,11 @@ export class SessionManager {
       }
       if (ev.type === 'error') session.turnErrors++;
       if (ev.type === 'subagents_updated') {
-        // Keep running delegation entries: they are owned by the DelegationManager, not the agent.
+        // Keep external (delegation) entries: they are owned by the DelegationManager, not the agent.
         const external = session.subagents.filter((a) => this.externalSubagentIds.has(a.id));
         const reported = new Set(ev.subagents.map((a) => a.id));
         session.subagents = [
-          ...ev.subagents.map((a) => ({ ...a })),
+          ...ev.subagents.map(cloneSubagent),
           ...external.filter((a) => !reported.has(a.id)),
         ];
       }
@@ -693,7 +701,7 @@ export class SessionManager {
       this.pushEvent(
         session,
         ev.type === 'subagents_updated'
-          ? { type: 'subagents_updated', subagents: session.subagents.map((a) => ({ ...a })) }
+          ? { type: 'subagents_updated', subagents: session.subagents.map(cloneSubagent) }
           : ev,
       );
       if (ev.type === 'turn_complete') {
@@ -925,19 +933,29 @@ export class SessionManager {
     };
   }
 
-  /** Adds/updates a running external (delegation) subagent; `null` or a non-running state removes it. */
+  /** Adds/updates an external (delegation) activity; `null` removes it. Completed entries stay until the next user turn. */
   updateExternalSubagent(sessionId: string, id: string, subagent: SubagentInfo | null): void {
     const session = this.sessions.get(sessionId);
     if (!session) return;
-    // Finished state is carried by delegation_finished: drop the entry instead of keeping it.
     session.subagents = session.subagents.filter((item) => item.id !== id);
-    if (subagent && subagent.status === 'running') {
+    if (subagent) {
       this.externalSubagentIds.add(id);
-      session.subagents.push({ ...subagent });
+      session.subagents.push(cloneSubagent(subagent));
     } else {
       this.externalSubagentIds.delete(id);
     }
-    this.pushEvent(session, { type: 'subagents_updated', subagents: session.subagents.map((item) => ({ ...item })) });
+    this.pushEvent(session, { type: 'subagents_updated', subagents: session.subagents.map(cloneSubagent) });
+  }
+
+  /** Drops completed entries when a new user turn begins, preserving any still-running ones. */
+  private pruneCompletedSubagents(session: ManagedSession): void {
+    const kept = session.subagents.filter((item) => item.status === 'running');
+    if (kept.length === session.subagents.length) return;
+    for (const item of session.subagents) {
+      if (item.status !== 'running') this.externalSubagentIds.delete(item.id);
+    }
+    session.subagents = kept;
+    this.pushEvent(session, { type: 'subagents_updated', subagents: session.subagents.map(cloneSubagent) });
   }
 
   private pushEvent(session: ManagedSession, event: StreamEventPayload): void {
@@ -1006,11 +1024,12 @@ export class SessionManager {
     }
   }
 
-  /** No process means no running agent: empties the list and tells clients if it was not empty. */
+  /** No process means no process-owned agent: clears non-external entries and preserves delegations. */
   private clearSubagents(session: ManagedSession): void {
-    if (session.subagents.length === 0) return;
-    session.subagents = [];
-    this.pushEvent(session, { type: 'subagents_updated', subagents: [] });
+    const kept = session.subagents.filter((item) => this.externalSubagentIds.has(item.id));
+    if (kept.length === session.subagents.length) return;
+    session.subagents = kept;
+    this.pushEvent(session, { type: 'subagents_updated', subagents: session.subagents.map(cloneSubagent) });
   }
 
   private cloneQueue(session: ManagedSession): QueuedMessage[] {
@@ -1354,6 +1373,7 @@ export class SessionManager {
     if (session.status === 'running') {
       console.warn(`[stream] ${session.sessionId}: user_message sent while turn is still running`);
     }
+    this.pruneCompletedSubagents(session);
     session.currentTurnStartSeq = session.nextSeq;
     session.status = 'running';
     const turnToken = ++session.turnToken;
@@ -1579,7 +1599,7 @@ export class SessionManager {
     const counts = new Map<string, number>();
     for (const s of this.sessions.values()) {
       if (!s.conversationId) continue;
-      const n = s.subagents.filter((a) => a.status === 'running').length;
+      const n = s.subagents.filter((a) => a.status === 'running' && a.kind !== 'background').length;
       if (n > 0) counts.set(s.conversationId, (counts.get(s.conversationId) ?? 0) + n);
     }
     return counts;

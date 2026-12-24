@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import type { SubagentInfo } from '@tillr/shared';
-import { SubagentTracker } from '../src/adapters/subagentTracker.js';
+import { MAX_RECENT_TOOLS, SubagentTracker } from '../src/adapters/subagentTracker.js';
 
 const sys = (subtype: string, rest: Record<string, unknown>) => ({ type: 'system', subtype, ...rest });
 const started = (id: string, extra: Record<string, unknown> = {}) =>
@@ -27,17 +27,78 @@ describe('SubagentTracker', () => {
     t.handle(sys('task_started', { task_id: 'c', task_type: 'local_agent' }));
     expect(emitted).toHaveLength(3);
     expect(emitted[0]).toEqual([
-      { id: 'a', name: 'Agent a', status: 'running', startedAt: '2026-01-01T00:00:00.000Z' },
+      { id: 'a', name: 'Agent a', status: 'running', kind: 'subagent', startedAt: '2026-01-01T00:00:00.000Z' },
     ]);
     expect(emitted[2].map((a) => a.name)).toEqual(['Agent a', 'Explore', 'Subagent']);
   });
 
-  it('ignores background shells', () => {
-    t.handle(sys('task_started', { task_id: 'sh', task_type: 'local_bash', description: 'sleep' }));
+  it('tracks background shells as kind background and excludes them from hasRunningAgents', () => {
+    t.handle(sys('task_started', { task_id: 'sh', task_type: 'local_bash', description: 'sleep 10' }));
+    expect(t.hasRunningAgents()).toBe(false);
+    expect(t.runningSubagentCount).toBe(0);
+    expect(emitted.at(-1)).toEqual([
+      { id: 'sh', name: 'sleep 10', status: 'running', kind: 'background', startedAt: '2026-01-01T00:00:00.000Z' },
+    ]);
     t.handle(progress('sh', 'Running sleep'));
+    vi.advanceTimersByTime(1000);
+    expect(emitted.at(-1)![0].activity).toBe('Running sleep');
     t.handle(sys('task_notification', { task_id: 'sh', status: 'completed' }));
-    t.sync([{ task_id: 'sh', task_type: 'local_bash' }]);
-    expect(emitted).toHaveLength(0);
+    expect(emitted.at(-1)![0].status).toBe('done');
+    t.sync([{ task_id: 'sh2', task_type: 'local_bash', command: 'npm run dev' }]);
+    expect(emitted.at(-1)!.find((a) => a.id === 'sh2')).toMatchObject({
+      id: 'sh2',
+      name: 'npm run dev',
+      kind: 'background',
+      status: 'running',
+    });
+    expect(t.hasRunningAgents()).toBe(false);
+  });
+
+  it('captures tool_use_id and tracks child toolCount, capped recentTools, and tool_result status', () => {
+    t.recordChildToolUse('toolu_parent', { id: 'early', name: 'Read', input: { file_path: 'src/ui.rs' } });
+    t.recordChildToolResult('toolu_parent', 'early', false);
+    t.handle(started('a', { tool_use_id: 'toolu_parent' }));
+    expect(t.hasRunningAgents()).toBe(true);
+    expect(emitted.at(-1)![0]).toMatchObject({
+      id: 'a',
+      kind: 'subagent',
+      toolUseId: 'toolu_parent',
+      toolCount: 1,
+      activity: 'Read: src/ui.rs',
+      recentTools: [{ id: 'early', name: 'Read', summary: 'src/ui.rs', status: 'done' }],
+    });
+
+    vi.advanceTimersByTime(1500);
+    t.recordChildToolUse('toolu_parent', { id: 't2', name: 'Bash', input: { command: 'git status' } });
+    expect(emitted.at(-1)![0]).toMatchObject({
+      toolCount: 2,
+      activity: 'Bash: git status',
+    });
+    t.recordChildToolResult('toolu_parent', 't2', true);
+    vi.advanceTimersByTime(1000);
+    expect(emitted.at(-1)![0].recentTools?.find((tool) => tool.id === 't2')?.status).toBe('error');
+
+    for (let i = 0; i < MAX_RECENT_TOOLS + 5; i++) {
+      t.recordChildToolUse('toolu_parent', { id: `bulk-${i}`, name: 'Grep', input: { pattern: `p${i}` } });
+    }
+    vi.advanceTimersByTime(1000);
+    const updated = emitted.at(-1)![0];
+    expect(updated.toolCount).toBe(2 + MAX_RECENT_TOOLS + 5);
+    expect(updated.recentTools).toHaveLength(MAX_RECENT_TOOLS);
+    expect(updated.recentTools![0].id).toBe('bulk-5');
+    expect(updated.recentTools!.at(-1)!.id).toBe(`bulk-${MAX_RECENT_TOOLS + 4}`);
+  });
+
+  it('attaches tool_use_id and pending child tools when task_started follows sync', () => {
+    t.sync(live('a'));
+    t.recordChildToolUse('toolu_late', { id: 'c1', name: 'Read', input: { file_path: 'a.ts' } });
+    t.handle(started('a', { tool_use_id: 'toolu_late' }));
+    expect(emitted.at(-1)![0]).toMatchObject({
+      id: 'a',
+      toolUseId: 'toolu_late',
+      toolCount: 1,
+      recentTools: [{ id: 'c1', name: 'Read', summary: 'a.ts', status: 'running' }],
+    });
   });
 
   it('throttles activity updates to one per second, keeping the last one', () => {
@@ -107,6 +168,9 @@ describe('SubagentTracker', () => {
     expect(emitted.at(-1)!.map((a) => a.id)).toEqual(['b']);
     t.startTurn();
     expect(emitted).toHaveLength(n + 1);
+    t.handle(sys('task_notification', { task_id: 'b', status: 'completed' }));
+    t.clearCompleted();
+    expect(emitted.at(-1)).toEqual([]);
   });
 
   it('clear empties the list once and cancels pending updates', () => {

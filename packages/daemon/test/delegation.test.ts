@@ -3,7 +3,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import type { StreamEventPayload } from '@tillr/shared';
+import type { StreamEventPayload, SubagentInfo } from '@tillr/shared';
 import type { AgentAdapter, AgentProcess } from '../src/adapters/types.js';
 import type { PermissionPolicy } from '@tillr/shared';
 import { AgyAdapter } from '../src/adapters/agyAdapter.js';
@@ -59,9 +59,10 @@ async function makeRepo(): Promise<{ dir: string; root: string }> {
 const makeManager = (
   root: string,
   adapters: Record<'agy' | 'claude' | 'codex', FakeAdapter>,
-  options: { quota?: { claude: { fiveHourRemaining: number | null; weeklyRemaining: number | null }; agy: { fiveHourRemaining: number | null; weeklyRemaining: number | null } }; timeoutMs?: number; capacityAvailable?: boolean; parent?: { permissionMode?: 'auto' | 'bypassPermissions' | 'plan'; safeMode: boolean; permissionPolicy?: { preset: 'strict' | 'standard' | 'bypass' } } } = {},
+  options: { quota?: { claude: { fiveHourRemaining: number | null; weeklyRemaining: number | null }; agy: { fiveHourRemaining: number | null; weeklyRemaining: number | null } }; timeoutMs?: number; progressThrottleMs?: number; capacityAvailable?: boolean; parent?: { permissionMode?: 'auto' | 'bypassPermissions' | 'plan'; safeMode: boolean; permissionPolicy?: { preset: 'strict' | 'standard' | 'bypass' } } } = {},
 ) => {
   const events: StreamEventPayload[] = [];
+  const subagentUpdates: Array<{ id: string; subagent: SubagentInfo | null }> = [];
   const manager = new DelegationManager({
     adapters,
     quota: { getQuota: async () => options.quota ?? {
@@ -73,11 +74,11 @@ const makeManager = (
     reserveProcess: () => options.capacityAvailable === false ? null : () => undefined,
     getParentPermissions: () => options.parent ?? { safeMode: false, permissionPolicy: { preset: 'standard' as const } },
     emit: (_parentId, event) => events.push(event),
-    updateSubagent: () => undefined,
+    updateSubagent: (_parentId, id, subagent) => subagentUpdates.push({ id, subagent }),
     timeoutMs: options.timeoutMs ?? 1000,
-    progressThrottleMs: 0,
+    progressThrottleMs: options.progressThrottleMs ?? 0,
   });
-  return { manager, events };
+  return { manager, events, subagentUpdates };
 };
 
 describe('DelegationManager', () => {
@@ -87,7 +88,7 @@ describe('DelegationManager', () => {
   it('returns only the final summary and worktree metadata, not transcript events', async () => {
     const { dir, root } = await makeRepo(); dirs.push(dir);
     const adapters = { claude: new FakeAdapter('claude'), codex: new FakeAdapter('codex'), agy: new FakeAdapter('agy') };
-    const { manager, events } = makeManager(root, adapters);
+    const { manager, events, subagentUpdates } = makeManager(root, adapters);
     const child = adapters.codex;
     const run = manager.delegate('parent', 'codex', 'implement task', new AbortController().signal);
     await waitFor(() => child.processes[0]);
@@ -102,6 +103,43 @@ describe('DelegationManager', () => {
     expect(JSON.stringify(result)).not.toContain('Private transcript');
     expect(events.map((event) => event.type)).toEqual(['delegation_started', 'delegation_progress', 'delegation_finished']);
     expect(JSON.stringify(events.find((event) => event.type === 'delegation_progress'))).not.toContain('secret command');
+    expect(subagentUpdates[0].subagent).toMatchObject({
+      id: result.delegationId,
+      name: 'implement task',
+      kind: 'delegation',
+      engine: 'codex',
+      branch: result.branch,
+      status: 'running',
+      activity: 'Starting delegated task',
+    });
+    expect(subagentUpdates[1].subagent).toMatchObject({
+      kind: 'delegation',
+      engine: 'codex',
+      toolCount: 1,
+      activity: 'Using command_execution',
+      recentTools: [{ id: 'tool-1', name: 'command_execution', status: 'running' }],
+    });
+    expect(JSON.stringify(subagentUpdates[1].subagent)).not.toContain('secret command');
+    expect(subagentUpdates[2].subagent).toMatchObject({
+      kind: 'delegation',
+      engine: 'codex',
+      status: 'running',
+      toolCount: 1,
+      recentTools: [{ id: 'tool-1', name: 'command_execution', status: 'done' }],
+    });
+    expect(subagentUpdates[3].subagent).toMatchObject({
+      id: result.delegationId,
+      name: 'implement task',
+      kind: 'delegation',
+      engine: 'codex',
+      branch: result.branch,
+      status: 'done',
+      summary: 'Final summary',
+      changedFiles: [],
+      toolCount: 1,
+      recentTools: [{ id: 'tool-1', name: 'command_execution', status: 'done' }],
+      endedAt: expect.any(String),
+    });
   });
 
   it('creates a dedicated worktree and can discard it with its branch', async () => {
@@ -179,6 +217,28 @@ describe('DelegationManager', () => {
     await waitFor(() => adapters.claude.processes[0]);
     expect((await timedOut).status).toBe('failed');
     expect(adapters.claude.processes[0].killed).toBe(true);
+  });
+
+  it('preserves cancellation error on subagent updates and trailing-edge flushes tool_result', async () => {
+    const { dir, root } = await makeRepo(); dirs.push(dir);
+    const adapters = { claude: new FakeAdapter('claude'), codex: new FakeAdapter('codex'), agy: new FakeAdapter('agy') };
+    const { manager, subagentUpdates } = makeManager(root, adapters, { progressThrottleMs: 40 });
+    const run = manager.delegate('parent', 'codex', 'throttled task', new AbortController().signal);
+    await waitFor(() => adapters.codex.processes[0]);
+    const proc = adapters.codex.processes[0];
+    // First tool_use emits immediately; tool_result arrives inside the throttle window.
+    proc.emit({ type: 'tool_use', id: 't1', name: 'Read', input: {} });
+    const countAfterToolUse = subagentUpdates.length;
+    proc.emit({ type: 'tool_result', id: 't1', output: 'ok' });
+    expect(subagentUpdates.length).toBe(countAfterToolUse);
+    await waitFor(() => subagentUpdates.length > countAfterToolUse ? true : undefined);
+    expect(subagentUpdates.at(-1)?.subagent?.recentTools).toEqual([{ id: 't1', name: 'Read', status: 'done' }]);
+
+    await manager.cancel('parent', subagentUpdates[0].id);
+    const result = await run;
+    expect(result.status).toBe('cancelled');
+    expect(result.error).toBe('Delegation cancelled');
+    expect(subagentUpdates.at(-1)?.subagent).toMatchObject({ status: 'error', error: 'Delegation cancelled' });
   });
 
   it('fails on error events before turn_complete and when the child exits early', async () => {

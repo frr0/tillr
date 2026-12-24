@@ -1,12 +1,18 @@
 import crypto from 'node:crypto';
 import path from 'node:path';
-import type { AgentType, ClaudePermissionMode, PermissionPolicy, StreamEventPayload, SubagentInfo } from '@tillr/shared';
+import type { ActivityToolSummary, AgentType, ClaudePermissionMode, PermissionPolicy, StreamEventPayload, SubagentInfo } from '@tillr/shared';
+import { MAX_RECENT_TOOLS } from '../adapters/subagentTracker.js';
 import type { AgentAdapter, AgentProcess } from '../adapters/types.js';
 import {
   createSessionWorktree, defaultWorktreesRoot, delegationChangedFiles, delegationDiff, removeDelegationWorktree, worktreeHeadSha,
 } from '../checkpoints.js';
 import type { TillrMcpHost } from '../tillrMcp/host.js';
 import type { QuotaService } from '../quota.js';
+
+function summarizeTask(task: string): string {
+  const clean = task.replace(/\s+/g, ' ').trim();
+  return clean.length > 60 ? `${clean.slice(0, 57)}...` : clean;
+}
 
 export type DelegationAgent = 'claude' | 'codex' | 'agy';
 export type DelegationStatus = 'running' | 'done' | 'failed' | 'cancelled';
@@ -145,12 +151,31 @@ export class DelegationManager {
       };
       const record: DelegationRecord = { info, log: [], settled: false, releaseProcess };
       this.records.set(delegationId, record);
+      const taskName = summarizeTask(task);
+      let toolCount = 0;
+      const recentTools: ActivityToolSummary[] = [];
+      const buildSubagentInfo = (
+        overrides: Partial<SubagentInfo> & Pick<SubagentInfo, 'status'>,
+      ): SubagentInfo => ({
+        id: delegationId,
+        name: taskName,
+        kind: 'delegation',
+        engine: agent,
+        branch,
+        ...(toolCount > 0 ? { toolCount } : {}),
+        ...(recentTools.length > 0 ? { recentTools: recentTools.map((t) => ({ ...t })) } : {}),
+        startedAt: info.startedAt,
+        ...overrides,
+      });
+
       this.options.emit(parentSessionId, {
         type: 'delegation_started', delegationId, agent, task, branch, worktreePath: createdPath, startedAt: info.startedAt,
       });
-      this.options.updateSubagent(parentSessionId, delegationId, {
-        id: delegationId, name: `delegate ${agent}`, status: 'running', activity: 'Starting delegated task', startedAt: info.startedAt,
-      });
+      this.options.updateSubagent(
+        parentSessionId,
+        delegationId,
+        buildSubagentInfo({ status: 'running', activity: 'Starting delegated task' }),
+      );
 
       return await new Promise<{
         delegationId: string; status: 'done' | 'failed' | 'cancelled'; summary?: string; error?: string;
@@ -160,12 +185,43 @@ export class DelegationManager {
         let afterBreak = false;
         let lastError: string | undefined;
         let lastProgressAt = 0;
+        let currentActivity = 'Starting delegated task';
+        let pendingProgressEmit = false;
+        let progressTimer: ReturnType<typeof setTimeout> | null = null;
         let timeout: ReturnType<typeof setTimeout>;
         let process: AgentProcess;
+        const cancelProgressTimer = () => {
+          if (progressTimer) clearTimeout(progressTimer);
+          progressTimer = null;
+        };
+        const flushProgress = () => {
+          cancelProgressTimer();
+          if (record.settled) return;
+          lastProgressAt = Date.now();
+          if (pendingProgressEmit) {
+            pendingProgressEmit = false;
+            this.options.emit(parentSessionId, { type: 'delegation_progress', delegationId, activity: currentActivity });
+          }
+          this.options.updateSubagent(
+            parentSessionId,
+            delegationId,
+            buildSubagentInfo({ status: 'running', activity: currentActivity }),
+          );
+        };
+        const scheduleProgress = () => {
+          const wait = lastProgressAt + this.progressThrottleMs - Date.now();
+          if (wait <= 0) {
+            flushProgress();
+          } else if (!progressTimer) {
+            progressTimer = setTimeout(flushProgress, wait);
+            progressTimer.unref?.();
+          }
+        };
         const finish = async (status: 'done' | 'failed' | 'cancelled', error?: string) => {
           if (record.settled) return;
           record.settled = true;
           clearTimeout(timeout);
+          cancelProgressTimer();
           signal.removeEventListener('abort', onAbort);
           // Always stop the child: adapters keep it alive after a turn completes.
           try { record.process?.kill(); } catch { /* already gone */ }
@@ -173,23 +229,34 @@ export class DelegationManager {
           record.cancel = undefined;
           record.releaseProcess?.();
           record.releaseProcess = undefined;
+          const finalError = status === 'cancelled' ? (error ?? 'Cancelled') : error;
           info.status = status;
           info.endedAt = new Date().toISOString();
           info.summary = summary.trim() || undefined;
-          info.error = error;
+          info.error = finalError;
           try { info.changedFiles = await delegationChangedFiles(createdPath, baseSha); } catch { info.changedFiles = []; }
           this.options.emit(parentSessionId, {
             type: 'delegation_finished', delegationId, status, ...(info.summary ? { summary: info.summary } : {}),
-            ...(error ? { error } : {}), changedFiles: info.changedFiles, endedAt: info.endedAt,
+            ...(finalError ? { error: finalError } : {}), changedFiles: info.changedFiles, endedAt: info.endedAt,
           });
-          this.options.updateSubagent(parentSessionId, delegationId, null);
+          this.options.updateSubagent(
+            parentSessionId,
+            delegationId,
+            buildSubagentInfo({
+              status: status === 'done' ? 'done' : 'error',
+              changedFiles: [...info.changedFiles],
+              ...(info.summary ? { summary: info.summary } : {}),
+              ...(finalError ? { error: finalError } : {}),
+              endedAt: info.endedAt,
+            }),
+          );
           this.activeByParent.delete(parentSessionId);
           if (agent === 'agy') this.agyActive = false;
           const result: {
             delegationId: string; status: 'done' | 'failed' | 'cancelled'; summary?: string; error?: string;
             branch: string; worktreePath: string; changedFiles: string[];
           } = {
-            delegationId, status, ...(info.summary ? { summary: info.summary } : {}), ...(error ? { error } : {}),
+            delegationId, status, ...(info.summary ? { summary: info.summary } : {}), ...(finalError ? { error: finalError } : {}),
             branch, worktreePath: createdPath, changedFiles: [...info.changedFiles],
           };
           this.evictFinished();
@@ -242,14 +309,25 @@ export class DelegationManager {
             return;
           }
           if (event.type === 'tool_use') {
-            const activity = `Using ${event.name}`.slice(0, 120);
-            const now = Date.now();
-            if (now - lastProgressAt >= this.progressThrottleMs) {
-              lastProgressAt = now;
-              this.options.emit(parentSessionId, { type: 'delegation_progress', delegationId, activity });
-              this.options.updateSubagent(parentSessionId, delegationId, {
-                id: delegationId, name: `delegate ${agent}`, status: 'running', activity, startedAt: info.startedAt,
-              });
+            const existing = recentTools.find((t) => t.id === event.id);
+            if (existing) {
+              existing.name = event.name;
+              existing.status = 'running';
+            } else {
+              toolCount++;
+              recentTools.push({ id: event.id, name: event.name, status: 'running' });
+              if (recentTools.length > MAX_RECENT_TOOLS) {
+                recentTools.splice(0, recentTools.length - MAX_RECENT_TOOLS);
+              }
+            }
+            currentActivity = `Using ${event.name}`.slice(0, 120);
+            pendingProgressEmit = true;
+            scheduleProgress();
+          } else if (event.type === 'tool_result') {
+            const existing = recentTools.find((t) => t.id === event.id);
+            if (existing) {
+              existing.status = event.isError ? 'error' : 'done';
+              scheduleProgress();
             }
           }
         });

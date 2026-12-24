@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useEffect, useRef, useState } from 'react';
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type {
   AgentQuota,
   AgentType,
@@ -27,7 +27,13 @@ import {
   WifiOff,
 } from 'lucide-react';
 import type { TillrClient, StreamConnectionStatus } from '../api/client';
-import { MessageBubble, copyText, isLocalMarkdownLink } from '../components/MessageBubble';
+import {
+  MessageBubble,
+  collectChildTools,
+  copyText,
+  isLocalMarkdownLink,
+  isToolTrackedInPanel,
+} from '../components/MessageBubble';
 import { Composer, type ComposerDraft, type QueuedComposerMessage } from '../components/Composer';
 import { filterSlashCommands, type TillrAction, type SlashEntry } from '../slashCommands';
 import { ChatSettingsBar } from '../components/ChatSettingsBar';
@@ -59,6 +65,7 @@ import {
 import {
   DelegationCard,
   applyDelegationEvent,
+  isDelegateToolCovered,
   markDelegationDiscarded,
   type DelegationEntry,
 } from '../components/DelegationCard';
@@ -770,6 +777,48 @@ export function ChatScreen({
           return;
         }
 
+        if (ev.type === 'tool_use' && ev.parentToolUseId) {
+          const parentId = ev.parentToolUseId;
+          setMessages((prev) => {
+            if (prev.some((msg) => msg.role === 'assistant' && msg.toolCalls?.some((t) => t.id === ev.id))) {
+              return prev;
+            }
+            const next = [...prev];
+            const childBlock = {
+              id: ev.id,
+              name: ev.name,
+              input: ev.input,
+              status: 'running' as const,
+              parentToolUseId: parentId,
+            };
+            for (let i = next.length - 1; i >= 0; i--) {
+              const msg = next[i];
+              if (msg.role !== 'assistant' || !msg.toolCalls) continue;
+              if (msg.toolCalls.some((t) => t.id === parentId)) {
+                next[i] = { ...msg, toolCalls: [...msg.toolCalls, childBlock] };
+                return next;
+              }
+            }
+            // Fallback: attach to the last assistant message without adding to `parts`
+            // so child tools never render flat in the main timeline.
+            for (let i = next.length - 1; i >= 0; i--) {
+              const msg = next[i];
+              if (msg.role !== 'assistant') continue;
+              next[i] = { ...msg, toolCalls: [...(msg.toolCalls ?? []), childBlock] };
+              return next;
+            }
+            next.push({
+              id: `asst-${seqEv.seq}`,
+              role: 'assistant',
+              text: '',
+              toolCalls: [childBlock],
+              createdAt: seqEv.timestamp,
+            });
+            return next;
+          });
+          return;
+        }
+
         // Decide outside the updater: React may run updaters lazily or twice, so they must not
         // read or mutate refs.
         const startNew = startNewAssistantRef.current;
@@ -1060,7 +1109,24 @@ export function ChatScreen({
     action();
   };
   const hasHandoffRow = Boolean(onHandoff) && messages.length > 0;
+  const childToolsByParent = useMemo(() => collectChildTools(messages), [messages]);
   const hasRunningSubagents = subagents.some((a) => a.status === 'running');
+  const hasRunningMainTool = useMemo(
+    () =>
+      messages.some(
+        (m) =>
+          m.role === 'assistant' &&
+          m.toolCalls?.some(
+            (t) =>
+              t.status === 'running' &&
+              !t.parentToolUseId &&
+              !isDelegateToolCovered(t, delegations) &&
+              !isToolTrackedInPanel(t, subagents),
+          ),
+      ),
+    [messages, delegations, subagents],
+  );
+  const showThinkingPill = running && !hasRunningMainTool && !hasRunningSubagents;
   const showLimitBanner = Boolean(onHandoff) && !running && lastReplyHitUsageLimit(messages);
 
   const handleSend = async (text: string, images?: ImageAttachment[]) => {
@@ -1336,6 +1402,8 @@ export function ChatScreen({
                   }
                   onOpenLink={handleOpenLink}
                   delegations={delegations}
+                  childToolsByParent={childToolsByParent}
+                  subagents={subagents}
                   checkpoint={messageCheckpoints[msg.id]}
                   rewindDisabled={running || rewinding}
                   onRewind={(checkpoint) => {
@@ -1373,9 +1441,7 @@ export function ChatScreen({
             {delegations
               .filter((entry) => entry.afterMessageCount > messages.length)
               .map((entry) => <DelegationCard key={entry.id} entry={entry} sessionId={sessionId} client={client} onDiscarded={(id) => setDelegations((previous) => markDelegationDiscarded(previous, id))} />)}
-            {hasRunningSubagents ? (
-              <SubagentsPanel subagents={subagents} />
-            ) : running && (
+            {showThinkingPill && (
               <div className="inline-flex items-center gap-2.5 px-3.5 py-2 rounded-full bg-[#17171a] border border-white/[0.06] text-xs text-zinc-300">
                 <Loader2 data-testid="thinking-spinner" aria-hidden="true" className="w-[13px] h-[13px] text-zinc-200 animate-spin shrink-0" />
                 <span>Thinking…</span>
@@ -1527,6 +1593,23 @@ export function ChatScreen({
 
       {interrupted && !running && (
         <InterruptedNotice interruption={interrupted} busy={resuming} onResume={handleResume} />
+      )}
+
+      {subagents.length > 0 && (
+        <div className="px-3 pb-2">
+          <SubagentsPanel
+            subagents={subagents}
+            onCancelDelegation={
+              typeof client.cancelDelegation === 'function'
+                ? (delegationId) => {
+                    void client.cancelDelegation(sessionId, delegationId).catch((err) => {
+                      setErrorBanner((err as Error).message || 'Failed to cancel delegation');
+                    });
+                  }
+                : undefined
+            }
+          />
+        </div>
       )}
 
       <Composer

@@ -3,10 +3,39 @@ import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import hljs from 'highlight.js';
 import { Clipboard } from '@capacitor/clipboard';
-import type { ChatMessage, CheckpointListItem, ToolCallBlock } from '@tillr/shared';
+import type { ChatMessage, CheckpointListItem, SubagentInfo, ToolCallBlock } from '@tillr/shared';
 import { Check, Copy, ChevronDown, ChevronRight, Brain, MoreHorizontal } from 'lucide-react';
-import { ToolCallCard } from './ToolCallCard';
+import { ToolCallCard, isSubagentToolName } from './ToolCallCard';
 import { isDelegateToolCovered, type DelegationEntry } from './DelegationCard';
+
+/** Groups child tool calls (those with `parentToolUseId`) under their parent tool call id. */
+export function collectChildTools(messages: ChatMessage[]): Map<string, ToolCallBlock[]> {
+  const byParent = new Map<string, ToolCallBlock[]>();
+  for (const message of messages) {
+    for (const tool of message.toolCalls ?? []) {
+      if (!tool.parentToolUseId) continue;
+      const list = byParent.get(tool.parentToolUseId);
+      if (list) list.push(tool);
+      else byParent.set(tool.parentToolUseId, [tool]);
+    }
+  }
+  return byParent;
+}
+
+/** True when a running Activity panel entry covers this tool call (suppresses duplicate spinner). */
+export function isToolTrackedInPanel(tool: ToolCallBlock, subagents: SubagentInfo[]): boolean {
+  if (tool.status !== 'running') return false;
+  const runningSubs = subagents.filter((s) => s.status === 'running');
+  if (runningSubs.length === 0) return false;
+  if (runningSubs.some((s) => s.toolUseId && s.toolUseId === tool.id)) return true;
+  if (
+    isSubagentToolName(tool.name) &&
+    runningSubs.some((s) => (s.kind ?? 'subagent') === 'subagent' && !s.toolUseId)
+  ) {
+    return true;
+  }
+  return false;
+}
 
 const SUPERVISOR_PREFIX = 'Verification failed (attempt ';
 
@@ -54,6 +83,10 @@ interface MessageBubbleProps {
   onRewind?: (checkpoint: CheckpointListItem) => void;
   /** Delegations on this session; their `delegate` tool calls render as a DelegationCard instead. */
   delegations?: DelegationEntry[];
+  /** Child tool calls grouped by parent tool call id across the conversation. */
+  childToolsByParent?: Map<string, ToolCallBlock[]>;
+  /** Active/finished items in the Activity panel, used to suppress duplicate spinners. */
+  subagents?: SubagentInfo[];
 }
 
 const ALLOWED_PROTOCOLS = new Set(['http:', 'https:', 'mailto:', 'obsidian:', 'file:']);
@@ -280,6 +313,8 @@ export function MessageBubble({
   rewindDisabled = false,
   onRewind,
   delegations = [],
+  childToolsByParent,
+  subagents = [],
 }: MessageBubbleProps) {
   const [showThinking, setShowThinking] = useState(false);
   const [copiedReply, setCopiedReply] = useState(false);
@@ -368,8 +403,18 @@ export function MessageBubble({
     );
   }
 
-  const visibleToolCalls = (message.toolCalls ?? []).filter((tool) => !isDelegateToolCovered(tool, delegations));
+  const childMap = childToolsByParent ?? collectChildTools([message]);
+  const visibleToolCalls = (message.toolCalls ?? []).filter(
+    (tool) => !tool.parentToolUseId && !isDelegateToolCovered(tool, delegations),
+  );
   const renderGroups = buildRenderGroups({ ...message, toolCalls: visibleToolCalls });
+  const hasVisibleContent =
+    Boolean(message.thinking) ||
+    Boolean(message.text.trim()) ||
+    visibleToolCalls.length > 0 ||
+    Boolean(message.usage) ||
+    Boolean(message.questionOptions && message.questionOptions.length > 0);
+  if (!hasVisibleContent) return null;
 
   return (
     <div className="space-y-2.5 text-[15px] leading-relaxed text-[#e4e4e7]">
@@ -399,7 +444,12 @@ export function MessageBubble({
           group.type === 'tools' ? (
             <div key={`tools-${group.tools[0].id}-${idx}`} className="space-y-1.5">
               {group.tools.map((tool) => (
-                <ToolCallCard key={tool.id} tool={tool} />
+                <ToolCallCard
+                  key={tool.id}
+                  tool={tool}
+                  childTools={childMap.get(tool.id)}
+                  trackedInPanel={isToolTrackedInPanel(tool, subagents)}
+                />
               ))}
             </div>
           ) : (
@@ -411,7 +461,12 @@ export function MessageBubble({
           {visibleToolCalls.length > 0 && (
             <div className="space-y-1.5">
               {visibleToolCalls.map((tool) => (
-                <ToolCallCard key={tool.id} tool={tool} />
+                <ToolCallCard
+                  key={tool.id}
+                  tool={tool}
+                  childTools={childMap.get(tool.id)}
+                  trackedInPanel={isToolTrackedInPanel(tool, subagents)}
+                />
               ))}
             </div>
           )}

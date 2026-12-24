@@ -101,13 +101,31 @@ export interface ConversationSummary {
   automated?: boolean;
 }
 
-/** A background agent started by the main agent of a session. Background shells are not included. */
+export type ActivityKind = 'subagent' | 'delegation' | 'background';
+
+export interface ActivityToolSummary {
+  id: string;
+  name: string;
+  summary?: string;
+  status: 'running' | 'done' | 'error';
+}
+
+/** A subagent, delegated worker, or background task associated with a session. */
 export interface SubagentInfo {
   id: string;
   name: string;
   status: 'running' | 'done' | 'error';
+  kind?: ActivityKind;
+  engine?: AgentType;
+  toolUseId?: string;
   /** Short description of the latest action, e.g. "Running cargo build". */
   activity?: string;
+  toolCount?: number;
+  recentTools?: ActivityToolSummary[];
+  branch?: string;
+  changedFiles?: string[];
+  summary?: string;
+  error?: string;
   startedAt: string;
   endedAt?: string;
 }
@@ -118,6 +136,7 @@ export interface ToolCallBlock {
   input: unknown;
   output?: string;
   status: 'running' | 'done' | 'error';
+  parentToolUseId?: string;
 }
 
 export interface QuestionOption {
@@ -214,8 +233,8 @@ export type StreamEventPayload =
     }
   | { type: 'text_delta'; text: string }
   | { type: 'thinking_delta'; text: string }
-  | { type: 'tool_use'; id: string; name: string; input: unknown }
-  | { type: 'tool_result'; id: string; output: string; isError?: boolean }
+  | { type: 'tool_use'; id: string; name: string; input: unknown; parentToolUseId?: string }
+  | { type: 'tool_result'; id: string; output: string; isError?: boolean; parentToolUseId?: string }
   | { type: 'question_options'; options: QuestionOption[] }
   | {
       type: 'turn_complete';
