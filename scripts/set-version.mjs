@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 const root = process.env.TILLR_VERSION_ROOT
   ? path.resolve(process.env.TILLR_VERSION_ROOT)
   : path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const SEMVER = /^\d+\.\d+\.\d+$/;
+const SEMVER = /^(\d+)\.(\d+)\.(\d+)(?:-beta\.(\d+))?$/;
 const lockKeys = (pjs) => ['', ...pjs.slice(1).map((p) => path.dirname(p))];
 
 const file = (p) => path.join(root, p);
@@ -47,7 +47,7 @@ function targets() {
     ));
   }
   out.push(regexTarget('packaging/dist.toml', /(\[package\]\n(?:(?!\n\[)[\s\S])*?\nversion = ")([^"]+)(")/, 'dist.toml'));
-  out.push(regexTarget('packages/daemon/src/version.ts', /(: '\s*)(\d+\.\d+\.\d+)(';)/, 'daemon version fallback'));
+  out.push(regexTarget('packages/daemon/src/version.ts', /(: '\s*)(\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?)(';)/, 'daemon version fallback'));
   out.push(regexTarget('packages/mobile/android/app/build.gradle', /(versionName ")([^"]+)(")/, 'versionName'));
   out.push({
     name: 'build.gradle versionCode',
@@ -58,9 +58,11 @@ function targets() {
   return out;
 }
 
+// versionCode = (X*10000 + Y*100 + Z) * 100 + (N for X.Y.Z-beta.N, 1..98; 99 for a stable release).
+// Monotonic: previous stable < X.Y.Z-beta.N < X.Y.Z-beta.(N+1) < X.Y.Z stable.
 const versionCode = (v) => {
-  const [x, y, z] = v.split('.').map(Number);
-  return x * 10000 + y * 100 + z;
+  const [, x, y, z, n] = v.match(SEMVER).map((p) => (p === undefined ? p : Number(p)));
+  return (x * 10000 + y * 100 + z) * 100 + (n ?? 99);
 };
 const readVersionCode = () => {
   const m = read('packages/mobile/android/app/build.gradle').match(/versionCode (\d+)/);
@@ -97,17 +99,17 @@ function main(argv) {
   const check = argv[0] === '--check';
   const arg = check ? argv[1] : argv[0];
   if (!arg) {
-    console.error('usage: set-version.mjs X.Y.Z | --check vX.Y.Z');
+    console.error('usage: set-version.mjs X.Y.Z[-beta.N] | --check vX.Y.Z');
     return 2;
   }
   const version = arg.replace(/^v/, '');
   if (!SEMVER.test(version)) {
-    console.error(`invalid version "${arg}" (expected X.Y.Z)`);
+    console.error(`invalid version "${arg}" (expected X.Y.Z or X.Y.Z-beta.N)`);
     return 2;
   }
-  const [, minor, patch] = version.split('.').map(Number);
-  if (minor >= 100 || patch >= 100) {
-    console.error(`minor and patch must be < 100 (versionCode = X*10000+Y*100+Z): ${version}`);
+  const [, , minor, patch, beta] = version.match(SEMVER).map((p) => (p === undefined ? p : Number(p)));
+  if (minor >= 100 || patch >= 100 || (beta !== undefined && (beta < 1 || beta > 98))) {
+    console.error(`minor and patch must be < 100 and beta.N in 1..98 (versionCode): ${version}`);
     return 2;
   }
   const all = targets();

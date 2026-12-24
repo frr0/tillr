@@ -44,11 +44,11 @@ jobs:
           files=$(git diff --name-only "$BASE...$HEAD")
           echo "$files"
           # Shared inputs: anything here runs every job.
-          shared='^(packages/shared/|package(-lock)?\.json$|Cargo\.lock$|\.github/workflows/ci\.yml$|scripts/|dist-workspace\.toml$|packaging/)'
+          shared='^(packages/shared/|package(-lock)?\.json$|\.github/workflows/ci\.yml$|scripts/|dist-workspace\.toml$|packaging/)'
           all=false
-          echo "$files" | grep -Eq "$shared" && all=true
+          grep -Eq "$shared" <<<"$files" && all=true
           flag() { # name, regex
-            if [ "$all" = true ] || echo "$files" | grep -Eq "$2"; then
+            if [ "$all" = true ] || grep -Eq "$2" <<<"$files"; then
               echo "$1=true" >> "$GITHUB_OUTPUT"
             else
               echo "$1=false" >> "$GITHUB_OUTPUT"

@@ -58,7 +58,7 @@ describe('scripts/set-version.mjs', () => {
     const root = fixture();
     expect(run(root, '1.2.3').status).toBe(0);
     expect(run(root, '--check', 'v1.2.3').status).toBe(0);
-    expect(read(root, 'packages/mobile/android/app/build.gradle')).toContain('versionCode 10203');
+    expect(read(root, 'packages/mobile/android/app/build.gradle')).toContain('versionCode 1020399');
     expect(read(root, 'packages/mobile/android/app/build.gradle')).toContain('versionName "1.2.3"');
     expect(read(root, 'desktop/Cargo.lock')).toMatch(/name = "tillr"\nversion = "1.2.3"/);
     expect(read(root, 'tui/Cargo.toml')).toMatch(/\nversion = "1.2.3"/);
@@ -88,6 +88,24 @@ describe('scripts/set-version.mjs', () => {
     expect(run(root, '1.100.0').status).toBe(2);
     expect(run(root, '1.0.100').status).toBe(2);
     expect(run(root, '1.99.99').status).toBe(0);
-    expect(read(root, 'packages/mobile/android/app/build.gradle')).toContain('versionCode 19999');
+    expect(read(root, 'packages/mobile/android/app/build.gradle')).toContain('versionCode 1999999');
+  });
+
+  it('supports X.Y.Z-beta.N with a monotonic versionCode', () => {
+    const root = fixture();
+    const code = (v: string) => {
+      expect(run(root, v).status).toBe(0);
+      expect(run(root, '--check', `v${v}`).status).toBe(0);
+      return Number(/versionCode (\d+)/.exec(read(root, 'packages/mobile/android/app/build.gradle'))![1]);
+    };
+    const codes = ['0.1.9', '0.2.0-beta.1', '0.2.0-beta.2', '0.2.0'].map(code);
+    expect([...codes].sort((a, b) => a - b)).toEqual(codes);
+    expect(new Set(codes).size).toBe(codes.length);
+    expect(read(root, 'packages/daemon/src/version.ts')).toContain("'0.2.0'");
+    code('0.3.0-beta.1');
+    expect(read(root, 'packages/daemon/src/version.ts')).toContain("'0.3.0-beta.1'");
+    expect(read(root, 'desktop/Cargo.toml')).toMatch(/\nversion = "0.3.0-beta.1"/);
+    expect(run(root, '1.0.0-beta.0').status).toBe(2);
+    expect(run(root, '1.0.0-rc.1').status).toBe(2);
   });
 });

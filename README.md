@@ -7,7 +7,7 @@ Mobile Android APK + Linux PC daemon to control `agy`, `claude` and `opencode` A
 | OS | Command |
 | --- | --- |
 | Linux (x86_64, aarch64) | `curl --proto '=https' --tlsv1.2 -LsSf https://github.com/frr0/tillr/releases/latest/download/tillr-installer.sh \| sh` (or `wget -qO- <same URL> \| sh`) |
-| Any OS with Node | `npx tillr` or `npm i -g tillr` (prebuilt binaries) |
+| Linux with Node | `npx tillr` or `npm i -g tillr` (prebuilt binaries) |
 | Linux, via binstall | `cargo binstall --git https://github.com/frr0/tillr tillr` (installs only the `tillr` desktop client; use the shell installer for `lazytillr` and `tillr-daemon`) |
 | Android | Download the signed APK from the [latest release](https://github.com/frr0/tillr/releases/latest), or add `https://github.com/frr0/tillr` in [Obtainium](https://github.com/ImranR98/Obtainium) to get updates |
 | macOS | Coming soon (#177) |
