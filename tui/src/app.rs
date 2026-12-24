@@ -2614,7 +2614,7 @@ impl App {
     pub fn open_extensions_settings(&mut self) {
         self.open_settings_popup();
         if let Some(Modal::Popup(st)) = &mut self.modal {
-            st.popup.restore(vec![0], 0);
+            st.popup.restore(vec![1], 0);
         }
     }
 
@@ -5890,14 +5890,20 @@ fn options_popup(s: &ActiveSession, efforts: &[EffortLevel], mcps: &[ExtensionIt
                 cur == e.as_str(),
             )
         }));
-        items.push(submenu_item("Effort", cur.to_string(), children));
+        items.push(submenu_item(
+            "Effort · reasoning depth",
+            cur.to_string(),
+            children,
+        ));
     }
     if s.agent == AgentType::Claude {
         let mode = s
             .permission_mode
             .map(|m| m.label())
             .unwrap_or("set at creation");
-        items.push(PopupItem::action("Permissions", "permissions").with_value(mode));
+        items.push(
+            PopupItem::action("Permissions · tool approvals", "permissions").with_value(mode),
+        );
     }
     let mcp_value = match s.enabled_mcps.as_deref() {
         None => "default".to_string(),
@@ -5915,20 +5921,36 @@ fn options_popup(s: &ActiveSession, efforts: &[EffortLevel], mcps: &[ExtensionIt
         };
         toggle_item(&m.name, &format!("mcp-server:{}", m.id), on)
     }));
-    items.push(submenu_item("MCP", mcp_value, mcp_children));
-    items.push(toggle_item("Skills", "skills", !s.disable_skills));
+    items.push(submenu_item(
+        "MCP · servers for this chat",
+        mcp_value,
+        mcp_children,
+    ));
+    items.push(toggle_item(
+        "Skills · installed skills",
+        "skills",
+        !s.disable_skills,
+    ));
     if s.agent != AgentType::Opencode {
-        items.push(toggle_item("Safe mode", "safe", s.safe_mode));
+        items.push(toggle_item(
+            "Safe mode · restricted tools",
+            "safe",
+            s.safe_mode,
+        ));
     }
     if s.agent == AgentType::Claude {
-        items.push(toggle_item("Chrome", "chrome", s.chrome));
+        items.push(toggle_item("Chrome · browser access", "chrome", s.chrome));
     }
     if s.draft {
-        items.push(toggle_item("Worktree", "worktree", s.worktree));
+        items.push(toggle_item(
+            "Worktree · isolated checkout",
+            "worktree",
+            s.worktree,
+        ));
     }
     let preset = detect_preset(s, efforts);
     items.push(submenu_item(
-        "Preset",
+        "Preset · Full or Lite",
         preset.to_string(),
         vec![
             current_marker(PopupItem::action("Full", "preset:full"), preset == "Full"),
@@ -9007,13 +9029,13 @@ mod tests {
         assert_eq!(
             labels,
             [
-                "Effort",
-                "Permissions",
-                "MCP",
-                "Skills",
-                "Safe mode",
-                "Chrome",
-                "Preset"
+                "Effort · reasoning depth",
+                "Permissions · tool approvals",
+                "MCP · servers for this chat",
+                "Skills · installed skills",
+                "Safe mode · restricted tools",
+                "Chrome · browser access",
+                "Preset · Full or Lite"
             ]
         );
         assert_eq!(p.items()[0].value.as_deref(), Some("high"));
@@ -9024,7 +9046,14 @@ mod tests {
         };
         let p = options_popup(&oc, &[], &[]);
         let labels: Vec<_> = p.items().iter().map(|i| i.label.as_str()).collect();
-        assert_eq!(labels, ["MCP", "Skills", "Preset"]);
+        assert_eq!(
+            labels,
+            [
+                "MCP · servers for this chat",
+                "Skills · installed skills",
+                "Preset · Full or Lite"
+            ]
+        );
         assert_eq!(p.items()[2].value.as_deref(), Some("Full"));
         assert!(allowed_efforts(&oc, &[]).is_empty());
     }
@@ -9958,7 +9987,7 @@ mod tests {
         assert!(app.active_session.as_ref().unwrap().worktree);
         let s = app.active_session.clone().unwrap();
         let p = options_popup(&s, &[], &[]);
-        assert!(p.items().iter().any(|i| i.label == "Worktree"));
+        assert!(p.items().iter().any(|i| i.label.starts_with("Worktree")));
 
         app.composer = "hi".into();
         app.send_composer_message();
@@ -9980,7 +10009,7 @@ mod tests {
             !options_popup(&s, &[], &[])
                 .items()
                 .iter()
-                .any(|i| i.label == "Worktree")
+                .any(|i| i.label.starts_with("Worktree"))
         );
     }
 
