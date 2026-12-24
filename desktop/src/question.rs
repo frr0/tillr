@@ -1,5 +1,9 @@
 use crate::protocol::StreamEventPayload;
 use std::collections::HashSet;
+use std::time::{Duration, Instant};
+
+/// Delay after a question first appears during which answer-producing input is ignored.
+pub const QUESTION_ARM_MS: u64 = 700;
 
 /// One `user_question` waiting for the user's answer.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -27,6 +31,8 @@ pub struct QuestionState {
     pub input: String,
     /// Selected option labels for the active `multi_select` question.
     pub selected: HashSet<String>,
+    /// Request id of the front question and when it was first shown.
+    shown: Option<(String, Instant)>,
 }
 
 impl QuestionState {
@@ -37,6 +43,29 @@ impl QuestionState {
     /// The question to show: the oldest one (lowest seq).
     pub fn current(&self) -> Option<&PendingQuestion> {
         self.pending.iter().min_by_key(|p| p.seq)
+    }
+
+    /// Records the first time the current question is visible; call once per frame.
+    pub fn note_shown(&mut self, now: Instant) {
+        let Some(id) = self.current().map(|p| p.request_id.clone()) else {
+            self.shown = None;
+            return;
+        };
+        if self.shown.as_ref().is_none_or(|(s, _)| *s != id) {
+            self.shown = Some((id, now));
+        }
+    }
+
+    /// Time left before the current question accepts answer-producing input.
+    pub fn arm_remaining(&self, now: Instant) -> Duration {
+        let Some((_, at)) = &self.shown else {
+            return Duration::from_millis(QUESTION_ARM_MS);
+        };
+        Duration::from_millis(QUESTION_ARM_MS).saturating_sub(now.saturating_duration_since(*at))
+    }
+
+    pub fn is_armed(&self, now: Instant) -> bool {
+        self.arm_remaining(now).is_zero()
     }
 
     pub fn is_selected(&self, option: &str) -> bool {
@@ -248,5 +277,28 @@ mod tests {
         let current = s.current().unwrap();
         assert_eq!(current.question_index, Some(1));
         assert_eq!(current.question_total, Some(3));
+    }
+
+    #[test]
+    fn question_arms_after_delay_and_rearms_for_next_question() {
+        let t0 = Instant::now();
+        let mut st = QuestionState::default();
+        assert!(!st.is_armed(t0));
+        st.apply(&asked("r1", Some(vec!["a"])), 1);
+        st.apply(&asked("r2", Some(vec!["b"])), 2);
+        st.note_shown(t0);
+        assert!(!st.is_armed(t0));
+        assert!(!st.is_armed(t0 + Duration::from_millis(QUESTION_ARM_MS - 1)));
+        assert!(st.is_armed(t0 + Duration::from_millis(QUESTION_ARM_MS)));
+        // Later frames do not restart the clock for the same question.
+        st.note_shown(t0 + Duration::from_secs(5));
+        assert!(st.is_armed(t0 + Duration::from_secs(5)));
+        // Next question starts its own delay.
+        let t1 = t0 + Duration::from_secs(6);
+        st.close("r1");
+        st.note_shown(t1);
+        assert!(!st.is_armed(t1));
+        assert_eq!(st.arm_remaining(t1), Duration::from_millis(QUESTION_ARM_MS));
+        assert!(st.is_armed(t1 + Duration::from_millis(QUESTION_ARM_MS)));
     }
 }
