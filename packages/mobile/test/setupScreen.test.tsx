@@ -690,4 +690,41 @@ describe('Models list', () => {
     expect(row).toHaveAttribute('aria-current', 'true');
     expect(within(row).getByLabelText('Selected')).toBeInTheDocument();
   });
+
+  it('compares against the local model when billing mode is local', async () => {
+    stubConnectedFetch(makeInitialKeys(), {
+      billingMode: 'local',
+      baseUrl: 'https://api.example.test/v1',
+      model: 'gpt-4o',
+      localBaseUrl: 'http://localhost:11434/v1',
+      localModel: 'other',
+    });
+    render(
+      <SetupScreen initialConfig={connectedConfig} onConnected={() => {}} onClose={() => {}} />,
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Models' }));
+    fireEvent.click(await screen.findByTestId('provider-row-native'));
+    const card = screen.getByTestId('provider-card-native');
+    fireEvent.click(await within(card).findByRole('button', { name: 'Models' }));
+    const list = await within(card).findByTestId('models-list-native');
+    expect(within(list).queryByLabelText('Selected')).not.toBeInTheDocument();
+    fireEvent.change(within(card).getByLabelText('Native local model'), {
+      target: { value: 'gpt-4o' },
+    });
+    expect(within(list).getByLabelText('Selected')).toBeInTheDocument();
+  });
+});
+
+describe('SetupScreen initialSection', () => {
+  it('opens the requested section directly', () => {
+    render(
+      <SetupScreen
+        initialConfig={null}
+        onConnected={() => {}}
+        onClose={() => {}}
+        initialSection="extensions"
+      />,
+    );
+    expect(screen.getByRole('button', { name: 'Back to settings' })).toHaveTextContent('Extensions');
+  });
 });

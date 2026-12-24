@@ -37,7 +37,8 @@ function ItemRow({
   busy: boolean;
   onToggle: (kind: ExtensionKind, item: ExtensionItem) => void;
 }) {
-  const sourceLabel = item.source ? (SOURCE_LABEL[item.source] ?? item.source) : null;
+  const rawSource = item.source ? (SOURCE_LABEL[item.source] ?? item.source) : null;
+  const sourceLabel = rawSource && rawSource.toLowerCase() !== TYPE_LABEL[kind].toLowerCase() ? rawSource : null;
   return (
     <li
       data-testid={`ext-${kind}-${item.id}`}
@@ -207,7 +208,7 @@ export function ExtensionsSettingsCard({ config, onCountChange }: Props) {
   return (
     <div className="space-y-4">
       {!unsupported && (
-        <label className="relative flex items-center justify-between gap-3 rounded-xl bg-surface-card border border-white/[0.06] px-4 py-3 text-sm text-zinc-200">
+        <label className="relative focus-within:ring-1 focus-within:ring-accent/60 flex items-center justify-between gap-3 rounded-xl bg-surface-card border border-white/[0.06] px-4 py-3 text-sm text-zinc-200">
           <span>Engine</span>
           <span className="flex items-center gap-1 text-zinc-400 min-w-0">
             <span className="truncate">{AGENT_META[agent].label}</span>

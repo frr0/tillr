@@ -104,3 +104,22 @@ describe('opencode options', () => {
     await waitFor(() => expect(updateSession).toHaveBeenCalledWith('s1', { disableSkills: false }));
   });
 });
+
+describe('NewChatPage /extensions', () => {
+  it('opens Settings > Extensions', () => {
+    const onOpenSettings = vi.fn();
+    render(
+      <NewChatPage
+        projects={projects}
+        loading={false}
+        onOpenDrawer={() => {}}
+        onRefresh={() => {}}
+        onOpenSettings={onOpenSettings}
+        onStartChat={vi.fn()}
+        onGetExtensions={vi.fn()}
+      />,
+    );
+    runSlash('extensions');
+    expect(onOpenSettings).toHaveBeenCalledWith('extensions');
+  });
+});

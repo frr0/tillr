@@ -788,7 +788,9 @@ export function ModelsSettingsCard({
                       className="rounded-lg bg-[#0a0a0b] border border-white/[0.05] divide-y divide-white/[0.05]"
                     >
                       {state.models.map((model) => {
-                        const selected = isNative && nativeDraft?.model === model.value;
+                        const activeModel =
+                          nativeDraft?.billingMode === 'local' ? nativeDraft.localModel : nativeDraft?.model;
+                        const selected = isNative && activeModel === model.value;
                         return (
                           <li
                             key={model.value}

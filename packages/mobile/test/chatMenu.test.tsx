@@ -209,3 +209,12 @@ describe('ChatScreen composer footer', () => {
     expect(within(list).getByText('/cancel')).toBeInTheDocument();
   });
 });
+
+describe('/extensions', () => {
+  it('opens Settings > Extensions from ChatScreen', () => {
+    const onOpenSettings = vi.fn();
+    renderChat({ onOpenSettings });
+    runSlash('extensions');
+    expect(onOpenSettings).toHaveBeenCalledWith('extensions');
+  });
+});

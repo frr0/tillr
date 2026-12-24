@@ -204,16 +204,16 @@ export function OptionsContent({
             </span>
           )}
         </div>
-          <ChoiceList
-            label="Preset"
-            value={preset === 'custom' ? null : preset}
-            disabled={locked}
-            onSelect={(v) => onApplyPreset(v)}
-            options={[
-              { value: 'full', label: 'Full' },
-              { value: 'lite', label: 'Lite' },
-            ]}
-          />
+        <ChoiceList
+          label="Preset"
+          value={preset === 'custom' ? null : preset}
+          disabled={locked}
+          onSelect={(v) => onApplyPreset(v)}
+          options={[
+            { value: 'full', label: 'Full' },
+            { value: 'lite', label: 'Lite' },
+          ]}
+        />
       </div>
 
       {/* Chat controls (no duplicate MCP pill) */}
