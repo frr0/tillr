@@ -523,7 +523,7 @@ export function NewChatPage({
       <Composer
         running={false}
         disabled={creating}
-        sendDisabled={nativeBlocked}
+        sendDisabled={nativeBlocked || !(cwd.trim() || defaultCwd)}
         draftInsert={draftInsert}
         resetSeq={composerResetSeq}
         getSlashEntries={(q) => filterSlashCommands(agent, q, slashAvailable)}

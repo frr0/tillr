@@ -1631,10 +1631,12 @@ export function ChatScreen({
               <span>New chat here</span>
             </button>
           )}
-          <button type="button" onClick={fromMenu(() => setShowTerminal(true))} className={menuRowClass}>
-            <Terminal className="w-5 h-5 text-zinc-400 shrink-0" />
-            <span>Terminal</span>
-          </button>
+          {cwd && (
+            <button type="button" onClick={fromMenu(() => setShowTerminal(true))} className={menuRowClass}>
+              <Terminal className="w-5 h-5 text-zinc-400 shrink-0" />
+              <span>Terminal</span>
+            </button>
+          )}
         </div>
       </BottomSheet>
 

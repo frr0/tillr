@@ -42,7 +42,7 @@ export function ProjectFolderList({
         type="text"
         value={cwd}
         onChange={(e) => onSelect(e.target.value)}
-        placeholder="~/Projects/..."
+        placeholder="/path/to/project"
         className="w-full rounded-xl bg-[#0a0a0b] border border-white/[0.08] px-3.5 py-3 text-sm text-zinc-100"
       />
     );
