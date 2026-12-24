@@ -2,6 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::collections::BTreeMap;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -673,7 +674,7 @@ impl EffortLevel {
     pub const DEFAULTS: &'static [Self] = &[Self::Low, Self::Medium, Self::High];
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ExtensionItem {
     pub id: String,
@@ -681,6 +682,60 @@ pub struct ExtensionItem {
     pub enabled: bool,
     #[serde(default)]
     pub summary: Option<String>,
+    /// `tillr`, `native`, `plugin` or `claude.ai`; absent on older daemons.
+    #[serde(default)]
+    pub source: Option<String>,
+    /// False when the item cannot be toggled (tillr-managed MCPs).
+    #[serde(default)]
+    pub toggleable: Option<bool>,
+    /// Listed but not used by new chats.
+    #[serde(default)]
+    pub inactive: bool,
+}
+
+/// `GET /api/extensions/catalog`: MCPs, plugins and skills of one engine.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExtensionsCatalog {
+    pub agent: AgentType,
+    #[serde(default)]
+    pub mcps: Vec<ExtensionItem>,
+    #[serde(default)]
+    pub plugins: Vec<ExtensionItem>,
+    #[serde(default)]
+    pub skills: Vec<ExtensionItem>,
+}
+
+/// One tillr-managed MCP server (`stdio` with `command`, or `http` with `url`). Secret values in
+/// `env` / `headers` come back from the daemon already redacted and are sent back unchanged.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ManagedMcpServer {
+    #[serde(rename = "type")]
+    pub kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub args: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub env: Option<BTreeMap<String, String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub headers: Option<BTreeMap<String, String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_allow: Option<bool>,
+}
+
+pub type ManagedMcpServers = BTreeMap<String, ManagedMcpServer>;
+
+/// `GET/PUT /api/mcp/servers`: a common set plus per-engine overrides.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ManagedMcpConfig {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub common: Option<ManagedMcpServers>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub engines: Option<BTreeMap<String, ManagedMcpServers>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

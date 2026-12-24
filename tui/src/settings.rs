@@ -119,6 +119,7 @@ pub struct SettingsData<'a> {
     pub handoff: Option<&'a HandoffConfigResponse>,
     pub remote: Option<&'a crate::protocol::RemoteAccessStatus>,
     pub conn: &'a crate::connection::ConnectionUi,
+    pub ext: crate::extensions::ExtensionsData<'a>,
 }
 
 pub fn settings_popup(d: &SettingsData) -> Popup {
@@ -271,7 +272,15 @@ pub fn settings_popup(d: &SettingsData) -> Popup {
     };
     Popup::new(
         "Settings",
-        vec![system, connection, notifications, keys, handoff, remote],
+        vec![
+            crate::extensions::extensions_menu(&d.ext),
+            system,
+            connection,
+            notifications,
+            keys,
+            handoff,
+            remote,
+        ],
     )
 }
 
@@ -284,17 +293,31 @@ pub enum InputKind {
     RemoteUrl,
     RemoteToken,
     Pairing,
+    /// Add (`edit: None`) or edit a tillr-managed MCP server in `scope`.
+    McpServer {
+        scope: String,
+        edit: Option<String>,
+    },
 }
 
 /// What a confirmed input asks the app to send.
 #[derive(Debug, Clone, PartialEq)]
 pub enum InputSubmit {
     Energy(UpdateEnergySettingsRequest),
-    Key { agent: String, key: String },
+    Key {
+        agent: String,
+        key: String,
+    },
     Handoff(UpdateHandoffConfigRequest),
     RemoteUrl(String),
     RemoteToken(String),
     Pairing(String),
+    Mcp {
+        scope: String,
+        old: Option<String>,
+        name: String,
+        server: crate::protocol::ManagedMcpServer,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -347,6 +370,15 @@ impl InputModal {
                 "Pairing URI",
                 "tillr://host:7890?token=... or a URL".to_string(),
                 true,
+            ),
+            InputKind::McpServer { scope, edit } => (
+                if edit.is_some() {
+                    "Edit MCP server"
+                } else {
+                    "Add MCP server"
+                },
+                format!("name command [args...] | name https://url  ({scope})"),
+                false,
             ),
             InputKind::HandoffThreshold => (
                 "Handoff threshold",
@@ -406,6 +438,15 @@ impl InputModal {
             Ok(v)
         };
         match &self.kind {
+            InputKind::McpServer { scope, edit } => {
+                let (name, server) = crate::extensions::parse_server_line(&self.buf)?;
+                Ok(InputSubmit::Mcp {
+                    scope: scope.clone(),
+                    old: edit.clone(),
+                    name,
+                    server,
+                })
+            }
             InputKind::Price => Ok(InputSubmit::Energy(UpdateEnergySettingsRequest {
                 price_per_kwh: Some(num(100.0)?),
                 ..Default::default()
@@ -525,8 +566,13 @@ mod tests {
                 handoff: None,
                 remote: None,
                 conn: c,
+                ext: crate::extensions::ExtensionsData {
+                    agent: crate::protocol::AgentType::Claude,
+                    catalog: None,
+                    config: None,
+                },
             });
-            let ItemKind::Submenu(items) = &p.items()[1].kind else {
+            let ItemKind::Submenu(items) = &p.items()[2].kind else {
                 panic!("connection submenu");
             };
             let remote = p.items().last().unwrap().clone();
@@ -591,11 +637,17 @@ mod tests {
             }),
             remote: None,
             conn: &crate::connection::ConnectionUi::new(Default::default(), Source::Local),
+            ext: crate::extensions::ExtensionsData {
+                agent: crate::protocol::AgentType::Claude,
+                catalog: None,
+                config: None,
+            },
         });
         let names: Vec<_> = p.items().iter().map(|i| i.label.as_str()).collect();
         assert_eq!(
             names,
             [
+                "Extensions",
                 "System",
                 "Connection",
                 "Notifications",
@@ -604,13 +656,13 @@ mod tests {
                 "Remote access / Android app"
             ]
         );
-        assert_eq!(p.items()[4].value.as_deref(), Some("ask · 70%"));
+        assert_eq!(p.items()[5].value.as_deref(), Some("ask · 70%"));
         assert_eq!(
-            p.items()[1].value.as_deref(),
+            p.items()[2].value.as_deref(),
             Some("connected · remote (local)")
         );
-        assert_eq!(p.items()[2].value.as_deref(), Some("3 unread"));
-        let ItemKind::Submenu(agents) = &p.items()[3].kind else {
+        assert_eq!(p.items()[3].value.as_deref(), Some("3 unread"));
+        let ItemKind::Submenu(agents) = &p.items()[4].kind else {
             panic!("keys submenu");
         };
         assert_eq!(agents[0].value.as_deref(), Some("configured sk-…abcd"));
