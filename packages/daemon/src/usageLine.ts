@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process';
 import fs from 'node:fs/promises';
-import os from 'node:os';
 import path from 'node:path';
+import { cacheBase } from './platformDirs.js';
 
 /**
  * Bridge to the optional `usage-line` script (agy-config repo), which computes the one-line usage
@@ -59,7 +59,7 @@ export async function readAgyUsage(
   conversationId: string,
   turnStartMs: number,
 ): Promise<string | undefined> {
-  const cache = process.env.XDG_CACHE_HOME || path.join(os.homedir(), '.cache');
+  const cache = cacheBase();
   const file = path.join(cache, 'usage-line', 'agy', `${path.basename(conversationId)}.json`);
   try {
     // An older file belongs to a previous turn.

@@ -1,0 +1,65 @@
+import os from 'node:os';
+import path from 'node:path';
+
+/** Injectable inputs so every resolver is testable for any platform from any host. */
+export interface DirOptions {
+  platform?: NodeJS.Platform;
+  env?: NodeJS.ProcessEnv;
+  home?: string;
+}
+
+interface Resolved {
+  platform: NodeJS.Platform;
+  env: NodeJS.ProcessEnv;
+  home: string;
+  p: typeof path.posix;
+}
+
+function resolve(opts: DirOptions = {}): Resolved {
+  const platform = opts.platform ?? process.platform;
+  return {
+    platform,
+    env: opts.env ?? process.env,
+    home: opts.home ?? os.homedir(),
+    p: platform === 'win32' ? path.win32 : path,
+  };
+}
+
+/** Base for per-user config: `%APPDATA%` (Roaming) on Windows, `~/.config` elsewhere. */
+export function configBase(opts?: DirOptions): string {
+  const r = resolve(opts);
+  if (r.platform === 'win32') return r.env.APPDATA || r.p.join(r.home, 'AppData', 'Roaming');
+  return r.p.join(r.home, '.config');
+}
+
+/** Base for per-user data: `%LOCALAPPDATA%` on Windows, `~/.local/share` elsewhere. */
+export function dataBase(opts?: DirOptions): string {
+  const r = resolve(opts);
+  if (r.platform === 'win32') return r.env.LOCALAPPDATA || r.p.join(r.home, 'AppData', 'Local');
+  return r.p.join(r.home, '.local', 'share');
+}
+
+/** Generic cache root: `%LOCALAPPDATA%\tillr\cache` on Windows, `$XDG_CACHE_HOME` or `~/.cache` elsewhere. */
+export function cacheBase(opts?: DirOptions): string {
+  const r = resolve(opts);
+  if (r.platform === 'win32') return r.p.join(dataBase(opts), 'tillr', 'cache');
+  return r.env.XDG_CACHE_HOME || r.p.join(r.home, '.cache');
+}
+
+/** Where the installer / self-update puts binaries: `%LOCALAPPDATA%\tillr\bin` on Windows, `~/.local/bin` elsewhere. */
+export function binDir(opts?: DirOptions): string {
+  const r = resolve(opts);
+  if (r.platform === 'win32') return r.p.join(dataBase(opts), 'tillr', 'bin');
+  return r.p.join(r.home, '.local', 'bin');
+}
+
+/** Obsidian's app config dir (holds `obsidian.json`). */
+export function obsidianConfigDir(opts?: DirOptions): string {
+  const r = resolve(opts);
+  return r.p.join(configBase(opts), 'obsidian');
+}
+
+/** Path module matching the target platform. */
+export function pathFor(platform: NodeJS.Platform = process.platform): typeof path.posix {
+  return platform === 'win32' ? path.win32 : path;
+}

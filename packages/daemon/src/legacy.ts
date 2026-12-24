@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { configBase, dataBase, pathFor, type DirOptions } from './platformDirs.js';
 
 /**
  * Backward compatibility with the pre-rename "helm" and "shellgui" names.
@@ -36,9 +37,13 @@ const LEGACY_NAMES = ['helm', 'shellgui'] as const;
  * first to a legacy dir holding a `config.json`, otherwise (only if the new dir is missing) to the
  * first legacy dir that exists (e.g. the startup migration could not run).
  */
-export function tillrConfigDir(home: string = os.homedir()): string {
-  const next = path.join(home, '.config', 'tillr');
-  const legacy = LEGACY_NAMES.map((n) => path.join(home, '.config', n));
+export function tillrConfigDir(home: string = os.homedir(), opts: Omit<DirOptions, 'home'> = {}): string {
+  const o = { ...opts, home };
+  const p = pathFor(o.platform);
+  const next = p.join(configBase(o), 'tillr');
+  // The helm/shellgui names never shipped on Windows: no legacy fallback there.
+  if (o.platform === 'win32') return next;
+  const legacy = LEGACY_NAMES.map((n) => p.join(configBase(o), n));
   // A failed move can leave config.json behind; never fall through to a fresh token.
   if (!exists(path.join(next, 'config.json'))) {
     const withConfig = legacy.find((d) => exists(path.join(d, 'config.json')));
@@ -49,15 +54,21 @@ export function tillrConfigDir(home: string = os.homedir()): string {
 }
 
 /** Worktrees stay where they are: oldest existing legacy location, else `~/.config/tillr/worktrees`. */
-export function tillrWorktreesDir(home: string = os.homedir()): string {
-  const candidates = [...LEGACY_NAMES].reverse().map((n) => path.join(home, '.config', n, 'worktrees'));
-  return candidates.find(exists) ?? path.join(home, '.config', 'tillr', 'worktrees');
+export function tillrWorktreesDir(home: string = os.homedir(), opts: Omit<DirOptions, 'home'> = {}): string {
+  const o = { ...opts, home };
+  const p = pathFor(o.platform);
+  if (o.platform === 'win32') return p.join(dataBase(o), 'tillr', 'worktrees');
+  const candidates = [...LEGACY_NAMES].reverse().map((n) => p.join(configBase(o), n, 'worktrees'));
+  return candidates.find(exists) ?? p.join(configBase(o), 'tillr', 'worktrees');
 }
 
 /** Not migrated (General folder is a session cwd): oldest existing legacy dir, else `~/.local/share/tillr`. */
-export function tillrDataDir(home: string = os.homedir()): string {
-  const candidates = [...LEGACY_NAMES].reverse().map((n) => path.join(home, '.local', 'share', n));
-  return candidates.find(exists) ?? path.join(home, '.local', 'share', 'tillr');
+export function tillrDataDir(home: string = os.homedir(), opts: Omit<DirOptions, 'home'> = {}): string {
+  const o = { ...opts, home };
+  const p = pathFor(o.platform);
+  if (o.platform === 'win32') return p.join(dataBase(o), 'tillr');
+  const candidates = [...LEGACY_NAMES].reverse().map((n) => p.join(dataBase(o), n));
+  return candidates.find(exists) ?? p.join(dataBase(o), 'tillr');
 }
 
 export interface MigrationResult {
@@ -70,8 +81,13 @@ export interface MigrationResult {
  * missing from `~/.config/tillr`; conflicting entries and `worktrees/` stay in the legacy dir,
  * with a warning. Never overwrites, never throws.
  */
-export function migrateLegacyConfigDir(home: string = os.homedir()): MigrationResult {
+export function migrateLegacyConfigDir(
+  home: string = os.homedir(),
+  opts: Omit<DirOptions, 'home'> = {},
+): MigrationResult {
   const result: MigrationResult = { moved: [], leftBehind: [] };
+  // No legacy helm/shellgui dirs ever existed on Windows.
+  if ((opts.platform ?? process.platform) === 'win32') return result;
   const next = path.join(home, '.config', 'tillr');
   for (const name of LEGACY_NAMES) {
     const legacy = path.join(home, '.config', name);
