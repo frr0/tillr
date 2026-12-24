@@ -9589,11 +9589,7 @@ fn draw_handoff_settings_card(app: &mut TillrApp, ui: &mut Ui) {
                     !saving,
                     egui::Button::new(text)
                         .min_size(vec2(52.0, 26.0))
-                        .fill(if on {
-                            theme::ACCENT
-                        } else {
-                            theme::BG_SUBTLE
-                        })
+                        .fill(if on { theme::ACCENT } else { theme::BG_SUBTLE })
                         .stroke(Stroke::new(
                             1.0_f32,
                             if on {
@@ -12924,7 +12920,10 @@ fn draw_right_sidebar(app: &mut TillrApp, ui: &mut Ui) {
                     }
                     let version_line = match app.daemon_version.as_deref() {
                         Some(v) => {
-                            format!("tillr Desktop v{} \u{b7} Daemon v{v}", env!("CARGO_PKG_VERSION"))
+                            format!(
+                                "tillr Desktop v{} \u{b7} Daemon v{v}",
+                                env!("CARGO_PKG_VERSION")
+                            )
                         }
                         None => format!("tillr Desktop v{}", env!("CARGO_PKG_VERSION")),
                     };

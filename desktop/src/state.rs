@@ -9806,20 +9806,14 @@ mod tests {
         });
         let second_req = app.handoff_config_req_id;
         assert_ne!(second_req, first_req);
-        assert_eq!(
-            app.handoff_config.as_ref().unwrap().mode,
-            HandoffMode::Auto
-        );
+        assert_eq!(app.handoff_config.as_ref().unwrap().mode, HandoffMode::Auto);
 
         // Stale response from the first request is ignored.
         app.handle_action(AppAction::HandoffConfigSaved(
             first_req,
             Err("stale error".into()),
         ));
-        assert_eq!(
-            app.handoff_config.as_ref().unwrap().mode,
-            HandoffMode::Auto
-        );
+        assert_eq!(app.handoff_config.as_ref().unwrap().mode, HandoffMode::Auto);
         assert!(app.handoff_config_error.is_none());
         assert!(app.handoff_config_saving);
 
