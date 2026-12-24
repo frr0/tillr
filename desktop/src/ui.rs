@@ -6,10 +6,10 @@ use crate::delegation::{
 use crate::icons;
 use crate::markdown::{MarkdownAction, render_markdown};
 use crate::protocol::{
-    AGENT_ORDER, AgentType, ClaudePermissionMode, EffortLevel, ExtensionItem, ExtensionsResponse,
-    MarkNotificationsReadRequest, MessagePart, MessageRole, ModelOption, NativeBillingMode,
-    SessionStatus, SubagentInfo, SubagentStatus, ToolCallBlock, ToolStatus,
-    UpdateEnergySettingsRequest, UpdateSessionRequest,
+    AGENT_ORDER, ActivityKind, AgentType, ChatMessage, ClaudePermissionMode, EffortLevel,
+    ExtensionItem, ExtensionsResponse, MarkNotificationsReadRequest, MessagePart, MessageRole,
+    ModelOption, NativeBillingMode, SessionStatus, SubagentInfo, SubagentStatus, ToolCallBlock,
+    ToolStatus, UpdateEnergySettingsRequest, UpdateSessionRequest,
 };
 use crate::state::{
     ActiveSession, Focus, HandoffStep, LaunchOptions, LaunchPreset, McpSelectionMode, Modal,
@@ -36,12 +36,16 @@ impl eframe::App for TillrApp {
             return;
         }
 
-        // Request smooth repaint while any tool, session, or terminal command is running
+        // Request smooth repaint while any tool, session, or activity is running
         let any_running = self
             .active_session
             .as_ref()
             .map(|s| s.status == SessionStatus::Running)
-            .unwrap_or(false);
+            .unwrap_or(false)
+            || self
+                .subagents
+                .iter()
+                .any(|a| a.status == SubagentStatus::Running);
         if any_running {
             ctx.request_repaint_after(std::time::Duration::from_millis(33));
         }
@@ -1392,6 +1396,123 @@ fn subagents_label(running: usize) -> String {
     }
 }
 
+fn activity_kind(agent: &SubagentInfo) -> ActivityKind {
+    agent.kind.unwrap_or_default()
+}
+
+fn activity_kind_badge(agent: &SubagentInfo) -> String {
+    match activity_kind(agent) {
+        ActivityKind::Delegation => {
+            match agent.engine.as_deref().filter(|s| !s.trim().is_empty()) {
+                Some(engine) => format!("worker · {engine}"),
+                None => "worker".to_string(),
+            }
+        }
+        ActivityKind::Background => "bg".to_string(),
+        ActivityKind::Subagent => "subagent".to_string(),
+    }
+}
+
+fn activity_status_text(agent: &SubagentInfo) -> String {
+    match agent.status {
+        SubagentStatus::Done => agent
+            .summary
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or("finished")
+            .to_string(),
+        SubagentStatus::Error => agent
+            .error
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or("failed")
+            .to_string(),
+        SubagentStatus::Running => agent
+            .activity
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or("working")
+            .to_string(),
+    }
+}
+
+fn activity_grouped_summary(agents: &[SubagentInfo], has_running: bool) -> String {
+    let mut sub_count = 0usize;
+    let mut bg_count = 0usize;
+    let mut worker_count = 0usize;
+    let mut engines: Vec<&str> = Vec::new();
+
+    for item in agents {
+        match activity_kind(item) {
+            ActivityKind::Delegation => {
+                worker_count += 1;
+                if let Some(eng) = item.engine.as_deref().filter(|s| !s.trim().is_empty())
+                    && !engines.contains(&eng)
+                {
+                    engines.push(eng);
+                }
+            }
+            ActivityKind::Background => bg_count += 1,
+            ActivityKind::Subagent => sub_count += 1,
+        }
+    }
+
+    let mut parts: Vec<String> = Vec::new();
+    if sub_count > 0 {
+        parts.push(format!(
+            "{sub_count} {}",
+            if sub_count == 1 {
+                "subagent"
+            } else {
+                "subagents"
+            }
+        ));
+    }
+    if worker_count > 0 {
+        let label = format!(
+            "{worker_count} {}",
+            if worker_count == 1 {
+                "worker"
+            } else {
+                "workers"
+            }
+        );
+        if has_running && !engines.is_empty() {
+            parts.push(format!("{label} ({})", engines.join(", ")));
+        } else {
+            parts.push(label);
+        }
+    }
+    if bg_count > 0 {
+        parts.push(format!("{bg_count} bg"));
+    }
+    parts.join(" · ")
+}
+
+fn activity_expanded_header(agents: &[SubagentInfo]) -> String {
+    let mut active = 0usize;
+    let mut done = 0usize;
+    let mut failed = 0usize;
+    for item in agents {
+        match item.status {
+            SubagentStatus::Running => active += 1,
+            SubagentStatus::Error => failed += 1,
+            SubagentStatus::Done => done += 1,
+        }
+    }
+    let mut counts: Vec<String> = Vec::new();
+    if active > 0 {
+        counts.push(format!("{active} active"));
+    }
+    if done > 0 {
+        counts.push(format!("{done} done"));
+    }
+    if failed > 0 {
+        counts.push(format!("{failed} failed"));
+    }
+    format!("Activity · {}", counts.join(", "))
+}
+
 /// Elapsed time as `45s`, `3m 12s` or `1h 02m`.
 fn format_elapsed(secs: i64) -> String {
     let secs = secs.max(0);
@@ -1416,42 +1537,203 @@ fn subagent_elapsed_secs(a: &SubagentInfo, now: chrono::DateTime<chrono::Utc>) -
     Some((end - start.with_timezone(&chrono::Utc)).num_seconds())
 }
 
-/// Collapsible panel listing background subagents, drawn in place of "Thinking…".
-fn draw_subagents_panel(ui: &mut Ui, agents: &[SubagentInfo], time_secs: f64) {
-    let running = agents
+fn activity_total_elapsed_secs(
+    agents: &[SubagentInfo],
+    now: chrono::DateTime<chrono::Utc>,
+) -> Option<i64> {
+    let mut min_start: Option<chrono::DateTime<chrono::Utc>> = None;
+    let mut max_end: Option<chrono::DateTime<chrono::Utc>> = None;
+    for a in agents {
+        let Ok(start_raw) = chrono::DateTime::parse_from_rfc3339(&a.started_at) else {
+            continue;
+        };
+        let start = start_raw.with_timezone(&chrono::Utc);
+        let end = match (a.status, a.ended_at.as_deref()) {
+            (SubagentStatus::Running, _) | (_, None) => now,
+            (_, Some(e)) => chrono::DateTime::parse_from_rfc3339(e)
+                .ok()
+                .map(|dt| dt.with_timezone(&chrono::Utc))
+                .unwrap_or(now),
+        };
+        min_start = Some(min_start.map_or(start, |m| m.min(start)));
+        max_end = Some(max_end.map_or(end, |m| m.max(end)));
+    }
+    Some((max_end? - min_start?).num_seconds())
+}
+
+fn is_subagent_tool_name(name: &str) -> bool {
+    matches!(name, "Agent" | "invoke_subagent")
+}
+
+/// True when `tool` is currently represented by a running entry in the Activity panel.
+fn is_tool_tracked_in_panel(tool: &ToolCallBlock, subagents: &[SubagentInfo]) -> bool {
+    let direct_match = subagents.iter().any(|sub| {
+        sub.status == SubagentStatus::Running
+            && sub.tool_use_id.as_deref() == Some(tool.id.as_str())
+    });
+    if direct_match {
+        return true;
+    }
+    // Heuristic fallback for daemons that do not populate `tool_use_id` on subagent entries.
+    is_subagent_tool_name(&tool.name)
+        && subagents.iter().any(|sub| {
+            sub.status == SubagentStatus::Running && activity_kind(sub) == ActivityKind::Subagent
+        })
+}
+
+/// Show the main-agent `Thinking…` pill only when running with no active main tool
+/// and no running activity in the panel.
+fn should_show_thinking_pill(
+    is_running: bool,
+    messages: &[ChatMessage],
+    subagents: &[SubagentInfo],
+) -> bool {
+    if !is_running {
+        return false;
+    }
+    if subagents
         .iter()
-        .filter(|a| a.status == SubagentStatus::Running)
-        .count();
-    let open_id = ui.make_persistent_id("subagents_panel_open");
-    let open = ui.data_mut(|d| *d.get_temp_mut_or(open_id, true));
+        .any(|a| a.status == SubagentStatus::Running)
+    {
+        return false;
+    }
+    let main_tool_running = messages.iter().any(|m| {
+        m.tool_calls.as_deref().is_some_and(|tools| {
+            tools
+                .iter()
+                .any(|t| t.parent_tool_use_id.is_none() && t.status == ToolStatus::Running)
+        })
+    });
+    !main_tool_running
+}
+
+fn tool_card_preview(tool: &ToolCallBlock) -> Option<String> {
+    if is_subagent_tool_name(&tool.name)
+        && let Some(desc) = tool
+            .input
+            .get("description")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    {
+        return Some(elide_chars(desc, 56));
+    }
+    summarize_tool_input(&tool.input).or_else(|| {
+        tool.input
+            .get("description")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| elide_chars(s, 56))
+    })
+}
+
+fn elide_chars(text: &str, max_chars: usize) -> String {
+    let flat = text.replace('\n', " ");
+    if flat.chars().count() > max_chars {
+        let cut: String = flat.chars().take(max_chars.saturating_sub(1)).collect();
+        format!("{cut}…")
+    } else {
+        flat
+    }
+}
+
+/// Unified collapsible Activity panel above the composer for subagents, delegated workers,
+/// and background tasks. Returns a delegation id if Cancel is clicked on a running worker.
+fn draw_subagents_panel(
+    ui: &mut Ui,
+    agents: &[SubagentInfo],
+    expanded: &mut bool,
+    expanded_ids: &mut std::collections::HashSet<String>,
+    cancel_pending: Option<&str>,
+    cancel_error: Option<&(String, String)>,
+    time_secs: f64,
+) -> Option<String> {
+    let primary_active = agents.iter().find(|a| a.status == SubagentStatus::Running);
+    let has_running = primary_active.is_some();
+    let has_error = agents.iter().any(|a| a.status == SubagentStatus::Error);
     let now = chrono::Utc::now();
-    // Elapsed times are shown in whole seconds: refresh once a second while any agent runs.
-    ui.ctx()
-        .request_repaint_after(std::time::Duration::from_secs(1));
-    let font = egui::FontId::proportional(12.0);
+    if has_running {
+        // Elapsed times are shown in whole seconds: refresh once a second while any item runs.
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_secs(1));
+    }
+    let panel_id = ui.make_persistent_id("activity_panel");
+    let mut cancel_clicked = None;
 
     egui::Frame::new()
         .fill(theme::BG_SUBTLE)
+        .stroke(Stroke::new(1.0_f32, theme::BORDER))
         .corner_radius(CornerRadius::same(theme::RADIUS_LG))
         .inner_margin(Margin::symmetric(12, 7))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             let header = ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 8.0;
-                icons::draw_icon(ui, 13.0, theme::ACCENT, |p, r, c| {
-                    icons::paint_spinner_arc(p, r, c, time_secs)
-                });
-                ui.add(
-                    egui::Label::new(
-                        RichText::new(subagents_label(running))
-                            .size(12.5)
-                            .color(theme::TEXT_MUTED),
-                    )
-                    .truncate(),
-                );
-                ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 7.0;
+                if *expanded {
+                    // Expanded header is strictly STATIC: zero spinner here.
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(activity_expanded_header(agents))
+                                .size(12.2)
+                                .strong()
+                                .color(theme::TEXT_BODY),
+                        )
+                        .truncate(),
+                    );
+                } else {
+                    if has_running {
+                        icons::draw_icon(ui, 13.0, theme::ACCENT, |p, r, c| {
+                            icons::paint_spinner_arc(p, r, c, time_secs)
+                        });
+                    } else if has_error {
+                        icons::draw_icon(ui, 12.0, theme::RED, icons::paint_close);
+                    } else {
+                        icons::draw_icon(ui, 12.0, theme::EMERALD_SOFT, icons::paint_check);
+                    }
+                    let summary = activity_grouped_summary(agents, has_running);
+                    ui.add(
+                        egui::Label::new(RichText::new(summary).size(12.2).color(theme::TEXT_BODY))
+                            .truncate(),
+                    );
+                    let elapsed_text = primary_active
+                        .and_then(|a| subagent_elapsed_secs(a, now))
+                        .or_else(|| activity_total_elapsed_secs(agents, now))
+                        .map(format_elapsed);
+                    if let Some(active) = primary_active {
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(format!("· {}", elide_chars(&active.name, 40)))
+                                    .size(12.0)
+                                    .color(theme::TEXT_DIM),
+                            )
+                            .truncate(),
+                        );
+                    } else if let Some(ref elapsed) = elapsed_text {
+                        ui.label(
+                            RichText::new(format!("· {elapsed}"))
+                                .size(11.5)
+                                .color(theme::TEXT_DIM),
+                        );
+                    }
+                    if primary_active.is_some()
+                        && let Some(elapsed) = elapsed_text
+                    {
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            icons::draw_icon(ui, 12.0, theme::TEXT_DIM, icons::paint_chevron_down);
+                            ui.label(
+                                RichText::new(elapsed)
+                                    .monospace()
+                                    .size(11.2)
+                                    .color(theme::TEXT_DIM),
+                            );
+                        });
+                        return;
+                    }
+                }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     icons::draw_icon(ui, 12.0, theme::TEXT_DIM, |p, r, c| {
-                        if open {
+                        if *expanded {
                             icons::paint_chevron_up(p, r, c)
                         } else {
                             icons::paint_chevron_down(p, r, c)
@@ -1459,121 +1741,312 @@ fn draw_subagents_panel(ui: &mut Ui, agents: &[SubagentInfo], time_secs: f64) {
                     });
                 });
             });
-            let header_resp =
-                ui.interact(header.response.rect, open_id.with("header"), Sense::click());
+            let header_resp = ui.interact(
+                header.response.rect,
+                panel_id.with("header"),
+                Sense::click(),
+            );
             if header_resp.hovered() {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
             }
             if header_resp.clicked() {
-                ui.data_mut(|d| d.insert_temp(open_id, !open));
+                *expanded = !*expanded;
             }
-            if !open {
+            if !*expanded {
                 return;
             }
-            ui.add_space(4.0);
+
+            ui.add_space(5.0);
             for a in agents {
-                let row_h = 18.0;
-                let (rect, resp) =
-                    ui.allocate_exact_size(vec2(ui.available_width(), row_h), Sense::hover());
-                let p = ui.painter_at(rect);
-                let icon_rect = egui::Rect::from_center_size(
-                    pos2(rect.left() + 13.0, rect.center().y),
-                    Vec2::splat(12.0),
-                );
-                match a.status {
-                    SubagentStatus::Running => {
-                        icons::paint_spinner_arc(&p, icon_rect, theme::ACCENT, time_secs)
-                    }
-                    SubagentStatus::Done => icons::paint_check(&p, icon_rect, theme::EMERALD_SOFT),
-                    SubagentStatus::Error => icons::paint_close(&p, icon_rect, theme::RED),
-                }
+                let row_expanded = expanded_ids.contains(&a.id);
+                let is_delegation = activity_kind(a) == ActivityKind::Delegation;
+                let badge = activity_kind_badge(a);
+                let status_text = activity_status_text(a);
                 let time_text = subagent_elapsed_secs(a, now)
                     .map(format_elapsed)
                     .unwrap_or_default();
-                let time_galley = p.layout_no_wrap(time_text, font.clone(), theme::TEXT_DIM);
-                let time_w = time_galley.size().x;
-                p.galley(
-                    pos2(
-                        rect.right() - time_w,
-                        rect.center().y - time_galley.size().y * 0.5,
-                    ),
-                    time_galley,
-                    theme::TEXT_DIM,
-                );
-                let activity = match a.status {
-                    SubagentStatus::Error => Some("failed".to_string()),
-                    SubagentStatus::Done => Some("finished".to_string()),
-                    SubagentStatus::Running => a.activity.clone().filter(|s| !s.is_empty()),
-                };
-                let left = rect.left() + 26.0;
-                let avail = (rect.right() - time_w - 10.0 - left).max(0.0);
-                // Name gets up to 55% of the room, activity the rest.
-                let name_galley = p.layout_no_wrap(a.name.clone(), font.clone(), theme::TEXT_BODY);
-                let name_w = name_galley.size().x.min(avail * 0.55);
-                let name_rect =
-                    egui::Rect::from_min_size(pos2(left, rect.top()), vec2(name_w, row_h));
-                let ty = rect.center().y - name_galley.size().y * 0.5;
-                let truncated_name = elide_to_width(&p, &a.name, &font, name_w, theme::TEXT_BODY);
-                p.with_clip_rect(name_rect).galley(
-                    pos2(left, ty),
-                    truncated_name,
-                    theme::TEXT_BODY,
-                );
-                let mut activity_shown = String::new();
-                if let Some(act) = activity {
-                    let act_left = left + name_w + 12.0;
-                    let act_w = (rect.right() - time_w - 10.0 - act_left).max(0.0);
-                    if act_w > 12.0 {
-                        let color = if a.status == SubagentStatus::Error {
-                            theme::RED
-                        } else {
-                            theme::TEXT_MUTED
-                        };
-                        let g = elide_to_width(&p, &act, &font, act_w, color);
-                        p.with_clip_rect(egui::Rect::from_min_size(
-                            pos2(act_left, rect.top()),
-                            vec2(act_w, row_h),
-                        ))
-                        .galley(pos2(act_left, ty), g, color);
-                    }
-                    activity_shown = act;
+
+                let row_resp = ui
+                    .horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 7.0;
+                        ui.set_width(ui.available_width());
+                        match a.status {
+                            SubagentStatus::Running => {
+                                icons::draw_icon(ui, 12.0, theme::ACCENT, |p, r, c| {
+                                    icons::paint_spinner_arc(p, r, c, time_secs)
+                                });
+                            }
+                            SubagentStatus::Done => {
+                                icons::draw_icon(ui, 12.0, theme::EMERALD_SOFT, icons::paint_check);
+                            }
+                            SubagentStatus::Error => {
+                                icons::draw_icon(ui, 12.0, theme::RED, icons::paint_close);
+                            }
+                        }
+                        egui::Frame::new()
+                            .fill(theme::BG_ELEVATED)
+                            .stroke(Stroke::new(1.0_f32, theme::BORDER))
+                            .corner_radius(CornerRadius::same(theme::RADIUS_PILL))
+                            .inner_margin(Margin::symmetric(6, 1))
+                            .show(ui, |ui| {
+                                ui.label(RichText::new(badge).size(10.0).color(theme::TEXT_MUTED));
+                            });
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(&a.name).size(12.0).color(theme::TEXT_BODY),
+                            )
+                            .truncate(),
+                        );
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if !time_text.is_empty() {
+                                ui.label(
+                                    RichText::new(time_text)
+                                        .monospace()
+                                        .size(11.0)
+                                        .color(theme::TEXT_DIM),
+                                );
+                            }
+                            if let Some(count) = a.tool_count.filter(|&c| c > 0) {
+                                egui::Frame::new()
+                                    .fill(theme::BG_ELEVATED)
+                                    .corner_radius(CornerRadius::same(theme::RADIUS_PILL))
+                                    .inner_margin(Margin::symmetric(6, 1))
+                                    .show(ui, |ui| {
+                                        ui.label(
+                                            RichText::new(format!(
+                                                "{count} {}",
+                                                if count == 1 { "tool" } else { "tools" }
+                                            ))
+                                            .size(10.0)
+                                            .color(theme::TEXT_DIM),
+                                        );
+                                    });
+                            }
+                            let act_color = if a.status == SubagentStatus::Error {
+                                theme::RED
+                            } else {
+                                theme::TEXT_DIM
+                            };
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(&status_text).size(11.2).color(act_color),
+                                )
+                                .truncate(),
+                            );
+                        });
+                    })
+                    .response;
+                let row_click =
+                    ui.interact(row_resp.rect, panel_id.with(("row", &a.id)), Sense::click());
+                if row_click.hovered() {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                 }
-                let tip = if activity_shown.is_empty() {
-                    a.name.clone()
-                } else {
-                    format!("{}\n{}", a.name, activity_shown)
-                };
-                resp.on_hover_text(tip);
+                if row_click.clicked() {
+                    if row_expanded {
+                        expanded_ids.remove(&a.id);
+                    } else {
+                        expanded_ids.insert(a.id.clone());
+                    }
+                }
+                row_click.on_hover_text(format!("{}\n{}", a.name, status_text));
+
+                if row_expanded {
+                    ui.add_space(3.0);
+                    ui.horizontal(|ui| {
+                        ui.add_space(20.0);
+                        egui::Frame::new()
+                            .fill(theme::BG_CODE)
+                            .stroke(Stroke::new(1.0_f32, theme::BORDER))
+                            .corner_radius(CornerRadius::same(theme::RADIUS_MD))
+                            .inner_margin(Margin::symmetric(10, 6))
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                let mut has_details = false;
+                                if is_delegation {
+                                    if let Some(branch) =
+                                        a.branch.as_deref().filter(|s| !s.trim().is_empty())
+                                    {
+                                        has_details = true;
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(format!("branch: {branch}"))
+                                                    .monospace()
+                                                    .size(10.8)
+                                                    .color(theme::TEXT_DIM),
+                                            )
+                                            .truncate(),
+                                        );
+                                    }
+                                    if !a.changed_files.is_empty() {
+                                        has_details = true;
+                                        ui.label(
+                                            RichText::new(format!(
+                                                "Changed files ({})",
+                                                a.changed_files.len()
+                                            ))
+                                            .size(10.0)
+                                            .color(theme::TEXT_DIM),
+                                        );
+                                        for file in &a.changed_files {
+                                            ui.add(
+                                                egui::Label::new(
+                                                    RichText::new(file)
+                                                        .monospace()
+                                                        .size(10.5)
+                                                        .color(theme::TEXT_MUTED),
+                                                )
+                                                .truncate(),
+                                            );
+                                        }
+                                    }
+                                    if let Some(summary) =
+                                        a.summary.as_deref().filter(|s| !s.trim().is_empty())
+                                    {
+                                        has_details = true;
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(summary)
+                                                    .size(11.2)
+                                                    .color(theme::TEXT_BODY),
+                                            )
+                                            .wrap(),
+                                        );
+                                    }
+                                    if let Some(err) =
+                                        a.error.as_deref().filter(|s| !s.trim().is_empty())
+                                    {
+                                        has_details = true;
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(err).size(11.2).color(theme::RED),
+                                            )
+                                            .wrap(),
+                                        );
+                                    }
+                                    if let Some(err) = cancel_error
+                                        .filter(|(id, _)| id == &a.id)
+                                        .map(|(_, msg)| msg.as_str())
+                                        .filter(|s| !s.trim().is_empty())
+                                    {
+                                        has_details = true;
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(format!("Cancel failed: {err}"))
+                                                    .size(11.2)
+                                                    .color(theme::RED),
+                                            )
+                                            .wrap(),
+                                        );
+                                    }
+                                    if a.status == SubagentStatus::Running {
+                                        has_details = true;
+                                        let is_pending = cancel_pending == Some(a.id.as_str());
+                                        ui.with_layout(
+                                            Layout::right_to_left(Align::Center),
+                                            |ui| {
+                                                let btn = ui.add_enabled(
+                                                    !is_pending,
+                                                    egui::Button::new(
+                                                        RichText::new("Cancel")
+                                                            .size(11.0)
+                                                            .color(theme::TEXT_PRIMARY),
+                                                    )
+                                                    .fill(theme::BG_ELEVATED)
+                                                    .stroke(Stroke::new(1.0_f32, theme::BORDER))
+                                                    .corner_radius(CornerRadius::same(
+                                                        theme::RADIUS_PILL,
+                                                    )),
+                                                );
+                                                if btn.hovered() && !is_pending {
+                                                    ui.ctx().set_cursor_icon(
+                                                        egui::CursorIcon::PointingHand,
+                                                    );
+                                                }
+                                                if btn.clicked() {
+                                                    cancel_clicked = Some(a.id.clone());
+                                                }
+                                            },
+                                        );
+                                    }
+                                } else if let Some(err) =
+                                    a.error.as_deref().filter(|s| !s.trim().is_empty())
+                                {
+                                    has_details = true;
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(err).size(11.2).color(theme::RED),
+                                        )
+                                        .wrap(),
+                                    );
+                                } else if let Some(summary) =
+                                    a.summary.as_deref().filter(|s| !s.trim().is_empty())
+                                {
+                                    has_details = true;
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(summary)
+                                                .size(11.2)
+                                                .color(theme::TEXT_BODY),
+                                        )
+                                        .wrap(),
+                                    );
+                                }
+
+                                if !a.recent_tools.is_empty() {
+                                    has_details = true;
+                                    ui.label(
+                                        RichText::new("Recent tools")
+                                            .size(10.0)
+                                            .color(theme::TEXT_DIM),
+                                    );
+                                    for tool in &a.recent_tools {
+                                        let dot_color = match tool.status {
+                                            SubagentStatus::Running => theme::TEXT_DIM,
+                                            SubagentStatus::Done => theme::EMERALD_SOFT,
+                                            SubagentStatus::Error => theme::RED,
+                                        };
+                                        ui.horizontal(|ui| {
+                                            ui.spacing_mut().item_spacing.x = 6.0;
+                                            icons::draw_icon(ui, 6.0, dot_color, icons::paint_dot);
+                                            ui.label(
+                                                RichText::new(&tool.name)
+                                                    .monospace()
+                                                    .size(10.8)
+                                                    .color(theme::TEXT_BODY),
+                                            );
+                                            if let Some(s) = tool
+                                                .summary
+                                                .as_deref()
+                                                .filter(|s| !s.trim().is_empty())
+                                            {
+                                                ui.add(
+                                                    egui::Label::new(
+                                                        RichText::new(s)
+                                                            .monospace()
+                                                            .size(10.5)
+                                                            .color(theme::TEXT_DIM),
+                                                    )
+                                                    .truncate(),
+                                                );
+                                            }
+                                        });
+                                    }
+                                }
+
+                                if !has_details {
+                                    ui.label(
+                                        RichText::new("No additional details")
+                                            .size(11.0)
+                                            .color(theme::TEXT_DIM),
+                                    );
+                                }
+                            });
+                    });
+                    ui.add_space(3.0);
+                }
             }
         });
-}
-
-/// Lay out `text` on one line, ending with an ellipsis if it is wider than `max_w`.
-fn elide_to_width(
-    p: &egui::Painter,
-    text: &str,
-    font: &egui::FontId,
-    max_w: f32,
-    color: Color32,
-) -> std::sync::Arc<egui::Galley> {
-    let flat = text.replace('\n', " ");
-    let full = p.layout_no_wrap(flat.clone(), font.clone(), color);
-    if full.size().x <= max_w {
-        return full;
-    }
-    let chars: Vec<char> = flat.chars().collect();
-    let (mut lo, mut hi) = (0usize, chars.len());
-    while lo < hi {
-        let mid = (lo + hi).div_ceil(2);
-        let cand: String = chars[..mid].iter().collect::<String>() + "…";
-        if p.layout_no_wrap(cand, font.clone(), color).size().x <= max_w {
-            lo = mid;
-        } else {
-            hi = mid - 1;
-        }
-    }
-    let cand: String = chars[..lo].iter().collect::<String>() + "…";
-    p.layout_no_wrap(cand, font.clone(), color)
+    cancel_clicked
 }
 
 /// Compact "5m ago" style age of an RFC 3339 timestamp.
@@ -2077,6 +2550,21 @@ fn draw_chat_messages(app: &mut TillrApp, ui: &mut Ui) {
     let side_pad = ((avail_w - col_w) * 0.5).max(0.0);
 
     let scroll_out = scroll.show(ui, |ui| {
+        let mut child_tools_by_parent: std::collections::HashMap<String, Vec<(usize, usize)>> =
+            std::collections::HashMap::new();
+        for (m_idx, msg) in app.messages.iter().enumerate() {
+            if let Some(ref tools) = msg.tool_calls {
+                for (t_idx, tool) in tools.iter().enumerate() {
+                    if let Some(ref parent_id) = tool.parent_tool_use_id {
+                        child_tools_by_parent
+                            .entry(parent_id.clone())
+                            .or_default()
+                            .push((m_idx, t_idx));
+                    }
+                }
+            }
+        }
+        let empty_children: [(usize, usize); 0] = [];
 
         // Center the reading column with strict width bounds so lines wrap cleanly
         ui.horizontal(|ui| {
@@ -2518,15 +3006,27 @@ fn draw_chat_messages(app: &mut TillrApp, ui: &mut Ui) {
                                                 if let Some(tools) = msg.tool_calls.as_ref()
                                                     && let Some(tool) =
                                                         tools.iter().find(|t| t.id == *tool_id)
+                                                    && tool.parent_tool_use_id.is_none()
                                                     && rendered_tools.insert(tool.id.as_str())
                                                     && !is_delegate_tool_covered(
                                                         tool,
                                                         &app.delegations,
                                                     )
                                                 {
+                                                    let children = child_tools_by_parent
+                                                        .get(&tool.id)
+                                                        .map(Vec::as_slice)
+                                                        .unwrap_or(&empty_children);
+                                                    let tracked = is_tool_tracked_in_panel(
+                                                        tool,
+                                                        &app.subagents,
+                                                    );
                                                     draw_tool_call_card(
                                                         ui,
                                                         tool,
+                                                        &app.messages,
+                                                        children,
+                                                        tracked,
                                                         app.show_all_details,
                                                         &mut app.expanded_tools,
                                                         time_secs,
@@ -2537,15 +3037,27 @@ fn draw_chat_messages(app: &mut TillrApp, ui: &mut Ui) {
                                     }
                                     if let Some(ref tools) = msg.tool_calls {
                                         for tool in tools {
-                                            if !rendered_tools.contains(tool.id.as_str())
+                                            if tool.parent_tool_use_id.is_none()
+                                                && !rendered_tools.contains(tool.id.as_str())
                                                 && !is_delegate_tool_covered(
                                                     tool,
                                                     &app.delegations,
                                                 )
                                             {
+                                                let children = child_tools_by_parent
+                                                    .get(&tool.id)
+                                                    .map(Vec::as_slice)
+                                                    .unwrap_or(&empty_children);
+                                                let tracked = is_tool_tracked_in_panel(
+                                                    tool,
+                                                    &app.subagents,
+                                                );
                                                 draw_tool_call_card(
                                                     ui,
                                                     tool,
+                                                    &app.messages,
+                                                    children,
+                                                    tracked,
                                                     app.show_all_details,
                                                     &mut app.expanded_tools,
                                                     time_secs,
@@ -2556,12 +3068,23 @@ fn draw_chat_messages(app: &mut TillrApp, ui: &mut Ui) {
                                 } else {
                                     if let Some(ref tools) = msg.tool_calls {
                                         for tool in tools {
-                                            if is_delegate_tool_covered(tool, &app.delegations) {
+                                            if tool.parent_tool_use_id.is_some()
+                                                || is_delegate_tool_covered(tool, &app.delegations)
+                                            {
                                                 continue;
                                             }
+                                            let children = child_tools_by_parent
+                                                .get(&tool.id)
+                                                .map(Vec::as_slice)
+                                                .unwrap_or(&empty_children);
+                                            let tracked =
+                                                is_tool_tracked_in_panel(tool, &app.subagents);
                                             draw_tool_call_card(
                                                 ui,
                                                 tool,
+                                                &app.messages,
+                                                children,
+                                                tracked,
                                                 app.show_all_details,
                                                 &mut app.expanded_tools,
                                                 time_secs,
@@ -2726,7 +3249,6 @@ fn draw_chat_messages(app: &mut TillrApp, ui: &mut Ui) {
                         if let Some(id) = draw_delegation_card(
                             ui,
                             entry,
-                            time_secs,
                             cancel_pending,
                             cancel_error,
                         ) {
@@ -2736,13 +3258,7 @@ fn draw_chat_messages(app: &mut TillrApp, ui: &mut Ui) {
                     }
                 }
 
-                let running_subagents = app
-                    .subagents
-                    .iter()
-                    .any(|a| a.status == SubagentStatus::Running);
-                if running_subagents {
-                    draw_subagents_panel(ui, &app.subagents, time_secs);
-                } else if is_running {
+                if should_show_thinking_pill(is_running, &app.messages, &app.subagents) {
                     egui::Frame::new()
                         .fill(theme::BG_SUBTLE)
                         .corner_radius(CornerRadius::same(theme::RADIUS_LG))
@@ -3372,7 +3888,6 @@ fn draw_question_card(
 fn draw_delegation_card(
     ui: &mut Ui,
     entry: &DelegationEntry,
-    time_secs: f64,
     cancel_pending: bool,
     cancel_error: Option<&str>,
 ) -> Option<String> {
@@ -3415,9 +3930,7 @@ fn draw_delegation_card(
                     );
                     match entry.phase {
                         DelegationPhase::Running => {
-                            icons::draw_icon(ui, 12.0, status_color, |p, r, c| {
-                                icons::paint_spinner_arc(p, r, c, time_secs)
-                            });
+                            icons::draw_icon(ui, 7.0, theme::AMBER, icons::paint_dot);
                         }
                         DelegationPhase::Done => {
                             icons::draw_icon(ui, 12.0, status_color, icons::paint_check);
@@ -3529,9 +4042,13 @@ fn draw_delegation_card(
     cancel_clicked
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw_tool_call_card(
     ui: &mut Ui,
     tool: &ToolCallBlock,
+    messages: &[ChatMessage],
+    child_tools: &[(usize, usize)],
+    tracked_in_panel: bool,
     show_all_details: bool,
     expanded_tools: &mut std::collections::HashSet<String>,
     time_secs: f64,
@@ -3542,7 +4059,7 @@ fn draw_tool_call_card(
         ToolStatus::Done => theme::EMERALD,
         ToolStatus::Error => theme::RED,
     };
-    let preview = summarize_tool_input(&tool.input);
+    let preview = tool_card_preview(tool);
 
     let card_resp = egui::Frame::new()
         .fill(theme::BG_SUBTLE)
@@ -3563,6 +4080,10 @@ fn draw_tool_call_card(
                         icons::draw_icon(ui, 12.0, theme::TEXT_DIM, icons::paint_chevron_right);
                     }
                     match tool.status {
+                        ToolStatus::Running if tracked_in_panel => {
+                            // Single-spinner rule: activity panel owns the spinner while tracked.
+                            icons::draw_icon(ui, 7.0, status_color, icons::paint_dot);
+                        }
                         ToolStatus::Running => {
                             icons::draw_icon(ui, 12.0, status_color, |p, r, c| {
                                 icons::paint_spinner_arc(p, r, c, time_secs)
@@ -3581,6 +4102,17 @@ fn draw_tool_call_card(
                             .size(12.0)
                             .color(theme::TEXT_BODY),
                     );
+                    if tool.status == ToolStatus::Running && tracked_in_panel {
+                        egui::Frame::new()
+                            .fill(theme::BG_ELEVATED)
+                            .corner_radius(CornerRadius::same(theme::RADIUS_PILL))
+                            .inner_margin(Margin::symmetric(6, 1))
+                            .show(ui, |ui| {
+                                ui.label(
+                                    RichText::new("active").size(10.0).color(theme::AMBER_SOFT),
+                                );
+                            });
+                    }
                     if let Some(ref hint) = preview {
                         ui.add(
                             egui::Label::new(
@@ -3591,6 +4123,25 @@ fn draw_tool_call_card(
                             )
                             .truncate(),
                         );
+                    }
+                    if !child_tools.is_empty() {
+                        let count = child_tools.len();
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            egui::Frame::new()
+                                .fill(theme::BG_ELEVATED)
+                                .corner_radius(CornerRadius::same(theme::RADIUS_PILL))
+                                .inner_margin(Margin::symmetric(6, 1))
+                                .show(ui, |ui| {
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "{count} {}",
+                                            if count == 1 { "tool" } else { "tools" }
+                                        ))
+                                        .size(10.0)
+                                        .color(theme::TEXT_DIM),
+                                    );
+                                });
+                        });
                     }
                 })
                 .response
@@ -3604,6 +4155,61 @@ fn draw_tool_call_card(
                 } else {
                     expanded_tools.insert(tool.id.clone());
                 }
+            }
+            if open && !child_tools.is_empty() {
+                ui.add_space(6.0);
+                egui::Frame::new()
+                    .fill(theme::BG_CODE)
+                    .corner_radius(CornerRadius::same(theme::RADIUS_CARD))
+                    .inner_margin(Margin::symmetric(10, 7))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        for &(m_idx, t_idx) in child_tools {
+                            let Some(child) = messages
+                                .get(m_idx)
+                                .and_then(|m| m.tool_calls.as_deref())
+                                .and_then(|tools| tools.get(t_idx))
+                            else {
+                                continue;
+                            };
+                            let child_color = match child.status {
+                                ToolStatus::Running => theme::TEXT_DIM,
+                                ToolStatus::Done => theme::EMERALD_SOFT,
+                                ToolStatus::Error => theme::RED,
+                            };
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 6.0;
+                                match child.status {
+                                    ToolStatus::Running => {
+                                        icons::draw_icon(ui, 6.0, child_color, icons::paint_dot);
+                                    }
+                                    ToolStatus::Done => {
+                                        icons::draw_icon(ui, 10.0, child_color, icons::paint_check);
+                                    }
+                                    ToolStatus::Error => {
+                                        icons::draw_icon(ui, 10.0, child_color, icons::paint_close);
+                                    }
+                                }
+                                ui.label(
+                                    RichText::new(&child.name)
+                                        .monospace()
+                                        .size(11.0)
+                                        .color(theme::TEXT_BODY),
+                                );
+                                if let Some(hint) = tool_card_preview(child) {
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(hint)
+                                                .monospace()
+                                                .size(10.8)
+                                                .color(theme::TEXT_DIM),
+                                        )
+                                        .truncate(),
+                                    );
+                                }
+                            });
+                        }
+                    });
             }
             if open
                 && let Some(ref out) = tool.output
@@ -3853,6 +4459,24 @@ fn draw_composer(app: &mut TillrApp, ui: &mut Ui) {
                 ui.add_space(6.0);
                 if resume {
                     app.resume_interrupted();
+                }
+            }
+
+            // Unified Activity panel above the composer (stays visible as a 1-line summary when finished)
+            if !app.subagents.is_empty() {
+                let time_secs = ui.input(|i| i.time);
+                let cancel_id = draw_subagents_panel(
+                    ui,
+                    &app.subagents,
+                    &mut app.activity_panel_expanded,
+                    &mut app.expanded_activity_ids,
+                    app.delegation_cancel_pending.as_deref(),
+                    app.delegation_cancel_error.as_ref(),
+                    time_secs,
+                );
+                ui.add_space(6.0);
+                if let Some(id) = cancel_id {
+                    app.cancel_delegation(&id);
                 }
             }
 
@@ -12992,7 +13616,16 @@ mod tests {
             id: "a".into(),
             name: "n".into(),
             status: SubagentStatus::Running,
+            kind: None,
+            engine: None,
+            tool_use_id: None,
             activity: None,
+            tool_count: None,
+            recent_tools: Vec::new(),
+            branch: None,
+            changed_files: Vec::new(),
+            summary: None,
+            error: None,
             started_at: "2026-01-01T00:00:00Z".into(),
             ended_at: None,
         };
@@ -13002,6 +13635,152 @@ mod tests {
         assert_eq!(super::subagent_elapsed_secs(&a, now), Some(65));
         a.started_at = "garbage".into();
         assert_eq!(super::subagent_elapsed_secs(&a, now), None);
+    }
+
+    #[test]
+    fn activity_grouped_summary_and_header_match_mobile_copy() {
+        use crate::protocol::{ActivityKind, SubagentInfo, SubagentStatus};
+        let mk = |id: &str, kind, engine: Option<&str>, status| SubagentInfo {
+            id: id.into(),
+            name: id.into(),
+            status,
+            kind: Some(kind),
+            engine: engine.map(str::to_string),
+            tool_use_id: None,
+            activity: None,
+            tool_count: None,
+            recent_tools: Vec::new(),
+            branch: None,
+            changed_files: Vec::new(),
+            summary: None,
+            error: None,
+            started_at: "2026-01-01T00:00:00Z".into(),
+            ended_at: None,
+        };
+        let running = vec![
+            mk("s1", ActivityKind::Subagent, None, SubagentStatus::Running),
+            mk(
+                "w1",
+                ActivityKind::Delegation,
+                Some("claude"),
+                SubagentStatus::Running,
+            ),
+            mk("b1", ActivityKind::Background, None, SubagentStatus::Done),
+        ];
+        assert_eq!(
+            super::activity_grouped_summary(&running, true),
+            "1 subagent · 1 worker (claude) · 1 bg"
+        );
+        assert_eq!(
+            super::activity_expanded_header(&running),
+            "Activity · 2 active, 1 done"
+        );
+
+        let finished = vec![
+            mk("s1", ActivityKind::Subagent, None, SubagentStatus::Done),
+            mk("s2", ActivityKind::Subagent, None, SubagentStatus::Done),
+            mk(
+                "w1",
+                ActivityKind::Delegation,
+                Some("codex"),
+                SubagentStatus::Error,
+            ),
+        ];
+        assert_eq!(
+            super::activity_grouped_summary(&finished, false),
+            "2 subagents · 1 worker"
+        );
+        assert_eq!(
+            super::activity_expanded_header(&finished),
+            "Activity · 2 done, 1 failed"
+        );
+    }
+
+    #[test]
+    fn tool_tracking_and_thinking_pill_follow_single_spinner_rule() {
+        use crate::protocol::{
+            ActivityKind, ChatMessage, MessageRole, SubagentInfo, SubagentStatus, ToolCallBlock,
+            ToolStatus,
+        };
+        let agent_tool = ToolCallBlock {
+            id: "tu-1".into(),
+            name: "Agent".into(),
+            input: serde_json::json!({ "description": "Explore code" }),
+            output: None,
+            status: ToolStatus::Running,
+            parent_tool_use_id: None,
+        };
+        let other_tool = ToolCallBlock {
+            id: "tu-2".into(),
+            name: "Read".into(),
+            input: serde_json::json!({ "path": "a.rs" }),
+            output: None,
+            status: ToolStatus::Running,
+            parent_tool_use_id: None,
+        };
+        let sub = SubagentInfo {
+            id: "sa-1".into(),
+            name: "Explore".into(),
+            status: SubagentStatus::Running,
+            kind: Some(ActivityKind::Subagent),
+            engine: None,
+            tool_use_id: Some("tu-1".into()),
+            activity: None,
+            tool_count: None,
+            recent_tools: Vec::new(),
+            branch: None,
+            changed_files: Vec::new(),
+            summary: None,
+            error: None,
+            started_at: "2026-01-01T00:00:00Z".into(),
+            ended_at: None,
+        };
+        assert!(super::is_tool_tracked_in_panel(
+            &agent_tool,
+            std::slice::from_ref(&sub)
+        ));
+        assert!(!super::is_tool_tracked_in_panel(
+            &other_tool,
+            std::slice::from_ref(&sub)
+        ));
+        assert_eq!(
+            super::tool_card_preview(&agent_tool).as_deref(),
+            Some("Explore code")
+        );
+
+        let msgs_idle = vec![ChatMessage {
+            id: "m1".into(),
+            role: MessageRole::Assistant,
+            text: String::new(),
+            images: None,
+            thinking: None,
+            tool_calls: None,
+            parts: None,
+            question_options: None,
+            usage: None,
+            created_at: String::new(),
+        }];
+        assert!(super::should_show_thinking_pill(true, &msgs_idle, &[]));
+        assert!(!super::should_show_thinking_pill(false, &msgs_idle, &[]));
+        assert!(!super::should_show_thinking_pill(true, &msgs_idle, &[sub]));
+
+        let msgs_running_tool = vec![ChatMessage {
+            id: "m2".into(),
+            role: MessageRole::Assistant,
+            text: String::new(),
+            images: None,
+            thinking: None,
+            tool_calls: Some(vec![other_tool]),
+            parts: None,
+            question_options: None,
+            usage: None,
+            created_at: String::new(),
+        }];
+        assert!(!super::should_show_thinking_pill(
+            true,
+            &msgs_running_tool,
+            &[]
+        ));
     }
 
     use super::*;

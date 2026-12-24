@@ -104,7 +104,40 @@ pub enum SubagentStatus {
     Error,
 }
 
-/// A background agent started by the main agent of a session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ActivityKind {
+    #[default]
+    Subagent,
+    Delegation,
+    Background,
+}
+
+impl<'de> Deserialize<'de> for ActivityKind {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let s = String::deserialize(deserializer)?;
+        Ok(match s.to_ascii_lowercase().as_str() {
+            "delegation" => ActivityKind::Delegation,
+            "background" => ActivityKind::Background,
+            _ => ActivityKind::Subagent,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ActivityToolSummary {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub summary: Option<String>,
+    pub status: SubagentStatus,
+}
+
+/// A subagent, delegated worker, or background task associated with a session.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SubagentInfo {
@@ -112,10 +145,42 @@ pub struct SubagentInfo {
     pub name: String,
     pub status: SubagentStatus,
     #[serde(default)]
+    pub kind: Option<ActivityKind>,
+    #[serde(default)]
+    pub engine: Option<String>,
+    #[serde(default)]
+    pub tool_use_id: Option<String>,
+    #[serde(default)]
     pub activity: Option<String>,
+    #[serde(default)]
+    pub tool_count: Option<usize>,
+    #[serde(default)]
+    pub recent_tools: Option<Vec<ActivityToolSummary>>,
+    #[serde(default)]
+    pub branch: Option<String>,
+    #[serde(default)]
+    pub changed_files: Option<Vec<String>>,
+    #[serde(default)]
+    pub summary: Option<String>,
+    #[serde(default)]
+    pub error: Option<String>,
     pub started_at: String,
     #[serde(default)]
     pub ended_at: Option<String>,
+}
+
+impl SubagentInfo {
+    pub fn effective_kind(&self) -> ActivityKind {
+        self.kind.unwrap_or(ActivityKind::Subagent)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DelegationFinishStatus {
+    Done,
+    Failed,
+    Cancelled,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -136,6 +201,8 @@ pub struct ToolCallBlock {
     #[serde(default)]
     pub output: Option<String>,
     pub status: ToolStatus,
+    #[serde(default, rename = "parentToolUseId")]
+    pub parent_tool_use_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -237,6 +304,8 @@ pub enum StreamEventPayload {
         name: String,
         #[serde(default)]
         input: Value,
+        #[serde(default, rename = "parentToolUseId")]
+        parent_tool_use_id: Option<String>,
     },
     #[serde(rename = "tool_result", rename_all = "camelCase")]
     ToolResult {
@@ -244,6 +313,8 @@ pub enum StreamEventPayload {
         output: String,
         #[serde(default)]
         is_error: Option<bool>,
+        #[serde(default, rename = "parentToolUseId")]
+        parent_tool_use_id: Option<String>,
     },
     #[serde(rename = "question_options")]
     QuestionOptions { options: Vec<QuestionOption> },
@@ -290,6 +361,32 @@ pub enum StreamEventPayload {
     /// Full list of subagents, replacing the previous one; empty clears it.
     #[serde(rename = "subagents_updated")]
     SubagentsUpdated { subagents: Vec<SubagentInfo> },
+    #[serde(rename = "delegation_started", rename_all = "camelCase")]
+    DelegationStarted {
+        delegation_id: String,
+        agent: String,
+        task: String,
+        branch: String,
+        worktree_path: String,
+        started_at: String,
+    },
+    #[serde(rename = "delegation_progress", rename_all = "camelCase")]
+    DelegationProgress {
+        delegation_id: String,
+        activity: String,
+    },
+    #[serde(rename = "delegation_finished", rename_all = "camelCase")]
+    DelegationFinished {
+        delegation_id: String,
+        status: DelegationFinishStatus,
+        #[serde(default)]
+        summary: Option<String>,
+        #[serde(default)]
+        error: Option<String>,
+        #[serde(default)]
+        changed_files: Vec<String>,
+        ended_at: String,
+    },
     #[serde(rename = "queue_updated")]
     QueueUpdated {
         #[serde(default)]
@@ -1016,6 +1113,7 @@ mod tests {
                 id,
                 output,
                 is_error,
+                ..
             } => {
                 assert_eq!(id, "call_1");
                 assert_eq!(output, "ok");
@@ -1232,5 +1330,96 @@ mod tests {
         .unwrap();
         assert_eq!((s.enabled, s.port, s.apk_url), (true, 7777, None));
         assert_eq!(s.tailscale_ip.as_deref(), Some("100.1.1.1"));
+    }
+
+    #[test]
+    fn activity_extended_fields_and_unknown_kind_parse() {
+        let s: SubagentInfo = serde_json::from_str(
+            r#"{
+                "id":"d1",
+                "name":"fix auth",
+                "status":"running",
+                "kind":"delegation",
+                "engine":"claude",
+                "toolUseId":"tu-1",
+                "activity":"Editing auth.ts",
+                "toolCount":3,
+                "recentTools":[{"id":"t1","name":"Edit","summary":"auth.ts","status":"done"}],
+                "branch":"feat/auth",
+                "changedFiles":["src/auth.ts"],
+                "summary":"All green",
+                "error":null,
+                "startedAt":"2026-01-01T00:00:00Z"
+            }"#,
+        )
+        .unwrap();
+        assert_eq!(s.effective_kind(), ActivityKind::Delegation);
+        assert_eq!(s.engine.as_deref(), Some("claude"));
+        assert_eq!(s.tool_use_id.as_deref(), Some("tu-1"));
+        assert_eq!(s.tool_count, Some(3));
+        assert_eq!(s.recent_tools.as_ref().unwrap().len(), 1);
+        assert_eq!(s.branch.as_deref(), Some("feat/auth"));
+        assert_eq!(s.changed_files.as_ref().unwrap(), &["src/auth.ts"]);
+        assert_eq!(s.summary.as_deref(), Some("All green"));
+
+        let fallback: ActivityKind = serde_json::from_str(r#""unknown_kind""#).unwrap();
+        assert_eq!(fallback, ActivityKind::Subagent);
+    }
+
+    #[test]
+    fn parent_tool_use_id_and_delegation_events_parse() {
+        let block: ToolCallBlock = serde_json::from_str(
+            r#"{"id":"c1","name":"Read","input":{},"status":"done","parentToolUseId":"p1"}"#,
+        )
+        .unwrap();
+        assert_eq!(block.parent_tool_use_id.as_deref(), Some("p1"));
+
+        let tu: StreamEventPayload = serde_json::from_str(
+            r#"{"type":"tool_use","id":"c1","name":"Read","input":{},"parentToolUseId":"p1"}"#,
+        )
+        .unwrap();
+        assert!(matches!(
+            tu,
+            StreamEventPayload::ToolUse { parent_tool_use_id: Some(ref p), .. } if p == "p1"
+        ));
+
+        let tr: StreamEventPayload = serde_json::from_str(
+            r#"{"type":"tool_result","id":"c1","output":"ok","parentToolUseId":"p1"}"#,
+        )
+        .unwrap();
+        assert!(matches!(
+            tr,
+            StreamEventPayload::ToolResult { parent_tool_use_id: Some(ref p), .. } if p == "p1"
+        ));
+
+        let ds: StreamEventPayload = serde_json::from_str(
+            r#"{"type":"delegation_started","delegationId":"d1","agent":"codex","task":"Add tests","branch":"wt/d1","worktreePath":"/tmp/wt","startedAt":"2026-01-01T00:00:00Z"}"#,
+        )
+        .unwrap();
+        assert!(matches!(
+            ds,
+            StreamEventPayload::DelegationStarted { ref delegation_id, ref agent, .. }
+                if delegation_id == "d1" && agent == "codex"
+        ));
+
+        let dp: StreamEventPayload = serde_json::from_str(
+            r#"{"type":"delegation_progress","delegationId":"d1","activity":"Running cargo test"}"#,
+        )
+        .unwrap();
+        assert!(matches!(
+            dp,
+            StreamEventPayload::DelegationProgress { ref activity, .. }
+                if activity == "Running cargo test"
+        ));
+
+        let df: StreamEventPayload = serde_json::from_str(
+            r#"{"type":"delegation_finished","delegationId":"d1","status":"done","summary":"Passed","changedFiles":["tui/src/lib.rs"],"endedAt":"2026-01-01T00:01:00Z"}"#,
+        )
+        .unwrap();
+        assert!(matches!(
+            df,
+            StreamEventPayload::DelegationFinished { status: DelegationFinishStatus::Done, ref changed_files, .. }
+                if changed_files == &["tui/src/lib.rs"]
+        ));
     }
 }

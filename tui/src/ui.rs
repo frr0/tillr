@@ -1,12 +1,13 @@
 use crate::app::{App, ComposerMode, Focus, Modal};
 use crate::items::{
-    BodyLine, ItemKey, Segment, cut_end, cut_start, has_thinking, is_expanded, segments,
-    shorten_home, summarize_tool_input, tool_body,
+    BodyLine, ItemKey, Segment, collect_child_tools, cut_end, cut_start, has_thinking,
+    is_delegate_tool_name, is_expanded, is_subagent_tool_name, segments, shorten_home,
+    summarize_tool_input_for, tool_body,
 };
 use crate::markdown::render_markdown;
 use crate::protocol::{
-    AgentType, ChatMessage, ClaudePermissionMode, MessageRole, SessionStatus, SubagentInfo,
-    SubagentStatus, ToolCallBlock, ToolStatus,
+    ActivityKind, AgentType, ChatMessage, ClaudePermissionMode, MessageRole, SessionStatus,
+    SubagentInfo, SubagentStatus, ToolCallBlock, ToolStatus,
 };
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Direction, Layout, Position, Rect};
@@ -120,22 +121,34 @@ fn draw_chat_area(frame: &mut Frame, app: &mut App, area: Rect) {
     let spare = area.height.saturating_sub(4 + composer_height) as usize;
     banner.truncate(spare);
     let banner_height = banner.len() as u16;
-    let bar = app.active_session.as_ref().and_then(|s| {
-        subagents_bar_line(
-            &s.subagents,
-            chrono::Utc::now(),
-            app.spinner_tick,
-            area.width as usize,
-        )
-    });
-    let bar_height = u16::from(bar.is_some() && area.height > 4 + composer_height + banner_height);
+    let max_panel = area
+        .height
+        .saturating_sub(4 + composer_height + banner_height)
+        .min(12) as usize;
+    let panel_lines = app
+        .active_session
+        .as_ref()
+        .map(|s| {
+            activity_panel_lines(
+                &s.subagents,
+                app.activity_panel_open,
+                app.activity_selected,
+                &app.activity_expanded_ids,
+                chrono::Utc::now(),
+                app.spinner_tick,
+                area.width as usize,
+                max_panel,
+            )
+        })
+        .unwrap_or_default();
+    let panel_height = panel_lines.len() as u16;
 
     let chunks = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
             Constraint::Min(4),                  // Messages stream
             Constraint::Length(banner_height),   // Queued / interrupted banners
-            Constraint::Length(bar_height),      // Running subagents (hidden when none)
+            Constraint::Length(panel_height),    // Unified activity panel (hidden when empty)
             Constraint::Length(composer_height), // Dynamic 1-line -> auto-growing command input
         ])
         .split(area);
@@ -151,11 +164,9 @@ fn draw_chat_area(frame: &mut Frame, app: &mut App, area: Rect) {
             chunks[1],
         );
     }
-    if bar_height > 0
-        && let Some(line) = bar
-    {
+    if panel_height > 0 {
         frame.render_widget(
-            Paragraph::new(line).style(Style::default().bg(theme::BG_BASE)),
+            Paragraph::new(panel_lines).style(Style::default().bg(theme::BG_BASE)),
             chunks[3],
         );
     }
@@ -228,6 +239,8 @@ struct ChatView<'a> {
     spinner: usize,
     /// Message id -> checkpoint seq of the user turns that can be rewound.
     checkpoints: &'a std::collections::HashMap<String, u64>,
+    /// Active/finished items in the Activity panel, used to suppress duplicate spinners.
+    subagents: &'a [SubagentInfo],
 }
 
 /// Longest input preview shown on a collapsed tool row; keeps the row short.
@@ -240,22 +253,82 @@ fn tool_preview_budget(width: usize, used: usize) -> usize {
     width.saturating_sub(used + 4).min(TOOL_PREVIEW_MAX)
 }
 
-/// Renders one tool-call row (plus its expanded body) for tool `i` of message `msg_id`.
+fn delegate_matches_tool(a: &SubagentInfo, tool: &ToolCallBlock) -> bool {
+    if a.tool_use_id.is_some() {
+        return a.tool_use_id.as_deref() == Some(tool.id.as_str());
+    }
+    let input_agent = tool.input.get("agent").and_then(serde_json::Value::as_str);
+    match (input_agent, a.engine.as_deref()) {
+        (Some(ia), Some(ae)) => ia.eq_ignore_ascii_case(ae),
+        _ => true,
+    }
+}
+
+/// True when a running Activity panel entry already represents this tool call.
+fn is_tool_tracked_in_panel(tool: &ToolCallBlock, subagents: &[SubagentInfo]) -> bool {
+    if tool.status != ToolStatus::Running {
+        return false;
+    }
+    let running: Vec<&SubagentInfo> = subagents
+        .iter()
+        .filter(|a| a.status == SubagentStatus::Running)
+        .collect();
+    if running.is_empty() {
+        return false;
+    }
+    if running
+        .iter()
+        .any(|a| a.tool_use_id.as_deref() == Some(tool.id.as_str()))
+    {
+        return true;
+    }
+    if is_subagent_tool_name(&tool.name)
+        && running
+            .iter()
+            .any(|a| a.effective_kind() == ActivityKind::Subagent && a.tool_use_id.is_none())
+    {
+        return true;
+    }
+    if is_delegate_tool_name(&tool.name)
+        && running.iter().any(|a| {
+            a.effective_kind() == ActivityKind::Delegation && delegate_matches_tool(a, tool)
+        })
+    {
+        return true;
+    }
+    false
+}
+
+struct ToolRow<'a> {
+    msg_id: &'a str,
+    index: usize,
+    tool: &'a ToolCallBlock,
+    children: &'a [&'a ToolCallBlock],
+}
+
+/// Renders one tool-call row (plus its expanded body and nested child tools) for tool `i` of message `msg_id`.
 fn render_tool_item(
     lines: &mut Vec<Line<'static>>,
     selected_line: &mut Option<usize>,
-    msg_id: &str,
-    i: usize,
-    tool: &ToolCallBlock,
+    row: ToolRow<'_>,
     v: &ChatView,
     width: usize,
 ) {
+    let ToolRow {
+        msg_id,
+        index: i,
+        tool,
+        children,
+    } = row;
     let key = ItemKey::tool(msg_id, i);
     let body = tool_body(tool);
-    let collapsible = !body.is_empty();
+    let has_children = !children.is_empty();
+    let collapsible = !body.is_empty() || has_children;
     let expanded = collapsible && is_expanded(v.show_all, v.toggled, &key);
     let selected = collapsible && v.cursor == Some(&key);
+    let tracked = is_tool_tracked_in_panel(tool, v.subagents);
     let (icon, color) = match tool.status {
+        ToolStatus::Running if tracked => ("•", theme::TEXT_MUTED),
         ToolStatus::Running => (spinner_frame(v.spinner), theme::ACCENT),
         ToolStatus::Done => ("✓", theme::EMERALD),
         ToolStatus::Error => ("✗", theme::RED),
@@ -271,14 +344,33 @@ fn render_tool_item(
         ),
     ];
     let used = text_width(&spans) + 2;
-    let budget = tool_preview_budget(width, used);
+    let badge_text = if has_children {
+        if children.len() == 1 {
+            Some("1 tool".to_string())
+        } else {
+            Some(format!("{} tools", children.len()))
+        }
+    } else {
+        None
+    };
+    let badge_len = badge_text
+        .as_ref()
+        .map(|b| b.chars().count() + 2)
+        .unwrap_or(0);
+    let budget = tool_preview_budget(width.saturating_sub(badge_len), used);
     let mut preview_cut = false;
     if budget >= 6
-        && let Some(preview) = summarize_tool_input(&tool.input, budget)
+        && let Some(preview) = summarize_tool_input_for(&tool.name, &tool.input, budget)
     {
         preview_cut = preview.ends_with('…');
         spans.push(Span::styled(
             format!("  {preview}"),
+            Style::default().fg(theme::TEXT_DIM),
+        ));
+    }
+    if let Some(badge) = badge_text {
+        spans.push(Span::styled(
+            format!("  {badge}"),
             Style::default().fg(theme::TEXT_DIM),
         ));
     }
@@ -288,6 +380,32 @@ fn render_tool_item(
     push_item_line(lines, selected_line, spans, selected, width);
     if expanded {
         let max = width.saturating_sub(5).max(10);
+        if has_children {
+            for child in children {
+                let (c_icon, c_color) = match child.status {
+                    ToolStatus::Running => ("•", theme::TEXT_MUTED),
+                    ToolStatus::Done => ("✓", theme::EMERALD),
+                    ToolStatus::Error => ("✗", theme::RED),
+                };
+                let mut cspans = vec![
+                    Span::raw("   "),
+                    Span::styled(format!("{c_icon} "), Style::default().fg(c_color)),
+                    Span::styled(child.name.clone(), Style::default().fg(theme::TEXT_BODY)),
+                ];
+                let c_used = text_width(&cspans) + 2;
+                let c_budget = width.saturating_sub(c_used).min(TOOL_PREVIEW_MAX);
+                if c_budget >= 6
+                    && let Some(preview) =
+                        summarize_tool_input_for(&child.name, &child.input, c_budget)
+                {
+                    cspans.push(Span::styled(
+                        format!("  {preview}"),
+                        Style::default().fg(theme::TEXT_DIM),
+                    ));
+                }
+                lines.push(Line::from(cspans));
+            }
+        }
         for b in body {
             match b {
                 BodyLine::Removed(t) => push_body_gutter(
@@ -403,6 +521,7 @@ fn build_chat_lines(v: &ChatView) -> (Vec<Line<'static>>, Option<usize>) {
     let width = v.width;
     let mut lines: Vec<Line<'static>> = Vec::new();
     let mut selected_line: Option<usize> = None;
+    let child_tools_by_parent = collect_child_tools(v.messages);
     let user_style = Style::default().fg(theme::TEXT_MUTED);
     let marker = || Span::styled(" › ", Style::default().fg(theme::TEXT_DIM));
     let indent = || Span::raw("   ");
@@ -532,12 +651,20 @@ fn build_chat_lines(v: &ChatView) -> (Vec<Line<'static>>, Option<usize>) {
                                 push_block_gap(&mut lines);
                             }
                             prev_tool = true;
+                            let tool = &msg.tool_calls.as_deref().unwrap_or(&[])[i];
+                            let children = child_tools_by_parent
+                                .get(&tool.id)
+                                .map(Vec::as_slice)
+                                .unwrap_or(&[]);
                             render_tool_item(
                                 &mut lines,
                                 &mut selected_line,
-                                &msg.id,
-                                i,
-                                &msg.tool_calls.as_deref().unwrap_or(&[])[i],
+                                ToolRow {
+                                    msg_id: &msg.id,
+                                    index: i,
+                                    tool,
+                                    children,
+                                },
                                 v,
                                 width,
                             );
@@ -605,46 +732,31 @@ fn build_chat_lines(v: &ChatView) -> (Vec<Line<'static>>, Option<usize>) {
     }
 
     if v.running {
-        // Current tool: the last still-running call of the last reply.
-        let current = v
+        // Show Thinking… only when no main-thread tool and no Activity panel entry is running.
+        let has_running_main_tool = v
             .messages
             .last()
             .filter(|m| m.role == MessageRole::Assistant)
             .and_then(|m| m.tool_calls.as_ref())
-            .and_then(|t| t.iter().rev().find(|t| t.status == ToolStatus::Running));
-        push_block_gap(&mut lines);
-        let mut spans = if current.is_some() {
-            vec![Span::styled(
-                format!(" {} running", spinner_frame(v.spinner)),
-                Style::default().fg(theme::ACCENT),
-            )]
-        } else {
-            vec![
+            .is_some_and(|t| {
+                t.iter()
+                    .any(|t| t.status == ToolStatus::Running && t.parent_tool_use_id.is_none())
+            });
+        let has_running_activity = v
+            .subagents
+            .iter()
+            .any(|a| a.status == SubagentStatus::Running);
+        if !has_running_main_tool && !has_running_activity {
+            push_block_gap(&mut lines);
+            lines.push(Line::from(vec![
                 Span::styled(
                     format!(" {}", spinner_frame(v.spinner)),
                     Style::default().fg(theme::ACCENT),
                 ),
                 Span::styled(" Thinking…", Style::default().fg(theme::TEXT_MUTED)),
-            ]
-        };
-        if let Some(tool) = current {
-            spans.push(Span::styled(
-                format!(" · {}", tool.name),
-                Style::default().fg(theme::TEXT_MUTED),
-            ));
-            let used = text_width(&spans) + 2;
-            let budget = width.saturating_sub(used);
-            if budget >= 6
-                && let Some(preview) = summarize_tool_input(&tool.input, budget)
-            {
-                spans.push(Span::styled(
-                    format!("  {preview}"),
-                    Style::default().fg(theme::TEXT_DIM),
-                ));
-            }
+            ]));
+            lines.push(Line::from(""));
         }
-        lines.push(Line::from(spans));
-        lines.push(Line::from(""));
     }
 
     (lines, selected_line)
@@ -729,6 +841,7 @@ fn draw_messages(frame: &mut Frame, app: &mut App, area: Rect) {
     let inner_width = area.width.saturating_sub(2);
     let inner_height = area.height as usize;
 
+    let empty_subs: &[SubagentInfo] = &[];
     let view = ChatView {
         messages: &app.messages,
         width: inner_width as usize,
@@ -742,6 +855,11 @@ fn draw_messages(frame: &mut Frame, app: &mut App, area: Rect) {
         quick_replies: app.quick_replies_available(),
         spinner: app.spinner_tick,
         checkpoints: &app.msg_checkpoint,
+        subagents: app
+            .active_session
+            .as_ref()
+            .map(|s| s.subagents.as_slice())
+            .unwrap_or(empty_subs),
     };
     let (lines, selected_line) = build_chat_lines(&view);
     let reveal = std::mem::take(&mut app.reveal_item_cursor);
@@ -1791,87 +1909,447 @@ fn format_elapsed(secs: i64) -> String {
     }
 }
 
-/// Seconds a subagent has been running (`None` when its start time is unparseable).
-fn subagent_elapsed_secs(a: &SubagentInfo, now: chrono::DateTime<chrono::Utc>) -> Option<i64> {
-    let start = chrono::DateTime::parse_from_rfc3339(&a.started_at).ok()?;
-    Some((now - start.with_timezone(&chrono::Utc)).num_seconds())
+/// Seconds an activity has been running (or total runtime when finished).
+fn activity_elapsed_secs(a: &SubagentInfo, now: chrono::DateTime<chrono::Utc>) -> Option<i64> {
+    let start = chrono::DateTime::parse_from_rfc3339(&a.started_at)
+        .ok()?
+        .with_timezone(&chrono::Utc);
+    let end = if a.status == SubagentStatus::Running {
+        now
+    } else if let Some(ref ended) = a.ended_at {
+        chrono::DateTime::parse_from_rfc3339(ended)
+            .ok()
+            .map(|dt| dt.with_timezone(&chrono::Utc))
+            .unwrap_or(now)
+    } else {
+        now
+    };
+    Some((end - start).num_seconds().max(0))
 }
 
-/// "1 subagent" / "N subagents".
-fn subagents_label(running: usize) -> String {
-    if running == 1 {
-        "1 subagent".to_string()
-    } else {
-        format!("{running} subagents")
+/// Total wall-clock elapsed seconds across all entries.
+fn total_activity_elapsed_secs(
+    agents: &[SubagentInfo],
+    now: chrono::DateTime<chrono::Utc>,
+) -> Option<i64> {
+    let mut min_start: Option<chrono::DateTime<chrono::Utc>> = None;
+    let mut max_end: Option<chrono::DateTime<chrono::Utc>> = None;
+    for a in agents {
+        let Ok(start) = chrono::DateTime::parse_from_rfc3339(&a.started_at) else {
+            continue;
+        };
+        let start = start.with_timezone(&chrono::Utc);
+        let end = if a.status == SubagentStatus::Running {
+            now
+        } else if let Some(ref ended) = a.ended_at {
+            chrono::DateTime::parse_from_rfc3339(ended)
+                .ok()
+                .map(|dt| dt.with_timezone(&chrono::Utc))
+                .unwrap_or(now)
+        } else {
+            now
+        };
+        min_start = Some(min_start.map_or(start, |cur| cur.min(start)));
+        max_end = Some(max_end.map_or(end, |cur| cur.max(end)));
+    }
+    Some((max_end? - min_start?).num_seconds().max(0))
+}
+
+fn activity_badge(a: &SubagentInfo) -> String {
+    match a.effective_kind() {
+        ActivityKind::Subagent => "[subagent]".to_string(),
+        ActivityKind::Delegation => match a.engine.as_deref().filter(|e| !e.is_empty()) {
+            Some(engine) => format!("[worker·{engine}]"),
+            None => "[worker]".to_string(),
+        },
+        ActivityKind::Background => "[bg]".to_string(),
     }
 }
 
-/// One-line bar above the composer: `⠋ 2 subagents · Explore 12s · executor 4s`.
-/// `None` when no subagent is running. Entries that do not fit collapse into `+N`.
-fn subagents_bar_line(
+fn format_grouped_activity_summary(agents: &[SubagentInfo], has_running: bool) -> String {
+    let mut sub_count = 0usize;
+    let mut bg_count = 0usize;
+    let mut workers: Vec<&SubagentInfo> = Vec::new();
+    for a in agents {
+        match a.effective_kind() {
+            ActivityKind::Subagent => sub_count += 1,
+            ActivityKind::Delegation => workers.push(a),
+            ActivityKind::Background => bg_count += 1,
+        }
+    }
+    let mut parts = Vec::new();
+    if sub_count > 0 {
+        parts.push(if sub_count == 1 {
+            "1 subagent".to_string()
+        } else {
+            format!("{sub_count} subagents")
+        });
+    }
+    if !workers.is_empty() {
+        let label = if workers.len() == 1 {
+            "1 worker".to_string()
+        } else {
+            format!("{} workers", workers.len())
+        };
+        if has_running {
+            let mut engines: Vec<&str> = Vec::new();
+            for w in &workers {
+                if let Some(e) = w.engine.as_deref().filter(|e| !e.is_empty())
+                    && !engines.contains(&e)
+                {
+                    engines.push(e);
+                }
+            }
+            if engines.is_empty() {
+                parts.push(label);
+            } else {
+                parts.push(format!("{label} ({})", engines.join(", ")));
+            }
+        } else {
+            parts.push(label);
+        }
+    }
+    if bg_count > 0 {
+        parts.push(format!("{bg_count} bg"));
+    }
+    parts.join(" · ")
+}
+
+fn format_activity_header(agents: &[SubagentInfo]) -> String {
+    let mut active = 0usize;
+    let mut done = 0usize;
+    let mut failed = 0usize;
+    for a in agents {
+        match a.status {
+            SubagentStatus::Running => active += 1,
+            SubagentStatus::Done => done += 1,
+            SubagentStatus::Error => failed += 1,
+        }
+    }
+    let mut counts = Vec::new();
+    if active > 0 {
+        counts.push(format!("{active} active"));
+    }
+    if done > 0 {
+        counts.push(format!("{done} done"));
+    }
+    if failed > 0 {
+        counts.push(format!("{failed} failed"));
+    }
+    format!("Activity · {}", counts.join(", "))
+}
+
+fn activity_status_text(a: &SubagentInfo) -> String {
+    match a.status {
+        SubagentStatus::Running => a.activity.clone().unwrap_or_else(|| "working".to_string()),
+        SubagentStatus::Done => a.summary.clone().unwrap_or_else(|| "finished".to_string()),
+        SubagentStatus::Error => a.error.clone().unwrap_or_else(|| "failed".to_string()),
+    }
+}
+
+/// Renders the unified Activity panel above the composer.
+/// - Empty `agents`: returns no lines.
+/// - Collapsed (`!open`): 1 summary line with 1 spinner if any running (else ✓/✗),
+///   grouped counts, active name/elapsed, and `[p]`.
+/// - Expanded (`open`): STATIC header (zero spinner), rows with spinner only on `Running`
+///   entries, expanded row details for ids in `expanded_ids`, bounded to `max_height`.
+#[allow(clippy::too_many_arguments)]
+fn activity_panel_lines(
     agents: &[SubagentInfo],
+    open: bool,
+    selected: usize,
+    expanded_ids: &HashSet<String>,
     now: chrono::DateTime<chrono::Utc>,
     spinner: usize,
     width: usize,
-) -> Option<Line<'static>> {
-    let running: Vec<&SubagentInfo> = agents
-        .iter()
-        .filter(|a| a.status == SubagentStatus::Running)
-        .collect();
-    if running.is_empty() || width < 4 {
-        return None;
+    max_height: usize,
+) -> Vec<Line<'static>> {
+    if agents.is_empty() || width < 4 || max_height == 0 {
+        return Vec::new();
     }
     let muted = Style::default().fg(theme::TEXT_MUTED);
     let dim = Style::default().fg(theme::TEXT_DIM);
     let body = Style::default().fg(theme::TEXT_BODY);
-    let mut spans = vec![
-        Span::styled(
-            format!(" {}", spinner_frame(spinner)),
-            Style::default().fg(theme::ACCENT),
-        ),
-        Span::styled(format!(" {}", subagents_label(running.len())), muted),
-    ];
-    let mut used = text_width(&spans);
-    let total = running.len();
-    for (i, a) in running.iter().enumerate() {
-        let left = total - i;
-        // Reserve room for a trailing ` · +N` when more entries follow.
-        let reserve = if left > 1 {
-            format!(" · +{}", left - 1).chars().count()
+
+    let running: Vec<&SubagentInfo> = agents
+        .iter()
+        .filter(|a| a.status == SubagentStatus::Running)
+        .collect();
+    let has_running = !running.is_empty();
+    let has_error = agents.iter().any(|a| a.status == SubagentStatus::Error);
+
+    if !open {
+        let (icon, icon_color) = if has_running {
+            (spinner_frame(spinner), theme::ACCENT)
+        } else if has_error {
+            ("✗", theme::RED)
         } else {
-            0
+            ("✓", theme::EMERALD)
         };
-        let elapsed = subagent_elapsed_secs(a, now)
-            .map(|s| format!(" {}", format_elapsed(s)))
-            .unwrap_or_default();
-        let sep = " · ";
-        let fixed = sep.chars().count() + elapsed.chars().count();
-        let avail = width.saturating_sub(used + fixed + reserve);
-        let name_len = a.name.chars().count();
-        if avail < 4.min(name_len) {
-            spans.push(Span::styled(format!(" · +{left}"), dim));
-            return Some(Line::from(spans));
-        }
-        let name = if name_len <= avail {
-            a.name.clone()
-        } else {
-            let mut n: String = a.name.chars().take(avail.saturating_sub(1)).collect();
-            n.push('…');
-            n
-        };
-        spans.push(Span::styled(sep, muted));
-        spans.push(Span::styled(name, body));
-        spans.push(Span::styled(elapsed.clone(), dim));
-        used += fixed + a.name.chars().count().min(avail);
-        if name_len > avail {
-            // Truncated: nothing else fits.
-            if left > 1 {
-                spans.push(Span::styled(format!(" · +{}", left - 1), dim));
+        let hint = "  [p]";
+        let hint_w = hint.chars().count();
+        let show_hint = width > hint_w + 8;
+        let avail_total = if show_hint { width - hint_w } else { width };
+
+        let mut spans = vec![
+            Span::styled(format!(" {icon}"), Style::default().fg(icon_color)),
+            Span::styled(
+                format!(" {}", format_grouped_activity_summary(agents, has_running)),
+                muted,
+            ),
+        ];
+        let mut used = text_width(&spans);
+
+        if let Some(primary) = running.first() {
+            let elapsed = activity_elapsed_secs(primary, now)
+                .map(|s| format!(" {}", format_elapsed(s)))
+                .unwrap_or_default();
+            let sep = " · ";
+            let fixed = sep.chars().count() + elapsed.chars().count();
+            if avail_total > used + fixed + 2 {
+                let name_avail = avail_total - used - fixed;
+                let name = cut_end(&primary.name, name_avail);
+                let name_w = name.chars().count();
+                spans.push(Span::styled(sep, muted));
+                spans.push(Span::styled(name, body));
+                spans.push(Span::styled(elapsed.clone(), dim));
+                used += fixed + name_w;
+            } else if avail_total > used + elapsed.chars().count() && !elapsed.is_empty() {
+                spans.push(Span::styled(elapsed.clone(), dim));
+                used += elapsed.chars().count();
             }
-            return Some(Line::from(spans));
+        } else if let Some(total_secs) = total_activity_elapsed_secs(agents, now) {
+            let elapsed = format!(" · {}", format_elapsed(total_secs));
+            if avail_total >= used + elapsed.chars().count() {
+                spans.push(Span::styled(elapsed.clone(), dim));
+                used += elapsed.chars().count();
+            }
+        }
+
+        if show_hint && width >= used + hint_w {
+            let pad = width.saturating_sub(used + hint_w);
+            if pad > 0 {
+                spans.push(Span::raw(" ".repeat(pad)));
+            }
+            spans.push(Span::styled(hint, dim));
+        }
+
+        return vec![Line::from(spans)];
+    }
+
+    // Expanded view: static header (ZERO braille spinner).
+    let header_left = format!(" {}", format_activity_header(agents));
+    let header_hint = "  [j/k Enter p]";
+    let header_style = Style::default()
+        .fg(theme::TEXT_PRIMARY)
+        .add_modifier(Modifier::BOLD);
+    let mut header_spans = vec![Span::styled(
+        cut_end(&header_left, width.saturating_sub(1)),
+        header_style,
+    )];
+    let h_used = text_width(&header_spans);
+    let h_hint_w = header_hint.chars().count();
+    if width >= h_used + h_hint_w {
+        let pad = width.saturating_sub(h_used + h_hint_w);
+        if pad > 0 {
+            header_spans.push(Span::raw(" ".repeat(pad)));
+        }
+        header_spans.push(Span::styled(header_hint, dim));
+    }
+    let header = Line::from(with_bg(header_spans, theme::BG_SURFACE, width));
+    if max_height == 1 {
+        return vec![header];
+    }
+
+    let sel = selected.min(agents.len() - 1);
+    let mut body_lines: Vec<Line<'static>> = Vec::new();
+    let mut selected_range = (0usize, 0usize);
+
+    for (idx, a) in agents.iter().enumerate() {
+        let is_sel = idx == sel;
+        let row_start = body_lines.len();
+        let marker = if is_sel { "▸ " } else { "  " };
+        let (icon, icon_color) = match a.status {
+            SubagentStatus::Running => (spinner_frame(spinner), theme::ACCENT),
+            SubagentStatus::Done => ("✓", theme::EMERALD),
+            SubagentStatus::Error => ("✗", theme::RED),
+        };
+        let badge = activity_badge(a);
+        let elapsed = activity_elapsed_secs(a, now)
+            .map(format_elapsed)
+            .unwrap_or_default();
+        let tools_badge = match a.tool_count.unwrap_or(0) {
+            0 => String::new(),
+            1 => "1 tool".to_string(),
+            n => format!("{n} tools"),
+        };
+
+        let mut right_parts = Vec::new();
+        if !tools_badge.is_empty() {
+            right_parts.push(tools_badge);
+        }
+        if !elapsed.is_empty() {
+            right_parts.push(elapsed);
+        }
+        let right_text = if right_parts.is_empty() {
+            String::new()
+        } else {
+            format!("  {}", right_parts.join(" · "))
+        };
+        let right_w = right_text.chars().count();
+
+        let mut spans = vec![
+            Span::styled(
+                format!(" {marker}"),
+                Style::default().fg(if is_sel {
+                    theme::ACCENT
+                } else {
+                    theme::TEXT_DIM
+                }),
+            ),
+            Span::styled(format!("{icon} "), Style::default().fg(icon_color)),
+            Span::styled(format!("{badge} "), Style::default().fg(theme::TEXT_DIM)),
+        ];
+        let prefix_w = text_width(&spans);
+        let mid_budget = width.saturating_sub(prefix_w + right_w);
+        let name_budget = mid_budget
+            .min(a.name.chars().count().max(1))
+            .min(mid_budget / 2 + 8);
+        let name_str = cut_end(&a.name, name_budget.max(4).min(mid_budget));
+        let name_w = name_str.chars().count();
+        spans.push(Span::styled(
+            name_str,
+            Style::default()
+                .fg(theme::TEXT_PRIMARY)
+                .add_modifier(if is_sel {
+                    Modifier::BOLD
+                } else {
+                    Modifier::empty()
+                }),
+        ));
+
+        let status_budget = mid_budget.saturating_sub(name_w + 2);
+        if status_budget >= 4 {
+            let st = activity_status_text(a);
+            let st_color = if a.status == SubagentStatus::Error {
+                theme::RED
+            } else {
+                theme::TEXT_MUTED
+            };
+            spans.push(Span::styled(
+                format!("  {}", cut_end(&st, status_budget)),
+                Style::default().fg(st_color),
+            ));
+        }
+
+        let used_mid = text_width(&spans);
+        if !right_text.is_empty() && width >= used_mid + right_w {
+            let pad = width.saturating_sub(used_mid + right_w);
+            if pad > 0 {
+                spans.push(Span::raw(" ".repeat(pad)));
+            }
+            spans.push(Span::styled(right_text, dim));
+        }
+
+        if is_sel {
+            body_lines.push(Line::from(with_bg(spans, theme::BG_ELEVATED, width)));
+        } else {
+            body_lines.push(Line::from(spans));
+        }
+
+        if expanded_ids.contains(&a.id) {
+            let detail_max = width.saturating_sub(7).max(8);
+            if a.effective_kind() == ActivityKind::Delegation {
+                if let Some(ref branch) = a.branch {
+                    body_lines.push(Line::from(Span::styled(
+                        format!(
+                            "     branch: {}",
+                            cut_end(branch, detail_max.saturating_sub(8))
+                        ),
+                        dim,
+                    )));
+                }
+                if let Some(ref files) = a.changed_files
+                    && !files.is_empty()
+                {
+                    let joined = files.join(", ");
+                    body_lines.push(Line::from(Span::styled(
+                        format!(
+                            "     files ({}): {}",
+                            files.len(),
+                            cut_end(&joined, detail_max.saturating_sub(12))
+                        ),
+                        dim,
+                    )));
+                }
+                if let Some(ref summary) = a.summary
+                    && !summary.trim().is_empty()
+                {
+                    body_lines.push(Line::from(Span::styled(
+                        format!(
+                            "     {}",
+                            cut_end(summary.trim().lines().next().unwrap_or(""), detail_max)
+                        ),
+                        muted,
+                    )));
+                }
+                if let Some(ref error) = a.error
+                    && !error.trim().is_empty()
+                {
+                    body_lines.push(Line::from(Span::styled(
+                        format!(
+                            "     {}",
+                            cut_end(error.trim().lines().next().unwrap_or(""), detail_max)
+                        ),
+                        Style::default().fg(theme::RED),
+                    )));
+                }
+            }
+            if let Some(ref recent) = a.recent_tools {
+                for t in recent {
+                    let (t_icon, t_color) = match t.status {
+                        SubagentStatus::Running => ("•", theme::TEXT_MUTED),
+                        SubagentStatus::Done => ("✓", theme::EMERALD),
+                        SubagentStatus::Error => ("✗", theme::RED),
+                    };
+                    let mut tspans = vec![
+                        Span::raw("     "),
+                        Span::styled(format!("{t_icon} "), Style::default().fg(t_color)),
+                        Span::styled(t.name.clone(), body),
+                    ];
+                    let t_used = text_width(&tspans) + 2;
+                    let t_budget = width.saturating_sub(t_used);
+                    if let Some(ref s) = t.summary
+                        && t_budget >= 4
+                    {
+                        tspans.push(Span::styled(format!("  {}", cut_end(s, t_budget)), dim));
+                    }
+                    body_lines.push(Line::from(tspans));
+                }
+            }
+        }
+
+        if is_sel {
+            selected_range = (row_start, body_lines.len());
         }
     }
-    Some(Line::from(spans))
+
+    let body_cap = max_height - 1;
+    let total_body = body_lines.len();
+    let window_start = if total_body <= body_cap {
+        0
+    } else if selected_range.1 > body_cap {
+        selected_range
+            .1
+            .saturating_sub(body_cap)
+            .min(total_body - body_cap)
+    } else {
+        0
+    };
+    let mut out = Vec::with_capacity(max_height);
+    out.push(header);
+    out.extend(body_lines.into_iter().skip(window_start).take(body_cap));
+    out
 }
 
 fn truncate_one_line(s: &str, max: usize) -> String {
@@ -2529,6 +3007,9 @@ fn draw_help_modal(frame: &mut Frame) -> Rect {
         Line::from(
             "   n  New chat · N  New chat in folder · m  Model · c  Chrome · t  Expand/collapse all",
         ),
+        Line::from(
+            "   p (chat) / Alt+a        Toggle Activity panel (j/k move · Enter details · Esc close)",
+        ),
         Line::from("   1..9  Quick replies · s  System/Energy"),
         Line::from("   x / Ctrl+C  Cancel turn · r  Refresh · q / ZZ  Quit"),
     ];
@@ -2711,7 +3192,16 @@ mod tests {
             id: name.into(),
             name: name.into(),
             status,
+            kind: None,
+            engine: None,
+            tool_use_id: None,
             activity: None,
+            tool_count: None,
+            recent_tools: None,
+            branch: None,
+            changed_files: None,
+            summary: None,
+            error: None,
             started_at: start.into(),
             ended_at: None,
         }
@@ -2724,47 +3214,65 @@ mod tests {
     }
 
     #[test]
-    fn subagents_bar_hidden_without_running() {
+    fn activity_panel_hidden_when_empty_and_summarizes_when_done() {
         let none: Vec<SubagentInfo> = vec![];
-        assert!(subagents_bar_line(&none, sub_now(), 0, 80).is_none());
-        let done = vec![sub("a", SubagentStatus::Done, "2026-01-01T00:00:00Z")];
-        assert!(subagents_bar_line(&done, sub_now(), 0, 80).is_none());
+        let empty = HashSet::new();
+        assert!(activity_panel_lines(&none, false, 0, &empty, sub_now(), 0, 80, 12).is_empty());
+
+        let mut finished = sub("a", SubagentStatus::Done, "2026-01-01T00:00:00Z");
+        finished.ended_at = Some("2026-01-01T00:00:09Z".into());
+        let done = vec![finished];
+        let lines = activity_panel_lines(&done, false, 0, &empty, sub_now(), 0, 80, 12);
+        assert_eq!(lines.len(), 1);
+        let text = render_line(lines[0].clone(), 80);
+        assert!(text.contains("✓ 1 subagent · 9s"), "{text:?}");
+        assert!(text.contains("[p]"), "{text:?}");
+        assert!(!SPINNER_FRAMES.iter().any(|f| text.contains(f)));
     }
 
     #[test]
-    fn subagents_bar_lists_only_running_with_elapsed() {
+    fn activity_panel_collapsed_shows_grouped_counts_and_single_spinner() {
+        let mut worker = sub("fix auth", SubagentStatus::Running, "2026-01-01T00:00:08Z");
+        worker.kind = Some(ActivityKind::Delegation);
+        worker.engine = Some("claude".into());
+        let mut bg = sub("build", SubagentStatus::Running, "2026-01-01T00:00:05Z");
+        bg.kind = Some(ActivityKind::Background);
         let list = vec![
             sub("Explore", SubagentStatus::Running, "2026-01-01T00:00:00Z"),
             sub("old", SubagentStatus::Done, "2026-01-01T00:00:00Z"),
-            sub("executor", SubagentStatus::Running, "2026-01-01T00:00:08Z"),
+            worker,
+            bg,
         ];
-        let line = subagents_bar_line(&list, sub_now(), 0, 80).unwrap();
-        assert_eq!(
-            render_line(line, 80).trim_end(),
-            " ⠋ 2 subagents · Explore 12s · executor 4s"
+        let empty = HashSet::new();
+        let lines = activity_panel_lines(&list, false, 0, &empty, sub_now(), 0, 80, 12);
+        assert_eq!(lines.len(), 1);
+        let text = render_line(lines[0].clone(), 80);
+        assert!(
+            text.contains("2 subagents · 1 worker (claude) · 1 bg"),
+            "{text:?}"
         );
-        let one = vec![sub("x", SubagentStatus::Running, "2026-01-01T00:00:00Z")];
-        let line = subagents_bar_line(&one, sub_now(), 1, 80).unwrap();
-        assert!(render_line(line, 80).contains("1 subagent · x 12s"));
+        assert!(text.contains("Explore 12s"), "{text:?}");
+        assert!(text.contains("[p]"), "{text:?}");
+        let spinner_count: usize = SPINNER_FRAMES.iter().map(|f| text.matches(f).count()).sum();
+        assert_eq!(spinner_count, 1, "{text:?}");
     }
 
     #[test]
-    fn subagents_bar_truncates_to_width() {
+    fn activity_panel_truncates_to_width() {
         let list = vec![
-            sub("Explore", SubagentStatus::Running, "2026-01-01T00:00:00Z"),
+            sub(
+                "Explore very long subagent name",
+                SubagentStatus::Running,
+                "2026-01-01T00:00:00Z",
+            ),
             sub("executor", SubagentStatus::Running, "2026-01-01T00:00:08Z"),
         ];
+        let empty = HashSet::new();
         for w in [20u16, 30, 40, 44] {
-            let line = subagents_bar_line(&list, sub_now(), 0, w as usize).unwrap();
-            let text: String = line.spans.iter().map(|s| s.content.as_ref()).collect();
+            let lines = activity_panel_lines(&list, false, 0, &empty, sub_now(), 0, w as usize, 12);
+            let text: String = lines[0].spans.iter().map(|s| s.content.as_ref()).collect();
             assert!(text.chars().count() <= w as usize, "{w}: {text:?}");
         }
-        let line = subagents_bar_line(&list, sub_now(), 0, 40).unwrap();
-        let text: String = line.spans.iter().map(|s| s.content.as_ref()).collect();
-        assert!(text.contains('…'), "{text:?}");
-        let line = subagents_bar_line(&list, sub_now(), 0, 36).unwrap();
-        let text: String = line.spans.iter().map(|s| s.content.as_ref()).collect();
-        assert!(text.ends_with("+1"), "{text:?}");
     }
 
     #[test]
@@ -2788,6 +3296,7 @@ mod tests {
             quick_replies: true,
             spinner: 2,
             checkpoints: &std::collections::HashMap::new(),
+            subagents: &[],
         };
         let rows = render_chat(&view, 78, 6);
         assert!(rows.iter().any(|r| r == " ⠹ Thinking…"), "{rows:#?}");
@@ -3236,6 +3745,7 @@ mod tests {
             input,
             output: output.map(str::to_string),
             status,
+            parent_tool_use_id: None,
         };
         ChatMessage {
             id: "m1".into(),
@@ -3311,6 +3821,7 @@ mod tests {
             quick_replies: true,
             spinner: 0,
             checkpoints: &std::collections::HashMap::new(),
+            subagents: &[],
         };
         let (lines, _) = build_chat_lines(&view);
         let row_text: Vec<String> = lines
@@ -3340,6 +3851,7 @@ mod tests {
             quick_replies: true,
             spinner: 0,
             checkpoints: &std::collections::HashMap::new(),
+            subagents: &[],
         };
         let rows = render_chat(&view, 78, 12);
         // Thinking is collapsed to two dim lines with a trailing hint.
@@ -3374,6 +3886,7 @@ mod tests {
             quick_replies: true,
             spinner: 0,
             checkpoints: &std::collections::HashMap::new(),
+            subagents: &[],
         };
         let (lines, selected) = build_chat_lines(&view);
         assert_eq!(selected, Some(4));
@@ -3402,6 +3915,7 @@ mod tests {
             quick_replies: true,
             spinner: 0,
             checkpoints: &std::collections::HashMap::new(),
+            subagents: &[],
         };
         render_chat(&view, 78, 20)
     }
@@ -3493,13 +4007,15 @@ mod tests {
             quick_replies: true,
             spinner: 2,
             checkpoints: &std::collections::HashMap::new(),
+            subagents: &[],
         };
         let rows = render_chat(&view, 78, 12);
         assert!(
-            rows.iter().any(|r| r == " ⠹ running · Bash  cargo test"),
+            rows.iter().any(|r| r == " ⠹ Bash  cargo test …"),
             "{rows:#?}"
         );
-        assert!(!rows.iter().any(|r| r.contains("Thinking...")));
+        assert!(!rows.iter().any(|r| r.contains("running ·")));
+        assert!(!rows.iter().any(|r| r.contains("Thinking")));
     }
 
     #[test]
@@ -3521,6 +4037,7 @@ mod tests {
             quick_replies: true,
             spinner: 0,
             checkpoints: &std::collections::HashMap::new(),
+            subagents: &[],
         };
         let rows = render_chat(&view, 78, 6);
         assert_eq!(rows[0], " Error: rate limited");
@@ -3543,6 +4060,7 @@ mod tests {
             quick_replies: true,
             spinner: 0,
             checkpoints: &std::collections::HashMap::new(),
+            subagents: &[],
         };
         let (lines, _) = build_chat_lines(&view);
         assert!(
@@ -3580,6 +4098,7 @@ mod tests {
             quick_replies: true,
             spinner: 0,
             checkpoints: &cps,
+            subagents: &[],
         };
         let (lines, _) = build_chat_lines(&view);
         let text: Vec<String> = lines
@@ -3729,6 +4248,7 @@ mod tests {
             quick_replies: true,
             spinner: 0,
             checkpoints: &std::collections::HashMap::new(),
+            subagents: &[],
         };
         let rows = render_chat(&view, 78, 3);
         assert_eq!(rows[0], " › hello there");
@@ -3805,5 +4325,131 @@ mod tests {
         // Selected row is lighter than the popup body.
         assert_eq!(buf[(area.x + 2, area.y + 1)].bg, theme::BG_SURFACE);
         assert_eq!(buf[(area.x + 30, area.y + 2)].bg, theme::BG_POPUP);
+    }
+
+    #[test]
+    fn expanded_activity_panel_has_static_header_single_spinner_per_running_row_and_details() {
+        let mut s1 = sub("Explore", SubagentStatus::Running, "2026-01-01T00:00:00Z");
+        s1.tool_count = Some(2);
+        s1.activity = Some("reading ui.rs".into());
+        s1.recent_tools = Some(vec![crate::protocol::ActivityToolSummary {
+            id: "rt1".into(),
+            name: "Read".into(),
+            summary: Some("tui/src/ui.rs".into()),
+            status: SubagentStatus::Running,
+        }]);
+        let mut d1 = sub("Fix bug", SubagentStatus::Done, "2026-01-01T00:00:00Z");
+        d1.kind = Some(ActivityKind::Delegation);
+        d1.engine = Some("claude".into());
+        d1.branch = Some("feat/fix".into());
+        d1.changed_files = Some(vec!["src/a.rs".into()]);
+        d1.summary = Some("Patched bug".into());
+        d1.ended_at = Some("2026-01-01T00:00:10Z".into());
+
+        let mut expanded = HashSet::new();
+        expanded.insert("Explore".into());
+        expanded.insert("Fix bug".into());
+        let lines = activity_panel_lines(&[s1, d1], true, 0, &expanded, sub_now(), 1, 90, 12);
+        let rendered: Vec<String> = lines
+            .iter()
+            .map(|l| l.spans.iter().map(|s| s.content.as_ref()).collect())
+            .collect();
+
+        // Header must have zero braille spinner.
+        assert!(
+            rendered[0].contains("Activity · 1 active, 1 done"),
+            "{rendered:#?}"
+        );
+        assert!(!SPINNER_FRAMES.iter().any(|f| rendered[0].contains(f)));
+
+        // Exactly 1 spinner total (on the single running row).
+        let joined = rendered.join("\n");
+        let spinner_count: usize = SPINNER_FRAMES
+            .iter()
+            .map(|f| joined.matches(f).count())
+            .sum();
+        assert_eq!(spinner_count, 1, "{rendered:#?}");
+
+        // Details show static dot on running recent_tool and delegation branch/files/summary.
+        assert!(
+            rendered
+                .iter()
+                .any(|r| r.contains("• Read") && r.contains("tui/src/ui.rs"))
+        );
+        assert!(rendered.iter().any(|r| r.contains("[worker·claude]")));
+        assert!(rendered.iter().any(|r| r.contains("branch: feat/fix")));
+        assert!(rendered.iter().any(|r| r.contains("files (1): src/a.rs")));
+        assert!(rendered.iter().any(|r| r.contains("Patched bug")));
+    }
+
+    #[test]
+    fn tracked_subagent_tool_suppresses_duplicate_spinner_and_nests_children() {
+        let parent = ToolCallBlock {
+            id: "tu-agent".into(),
+            name: "Agent".into(),
+            input: json!({"description": "Scan repo"}),
+            output: None,
+            status: ToolStatus::Running,
+            parent_tool_use_id: None,
+        };
+        let child = ToolCallBlock {
+            id: "tu-child".into(),
+            name: "Read".into(),
+            input: json!({"file_path": "Cargo.toml"}),
+            output: None,
+            status: ToolStatus::Running,
+            parent_tool_use_id: Some("tu-agent".into()),
+        };
+        let msg = ChatMessage {
+            id: "m1".into(),
+            role: MessageRole::Assistant,
+            text: String::new(),
+            images: None,
+            thinking: None,
+            tool_calls: Some(vec![parent, child]),
+            parts: Some(vec![MessagePart::Tool {
+                tool_id: "tu-agent".into(),
+            }]),
+            question_options: None,
+            usage: None,
+            context_tokens: None,
+            context_window: None,
+            created_at: String::new(),
+        };
+        let mut tracked = sub("Scan repo", SubagentStatus::Running, "2026-01-01T00:00:00Z");
+        tracked.tool_use_id = Some("tu-agent".into());
+        let msgs = vec![msg];
+        let subs = vec![tracked];
+        let mut toggled = HashSet::new();
+        toggled.insert(ItemKey::tool("m1", 0));
+        let view = ChatView {
+            messages: &msgs,
+            width: 80,
+            show_all: false,
+            toggled: &toggled,
+            cursor: None,
+            running: true,
+            quick_replies: false,
+            spinner: 2,
+            checkpoints: &std::collections::HashMap::new(),
+            subagents: &subs,
+        };
+        let rows = render_chat(&view, 80, 10);
+        let joined = rows.join("\n");
+        // No braille spinners in timeline (tracked parent + static child + no Thinking…).
+        assert!(
+            !SPINNER_FRAMES.iter().any(|f| joined.contains(f)),
+            "{rows:#?}"
+        );
+        assert!(
+            rows.iter()
+                .any(|r| r.contains("• Agent  Scan repo  1 tool")),
+            "{rows:#?}"
+        );
+        assert!(
+            rows.iter().any(|r| r.contains("• Read  Cargo.toml")),
+            "{rows:#?}"
+        );
+        assert!(!rows.iter().any(|r| r.contains("Thinking")), "{rows:#?}");
     }
 }

@@ -137,6 +137,12 @@ async fn main() -> Result<()> {
     res
 }
 
+fn create_anim_interval() -> tokio::time::Interval {
+    let mut anim_tick = tokio::time::interval(Duration::from_millis(80));
+    anim_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    anim_tick
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn run_loop(
     terminal: &mut Terminal<CrosstermBackend<io::Stdout>>,
@@ -168,7 +174,7 @@ async fn run_loop(
     let mut sys_tick = tokio::time::interval(Duration::from_secs(3));
     let mut conv_tick = tokio::time::interval(Duration::from_secs(8));
     let mut quota_tick = tokio::time::interval(Duration::from_secs(60));
-    let mut anim_tick = tokio::time::interval(Duration::from_millis(80));
+    let mut anim_tick = create_anim_interval();
     // Skip immediate first tick (initial fetch already dispatched)
     sys_tick.tick().await;
     conv_tick.tick().await;
@@ -247,4 +253,33 @@ async fn run_loop(
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::time::MissedTickBehavior;
+
+    #[tokio::test]
+    async fn anim_interval_skips_missed_ticks_without_bursting() {
+        let mut anim_tick = create_anim_interval();
+        assert_eq!(anim_tick.missed_tick_behavior(), MissedTickBehavior::Skip);
+
+        // Consume initial immediate tick like run_loop does.
+        anim_tick.tick().await;
+
+        // Simulate an idle pause spanning multiple 80ms intervals.
+        tokio::time::sleep(Duration::from_millis(260)).await;
+
+        // First tick after pause resolves immediately...
+        let first = tokio::time::timeout(Duration::from_millis(20), anim_tick.tick()).await;
+        assert!(first.is_ok(), "first tick after idle pause should fire");
+
+        // ...and must NOT burst catch-up ticks for the skipped intervals.
+        let second = tokio::time::timeout(Duration::from_millis(20), anim_tick.tick()).await;
+        assert!(
+            second.is_err(),
+            "second tick must wait for the next interval instead of bursting"
+        );
+    }
 }
