@@ -165,7 +165,7 @@ describe('GET/PUT /api/providers/keys', () => {
     expect(put.statusCode).toBe(200);
     expect(put.body).not.toContain('topsecret');
     expect(config.mcpServers?.common?.pw).toMatchObject({ env: { K: 'topsecret' } });
-    expect(((await fs.stat(configPath)).mode & 0o777)).toBe(0o600);
+    if (process.platform !== 'win32') expect(((await fs.stat(configPath)).mode & 0o777)).toBe(0o600);
     const got = await app.inject({ method: 'GET', url: '/api/mcp/servers', headers });
     expect(got.body).not.toContain('topsecret');
     const echoed = await app.inject({ method: 'PUT', url: '/api/mcp/servers', headers, payload: got.json() });
@@ -210,9 +210,11 @@ describe('GET/PUT /api/providers/keys', () => {
 
     // Persisted atomically with 0700 dir and 0600 file, preserving existing config fields.
     const stat = await fs.stat(configPath);
-    expect(stat.mode & 0o777).toBe(0o600);
-    const dirStat = await fs.stat(path.dirname(configPath));
-    expect(dirStat.mode & 0o777).toBe(0o700);
+    if (process.platform !== 'win32') {
+      expect(stat.mode & 0o777).toBe(0o600);
+      const dirStat = await fs.stat(path.dirname(configPath));
+      expect(dirStat.mode & 0o777).toBe(0o700);
+    }
     const reloaded = await loadOrCreateConfigWithStatus({ configPath });
     expect(reloaded.created).toBe(false);
     expect(reloaded.config.authToken).toBe(token);

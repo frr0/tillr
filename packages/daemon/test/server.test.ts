@@ -990,7 +990,8 @@ describe('daemon HTTP/WS server', () => {
     expect((await app.inject({ method: 'POST', url: `/api/sessions/${id}/supervisor/run`, headers })).statusCode).toBe(409);
   });
 
-  it('serves real PTY terminals over an authenticated websocket', async () => {
+  // POSIX-only by nature: python PTY helper (ConPTY comes later in #178)
+  it.skipIf(process.platform === 'win32')('serves real PTY terminals over an authenticated websocket', async () => {
     const auth = { authorization: `Bearer ${token}` };
     const outside = await app.inject({
       method: 'POST',

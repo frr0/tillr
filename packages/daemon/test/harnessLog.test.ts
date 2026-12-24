@@ -83,7 +83,8 @@ describe('HarnessEventLog', () => {
     expect((await log.read('claude', 'dst')).map((e) => e.seq)).toEqual([1, 2, 3]);
   });
 
-  it('writes files 0600 in 0700 directories', async () => {
+  // POSIX-only by nature: asserts 0600/0700 mode bits
+  it.skipIf(process.platform === 'win32')('writes files 0600 in 0700 directories', async () => {
     log.append('claude', 'c1', 's', text('a'));
     await log.flush();
     const file = path.join(dir, 'claude', 'c1.jsonl');
@@ -97,7 +98,8 @@ describe('HarnessEventLog', () => {
       expect(await log.resolveHeadInfo('native', 'c1')).toEqual({ headId: 'c1' });
     });
 
-    it('follows multiple hops, keeps the pinned chain id and writes 0600 files', async () => {
+    // POSIX-only by nature: asserts 0600/0700 mode bits
+    it.skipIf(process.platform === 'win32')('follows multiple hops, keeps the pinned chain id and writes 0600 files', async () => {
       await log.setHead('native', 'c1', 'f1', 'chain-1');
       await log.setHead('native', 'f1', 'f2');
       expect(await log.resolveHeadInfo('native', 'c1')).toEqual({ headId: 'f2', chainId: 'chain-1' });
@@ -201,7 +203,8 @@ describe('HarnessEventLog image blobs', () => {
     expect(JSON.stringify(raw)).not.toContain('aGVsbG8=');
   });
 
-  it('writes blobs 0600 in a 0700 directory', async () => {
+  // POSIX-only by nature: asserts 0600/0700 mode bits
+  it.skipIf(process.platform === 'win32')('writes blobs 0600 in a 0700 directory', async () => {
     log.append('native', 'c1', 's1', msg('one'));
     await log.flush();
     const [name] = await fs.readdir(path.join(dir, 'blobs'));

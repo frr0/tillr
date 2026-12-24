@@ -139,7 +139,8 @@ describe('darwin service manager', () => {
   });
   afterEach(() => fs.rmSync(home, { recursive: true, force: true }));
 
-  it('renders and escapes the plist', () => {
+  // POSIX-only by nature: darwin plist uses POSIX paths
+  it.skipIf(process.platform === 'win32')('renders and escapes the plist', () => {
     const x = renderPlist({ execStart: ['/opt/a&b/node', '<x>', 'serve'], pathEnv: '/usr/bin:/a"b' }, '/Users/u');
     expect(x).toContain('<string>/opt/a&amp;b/node</string>');
     expect(x).toContain('<string>&lt;x&gt;</string>');

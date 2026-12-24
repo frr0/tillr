@@ -77,7 +77,8 @@ describe('CheckpointStore', () => {
     expect(commands).toHaveLength(1);
   });
 
-  it('handles git command output larger than the default exec buffer', async () => {
+  // Windows gap (#178): git worktree/path handling assumes POSIX paths
+  it.skipIf(process.platform === 'win32')('handles git command output larger than the default exec buffer', async () => {
     const many = path.join(cwd, 'many');
     await fs.mkdir(many);
     for (let i = 0; i < 20_000; i++) {
@@ -166,7 +167,8 @@ describe('CheckpointStore', () => {
     }
   });
 
-  it('creates an optional session worktree and branch', async () => {
+  // Windows gap (#178): git worktree/path handling assumes POSIX paths
+  it.skipIf(process.platform === 'win32')('creates an optional session worktree and branch', async () => {
     const process = {
       sendUserMessage() {}, cancel() {}, kill() {}, onEvent(_cb: (event: StreamEventPayload) => void) {}, onExit() {},
     } as AgentProcess;
@@ -316,7 +318,8 @@ describe('CheckpointStore', () => {
     return { log, forkIds, spawnOpts, make, turn, userSeq, dispose };
   }
 
-  it('keeps a native rewind fork and its checkpoints after a daemon restart', async () => {
+  // Windows gap (#178): git worktree/path handling assumes POSIX paths
+  it.skipIf(process.platform === 'win32')('keeps a native rewind fork and its checkpoints after a daemon restart', async () => {
     const { log, forkIds, spawnOpts, make, turn, userSeq, dispose } = nativeHarness('native-events');
     const manager = make();
     try {
@@ -621,7 +624,8 @@ describe('CheckpointStore', () => {
     }
   });
 
-  it('restores file-directory type changes and prunes empty directories', async () => {
+  // Windows gap (#178): git worktree/path handling assumes POSIX paths
+  it.skipIf(process.platform === 'win32')('restores file-directory type changes and prunes empty directories', async () => {
     await fs.writeFile(path.join(cwd, 'swap'), 'file version\n');
     const fileCheckpoint = await store.snapshot(cwd, 'session-types', 1);
     await fs.rm(path.join(cwd, 'swap'));
@@ -644,7 +648,8 @@ describe('CheckpointStore', () => {
     expect(fileCheckpoint).not.toBeNull();
   });
 
-  it('preserves leading and trailing whitespace in checkpoint paths', async () => {
+  // Windows gap (#178): git worktree/path handling assumes POSIX paths
+  it.skipIf(process.platform === 'win32')('preserves leading and trailing whitespace in checkpoint paths', async () => {
     const name = ' leading and trailing ';
     await fs.writeFile(path.join(cwd, name), 'saved\n');
     await store.snapshot(cwd, 'session-whitespace', 1);

@@ -22,8 +22,8 @@ function stringValue(value: unknown): string | undefined {
   return typeof value === 'string' && value.length > 0 ? value : undefined;
 }
 
-function resolvePath(value: string, cwd: string, home: string): string {
-  const expanded = value === '~' ? home : value.startsWith('~/') ? path.join(home, value.slice(2)) : value;
+export function resolvePath(value: string, cwd: string, home: string): string {
+  const expanded = value === '~' ? home : value.startsWith('~/') || (process.platform === 'win32' && value.startsWith('~\\')) ? path.join(home, value.slice(2)) : value;
   return path.normalize(path.isAbsolute(expanded) ? expanded : path.resolve(cwd, expanded));
 }
 

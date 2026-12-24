@@ -24,12 +24,16 @@ const PRIORITY: Record<PermissionEffect, number> = {
   deny: 3,
 };
 
-function expandPathPattern(pattern: string, ctx: EvaluationContext): string {
+// `~\` and `${workspace}\` are separators only on Windows; on POSIX they are filename characters.
+const win32Seps = () => process.platform === 'win32';
+const hasHomePrefix = (v: string) => v.startsWith('~/') || (win32Seps() && v.startsWith('~\\'));
+
+export function expandPathPattern(pattern: string, ctx: EvaluationContext): string {
   let expanded = pattern;
   if (expanded === '~') expanded = ctx.home;
-  else if (expanded.startsWith('~/')) expanded = path.join(ctx.home, expanded.slice(2));
+  else if (hasHomePrefix(expanded)) expanded = path.join(ctx.home, expanded.slice(2));
   if (expanded === '${workspace}') expanded = ctx.workspace;
-  else if (expanded.startsWith('${workspace}/')) {
+  else if (expanded.startsWith('${workspace}/') || (win32Seps() && expanded.startsWith('${workspace}\\'))) {
     expanded = path.join(ctx.workspace, expanded.slice('${workspace}/'.length));
   }
   return expanded;
@@ -39,6 +43,15 @@ function wildcardMatches(value: string, pattern: string): boolean {
   const escaped = pattern.replace(/[.+^${}()|[\]\\]/g, '\\$&');
   const expression = new RegExp(`^${escaped.replaceAll('*', '.*').replaceAll('?', '.')}$`, 's');
   return expression.test(value);
+}
+
+/**
+ * Canonical form for glob matching. On Windows backslashes become `/` and case is
+ * folded (case-insensitive filesystem), so `~/.ssh/**` matches `C:\Users\x\.ssh\id_rsa`.
+ * POSIX values are untouched.
+ */
+export function toGlobPath(value: string, win32 = process.platform === 'win32'): string {
+  return win32 ? value.replaceAll('\\', '/').toLowerCase() : value;
 }
 
 const DOT_PLACEHOLDER = '\uE000';
@@ -62,10 +75,17 @@ function revealDotSegments(value: string): string {
  * dot segments treated as ordinary names. Allow rules keep the stricter default so
  * they never widen into dot directories.
  */
-function pathGlobMatches(value: string, pattern: string, matchDotSegments = false): boolean {
+export function pathGlobMatches(
+  rawValue: string,
+  rawPattern: string,
+  matchDotSegments = false,
+  win32 = process.platform === 'win32',
+): boolean {
+  const value = toGlobPath(rawValue, win32);
+  const pattern = toGlobPath(rawPattern, win32);
   try {
-    if (path.matchesGlob(value, pattern)) return true;
-    return matchDotSegments && path.matchesGlob(revealDotSegments(value), revealDotSegments(pattern));
+    if (path.posix.matchesGlob(value, pattern)) return true;
+    return matchDotSegments && path.posix.matchesGlob(revealDotSegments(value), revealDotSegments(pattern));
   } catch {
     return false;
   }

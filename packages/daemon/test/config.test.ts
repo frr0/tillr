@@ -55,7 +55,7 @@ describe('loadOrCreateConfig', () => {
     expect(cfg.host).toBe('100.88.1.5');
     expect(cfg.port).toBe(7890);
     expect(cfg.projectsRoot).toBe(defaultProjectsRoot());
-    expect((await fs.stat(configPath)).mode & 0o777).toBe(0o600);
+    if (process.platform !== 'win32') expect((await fs.stat(configPath)).mode & 0o777).toBe(0o600);
     expect(cfg.authToken).toMatch(/^[0-9a-f]{64}$/);
 
     const reloaded = await loadOrCreateConfig({
@@ -75,7 +75,8 @@ describe('loadOrCreateConfig', () => {
     expect(cfg.host).toBe('127.0.0.1');
   });
 
-  it('tightens an existing config file to 0600 on load', async () => {
+  // POSIX-only by nature: asserts 0600 mode bits
+  it.skipIf(process.platform === 'win32')('tightens an existing config file to 0600 on load', async () => {
     const configPath = path.join(tmpDir, 'config.json');
     await fs.writeFile(
       configPath,
