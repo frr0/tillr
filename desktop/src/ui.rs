@@ -9676,51 +9676,40 @@ fn draw_remote_access_card(ui: &mut Ui, app: &mut TillrApp) {
                 });
             });
             if ra::pairing_visible(st) {
-                ui.add_space(8.0);
-                ui.horizontal_top(|ui| {
-                    if let Some(tex) = &qr_tex {
-                        ui.add(egui::Image::new(tex).fit_to_exact_size(vec2(150.0, 150.0)));
-                    }
-                    ui.vertical(|ui| {
-                        ui.label(
-                            RichText::new("Scan with the tillr app to pair")
-                                .size(11.5)
-                                .color(theme::TEXT_BODY),
-                        );
-                        if let Some(uri) = &st.pairing_uri {
-                            ui.add(
-                                egui::Label::new(
-                                    RichText::new(uri)
-                                        .size(10.5)
-                                        .monospace()
-                                        .color(theme::TEXT_MUTED),
-                                )
-                                .truncate(),
+                ui.add_space(4.0);
+                egui::CollapsingHeader::new(
+                    RichText::new("Pairing details")
+                        .size(11.5)
+                        .color(theme::TEXT_BODY),
+                )
+                .id_salt("remote-access-pairing")
+                .default_open(false)
+                .show(ui, |ui| {
+                    ui.horizontal_top(|ui| {
+                        if let Some(tex) = &qr_tex {
+                            ui.add(egui::Image::new(tex).fit_to_exact_size(vec2(150.0, 150.0)));
+                        }
+                        ui.vertical(|ui| {
+                            ui.label(
+                                RichText::new("Scan with the tillr app to pair")
+                                    .size(11.5)
+                                    .color(theme::TEXT_BODY),
                             );
-                            if ui.small_button("Copy").clicked() {
+                            if let Some(uri) = &st.pairing_uri
+                                && draw_copy_row(ui, "Link", uri)
+                            {
                                 copy = Some((uri.clone(), "pairing link"));
                             }
-                        }
+                        });
                     });
                 });
             }
             match ra::apk_line(st) {
                 Some(Ok(url)) => {
                     ui.add_space(6.0);
-                    ui.horizontal(|ui| {
-                        ui.add(
-                            egui::Label::new(
-                                RichText::new(format!("APK: {url}"))
-                                    .size(10.5)
-                                    .monospace()
-                                    .color(theme::TEXT_MUTED),
-                            )
-                            .truncate(),
-                        );
-                        if ui.small_button("Copy").clicked() {
-                            copy = Some((url.clone(), "APK link"));
-                        }
-                    });
+                    if draw_copy_row(ui, "APK", &url) {
+                        copy = Some((url.clone(), "APK link"));
+                    }
                 }
                 Some(Err(msg)) => {
                     ui.add_space(6.0);
@@ -9742,6 +9731,27 @@ fn draw_remote_access_card(ui: &mut Ui, app: &mut TillrApp) {
     if retry {
         app.fetch_remote_access();
     }
+}
+
+/// One-line copyable value: label, middle-truncated monospace text (full value on hover) and a
+/// small Copy button. Returns true when Copy was clicked.
+fn draw_copy_row(ui: &mut Ui, label: &str, value: &str) -> bool {
+    let mut clicked = false;
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(label).size(10.5).color(theme::TEXT_MUTED));
+        ui.add(
+            egui::Label::new(
+                RichText::new(crate::remote_access::truncate_middle(value, 40))
+                    .size(10.5)
+                    .monospace()
+                    .color(theme::TEXT_MUTED),
+            )
+            .truncate(),
+        )
+        .on_hover_text(value);
+        clicked = ui.small_button("Copy").clicked();
+    });
+    clicked
 }
 
 fn draw_toggle_switch(ui: &mut Ui, on: bool, tooltip: &str) -> egui::Response {
