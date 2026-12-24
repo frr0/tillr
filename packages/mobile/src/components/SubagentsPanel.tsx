@@ -205,7 +205,7 @@ export function SubagentsPanel({ subagents, onCancelDelegation }: SubagentsPanel
       </button>
 
       {expanded && (
-        <ul id={listId} className="px-2 pb-2 space-y-1 max-h-[min(14rem,30vh)] overflow-y-auto">
+        <ul id={listId} className="px-2 pb-2 space-y-1 max-h-[min(14rem,30dvh)] overflow-y-auto">
           {subagents.map((agent) => {
             const isRowExpanded = expandedRows.has(agent.id);
             const isDelegation = activityKind(agent) === 'delegation';

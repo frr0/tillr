@@ -155,7 +155,7 @@ describe('SubagentsPanel', () => {
     const list = container.querySelector('#subagents-list');
     expect(list).not.toBeNull();
     expect(list?.className).toContain('overflow-y-auto');
-    expect(list?.className).toMatch(/max-h-/);
+    expect(list?.className).toContain('max-h-[min(14rem,30dvh)]');
     expect(screen.getAllByTestId('subagent-row')).toHaveLength(30);
   });
 
