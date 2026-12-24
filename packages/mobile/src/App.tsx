@@ -18,7 +18,7 @@ import type {
 } from '@tillr/shared';
 import { TillrClient, type ConnectionConfig } from './api/client';
 import { loadConnectionConfig, saveConnectionConfig } from './store/connectionStore';
-import { SetupScreen } from './screens/SetupScreen';
+import { SetupScreen, type SettingsSection } from './screens/SetupScreen';
 import { NewChatPage } from './screens/NewChatPage';
 import { ChatScreen, type HandoffCompletedInfo } from './screens/ChatScreen';
 import { reopenConversation } from './reopenChat';
@@ -69,6 +69,7 @@ export function App() {
   const [config, setConfig] = useState<ConnectionConfig | null>(null);
   const [client, setClient] = useState<TillrClient | null>(null);
   const [showSetup, setShowSetup] = useState(true);
+  const [setupSection, setSetupSection] = useState<SettingsSection | null>(null);
   const [conversations, setConversations] = useState<ConversationSummary[]>([]);
   const [projects, setProjects] = useState<ProjectInfo[]>([]);
   const [generalDir, setGeneralDir] = useState<string | undefined>();
@@ -606,7 +607,8 @@ export function App() {
       <SetupScreen
         initialConfig={config}
         onConnected={handleConnected}
-        onClose={client ? () => setShowSetup(false) : undefined}
+        onClose={client ? () => { setSetupSection(null); setShowSetup(false); } : undefined}
+        initialSection={setupSection}
       />
     );
   }
@@ -661,7 +663,10 @@ export function App() {
           initialNotice={activeChat.initialNotice}
           onOpenDrawer={openDrawer}
           onNewChat={() => setActiveChat(null)}
-          onOpenSettings={() => setShowSetup(true)}
+          onOpenSettings={(section) => {
+            setSetupSection(section ?? null);
+            setShowSetup(true);
+          }}
           onBack={() => {
             setActiveChat(null);
             refreshData(client);

@@ -198,7 +198,7 @@ describe('SetupScreen', () => {
     const nav = screen.getByRole('navigation', { name: 'Settings sections' });
     expect(nav).toBeInTheDocument();
 
-    for (const label of ['Models', 'System', 'Connection', 'Notifications', 'App']) {
+    for (const label of ['Models', 'Extensions', 'Handoff', 'System', 'Remote access', 'Notifications', 'App']) {
       expect(screen.getByRole('button', { name: label })).toBeInTheDocument();
     }
 
@@ -213,7 +213,7 @@ describe('SetupScreen', () => {
     render(<SetupScreen initialConfig={null} onConnected={() => {}} />);
 
     expect(screen.getByRole('button', { name: 'Back to settings' })).toHaveTextContent(
-      'Connection',
+      'Remote access',
     );
     expect(screen.getByRole('button', { name: 'Test & Connect' })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Close settings' })).not.toBeInTheDocument();
@@ -623,7 +623,7 @@ describe('SetupScreen', () => {
       <SetupScreen initialConfig={connectedConfig} onConnected={() => {}} onClose={() => {}} />,
     );
 
-    fireEvent.click(screen.getByRole('button', { name: 'Connection' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Remote access' }));
     expect(screen.getByRole('button', { name: 'Test & Connect' })).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Back to settings' }));
 
@@ -642,5 +642,52 @@ describe('SetupScreen', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Back to settings' }));
     expect(screen.getByRole('navigation', { name: 'Settings sections' })).toBeInTheDocument();
+  });
+});
+
+describe('SetupScreen section order', () => {
+  it('lists sections in the agreed order', () => {
+    render(<SetupScreen initialConfig={null} onConnected={() => {}} onClose={() => {}} />);
+    const nav = screen.getByRole('navigation', { name: 'Settings sections' });
+    const labels = within(nav)
+      .getAllByRole('button')
+      .map((b) => b.textContent?.replace(/\d+$/, '').trim());
+    expect(labels).toEqual([
+      'Models',
+      'Extensions',
+      'Handoff',
+      'System',
+      'Remote access',
+      'Notifications',
+      'App',
+    ]);
+  });
+});
+
+describe('Models list', () => {
+  it('renders models as plain rows and marks the selected one with a check', async () => {
+    stubConnectedFetch(makeInitialKeys(), {
+      billingMode: 'api-key',
+      baseUrl: 'https://api.example.test/v1',
+      model: 'gpt-custom',
+      localBaseUrl: '',
+      localModel: '',
+    });
+    render(
+      <SetupScreen initialConfig={connectedConfig} onConnected={() => {}} onClose={() => {}} />,
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Models' }));
+    fireEvent.click(await screen.findByTestId('provider-row-native'));
+    const card = screen.getByTestId('provider-card-native');
+    fireEvent.click(await within(card).findByRole('button', { name: 'Models' }));
+    const list = await within(card).findByTestId('models-list-native');
+    const row = within(list).getByText('GPT-4o').closest('li')!;
+    expect(row).not.toHaveAttribute('aria-current');
+    expect(within(list).queryByLabelText('Selected')).not.toBeInTheDocument();
+    fireEvent.change(within(card).getByLabelText('Native API model'), {
+      target: { value: 'gpt-4o' },
+    });
+    expect(row).toHaveAttribute('aria-current', 'true');
+    expect(within(row).getByLabelText('Selected')).toBeInTheDocument();
   });
 });

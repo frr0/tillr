@@ -20,7 +20,7 @@ export function ToggleSwitch({
       className={`inline-flex items-center gap-2 rounded-full pl-2.5 pr-1 py-1 text-[11px] font-medium border transition-colors disabled:opacity-50 shrink-0 ${
         checked
           ? 'bg-accent/15 border-accent/40 text-accent-soft'
-          : 'bg-[#17171a] border-white/[0.08] text-zinc-400 hover:text-zinc-200'
+          : 'bg-surface-card border-white/[0.08] text-zinc-400 hover:text-zinc-200'
       }`}
     >
       <span>{checked ? 'On' : 'Off'}</span>

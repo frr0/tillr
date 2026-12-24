@@ -114,7 +114,7 @@ interface ChatScreenProps {
   /** Starts a new chat (wired to the + button next to the top-left logo). */
   onNewChat?: () => void;
   /** Opens the settings screen (slash /settings and /system). */
-  onOpenSettings?: () => void;
+  onOpenSettings?: (section?: 'extensions') => void;
   /** Sent once on mount (used to start a handed-off chat or first prompt from NewChatPage). */
   initialPrompt?: string;
   initialImages?: ImageAttachment[];
@@ -1246,7 +1246,7 @@ export function ChatScreen({
       queue: () => setShowQueue(true),
       model: () => requestSheet('models'),
       options: () => requestSheet('options'),
-      extensions: () => requestSheet('options'),
+      extensions: () => (onOpenSettings ? onOpenSettings('extensions') : requestSheet('options')),
       new: () => (onNewChat ? onNewChat() : onBack()),
       'new-in': () => (onNewChat ? onNewChat() : onBack()),
       chats: () => onOpenDrawer?.(),

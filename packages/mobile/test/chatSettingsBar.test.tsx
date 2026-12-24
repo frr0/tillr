@@ -222,7 +222,7 @@ describe('ChatSettingsBar', () => {
     expect(await within(optionsDialog).findByText('Custom')).toBeInTheDocument();
 
     // Clicking an MCP chip applies immediately without needing an Apply button
-    const memoryChip = await within(optionsDialog).findByRole('button', { name: 'memory' });
+    const memoryChip = await within(optionsDialog).findByRole('switch', { name: 'MCP memory' });
     updateSession.mockResolvedValueOnce({
       chrome: false,
       effort: 'low',

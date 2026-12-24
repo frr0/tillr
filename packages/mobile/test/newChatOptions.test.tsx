@@ -82,8 +82,8 @@ describe('NewChatPage bottom sheets', () => {
     expect(within(dialog).queryByRole('group', { name: 'Permission mode' })).not.toBeInTheDocument();
 
     expect(onGetExtensions).toHaveBeenCalledWith('agy');
-    expect(await within(dialog).findByRole('button', { name: 'GitHub' })).toBeInTheDocument();
-    expect(within(dialog).getByRole('button', { name: 'Memory' })).toBeInTheDocument();
+    expect(await within(dialog).findByRole('switch', { name: 'MCP GitHub' })).toBeInTheDocument();
+    expect(within(dialog).getByRole('switch', { name: 'MCP Memory' })).toBeInTheDocument();
 
     // Global defaults starts collapsed
     const globalDisclosure = within(dialog).getByRole('button', { name: /global defaults/i });
@@ -93,7 +93,7 @@ describe('NewChatPage bottom sheets', () => {
 
     // Clicking a session MCP chip switches preset to Custom
     expect(within(dialog).queryByText('Custom')).not.toBeInTheDocument();
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Memory' }));
+    fireEvent.click(within(dialog).getByRole('switch', { name: 'MCP Memory' }));
     expect(within(dialog).getByText('Custom')).toBeInTheDocument();
     expect(within(dialog).getByText('2 selected')).toBeInTheDocument();
 
@@ -343,7 +343,8 @@ describe('NewChatPage bottom sheets', () => {
     );
     runSlash('options');
     const dialog = screen.getByRole('dialog', { name: 'Launch options' });
-    expect(await within(dialog).findByRole('button', { name: /pw/ })).toHaveTextContent('tillr');
+    expect(await within(dialog).findByRole('switch', { name: 'MCP pw' })).toBeInTheDocument();
+    expect(within(dialog).getByText('tillr')).toBeInTheDocument();
     fireEvent.click(within(dialog).getByRole('button', { name: /global defaults/i }));
     expect(within(dialog).queryByRole('switch', { name: 'Global MCP pw' })).not.toBeInTheDocument();
   });

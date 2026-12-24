@@ -305,7 +305,7 @@ export function McpServersSettingsCard({ config, onCountChange }: McpServersSett
 
   if (!connected) {
     return (
-      <div className="rounded-xl bg-[#17171a] border border-white/[0.06] p-4 text-sm text-zinc-400">
+      <div className="rounded-xl bg-surface-card border border-white/[0.06] p-4 text-sm text-zinc-400">
         Connect to your daemon to manage MCP servers.
       </div>
     );
@@ -320,7 +320,7 @@ export function McpServersSettingsCard({ config, onCountChange }: McpServersSett
           e.preventDefault();
           handleSave();
         }}
-        className="space-y-4 rounded-xl bg-[#17171a] border border-white/[0.06] p-4"
+        className="space-y-4 rounded-xl bg-surface-card border border-white/[0.06] p-4"
       >
         <h2 className="text-sm font-semibold text-[#f4f4f5]">
           {editing ? 'Edit server' : 'Add server'}
@@ -552,7 +552,7 @@ export function McpServersSettingsCard({ config, onCountChange }: McpServersSett
       )}
 
       {cfg && total === 0 && (
-        <p className="rounded-xl bg-[#17171a] border border-white/[0.06] p-4 text-sm text-zinc-400">
+        <p className="rounded-xl bg-surface-card border border-white/[0.06] p-4 text-sm text-zinc-400">
           No tillr-managed servers. Engines use their own MCP config.
         </p>
       )}
@@ -568,7 +568,7 @@ export function McpServersSettingsCard({ config, onCountChange }: McpServersSett
                 {g.agent && <AgentIcon agent={g.agent} />}
                 {items.length === 0 ? `${g.label} (none)` : g.label}
               </h2>
-              {items.length > 0 && <ul className="rounded-xl bg-[#17171a] border border-white/[0.06] divide-y divide-white/[0.06]">
+              {items.length > 0 && <ul className="rounded-xl bg-surface-card border border-white/[0.06] divide-y divide-white/[0.06]">
                 {items.map((e) => (
                   <li key={e.id}>
                     <button

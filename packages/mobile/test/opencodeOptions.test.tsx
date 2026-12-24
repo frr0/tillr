@@ -94,7 +94,7 @@ describe('opencode options', () => {
     expect(within(dialog).queryByText('Safe mode')).not.toBeInTheDocument();
     expect(within(dialog).queryByText('Chrome off')).not.toBeInTheDocument();
     await within(dialog).findByText('Disabled globally');
-    expect(within(dialog).getByRole('button', { name: /^off/ })).toBeDisabled();
+    expect(within(dialog).getByRole('switch', { name: 'MCP off' })).toBeDisabled();
 
     fireEvent.click(within(dialog).getByRole('button', { name: 'Lite' }));
     await waitFor(() =>
