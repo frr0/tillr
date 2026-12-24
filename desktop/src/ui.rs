@@ -1441,7 +1441,7 @@ fn activity_status_text(agent: &SubagentInfo) -> String {
     }
 }
 
-fn activity_grouped_summary(agents: &[SubagentInfo], has_running: bool) -> String {
+fn activity_grouped_summary(agents: &[SubagentInfo]) -> String {
     let mut sub_count = 0usize;
     let mut bg_count = 0usize;
     let mut worker_count = 0usize;
@@ -1486,7 +1486,7 @@ fn activity_grouped_summary(agents: &[SubagentInfo], has_running: bool) -> Strin
                 "workers"
             }
         );
-        if has_running && !engines.is_empty() {
+        if !engines.is_empty() {
             parts.push(format!("{label} ({})", engines.join(", ")));
         } else {
             parts.push(label);
@@ -1817,7 +1817,7 @@ fn draw_subagents_panel(
                                         icons::paint_check,
                                     );
                                 }
-                                let summary = activity_grouped_summary(agents, has_running);
+                                let summary = activity_grouped_summary(agents);
                                 ui.add(
                                     egui::Label::new(
                                         RichText::new(summary).size(12.2).color(theme::TEXT_BODY),
@@ -1877,14 +1877,13 @@ fn draw_subagents_panel(
             ui.add_space(5.0);
             let snap_id = panel_id.with("snap");
             let snap = ui.ctx().data(|d| d.get_temp::<u8>(snap_id)).unwrap_or(0);
-            let mut list_scroll = egui::ScrollArea::vertical()
+            let list_scroll = egui::ScrollArea::vertical()
                 .id_salt("activity_panel_scroll")
                 .min_scrolled_height(max_list_h)
                 .max_height(max_list_h)
                 .auto_shrink([false, true])
                 .stick_to_bottom(true);
             if snap > 0 {
-                list_scroll = list_scroll.vertical_scroll_offset(f32::MAX);
                 ui.ctx().data_mut(|d| d.insert_temp(snap_id, snap - 1));
                 ui.ctx().request_repaint();
             }
@@ -2322,6 +2321,9 @@ fn draw_subagents_panel(
                             }
                         }
                     });
+                if snap > 0 {
+                    ui.scroll_to_cursor(Some(Align::BOTTOM));
+                }
             });
         });
     cancel_clicked
@@ -2802,10 +2804,7 @@ fn draw_chat_messages(app: &mut TillrApp, ui: &mut Ui) {
         .unwrap_or(false);
     let time_secs = ui.input(|i| i.time);
 
-    if app.force_bottom_frames > 0 {
-        // Keep pinning to the end for a few frames after opening a chat, while layout settles.
-        app.force_bottom_frames -= 1;
-        app.scroll_to_bottom = true;
+    if app.tick_force_bottom(app.scroll_to_top || app.chat_scroll_delta < -0.1) {
         ui.ctx().request_repaint();
     }
     if app.scroll_to_bottom {
@@ -13843,7 +13842,7 @@ mod tests {
             mk("b1", ActivityKind::Background, None, SubagentStatus::Done),
         ];
         assert_eq!(
-            super::activity_grouped_summary(&running, true),
+            super::activity_grouped_summary(&running),
             "1 subagent · 1 worker (claude)"
         );
         assert_eq!(
@@ -13861,14 +13860,68 @@ mod tests {
                 SubagentStatus::Error,
             ),
         ];
-        assert_eq!(
-            super::activity_grouped_summary(&finished, false),
-            "Activity"
-        );
+        assert_eq!(super::activity_grouped_summary(&finished), "Activity");
         assert_eq!(
             super::activity_expanded_header(&finished),
             "Activity · 2 done, 1 failed"
         );
+    }
+
+    #[test]
+    fn expanding_panel_snaps_list_to_bottom_and_consumes_snap_frames() {
+        use crate::protocol::{ActivityKind, SubagentInfo, SubagentStatus};
+        let agents: Vec<SubagentInfo> = (0..30)
+            .map(|i| SubagentInfo {
+                id: format!("a{i}"),
+                name: format!("agent {i}"),
+                status: SubagentStatus::Done,
+                kind: Some(ActivityKind::Subagent),
+                engine: None,
+                tool_use_id: None,
+                activity: None,
+                tool_count: None,
+                recent_tools: Vec::new(),
+                branch: None,
+                changed_files: Vec::new(),
+                summary: None,
+                error: None,
+                started_at: "2026-01-01T00:00:00Z".into(),
+                ended_at: None,
+            })
+            .collect();
+        let ctx = egui::Context::default();
+        let viewport = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(800.0, 600.0));
+        let mut expanded = true;
+        let mut ids = std::collections::HashSet::new();
+        let mut snap_id = None;
+        for _ in 0..6 {
+            let input = egui::RawInput {
+                screen_rect: Some(viewport),
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let id = ui.make_persistent_id("activity_panel").with("snap");
+                    if snap_id.is_none() {
+                        // Same state a header click leaves behind when expanding.
+                        ui.ctx().data_mut(|d| d.insert_temp(id, 3u8));
+                        snap_id = Some(id);
+                    }
+                    super::draw_subagents_panel(
+                        ui,
+                        &agents,
+                        &mut expanded,
+                        &mut ids,
+                        None,
+                        None,
+                        0.0,
+                        120.0,
+                    );
+                });
+            });
+        }
+        let left = ctx.data(|d| d.get_temp::<u8>(snap_id.unwrap()));
+        assert_eq!(left, Some(0), "snap frames are consumed after expanding");
     }
 
     #[test]
