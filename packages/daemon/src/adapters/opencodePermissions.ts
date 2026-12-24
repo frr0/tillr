@@ -241,21 +241,24 @@ export function opencodeApi(
       fn();
     };
     const fail = (detail: string) => done(() => reject(new Error(`opencode api ${method} ${apiPath} failed: ${detail}`)));
-    const onAbort = () => {
-      killChild(child);
-      fail('aborted');
+    // Reject only after the child is gone, so callers (and temp dir cleanup) never see it still running.
+    let killReason: string | undefined;
+    const afterKill = (detail: string) => {
+      killReason ??= detail;
+      const killed = killChild(child);
+      if (killed) void killed.then(() => fail(detail));
+      else fail(detail);
     };
+    const onAbort = () => afterKill('aborted');
     const timer = setTimeout(() => {
-      killChild(child);
-      fail(`timed out after ${API_TIMEOUT_MS}ms`);
+      afterKill(`timed out after ${API_TIMEOUT_MS}ms`);
     }, API_TIMEOUT_MS);
     signal?.addEventListener('abort', onAbort, { once: true });
     const MAX = 16 * 1024 * 1024;
     child.stdout!.on('data', (c: Buffer) => {
       outBytes += c.length;
       if (outBytes > MAX) {
-        killChild(child);
-        fail('output too large');
+        afterKill('output too large');
         return;
       }
       out.push(c);
@@ -267,6 +270,7 @@ export function opencodeApi(
     });
     child.on('error', (e) => fail(e.message));
     child.on('close', (code, sig) => {
+      if (killReason) return fail(killReason);
       if (code !== 0) {
         const detail = Buffer.concat(err).toString('utf8').trim();
         return fail(detail || (code === null ? `terminated by signal ${sig}` : `exit code ${code}`));

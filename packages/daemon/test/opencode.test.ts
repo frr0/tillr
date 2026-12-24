@@ -73,7 +73,7 @@ beforeAll(() => {
   fake = path.join(tmp, 'opencode');
   writeFakeBin(fake, FAKE_CLI);
 });
-afterAll(() => fs.rmSync(tmp, { recursive: true, force: true }));
+afterAll(() => fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 }));
 
 function start(opts: { model?: string; conversationId?: string } = {}, defaultModel?: () => Promise<string>) {
   const proc = new OpencodeAdapter(defaultModel).spawn({ cwd: tmp, binary: fake, ...opts });

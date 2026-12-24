@@ -83,12 +83,15 @@ export const runVerificationCommand: CheckRunner = (command, cwd, signal) => new
   };
   const killGroup = () => killProcessTree(child);
   const abort = () => {
-    killGroup();
-    finish(130);
+    // On Windows, taskkill is asynchronous: report the cancel only once the tree is gone.
+    const killed = killGroup();
+    if (killed) void killed.then(() => finish(130));
+    else finish(130);
   };
   const timeout = setTimeout(() => {
-    killGroup();
-    finish(124);
+    const killed = killGroup();
+    if (killed) void killed.then(() => finish(124));
+    else finish(124);
   }, CHECK_TIMEOUT_MS);
   signal.addEventListener('abort', abort, { once: true });
   child.on('error', (err) => {
