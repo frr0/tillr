@@ -64,7 +64,9 @@ describe('checkpoint rewind UI', () => {
   it('hides rewind controls when the workspace has no checkpoints', async () => {
     const mock = setup('claude', undefined, []);
     await waitFor(() => expect(mock.listCheckpoints).toHaveBeenCalled());
-    for (const button of screen.queryAllByRole('button', { name: /message options/i })) {
+    const buttons = screen.queryAllByRole('button', { name: /message options/i });
+    expect(buttons.length).toBeGreaterThan(0);
+    for (const button of buttons) {
       fireEvent.click(button);
       expect(screen.queryByRole('menuitem', { name: /rewind to here/i })).not.toBeInTheDocument();
       fireEvent.keyDown(window, { key: 'Escape' });
@@ -97,7 +99,9 @@ describe('checkpoint rewind UI', () => {
       { seq: 10, createdAt: '2026-12-01T10:00:00Z', filesChanged: ['legacy.ts'] },
     ]);
     await waitFor(() => expect(mock.listCheckpoints).toHaveBeenCalled());
-    for (const button of screen.queryAllByRole('button', { name: /message options/i })) {
+    const buttons = screen.queryAllByRole('button', { name: /message options/i });
+    expect(buttons.length).toBeGreaterThan(0);
+    for (const button of buttons) {
       fireEvent.click(button);
       expect(screen.queryByRole('menuitem', { name: /rewind to here/i })).not.toBeInTheDocument();
       fireEvent.keyDown(window, { key: 'Escape' });
@@ -109,7 +113,9 @@ describe('checkpoint rewind UI', () => {
       { seq: 10, createdAt: '2026-12-01T10:00:00Z', label: 'a different turn', filesChanged: ['wrong.ts'] },
     ]);
     await waitFor(() => expect(mock.listCheckpoints).toHaveBeenCalled());
-    for (const button of screen.queryAllByRole('button', { name: /message options/i })) {
+    const buttons = screen.queryAllByRole('button', { name: /message options/i });
+    expect(buttons.length).toBeGreaterThan(0);
+    for (const button of buttons) {
       fireEvent.click(button);
       expect(screen.queryByRole('menuitem', { name: /rewind to here/i })).not.toBeInTheDocument();
       fireEvent.keyDown(window, { key: 'Escape' });

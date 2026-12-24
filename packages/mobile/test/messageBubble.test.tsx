@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import type { ChatMessage } from '@tillr/shared';
 import {
@@ -158,8 +158,19 @@ describe('MessageBubble user message action menu', () => {
     createdAt: '2026-01-01T00:00:00.000Z',
   });
 
+  let originalClipboard: PropertyDescriptor | undefined;
+
   beforeEach(() => {
     vi.restoreAllMocks();
+    originalClipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+  });
+
+  afterEach(() => {
+    if (originalClipboard) {
+      Object.defineProperty(navigator, 'clipboard', originalClipboard);
+    } else {
+      Reflect.deleteProperty(navigator, 'clipboard');
+    }
   });
 
   it('shows menu trigger with Copy only when there is no checkpoint', () => {
@@ -230,5 +241,44 @@ describe('MessageBubble user message action menu', () => {
     expect(screen.getByRole('menu')).toBeInTheDocument();
     fireEvent.pointerDown(document.body);
     expect(screen.queryByRole('menu')).not.toBeInTheDocument();
+  });
+
+  it('opens the menu upward (bottom-8) when near the bottom of its scroll container', () => {
+    render(
+      <div style={{ overflowY: 'auto' }} data-testid="scroll-parent">
+        <MessageBubble message={userMessage('Bottom message')} />
+      </div>,
+    );
+    const scrollParent = screen.getByTestId('scroll-parent');
+    const trigger = screen.getByRole('button', { name: 'Message options' });
+
+    vi.spyOn(scrollParent, 'getBoundingClientRect').mockReturnValue({
+      top: 0,
+      bottom: 500,
+      left: 0,
+      right: 390,
+      width: 390,
+      height: 500,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    });
+    vi.spyOn(trigger, 'getBoundingClientRect').mockReturnValue({
+      top: 440,
+      bottom: 468,
+      left: 340,
+      right: 368,
+      width: 28,
+      height: 28,
+      x: 340,
+      y: 440,
+      toJSON: () => ({}),
+    });
+
+    fireEvent.click(trigger);
+    const menu = screen.getByRole('menu');
+    expect(menu.className).toContain('bottom-8');
+    expect(menu.className).toContain('right-0');
+    expect(menu.className).not.toContain('top-8');
   });
 });
