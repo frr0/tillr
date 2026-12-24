@@ -65,18 +65,20 @@ describe('handoff helpers', () => {
   });
 
   it('lists every other harness in display order', () => {
-    expect(handoffTargets('agy')).toEqual(['claude', 'opencode', 'codex', 'native']);
-    expect(handoffTargets('claude')).toEqual(['agy', 'opencode', 'codex', 'native']);
-    expect(handoffTargets('opencode')).toEqual(['agy', 'claude', 'codex', 'native']);
-    expect(handoffTargets('codex')).toEqual(['agy', 'claude', 'opencode', 'native']);
-    expect(handoffTargets('native')).toEqual(['agy', 'claude', 'opencode', 'codex']);
+    expect(handoffTargets('agy')).toEqual(['claude', 'opencode', 'codex', 'copilot', 'native']);
+    expect(handoffTargets('claude')).toEqual(['agy', 'opencode', 'codex', 'copilot', 'native']);
+    expect(handoffTargets('opencode')).toEqual(['agy', 'claude', 'codex', 'copilot', 'native']);
+    expect(handoffTargets('codex')).toEqual(['agy', 'claude', 'opencode', 'copilot', 'native']);
+    expect(handoffTargets('native')).toEqual(['agy', 'claude', 'opencode', 'codex', 'copilot']);
+    expect(handoffTargets('copilot')).toEqual(['agy', 'claude', 'opencode', 'codex', 'native']);
   });
 
   it('describes the subscription behind each harness', () => {
     expect(agentSubscription('agy')).toBe('Google Antigravity · Gemini subscription');
     expect(agentSubscription('claude')).toBe('Claude subscription · Claude Code');
-    expect(agentSubscription('opencode')).toBe('OpenCode free · GitHub Copilot');
+    expect(agentSubscription('opencode')).toBe('OpenCode free');
     expect(agentSubscription('codex')).toBe('ChatGPT / OpenAI');
+    expect(agentSubscription('copilot')).toBe('GitHub Copilot');
     expect(agentSubscription('native')).toBe('API key or local model');
   });
 
@@ -142,7 +144,7 @@ describe('ChatScreen handoff', () => {
     expect(screen.getByRole('button', { name: /^OpenCode,/ })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /^Claude Code,/ })).not.toBeInTheDocument();
     expect(screen.getByText('Google Antigravity · Gemini subscription')).toBeInTheDocument();
-    expect(screen.getByText('OpenCode free · GitHub Copilot')).toBeInTheDocument();
+    expect(screen.getByText('OpenCode free')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Continue with agy' })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Continue with claude' })).not.toBeInTheDocument();
 

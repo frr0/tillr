@@ -10,7 +10,7 @@ export interface AgentMeta {
   buttonActive: string;
 }
 
-export const AGENT_ORDER: readonly AgentType[] = ['agy', 'claude', 'opencode', 'codex', 'native'];
+export const AGENT_ORDER: readonly AgentType[] = ['agy', 'claude', 'opencode', 'codex', 'copilot', 'native'];
 
 export const AGENT_META: Record<AgentType, AgentMeta> = {
   agy: {
@@ -37,6 +37,12 @@ export const AGENT_META: Record<AgentType, AgentMeta> = {
     chipActive: 'bg-[#10A37F]/20 text-[#10A37F] ring-1 ring-[#10A37F]/50',
     buttonActive: 'bg-[#10A37F]/15 border-[#10A37F]/60 text-[#10A37F]',
   },
+  copilot: {
+    label: 'Copilot',
+    text: 'text-fuchsia-300',
+    chipActive: 'bg-fuchsia-500/20 text-fuchsia-300 ring-1 ring-fuchsia-400/50',
+    buttonActive: 'bg-fuchsia-500/15 border-fuchsia-400/60 text-fuchsia-300',
+  },
   native: {
     label: 'Native',
     text: 'text-violet-300',
@@ -49,8 +55,9 @@ export const AGENT_META: Record<AgentType, AgentMeta> = {
 export const AGENT_SUBSCRIPTION: Record<AgentType, string> = {
   agy: 'Google Antigravity · Gemini subscription',
   claude: 'Claude subscription · Claude Code',
-  opencode: 'OpenCode free · GitHub Copilot',
+  opencode: 'OpenCode free',
   codex: 'ChatGPT / OpenAI',
+  copilot: 'GitHub Copilot',
   native: 'API key or local model',
 };
 

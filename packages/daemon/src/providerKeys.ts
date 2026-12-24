@@ -12,6 +12,7 @@ export const PROVIDER_KEY_ENV_VARS: Record<AgentType, string> = {
   claude: 'ANTHROPIC_API_KEY',
   opencode: 'OPENCODE_API_KEY',
   codex: 'OPENAI_API_KEY',
+  copilot: 'COPILOT_GITHUB_TOKEN',
   native: 'TILLR_NATIVE_API_KEY',
 };
 

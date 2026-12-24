@@ -240,8 +240,9 @@ export function ChatSettingsBar({
 
   const isOpencode = agent === 'opencode';
   const isNative = agent === 'native';
+  const noEffort = isOpencode || isNative || agent === 'copilot';
   // OpenCode and Native have no effort levels; OpenCode also has no safe mode or Chrome.
-  const efforts = isOpencode || isNative ? [] : effortsFor(available?.models, model);
+  const efforts = noEffort ? [] : effortsFor(available?.models, model);
 
   const changeEffort = async () => {
     let levels = efforts;
@@ -334,7 +335,7 @@ export function ChatSettingsBar({
   const groups = [...new Set(available?.models.map((m) => m.group))];
 
   const overrideCount =
-    (!isOpencode && !isNative && effort ? 1 : 0) +
+    (!noEffort && effort ? 1 : 0) +
     (disableSkills ? 1 : 0) +
     (!isOpencode && safeMode ? 1 : 0) +
     (enabledMcps !== undefined ? 1 : 0) +

@@ -1,7 +1,7 @@
 import type { AgentType, ChatMessage } from '@tillr/shared';
 import { AGENT_ORDER } from './agents';
 
-/** Every harness except the current one, in display order (agy, claude, opencode, codex, native). */
+/** Every harness except the current one, in display order (agy, claude, opencode, codex, copilot, native). */
 export function handoffTargets(agent: AgentType): AgentType[] {
   return AGENT_ORDER.filter((candidate) => candidate !== agent);
 }
