@@ -3,6 +3,7 @@ import os from 'node:os';
 import { promisify } from 'node:util';
 import type { AgentType, EffortLevel, ModelOption, ModelsResponse, NativeBillingMode } from '@tillr/shared';
 import { NdjsonLineSplitter } from './adapters/ndjsonLineSplitter.js';
+import { resolveCopilotBinary } from './adapters/copilotAdapter.js';
 import { OPENCODE_FALLBACK_MODEL, resolveOpencodeBinary } from './adapters/opencodeAdapter.js';
 
 const execFileAsync = promisify(execFile);
@@ -121,16 +122,85 @@ export const CODEX_CURATED_MODELS: ModelOption[] = [
   },
 ];
 
-/**
- * Copilot model ids are only advertised by `session/new` over ACP, so a curated list is shown;
- * 'auto' lets Copilot pick. The ACP process applies a chosen model only if the session advertises it.
- */
-export const COPILOT_CURATED_MODELS: ModelOption[] = [
-  { value: 'auto', label: 'Auto', group: 'Copilot' },
-  { value: 'claude-sonnet-4.5', label: 'Claude Sonnet 4.5', group: 'Copilot' },
-  { value: 'claude-sonnet-4', label: 'Claude Sonnet 4', group: 'Copilot' },
-  { value: 'gpt-5', label: 'GPT-5', group: 'Copilot' },
-];
+export const COPILOT_FALLBACK_MODELS: ModelOption[] = [{ value: 'auto', label: 'Auto', group: 'Copilot' }];
+
+/** Maps `session/new` `models.availableModels` to options, deduped by modelId. */
+export function parseCopilotModels(result: unknown): ModelOption[] {
+  const available = (result as { models?: { availableModels?: unknown } } | null)?.models?.availableModels;
+  if (!Array.isArray(available)) return [];
+  const seen = new Set<string>();
+  const models: ModelOption[] = [];
+  for (const m of available) {
+    const id = (m as { modelId?: unknown })?.modelId;
+    if (typeof id !== 'string' || !id || seen.has(id)) continue;
+    seen.add(id);
+    const name = (m as { name?: unknown }).name;
+    const description = (m as { description?: unknown }).description;
+    models.push({
+      value: id,
+      label: typeof name === 'string' && name ? name : id,
+      ...(typeof description === 'string' && description ? { description } : {}),
+      group: 'Copilot',
+    });
+  }
+  return models;
+}
+
+/** Lists models via `copilot --acp` (initialize + session/new); falls back to 'auto' on any failure. */
+export function fetchCopilotModels(
+  getEnv: EnvForAgent = defaultEnvForAgent,
+  spawnChild: typeof spawn = spawn,
+  timeoutMs = 15_000,
+): Promise<ModelsResponse> {
+  return new Promise((resolve) => {
+    let child: ReturnType<typeof spawn>;
+    try {
+      child = spawnChild(resolveCopilotBinary(), ['--acp'], {
+        cwd: os.tmpdir(),
+        stdio: ['pipe', 'pipe', 'ignore'],
+        env: getEnv('copilot'),
+      });
+    } catch {
+      resolve({ agent: 'copilot', models: COPILOT_FALLBACK_MODELS });
+      return;
+    }
+    const splitter = new NdjsonLineSplitter();
+    let done = false;
+    const finish = (models: ModelOption[]) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      child.kill('SIGTERM');
+      resolve({ agent: 'copilot', models: models.length ? models : COPILOT_FALLBACK_MODELS });
+    };
+    const timer = setTimeout(() => finish([]), timeoutMs);
+    const send = (id: number, method: string, params: Record<string, unknown>) =>
+      child.stdin?.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n');
+
+    child.on('error', () => finish([]));
+    child.on('close', () => finish([]));
+    child.stdin?.on('error', () => {
+      // The close handler reports the failure.
+    });
+    child.stdout?.on('data', (chunk: Buffer) => {
+      for (const line of splitter.push(chunk)) {
+        let msg: { id?: number; result?: unknown; error?: unknown };
+        try {
+          msg = JSON.parse(line);
+        } catch {
+          continue;
+        }
+        if (msg.error) finish([]);
+        else if (msg.id === 1) send(2, 'session/new', { cwd: os.tmpdir(), mcpServers: [] });
+        else if (msg.id === 2) finish(parseCopilotModels(msg.result));
+      }
+    });
+    send(1, 'initialize', {
+      protocolVersion: 1,
+      clientCapabilities: { fs: { readTextFile: false, writeTextFile: false } },
+    });
+  });
+}
 
 type EnvForAgent = (agent: AgentType) => Record<string, string | undefined>;
 const defaultEnvForAgent: EnvForAgent = () => ({ ...process.env, FORCE_COLOR: '0' });
@@ -254,7 +324,7 @@ export function createDefaultModelFetchers(
     claude: () => fetchClaudeModels(getEnv),
     opencode: () => fetchOpencodeModels(getEnv),
     codex: fetchCodexModels,
-    copilot: async () => ({ agent: 'copilot', models: COPILOT_CURATED_MODELS }),
+    copilot: () => fetchCopilotModels(getEnv),
     native: async (opts) => ({
       agent: 'native',
       models: (await nativeModels(opts?.billingMode)).map((id) => ({ value: id, label: id, group: 'Native' })),

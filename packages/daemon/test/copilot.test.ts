@@ -48,3 +48,55 @@ describe('CopilotAdapter', () => {
     expect(spawnChild.mock.calls[0]?.[1]).toEqual(['--acp', '--allow-all']);
   });
 });
+
+describe('Copilot model listing', () => {
+  it('parses availableModels deduped by modelId', async () => {
+    const { parseCopilotModels } = await import('../src/models.js');
+    expect(
+      parseCopilotModels({
+        models: {
+          availableModels: [
+            { modelId: 'a', name: 'A', description: 'd' },
+            { modelId: 'a', name: 'dup' },
+            { modelId: 'b' },
+            {},
+          ],
+        },
+      }),
+    ).toEqual([
+      { value: 'a', label: 'A', description: 'd', group: 'Copilot' },
+      { value: 'b', label: 'b', group: 'Copilot' },
+    ]);
+    expect(parseCopilotModels(null)).toEqual([]);
+  });
+
+  it('runs initialize + session/new against a fake process and kills it', async () => {
+    const { fetchCopilotModels } = await import('../src/models.js');
+    const child = Object.assign(new EventEmitter(), {
+      stdin: new PassThrough(),
+      stdout: new PassThrough(),
+      kill: vi.fn(() => true),
+    });
+    const methods: string[] = [];
+    child.stdin.on('data', (c: Buffer) => {
+      for (const l of c.toString().split('\n').filter(Boolean)) {
+        const m = JSON.parse(l);
+        methods.push(m.method);
+        const result = m.id === 1 ? {} : { models: { availableModels: [{ modelId: 'x', name: 'X' }] } };
+        child.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: m.id, result }) + '\n');
+      }
+    });
+    const res = await fetchCopilotModels(() => ({}), (() => child) as never);
+    expect(methods).toEqual(['initialize', 'session/new']);
+    expect(res.models).toEqual([{ value: 'x', label: 'X', group: 'Copilot' }]);
+    expect(child.kill).toHaveBeenCalled();
+  });
+
+  it('falls back to auto on spawn error', async () => {
+    const { fetchCopilotModels } = await import('../src/models.js');
+    const child = Object.assign(new EventEmitter(), { stdin: new PassThrough(), stdout: new PassThrough(), kill: vi.fn() });
+    const p = fetchCopilotModels(() => ({}), (() => child) as never);
+    child.emit('error', new Error('ENOENT'));
+    expect((await p).models).toEqual([{ value: 'auto', label: 'Auto', group: 'Copilot' }]);
+  });
+});
