@@ -15,6 +15,7 @@ Commands:
   service install|uninstall|status        Manage the background service
   pair                                    Print the pairing URI and a QR code
   agy-hook                                Run the agy PreToolUse hook relay
+  update [--check]                        Update tillr (--check: exit 10 if a newer release exists)
   version                                 Print the version
   --help                                  Show this help
 `;
@@ -24,6 +25,7 @@ export type ParsedCommand =
   | { kind: 'service'; action: 'install' | 'uninstall' | 'status' }
   | { kind: 'pair' }
   | { kind: 'agy-hook' }
+  | { kind: 'update'; check: boolean }
   | { kind: 'version' }
   | { kind: 'help' }
   | { kind: 'error'; message: string };
@@ -49,6 +51,10 @@ export function parseArgs(argv: string[]): ParsedCommand {
       return rest.length ? { kind: 'error', message: 'pair takes no arguments' } : { kind: 'pair' };
     case 'agy-hook':
       return rest.length ? { kind: 'error', message: 'agy-hook takes no arguments' } : { kind: 'agy-hook' };
+    case 'update':
+      if (rest.length === 0) return { kind: 'update', check: false };
+      if (rest.length === 1 && rest[0] === '--check') return { kind: 'update', check: true };
+      return { kind: 'error', message: 'Usage: tillr-daemon update [--check]' };
     case 'version':
       return { kind: 'version' };
     case 'help':
@@ -91,6 +97,7 @@ export interface CliDeps {
   pair: () => Promise<void>;
   agyHook: () => Promise<void>;
   removeAgyHooks: () => boolean;
+  update: (opts: { check: boolean }) => Promise<number>;
 }
 
 async function pairCommand(out: (line: string) => void, err: (line: string) => void): Promise<void> {
@@ -116,6 +123,13 @@ const defaultDeps: CliDeps = {
   pair: () => pairCommand((l) => console.log(l), (l) => console.error(l)),
   agyHook: async () => (await import('./tillrMcp/agyHook.js')).runAgyHook(),
   removeAgyHooks: () => removeAgyHooks(),
+  update: async (opts) =>
+    (await import('./update.js')).runUpdate(opts, {
+      out: (l) => console.log(l),
+      err: (l) => console.error(l),
+      version: DAEMON_VERSION,
+      serviceManager: () => getServiceManager(),
+    }),
 };
 
 /** Returns an exit code, or null when a long-running `serve` took over the process. */
@@ -133,6 +147,8 @@ export async function runCli(argv: string[], overrides: Partial<CliDeps> = {}): 
     case 'version':
       deps.out(`tillr-daemon ${DAEMON_VERSION}`);
       return 0;
+    case 'update':
+      return deps.update({ check: cmd.check });
     case 'serve':
       await deps.serve({ localOnly: cmd.localOnly, showPairing: cmd.showPairing });
       return null;

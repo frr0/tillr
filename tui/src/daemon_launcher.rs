@@ -105,7 +105,7 @@ pub fn version_warning(client: &str, daemon: &str) -> Option<String> {
         None
     } else {
         Some(format!(
-            "tillr-daemon {daemon} may be incompatible with this client ({client}); update both to the same release."
+            "tillr-daemon {daemon} may be incompatible with this client ({client}); run `tillr-daemon update` (or reinstall) so both are on the same release."
         ))
     }
 }
