@@ -227,10 +227,11 @@ describe('managed MCP servers in the unified Extensions list', () => {
     );
     const onCount = vi.fn();
     render(<ExtensionsSettingsCard config={CONFIG} onCountChange={onCount} />);
-    await waitFor(() => expect(screen.getAllByRole('button', { name: 'Edit dup' })).toHaveLength(2));
+    // Rows and the count both depend on the async 404 fallback; wait for each instead of racing it.
+    await waitFor(() => expect(screen.getAllByRole('button', { name: 'Edit dup' })).toHaveLength(2), { timeout: 5000 });
     expect(screen.getByTestId('ext-mcp-common:dup')).toBeInTheDocument();
     expect(screen.getByTestId('ext-mcp-claude:dup')).toBeInTheDocument();
-    expect(onCount).toHaveBeenLastCalledWith(2);
+    await waitFor(() => expect(onCount).toHaveBeenLastCalledWith(2), { timeout: 5000 });
     fireEvent.click(screen.getAllByRole('button', { name: 'Edit dup' })[1]);
     expect(screen.getByLabelText('Command')).toHaveValue('b');
     expect(screen.getByLabelText('Scope')).toHaveValue('claude');

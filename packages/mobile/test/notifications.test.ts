@@ -477,7 +477,7 @@ describe('App notification tap routing', () => {
 
     await waitFor(() => {
       expect(screen.getByTestId('new-chat-page')).toBeInTheDocument();
-    });
+    }, { timeout: 5000 });
 
     await act(async () => {
       localTapCb?.({
@@ -506,11 +506,14 @@ describe('App notification tap routing', () => {
       cwd: '/home/user/projects/shellgui',
       conversationId: 'conv-1',
     });
-    expect(mocks.clientMethods.markNotificationsRead).toHaveBeenCalledWith({
-      ids: ['notif-1'],
-      conversationId: 'conv-1',
-      sessionId: 'sess-resumed',
-    });
+    // Marking read happens asynchronously after the chat screen mounts.
+    await waitFor(() => {
+      expect(mocks.clientMethods.markNotificationsRead).toHaveBeenCalledWith({
+        ids: ['notif-1'],
+        conversationId: 'conv-1',
+        sessionId: 'sess-resumed',
+      });
+    }, { timeout: 5000 });
 
     mocks.clientMethods.getConversation.mockClear();
     mocks.clientMethods.createSession.mockClear();
@@ -538,7 +541,7 @@ describe('App notification tap routing', () => {
         conversationId: 'conv-1',
         sessionId: 'sess-resumed',
       });
-    });
+    }, { timeout: 5000 });
     expect(mocks.clientMethods.getConversation).not.toHaveBeenCalled();
     expect(mocks.clientMethods.createSession).not.toHaveBeenCalled();
   });
