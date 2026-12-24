@@ -64,7 +64,11 @@ describe('checkpoint rewind UI', () => {
   it('hides rewind controls when the workspace has no checkpoints', async () => {
     const mock = setup('claude', undefined, []);
     await waitFor(() => expect(mock.listCheckpoints).toHaveBeenCalled());
-    expect(screen.queryByRole('button', { name: /rewind options/i })).not.toBeInTheDocument();
+    for (const button of screen.queryAllByRole('button', { name: /message options/i })) {
+      fireEvent.click(button);
+      expect(screen.queryByRole('menuitem', { name: /rewind to here/i })).not.toBeInTheDocument();
+      fireEvent.keyDown(window, { key: 'Escape' });
+    }
   });
 
   it('matches same-time historical prompts by label text, not timestamp or order', async () => {
@@ -77,7 +81,7 @@ describe('checkpoint rewind UI', () => {
       { seq: 20, createdAt: '2026-12-01T10:00:00Z', label: 'alpha prompt', filesChanged: ['alpha.ts'] },
     ], undefined, sameTimeMessages);
     await waitFor(() => expect(mock.listCheckpoints).toHaveBeenCalled());
-    const rewindButtons = await screen.findAllByRole('button', { name: /rewind options/i });
+    const rewindButtons = await screen.findAllByRole('button', { name: /message options/i });
     expect(rewindButtons).toHaveLength(2);
     fireEvent.click(rewindButtons[0]);
     fireEvent.click(screen.getByRole('menuitem', { name: /rewind to here/i }));
@@ -93,7 +97,11 @@ describe('checkpoint rewind UI', () => {
       { seq: 10, createdAt: '2026-12-01T10:00:00Z', filesChanged: ['legacy.ts'] },
     ]);
     await waitFor(() => expect(mock.listCheckpoints).toHaveBeenCalled());
-    expect(screen.queryByRole('button', { name: /rewind options/i })).not.toBeInTheDocument();
+    for (const button of screen.queryAllByRole('button', { name: /message options/i })) {
+      fireEvent.click(button);
+      expect(screen.queryByRole('menuitem', { name: /rewind to here/i })).not.toBeInTheDocument();
+      fireEvent.keyDown(window, { key: 'Escape' });
+    }
   });
 
   it('does not attach a checkpoint whose label does not match history text', async () => {
@@ -101,7 +109,11 @@ describe('checkpoint rewind UI', () => {
       { seq: 10, createdAt: '2026-12-01T10:00:00Z', label: 'a different turn', filesChanged: ['wrong.ts'] },
     ]);
     await waitFor(() => expect(mock.listCheckpoints).toHaveBeenCalled());
-    expect(screen.queryByRole('button', { name: /rewind options/i })).not.toBeInTheDocument();
+    for (const button of screen.queryAllByRole('button', { name: /message options/i })) {
+      fireEvent.click(button);
+      expect(screen.queryByRole('menuitem', { name: /rewind to here/i })).not.toBeInTheDocument();
+      fireEvent.keyDown(window, { key: 'Escape' });
+    }
   });
 
   it('shows the worktree branch in the chat header', async () => {
@@ -136,7 +148,13 @@ describe('checkpoint rewind UI', () => {
       responses[0]({ checkpoints: [] });
       await Promise.resolve();
     });
-    expect(screen.getAllByRole('button', { name: /rewind options/i })).toHaveLength(2);
+    const buttons = screen.getAllByRole('button', { name: /message options/i });
+    expect(buttons).toHaveLength(2);
+    fireEvent.click(buttons[0]);
+    expect(screen.getByRole('menuitem', { name: /rewind to here/i })).toBeInTheDocument();
+    fireEvent.keyDown(window, { key: 'Escape' });
+    fireEvent.click(buttons[1]);
+    expect(screen.getByRole('menuitem', { name: /rewind to here/i })).toBeInTheDocument();
   });
 
   it('rewinds a live-sent optimistic message after the turn checkpoint refresh', async () => {
@@ -151,7 +169,13 @@ describe('checkpoint rewind UI', () => {
     await mock.emit({ seq: 5, timestamp: '2026-12-01T10:00:00Z', event: { type: 'user_message', text: 'live prompt' } });
     await mock.emit({ seq: 6, timestamp: '2026-12-01T10:00:01Z', event: { type: 'turn_complete' } });
     await waitFor(() => expect(mock.listCheckpoints).toHaveBeenCalledTimes(2));
-    fireEvent.click(await screen.findByRole('button', { name: /rewind options/i }));
+    await waitFor(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /message options/i }));
+      if (!screen.queryByText('1 file changed')) {
+        fireEvent.keyDown(window, { key: 'Escape' });
+        throw new Error('Checkpoint not attached yet');
+      }
+    });
     expect(screen.getByText('1 file changed')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('menuitem', { name: /rewind to here/i }));
     fireEvent.click(screen.getByRole('button', { name: 'Rewind' }));
@@ -162,7 +186,7 @@ describe('checkpoint rewind UI', () => {
 
   it('prunes approval summaries located after the rewound conversation point', async () => {
     const mock = setup();
-    await screen.findAllByRole('button', { name: /rewind options/i });
+    await screen.findAllByRole('button', { name: /message options/i });
     await mock.emit({ seq: 30, timestamp: '2026-12-01T10:02:00Z', event: {
       type: 'approval_requested', requestId: 'approval-1', action: 'write_file', details: 'Needs approval', tool: 'Write', sessionGrantable: true,
     } });
@@ -170,7 +194,7 @@ describe('checkpoint rewind UI', () => {
       type: 'mcp_request_resolved', requestId: 'approval-1', outcome: 'approved', scope: 'session',
     } });
     expect(screen.getByText('✓ Write allowed for session')).toBeInTheDocument();
-    fireEvent.click(screen.getAllByRole('button', { name: /rewind options/i })[1]);
+    fireEvent.click(screen.getAllByRole('button', { name: /message options/i })[1]);
     fireEvent.click(screen.getByRole('menuitem', { name: /rewind to here/i }));
     fireEvent.click(screen.getByRole('button', { name: 'Rewind' }));
     await waitFor(() => expect(mock.rewindImpl).toHaveBeenCalledWith('session-1', 20));
@@ -180,9 +204,9 @@ describe('checkpoint rewind UI', () => {
   it('only offers checkpoints and confirms rewind, truncating conversation and restoring the prompt', async () => {
     const mock = setup();
     await waitFor(() => expect(mock.listCheckpoints).toHaveBeenCalledWith('session-1'));
-    expect(await screen.findAllByRole('button', { name: /rewind options/i })).toHaveLength(2);
+    expect(await screen.findAllByRole('button', { name: /message options/i })).toHaveLength(2);
 
-    fireEvent.click(screen.getAllByRole('button', { name: /rewind options/i })[0]);
+    fireEvent.click(screen.getAllByRole('button', { name: /message options/i })[0]);
     fireEvent.click(screen.getByRole('menuitem', { name: /rewind to here/i }));
     expect(screen.getByRole('dialog', { name: 'Rewind to this turn?' })).toBeInTheDocument();
     expect(screen.getByText('Conversation: rewound too')).toBeInTheDocument();
@@ -200,9 +224,9 @@ describe('checkpoint rewind UI', () => {
   it('shows a friendly busy message for a 409 and disables rewind while running', async () => {
     const rewind = vi.fn().mockRejectedValue(Object.assign(new Error('busy conflict'), { status: 409 }));
     const mock = setup('claude', rewind);
-    await screen.findAllByRole('button', { name: /rewind options/i });
+    await screen.findAllByRole('button', { name: /message options/i });
     await mock.emit({ seq: 1, timestamp: '2026-12-01T10:02:00Z', event: { type: 'status_change', status: 'running' } });
-    fireEvent.click(screen.getAllByRole('button', { name: /rewind options/i })[0]);
+    fireEvent.click(screen.getAllByRole('button', { name: /message options/i })[0]);
     expect(screen.getByRole('menuitem', { name: /rewind to here/i })).toBeDisabled();
     await mock.emit({ seq: 2, timestamp: '2026-12-01T10:02:01Z', event: { type: 'status_change', status: 'idle' } });
     fireEvent.click(screen.getByRole('menuitem', { name: /rewind to here/i }));
@@ -220,8 +244,8 @@ describe('checkpoint rewind UI', () => {
     }) => void;
     const rewind = vi.fn(() => new Promise((resolve) => { finishRewind = resolve; }));
     const mock = setup('claude', rewind);
-    await screen.findAllByRole('button', { name: /rewind options/i });
-    fireEvent.click(screen.getAllByRole('button', { name: /rewind options/i })[0]);
+    await screen.findAllByRole('button', { name: /message options/i });
+    fireEvent.click(screen.getAllByRole('button', { name: /message options/i })[0]);
     fireEvent.click(screen.getByRole('menuitem', { name: /rewind to here/i }));
     fireEvent.click(screen.getByRole('button', { name: 'Rewind' }));
     await waitFor(() => expect(rewind).toHaveBeenCalled());
@@ -249,8 +273,8 @@ describe('checkpoint rewind UI', () => {
 
   it('closes the rewind dialog with Escape when idle', async () => {
     const mock = setup();
-    await screen.findAllByRole('button', { name: /rewind options/i });
-    fireEvent.click(screen.getAllByRole('button', { name: /rewind options/i })[0]);
+    await screen.findAllByRole('button', { name: /message options/i });
+    fireEvent.click(screen.getAllByRole('button', { name: /message options/i })[0]);
     fireEvent.click(screen.getByRole('menuitem', { name: /rewind to here/i }));
     fireEvent.keyDown(window, { key: 'Escape' });
     expect(screen.queryByRole('dialog', { name: 'Rewind to this turn?' })).not.toBeInTheDocument();
@@ -259,8 +283,8 @@ describe('checkpoint rewind UI', () => {
 
   it('dismisses the rewind popover on outside click and Escape', async () => {
     const mock = setup();
-    await screen.findAllByRole('button', { name: /rewind options/i });
-    const button = screen.getAllByRole('button', { name: /rewind options/i })[0];
+    await screen.findAllByRole('button', { name: /message options/i });
+    const button = screen.getAllByRole('button', { name: /message options/i })[0];
     fireEvent.click(button);
     expect(screen.getByRole('menu')).toBeInTheDocument();
     fireEvent.keyDown(window, { key: 'Escape' });
@@ -273,7 +297,7 @@ describe('checkpoint rewind UI', () => {
 
   it('handles the rewound stream event without duplicating its inline marker', async () => {
     const mock = setup();
-    await screen.findAllByRole('button', { name: /rewind options/i });
+    await screen.findAllByRole('button', { name: /message options/i });
     await mock.emit({ seq: 30, timestamp: '2026-12-01T10:02:00Z', event: { type: 'rewound', seq: 10, conversationRewound: true } });
     expect(screen.queryByText('second prompt')).not.toBeInTheDocument();
     expect(screen.getAllByRole('status')).toHaveLength(1);
@@ -286,8 +310,8 @@ describe('checkpoint rewind UI', () => {
       restoredFiles: ['src/a.ts'], conversationRewound: false, prompt: 'first prompt', safetyRef: 'safety-ref',
     });
     const mock = setup('agy', rewind);
-    await screen.findAllByRole('button', { name: /rewind options/i });
-    fireEvent.click(screen.getAllByRole('button', { name: /rewind options/i })[0]);
+    await screen.findAllByRole('button', { name: /message options/i });
+    fireEvent.click(screen.getAllByRole('button', { name: /message options/i })[0]);
     fireEvent.click(screen.getByRole('menuitem', { name: /rewind to here/i }));
     expect(screen.getByText('Files only — the conversation continues')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Rewind' }));
@@ -301,9 +325,9 @@ describe('checkpoint rewind UI', () => {
       restoredFiles: ['src/a.ts'], conversationRewound: false, prompt: 'first prompt', safetyRef: 'safety-ref',
     });
     setup('agy', rewind);
-    await screen.findAllByRole('button', { name: /rewind options/i });
+    await screen.findAllByRole('button', { name: /message options/i });
     for (let round = 1; round <= 2; round++) {
-      fireEvent.click(screen.getAllByRole('button', { name: /rewind options/i })[0]);
+      fireEvent.click(screen.getAllByRole('button', { name: /message options/i })[0]);
       fireEvent.click(screen.getByRole('menuitem', { name: /rewind to here/i }));
       fireEvent.click(screen.getByRole('button', { name: 'Rewind' }));
       await waitFor(() => expect(rewind).toHaveBeenCalledTimes(round));
