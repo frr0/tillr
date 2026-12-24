@@ -159,7 +159,7 @@ describe('OpencodeAdapter', () => {
     expect(events.some((e) => e.type === 'turn_complete')).toBe(false);
   });
 
-  // Windows: signals do not reach the node grandchild behind the .cmd shim (cmd.exe), so cancel/kill cannot be asserted
+  // Windows has no signals: SIGINT/SIGKILL semantics (graceful cancel, signal in the exit event) cannot be asserted
   it.skipIf(process.platform === 'win32')('reports a SIGKILLed child as an exit with the signal and no turn_complete', async () => {
     const { proc, events, exits } = start({ model: 'opencode/x' });
     proc.sendUserMessage('KILL');
@@ -183,7 +183,7 @@ describe('OpencodeAdapter', () => {
     expect(events.map((e) => e.type)).toEqual(['error', 'turn_complete']);
   });
 
-  // Windows: signals do not reach the node grandchild behind the .cmd shim (cmd.exe), so cancel/kill cannot be asserted
+  // Windows has no signals: SIGINT/SIGKILL semantics (graceful cancel, signal in the exit event) cannot be asserted
   it.skipIf(process.platform === 'win32')('cancel stops the turn with a single turn_complete and keeps the process usable', async () => {
     const { proc, turn, events, exits } = start({ model: 'opencode/x' });
     const pendingTurn = turn('SLEEP');
@@ -644,8 +644,7 @@ describe('OpencodeAdapter session restrictions', () => {
     expect(entries.filter((call) => call.method === 'GET' && call.p.startsWith('/api/mcp'))).toHaveLength(1);
   });
 
-  // Windows: signals do not reach the node grandchild behind the .cmd shim (cmd.exe), so cancel/kill cannot be asserted
-  it.skipIf(process.platform === 'win32')('latches shared fallback after a dedicated server exits', async () => {
+  it('latches shared fallback after a dedicated server exits', async () => {
     put('mcp.json', ['tillr']);
     const getEnv = () => ({ ...process.env, OC_STATE: state, OC_DIE_SERVER_AFTER_START: '1' });
     const { turn } = go({ tillrMcp: { sessionId: 'ses_helm', url: 'http://127.0.0.1/helm', token: 'token' } }, undefined, getEnv);
@@ -695,8 +694,7 @@ describe('OpencodeAdapter session restrictions', () => {
     warn.mockRestore();
   });
 
-  // Windows: signals do not reach the node grandchild behind the .cmd shim (cmd.exe), so cancel/kill cannot be asserted
-  it.skipIf(process.platform === 'win32')('kills the dedicated server when the agent process is killed', async () => {
+  it('kills the dedicated server when the agent process is killed', async () => {
     put('mcp.json', ['tillr']);
     const { proc, turn } = go({ tillrMcp: { sessionId: 'ses_helm', url: 'http://127.0.0.1/helm', token: 'token' } });
     await turn();
@@ -920,8 +918,7 @@ describe('OpencodeAdapter session restrictions', () => {
     expect(runs()[0]).not.toContain('--server');
   });
 
-  // Windows: signals do not reach the node grandchild behind the .cmd shim (cmd.exe), so cancel/kill cannot be asserted
-  it.skipIf(process.platform === 'win32')('honours cancel and kill during setup', async () => {
+  it('honours cancel and kill during setup', async () => {
     put('delay.json', 3000);
     const c = go({ disableSkills: true });
     c.proc.sendUserMessage('hi');

@@ -4,6 +4,7 @@ import path from 'node:path';
 import type { AgentType, CliLoginStatus } from '@tillr/shared';
 import { resolveOpencodeBinary } from './adapters/opencodeAdapter.js';
 import { spawnCommand } from './platform/spawnCommand.js';
+import { killChild } from './platform/shell.js';
 
 export interface CliRunResult {
   stdout: string;
@@ -55,7 +56,7 @@ export const defaultCliRunner: CliRunner = (binary, args, timeoutMs = DEFAULT_TI
     }
 
     timer = setTimeout(() => {
-      child.kill('SIGKILL');
+      killChild(child, 'SIGKILL');
       finish({ stdout, stderr, exitCode: 1, spawnError: 'TIMEOUT' });
     }, timeoutMs);
 

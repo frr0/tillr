@@ -10,6 +10,7 @@ import { NdjsonLineSplitter } from './ndjsonLineSplitter.js';
 import { prepareOpencodeSession, wantsRestrictions } from './opencodePermissions.js';
 import type { AgentAdapter, AgentProcess, SpawnOptions } from './types.js';
 import { spawnCommand } from '../platform/spawnCommand.js';
+import { killChild } from '../platform/shell.js';
 
 /** Free model used for new sessions, so opencode never falls back to a billed provider. */
 export const OPENCODE_FALLBACK_MODEL = 'opencode/deepseek-v4.1-flash-free';
@@ -19,7 +20,7 @@ export function resolveOpencodeBinary(): string {
   const fromEnv = tillrEnv('OPENCODE_BIN')?.trim();
   if (fromEnv) return fromEnv;
   const installed = path.join(os.homedir(), '.opencode', 'bin', 'opencode');
-  const candidates = process.platform === 'win32' ? [`${installed}.exe`, installed] : [installed];
+  const candidates = process.platform === 'win32' ? [`${installed}.exe`, `${installed}.cmd`, installed] : [installed];
   return candidates.find((c) => fs.existsSync(c)) ?? 'opencode';
 }
 
@@ -214,7 +215,7 @@ export function spawnOpencodeProcess(
     serveChild = null;
     serveUrl = null;
     try {
-      proc.kill('SIGTERM');
+      killChild(proc, 'SIGTERM');
     } catch {
       // Already exited.
     }
@@ -527,7 +528,7 @@ export function spawnOpencodeProcess(
       pending.length = 0;
       setupAbort?.abort();
       try {
-        child?.kill('SIGINT');
+        killChild(child, 'SIGINT');
       } catch {
         // Already exited.
       }
@@ -540,7 +541,7 @@ export function spawnOpencodeProcess(
       stopServe();
       if (child) {
         try {
-          child.kill('SIGTERM');
+          killChild(child, 'SIGTERM');
         } catch {
           // Already exited.
         }

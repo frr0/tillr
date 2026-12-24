@@ -1,4 +1,13 @@
-import { spawn, type ChildProcess, type SpawnOptions } from 'node:child_process';
+import { spawn } from 'node:child_process';
+import type {
+  ChildProcess,
+  ChildProcessByStdio,
+  SpawnOptions,
+  SpawnOptionsWithStdioTuple,
+  StdioNull,
+  StdioPipe,
+} from 'node:child_process';
+import type { Readable, Writable } from 'node:stream';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -15,6 +24,10 @@ export interface ResolveDeps {
   platform?: NodeJS.Platform;
   env?: NodeJS.ProcessEnv;
   isFile?: (p: string) => boolean;
+  /** Reads a small text file (npm shim); undefined when unreadable. */
+  readFile?: (p: string) => string | undefined;
+  /** Base for relative commands that contain a path separator. */
+  cwd?: string;
 }
 
 const DEFAULT_PATHEXT = '.COM;.EXE;.BAT;.CMD';
@@ -43,7 +56,8 @@ export function resolveWin32Executable(command: string, deps: ResolveDeps = {}):
   const hasExt = exts.includes(w.extname(command).toLowerCase());
   const candidates = (base: string) => (hasExt ? [base] : []).concat(exts.map((e) => base + e));
   if (/[\\/]/.test(command) || w.isAbsolute(command)) {
-    return candidates(command).find(isFile);
+    const full = deps.cwd ? w.resolve(deps.cwd, command) : command;
+    return candidates(full).find(isFile);
   }
   const dirs = (envGet(env, 'PATH') ?? '').split(';').map((d) => d.replace(/^"|"$/g, '')).filter(Boolean);
   for (const dir of dirs) {
@@ -70,9 +84,37 @@ export function escapeCmdCommand(command: string): string {
   return command.replace(CMD_META, '^$1');
 }
 
+function defaultReadFile(p: string): string | undefined {
+  try {
+    return fs.readFileSync(p, 'utf8');
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Recognises an npm cmd-shim (`... "%dp0%\\node_modules\\x\\bin\\x" %*`) and returns the node invocation it wraps,
+ * so the script can be spawned without cmd.exe (no metacharacter or line-break limits). undefined for anything else.
+ */
+export function parseNpmShim(shimPath: string, deps: ResolveDeps = {}): { node: string; script: string } | undefined {
+  const w = path.win32;
+  const isFile = deps.isFile ?? defaultIsFile;
+  const text = (deps.readFile ?? defaultReadFile)(shimPath);
+  if (!text || text.length > 8192) return undefined;
+  const dir = w.dirname(shimPath);
+  let script: string | undefined;
+  for (const m of text.matchAll(/"%(?:~dp0|dp0%)\\?([^"%]+)"\s+%\*/gi)) {
+    if (!/(^|[\\/])node\.exe$/i.test(m[1])) script = w.join(dir, m[1]);
+  }
+  if (!script || !isFile(script)) return undefined;
+  const local = w.join(dir, 'node.exe');
+  const node = /%(?:~dp0|dp0%)\\?node\.exe/i.test(text) && isFile(local) ? local : resolveWin32Executable('node', deps);
+  return node ? { node, script } : undefined;
+}
+
 /**
  * Prepares a spawn target. Non-win32: unchanged. win32: `.exe`/`.com` resolved from PATH+PATHEXT are spawned
- * directly; `.cmd`/`.bat` (npm shims) go through `cmd.exe /d /s /c` with metacharacter-safe quoting.
+ * directly; npm cmd-shims are unwrapped to `node <script>`; other `.cmd`/`.bat` go through `cmd.exe /d /s /c` with metacharacter-safe quoting.
  */
 export function resolveSpawnTarget(command: string, args: string[], deps: ResolveDeps = {}): SpawnTarget {
   const platform = deps.platform ?? process.platform;
@@ -82,6 +124,8 @@ export function resolveSpawnTarget(command: string, args: string[], deps: Resolv
   if (!resolved) return { command, args, windowsHide: true };
   const ext = path.win32.extname(resolved).toLowerCase();
   if (ext !== '.cmd' && ext !== '.bat') return { command: resolved, args, windowsHide: true };
+  const shim = parseNpmShim(resolved, deps);
+  if (shim) return { command: shim.node, args: [shim.script, ...args], windowsHide: true };
   const line = [escapeCmdCommand(resolved), ...args.map((a) => escapeCmdArgument(a, true))].join(' ');
   return {
     command: envGet(env, 'ComSpec') || 'cmd.exe',
@@ -91,9 +135,16 @@ export function resolveSpawnTarget(command: string, args: string[], deps: Resolv
   };
 }
 
-function spawnCommandImpl(command: string, args: string[], options: SpawnOptions = {}): ChildProcess {
-  const t = resolveSpawnTarget(command, args, { env: options.env });
+type Pipes<I extends StdioNull | StdioPipe> = SpawnOptionsWithStdioTuple<I, StdioPipe, StdioPipe>;
+
+/** `child_process.spawn` for agent CLIs (args and options required): applies resolveSpawnTarget, identity on POSIX. */
+export function spawnCommand(command: string, args: string[], options: Pipes<StdioPipe>): ChildProcessByStdio<Writable, Readable, Readable>;
+export function spawnCommand(command: string, args: string[], options: Pipes<StdioNull>): ChildProcessByStdio<null, Readable, Readable>;
+export function spawnCommand(command: string, args: string[], options: SpawnOptions): ChildProcess;
+export function spawnCommand(command: string, args: string[], options: SpawnOptions): ChildProcess {
   if (process.platform !== 'win32') return spawn(command, args, options);
+  const cwd = typeof options.cwd === 'string' ? options.cwd : undefined;
+  const t = resolveSpawnTarget(command, args, { env: options.env, cwd });
   return spawn(t.command, t.args, {
     ...options,
     windowsHide: true,
@@ -101,5 +152,5 @@ function spawnCommandImpl(command: string, args: string[], options: SpawnOptions
   });
 }
 
-/** Drop-in for `child_process.spawn` (args and options required) that applies resolveSpawnTarget; identity on POSIX. */
-export const spawnCommand = spawnCommandImpl as unknown as typeof spawn;
+/** Signature of spawnCommand, for injection seams (a plain `spawn` satisfies it). */
+export type SpawnCommandFn = typeof spawnCommand;

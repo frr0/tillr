@@ -8,6 +8,7 @@ import type { AgentProcess } from './types.js';
 import { SubagentTracker } from './subagentTracker.js';
 import { parseStopHookUsage, readAgyUsage, recordClaudeLimits } from '../usageLine.js';
 import { resolveSpawnTarget, spawnCommand } from '../platform/spawnCommand.js';
+import { killChild } from '../platform/shell.js';
 
 function stringifyContent(content: unknown): string {
   if (typeof content === 'string') return content;
@@ -669,7 +670,7 @@ export function spawnStreamJsonProcess(
     cancel() {
       if (!closed) {
         try {
-          child.kill('SIGINT');
+          killChild(child, 'SIGINT');
         } catch {
           // Process already exited.
         }
@@ -679,7 +680,7 @@ export function spawnStreamJsonProcess(
       subagents.clear();
       if (!closed) {
         try {
-          child.kill('SIGTERM');
+          killChild(child, 'SIGTERM');
         } catch {
           // Process already exited.
         }

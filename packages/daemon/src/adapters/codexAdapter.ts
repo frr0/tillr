@@ -8,6 +8,7 @@ import { toCodexMcpConfig, tomlStringArray } from '../managedMcp.js';
 import { NdjsonLineSplitter } from './ndjsonLineSplitter.js';
 import type { AgentAdapter, AgentProcess, SpawnOptions } from './types.js';
 import { spawnCommand } from '../platform/spawnCommand.js';
+import { killChild } from '../platform/shell.js';
 
 export type EnvProvider = () => Record<string, string | undefined>;
 
@@ -502,7 +503,7 @@ export function spawnCodexProcess(
       cancelled = true;
       pending.length = 0;
       try {
-        child?.kill('SIGINT');
+        killChild(child, 'SIGINT');
       } catch {
         // Already exited.
       }
@@ -513,7 +514,7 @@ export function spawnCodexProcess(
       pending.length = 0;
       if (child) {
         try {
-          child.kill('SIGTERM');
+          killChild(child, 'SIGTERM');
         } catch {
           // Already exited.
         }
