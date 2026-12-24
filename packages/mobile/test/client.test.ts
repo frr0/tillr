@@ -21,7 +21,7 @@ describe('TillrClient', () => {
   it('sends Bearer authorization header and parses JSON responses', async () => {
     const fetchMock = vi.fn().mockResolvedValue({
       ok: true,
-      json: async () => ({ ok: true, version: '0.1.0', projectsRoot: '/home/francesco/Progetti' }),
+      json: async () => ({ ok: true, version: '0.1.0', projectsRoot: '/home/user/projects' }),
     });
 
     const client = new TillrClient(

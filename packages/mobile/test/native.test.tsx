@@ -12,7 +12,7 @@ import { AgentIcon } from '../src/components/AgentIcon';
 import { SessionsScreen } from '../src/screens/SessionsScreen';
 import { agentMeta } from '../src/agents';
 
-const projects = [{ name: 'app1', path: '/home/francesco/Progetti/app1' }];
+const projects = [{ name: 'app1', path: '/home/user/projects/app1' }];
 
 const keys = (configured: boolean): ProviderKeysResponse => ({
   keys: [

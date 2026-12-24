@@ -161,7 +161,7 @@ const sampleNotification: NotificationItem = {
   conversationId: 'conv-1',
   agent: 'claude',
   projectName: 'shellgui',
-  cwd: '/home/francesco/Progetti/shellgui',
+  cwd: '/home/user/projects/shellgui',
   preview: 'Done refactoring notifications.',
   kind: 'turn_complete',
   createdAt: '2026-12-19T11:00:00Z',
@@ -201,7 +201,7 @@ function resetMocks() {
     {
       id: 'conv-1',
       agent: 'claude',
-      cwd: '/home/francesco/Progetti/shellgui',
+      cwd: '/home/user/projects/shellgui',
       title: 'Notification Routing',
       updatedAt: '2026-12-19T11:00:00Z',
     },
@@ -220,7 +220,7 @@ function resetMocks() {
   mocks.clientMethods.createSession.mockResolvedValue({
     sessionId: 'sess-resumed',
     agent: 'claude',
-    cwd: '/home/francesco/Progetti/shellgui',
+    cwd: '/home/user/projects/shellgui',
     resumeFromSeq: 5,
     queuedMessages: [],
   });
@@ -343,7 +343,7 @@ describe('notification helpers', () => {
       sessionId: 'sess-1',
       conversationId: 'conv-1',
       agent: 'claude',
-      cwd: '/home/francesco/Progetti/shellgui',
+      cwd: '/home/user/projects/shellgui',
       projectName: 'shellgui',
     });
 
@@ -380,14 +380,14 @@ describe('notification helpers', () => {
       sessionId: 'sess-cold',
       conversationId: 'conv-cold',
       agent: 'agy',
-      cwd: '/home/francesco/Progetti/shellgui',
+      cwd: '/home/user/projects/shellgui',
       projectName: 'shellgui',
     };
     const liveTarget: NotificationTapTarget = {
       notificationId: 'notif-live',
       sessionId: 'sess-live',
       agent: 'claude',
-      cwd: '/home/francesco/Progetti/other',
+      cwd: '/home/user/projects/other',
       projectName: 'other',
     };
 
@@ -487,7 +487,7 @@ describe('App notification tap routing', () => {
             sessionId: 'sess-1',
             conversationId: 'conv-1',
             agent: 'claude',
-            cwd: '/home/francesco/Progetti/shellgui',
+            cwd: '/home/user/projects/shellgui',
             projectName: 'shellgui',
           },
         },
@@ -496,14 +496,14 @@ describe('App notification tap routing', () => {
 
     await waitFor(() => {
       expect(screen.getByTestId('chat-screen')).toHaveTextContent(
-        'claude:sess-resumed:Notification Routing:/home/francesco/Progetti/shellgui:1',
+        'claude:sess-resumed:Notification Routing:/home/user/projects/shellgui:1',
       );
     });
 
     expect(mocks.clientMethods.getConversation).toHaveBeenCalledWith('claude', 'conv-1');
     expect(mocks.clientMethods.createSession).toHaveBeenCalledWith({
       agent: 'claude',
-      cwd: '/home/francesco/Progetti/shellgui',
+      cwd: '/home/user/projects/shellgui',
       conversationId: 'conv-1',
     });
     expect(mocks.clientMethods.markNotificationsRead).toHaveBeenCalledWith({
@@ -525,7 +525,7 @@ describe('App notification tap routing', () => {
             sessionId: 'sess-resumed',
             conversationId: 'conv-1',
             agent: 'claude',
-            cwd: '/home/francesco/Progetti/shellgui',
+            cwd: '/home/user/projects/shellgui',
             projectName: 'shellgui',
           },
         },
@@ -565,7 +565,7 @@ describe('App notification tap routing', () => {
             notificationId: 'notif-live',
             sessionId: 'sess-only',
             agent: 'agy',
-            cwd: '/home/francesco/Progetti/demo',
+            cwd: '/home/user/projects/demo',
             projectName: 'demo',
           },
         },
@@ -574,7 +574,7 @@ describe('App notification tap routing', () => {
 
     await waitFor(() => {
       expect(screen.getByTestId('chat-screen')).toHaveTextContent(
-        'agy:sess-only:demo:/home/francesco/Progetti/demo:0',
+        'agy:sess-only:demo:/home/user/projects/demo:0',
       );
     });
 
@@ -614,7 +614,7 @@ describe('App notification tap routing', () => {
         sessionId: 'sess-1',
         conversationId: 'conv-1',
         agent: 'claude',
-        cwd: '/home/francesco/Progetti/shellgui',
+        cwd: '/home/user/projects/shellgui',
         projectName: 'shellgui',
       });
     });
@@ -657,7 +657,7 @@ describe('App notification tap routing', () => {
             sessionId: 'sess-err',
             conversationId: 'conv-err',
             agent: 'claude',
-            cwd: '/home/francesco/Progetti/shellgui',
+            cwd: '/home/user/projects/shellgui',
             projectName: 'shellgui',
           },
         },
@@ -704,7 +704,7 @@ describe('App notification tap routing', () => {
       .mockResolvedValueOnce({
         sessionId: 'sess-second',
         agent: 'agy',
-        cwd: '/home/francesco/Progetti/second',
+        cwd: '/home/user/projects/second',
         resumeFromSeq: 2,
         queuedMessages: [],
       });
@@ -723,7 +723,7 @@ describe('App notification tap routing', () => {
             notificationId: 'notif-first',
             conversationId: 'conv-first',
             agent: 'claude',
-            cwd: '/home/francesco/Progetti/first',
+            cwd: '/home/user/projects/first',
             projectName: 'first',
           },
         },
@@ -738,7 +738,7 @@ describe('App notification tap routing', () => {
             notificationId: 'notif-second',
             conversationId: 'conv-second',
             agent: 'agy',
-            cwd: '/home/francesco/Progetti/second',
+            cwd: '/home/user/projects/second',
             projectName: 'second',
           },
         },
@@ -747,7 +747,7 @@ describe('App notification tap routing', () => {
 
     await waitFor(() => {
       expect(screen.getByTestId('chat-screen')).toHaveTextContent(
-        'agy:sess-second:second:/home/francesco/Progetti/second:1',
+        'agy:sess-second:second:/home/user/projects/second:1',
       );
     });
 
@@ -759,14 +759,14 @@ describe('App notification tap routing', () => {
       resolveFirstSession({
         sessionId: 'sess-first',
         agent: 'claude',
-        cwd: '/home/francesco/Progetti/first',
+        cwd: '/home/user/projects/first',
         resumeFromSeq: 1,
       });
       await Promise.resolve();
     });
 
     expect(screen.getByTestId('chat-screen')).toHaveTextContent(
-      'agy:sess-second:second:/home/francesco/Progetti/second:1',
+      'agy:sess-second:second:/home/user/projects/second:1',
     );
     expect(mocks.clientMethods.markNotificationsRead).toHaveBeenCalledTimes(1);
     expect(mocks.clientMethods.markNotificationsRead).toHaveBeenCalledWith({

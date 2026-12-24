@@ -318,7 +318,7 @@ export function NewChatPage({
   };
 
   const buildRequest = (): CreateSessionRequest | null => {
-    const targetCwd = cwd.trim() || defaultCwd || '/home/francesco/Progetti';
+    const targetCwd = cwd.trim() || defaultCwd;
     if (!targetCwd) return null;
     const req: CreateSessionRequest = {
       agent,
@@ -523,7 +523,7 @@ export function NewChatPage({
       <Composer
         running={false}
         disabled={creating}
-        sendDisabled={nativeBlocked}
+        sendDisabled={nativeBlocked || !(cwd.trim() || defaultCwd)}
         draftInsert={draftInsert}
         resetSeq={composerResetSeq}
         getSlashEntries={(q) => filterSlashCommands(agent, q, slashAvailable)}

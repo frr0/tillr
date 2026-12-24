@@ -6,8 +6,8 @@ import { ChatsDrawer } from '../src/components/ChatsDrawer';
 
 describe('Desktop-style NewChatPage & ChatsDrawer', () => {
   const projects = [
-    { name: 'app1', path: '/home/francesco/Progetti/app1' },
-    { name: 'app2', path: '/home/francesco/Progetti/app2' },
+    { name: 'app1', path: '/home/user/projects/app1' },
+    { name: 'app2', path: '/home/user/projects/app2' },
   ];
 
   const conversations = [
@@ -15,7 +15,7 @@ describe('Desktop-style NewChatPage & ChatsDrawer', () => {
       id: 'c1',
       agent: 'agy' as const,
       title: 'Refactor auth middleware',
-      cwd: '/home/francesco/Progetti/app1',
+      cwd: '/home/user/projects/app1',
       updatedAt: '2026-12-14T10:00:00Z',
       running: true,
     },
@@ -23,7 +23,7 @@ describe('Desktop-style NewChatPage & ChatsDrawer', () => {
       id: 'c2',
       agent: 'claude' as const,
       title: 'Add unit tests',
-      cwd: '/home/francesco/Progetti/app2',
+      cwd: '/home/user/projects/app2',
       updatedAt: '2026-12-14T09:00:00Z',
       running: false,
     },
@@ -67,7 +67,7 @@ describe('Desktop-style NewChatPage & ChatsDrawer', () => {
     expect(onStartChat).toHaveBeenCalledWith(
       {
         agent: 'claude',
-        cwd: '/home/francesco/Progetti/app2',
+        cwd: '/home/user/projects/app2',
         permissionMode: 'auto',
         effort: 'low',
         disableSkills: true,
@@ -87,7 +87,7 @@ describe('Desktop-style NewChatPage & ChatsDrawer', () => {
       onOpenSettings: () => {},
       onStartChat,
     };
-    const generalDir = '/home/francesco/.local/share/helm/General';
+    const generalDir = '/home/user/.local/share/helm/General';
     const { rerender } = render(<NewChatPage {...props} projects={[]} />);
     rerender(<NewChatPage {...props} projects={projects} generalDir={generalDir} />);
 
@@ -114,7 +114,7 @@ describe('Desktop-style NewChatPage & ChatsDrawer', () => {
     const onTogglePin = vi.fn().mockRejectedValueOnce(new Error('offline')).mockResolvedValue(undefined);
     render(
       <NewChatPage
-        projects={[...projects, { name: 'app3', path: '/home/francesco/Progetti/app3', pinned: true }]}
+        projects={[...projects, { name: 'app3', path: '/home/user/projects/app3', pinned: true }]}
         conversations={[conversations[1]]}
         onTogglePin={onTogglePin}
         loading={false}
@@ -133,10 +133,10 @@ describe('Desktop-style NewChatPage & ChatsDrawer', () => {
 
     fireEvent.click(within(dialog).getByRole('button', { name: 'Pin project app1' }));
     expect(await within(dialog).findByText('offline')).toBeInTheDocument();
-    expect(onTogglePin).toHaveBeenCalledWith('/home/francesco/Progetti/app1', true);
+    expect(onTogglePin).toHaveBeenCalledWith('/home/user/projects/app1', true);
 
     fireEvent.click(within(dialog).getByRole('button', { name: 'Unpin project app3' }));
-    expect(onTogglePin).toHaveBeenLastCalledWith('/home/francesco/Progetti/app3', false);
+    expect(onTogglePin).toHaveBeenLastCalledWith('/home/user/projects/app3', false);
     // Pinning neither selects the project nor closes the picker.
     await waitFor(() =>
       expect(within(dialog).getByRole('button', { name: 'Unpin project app3' })).toBeEnabled(),

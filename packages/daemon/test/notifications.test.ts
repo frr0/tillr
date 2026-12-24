@@ -15,7 +15,7 @@ describe('NotificationStore', () => {
       sessionId: 'sess-1',
       conversationId: 'conv-1',
       agent: 'agy',
-      cwd: '/home/francesco/Progetti/shellgui',
+      cwd: '/home/user/projects/shellgui',
       preview: '  Build   succeeded!\n',
       kind: 'turn_complete',
     });

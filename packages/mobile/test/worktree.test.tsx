@@ -4,7 +4,7 @@ import { runSlash } from './slashHelpers';
 import { NewChatPage } from '../src/screens/NewChatPage';
 import { NewChatSheet } from '../src/components/NewChatSheet';
 
-const projects = [{ name: 'app1', path: '/home/francesco/Progetti/app1' }];
+const projects = [{ name: 'app1', path: '/home/user/projects/app1' }];
 
 function page(onStartChat: ReturnType<typeof vi.fn>) {
   return render(<NewChatPage

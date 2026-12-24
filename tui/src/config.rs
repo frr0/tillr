@@ -417,7 +417,7 @@ mod tests {
               "host": "100.64.0.1",
               "port": 7890,
               "authToken": "secret-123",
-              "projectsRoot": "/home/francesco/Progetti"
+              "projectsRoot": "/home/user/projects"
             }"#,
         );
         let cfg = load_config_from_path(None, None, Some(&path)).unwrap();
@@ -425,10 +425,7 @@ mod tests {
 
         assert_eq!(cfg.base_url, "http://100.64.0.1:7890");
         assert_eq!(cfg.auth_token, "secret-123");
-        assert_eq!(
-            cfg.projects_root.as_deref(),
-            Some("/home/francesco/Progetti")
-        );
+        assert_eq!(cfg.projects_root.as_deref(), Some("/home/user/projects"));
     }
 
     #[test]

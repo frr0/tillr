@@ -4,7 +4,7 @@ import { runSlash } from './slashHelpers';
 import { NewChatPage } from '../src/screens/NewChatPage';
 
 const projects = [
-  { name: 'app1', path: '/home/francesco/Progetti/app1' },
+  { name: 'app1', path: '/home/user/projects/app1' },
 ];
 
 describe('NewChatPage bottom sheets', () => {

@@ -559,7 +559,7 @@ export function App() {
         client.getConversation(conv.agent, conv.id),
         client.createSession({
           agent: conv.agent,
-          cwd: conv.cwd || generalDir || '/home/francesco/Progetti',
+          cwd: conv.cwd || generalDir || projects[0]?.path || '',
           conversationId: conv.id,
         }),
       ]);

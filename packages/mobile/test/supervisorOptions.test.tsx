@@ -7,7 +7,7 @@ import { ChatSettingsBar } from '../src/components/ChatSettingsBar';
 import { useProjectVerify, VerifyChip, VerifyChecksSheet, type VerifyApi } from '../src/components/SupervisorOptions';
 import { NewChatPage } from '../src/screens/NewChatPage';
 
-const PATH = '/home/francesco/Progetti/app1';
+const PATH = '/home/user/projects/app1';
 
 function verifySettings(over: Partial<ProjectVerifySettings> = {}): ProjectVerifySettings {
   return {
@@ -108,9 +108,9 @@ describe('supervisor options (active chat)', () => {
 
 describe('worktree sessions', () => {
   it('loads checks for the main project path passed as projectPath', async () => {
-    const client = bar({ projectCwd: '/home/francesco/Progetti/main-app' });
+    const client = bar({ projectCwd: '/home/user/projects/main-app' });
     await waitFor(() =>
-      expect(client.getProjectVerify).toHaveBeenCalledWith('/home/francesco/Progetti/main-app'),
+      expect(client.getProjectVerify).toHaveBeenCalledWith('/home/user/projects/main-app'),
     );
     expect(await screen.findByText('Checks (project: main-app)')).toBeInTheDocument();
   });

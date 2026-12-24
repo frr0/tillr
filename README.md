@@ -65,7 +65,7 @@ adb install -r packages/mobile/android/app/build/outputs/apk/debug/app-debug.apk
 
 1. Ensure Tailscale is connected on both PC and phone.
 2. Open **tillr** on your phone and paste the `tillr://...` pairing URI printed by the daemon.
-3. Tap **Test & Connect**, then tap **New Chat** to launch `agy` (`--sandbox --dangerously-skip-permissions`) or `claude` (`auto` / `bypassPermissions` / `plan`) in any project under `/home/francesco/Progetti`.
+3. Tap **Test & Connect**, then tap **New Chat** to launch `agy` (`--sandbox --dangerously-skip-permissions`) or `claude` (`auto` / `bypassPermissions` / `plan`) in any project under your configured `projectsRoot`.
 
 ### Desktop and terminal clients
 
