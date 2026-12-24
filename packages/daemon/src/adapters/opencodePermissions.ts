@@ -1,7 +1,8 @@
-import { execFile } from 'node:child_process';
 import os from 'node:os';
 import type { PermissionPolicy, PermissionRule } from '@tillr/shared';
 import { DESTRUCTIVE_COMMANDS, presetFor } from '../permissions/presets.js';
+import { spawnCommand } from '../platform/spawnCommand.js';
+import { killChild } from '../platform/shell.js';
 
 /**
  * Per-session restrictions for opencode. tillr-enabled processes use a dedicated configured server;
@@ -215,31 +216,59 @@ export function opencodeApi(
   args.push(method, apiPath);
   if (body !== undefined) args.push('-d', JSON.stringify(body));
   return new Promise((resolve, reject) => {
-    execFile(
-      binary,
-      args,
-      {
-        cwd,
-        timeout: API_TIMEOUT_MS,
-        maxBuffer: 16 * 1024 * 1024,
-        signal,
-        env,
-      },
-      (err, stdout, stderr) => {
-        if (err) {
-          const detail = String(stderr || '').trim() || err.message;
-          reject(new Error(`opencode api ${method} ${apiPath} failed: ${detail}`));
-          return;
-        }
-        const text = String(stdout).trim();
+    // spawnCommand (not execFile) so npm .cmd shims resolve on Windows.
+    let child: ReturnType<typeof spawnCommand>;
+    try {
+      child = spawnCommand(binary, args, { cwd, env, stdio: ['ignore', 'pipe', 'pipe'] });
+    } catch (err) {
+      reject(new Error(`opencode api ${method} ${apiPath} failed: ${(err as Error).message}`));
+      return;
+    }
+    let stdout = '';
+    let stderr = '';
+    let settled = false;
+    const done = (fn: () => void) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', onAbort);
+      fn();
+    };
+    const fail = (detail: string) => done(() => reject(new Error(`opencode api ${method} ${apiPath} failed: ${detail}`)));
+    const onAbort = () => {
+      killChild(child);
+      fail('aborted');
+    };
+    const timer = setTimeout(() => {
+      killChild(child);
+      fail(`timed out after ${API_TIMEOUT_MS}ms`);
+    }, API_TIMEOUT_MS);
+    if (signal?.aborted) return onAbort();
+    signal?.addEventListener('abort', onAbort, { once: true });
+    const MAX = 16 * 1024 * 1024;
+    child.stdout!.on('data', (c: Buffer) => {
+      stdout += c.toString('utf8');
+      if (stdout.length > MAX) {
+        killChild(child);
+        fail('output too large');
+      }
+    });
+    child.stderr!.on('data', (c: Buffer) => {
+      stderr = (stderr + c.toString('utf8')).slice(-4000);
+    });
+    child.on('error', (err) => fail(err.message));
+    child.on('close', (code) => {
+      if (code !== 0) return fail(stderr.trim() || `exit code ${code}`);
+      const text = stdout.trim();
+      done(() => {
         if (!text) return resolve(undefined);
         try {
           resolve(JSON.parse(text));
         } catch {
           reject(new Error(`opencode api ${method} ${apiPath} returned invalid JSON`));
         }
-      },
-    );
+      });
+    });
   });
 }
 
