@@ -213,15 +213,12 @@ impl McpDraft {
     }
 
     pub fn to_server(&self) -> Result<ManagedMcpServer, String> {
-        let id = self.id.trim();
-        if id.is_empty() || id.contains(char::is_whitespace) {
-            return Err("Name is required and cannot contain spaces".into());
-        }
+        validate_id(self.id.trim())?;
         let pairs = parse_pairs(&self.pairs)?;
         if self.http {
             let url = self.url.trim();
-            if url.is_empty() {
-                return Err("URL is required".into());
+            if !(url.starts_with("http://") || url.starts_with("https://")) {
+                return Err("URL must start with http:// or https://".into());
             }
             Ok(ManagedMcpServer::Http {
                 url: url.to_string(),
@@ -238,8 +235,7 @@ impl McpDraft {
                 args: self
                     .args
                     .lines()
-                    .map(str::trim)
-                    .filter(|l| !l.is_empty())
+                    .filter(|l| !l.trim().is_empty())
                     .map(String::from)
                     .collect(),
                 env: pairs,
@@ -247,6 +243,25 @@ impl McpDraft {
             })
         }
     }
+}
+
+/// Mirrors the daemon's server id rules (`validateServers` in managedMcp.ts).
+pub fn validate_id(id: &str) -> Result<(), String> {
+    let ok_chars = !id.is_empty()
+        && id.len() <= 64
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
+    if !ok_chars {
+        return Err("Name must be 1-64 letters, digits, '-' or '_'".into());
+    }
+    if id.contains("__") {
+        return Err("Name cannot contain \"__\"".into());
+    }
+    if id == "tillr" || id == "helm" {
+        return Err(format!("\"{id}\" is reserved"));
+    }
+    Ok(())
 }
 
 pub fn pairs_to_text(m: &BTreeMap<String, String>) -> String {
@@ -285,7 +300,11 @@ fn scope_map<'a>(
 /// Returns `cfg` with the draft applied (moving it when its scope or name changed).
 pub fn apply_upsert(cfg: &ManagedMcpConfig, draft: &McpDraft) -> Result<ManagedMcpConfig, String> {
     let server = draft.to_server()?;
-    let id = draft.id.trim().to_string();
+    // Renaming would make the daemon resolve redacted placeholders by the new id.
+    let id = match &draft.original {
+        Some((_, orig)) => orig.clone(),
+        None => draft.id.trim().to_string(),
+    };
     let mut next = cfg.clone();
     let target = (draft.scope.clone(), id.clone());
     if draft.original.as_ref() != Some(&target) {
@@ -423,7 +442,7 @@ mod tests {
         d.pairs = "A=1\nB = two=2".into();
         let s = d.to_server().unwrap();
         let back = McpDraft::from_server("common", "srv", &s);
-        assert_eq!(back.args, "-y\npkg");
+        assert_eq!(back.args, "-y\n pkg ");
         assert_eq!(back.pairs, "A=1\nB=two=2");
         assert_eq!(back.to_server().unwrap(), s);
         d.pairs = "oops".into();
@@ -436,6 +455,49 @@ mod tests {
     }
 
     #[test]
+    fn id_rules_match_daemon() {
+        for bad in ["", "a b", "a__b", "tillr", "helm", "a.b", &"x".repeat(65)] {
+            assert!(validate_id(bad).is_err(), "{bad:?}");
+        }
+        for ok in ["a", "my-srv_1", "A9"] {
+            assert!(validate_id(ok).is_ok(), "{ok:?}");
+        }
+    }
+
+    #[test]
+    fn args_with_spaces_roundtrip() {
+        let s = ManagedMcpServer::Stdio {
+            command: "c".into(),
+            args: vec!["--msg".into(), "hello world".into(), " lead".into()],
+            env: BTreeMap::new(),
+            auto_allow: false,
+        };
+        let d = McpDraft::from_server("common", "x", &s);
+        assert_eq!(d.to_server().unwrap(), s);
+    }
+
+    #[test]
+    fn edit_cannot_rename_and_keeps_redacted_values() {
+        let mut cfg = ManagedMcpConfig::default();
+        let mut env = BTreeMap::new();
+        env.insert("K".to_string(), MANAGED_MCP_REDACTED.to_string());
+        cfg.common.insert(
+            "a".into(),
+            ManagedMcpServer::Stdio {
+                command: "c".into(),
+                args: vec![],
+                env,
+                auto_allow: false,
+            },
+        );
+        let mut d = McpDraft::from_server("common", "a", &cfg.common["a"].clone());
+        d.id = "renamed".into();
+        let next = apply_upsert(&cfg, &d).unwrap();
+        assert!(next.common.contains_key("a"));
+        assert!(!next.common.contains_key("renamed"));
+    }
+
+    #[test]
     fn upsert_moves_and_rejects_duplicates() {
         let mut cfg = ManagedMcpConfig::default();
         cfg.common.insert("a".into(), stdio("c"));
@@ -445,9 +507,12 @@ mod tests {
         let next = apply_upsert(&cfg, &d).unwrap();
         assert!(!next.common.contains_key("a"));
         assert!(next.engines["claude"].contains_key("a"));
-        d.scope = "common".into();
-        d.id = "b".into();
-        assert!(apply_upsert(&cfg, &d).is_err());
+        let mut cfg2 = cfg.clone();
+        cfg2.engines
+            .entry("claude".into())
+            .or_default()
+            .insert("a".into(), stdio("c"));
+        assert!(apply_upsert(&cfg2, &d).is_err());
         let mut add = McpDraft::new("common");
         add.id = "a".into();
         add.command = "x".into();

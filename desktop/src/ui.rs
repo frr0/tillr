@@ -12145,7 +12145,17 @@ fn draw_ext_draft_form(ui: &mut Ui, app: &mut TillrApp, action: &mut Option<ExtA
                 .color(theme::TEXT_PRIMARY),
             );
             ui.add_space(6.0);
-            ext_text_field(ui, "Name", &mut d.id, 1, "my-server");
+            if d.original.is_some() {
+                ui.label(RichText::new("Name").size(10.5).color(theme::TEXT_MUTED));
+                ui.label(
+                    RichText::new(&d.id)
+                        .size(12.0)
+                        .monospace()
+                        .color(theme::TEXT_PRIMARY),
+                );
+            } else {
+                ext_text_field(ui, "Name", &mut d.id, 1, "my-server");
+            }
             ui.add_space(4.0);
             ui.horizontal_wrapped(|ui| {
                 ui.label(RichText::new("Scope").size(10.5).color(theme::TEXT_MUTED));

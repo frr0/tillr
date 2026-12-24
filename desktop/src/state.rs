@@ -4323,7 +4323,8 @@ impl TillrApp {
                 self.ext_settings.toggling = None;
                 match result {
                     Ok(()) => self.fetch_ext_catalog(agent),
-                    Err(e) => self.ext_settings.error = Some(e),
+                    Err(e) if agent == self.ext_settings.agent => self.ext_settings.error = Some(e),
+                    Err(_) => {}
                 }
             }
             AppAction::ExtMcpLoaded(result) => match result {
@@ -9560,6 +9561,13 @@ mod tests {
         app.handle_action(AppAction::ExtCatalogLoaded {
             agent: AgentType::Agy,
             result: Err("other".into()),
+        });
+        assert!(app.ext_settings.error.is_none());
+
+        app.ext_settings.agent = AgentType::Agy;
+        app.handle_action(AppAction::ExtToggled {
+            agent: AgentType::Claude,
+            result: Err("stale".into()),
         });
         assert!(app.ext_settings.error.is_none());
 
