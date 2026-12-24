@@ -5,7 +5,7 @@ import path from 'node:path';
 import {
   createWin32ServiceManager,
   decodeText,
-  parseQueryStatus,
+  parseTaskState,
   quoteCmdArg,
   renderLauncher,
   renderTaskXml,
@@ -13,7 +13,6 @@ import {
 import type { CommandRunner } from '../src/platform/types.js';
 
 const env = { USERDOMAIN: 'WORK', USERNAME: 'al&ice', TILLR_SERVICE: undefined } as NodeJS.ProcessEnv;
-const csv = (status: string) => `"\\tillr-daemon","N/A","${status}"\r\n`;
 
 describe('win32 rendering', () => {
   it('quotes cmd arguments', () => {
@@ -28,12 +27,18 @@ describe('win32 rendering', () => {
     const l = renderLauncher({ execStart: ['C:\\t\\tillr-daemon.exe', 'serve'], pathEnv: 'C:\\bin;C:\\x y' });
     expect(l.split('\r\n')).toEqual([
       '@echo off',
+      'chcp 65001 >nul',
       'rem Managed by tillr: edits are overwritten by "tillr-daemon service install".',
       'set "PATH=C:\\bin;C:\\x y"',
       'set "TILLR_SERVICE=schtasks"',
       '"C:\\t\\tillr-daemon.exe" "serve"',
       '',
     ]);
+  });
+  it('redirects output to the log and tolerates quoted PATH entries', () => {
+    const l = renderLauncher({ execStart: ['C:\\t\\d.exe', 'serve'], pathEnv: '"C:\\Program Files\\x";C:\\y' }, 'C:\\L\\d.log');
+    expect(l).toContain('set "PATH=C:\\Program Files\\x;C:\\y"');
+    expect(l).toContain('"C:\\t\\d.exe" "serve" >> "C:\\L\\d.log" 2>&1\r\n');
   });
   it('renders the task xml with escaping', () => {
     const x = renderTaskXml('C:\\Users\\a&b\\tillr-daemon.cmd', 'WORK\\al&ice');
@@ -44,11 +49,14 @@ describe('win32 rendering', () => {
     expect(x).toContain('<ExecutionTimeLimit>PT0S</ExecutionTimeLimit>');
     expect(x).toContain('<Count>999</Count>');
     expect(x).toContain('<Command>conhost.exe</Command>');
-    expect(x).toContain('<Arguments>--headless cmd.exe /d /c &quot;C:\\Users\\a&amp;b\\tillr-daemon.cmd&quot;</Arguments>');
+    expect(x).toContain('<Arguments>--headless cmd.exe /d /c &quot;&quot;C:\\Users\\a&amp;b\\tillr-daemon.cmd&quot;&quot;</Arguments>');
+    expect(renderTaskXml('C:\\a\\b.cmd', 'U', 'C:\\a')).toContain('<WorkingDirectory>C:\\a</WorkingDirectory>');
+    expect(() => renderTaskXml('C:\\a"b.cmd', 'U')).toThrow(/Refusing/);
+    expect(() => renderTaskXml('C:\\a\nb.cmd', 'U')).toThrow(/Refusing/);
   });
-  it('parses schtasks CSV output', () => {
-    expect(parseQueryStatus(csv('Running'))).toBe('Running');
-    expect(parseQueryStatus('')).toBeUndefined();
+  it('parses the scheduled task state', () => {
+    expect(parseTaskState('Running\r\n')).toBe('Running');
+    expect(parseTaskState('')).toBeUndefined();
   });
 });
 
@@ -56,18 +64,22 @@ describe('win32 service manager', () => {
   let dir: string;
   let calls: string[];
   let spawned: [string, string[]][];
-  let state: { exists: boolean; status: string; xml: string };
+  let state: { exists: boolean; status: string };
+  let helperCode = 0;
   const run: CommandRunner = async (cmd, args) => {
     calls.push([cmd, ...args].join(' '));
-    if (args[0] === '/Query') {
-      if (!state.exists) return { code: 1, stdout: '', stderr: 'ERROR: The system cannot find the file specified.' };
-      return { code: 0, stdout: args.includes('/XML') ? state.xml : csv(state.status), stderr: '' };
+    if (cmd === 'powershell.exe' && args.join(' ').includes('Get-ScheduledTask')) {
+      if (!state.exists) return { code: 1, stdout: '', stderr: 'No MSFT_ScheduledTask objects found' };
+      return { code: 0, stdout: `${state.status}\r\n`, stderr: '' };
+    }
+    if (cmd === 'powershell.exe') {
+      spawned.push([cmd, args]);
+      return { code: helperCode, stdout: '', stderr: helperCode ? 'denied' : '' };
     }
     if (args[0] === '/Delete' && !state.exists) return { code: 1, stdout: '', stderr: 'not found' };
     return { code: 0, stdout: '', stderr: '' };
   };
-  const mk = (over = {}) =>
-    createWin32ServiceManager({ run, env, dir, spawnDetached: (c, a) => spawned.push([c, a]), ...over });
+  const mk = (over = {}) => createWin32ServiceManager({ run, env, dir, ...over });
   const xml = () => path.join(dir, 'tillr-daemon.xml');
   const cmd = () => path.join(dir, 'tillr-daemon.cmd');
   const opts = { execStart: ['C:\\t\\tillr-daemon.exe', 'serve'], pathEnv: 'C:\\bin' };
@@ -76,7 +88,8 @@ describe('win32 service manager', () => {
     dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tillr-win-'));
     calls = [];
     spawned = [];
-    state = { exists: false, status: 'Ready', xml: '' };
+    state = { exists: false, status: 'Ready' };
+    helperCode = 0;
   });
   afterEach(() => fs.rmSync(dir, { recursive: true, force: true }));
 
@@ -89,7 +102,7 @@ describe('win32 service manager', () => {
     expect(text).toContain('<UserId>WORK\\al&amp;ice</UserId>');
     expect(fs.readFileSync(cmd(), 'utf8')).toContain('set "TILLR_SERVICE=schtasks"');
     expect(calls).toEqual([
-      'schtasks /Query /TN tillr-daemon /FO CSV /NH',
+      expect.stringContaining('Get-ScheduledTask'),
       `schtasks /Create /TN tillr-daemon /XML ${xml()} /F`,
       'schtasks /Run /TN tillr-daemon',
     ]);
@@ -110,10 +123,12 @@ describe('win32 service manager', () => {
   it('overwrites managed files and notes a running task', async () => {
     await mk().install({ ...opts, start: false });
     calls = [];
-    state = { exists: true, status: 'Running', xml: '' };
+    state = { exists: true, status: 'Running' };
     const out = (await mk().install(opts)).join('\n');
     expect(out).toContain('Overwriting existing launcher');
     expect(out).toContain('already running');
+    expect(out).toContain('schtasks /End /TN tillr-daemon, then schtasks /Run /TN tillr-daemon');
+    expect(out).not.toContain('restart:daemon');
     expect(calls.some((c) => c.includes('/Run'))).toBe(false);
   });
   it('fails install when schtasks fails', async () => {
@@ -134,17 +149,39 @@ describe('win32 service manager', () => {
   it('queries state', async () => {
     const sm = mk();
     expect(await sm.queryState()).toEqual({ active: false, enabled: false });
-    state = { exists: true, status: 'Running', xml: '<Settings><Enabled>true</Enabled></Settings>' };
+    state = { exists: true, status: 'Running' };
     expect(await sm.queryState()).toEqual({ active: true, enabled: true });
-    state = { exists: true, status: 'Ready', xml: '' };
+    state = { exists: true, status: 'Ready' };
     expect(await sm.queryState()).toEqual({ active: false, enabled: true });
-    state = { exists: true, status: 'Disabled', xml: '' };
+    state = { exists: true, status: 'Disabled' };
     expect(await sm.queryState()).toEqual({ active: false, enabled: false });
-    state = { exists: true, status: 'Bereit', xml: '<Settings><Enabled>false</Enabled></Settings>' };
+    state = { exists: true, status: 'Disabled' };
     expect(await sm.queryState()).toEqual({ active: false, enabled: false });
   });
+  it('honours unitPath without dir and places the launcher and log next to it', async () => {
+    const sm = createWin32ServiceManager({ run, env, unitPath: path.join(dir, 'x.xml') });
+    await sm.install({ ...opts, start: false });
+    expect(fs.existsSync(path.join(dir, 'tillr-daemon.cmd'))).toBe(true);
+    expect(fs.readFileSync(path.join(dir, 'tillr-daemon.cmd'), 'utf8')).toContain(path.join(dir, 'tillr-daemon.log'));
+    expect(fs.readFileSync(path.join(dir, 'tillr-daemon.cmd')).subarray(0, 3)).not.toEqual(Buffer.from([0xef, 0xbb, 0xbf]));
+  });
+  it('checks each file against its own marker', async () => {
+    fs.writeFileSync(xml(), '<!-- Managed by tillr -->');
+    fs.writeFileSync(cmd(), '@echo off\r\n<!-- Managed by tillr -->\r\n');
+    await expect(mk().install(opts)).rejects.toThrow(/launcher was not written/);
+  });
+  it('probes the state once per status call', async () => {
+    state = { exists: true, status: 'Ready' };
+    const out = (await mk().status()).join('\n');
+    expect(calls.filter((c) => c.includes('Get-ScheduledTask'))).toHaveLength(1);
+    expect(out).toContain(`Log:       ${path.join(dir, 'tillr-daemon.log')}`);
+  });
+  it('surfaces a failing detached helper', async () => {
+    helperCode = 5;
+    await expect(mk().scheduleRestart(1)).rejects.toThrow(/detached helper.*denied/);
+  });
   it('reports status', async () => {
-    state = { exists: true, status: 'Running', xml: '' };
+    state = { exists: true, status: 'Running' };
     const out = (await mk().status()).join('\n');
     expect(out).toContain(`Unit:      ${xml()}`);
     expect(out).toContain('Active:    active');
@@ -156,7 +193,7 @@ describe('win32 service manager', () => {
   it('schedules detached actions through WMI with an encoded script', async () => {
     const decode = (args: string[]) => {
       expect(args.slice(0, 3)).toEqual(['-NoProfile', '-NonInteractive', '-Command']);
-      const m = /CommandLine='(.*)'}$/.exec(args[3])!;
+      const m = /CommandLine='(.*)'}; exit \(\[int\]\$r.ReturnValue\)$/.exec(args[3])!;
       const enc = /-EncodedCommand (\S+)$/.exec(m[1].replace(/''/g, "'"))!;
       expect(args[3]).toContain('Invoke-CimMethod -ClassName Win32_Process -MethodName Create');
       return Buffer.from(enc[1], 'base64').toString('utf16le');
