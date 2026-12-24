@@ -617,7 +617,7 @@ export class SessionManager {
       ...(managedMcp ? { managedMcp } : {}),
       billingMode: session.billingMode,
       tillrMcp:
-        ['claude', 'codex', 'opencode', 'agy', 'native'].includes(session.agent) && this.tillrMcp
+        ['claude', 'codex', 'opencode', 'agy', 'copilot', 'native'].includes(session.agent) && this.tillrMcp
           ? (() => {
               const registration = this.tillrMcp.registerSession(
                 session.sessionId,

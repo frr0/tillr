@@ -197,3 +197,25 @@ describe('CliLoginService', () => {
     expect(runner.mock.calls.length).toBe(callsAfter);
   });
 });
+
+describe('copilot login detection', () => {
+  it('uses token env vars, then ~/.copilot/config.json loggedInUsers', async () => {
+    const fs = await import('node:fs');
+    const os = await import('node:os');
+    const path = await import('node:path');
+    const { detectCopilotLogin } = await import('../src/cliLogin.js');
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'copilot-login-'));
+    try {
+      expect(detectCopilotLogin({}, home)).toBe('logged-out');
+      expect(detectCopilotLogin({ GH_TOKEN: 'x' }, home)).toBe('logged-in');
+      fs.mkdirSync(path.join(home, '.copilot'));
+      const file = path.join(home, '.copilot', 'config.json');
+      fs.writeFileSync(file, '// c\n{ "loggedInUsers": [] }');
+      expect(detectCopilotLogin({}, home)).toBe('logged-out');
+      fs.writeFileSync(file, '// c\n{ "loggedInUsers": [ { "host": "h", "login": "u" } ] }');
+      expect(detectCopilotLogin({}, home)).toBe('logged-in');
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  });
+});

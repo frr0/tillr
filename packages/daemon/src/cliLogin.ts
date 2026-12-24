@@ -1,4 +1,7 @@
 import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import type { AgentType, CliLoginStatus } from '@tillr/shared';
 import { resolveOpencodeBinary } from './adapters/opencodeAdapter.js';
 
@@ -130,6 +133,27 @@ export function parseAgyLoginStatus(result: CliRunResult): CliLoginStatus {
   return 'unknown';
 }
 
+const COPILOT_TOKEN_ENV_VARS = ['COPILOT_GITHUB_TOKEN', 'GH_TOKEN', 'GITHUB_TOKEN'] as const;
+
+/**
+ * Copilot has no `login status` command: logged in when a token env var is set or
+ * `~/.copilot/config.json` lists a logged-in user. Only the presence of the `loggedInUsers`
+ * entries is checked; no credential value is read or returned.
+ */
+export function detectCopilotLogin(
+  env: Record<string, string | undefined> = process.env,
+  homeDir: string = os.homedir(),
+): CliLoginStatus {
+  if (COPILOT_TOKEN_ENV_VARS.some((name) => env[name]?.trim())) return 'logged-in';
+  let text: string;
+  try {
+    text = fs.readFileSync(path.join(homeDir, '.copilot', 'config.json'), 'utf8');
+  } catch {
+    return 'logged-out';
+  }
+  return /"loggedInUsers"\s*:\s*\[\s*\{/.test(text) ? 'logged-in' : 'logged-out';
+}
+
 export async function detectCliLogin(
   agent: Exclude<AgentType, 'native'>,
   runner: CliRunner = defaultCliRunner,
@@ -145,6 +169,8 @@ export async function detectCliLogin(
         return parseCodexLoginStatus(await runner('codex', ['login', 'status']));
       case 'opencode':
         return parseOpencodeAuthList(await runner(resolveOpencodeBinary(), ['auth', 'list']));
+      case 'copilot':
+        return detectCopilotLogin();
       case 'agy':
         return parseAgyLoginStatus(await runner('agy', ['login', '--status']));
     }
@@ -153,7 +179,7 @@ export async function detectCliLogin(
   }
 }
 
-const CLI_AGENTS: readonly Exclude<AgentType, 'native'>[] = ['agy', 'claude', 'opencode', 'codex'];
+const CLI_AGENTS: readonly Exclude<AgentType, 'native'>[] = ['agy', 'claude', 'opencode', 'codex', 'copilot'];
 
 export class CliLoginService {
   private cache: { value: Partial<Record<AgentType, CliLoginStatus>>; expiresAt: number } | null =

@@ -135,6 +135,11 @@ export function spawnAcpProcess(
   args: string[],
   getEnv: () => Record<string, string | undefined>,
   spawnChild: typeof spawn = spawn,
+  engine: { label: string; toolIdPrefix: string; applyEffort: boolean } = {
+    label: 'agy',
+    toolIdPrefix: 'agy-acp-tool-',
+    applyEffort: true,
+  },
 ): AgentProcess {
   const events = new Set<(ev: StreamEventPayload) => void>();
   const exits = new Set<
@@ -180,7 +185,7 @@ export function spawnAcpProcess(
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     queueMicrotask(() => {
-      emit({ type: 'error', message: `Failed to start agy ACP: ${message}` });
+      emit({ type: 'error', message: `Failed to start ${engine.label} ACP: ${message}` });
       notifyExit(null, null, true);
     });
     return {
@@ -201,7 +206,7 @@ export function spawnAcpProcess(
   };
   const request = (method: string, params: Record<string, unknown>): Promise<unknown> => {
     if (closed || killed || childStdin.destroyed || childStdin.writableEnded) {
-      return Promise.reject(new Error('agy ACP process is not available'));
+      return Promise.reject(new Error(`${engine.label} ACP process is not available`));
     }
     const id = ++requestId;
     return new Promise((resolve, reject) => {
@@ -219,7 +224,7 @@ export function spawnAcpProcess(
   };
 
   const handleToolUpdate = (update: Record<string, unknown>) => {
-    const id = String(update.toolCallId ?? update.id ?? `agy-acp-tool-${Date.now()}`);
+    const id = String(update.toolCallId ?? update.id ?? `${engine.toolIdPrefix}${Date.now()}`);
     const name = String(update.name ?? update.title ?? 'tool');
     if (!emittedTools.has(id)) {
       emittedTools.add(id);
@@ -307,16 +312,16 @@ export function spawnAcpProcess(
     stderr = (stderr + chunk.toString('utf8')).slice(-2048);
   });
   child.on('error', (error) => {
-    if (!killed) emit({ type: 'error', message: `Failed to start agy ACP: ${error.message}` });
+    if (!killed) emit({ type: 'error', message: `Failed to start ${engine.label} ACP: ${error.message}` });
   });
   child.on('close', (code, signal) => {
     closed = true;
     lineReader.close();
-    rejectPending(new Error('agy ACP process exited'));
+    rejectPending(new Error(`${engine.label} ACP process exited`));
     let syntheticError = false;
     if (!killed && code !== null && code !== 0 && !sawError) {
       syntheticError = true;
-      emit({ type: 'error', message: stderr.trim() || `agy ACP exited with code ${code}` });
+      emit({ type: 'error', message: stderr.trim() || `${engine.label} ACP exited with code ${code}` });
     }
     notifyExit(code, signal, syntheticError);
   });
@@ -347,7 +352,7 @@ export function spawnAcpProcess(
       models?: unknown;
     };
     sessionId = result?.sessionId ?? opts.conversationId;
-    if (!sessionId) throw new Error('agy ACP did not return a session id');
+    if (!sessionId) throw new Error(`${engine.label} ACP did not return a session id`);
     emit({ type: 'session_started', sessionId, conversationId: sessionId });
 
     // ACP has no model/effort CLI flags in current `agy acp --help`; apply advertised session options instead.
@@ -356,7 +361,7 @@ export function spawnAcpProcess(
     if (opts.model && (modelOptions.has(opts.model) || models.has(opts.model))) {
       await request('session/set_model', { sessionId, modelId: opts.model });
     }
-    if (opts.effort) {
+    if (opts.effort && engine.applyEffort) {
       const thoughtLevel = thoughtLevels[opts.effort];
       if (configOptionValues(result.configOptions, 'thought_level').has(thoughtLevel)) {
         await request('session/set_config_option', {
@@ -430,7 +435,7 @@ export function spawnAcpProcess(
     kill() {
       if (closed || killed) return;
       killed = true;
-      rejectPending(new Error('agy ACP process was killed'));
+      rejectPending(new Error(`${engine.label} ACP process was killed`));
       try {
         child.kill('SIGTERM');
       } catch {

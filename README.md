@@ -80,6 +80,10 @@ adb install -r packages/mobile/android/app/build/outputs/apk/debug/app-debug.apk
 
 OpenCode chats need `opencode` installed (`~/.opencode/bin/opencode`, or set `TILLR_OPENCODE_BIN`) and signed in with `opencode auth login`. Only OpenCode (`opencode/*`) and GitHub Copilot (`github-copilot/*`) models are offered; other providers are hidden because they may bill per token. Tool permissions are auto-approved.
 
+### Copilot
+
+GitHub Copilot chats need the `copilot` CLI installed (on `PATH`, `~/.local/bin/copilot`, or set `TILLR_COPILOT_BIN`) and signed in with `copilot login`. tillr drives it over the Agent Client Protocol (`copilot --acp`). Tool permissions go through the tillr permission policy; with no policy, `--allow-all` is used. Chat history listing and extension toggles are not supported yet.
+
 ### Claude token usage
 
 Claude chats start without the claude.ai account connectors (Notion, Calendar, ...) and without the skills and plugins synced from claude.ai: they add about 24k tokens to a two-request turn. Local MCP servers and `~/.claude/skills` still load.
@@ -89,13 +93,14 @@ Claude chats start without the claude.ai account connectors (Notion, Calendar, .
 
 ## 4. Authentication, Billing & Provider Terms
 
-tillr is a control plane, not a model client: it never calls the Anthropic, OpenAI or Google model APIs itself. Each chat runs the **official CLI** (`claude`, `codex`, `agy`, `opencode`) as a local subprocess, and that CLI signs in and talks to its provider.
+tillr is a control plane, not a model client: it never calls the Anthropic, OpenAI or Google model APIs itself. Each chat runs the **official CLI** (`claude`, `codex`, `agy`, `opencode`, `copilot`) as a local subprocess, and that CLI signs in and talks to its provider.
 
-- **No credential handling.** tillr does not read, copy, proxy or redistribute OAuth tokens or session cookies from any CLI. Sign in to each CLI yourself, on your own machine (`claude`, `codex login`, `agy`, `opencode auth login`). The settings screen only asks each CLI for its own login status (`claude auth status`, `codex login status`, `agy login --status`, `opencode auth list`); it never reads credential files.
+- **No credential handling.** tillr does not read, copy, proxy or redistribute OAuth tokens or session cookies from any CLI. Sign in to each CLI yourself, on your own machine (`claude`, `codex login`, `agy`, `opencode auth login`, `copilot login`). The settings screen only asks each CLI for its own login status (`claude auth status`, `codex login status`, `agy login --status`, `opencode auth list`); it never reads credential files. Copilot has no status command, so tillr only checks for a token environment variable or a logged-in user entry in `~/.copilot/config.json`.
 - **Optional API keys (BYOK).** You can save a provider API key per agent (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`, `OPENCODE_API_KEY`). The key is stored in `~/.config/tillr/config.json` (written with mode `0600`, and an existing file is re-tightened to `0600` on load) and only passed to that agent's CLI as an environment variable. With a key set, usage is billed per token to your provider account. With no key, the CLI keeps using its own login / subscription.
 - **Subscriptions.** Whether a consumer plan (Claude Pro/Max, ChatGPT Plus/Pro, Google AI Pro/Ultra) covers a session is decided by the provider for its own CLI, not by tillr. These rules change often. Check them before you rely on a plan, especially for headless or automated use (`claude -p`, scheduled automations):
   - Anthropic: [Consumer Terms](https://www.anthropic.com/legal/consumer-terms) and [using the Agent SDK / `claude -p` with your Claude plan](https://support.claude.com/en/articles/15036540-use-the-claude-agent-sdk-with-your-claude-plan)
   - Google: [Google AI Ultra in eligible coding agents](https://blog.google/innovation-and-ai/technology/developers-tools/google-ai-ultra-eligible-coding-agents/) and the [Antigravity Terms](https://antigravity.google/terms). These terms allow running the unmodified Antigravity harness through its supported interfaces (a third-party UI via the Agent Client Protocol, headless mode, MCP servers, hooks, plugins). They forbid using Antigravity OAuth tokens outside the official runtime and repurposing the harness as a raw model proxy. tillr drives agy through `agy acp` (when the `tillr` MCP server is injected) or `agy --print`, and agy keeps its own sign-in.
+  - GitHub: [GitHub Copilot terms](https://docs.github.com/en/site-policy/github-terms/github-terms-for-additional-products-and-features#github-copilot) and the Copilot CLI documentation. tillr drives the official `copilot` CLI over ACP; Copilot keeps its own sign-in.
   - OpenAI: [Codex](https://developers.openai.com/codex) and ChatGPT plan documentation
 - **Permission modes are your responsibility.** Modes such as `bypassPermissions`, `--dangerously-skip-permissions` and OpenCode's auto-approved tools let agents edit files and run commands without asking. Use them only in projects you trust.
 - **Rate limits stay in force.** The quota views (`/quota`) only read what the CLIs report. tillr does not bypass, pool or share provider limits across accounts.

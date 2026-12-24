@@ -7,6 +7,7 @@ import { ensureAgyHooks } from './extensions.js';
 import { ClaudeAdapter } from './adapters/claudeAdapter.js';
 import { CodexAdapter } from './adapters/codexAdapter.js';
 import { NativeAdapter } from './native/nativeAdapter.js';
+import { CopilotAdapter } from './adapters/copilotAdapter.js';
 import { OpencodeAdapter } from './adapters/opencodeAdapter.js';
 import { createDefaultModelFetchers, ModelService } from './models.js';
 import { buildProviderEnv } from './providerKeys.js';
@@ -79,6 +80,7 @@ export async function serve(options: ServeOptions): Promise<void> {
       () => buildProviderEnv('opencode', config),
     ),
     codex: new CodexAdapter(() => buildProviderEnv('codex', config)),
+    copilot: new CopilotAdapter(() => buildProviderEnv('copilot', config)),
     native: (nativeAdapter = new NativeAdapter(
       () => config,
       () => tillrMcp,

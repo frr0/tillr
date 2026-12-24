@@ -121,6 +121,17 @@ export const CODEX_CURATED_MODELS: ModelOption[] = [
   },
 ];
 
+/**
+ * Copilot model ids are only advertised by `session/new` over ACP, so a curated list is shown;
+ * 'auto' lets Copilot pick. The ACP process applies a chosen model only if the session advertises it.
+ */
+export const COPILOT_CURATED_MODELS: ModelOption[] = [
+  { value: 'auto', label: 'Auto', group: 'Copilot' },
+  { value: 'claude-sonnet-4.5', label: 'Claude Sonnet 4.5', group: 'Copilot' },
+  { value: 'claude-sonnet-4', label: 'Claude Sonnet 4', group: 'Copilot' },
+  { value: 'gpt-5', label: 'GPT-5', group: 'Copilot' },
+];
+
 type EnvForAgent = (agent: AgentType) => Record<string, string | undefined>;
 const defaultEnvForAgent: EnvForAgent = () => ({ ...process.env, FORCE_COLOR: '0' });
 
@@ -243,6 +254,7 @@ export function createDefaultModelFetchers(
     claude: () => fetchClaudeModels(getEnv),
     opencode: () => fetchOpencodeModels(getEnv),
     codex: fetchCodexModels,
+    copilot: async () => ({ agent: 'copilot', models: COPILOT_CURATED_MODELS }),
     native: async (opts) => ({
       agent: 'native',
       models: (await nativeModels(opts?.billingMode)).map((id) => ({ value: id, label: id, group: 'Native' })),
