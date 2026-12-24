@@ -56,10 +56,13 @@ export type Fetcher = (url: string) => Promise<{ ok: boolean; status: number; js
 export async function fetchLatestVersion(fetcher: Fetcher = (u) => fetch(u, { headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'tillr-daemon' }, signal: AbortSignal.timeout(15000) })): Promise<string> {
   const res = await fetcher(LATEST_RELEASE_URL);
   if (!res.ok) throw new Error(`GitHub API returned HTTP ${res.status}`);
-  const body = (await res.json()) as { tag_name?: unknown; prerelease?: unknown; draft?: unknown };
-  if (typeof body.tag_name !== 'string' || !parseSemver(body.tag_name)) throw new Error('Unexpected release payload from GitHub');
+  const raw = await res.json();
+  if (typeof raw !== 'object' || raw === null) throw new Error('Unexpected release payload from GitHub');
+  const body = raw as { tag_name?: unknown; prerelease?: unknown; draft?: unknown };
+  const tag = typeof body.tag_name === 'string' ? body.tag_name.trim() : '';
+  if (!parseSemver(tag)) throw new Error('Unexpected release payload from GitHub');
   if (body.prerelease === true || body.draft === true) throw new Error('Latest release is not a stable release');
-  return body.tag_name.replace(/^v/, '');
+  return tag.replace(/^v/, '');
 }
 
 export interface CheckResult {
@@ -154,7 +157,7 @@ export async function runUpdate(opts: { check: boolean }, deps: UpdateDeps): Pro
     }
   }
   const execPath = deps.execPath ?? process.execPath;
-  const updater = resolveUpdaterPath(execPath, deps.home, deps.pathEnv, deps.probe);
+  const updater = isNpmInstall(execPath) ? null : resolveUpdaterPath(execPath, deps.home, deps.pathEnv, deps.probe);
   if (!updater) {
     err(manualUpdateHint(execPath));
     return 1;

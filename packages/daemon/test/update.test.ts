@@ -39,6 +39,8 @@ describe('checkForUpdate', () => {
     await expect(checkForUpdate('0.1.0', async () => ({ ok: false, status: 403, json: async () => ({}) }))).rejects.toThrow('403');
     await expect(checkForUpdate('0.1.0', release('v0.2.0', { prerelease: true }))).rejects.toThrow();
     await expect(checkForUpdate('0.1.0', release('nope'))).rejects.toThrow();
+    await expect(checkForUpdate('0.1.0', async () => ({ ok: true, status: 200, json: async () => null }))).rejects.toThrow('Unexpected');
+    expect((await checkForUpdate('0.1.0', release(' v0.2.0\n'))).latest).toBe('0.2.0');
   });
 });
 
@@ -93,6 +95,22 @@ describe('runUpdate', () => {
     const npm = mk({ probe: { isExecutable: () => false }, execPath: '/usr/lib/node_modules/tillr/bin/tillr-daemon' });
     expect(await runUpdate({ check: false }, npm.deps)).toBe(1);
     expect(npm.err[0]).toContain('npm i -g tillr');
+  });
+  it('npm installs always get the npm hint, even with a stale updater', async () => {
+    const t = mk({ execPath: '/usr/lib/node_modules/tillr/bin/tillr-daemon', probe: { isExecutable: () => true } });
+    const spawnUpdater = vi.fn(async () => 0);
+    expect(await runUpdate({ check: false }, { ...t.deps, spawnUpdater })).toBe(1);
+    expect(spawnUpdater).not.toHaveBeenCalled();
+    expect(t.err[0]).toContain('npm i -g tillr');
+  });
+  it('handles a throwing updater spawn and a throwing restart', async () => {
+    const s = mk({ spawnUpdater: async () => { throw new Error('boom'); } });
+    expect(await runUpdate({ check: false }, s.deps)).toBe(1);
+    expect(s.err[0]).toContain('boom');
+    const t = mk();
+    t.scheduleRestart.mockRejectedValueOnce(new Error('systemd gone'));
+    expect(await runUpdate({ check: false }, t.deps)).toBe(0);
+    expect(t.out.join('\n')).toContain('after it is restarted');
   });
   it('restarts the service after a successful update', async () => {
     const t = mk();
