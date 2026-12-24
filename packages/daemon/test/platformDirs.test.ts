@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { binDir, cacheBase, configBase, dataBase, obsidianConfigDir } from '../src/platformDirs.js';
 import { migrateLegacyConfigDir, tillrConfigDir, tillrDataDir, tillrWorktreesDir } from '../src/legacy.js';
 
@@ -39,9 +39,27 @@ describe('legacy dir resolvers', () => {
   });
   it('keep POSIX defaults', () => {
     const home = '/nonexistent-home-for-test';
-    expect(tillrConfigDir(home)).toBe(`${home}/.config/tillr`);
-    expect(tillrDataDir(home)).toBe(`${home}/.local/share/tillr`);
-    expect(tillrWorktreesDir(home)).toBe(`${home}/.config/tillr/worktrees`);
+    const o = { platform: 'linux' as const };
+    expect(tillrConfigDir(home, o)).toBe(`${home}/.config/tillr`);
+    expect(tillrDataDir(home, o)).toBe(`${home}/.local/share/tillr`);
+    expect(tillrWorktreesDir(home, o)).toBe(`${home}/.config/tillr/worktrees`);
+  });
+  describe('with omitted platform', () => {
+    afterEach(() => vi.unstubAllEnvs());
+    it('falls back to process.platform', () => {
+      const orig = Object.getOwnPropertyDescriptor(process, 'platform')!;
+      Object.defineProperty(process, 'platform', { value: 'win32' });
+      try {
+        vi.stubEnv('APPDATA', 'C:\\R');
+        vi.stubEnv('LOCALAPPDATA', 'C:\\L');
+        expect(tillrConfigDir('C:\\Users\\u')).toBe('C:\\R\\tillr');
+        expect(tillrDataDir('C:\\Users\\u')).toBe('C:\\L\\tillr');
+        expect(tillrWorktreesDir('C:\\Users\\u')).toBe('C:\\L\\tillr\\worktrees');
+        expect(migrateLegacyConfigDir('C:\\Users\\u')).toEqual({ moved: [], leftBehind: [] });
+      } finally {
+        Object.defineProperty(process, 'platform', orig);
+      }
+    });
   });
   it('migration is a no-op on win32', () => {
     expect(migrateLegacyConfigDir('C:\\Users\\u', { platform: 'win32' })).toEqual({ moved: [], leftBehind: [] });

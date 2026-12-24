@@ -21,7 +21,7 @@ function resolve(opts: DirOptions = {}): Resolved {
     platform,
     env: opts.env ?? process.env,
     home: opts.home ?? os.homedir(),
-    p: platform === 'win32' ? path.win32 : path,
+    p: platform === 'win32' ? path.win32 : path.posix,
   };
 }
 
@@ -61,5 +61,5 @@ export function obsidianConfigDir(opts?: DirOptions): string {
 
 /** Path module matching the target platform. */
 export function pathFor(platform: NodeJS.Platform = process.platform): typeof path.posix {
-  return platform === 'win32' ? path.win32 : path;
+  return platform === 'win32' ? path.win32 : path.posix;
 }

@@ -114,7 +114,7 @@ export async function resolveObsidianVault(
     };
   }
 
-  // 2. Discover from ~/.config/obsidian/obsidian.json
+  // 2. Discover from obsidian.json (~/.config/obsidian, %APPDATA%\obsidian on Windows)
   const obsidianConfigPath = path.join(obsidianConfigDir(), 'obsidian.json');
   try {
     const raw = await fs.readFile(obsidianConfigPath, 'utf8');

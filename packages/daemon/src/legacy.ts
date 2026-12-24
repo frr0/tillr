@@ -32,39 +32,39 @@ const PINNED_CONFIG_ENTRIES = new Set(['worktrees']);
 const LEGACY_NAMES = ['helm', 'shellgui'] as const;
 
 /**
- * `~/.config/tillr`. Pure: never touches the filesystem. Falls back to the legacy
+ * `~/.config/tillr` (`%APPDATA%\\tillr` on Windows). Pure: never touches the filesystem. Falls back to the legacy
  * `~/.config/helm`, then `~/.config/shellgui`, when `~/.config/tillr/config.json` is missing:
  * first to a legacy dir holding a `config.json`, otherwise (only if the new dir is missing) to the
  * first legacy dir that exists (e.g. the startup migration could not run).
  */
 export function tillrConfigDir(home: string = os.homedir(), opts: Omit<DirOptions, 'home'> = {}): string {
-  const o = { ...opts, home };
+  const o = { ...opts, home, platform: opts.platform ?? process.platform };
   const p = pathFor(o.platform);
   const next = p.join(configBase(o), 'tillr');
   // The helm/shellgui names never shipped on Windows: no legacy fallback there.
   if (o.platform === 'win32') return next;
   const legacy = LEGACY_NAMES.map((n) => p.join(configBase(o), n));
   // A failed move can leave config.json behind; never fall through to a fresh token.
-  if (!exists(path.join(next, 'config.json'))) {
-    const withConfig = legacy.find((d) => exists(path.join(d, 'config.json')));
+  if (!exists(p.join(next, 'config.json'))) {
+    const withConfig = legacy.find((d) => exists(p.join(d, 'config.json')));
     if (withConfig) return withConfig;
   }
   if (!exists(next)) return legacy.find(exists) ?? next;
   return next;
 }
 
-/** Worktrees stay where they are: oldest existing legacy location, else `~/.config/tillr/worktrees`. */
+/** Worktrees stay where they are: oldest existing legacy location, else `~/.config/tillr/worktrees` (`%LOCALAPPDATA%\\tillr\\worktrees` on Windows). */
 export function tillrWorktreesDir(home: string = os.homedir(), opts: Omit<DirOptions, 'home'> = {}): string {
-  const o = { ...opts, home };
+  const o = { ...opts, home, platform: opts.platform ?? process.platform };
   const p = pathFor(o.platform);
   if (o.platform === 'win32') return p.join(dataBase(o), 'tillr', 'worktrees');
   const candidates = [...LEGACY_NAMES].reverse().map((n) => p.join(configBase(o), n, 'worktrees'));
   return candidates.find(exists) ?? p.join(configBase(o), 'tillr', 'worktrees');
 }
 
-/** Not migrated (General folder is a session cwd): oldest existing legacy dir, else `~/.local/share/tillr`. */
+/** Not migrated (General folder is a session cwd): oldest existing legacy dir, else `~/.local/share/tillr` (`%LOCALAPPDATA%\\tillr` on Windows). */
 export function tillrDataDir(home: string = os.homedir(), opts: Omit<DirOptions, 'home'> = {}): string {
-  const o = { ...opts, home };
+  const o = { ...opts, home, platform: opts.platform ?? process.platform };
   const p = pathFor(o.platform);
   if (o.platform === 'win32') return p.join(dataBase(o), 'tillr');
   const candidates = [...LEGACY_NAMES].reverse().map((n) => p.join(dataBase(o), n));
