@@ -1,3 +1,5 @@
+import { fileURLToPath } from 'node:url';
+import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { runAgyHook } from '../src/tillrMcp/agyHook.js';
 
@@ -61,6 +63,23 @@ describe('runAgyHook', () => {
       const out = captureStdout();
       await runAgyHook({ env, stdin: '{}', stdout: out.stdout, fetchFn: fetchFn as unknown as typeof fetch });
       expect(out.read()).toBe('{}');
+    }
+  });
+
+  it('does not auto-invoke runAgyHook when imported even if argv[1] matches module path', async () => {
+    const prevArgv1 = process.argv[1];
+    const modulePath = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../src/tillrMcp/agyHook.ts');
+    const writeSpy = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+    try {
+      process.argv[1] = modulePath;
+      vi.resetModules();
+      const mod = await import('../src/tillrMcp/agyHook.js');
+      expect(typeof mod.runAgyHook).toBe('function');
+      await new Promise((r) => setTimeout(r, 10));
+      expect(writeSpy).not.toHaveBeenCalled();
+    } finally {
+      process.argv[1] = prevArgv1;
+      writeSpy.mockRestore();
     }
   });
 });

@@ -250,18 +250,21 @@ describe('ensureAgyHooks & removeAgyHooks', () => {
       ).toBe('{}');
       fs.writeFileSync(scriptPath, 'process.stdout.write("{\\"ok\\":true}");\n');
 
-      // Preserves unrelated top-level keys.
-      fs.writeFileSync(hooksPath, JSON.stringify({ other: { enabled: true } }));
+      // Preserves unrelated top-level keys and existing file mode.
+      fs.writeFileSync(hooksPath, JSON.stringify({ other: { enabled: true } }), { mode: 0o644 });
+      fs.chmodSync(hooksPath, 0o644);
       expect(
         ensureAgyHooks({ homeDir: home, nodePath: process.execPath, scriptPath, sea: false, platform: 'linux' }),
       ).toBe(true);
       const merged = JSON.parse(fs.readFileSync(hooksPath, 'utf8'));
       expect(merged.other).toEqual({ enabled: true });
       expect(merged[AGY_HOOK_KEY]).toBeDefined();
+      expect(fs.statSync(hooksPath).mode & 0o777).toBe(0o644);
 
-      // removeAgyHooks deletes only AGY_HOOK_KEY.
+      // removeAgyHooks deletes only AGY_HOOK_KEY and preserves file mode.
       expect(removeAgyHooks(home)).toBe(true);
       expect(JSON.parse(fs.readFileSync(hooksPath, 'utf8'))).toEqual({ other: { enabled: true } });
+      expect(fs.statSync(hooksPath).mode & 0o777).toBe(0o644);
       expect(removeAgyHooks(home)).toBe(false);
 
       // Refuses to overwrite malformed JSON.

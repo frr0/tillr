@@ -1,6 +1,3 @@
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
-
 export interface RunAgyHookOptions {
   env?: Record<string, string | undefined>;
   stdin?: AsyncIterable<Buffer | string> | string;
@@ -52,12 +49,4 @@ export async function runAgyHook(opts: RunAgyHookOptions = {}): Promise<void> {
   } catch {
     stdout.write('{}');
   }
-}
-
-const invokedDirectly =
-  typeof process.argv[1] === 'string' &&
-  path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
-
-if (invokedDirectly) {
-  void runAgyHook();
 }

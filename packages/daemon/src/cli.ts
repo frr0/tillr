@@ -8,8 +8,6 @@ import { getServiceManager, UnsupportedPlatformError, type ServiceManager } from
 import { isNodeSea } from './sea.js';
 import { DAEMON_VERSION } from './version.js';
 
-export { isNodeSea };
-
 export const USAGE = `Usage: tillr-daemon [command] [options]
 
 Commands:

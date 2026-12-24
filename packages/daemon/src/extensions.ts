@@ -86,11 +86,18 @@ function shQuote(value: string): string {
   return `'${value.replace(/'/g, `'\\''`)}'`;
 }
 
+function writeHooksJsonAtomic(filePath: string, data: Record<string, unknown>, existingMode: number | null): void {
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  const tmpPath = `${filePath}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+  fs.writeFileSync(tmpPath, `${JSON.stringify(data, null, 2)}\n`, { mode: existingMode ?? 0o600 });
+  fs.renameSync(tmpPath, filePath);
+}
+
 export function resolveAgyHookScriptPath(): string {
   const here = path.dirname(fileURLToPath(import.meta.url));
-  const adjacent = path.join(here, 'tillrMcp', 'agyHook.js');
+  const adjacent = path.join(here, 'tillrMcp', 'agyHookCli.js');
   if (fs.existsSync(adjacent)) return adjacent;
-  const distCandidate = path.resolve(here, '..', 'dist', 'tillrMcp', 'agyHook.js');
+  const distCandidate = path.resolve(here, '..', 'dist', 'tillrMcp', 'agyHookCli.js');
   if (fs.existsSync(distCandidate)) return distCandidate;
   return adjacent;
 }
@@ -124,7 +131,8 @@ export function ensureAgyHooks(options?: {
     command =
       platform !== 'win32'
         ? `if [ -n "$TILLR_HOOK_URL" ] && [ -n "$TILLR_HOOK_TOKEN" ] && [ -x ${shQuote(nodePath)} ]; then ${shQuote(nodePath)} agy-hook; else printf '{}'; fi`
-        : `${JSON.stringify(nodePath)} agy-hook`;
+        : // On Windows, agy user hooks fail open if the command cannot run.
+          `${JSON.stringify(nodePath)} agy-hook`;
   } else {
     if (!fs.existsSync(scriptPath)) {
       console.warn(`[tillr] agy hook script not found at ${scriptPath}; skipping agy hook install`);
@@ -133,7 +141,8 @@ export function ensureAgyHooks(options?: {
     command =
       platform !== 'win32'
         ? `if [ -n "$TILLR_HOOK_URL" ] && [ -n "$TILLR_HOOK_TOKEN" ] && [ -f ${shQuote(scriptPath)} ]; then ${shQuote(nodePath)} ${shQuote(scriptPath)}; else printf '{}'; fi`
-        : `${JSON.stringify(nodePath)} ${JSON.stringify(scriptPath)}`;
+        : // On Windows, agy user hooks fail open if the command cannot run.
+          `${JSON.stringify(nodePath)} ${JSON.stringify(scriptPath)}`;
   }
 
   const desired = {
@@ -152,7 +161,9 @@ export function ensureAgyHooks(options?: {
   };
 
   let existing: Record<string, unknown> = {};
+  let existingMode: number | null = null;
   try {
+    existingMode = fs.statSync(filePath).mode & 0o777;
     const raw = fs.readFileSync(filePath, 'utf8');
     const parsed = JSON.parse(raw) as unknown;
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
@@ -172,10 +183,7 @@ export function ensureAgyHooks(options?: {
   }
 
   const next = { ...existing, [AGY_HOOK_KEY]: desired };
-  fs.mkdirSync(path.dirname(filePath), { recursive: true });
-  const tmpPath = `${filePath}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
-  fs.writeFileSync(tmpPath, `${JSON.stringify(next, null, 2)}\n`, { mode: 0o600 });
-  fs.renameSync(tmpPath, filePath);
+  writeHooksJsonAtomic(filePath, next, existingMode);
   return true;
 }
 
@@ -183,7 +191,9 @@ export function ensureAgyHooks(options?: {
 export function removeAgyHooks(homeDir: string = os.homedir()): boolean {
   const filePath = path.join(homeDir, '.gemini', 'config', 'hooks.json');
   let existing: Record<string, unknown>;
+  let existingMode: number | null = null;
   try {
+    existingMode = fs.statSync(filePath).mode & 0o777;
     const raw = fs.readFileSync(filePath, 'utf8');
     const parsed = JSON.parse(raw) as unknown;
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
@@ -200,9 +210,7 @@ export function removeAgyHooks(homeDir: string = os.homedir()): boolean {
   if (!(AGY_HOOK_KEY in existing)) return false;
   const next = { ...existing };
   delete next[AGY_HOOK_KEY];
-  const tmpPath = `${filePath}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
-  fs.writeFileSync(tmpPath, `${JSON.stringify(next, null, 2)}\n`, { mode: 0o600 });
-  fs.renameSync(tmpPath, filePath);
+  writeHooksJsonAtomic(filePath, next, existingMode);
   return true;
 }
 
