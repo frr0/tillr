@@ -70,7 +70,7 @@ describe('handoff helpers', () => {
     expect(handoffTargets('opencode')).toEqual(['agy', 'claude', 'codex', 'copilot', 'kimi', 'native']);
     expect(handoffTargets('codex')).toEqual(['agy', 'claude', 'opencode', 'copilot', 'kimi', 'native']);
     expect(handoffTargets('native')).toEqual(['agy', 'claude', 'opencode', 'codex', 'copilot', 'kimi']);
-    expect(handoffTargets('copilot')).toEqual(['agy', 'claude', 'opencode', 'codex', 'native']);
+    expect(handoffTargets('copilot')).toEqual(['agy', 'claude', 'opencode', 'codex', 'kimi', 'native']);
     expect(handoffTargets('kimi')).toEqual(['agy', 'claude', 'opencode', 'codex', 'copilot', 'native']);
   });
 
