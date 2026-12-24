@@ -104,6 +104,7 @@ describe('ExtensionsSettingsCard', () => {
   it('clears the catalog on engine switch and ignores stale responses and toggles', async () => {
     let resolveClaude: ((r: Response) => void) | undefined;
     const toggles: unknown[] = [];
+    let servedFirst = false;
     vi.stubGlobal(
       'fetch',
       vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -115,8 +116,8 @@ describe('ExtensionsSettingsCard', () => {
               { status: 200 },
             );
           }
-          if (resolveClaude === undefined && toggles.length === 0 && !(globalThis as { __first?: boolean }).__first) {
-            (globalThis as { __first?: boolean }).__first = true;
+          if (resolveClaude === undefined && toggles.length === 0 && !servedFirst) {
+            servedFirst = true;
             return new Response(JSON.stringify(catalog(true)), { status: 200 });
           }
           return new Promise<Response>((r) => {
@@ -130,22 +131,18 @@ describe('ExtensionsSettingsCard', () => {
         return new Response('{}', { status: 200 });
       }),
     );
-    try {
-      render(<ExtensionsSettingsCard config={CONFIG} />);
-      fireEvent.click(await screen.findByRole('switch', { name: 'Disable team-lead' }));
-      await waitFor(() => expect(toggles).toHaveLength(1));
-      expect(toggles[0]).toMatchObject({ agent: 'claude' });
-      fireEvent.change(screen.getByLabelText('Engine'), { target: { value: 'agy' } });
-      expect(screen.queryByText('team-lead')).not.toBeInTheDocument();
-      expect(await screen.findByText('gskill')).toBeInTheDocument();
-      await waitFor(() => expect(resolveClaude).toBeDefined());
-      resolveClaude!(new Response(JSON.stringify(catalog(false)), { status: 200 }));
-      await new Promise((r) => setTimeout(r, 20));
-      expect(screen.getByText('gskill')).toBeInTheDocument();
-      expect(screen.queryByText('team-lead')).not.toBeInTheDocument();
-    } finally {
-      delete (globalThis as { __first?: boolean }).__first;
-    }
+    render(<ExtensionsSettingsCard config={CONFIG} />);
+    fireEvent.click(await screen.findByRole('switch', { name: 'Disable team-lead' }));
+    await waitFor(() => expect(toggles).toHaveLength(1));
+    expect(toggles[0]).toMatchObject({ agent: 'claude' });
+    fireEvent.change(screen.getByLabelText('Engine'), { target: { value: 'agy' } });
+    expect(screen.queryByText('team-lead')).not.toBeInTheDocument();
+    expect(await screen.findByText('gskill')).toBeInTheDocument();
+    await waitFor(() => expect(resolveClaude).toBeDefined());
+    resolveClaude!(new Response(JSON.stringify(catalog(false)), { status: 200 }));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(screen.getByText('gskill')).toBeInTheDocument();
+    expect(screen.queryByText('team-lead')).not.toBeInTheDocument();
   });
 
   it('disables toggles while a toggle is in flight', async () => {

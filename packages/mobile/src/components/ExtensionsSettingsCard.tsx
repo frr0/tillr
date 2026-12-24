@@ -135,6 +135,8 @@ export function ExtensionsSettingsCard({ config, onCountChange }: Props) {
     }
     setError(null);
     setLoading(true);
+    // A stale toggle no longer clears this flag (its generation is gone), so reset it here.
+    setToggling(false);
     client
       .getExtensionsCatalog(agent)
       .then((c) => {
@@ -151,6 +153,7 @@ export function ExtensionsSettingsCard({ config, onCountChange }: Props) {
         if ((e as { status?: number } | null)?.status === 404) {
           // Old daemon without the catalog endpoint: fall back to the managed MCP card only.
           setUnsupported(true);
+          if (mcpCountRef.current !== null) onCountRef.current?.(mcpCountRef.current);
         } else {
           setError(e instanceof Error && e.message ? e.message : 'Failed to load extensions');
         }
@@ -184,6 +187,7 @@ export function ExtensionsSettingsCard({ config, onCountChange }: Props) {
       setError(null);
       try {
         await client.toggleExtension({ agent: clickAgent, kind, id: item.id, enabled: !item.enabled });
+        if (genRef.current !== gen) return;
         const fresh = await client.getExtensionsCatalog(clickAgent);
         if (genRef.current !== gen) return;
         setCatalog(fresh);
@@ -191,7 +195,7 @@ export function ExtensionsSettingsCard({ config, onCountChange }: Props) {
       } catch (e) {
         if (genRef.current === gen) setError(e instanceof Error ? e.message : 'Toggle failed');
       } finally {
-        setToggling(false);
+        if (genRef.current === gen) setToggling(false);
       }
     },
     [config, agent],
