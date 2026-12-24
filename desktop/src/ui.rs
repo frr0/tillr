@@ -1402,10 +1402,12 @@ fn activity_kind(agent: &SubagentInfo) -> ActivityKind {
 
 fn activity_kind_badge(agent: &SubagentInfo) -> String {
     match activity_kind(agent) {
-        ActivityKind::Delegation => match agent.engine.as_deref().filter(|s| !s.trim().is_empty()) {
-            Some(engine) => format!("worker · {engine}"),
-            None => "worker".to_string(),
-        },
+        ActivityKind::Delegation => {
+            match agent.engine.as_deref().filter(|s| !s.trim().is_empty()) {
+                Some(engine) => format!("worker · {engine}"),
+                None => "worker".to_string(),
+            }
+        }
         ActivityKind::Background => "bg".to_string(),
         ActivityKind::Subagent => "subagent".to_string(),
     }
@@ -1566,16 +1568,17 @@ fn is_subagent_tool_name(name: &str) -> bool {
 /// True when `tool` is currently represented by a running entry in the Activity panel.
 fn is_tool_tracked_in_panel(tool: &ToolCallBlock, subagents: &[SubagentInfo]) -> bool {
     let direct_match = subagents.iter().any(|sub| {
-        sub.status == SubagentStatus::Running && sub.tool_use_id.as_deref() == Some(tool.id.as_str())
+        sub.status == SubagentStatus::Running
+            && sub.tool_use_id.as_deref() == Some(tool.id.as_str())
     });
     if direct_match {
         return true;
     }
     // Heuristic fallback for daemons that do not populate `tool_use_id` on subagent entries.
     is_subagent_tool_name(&tool.name)
-        && subagents
-            .iter()
-            .any(|sub| sub.status == SubagentStatus::Running && activity_kind(sub) == ActivityKind::Subagent)
+        && subagents.iter().any(|sub| {
+            sub.status == SubagentStatus::Running && activity_kind(sub) == ActivityKind::Subagent
+        })
 }
 
 /// Show the main-agent `Thinking…` pill only when running with no active main tool
@@ -1588,7 +1591,10 @@ fn should_show_thinking_pill(
     if !is_running {
         return false;
     }
-    if subagents.iter().any(|a| a.status == SubagentStatus::Running) {
+    if subagents
+        .iter()
+        .any(|a| a.status == SubagentStatus::Running)
+    {
         return false;
     }
     let main_tool_running = messages.iter().any(|m| {
@@ -1687,10 +1693,8 @@ fn draw_subagents_panel(
                     }
                     let summary = activity_grouped_summary(agents, has_running);
                     ui.add(
-                        egui::Label::new(
-                            RichText::new(summary).size(12.2).color(theme::TEXT_BODY),
-                        )
-                        .truncate(),
+                        egui::Label::new(RichText::new(summary).size(12.2).color(theme::TEXT_BODY))
+                            .truncate(),
                     );
                     let elapsed_text = primary_active
                         .and_then(|a| subagent_elapsed_secs(a, now))
@@ -1737,8 +1741,11 @@ fn draw_subagents_panel(
                     });
                 });
             });
-            let header_resp =
-                ui.interact(header.response.rect, panel_id.with("header"), Sense::click());
+            let header_resp = ui.interact(
+                header.response.rect,
+                panel_id.with("header"),
+                Sense::click(),
+            );
             if header_resp.hovered() {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
             }
@@ -1782,17 +1789,11 @@ fn draw_subagents_panel(
                             .corner_radius(CornerRadius::same(theme::RADIUS_PILL))
                             .inner_margin(Margin::symmetric(6, 1))
                             .show(ui, |ui| {
-                                ui.label(
-                                    RichText::new(badge)
-                                        .size(10.0)
-                                        .color(theme::TEXT_MUTED),
-                                );
+                                ui.label(RichText::new(badge).size(10.0).color(theme::TEXT_MUTED));
                             });
                         ui.add(
                             egui::Label::new(
-                                RichText::new(&a.name)
-                                    .size(12.0)
-                                    .color(theme::TEXT_BODY),
+                                RichText::new(&a.name).size(12.0).color(theme::TEXT_BODY),
                             )
                             .truncate(),
                         );
@@ -1835,11 +1836,8 @@ fn draw_subagents_panel(
                         });
                     })
                     .response;
-                let row_click = ui.interact(
-                    row_resp.rect,
-                    panel_id.with(("row", &a.id)),
-                    Sense::click(),
-                );
+                let row_click =
+                    ui.interact(row_resp.rect, panel_id.with(("row", &a.id)), Sense::click());
                 if row_click.hovered() {
                     ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                 }
@@ -1943,26 +1941,32 @@ fn draw_subagents_panel(
                                     if a.status == SubagentStatus::Running {
                                         has_details = true;
                                         let is_pending = cancel_pending == Some(a.id.as_str());
-                                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                            let btn = ui.add_enabled(
-                                                !is_pending,
-                                                egui::Button::new(
-                                                    RichText::new("Cancel")
-                                                        .size(11.0)
-                                                        .color(theme::TEXT_PRIMARY),
-                                                )
-                                                .fill(theme::BG_ELEVATED)
-                                                .stroke(Stroke::new(1.0_f32, theme::BORDER))
-                                                .corner_radius(CornerRadius::same(theme::RADIUS_PILL)),
-                                            );
-                                            if btn.hovered() && !is_pending {
-                                                ui.ctx()
-                                                    .set_cursor_icon(egui::CursorIcon::PointingHand);
-                                            }
-                                            if btn.clicked() {
-                                                cancel_clicked = Some(a.id.clone());
-                                            }
-                                        });
+                                        ui.with_layout(
+                                            Layout::right_to_left(Align::Center),
+                                            |ui| {
+                                                let btn = ui.add_enabled(
+                                                    !is_pending,
+                                                    egui::Button::new(
+                                                        RichText::new("Cancel")
+                                                            .size(11.0)
+                                                            .color(theme::TEXT_PRIMARY),
+                                                    )
+                                                    .fill(theme::BG_ELEVATED)
+                                                    .stroke(Stroke::new(1.0_f32, theme::BORDER))
+                                                    .corner_radius(CornerRadius::same(
+                                                        theme::RADIUS_PILL,
+                                                    )),
+                                                );
+                                                if btn.hovered() && !is_pending {
+                                                    ui.ctx().set_cursor_icon(
+                                                        egui::CursorIcon::PointingHand,
+                                                    );
+                                                }
+                                                if btn.clicked() {
+                                                    cancel_clicked = Some(a.id.clone());
+                                                }
+                                            },
+                                        );
                                     }
                                 } else if let Some(err) =
                                     a.error.as_deref().filter(|s| !s.trim().is_empty())
@@ -2010,8 +2014,10 @@ fn draw_subagents_panel(
                                                     .size(10.8)
                                                     .color(theme::TEXT_BODY),
                                             );
-                                            if let Some(s) =
-                                                tool.summary.as_deref().filter(|s| !s.trim().is_empty())
+                                            if let Some(s) = tool
+                                                .summary
+                                                .as_deref()
+                                                .filter(|s| !s.trim().is_empty())
                                             {
                                                 ui.add(
                                                     egui::Label::new(
@@ -4097,9 +4103,7 @@ fn draw_tool_call_card(
                             .inner_margin(Margin::symmetric(6, 1))
                             .show(ui, |ui| {
                                 ui.label(
-                                    RichText::new("active")
-                                        .size(10.0)
-                                        .color(theme::AMBER_SOFT),
+                                    RichText::new("active").size(10.0).color(theme::AMBER_SOFT),
                                 );
                             });
                     }
@@ -13752,11 +13756,7 @@ mod tests {
         }];
         assert!(super::should_show_thinking_pill(true, &msgs_idle, &[]));
         assert!(!super::should_show_thinking_pill(false, &msgs_idle, &[]));
-        assert!(!super::should_show_thinking_pill(
-            true,
-            &msgs_idle,
-            &[sub]
-        ));
+        assert!(!super::should_show_thinking_pill(true, &msgs_idle, &[sub]));
 
         let msgs_running_tool = vec![ChatMessage {
             id: "m2".into(),

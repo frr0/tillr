@@ -3287,7 +3287,8 @@ impl TillrApp {
         self.start_new_assistant = true;
         session.status = SessionStatus::Running;
         self.interrupted_before_send = self.interrupted.take();
-        self.subagents.retain(|a| a.status == SubagentStatus::Running);
+        self.subagents
+            .retain(|a| a.status == SubagentStatus::Running);
         if self.subagents.is_empty() {
             self.activity_panel_expanded = false;
             self.activity_panel_had_running = false;
@@ -3466,7 +3467,9 @@ impl TillrApp {
     }
 
     pub fn set_subagents(&mut self, subagents: Vec<SubagentInfo>) {
-        let has_running = subagents.iter().any(|a| a.status == SubagentStatus::Running);
+        let has_running = subagents
+            .iter()
+            .any(|a| a.status == SubagentStatus::Running);
         let had_running = self.activity_panel_had_running;
         if !has_running && had_running {
             self.activity_panel_expanded = false;

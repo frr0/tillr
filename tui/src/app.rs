@@ -6250,10 +6250,8 @@ pub fn apply_stream_event(
             ..
         } => {
             if let Some(s) = session {
-                let title = crate::items::cut_end(
-                    task.trim().lines().next().unwrap_or(task.trim()),
-                    48,
-                );
+                let title =
+                    crate::items::cut_end(task.trim().lines().next().unwrap_or(task.trim()), 48);
                 if let Some(existing) = s.subagents.iter_mut().find(|a| a.id == *delegation_id) {
                     if existing.kind.is_none() {
                         existing.kind = Some(ActivityKind::Delegation);
@@ -10339,7 +10337,10 @@ mod tests {
                 },
             ),
         );
-        assert_eq!(msgs[0].tool_calls.as_ref().unwrap()[0].parent_tool_use_id, None);
+        assert_eq!(
+            msgs[0].tool_calls.as_ref().unwrap()[0].parent_tool_use_id,
+            None
+        );
     }
 
     #[tokio::test]

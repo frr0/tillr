@@ -240,7 +240,11 @@ pub fn shorten_home(path: &str) -> String {
 }
 
 /// Tool-name-aware one-line preview (prioritizes description/Role for subagents and task for delegate).
-pub fn summarize_tool_input_for(tool_name: &str, input: &Value, max_chars: usize) -> Option<String> {
+pub fn summarize_tool_input_for(
+    tool_name: &str,
+    input: &Value,
+    max_chars: usize,
+) -> Option<String> {
     let obj = input.as_object()?;
     let keys: &[&str] = if is_subagent_tool_name(tool_name) {
         &[
@@ -361,8 +365,14 @@ mod tests {
 
     #[test]
     fn summary_is_none_for_unknown_or_empty_input() {
-        assert_eq!(summarize_tool_input_for("", &json!({"foo": "bar"}), 50), None);
-        assert_eq!(summarize_tool_input_for("", &json!({"command": "  "}), 50), None);
+        assert_eq!(
+            summarize_tool_input_for("", &json!({"foo": "bar"}), 50),
+            None
+        );
+        assert_eq!(
+            summarize_tool_input_for("", &json!({"command": "  "}), 50),
+            None
+        );
         assert_eq!(summarize_tool_input_for("", &Value::Null, 50), None);
     }
 
@@ -489,8 +499,12 @@ mod tests {
             thinking: None,
             tool_calls: Some(vec![parent, child1, child1_dup]),
             parts: Some(vec![
-                MessagePart::Tool { tool_id: "p1".into() },
-                MessagePart::Tool { tool_id: "c1".into() },
+                MessagePart::Tool {
+                    tool_id: "p1".into(),
+                },
+                MessagePart::Tool {
+                    tool_id: "c1".into(),
+                },
             ]),
             question_options: None,
             usage: None,

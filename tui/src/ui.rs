@@ -290,9 +290,9 @@ fn is_tool_tracked_in_panel(tool: &ToolCallBlock, subagents: &[SubagentInfo]) ->
         return true;
     }
     if is_delegate_tool_name(&tool.name)
-        && running
-            .iter()
-            .any(|a| a.effective_kind() == ActivityKind::Delegation && delegate_matches_tool(a, tool))
+        && running.iter().any(|a| {
+            a.effective_kind() == ActivityKind::Delegation && delegate_matches_tool(a, tool)
+        })
     {
         return true;
     }
@@ -353,7 +353,10 @@ fn render_tool_item(
     } else {
         None
     };
-    let badge_len = badge_text.as_ref().map(|b| b.chars().count() + 2).unwrap_or(0);
+    let badge_len = badge_text
+        .as_ref()
+        .map(|b| b.chars().count() + 2)
+        .unwrap_or(0);
     let budget = tool_preview_budget(width.saturating_sub(badge_len), used);
     let mut preview_cut = false;
     if budget >= 6
@@ -387,10 +390,7 @@ fn render_tool_item(
                 let mut cspans = vec![
                     Span::raw("   "),
                     Span::styled(format!("{c_icon} "), Style::default().fg(c_color)),
-                    Span::styled(
-                        child.name.clone(),
-                        Style::default().fg(theme::TEXT_BODY),
-                    ),
+                    Span::styled(child.name.clone(), Style::default().fg(theme::TEXT_BODY)),
                 ];
                 let c_used = text_width(&cspans) + 2;
                 let c_budget = width.saturating_sub(c_used).min(TOOL_PREVIEW_MAX);
@@ -2201,14 +2201,20 @@ fn activity_panel_lines(
         let mut spans = vec![
             Span::styled(
                 format!(" {marker}"),
-                Style::default().fg(if is_sel { theme::ACCENT } else { theme::TEXT_DIM }),
+                Style::default().fg(if is_sel {
+                    theme::ACCENT
+                } else {
+                    theme::TEXT_DIM
+                }),
             ),
             Span::styled(format!("{icon} "), Style::default().fg(icon_color)),
             Span::styled(format!("{badge} "), Style::default().fg(theme::TEXT_DIM)),
         ];
         let prefix_w = text_width(&spans);
         let mid_budget = width.saturating_sub(prefix_w + right_w);
-        let name_budget = mid_budget.min(a.name.chars().count().max(1)).min(mid_budget / 2 + 8);
+        let name_budget = mid_budget
+            .min(a.name.chars().count().max(1))
+            .min(mid_budget / 2 + 8);
         let name_str = cut_end(&a.name, name_budget.max(4).min(mid_budget));
         let name_w = name_str.chars().count();
         spans.push(Span::styled(
@@ -2256,7 +2262,10 @@ fn activity_panel_lines(
             if a.effective_kind() == ActivityKind::Delegation {
                 if let Some(ref branch) = a.branch {
                     body_lines.push(Line::from(Span::styled(
-                        format!("     branch: {}", cut_end(branch, detail_max.saturating_sub(8))),
+                        format!(
+                            "     branch: {}",
+                            cut_end(branch, detail_max.saturating_sub(8))
+                        ),
                         dim,
                     )));
                 }
@@ -2313,10 +2322,7 @@ fn activity_panel_lines(
                     if let Some(ref s) = t.summary
                         && t_budget >= 4
                     {
-                        tspans.push(Span::styled(
-                            format!("  {}", cut_end(s, t_budget)),
-                            dim,
-                        ));
+                        tspans.push(Span::styled(format!("  {}", cut_end(s, t_budget)), dim));
                     }
                     body_lines.push(Line::from(tspans));
                 }
@@ -2333,7 +2339,10 @@ fn activity_panel_lines(
     let window_start = if total_body <= body_cap {
         0
     } else if selected_range.1 > body_cap {
-        selected_range.1.saturating_sub(body_cap).min(total_body - body_cap)
+        selected_range
+            .1
+            .saturating_sub(body_cap)
+            .min(total_body - body_cap)
     } else {
         0
     };
@@ -3223,20 +3232,24 @@ mod tests {
         let lines = activity_panel_lines(&list, false, 0, &empty, sub_now(), 0, 80, 12);
         assert_eq!(lines.len(), 1);
         let text = render_line(lines[0].clone(), 80);
-        assert!(text.contains("2 subagents · 1 worker (claude) · 1 bg"), "{text:?}");
+        assert!(
+            text.contains("2 subagents · 1 worker (claude) · 1 bg"),
+            "{text:?}"
+        );
         assert!(text.contains("Explore 12s"), "{text:?}");
         assert!(text.contains("[p]"), "{text:?}");
-        let spinner_count: usize = SPINNER_FRAMES
-            .iter()
-            .map(|f| text.matches(f).count())
-            .sum();
+        let spinner_count: usize = SPINNER_FRAMES.iter().map(|f| text.matches(f).count()).sum();
         assert_eq!(spinner_count, 1, "{text:?}");
     }
 
     #[test]
     fn activity_panel_truncates_to_width() {
         let list = vec![
-            sub("Explore very long subagent name", SubagentStatus::Running, "2026-01-01T00:00:00Z"),
+            sub(
+                "Explore very long subagent name",
+                SubagentStatus::Running,
+                "2026-01-01T00:00:00Z",
+            ),
             sub("executor", SubagentStatus::Running, "2026-01-01T00:00:08Z"),
         ];
         let empty = HashSet::new();
@@ -4288,7 +4301,10 @@ mod tests {
             .collect();
 
         // Header must have zero braille spinner.
-        assert!(rendered[0].contains("Activity · 1 active, 1 done"), "{rendered:#?}");
+        assert!(
+            rendered[0].contains("Activity · 1 active, 1 done"),
+            "{rendered:#?}"
+        );
         assert!(!SPINNER_FRAMES.iter().any(|f| rendered[0].contains(f)));
 
         // Exactly 1 spinner total (on the single running row).
@@ -4300,7 +4316,11 @@ mod tests {
         assert_eq!(spinner_count, 1, "{rendered:#?}");
 
         // Details show static dot on running recent_tool and delegation branch/files/summary.
-        assert!(rendered.iter().any(|r| r.contains("• Read") && r.contains("tui/src/ui.rs")));
+        assert!(
+            rendered
+                .iter()
+                .any(|r| r.contains("• Read") && r.contains("tui/src/ui.rs"))
+        );
         assert!(rendered.iter().any(|r| r.contains("[worker·claude]")));
         assert!(rendered.iter().any(|r| r.contains("branch: feat/fix")));
         assert!(rendered.iter().any(|r| r.contains("files (1): src/a.rs")));
@@ -4362,9 +4382,19 @@ mod tests {
         let rows = render_chat(&view, 80, 10);
         let joined = rows.join("\n");
         // No braille spinners in timeline (tracked parent + static child + no Thinking…).
-        assert!(!SPINNER_FRAMES.iter().any(|f| joined.contains(f)), "{rows:#?}");
-        assert!(rows.iter().any(|r| r.contains("• Agent  Scan repo  1 tool")), "{rows:#?}");
-        assert!(rows.iter().any(|r| r.contains("• Read  Cargo.toml")), "{rows:#?}");
+        assert!(
+            !SPINNER_FRAMES.iter().any(|f| joined.contains(f)),
+            "{rows:#?}"
+        );
+        assert!(
+            rows.iter()
+                .any(|r| r.contains("• Agent  Scan repo  1 tool")),
+            "{rows:#?}"
+        );
+        assert!(
+            rows.iter().any(|r| r.contains("• Read  Cargo.toml")),
+            "{rows:#?}"
+        );
         assert!(!rows.iter().any(|r| r.contains("Thinking")), "{rows:#?}");
     }
 }
