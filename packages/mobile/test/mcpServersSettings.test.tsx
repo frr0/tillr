@@ -183,23 +183,43 @@ describe('managed MCP servers in the unified Extensions list', () => {
     render(<ExtensionsSettingsCard config={CONFIG} />);
     fireEvent.click(await screen.findByRole('button', { name: 'Edit playwright' }));
     expect(screen.getByLabelText('ID')).toHaveValue('playwright');
-    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
     fireEvent.click(screen.getByRole('button', { name: 'Edit ctx' }));
+    expect(screen.getAllByRole('form')).toHaveLength(1);
     expect(screen.getByLabelText('ID')).toHaveValue('ctx');
+    expect(screen.queryByLabelText('Command')).not.toBeInTheDocument();
     expect(screen.getByLabelText('URL')).toHaveValue('https://x.test/mcp');
   });
 
+  it('hides Edit on managed rows while the managed config is unavailable', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes('/api/extensions/catalog')) {
+          return new Response(
+            JSON.stringify({ agent: 'claude', mcps: managedItems(INITIAL), plugins: [], skills: [] }),
+            { status: 200 },
+          );
+        }
+        return new Response(JSON.stringify({ error: 'boom' }), { status: 500 });
+      }),
+    );
+    render(<ExtensionsSettingsCard config={CONFIG} />);
+    expect(await screen.findByTestId('ext-mcp-playwright')).toBeInTheDocument();
+    expect(await screen.findByRole('alert')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /^Edit / })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Add MCP server/ })).not.toBeInTheDocument();
+  });
+
   it('lists managed servers from the config on old daemons (404 catalog), scope-qualified', async () => {
-    const puts: ManagedMcpConfig[] = [];
     const cfg: ManagedMcpConfig = {
       common: { dup: { type: 'stdio', command: 'a' } },
       engines: { claude: { dup: { type: 'stdio', command: 'b' } } },
     };
     vi.stubGlobal(
       'fetch',
-      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      vi.fn(async (input: RequestInfo | URL) => {
         if (String(input).endsWith('/api/mcp/servers')) {
-          if (init?.method === 'PUT') puts.push(JSON.parse(String(init.body)));
           return new Response(JSON.stringify(cfg), { status: 200 });
         }
         return new Response('{}', { status: 404 });
