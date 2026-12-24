@@ -435,14 +435,18 @@ fn handle_keyboard(app: &mut TillrApp, ctx: &egui::Context) {
         ctx.data(|d| d.get_temp::<bool>(slash_id().with("open")).unwrap_or(false));
     if escape && app.modal.is_none() && !app.home_folder_popup_was_open && !slash_popup_open {
         app.pending_key = None;
-        // First Esc in the focused composer enters vim normal mode; a second Esc
-        // (already in normal mode) falls through to the usual unfocus behaviour.
-        if wants_text && app.focus == Focus::Composer && !app.composer_vim.is_normal() {
+        // Esc in the focused composer enters vim normal mode; in normal mode it is a
+        // no-op (the pending operator is cleared). `v` leaves the composer for the chat.
+        if wants_text && app.focus == Focus::Composer {
             let id = ctx.data(|d| d.get_temp::<egui::Id>(egui::Id::new("tillr_composer_id")));
             if id.is_some_and(|id| ctx.memory(|m| m.has_focus(id))) {
-                let cursor = composer_cursor(ctx, id.unwrap(), &app.composer);
-                let new_cur = app.composer_vim.enter_normal(&app.composer, cursor);
-                set_composer_cursor(ctx, id.unwrap(), new_cur);
+                if app.composer_vim.is_normal() {
+                    app.composer_vim.clear_pending();
+                } else {
+                    let cursor = composer_cursor(ctx, id.unwrap(), &app.composer);
+                    let new_cur = app.composer_vim.enter_normal(&app.composer, cursor);
+                    set_composer_cursor(ctx, id.unwrap(), new_cur);
+                }
                 return;
             }
         }
@@ -3676,14 +3680,27 @@ fn composer_normal_input(ctx: &egui::Context, app: &mut TillrApp, id: egui::Id) 
     if chars.is_empty() {
         return;
     }
-    let mut cursor = composer_cursor(ctx, id, &app.composer);
+    let cursor = composer_cursor(ctx, id, &app.composer);
+    let cursor = apply_composer_normal_chars(app, &chars, cursor);
+    set_composer_cursor(ctx, id, cursor);
+    ctx.request_repaint();
+}
+
+/// Runs typed characters through the composer vim normal mode. `v` (with no pending
+/// operator) leaves the composer for the chat pane, scrolled to the latest response.
+fn apply_composer_normal_chars(app: &mut TillrApp, chars: &str, mut cursor: usize) -> usize {
     for c in chars.chars() {
+        if c == 'v' && !app.composer_vim.has_pending() {
+            app.focus = Focus::Chat;
+            app.unfocus_composer = true;
+            app.scroll_to_bottom = true;
+            break;
+        }
         let (text, cur) = app.composer_vim.apply(c, &app.composer, cursor);
         app.composer = text;
         cursor = cur;
     }
-    set_composer_cursor(ctx, id, cursor);
-    ctx.request_repaint();
+    cursor
 }
 
 /// Width of the composer card: the full column, never narrower than 180px.
@@ -8713,7 +8730,8 @@ fn draw_modals(app: &mut TillrApp, ctx: &egui::Context) {
                         "COMPOSER & CLIPBOARD",
                         &[
                             ("i / a / o", "Focus composer (INSERT mode)"),
-                            ("Esc", "Return to NORMAL navigation mode"),
+                            ("Esc", "Composer INSERT -> composer NORMAL mode"),
+                            ("v", "Composer NORMAL -> chat pane (latest response)"),
                             (
                                 "Enter / Shift+Enter",
                                 "Send (or queue while running) / newline",
@@ -12866,6 +12884,37 @@ fn draw_right_sidebar(app: &mut TillrApp, ui: &mut Ui) {
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn composer_normal_v_enters_chat_at_latest_response() {
+        let cfg = crate::config::AppConfig {
+            base_url: "http://127.0.0.1:7890".into(),
+            auth_token: "test".into(),
+            projects_root: None,
+        };
+        let client = crate::client::DaemonClient::new(&cfg).unwrap();
+        let mut app = super::TillrApp::new(
+            tokio::runtime::Handle::current(),
+            client,
+            "/tmp".into(),
+            None,
+            None,
+        );
+        app.focus = super::Focus::Composer;
+        app.composer = "hello".into();
+        app.composer_vim.enter_normal("hello", 5);
+        let cur = super::apply_composer_normal_chars(&mut app, "v", 4);
+        assert_eq!(app.focus, super::Focus::Chat);
+        assert!(app.scroll_to_bottom && app.unfocus_composer);
+        assert_eq!(cur, 4);
+        assert_eq!(app.composer, "hello");
+
+        // A pending operator swallows `v` instead of leaving the composer.
+        app.focus = super::Focus::Composer;
+        app.composer_vim.enter_normal("hello", 5);
+        super::apply_composer_normal_chars(&mut app, "dv", 0);
+        assert_eq!(app.focus, super::Focus::Composer);
+    }
+
     #[tokio::test]
     async fn chat_focus_vim_scroll_keys() {
         use super::{Focus, handle_normal_key};
