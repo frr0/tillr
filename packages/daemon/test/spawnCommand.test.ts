@@ -140,6 +140,25 @@ describe('npm shim unwrapping', () => {
     expect(parseNpmShim(SHIM, { ...deps, isFile: files([SHIM]) })).toBeUndefined();
   });
 
+  it.each([
+    ['tool.exe', '@"%~dp0\\tool.exe" %*'],
+    ['python', '@python "%~dp0\\node_modules\\x\\cli.py" %*'],
+    ['java', '@java -jar "%~dp0\\node_modules\\x\\app.jar" %*'],
+    ['prog not node', '@SET "_prog=python"\r\n@"%_prog%"  "%dp0%\\node_modules\\x\\bin\\x" %*'],
+    ['non-js script under node', '@node "%~dp0\\run.py" %*'],
+  ])('does not unwrap non-node wrappers (%s)', (_n, body) => {
+    const d = { ...deps, isFile: (p: string) => p !== 'C:\\Users\\me\\AppData\\Roaming\\npm\\opencode.exe' && !p.endsWith('opencode.exe'), readFile: () => body };
+    expect(parseNpmShim(SHIM, d)).toBeUndefined();
+    const t = resolveSpawnTarget('opencode', ['x'], d);
+    expect(t.windowsVerbatimArguments).toBe(true);
+  });
+
+  it('unwraps the legacy node shim form', () => {
+    const legacy = '@IF EXIST "%~dp0\\node.exe" (\r\n  "%~dp0\\node.exe"  "%~dp0\\node_modules\\x\\bin\\x.js" %*\r\n) ELSE (\r\n  @SETLOCAL\r\n  node  "%~dp0\\node_modules\\x\\bin\\x.js" %*\r\n)';
+    const r = parseNpmShim(SHIM, { ...deps, isFile: () => true, readFile: () => legacy });
+    expect(r?.script).toBe('C:\\Users\\me\\AppData\\Roaming\\npm\\node_modules\\x\\bin\\x.js');
+  });
+
   it('resolves relative paths against cwd', () => {
     expect(resolveWin32Executable('bin\\tool', { env: {}, cwd: 'C:\\proj', isFile: files(['C:\\proj\\bin\\tool.exe']) })).toBe('C:\\proj\\bin\\tool.exe');
   });

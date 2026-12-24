@@ -102,9 +102,18 @@ export function parseNpmShim(shimPath: string, deps: ResolveDeps = {}): { node: 
   const text = (deps.readFile ?? defaultReadFile)(shimPath);
   if (!text || text.length > 8192) return undefined;
   const dir = w.dirname(shimPath);
+  const dp0 = '%(?:~dp0|dp0%)\\\\?';
+  const progIsNode = /set\s+"?_prog=(?:node|%(?:~dp0|dp0%)\\?node\.exe)"?\s*$/im.test(text);
+  // Only a node invocation is unwrapped: `"%_prog%"` (with _prog set to node) or a literal node / node.exe.
+  const invoker = `(?:"%_prog%"|"${dp0}node\\.exe"|(?<![\\w.\\\\/])"?node(?:\\.exe)?"?)`;
+  const re = new RegExp(`${invoker}\\s+"${dp0}([^"%]+)"\\s+%\\*`, 'gi');
   let script: string | undefined;
-  for (const m of text.matchAll(/"%(?:~dp0|dp0%)\\?([^"%]+)"\s+%\*/gi)) {
-    if (!/(^|[\\/])node\.exe$/i.test(m[1])) script = w.join(dir, m[1]);
+  for (const m of text.matchAll(re)) {
+    if (m[0].toLowerCase().startsWith('"%_prog%"') && !progIsNode) continue;
+    const rel = m[1];
+    const ext = w.extname(rel).toLowerCase();
+    const ok = ['.js', '.cjs', '.mjs'].includes(ext) || (ext === '' && /(^|[\\/])node_modules[\\/]/i.test(rel));
+    if (ok) script = w.join(dir, rel);
   }
   if (!script || !isFile(script)) return undefined;
   const local = w.join(dir, 'node.exe');

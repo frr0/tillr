@@ -221,7 +221,7 @@ export function spawnStreamJsonProcess(
   };
 
   const runAgyOneShotSlash = (cmdText: string) => {
-    const target = resolveSpawnTarget(binary, ['--print', cmdText], { env: getEnv() });
+    const target = resolveSpawnTarget(binary, ['--print', cmdText], { env: getEnv(), cwd });
     execFile(
       target.command,
       target.args,
