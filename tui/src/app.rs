@@ -4648,6 +4648,7 @@ impl App {
 
     fn handle_composer_normal_key(&mut self, key: KeyEvent) {
         self.composer_anchor = None;
+        let had_pending = self.pending_key.is_some();
         if let Some(p) = self.pending_key.take() {
             match (p, key.code) {
                 ('d', KeyCode::Char('d')) => {
@@ -4675,6 +4676,8 @@ impl App {
             }
             // Esc is a harmless no-op here (the pending operator is already cleared).
             (KeyCode::Esc, _) => {}
+            // `v` right after a pending operator (d/y/g) only cancels it.
+            (KeyCode::Char('v'), KeyModifiers::NONE) if had_pending => {}
             // `v` jumps to the responses pane with the cursor on the last item.
             (KeyCode::Char('v'), KeyModifiers::NONE) => {
                 self.focus = Focus::Chat;
@@ -6587,6 +6590,20 @@ mod tests {
         assert_eq!(app.focus, Focus::Chat);
         assert_eq!(app.item_cursor, Some(crate::items::ItemKey::tool("m1", 0)));
         assert!(app.reveal_item_cursor);
+    }
+
+    #[test]
+    fn v_after_pending_operator_stays_in_composer() {
+        for op in ['d', 'y', 'g'] {
+            let mut app = app_with_collapsible_items();
+            app.focus = Focus::Composer;
+            app.composer_mode = ComposerMode::Normal;
+            app.handle_key(key(KeyCode::Char(op)));
+            app.handle_key(key(KeyCode::Char('v')));
+            assert_eq!(app.focus, Focus::Composer, "{op}v");
+            assert_eq!(app.item_cursor, None);
+            assert_eq!(app.pending_key, None);
+        }
     }
 
     #[test]

@@ -3690,7 +3690,7 @@ fn composer_normal_input(ctx: &egui::Context, app: &mut TillrApp, id: egui::Id) 
 /// operator) leaves the composer for the chat pane, scrolled to the latest response.
 fn apply_composer_normal_chars(app: &mut TillrApp, chars: &str, mut cursor: usize) -> usize {
     for c in chars.chars() {
-        if c == 'v' && !app.composer_vim.has_pending() {
+        if c == 'v' && app.composer_vim.is_normal() && !app.composer_vim.has_pending() {
             app.focus = Focus::Chat;
             app.unfocus_composer = true;
             app.scroll_to_bottom = true;
@@ -12913,6 +12913,13 @@ mod tests {
         app.composer_vim.enter_normal("hello", 5);
         super::apply_composer_normal_chars(&mut app, "dv", 0);
         assert_eq!(app.focus, super::Focus::Composer);
+
+        // `i` then `v` in one frame types `v` in insert mode.
+        app.composer = String::new();
+        app.composer_vim.enter_normal("", 0);
+        super::apply_composer_normal_chars(&mut app, "iv", 0);
+        assert_eq!(app.focus, super::Focus::Composer);
+        assert!(!app.composer_vim.is_normal());
     }
 
     #[tokio::test]
