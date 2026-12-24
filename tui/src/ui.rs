@@ -2994,10 +2994,7 @@ mod tests {
         let start_col = top_row.find("██████████").unwrap();
         assert!((15..=19).contains(&start_col), "not centered: {start_col}");
         let x_row = row(buf, 6);
-        assert!(
-            x_row.contains("    ██  ██  ██  ██  ██████"),
-            "{x_row:?}"
-        );
+        assert!(x_row.contains("    ██  ██  ██  ██  ██████"), "{x_row:?}");
     }
 
     #[test]
