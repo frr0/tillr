@@ -9664,6 +9664,9 @@ mod tests {
         assert!(app.show_right_sidebar);
         assert_eq!(app.settings_section, None);
 
+        app.open_settings_section(SettingsSection::Handoff);
+        assert_eq!(app.settings_section, Some(SettingsSection::Handoff));
+
         app.open_settings_section(SettingsSection::RemoteAccess);
         assert_eq!(app.settings_section, Some(SettingsSection::RemoteAccess));
 

@@ -10366,7 +10366,7 @@ fn draw_session_mcps_section(
     mcps: &[ExtensionItem],
     action: &mut Option<SessionOptionsAction>,
 ) {
-    // Header: "MCPs" + optional custom count | segmented (Default | Off)
+    // Header: "MCPs" | segmented (Default | Off)
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 8.0;
         ui.add(
@@ -10531,7 +10531,7 @@ fn draw_global_extension_section(
 ) -> Option<(String, bool)> {
     let mut toggled: Option<(String, bool)> = None;
 
-    // Header: Title + count pill | "Saved on disk"
+    // Header: Title | "Saved on disk"
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 7.0;
         ui.add(
@@ -11118,7 +11118,7 @@ fn draw_unified_options_body(
                 ui.add_space(10.0);
             }
 
-            // c. Single MCPs section (Default | Off + wrapped server chips; locked while turn runs)
+            // c. Single MCPs section (Default | Off + server toggle rows; locked while turn runs)
             ui.add_enabled_ui(session_controls_enabled, |ui| {
                 draw_session_mcps_section(
                     ui,
@@ -11352,7 +11352,7 @@ fn settings_section_icon(
         SettingsSection::Extensions => (icons::paint_plus, theme::TEXT_BODY),
         SettingsSection::Handoff => (icons::paint_swap, theme::TEXT_BODY),
         SettingsSection::System => (icons::paint_terminal, theme::TEXT_BODY),
-        SettingsSection::RemoteAccess => (icons::paint_swap, theme::TEXT_BODY),
+        SettingsSection::RemoteAccess => (icons::paint_paperclip, theme::TEXT_BODY),
         SettingsSection::Notifications => (icons::paint_bell, theme::TEXT_BODY),
         SettingsSection::App => (icons::paint_settings, theme::TEXT_BODY),
     }
@@ -11443,15 +11443,23 @@ fn draw_model_list(ui: &mut Ui, models: &[ModelOption], selected: Option<&str>) 
         let is_sel = selected == Some(m.value.as_str());
         ui.horizontal(|ui| {
             ui.set_width(ui.available_width());
-            ui.add(
-                egui::Label::new(RichText::new(&m.label).size(11.5).color(if is_sel {
-                    theme::TEXT_PRIMARY
-                } else {
-                    theme::TEXT_BODY
-                }))
-                .truncate(),
-            )
-            .on_hover_text(&m.value);
+            let label_w = (ui.available_width() - 20.0).max(40.0);
+            ui.allocate_ui_with_layout(
+                vec2(label_w, 0.0),
+                Layout::left_to_right(Align::Center),
+                |ui| {
+                    ui.set_max_width(label_w);
+                    ui.add(
+                        egui::Label::new(RichText::new(&m.label).size(11.5).color(if is_sel {
+                            theme::TEXT_PRIMARY
+                        } else {
+                            theme::TEXT_BODY
+                        }))
+                        .truncate(),
+                    )
+                    .on_hover_text(&m.value);
+                },
+            );
             if is_sel {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     icons::draw_icon(ui, 13.0, theme::TERRACOTTA, icons::paint_check);
