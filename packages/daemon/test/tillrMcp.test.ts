@@ -681,9 +681,14 @@ describe('unified questions (agy hook + ask_user)', () => {
     expect(invalidBody.decision).toBe('deny');
     expect(invalidBody.reason).toContain('non-empty "questions" array');
 
-    // Valid batch.
+    // Valid batch using full verified agy acp PreToolUse stdin payload shape.
     const resp = post({
+      hookEventName: 'PreToolUse',
+      conversationId: 'conv-123',
+      stepIdx: 4,
+      workspacePaths: ['/tmp/workspace'],
       toolCall: {
+        id: 'call-1',
         name: 'ask_question',
         args: {
           questions: [
@@ -750,6 +755,20 @@ describe('unified questions (agy hook + ask_user)', () => {
     // Invalid args.
     const invalid = await client.callTool({ name: 'ask_user', arguments: {} });
     expect(invalid.isError).toBe(true);
+    expect(text(invalid)).toContain('non-empty "question" string');
+
+    // Batch cap (max 6 questions).
+    const tooManyQuestions = Array.from({ length: 7 }, (_, i) => ({ question: `Q${i + 1}?`, options: ['a'] }));
+    const tooManyMcp = await client.callTool({ name: 'ask_user', arguments: { questions: tooManyQuestions } });
+    expect(tooManyMcp.isError).toBe(true);
+    expect(text(tooManyMcp)).toContain('at most 6 questions');
+    const tooManyHook = await (await fetch(c.host.agyHookUrl, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
+      body: JSON.stringify({ toolCall: { name: 'ask_question', args: { questions: tooManyQuestions } } }),
+    })).json();
+    expect(tooManyHook.decision).toBe('deny');
+    expect(tooManyHook.reason).toContain('at most 6 questions');
 
     // Single with header + multiSelect + object options.
     const singleCall = client.callTool({

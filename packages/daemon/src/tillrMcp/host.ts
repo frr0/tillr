@@ -325,7 +325,12 @@ export class TillrMcpHost {
     reply('allow', 'Answered via tillr', { ...input, answers });
   }
 
-  /** Bridges agy's built-in ask_question/ask_user_question tool via PreToolUse deny-with-answer. */
+  /**
+   * Bridges agy's built-in ask_question/ask_user_question tool via PreToolUse deny-with-answer.
+   * Verified agy acp protojson contract:
+   * request `{ hookEventName, conversationId, stepIdx, workspacePaths, toolCall: { id, name, args } }`,
+   * response `{}` (allow/pass-through) or `{ decision: "deny", reason }`.
+   */
   private async handleAgyPreToolUse(
     sessionId: string,
     req: http.IncomingMessage,

@@ -22,7 +22,9 @@ export function QuestionCard({
   const busyRef = useRef(false);
   const multi = request.multiSelect === true;
   const title =
-    request.questionIndex && request.questionTotal && request.questionTotal > 1
+    request.questionIndex !== undefined &&
+    request.questionTotal !== undefined &&
+    request.questionTotal > 1
       ? `Question from the agent (${request.questionIndex}/${request.questionTotal})`
       : 'Question from the agent';
 

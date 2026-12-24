@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -10,6 +11,7 @@ import {
   ensureAgyHooks,
   listAgyMcpsSync,
   listClaudeMcpsSync,
+  removeAgyHooks,
   toggleExtension,
   writeSessionMcpOverride,
 } from '../src/extensions.js';
@@ -193,52 +195,113 @@ describe('extensions service', () => {
   });
 });
 
-describe('ensureAgyHooks', () => {
-  it('creates hooks.json, preserves other keys, is idempotent, and refuses malformed JSON', () => {
+describe('ensureAgyHooks & removeAgyHooks', () => {
+  it('creates guarded script hook, preserves other keys, is idempotent, and refuses malformed JSON', () => {
     const home = makeTempHome();
+    const scriptPath = path.join(home, 'agyHook.js');
+    fs.writeFileSync(scriptPath, 'process.stdout.write("{\\"ok\\":true}");\n');
     const hooksPath = path.join(home, '.gemini', 'config', 'hooks.json');
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     try {
-      expect(ensureAgyHooks({ homeDir: home, nodePath: '/usr/bin/node', scriptPath: '/opt/agyHook.js' })).toBe(true);
+      // Missing script returns false and does not create hooks.json.
+      expect(
+        ensureAgyHooks({
+          homeDir: home,
+          nodePath: process.execPath,
+          scriptPath: path.join(home, 'missing.js'),
+          sea: false,
+          platform: 'linux',
+        }),
+      ).toBe(false);
+      expect(fs.existsSync(hooksPath)).toBe(false);
+      expect(warn).toHaveBeenCalled();
+
+      expect(
+        ensureAgyHooks({ homeDir: home, nodePath: process.execPath, scriptPath, sea: false, platform: 'linux' }),
+      ).toBe(true);
       const created = JSON.parse(fs.readFileSync(hooksPath, 'utf8'));
-      expect(created).toEqual({
-        [AGY_HOOK_KEY]: {
-          PreToolUse: [
-            {
-              matcher: 'ask_question|ask_user_question',
-              hooks: [
-                {
-                  type: 'command',
-                  command: '"/usr/bin/node" "/opt/agyHook.js"',
-                  timeout: 3600,
-                },
-              ],
-            },
-          ],
-        },
+      const cmd = created[AGY_HOOK_KEY].PreToolUse[0].hooks[0].command as string;
+      expect(created[AGY_HOOK_KEY].PreToolUse[0]).toMatchObject({
+        matcher: 'ask_question|ask_user_question',
+        hooks: [{ type: 'command', timeout: 3600 }],
       });
+      // Guarded POSIX command returns {} when env vars are missing.
+      expect(execFileSync('sh', ['-c', cmd], { encoding: 'utf8', env: { PATH: process.env.PATH } })).toBe('{}');
+      // Guarded POSIX command runs script when env vars are present and script exists.
+      expect(
+        execFileSync('sh', ['-c', cmd], {
+          encoding: 'utf8',
+          env: { PATH: process.env.PATH, TILLR_HOOK_URL: 'http://127.0.0.1/h', TILLR_HOOK_TOKEN: 't' },
+        }),
+      ).toBe('{"ok":true}');
+
       // Idempotent second call skips write.
-      expect(ensureAgyHooks({ homeDir: home, nodePath: '/usr/bin/node', scriptPath: '/opt/agyHook.js' })).toBe(false);
+      expect(
+        ensureAgyHooks({ homeDir: home, nodePath: process.execPath, scriptPath, sea: false, platform: 'linux' }),
+      ).toBe(false);
+
+      // Guarded POSIX command returns {} if script is later deleted.
+      fs.unlinkSync(scriptPath);
+      expect(
+        execFileSync('sh', ['-c', cmd], {
+          encoding: 'utf8',
+          env: { PATH: process.env.PATH, TILLR_HOOK_URL: 'http://127.0.0.1/h', TILLR_HOOK_TOKEN: 't' },
+        }),
+      ).toBe('{}');
+      fs.writeFileSync(scriptPath, 'process.stdout.write("{\\"ok\\":true}");\n');
 
       // Preserves unrelated top-level keys.
       fs.writeFileSync(hooksPath, JSON.stringify({ other: { enabled: true } }));
-      expect(ensureAgyHooks({ homeDir: home, nodePath: '/usr/bin/node', scriptPath: '/opt/agyHook.js' })).toBe(true);
+      expect(
+        ensureAgyHooks({ homeDir: home, nodePath: process.execPath, scriptPath, sea: false, platform: 'linux' }),
+      ).toBe(true);
       const merged = JSON.parse(fs.readFileSync(hooksPath, 'utf8'));
       expect(merged.other).toEqual({ enabled: true });
       expect(merged[AGY_HOOK_KEY]).toBeDefined();
 
+      // removeAgyHooks deletes only AGY_HOOK_KEY.
+      expect(removeAgyHooks(home)).toBe(true);
+      expect(JSON.parse(fs.readFileSync(hooksPath, 'utf8'))).toEqual({ other: { enabled: true } });
+      expect(removeAgyHooks(home)).toBe(false);
+
       // Refuses to overwrite malformed JSON.
       fs.writeFileSync(hooksPath, '{not valid json');
-      expect(ensureAgyHooks({ homeDir: home, nodePath: '/usr/bin/node', scriptPath: '/opt/agyHook.js' })).toBe(false);
+      expect(
+        ensureAgyHooks({ homeDir: home, nodePath: process.execPath, scriptPath, sea: false, platform: 'linux' }),
+      ).toBe(false);
+      expect(removeAgyHooks(home)).toBe(false);
       expect(fs.readFileSync(hooksPath, 'utf8')).toBe('{not valid json');
-      expect(warn).toHaveBeenCalled();
 
       // Refuses to overwrite non-object JSON.
       fs.writeFileSync(hooksPath, '[]');
-      expect(ensureAgyHooks({ homeDir: home, nodePath: '/usr/bin/node', scriptPath: '/opt/agyHook.js' })).toBe(false);
+      expect(
+        ensureAgyHooks({ homeDir: home, nodePath: process.execPath, scriptPath, sea: false, platform: 'linux' }),
+      ).toBe(false);
+      expect(removeAgyHooks(home)).toBe(false);
       expect(fs.readFileSync(hooksPath, 'utf8')).toBe('[]');
     } finally {
       warn.mockRestore();
     }
+  });
+
+  it('generates SEA binary agy-hook command on POSIX and Windows', () => {
+    const home = makeTempHome();
+    const bin = path.join(home, 'tillr-daemon');
+    fs.writeFileSync(bin, '#!/bin/sh\nprintf "{\\"sea\\":true}"\n', { mode: 0o755 });
+    const hooksPath = path.join(home, '.gemini', 'config', 'hooks.json');
+    expect(ensureAgyHooks({ homeDir: home, nodePath: bin, sea: true, platform: 'linux' })).toBe(true);
+    const posixCmd = JSON.parse(fs.readFileSync(hooksPath, 'utf8'))[AGY_HOOK_KEY].PreToolUse[0].hooks[0].command as string;
+    expect(posixCmd).toContain('agy-hook');
+    expect(execFileSync('sh', ['-c', posixCmd], { encoding: 'utf8', env: { PATH: process.env.PATH } })).toBe('{}');
+    expect(
+      execFileSync('sh', ['-c', posixCmd], {
+        encoding: 'utf8',
+        env: { PATH: process.env.PATH, TILLR_HOOK_URL: 'http://127.0.0.1/h', TILLR_HOOK_TOKEN: 't' },
+      }),
+    ).toBe('{"sea":true}');
+
+    expect(ensureAgyHooks({ homeDir: home, nodePath: bin, sea: true, platform: 'win32' })).toBe(true);
+    const winCmd = JSON.parse(fs.readFileSync(hooksPath, 'utf8'))[AGY_HOOK_KEY].PreToolUse[0].hooks[0].command as string;
+    expect(winCmd).toBe(`${JSON.stringify(bin)} agy-hook`);
   });
 });

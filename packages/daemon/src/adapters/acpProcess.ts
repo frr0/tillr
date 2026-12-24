@@ -170,6 +170,7 @@ export function spawnAcpProcess(
     const env = opts.tillrMcp?.hookUrl
       ? {
           ...baseEnv,
+          // Same session bearer token as MCP (matching claudeAdapter.ts); grants no extra privilege.
           TILLR_HOOK_URL: opts.tillrMcp.hookUrl,
           TILLR_HOOK_TOKEN: opts.tillrMcp.token,
         }
@@ -230,7 +231,12 @@ export function spawnAcpProcess(
     emittedToolResults.add(id);
     const isError = status === 'failed' || status === 'error' || status === 'cancelled';
     const rawText = stringifyOutput(update.rawOutput ?? update.output ?? update.result ?? update.content ?? '');
-    if ((name === 'ask_question' || name === 'ask_user_question') && isError && rawText.includes(TILLR_ANSWERED_PREFIX)) {
+    if (
+      (name === 'ask_question' || name === 'ask_user_question') &&
+      isError &&
+      (rawText.startsWith(AGY_PRE_TOOL_DENY_PREFIX + TILLR_ANSWERED_PREFIX) ||
+        rawText.startsWith(TILLR_ANSWERED_PREFIX))
+    ) {
       const cleaned = rawText.startsWith(AGY_PRE_TOOL_DENY_PREFIX)
         ? rawText.slice(AGY_PRE_TOOL_DENY_PREFIX.length)
         : rawText;

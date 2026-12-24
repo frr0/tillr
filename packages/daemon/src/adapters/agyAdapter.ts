@@ -1,11 +1,11 @@
 import { spawn } from 'node:child_process';
-import { ensureAgyHooks } from '../extensions.js';
 import { spawnAcpProcess } from './acpProcess.js';
 import { spawnStreamJsonProcess } from './streamJsonProcess.js';
 import type { AgentAdapter, AgentProcess, SpawnOptions } from './types.js';
 
 export class AgyAdapter implements AgentAdapter {
   readonly agent = 'agy' as const;
+  private hooksEnsured = false;
 
   constructor(
     private readonly getEnv: () => Record<string, string | undefined> = () => ({
@@ -13,15 +13,7 @@ export class AgyAdapter implements AgentAdapter {
       FORCE_COLOR: '0',
     }),
     private readonly spawnChild: typeof spawn = spawn,
-    private readonly ensureHooks: () => void = () => {
-      if (
-        process.env.VITEST !== 'true' &&
-        process.env.NODE_ENV !== 'test' &&
-        process.env.TILLR_SKIP_AGY_HOOK_INSTALL !== '1'
-      ) {
-        ensureAgyHooks();
-      }
-    },
+    private readonly ensureHooks: () => void = () => {},
   ) {}
 
   buildArgs(opts: SpawnOptions): string[] {
@@ -62,7 +54,8 @@ export class AgyAdapter implements AgentAdapter {
 
   spawn(opts: SpawnOptions): AgentProcess {
     if (opts.tillrMcp) {
-      if (opts.tillrMcp.hookUrl) {
+      if (opts.tillrMcp.hookUrl && !this.hooksEnsured) {
+        this.hooksEnsured = true;
         try {
           this.ensureHooks();
         } catch (err) {

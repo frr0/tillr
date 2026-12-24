@@ -468,7 +468,15 @@ describe('agy ACP process', () => {
     const spawnOpts = spawnChild.mock.calls[0][2] as { env?: Record<string, string | undefined> };
     expect(spawnOpts.env?.TILLR_HOOK_URL).toBe('http://127.0.0.1:4123/hooks/agy-pre-tool-use');
     expect(spawnOpts.env?.TILLR_HOOK_TOKEN).toBe('secret');
+    // Memoized per adapter instance: second spawn does not call ensureHooks again.
+    const proc2 = adapter.spawn({
+      cwd: '/workspace',
+      binary: '/usr/bin/agy',
+      tillrMcp: { ...tillrMcp, hookUrl: 'http://127.0.0.1:4123/hooks/agy-pre-tool-use' },
+    });
+    expect(ensureHooks).toHaveBeenCalledTimes(1);
     proc.kill();
+    proc2.kill();
   });
 
   it('unwraps answered ask_question hook denials without isError while keeping real errors', async () => {
@@ -503,10 +511,25 @@ describe('agy ACP process', () => {
         },
       },
     })}\n`);
+    child.stdout.write(`${JSON.stringify({
+      jsonrpc: '2.0',
+      method: 'session/update',
+      params: {
+        sessionId: 'acp_new',
+        update: {
+          sessionUpdate: 'tool_call_update',
+          toolCallId: 'q-mid',
+          name: 'ask_question',
+          status: 'failed',
+          rawOutput: 'error: something failed after Answered via tillr',
+        },
+      },
+    })}\n`);
     await waitForCondition(
       () =>
         events.some((e) => e.type === 'tool_result' && e.id === 'q-ok') &&
-        events.some((e) => e.type === 'tool_result' && e.id === 'q-fail'),
+        events.some((e) => e.type === 'tool_result' && e.id === 'q-fail') &&
+        events.some((e) => e.type === 'tool_result' && e.id === 'q-mid'),
     );
     const okRes = events.find((e) => e.type === 'tool_result' && e.id === 'q-ok');
     expect(okRes).toBeDefined();
@@ -515,6 +538,8 @@ describe('agy ACP process', () => {
     expect((okRes as { output: string }).output).not.toContain('tool call denied by pre-tool hook:');
     const failRes = events.find((e) => e.type === 'tool_result' && e.id === 'q-fail');
     expect(failRes).toMatchObject({ isError: true, output: 'network timeout' });
+    const midRes = events.find((e) => e.type === 'tool_result' && e.id === 'q-mid');
+    expect(midRes).toMatchObject({ isError: true, output: 'error: something failed after Answered via tillr' });
     proc.kill();
   });
 });

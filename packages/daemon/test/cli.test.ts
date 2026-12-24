@@ -12,6 +12,7 @@ describe('parseArgs', () => {
     expect(parseArgs(['service', 'install'])).toEqual({ kind: 'service', action: 'install' });
     expect(parseArgs(['service', 'status'])).toEqual({ kind: 'service', action: 'status' });
     expect(parseArgs(['pair'])).toEqual({ kind: 'pair' });
+    expect(parseArgs(['agy-hook'])).toEqual({ kind: 'agy-hook' });
     expect(parseArgs(['version'])).toEqual({ kind: 'version' });
     expect(parseArgs(['--help'])).toEqual({ kind: 'help' });
   });
@@ -20,6 +21,7 @@ describe('parseArgs', () => {
     expect(parseArgs(['serve', '--nope']).kind).toBe('error');
     expect(parseArgs(['service']).kind).toBe('error');
     expect(parseArgs(['service', 'restart']).kind).toBe('error');
+    expect(parseArgs(['agy-hook', 'extra']).kind).toBe('error');
   });
 });
 
@@ -46,6 +48,23 @@ describe('runCli', () => {
     const serve = vi.fn(async () => {});
     expect(await runCli(['--local-only'], { ...t.deps, serve })).toBeNull();
     expect(serve).toHaveBeenCalledWith({ localOnly: true, showPairing: false });
+  });
+  it('dispatches agy-hook', async () => {
+    const t = mk();
+    const agyHook = vi.fn(async () => {});
+    expect(await runCli(['agy-hook'], { ...t.deps, agyHook })).toBe(0);
+    expect(agyHook).toHaveBeenCalledTimes(1);
+  });
+  it('removes agy hooks on service uninstall', async () => {
+    const t = mk();
+    const removeAgyHooks = vi.fn(() => true);
+    const serviceManager = () => ({
+      install: async () => [],
+      uninstall: async () => ['removed'],
+      status: async () => [],
+    });
+    expect(await runCli(['service', 'uninstall'], { ...t.deps, serviceManager, removeAgyHooks })).toBe(0);
+    expect(removeAgyHooks).toHaveBeenCalledTimes(1);
   });
   it('reports unsupported platforms with exit 1', async () => {
     const t = mk();

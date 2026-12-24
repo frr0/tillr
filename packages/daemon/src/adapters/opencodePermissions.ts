@@ -45,10 +45,6 @@ function isSkillRule(r: OpencodeRule): boolean {
   return r.action === SKILL_RULE.action && r.resource === '*' && r.effect === 'deny';
 }
 
-function isQuestionRule(r: OpencodeRule): boolean {
-  return r.action === QUESTION_RULE.action && r.resource === '*' && r.effect === 'deny';
-}
-
 export function buildOpencodeRules(input: OpencodeRuleInput): OpencodeRule[] {
   const rules: OpencodeRule[] = [];
   if (input.disableSkills) rules.push({ ...SKILL_RULE });
@@ -177,7 +173,6 @@ export function stripOwnedRules(
   return existing.filter(
     (r) =>
       !isSkillRule(r) &&
-      !isQuestionRule(r) &&
       !(r.resource === '*' && owned.has(r.action)) &&
       !ownedPolicy.has(`${r.action}\0${r.resource}\0${r.effect}`),
   );
@@ -338,7 +333,9 @@ export async function prepareOpencodeSession(input: PrepareSessionInput): Promis
       buildPolicyRules({ preset }, policyOptions),
     ),
   ];
-  const metadata = { [TILLR_RULES_KEY]: policyRules };
+  const questionRules = input.tillrEnabled ? [QUESTION_RULE] : [];
+  const ownedMetadataRules = [...questionRules, ...policyRules];
+  const metadata = { [TILLR_RULES_KEY]: ownedMetadataRules };
 
   if (!input.sessionId) {
     if (!restricted) {
@@ -363,7 +360,11 @@ export async function prepareOpencodeSession(input: PrepareSessionInput): Promis
       cwd,
       'POST',
       '/api/session',
-      { location: { directory: cwd }, permissions, ...(input.permissionPolicy ? { metadata } : {}) },
+      {
+        location: { directory: cwd },
+        permissions,
+        ...(input.permissionPolicy || input.tillrEnabled ? { metadata } : {}),
+      },
       signal,
       env,
       server,
@@ -396,7 +397,9 @@ export async function prepareOpencodeSession(input: PrepareSessionInput): Promis
     }),
     ...policyRules,
   ];
-  const metadataSame = Array.isArray(stored) ? sameRules(stored, policyRules) : policyRules.length === 0;
+  const metadataSame = Array.isArray(stored)
+    ? sameRules(stored, ownedMetadataRules)
+    : ownedMetadataRules.length === 0;
   if (!sameRules(existing, next) || !metadataSame) {
     // Preserve unrelated metadata keys in case PATCH replaces the whole object instead of merging.
     const currentMetadata = session?.data?.metadata;
@@ -404,7 +407,21 @@ export async function prepareOpencodeSession(input: PrepareSessionInput): Promis
       ...(currentMetadata && typeof currentMetadata === 'object' && !Array.isArray(currentMetadata) ? currentMetadata : {}),
       ...metadata,
     };
-    await opencodeApi(binary, cwd, 'PATCH', sessionPath, { permissions: next, ...(input.permissionPolicy || Array.isArray(stored) ? { metadata: mergedMetadata } : {}) }, signal, env, server);
+    await opencodeApi(
+      binary,
+      cwd,
+      'PATCH',
+      sessionPath,
+      {
+        permissions: next,
+        ...(input.permissionPolicy || input.tillrEnabled || Array.isArray(stored)
+          ? { metadata: mergedMetadata }
+          : {}),
+      },
+      signal,
+      env,
+      server,
+    );
   }
   return undefined;
 }

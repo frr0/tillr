@@ -210,7 +210,7 @@ export const TILLR_TOOLS: TillrToolDef[] = [
         return ok(JSON.stringify({ answers }));
       }
       if (typeof args.question !== 'string' || !args.question.trim()) {
-        return fail('ask_user requires either "question" or a non-empty "questions" array');
+        return fail('ask_user requires either a non-empty "question" string or a non-empty "questions" array');
       }
       const parsed = parseQuestionBatch(
         [

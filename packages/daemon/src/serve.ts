@@ -3,6 +3,7 @@ import { defaultGeneralDir, loadOrCreateConfigWithStatus } from './config.js';
 import { migrateLegacyConfigDir } from './legacy.js';
 import { ensureGeneralDir } from './projects.js';
 import { AgyAdapter } from './adapters/agyAdapter.js';
+import { ensureAgyHooks } from './extensions.js';
 import { ClaudeAdapter } from './adapters/claudeAdapter.js';
 import { CodexAdapter } from './adapters/codexAdapter.js';
 import { NativeAdapter } from './native/nativeAdapter.js';
@@ -71,7 +72,7 @@ export async function serve(options: ServeOptions): Promise<void> {
     tillrMcp = undefined;
   }
   const adapters = {
-    agy: new AgyAdapter(() => buildProviderEnv('agy', config)),
+    agy: new AgyAdapter(() => buildProviderEnv('agy', config), undefined, () => ensureAgyHooks()),
     claude: new ClaudeAdapter(() => buildProviderEnv('claude', config)),
     opencode: new OpencodeAdapter(
       () => modelService.opencodeDefaultModel(),

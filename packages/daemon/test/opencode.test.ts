@@ -454,8 +454,10 @@ describe('opencode permission rules', () => {
     const foreign = { action: 'bash', resource: 'rm *', effect: 'deny' as const };
     const other = rule('other_*');
     expect(stripOwnedRules([rule('skill'), rule('question'), foreign, rule('a_*'), rule('a_*', 'allow'), other], ['a'])).toEqual([
-      foreign, other,
+      rule('question'), foreign, other,
     ]);
+    // question/*/deny is stripped only when recorded in owned policy/metadata rules.
+    expect(stripOwnedRules([rule('question'), foreign], [], [rule('question')])).toEqual([foreign]);
     expect(stripOwnedRules([rule('helm_*'), rule('helm_x_*')], ['helm_x'])).toEqual([rule('helm_*')]);
   });
 });
@@ -790,6 +792,27 @@ describe('OpencodeAdapter session restrictions', () => {
     const cleared = go({ conversationId: 'ses_1' });
     await cleared.turn();
     expect(calls().find((c) => c.method === 'PATCH').body).toEqual({ permissions: [] });
+  });
+
+  it('keeps user question deny rule on resume unless recorded in helmRules metadata', async () => {
+    put('mcp.json', ['a']);
+    const userQuestionDeny = { action: 'question', resource: '*', effect: 'deny' };
+    put('session.json', { id: 'ses_user_q', permissions: [userQuestionDeny, { action: 'a_*', resource: '*', effect: 'deny' }] });
+    const keepUser = go({ conversationId: 'ses_user_q', enabledMcps: ['a'] });
+    await keepUser.turn();
+    expect(calls().find((c) => c.method === 'PATCH' && c.p === '/api/session/ses_user_q').body.permissions).toEqual([userQuestionDeny]);
+
+    put('session.json', {
+      id: 'ses_tillr_q',
+      permissions: [userQuestionDeny],
+      metadata: { helmRules: [userQuestionDeny] },
+    });
+    const stripOwned = go({ conversationId: 'ses_tillr_q' });
+    await stripOwned.turn();
+    expect(calls().find((c) => c.method === 'PATCH' && c.p === '/api/session/ses_tillr_q').body).toEqual({
+      permissions: [],
+      metadata: { helmRules: [] },
+    });
   });
 
   it('stops with an error when restrictions cannot be applied, then retries next turn', async () => {

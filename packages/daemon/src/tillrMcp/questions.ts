@@ -4,6 +4,8 @@ import type { McpResolution } from './requestRegistry.js';
 
 export const TILLR_ANSWERED_PREFIX = 'Answered via tillr';
 export const AGY_PRE_TOOL_DENY_PREFIX = 'tool call denied by pre-tool hook: ';
+// 6 x 10 min TILLR_MCP_TIMEOUT_MS = 3600s PreToolUse hook timeout.
+export const MAX_QUESTION_BATCH = 6;
 
 export interface NormalizedQuestion {
   question: string;
@@ -19,6 +21,9 @@ export type ParseQuestionBatchResult =
 export function parseQuestionBatch(rawQuestions: unknown, toolLabel: string): ParseQuestionBatchResult {
   if (!Array.isArray(rawQuestions) || rawQuestions.length === 0) {
     return { ok: false, error: `${toolLabel} requires a non-empty "questions" array` };
+  }
+  if (rawQuestions.length > MAX_QUESTION_BATCH) {
+    return { ok: false, error: `${toolLabel} supports at most ${MAX_QUESTION_BATCH} questions per call` };
   }
   const questions: NormalizedQuestion[] = [];
   for (const raw of rawQuestions) {
