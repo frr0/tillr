@@ -2807,6 +2807,7 @@ impl TillrApp {
 
     pub fn fetch_ext_catalog(&mut self, agent: AgentType) {
         if matches!(agent, AgentType::Copilot) {
+            self.ext_settings.loading = false;
             return;
         }
         self.ext_settings.loading = true;
@@ -2840,6 +2841,9 @@ impl TillrApp {
     }
 
     pub fn toggle_ext_row(&mut self, kind: crate::extensions::RowKind, id: String, enabled: bool) {
+        if self.ext_settings.toggling.is_some() {
+            return;
+        }
         let agent = self.ext_settings.agent;
         self.ext_settings.toggling = Some(format!("{}:{id}", kind.api_kind()));
         self.ext_settings.error = None;
@@ -2883,9 +2887,21 @@ impl TillrApp {
         let Some(draft) = self.ext_settings.draft.clone() else {
             return;
         };
-        let base = self.ext_settings.mcp.clone().unwrap_or_default();
+        // Never PUT without the loaded config: it would replace every managed server.
+        let Some(base) = self.ext_settings.mcp.clone() else {
+            if let Some(d) = self.ext_settings.draft.as_mut() {
+                d.error = Some("MCP servers are not loaded yet".into());
+            }
+            return;
+        };
+        if self.ext_settings.saving {
+            return;
+        }
         match crate::extensions::apply_upsert(&base, &draft) {
-            Ok(cfg) => self.save_ext_mcp(cfg),
+            Ok(cfg) => {
+                self.save_ext_mcp(cfg);
+                self.ext_settings.saving_draft = true;
+            }
             Err(e) => {
                 if let Some(d) = self.ext_settings.draft.as_mut() {
                     d.error = Some(e);
@@ -2895,8 +2911,14 @@ impl TillrApp {
     }
 
     pub fn delete_ext_mcp(&mut self, scope: &str, id: &str) {
-        let base = self.ext_settings.mcp.clone().unwrap_or_default();
+        if !self.ext_settings.can_edit_mcp() {
+            return;
+        }
+        let Some(base) = self.ext_settings.mcp.clone() else {
+            return;
+        };
         self.save_ext_mcp(crate::extensions::apply_delete(&base, scope, id));
+        self.ext_settings.saving_draft = false;
     }
 
     pub fn fetch_extensions(&mut self, agent: AgentType) {
@@ -4336,15 +4358,18 @@ impl TillrApp {
             },
             AppAction::ExtMcpSaved(result) => {
                 self.ext_settings.saving = false;
+                let was_draft = std::mem::take(&mut self.ext_settings.saving_draft);
                 match result {
                     Ok(cfg) => {
                         self.ext_settings.mcp = Some(cfg);
-                        self.ext_settings.draft = None;
+                        if was_draft {
+                            self.ext_settings.draft = None;
+                        }
                         let agent = self.ext_settings.agent;
                         self.fetch_ext_catalog(agent);
                     }
                     Err(e) => {
-                        if let Some(d) = self.ext_settings.draft.as_mut() {
+                        if let (true, Some(d)) = (was_draft, self.ext_settings.draft.as_mut()) {
                             d.error = Some(e);
                         } else {
                             self.ext_settings.mcp_error = Some(e);
@@ -9564,6 +9589,15 @@ mod tests {
         });
         assert!(app.ext_settings.error.is_none());
 
+        // A finished delete keeps an unrelated open draft.
+        app.ext_settings.draft = Some(crate::extensions::McpDraft::new("common"));
+        app.handle_action(AppAction::ExtMcpSaved(Ok(ManagedMcpConfig::default())));
+        assert!(app.ext_settings.draft.is_some());
+        app.ext_settings.draft = None;
+        app.ext_settings.agent = AgentType::Copilot;
+        app.ext_settings.loading = true;
+        app.fetch_ext_catalog(AgentType::Copilot);
+        assert!(!app.ext_settings.loading);
         app.ext_settings.agent = AgentType::Agy;
         app.handle_action(AppAction::ExtToggled {
             agent: AgentType::Claude,
@@ -9576,6 +9610,13 @@ mod tests {
         app.ext_settings.draft = Some(draft);
         app.submit_ext_draft();
         assert!(app.ext_settings.draft.as_ref().unwrap().error.is_some());
+        // Without the loaded config nothing is saved.
+        assert!(!app.ext_settings.saving);
+        assert!(app.ext_settings.draft.as_ref().unwrap().error.is_some());
+        app.ext_settings.mcp = Some(ManagedMcpConfig::default());
+        app.ext_settings.draft.as_mut().unwrap().command = "x".into();
+        app.submit_ext_draft();
+        assert!(app.ext_settings.saving && app.ext_settings.saving_draft);
         app.handle_action(AppAction::ExtMcpSaved(Ok(ManagedMcpConfig::default())));
         assert!(app.ext_settings.draft.is_none());
         assert!(!app.ext_settings.saving);

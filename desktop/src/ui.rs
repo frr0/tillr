@@ -12124,6 +12124,7 @@ enum ExtAction {
 
 fn draw_ext_draft_form(ui: &mut Ui, app: &mut TillrApp, action: &mut Option<ExtAction>) {
     let saving = app.ext_settings.saving;
+    let can_save = app.ext_settings.can_edit_mcp();
     let Some(d) = app.ext_settings.draft.as_mut() else {
         return;
     };
@@ -12169,10 +12170,12 @@ fn draw_ext_draft_form(ui: &mut Ui, app: &mut TillrApp, action: &mut Option<ExtA
                     ui.selectable_value(&mut d.scope, c.clone(), c);
                 }
             });
+            let mut http = d.http;
             ui.horizontal(|ui| {
-                ui.selectable_value(&mut d.http, false, "stdio");
-                ui.selectable_value(&mut d.http, true, "http");
+                ui.selectable_value(&mut http, false, "stdio");
+                ui.selectable_value(&mut http, true, "http");
             });
+            d.set_http(http);
             if d.http {
                 ext_text_field(ui, "URL", &mut d.url, 1, "https://host/mcp");
                 ui.add_space(4.0);
@@ -12198,7 +12201,7 @@ fn draw_ext_draft_form(ui: &mut Ui, app: &mut TillrApp, action: &mut Option<ExtA
             ui.add_space(8.0);
             ui.horizontal(|ui| {
                 if ui
-                    .add_enabled_ui(!saving, |ui| {
+                    .add_enabled_ui(can_save, |ui| {
                         ext_small_button(ui, if saving { "Saving..." } else { "Save" }, true)
                     })
                     .inner
@@ -12266,7 +12269,13 @@ fn draw_settings_extensions_section(app: &mut TillrApp, ui: &mut Ui) {
     if app.ext_settings.draft.is_some() {
         draw_ext_draft_form(ui, app, &mut action);
         ui.add_space(8.0);
-    } else if ext_small_button(ui, "+ Add MCP server", false).clicked() {
+    } else if ui
+        .add_enabled_ui(app.ext_settings.can_edit_mcp(), |ui| {
+            ext_small_button(ui, "+ Add MCP server", false)
+        })
+        .inner
+        .clicked()
+    {
         action = Some(ExtAction::Add);
     }
     ui.add_space(8.0);
@@ -12285,16 +12294,8 @@ fn draw_settings_extensions_section(app: &mut TillrApp, ui: &mut Ui) {
         ui.label(RichText::new(msg).size(11.0).color(theme::TEXT_DIM));
         return finish_ext_action(app, action);
     }
-    let subtitle = |row: &ExtRow| -> Option<String> {
-        if !row.managed {
-            return None;
-        }
-        let cfg = app.ext_settings.mcp.as_ref()?;
-        crate::extensions::managed_entries(cfg, agent)
-            .into_iter()
-            .find(|(s, i, _)| *s == row.scope && *i == row.id)
-            .map(|(_, _, srv)| crate::extensions::server_subtitle(&srv))
-    };
+    let can_edit = app.ext_settings.can_edit_mcp();
+    let any_toggling = app.ext_settings.toggling.is_some();
     egui::Frame::new()
         .fill(theme::BG_SURFACE)
         .stroke(Stroke::new(1.0_f32, theme::BORDER))
@@ -12306,26 +12307,34 @@ fn draw_settings_extensions_section(app: &mut TillrApp, ui: &mut Ui) {
                 if idx > 0 {
                     ui.separator();
                 }
-                let busy = app.ext_settings.toggling.as_deref()
-                    == Some(format!("{}:{}", row.kind.api_kind(), row.id).as_str());
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 6.0;
                     // Controls first (right-aligned) so the name can take and truncate the rest.
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if row.managed {
-                            if ext_small_button(ui, "Remove", false).clicked() {
-                                action = Some(ExtAction::Delete(row.scope.clone(), row.id.clone()));
+                            ui.add_enabled_ui(can_edit, |ui| {
+                                if ext_small_button(ui, "Remove", false).clicked() {
+                                    action =
+                                        Some(ExtAction::Delete(row.scope.clone(), row.id.clone()));
+                                }
+                                if ext_small_button(ui, "Edit", false).clicked() {
+                                    action =
+                                        Some(ExtAction::Edit(row.scope.clone(), row.id.clone()));
+                                }
+                            });
+                        } else {
+                            let active = row.toggleable && !any_toggling;
+                            let on = row.enabled && !row.inactive;
+                            let clicked = ui
+                                .add_enabled_ui(active, |ui| {
+                                    draw_toggle_switch(ui, on, "Toggle default for new chats")
+                                        .clicked()
+                                })
+                                .inner;
+                            if clicked {
+                                action =
+                                    Some(ExtAction::Toggle(row.kind, row.id.clone(), !row.enabled));
                             }
-                            if ext_small_button(ui, "Edit", false).clicked() {
-                                action = Some(ExtAction::Edit(row.scope.clone(), row.id.clone()));
-                            }
-                        } else if row.toggleable
-                            && !busy
-                            && draw_toggle_switch(ui, row.enabled, "Toggle default for new chats")
-                                .clicked()
-                        {
-                            action =
-                                Some(ExtAction::Toggle(row.kind, row.id.clone(), !row.enabled));
                         }
                         ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                             ui.vertical(|ui| {
@@ -12339,9 +12348,12 @@ fn draw_settings_extensions_section(app: &mut TillrApp, ui: &mut Ui) {
                                     .truncate(),
                                 );
                                 let mut meta = format!("{} · {}", row.kind.label(), row.scope);
-                                if let Some(sub) = subtitle(row) {
+                                if let Some(ref sub) = row.subtitle {
                                     meta.push_str(" · ");
-                                    meta.push_str(&sub);
+                                    meta.push_str(sub);
+                                }
+                                if row.inactive {
+                                    meta.push_str(" · overridden by tillr MCP");
                                 }
                                 ui.add(
                                     egui::Label::new(

@@ -27,6 +27,15 @@ pub struct ExtSettings {
     pub mcp_error: Option<String>,
     pub saving: bool,
     pub draft: Option<McpDraft>,
+    /// The in-flight save was the open draft's (not a delete).
+    pub saving_draft: bool,
+}
+
+impl ExtSettings {
+    /// Managed-MCP edits need the server config loaded and no save in flight.
+    pub fn can_edit_mcp(&self) -> bool {
+        self.mcp.is_some() && !self.saving
+    }
 }
 
 impl Default for ExtSettings {
@@ -41,6 +50,7 @@ impl Default for ExtSettings {
             mcp_error: None,
             saving: false,
             draft: None,
+            saving_draft: false,
         }
     }
 }
@@ -84,6 +94,10 @@ pub struct ExtRow {
     pub toggleable: bool,
     /// tillr-managed MCP server: edited/removed instead of toggled.
     pub managed: bool,
+    /// Overridden by tillr-managed MCPs: listed but not used by new chats.
+    pub inactive: bool,
+    /// Command/URL line for managed servers.
+    pub subtitle: Option<String>,
 }
 
 fn item_row(kind: RowKind, it: &ExtensionItem) -> ExtRow {
@@ -93,8 +107,10 @@ fn item_row(kind: RowKind, it: &ExtensionItem) -> ExtRow {
         name: it.name.clone(),
         scope: it.source.clone().unwrap_or_else(|| "native".to_string()),
         enabled: it.enabled,
-        toggleable: it.toggleable.unwrap_or(true) && !it.managed,
+        toggleable: it.toggleable.unwrap_or(true) && !it.managed && !it.inactive,
         managed: false,
+        inactive: it.inactive,
+        subtitle: None,
     }
 }
 
@@ -108,8 +124,10 @@ pub fn build_rows(
 ) -> Vec<ExtRow> {
     let mut rows = Vec::new();
     if let Some(cfg) = cfg {
-        for (scope, id, _) in managed_entries(cfg, agent) {
+        for (scope, id, server) in managed_entries(cfg, agent) {
             rows.push(ExtRow {
+                subtitle: Some(server_subtitle(&server)),
+                inactive: false,
                 kind: RowKind::Mcp,
                 name: id.clone(),
                 id,
@@ -121,7 +139,7 @@ pub fn build_rows(
         }
     }
     if let Some(cat) = cat {
-        let skip_managed = cfg.is_some();
+        let skip_managed = cfg.is_some() && MCP_ENGINES.contains(&agent);
         for it in &cat.mcps {
             if skip_managed && (it.managed || it.source.as_deref() == Some("tillr")) {
                 continue;
@@ -140,6 +158,9 @@ pub fn managed_entries(
     cfg: &ManagedMcpConfig,
     agent: AgentType,
 ) -> Vec<(String, String, ManagedMcpServer)> {
+    if !MCP_ENGINES.contains(&agent) {
+        return Vec::new();
+    }
     let engine = cfg.engines.get(agent.as_str());
     let mut out: Vec<(String, String, ManagedMcpServer)> = cfg
         .common
@@ -179,6 +200,14 @@ impl McpDraft {
         Self {
             scope: scope.to_string(),
             ..Self::default()
+        }
+    }
+
+    /// Switches transport; env and headers are different secrets, so they never carry over.
+    pub fn set_http(&mut self, http: bool) {
+        if self.http != http {
+            self.http = http;
+            self.pairs.clear();
         }
     }
 
@@ -452,6 +481,50 @@ mod tests {
         assert!(d.to_server().is_err());
         d.url = "http://x".into();
         assert!(matches!(d.to_server(), Ok(ManagedMcpServer::Http { .. })));
+    }
+
+    #[test]
+    fn native_has_no_managed_entries_and_keeps_tillr_rows() {
+        let mut cfg = ManagedMcpConfig::default();
+        cfg.common.insert("m".into(), stdio("c"));
+        assert!(managed_entries(&cfg, AgentType::Native).is_empty());
+        let cat = ExtensionsResponse {
+            agent: AgentType::Native,
+            mcps: vec![item("m", "tillr", true)],
+            plugins: vec![],
+            skills: vec![],
+        };
+        let rows = build_rows(Some(&cat), Some(&cfg), AgentType::Native);
+        assert_eq!(rows.len(), 1);
+        assert!(!rows[0].managed);
+    }
+
+    #[test]
+    fn inactive_rows_are_not_toggleable_and_subtitles_precomputed() {
+        let mut inactive = item("n", "native", false);
+        inactive.inactive = true;
+        let cat = ExtensionsResponse {
+            agent: AgentType::Claude,
+            mcps: vec![inactive],
+            plugins: vec![],
+            skills: vec![],
+        };
+        let mut cfg = ManagedMcpConfig::default();
+        cfg.common.insert("m".into(), stdio("cmd"));
+        let rows = build_rows(Some(&cat), Some(&cfg), AgentType::Claude);
+        assert_eq!(rows[0].subtitle.as_deref(), Some("cmd"));
+        assert!(rows[1].inactive && !rows[1].toggleable);
+    }
+
+    #[test]
+    fn switching_transport_clears_pairs() {
+        let mut d = McpDraft::new("common");
+        d.pairs = "K=********".into();
+        d.set_http(true);
+        assert!(d.pairs.is_empty());
+        d.pairs = "H=v".into();
+        d.set_http(true);
+        assert_eq!(d.pairs, "H=v");
     }
 
     #[test]
