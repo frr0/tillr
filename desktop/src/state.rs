@@ -579,18 +579,20 @@ impl HandoffModal {
 pub enum SettingsSection {
     Models,
     Extensions,
+    Handoff,
     System,
-    Connection,
+    RemoteAccess,
     Notifications,
     App,
 }
 
 impl SettingsSection {
-    pub const ALL: [SettingsSection; 6] = [
+    pub const ALL: [SettingsSection; 7] = [
         SettingsSection::Models,
         SettingsSection::Extensions,
+        SettingsSection::Handoff,
         SettingsSection::System,
-        SettingsSection::Connection,
+        SettingsSection::RemoteAccess,
         SettingsSection::Notifications,
         SettingsSection::App,
     ];
@@ -599,8 +601,9 @@ impl SettingsSection {
         match self {
             SettingsSection::Models => "Models",
             SettingsSection::Extensions => "Extensions",
+            SettingsSection::Handoff => "Handoff",
             SettingsSection::System => "System",
-            SettingsSection::Connection => "Connection",
+            SettingsSection::RemoteAccess => "Remote access",
             SettingsSection::Notifications => "Notifications",
             SettingsSection::App => "App",
         }
@@ -1683,10 +1686,11 @@ impl TillrApp {
             SettingsSection::System => {
                 self.fetch_system();
             }
-            SettingsSection::App => {
+            SettingsSection::Handoff => {
                 self.fetch_handoff_config();
             }
-            SettingsSection::Connection => {
+            SettingsSection::App => {}
+            SettingsSection::RemoteAccess => {
                 self.fetch_remote_access();
             }
             SettingsSection::Notifications => {}
@@ -9625,23 +9629,20 @@ mod tests {
     }
 
     #[test]
-    fn settings_sections_have_single_word_labels() {
-        assert_eq!(SettingsSection::ALL.len(), 6);
+    fn settings_sections_order_and_labels() {
+        assert_eq!(SettingsSection::ALL.len(), 7);
         let expected = [
             "Models",
             "Extensions",
+            "Handoff",
             "System",
-            "Connection",
+            "Remote access",
             "Notifications",
             "App",
         ];
         for (section, exp) in SettingsSection::ALL.iter().zip(expected.iter()) {
             let lbl = section.label();
             assert_eq!(lbl, *exp);
-            assert!(
-                !lbl.contains(char::is_whitespace),
-                "settings label must be a single word, got {lbl:?}"
-            );
         }
     }
 
@@ -9666,8 +9667,8 @@ mod tests {
         assert!(app.show_right_sidebar);
         assert_eq!(app.settings_section, None);
 
-        app.open_settings_section(SettingsSection::Connection);
-        assert_eq!(app.settings_section, Some(SettingsSection::Connection));
+        app.open_settings_section(SettingsSection::RemoteAccess);
+        assert_eq!(app.settings_section, Some(SettingsSection::RemoteAccess));
 
         app.close_settings_section();
         assert_eq!(app.settings_section, None);
