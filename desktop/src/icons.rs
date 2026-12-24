@@ -473,10 +473,7 @@ pub fn wordmark_layout(font_size: f32) -> Vec2 {
 pub fn paint_wordmark(p: &egui::Painter, r: Rect) {
     let s = r.height() / WORDMARK_SRC_H;
     for (i, &(x, y, w, h)) in WORDMARK_BARS.iter().enumerate() {
-        let rect = Rect::from_min_size(
-            pos2(r.left() + x * s, r.top() + y * s),
-            vec2(w * s, h * s),
-        );
+        let rect = Rect::from_min_size(pos2(r.left() + x * s, r.top() + y * s), vec2(w * s, h * s));
         let color = if i == 0 {
             crate::theme::BRAND_GOLD
         } else {
