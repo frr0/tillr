@@ -651,7 +651,7 @@ fn build_chat_lines(v: &ChatView) -> (Vec<Line<'static>>, Option<usize>) {
 }
 
 /// 7-row Unicode block-art `"tillr"` wordmark with a terracotta `T` crossbar.
-const EMPTY_WORDMARK_WIDTH: usize = 30;
+const EMPTY_WORDMARK_WIDTH: usize = 26;
 const EMPTY_WORDMARK_HEIGHT: usize = 7;
 
 fn empty_wordmark_lines(width: usize, height: usize) -> Vec<Line<'static>> {
@@ -665,7 +665,7 @@ fn empty_wordmark_lines(width: usize, height: usize) -> Vec<Line<'static>> {
         lines.push(Line::from(vec![
             Span::raw(" ".repeat(left_pad)),
             Span::styled("t", terra.add_modifier(Modifier::BOLD)),
-            Span::styled("illr", dim),
+            Span::styled("\u{0131}llr", dim),
         ]));
         return lines;
     }
@@ -674,25 +674,25 @@ fn empty_wordmark_lines(width: usize, height: usize) -> Vec<Line<'static>> {
     let left_pad = width.saturating_sub(EMPTY_WORDMARK_WIDTH) / 2;
     let pad = || Span::raw(" ".repeat(left_pad));
 
-    // T (10) + 2 + i (2) + 2 + l (2) + 2 + l (2) + 2 + r (6) = 30 columns.
+    // T (10, dotless ı tucked under its right end) + 2 + l (2) + 2 + l (2) + 2 + r (6) = 26 columns.
     // The T crossbar (row 0) is terracotta, like the app icon.
     const T_ROWS: [&str; EMPTY_WORDMARK_HEIGHT] = [
         "██████████",
         "          ",
-        "    ██    ",
-        "    ██    ",
-        "    ██    ",
-        "    ██    ",
-        "    ██    ",
+        "    ██  ██",
+        "    ██  ██",
+        "    ██  ██",
+        "    ██  ██",
+        "    ██  ██",
     ];
     const ILLR_ROWS: [&str; EMPTY_WORDMARK_HEIGHT] = [
-        "  ██  ██  ██        ",
-        "      ██  ██        ",
-        "  ██  ██  ██  ██████",
-        "  ██  ██  ██  ██    ",
-        "  ██  ██  ██  ██    ",
-        "  ██  ██  ██  ██    ",
-        "  ██  ██  ██  ██    ",
+        "  ██  ██        ",
+        "  ██  ██        ",
+        "  ██  ██  ██████",
+        "  ██  ██  ██    ",
+        "  ██  ██  ██    ",
+        "  ██  ██  ██    ",
+        "  ██  ██  ██    ",
     ];
 
     let mut lines = vec![Line::from(""); top_pad];
@@ -2483,6 +2483,7 @@ fn draw_help_modal(frame: &mut Frame) -> Rect {
         )),
         Line::from("   i / a / I / A / o       Enter Composer in INSERT mode"),
         Line::from("   Esc (in INSERT)         Switch to Composer NORMAL mode"),
+        Line::from("   v (in NORMAL)           Jump to responses pane (last item selected)"),
         Line::from("   h/l/w/b/e/0/$           Move cursor in NORMAL mode"),
         Line::from("   x / dd / D / C          Delete char / clear / delete or change to end"),
         Line::from("   Ctrl+w / Ctrl+u         Delete word / clear to start (INSERT)"),
@@ -2991,22 +2992,22 @@ mod tests {
         let buf = term.backend().buffer();
         let top_row = row(buf, 4);
         let start_col = top_row.find("██████████").unwrap();
-        assert!((13..=17).contains(&start_col), "not centered: {start_col}");
+        assert!((15..=19).contains(&start_col), "not centered: {start_col}");
         let x_row = row(buf, 6);
         assert!(
-            x_row.contains("    ██      ██  ██  ██  ██████"),
+            x_row.contains("    ██  ██  ██  ██  ██████"),
             "{x_row:?}"
         );
     }
 
     #[test]
     fn empty_chat_wordmark_r_has_shoulder() {
-        let text: Vec<String> = empty_wordmark_lines(30, 7)
+        let text: Vec<String> = empty_wordmark_lines(26, 7)
             .iter()
             .map(|l| l.spans.iter().map(|s| s.content.as_ref()).collect())
             .collect();
-        // The "r" occupies columns 24..30: full shoulder row, then a single stem.
-        let r = |i: usize| text[i].chars().skip(24).take(6).collect::<String>();
+        // The "r" occupies columns 20..26: full shoulder row, then a single stem.
+        let r = |i: usize| text[i].chars().skip(20).take(6).collect::<String>();
         assert_eq!(r(1), "      ");
         assert_eq!(r(2), "██████");
         assert_eq!(r(3), "██    ");
@@ -3020,7 +3021,7 @@ mod tests {
         term.draw(|f| f.render_widget(Paragraph::new(lines), f.area()))
             .unwrap();
         let r = row(term.backend().buffer(), 1);
-        assert!(r.contains("tillr"), "{r:?}");
+        assert!(r.contains("t\u{0131}llr"), "{r:?}");
     }
 
     #[test]
