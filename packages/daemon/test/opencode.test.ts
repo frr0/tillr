@@ -720,7 +720,8 @@ describe('OpencodeAdapter session restrictions', () => {
       if (alive) await new Promise((resolve) => setTimeout(resolve, 10));
     }
     expect(alive).toBe(false);
-    expect(fs.readFileSync(path.join(state, 'serve-exit.log'), 'utf8')).toBe('stopped');
+    // taskkill /F is a hard kill on Windows: the server's SIGTERM handler never runs there.
+    if (process.platform !== 'win32') expect(fs.readFileSync(path.join(state, 'serve-exit.log'), 'utf8')).toBe('stopped');
   });
 
   it('creates the session with rules for a restricted new chat and keeps the default model', async () => {
