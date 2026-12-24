@@ -1,7 +1,7 @@
 import { afterEach, describe, it, expect, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
-import type { ManagedMcpConfig } from '@tillr/shared';
-import { McpServersSettingsCard } from '../src/components/McpServersSettingsCard';
+import type { ExtensionItem, ManagedMcpConfig } from '@tillr/shared';
+import { ExtensionsSettingsCard } from '../src/components/ExtensionsSettingsCard';
 
 const CONFIG = { host: 'localhost', port: 7890, token: 'tok' };
 
@@ -12,16 +12,38 @@ const INITIAL: ManagedMcpConfig = {
   engines: { claude: { ctx: { type: 'http', url: 'https://x.test/mcp', headers: { Authorization: '********' } } } },
 };
 
+function managedItems(cfg: ManagedMcpConfig): ExtensionItem[] {
+  const merged = { ...(cfg.common ?? {}), ...(cfg.engines?.claude ?? {}) };
+  return Object.keys(merged).map((id) => ({
+    id,
+    name: id,
+    enabled: true,
+    managed: true,
+    source: 'tillr' as const,
+    toggleable: false,
+  }));
+}
+
 function stubFetch(initial: ManagedMcpConfig, putResponse?: (body: ManagedMcpConfig) => Response) {
   const puts: ManagedMcpConfig[] = [];
+  let current = initial;
   const mock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-    if (String(input).endsWith('/api/mcp/servers')) {
+    const url = String(input);
+    if (url.includes('/api/extensions/catalog')) {
+      return new Response(
+        JSON.stringify({ agent: 'claude', mcps: managedItems(current), plugins: [], skills: [] }),
+        { status: 200 },
+      );
+    }
+    if (url.endsWith('/api/mcp/servers')) {
       if (init?.method === 'PUT') {
         const body = JSON.parse(String(init.body)) as ManagedMcpConfig;
         puts.push(body);
-        return putResponse ? putResponse(body) : new Response(JSON.stringify(body), { status: 200 });
+        const res = putResponse ? putResponse(body) : new Response(JSON.stringify(body), { status: 200 });
+        if (res.ok) current = body;
+        return res;
       }
-      return new Response(JSON.stringify(initial), { status: 200 });
+      return new Response(JSON.stringify(current), { status: 200 });
     }
     return new Response('{}', { status: 404 });
   });
@@ -31,28 +53,43 @@ function stubFetch(initial: ManagedMcpConfig, putResponse?: (body: ManagedMcpCon
 
 afterEach(() => vi.unstubAllGlobals());
 
-describe('McpServersSettingsCard', () => {
-  it('renders groups from GET and reports the count', async () => {
+describe('managed MCP servers in the unified Extensions list', () => {
+  it('renders each managed server once, in the unified list, and reports the count', async () => {
     stubFetch(INITIAL);
     const onCount = vi.fn();
-    render(<McpServersSettingsCard config={CONFIG} onCountChange={onCount} />);
+    render(<ExtensionsSettingsCard config={CONFIG} onCountChange={onCount} />);
     expect(await screen.findByRole('button', { name: 'Edit playwright' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Edit ctx' })).toBeInTheDocument();
-    expect(screen.getByText('Common (all engines)')).toBeInTheDocument();
-    expect(screen.getByText('Claude Code only')).toBeInTheDocument();
-    expect(screen.queryByText(/Codex \/ OpenCode: not supported/)).not.toBeInTheDocument();
+    expect(screen.getAllByText('playwright')).toHaveLength(1);
+    expect(screen.getAllByText('ctx')).toHaveLength(1);
+    expect(screen.getAllByRole('list')).toHaveLength(1);
+    expect(screen.queryByText('Claude Code only')).not.toBeInTheDocument();
     expect(onCount).toHaveBeenLastCalledWith(2);
+  });
+
+  it('opens the edit form prefilled from the row', async () => {
+    stubFetch(INITIAL);
+    render(<ExtensionsSettingsCard config={CONFIG} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit playwright' }));
+    expect(screen.getByRole('form', { name: 'Edit server' })).toBeInTheDocument();
+    expect(screen.getByLabelText('ID')).toHaveValue('playwright');
+    expect(screen.getByLabelText('Command')).toHaveValue('npx');
+    expect(screen.getByLabelText('Arg 2')).toHaveValue('pw');
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(screen.queryByRole('form')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Edit playwright' })).toBeInTheDocument();
   });
 
   it('shows the empty state', async () => {
     stubFetch({});
-    render(<McpServersSettingsCard config={CONFIG} />);
-    expect(await screen.findByText(/No tillr-managed servers/)).toBeInTheDocument();
+    render(<ExtensionsSettingsCard config={CONFIG} />);
+    expect(await screen.findByRole('button', { name: /Add MCP server/ })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /^Edit / })).not.toBeInTheDocument();
   });
 
   it('adds a stdio server and PUTs the full config', async () => {
     const puts = stubFetch(INITIAL);
-    render(<McpServersSettingsCard config={CONFIG} />);
+    render(<ExtensionsSettingsCard config={CONFIG} />);
     fireEvent.click(await screen.findByRole('button', { name: /Add MCP server/ }));
     fireEvent.change(screen.getByLabelText('ID'), { target: { value: 'obsidian' } });
     fireEvent.change(screen.getByLabelText('Scope'), { target: { value: 'agy' } });
@@ -68,12 +105,14 @@ describe('McpServersSettingsCard', () => {
     expect(puts[0].engines?.agy).toEqual({
       obsidian: { type: 'stdio', command: 'node', args: ['srv.js'], autoAllow: true },
     });
-    expect(await screen.findByRole('button', { name: 'Edit obsidian' })).toBeInTheDocument();
+    // Saved under Antigravity, so it is not in this Claude Code catalog; the form closes.
+    expect(await screen.findByRole('button', { name: /Add MCP server/ })).toBeInTheDocument();
+    expect(screen.queryByRole('form')).not.toBeInTheDocument();
   });
 
   it('keeps the masked secret when editing and moves scope', async () => {
     const puts = stubFetch(INITIAL);
-    render(<McpServersSettingsCard config={CONFIG} />);
+    render(<ExtensionsSettingsCard config={CONFIG} />);
     fireEvent.click(await screen.findByRole('button', { name: 'Edit playwright' }));
     expect(screen.getByLabelText('ID')).toHaveAttribute('readonly');
     expect(screen.getByLabelText('Env value 1')).toHaveAttribute('type', 'password');
@@ -86,7 +125,7 @@ describe('McpServersSettingsCard', () => {
 
   it('replaces the mask on first edit and restores it when left empty', async () => {
     const puts = stubFetch(INITIAL);
-    render(<McpServersSettingsCard config={CONFIG} />);
+    render(<ExtensionsSettingsCard config={CONFIG} />);
     fireEvent.click(await screen.findByRole('button', { name: 'Edit playwright' }));
     const input = screen.getByLabelText('Env value 1') as HTMLInputElement;
     fireEvent.focus(input);
@@ -104,7 +143,7 @@ describe('McpServersSettingsCard', () => {
 
   it('deletes after confirmation', async () => {
     const puts = stubFetch(INITIAL);
-    render(<McpServersSettingsCard config={CONFIG} />);
+    render(<ExtensionsSettingsCard config={CONFIG} />);
     fireEvent.click(await screen.findByRole('button', { name: 'Edit ctx' }));
     fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
     expect(puts).toHaveLength(0);
@@ -119,7 +158,7 @@ describe('McpServersSettingsCard', () => {
       INITIAL,
       () => new Response(JSON.stringify({ error: 'server id "a__b" must not contain "__"' }), { status: 400 }),
     );
-    render(<McpServersSettingsCard config={CONFIG} />);
+    render(<ExtensionsSettingsCard config={CONFIG} />);
     fireEvent.click(await screen.findByRole('button', { name: /Add MCP server/ }));
     fireEvent.change(screen.getByLabelText('ID'), { target: { value: 'a__b' } });
     fireEvent.change(screen.getByLabelText('Command'), { target: { value: 'x' } });
