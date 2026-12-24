@@ -70,7 +70,7 @@ export function resolveNativeConfig(
 }
 
 export const NATIVE_SYSTEM_PROMPT =
-  'You are a coding agent running inside tillr. Use the provided helm tools to inspect and change the workspace, and keep answers concise.';
+  'You are a coding agent running inside tillr. Use the provided helm tools to inspect and change the workspace, and keep answers concise. When you need to ask clarifying or multiple-choice questions, use ask_user (single question or questions[] batch, with options and multiSelect) instead of plain-text lists.';
 
 export type NativeProviderFactory = (resolved: ResolvedNativeConfig) => ModelProvider;
 

@@ -306,7 +306,9 @@ describe('DelegationManager', () => {
         expect(opts.permissionMode).toBe(mode);
         expect(opts.safeMode).toBe(true);
         expect(opts.tillrMcp).toMatchObject({ sessionId: expect.stringMatching(/^delegation-/), token: expect.any(String) });
-        expect(opts.tillrMcp?.hookUrl !== undefined).toBe(agent === 'claude');
+        expect(opts.tillrMcp?.hookUrl !== undefined).toBe(agent === 'claude' || agent === 'agy');
+        if (agent === 'claude') expect(opts.tillrMcp?.hookUrl).toBe(host.hookUrl);
+        if (agent === 'agy') expect(opts.tillrMcp?.hookUrl).toBe(host.agyHookUrl);
         if (agent === 'agy') expect(AgyAdapter.acpArgs(opts)).toEqual(['acp', '--sandbox']);
         const probe = () => fetch(opts.tillrMcp!.url, { method: 'POST', headers: { authorization: `Bearer ${opts.tillrMcp!.token}`, 'content-type': 'application/json', accept: 'application/json, text/event-stream' }, body: '{}' });
         expect((await probe()).status).not.toBe(401);

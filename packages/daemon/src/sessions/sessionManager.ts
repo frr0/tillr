@@ -135,7 +135,7 @@ export interface SessionManagerOptions {
   /** Optional: remembers the conversations tillr started or resumed, to tell them from automated ones. */
   tillrChats?: Pick<TillrChatRegistry, 'add' | 'snapshot'>;
   /** Optional: daemon-hosted `helm` MCP server, injected into Claude sessions. */
-  tillrMcp?: Pick<TillrMcpHost, 'registerSession' | 'unregisterSession' | 'cancelPending' | 'hookUrl'>;
+  tillrMcp?: Pick<TillrMcpHost, 'registerSession' | 'unregisterSession' | 'cancelPending' | 'hookUrl' | 'agyHookUrl'>;
   permissions?: DaemonConfig['permissions'];
   /** Optional: live tillr-managed MCP server config (replace mode). */
   managedMcp?: () => DaemonConfig['mcpServers'];
@@ -206,7 +206,7 @@ export class SessionManager {
   private readonly claudeProjectsDir?: string;
   private readonly managedMcpConfig?: () => DaemonConfig['mcpServers'];
   private readonly warnedManagedMcp = new Set<string>();
-  private readonly tillrMcp?: Pick<TillrMcpHost, 'registerSession' | 'unregisterSession' | 'cancelPending' | 'hookUrl'>;
+  private readonly tillrMcp?: Pick<TillrMcpHost, 'registerSession' | 'unregisterSession' | 'cancelPending' | 'hookUrl' | 'agyHookUrl'>;
   private readonly permissions: DaemonConfig['permissions'];
   /** Events seen before the conversation id is known, per session, logged once it is. */
   private readonly pendingLog = new WeakMap<ManagedSession, { event: StreamEventPayload; ts: number; sessionSeq: number }[]>();
@@ -625,12 +625,16 @@ export class SessionManager {
                   ? { policy: permissionPolicy, workspace: session.cwd }
                   : undefined,
               );
+              const hookUrl =
+                session.agent === 'claude'
+                  ? this.tillrMcp.hookUrl
+                  : session.agent === 'agy'
+                    ? this.tillrMcp.agyHookUrl
+                    : undefined;
               return {
                 sessionId: session.sessionId,
                 ...registration,
-                ...(session.agent === 'claude'
-                  ? { hookUrl: this.tillrMcp.hookUrl }
-                  : {}),
+                ...(hookUrl ? { hookUrl } : {}),
               };
             })()
           : undefined,

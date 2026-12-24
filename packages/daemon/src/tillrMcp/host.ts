@@ -12,6 +12,11 @@ import { normalizeClaudeCall, evaluate, SessionGrants } from '../permissions/ind
 import { PendingRequestRegistry, type McpResolution } from './requestRegistry.js';
 import { removeTillrMcpConfig } from './config.js';
 import { TILLR_TOOLS, listNativeToolSpecs, runTillrTool, type DelegateAgent, type TillrToolDeps } from './tools.js';
+import {
+  askQuestionBatch,
+  formatAgyHookAnswers,
+  parseQuestionBatch,
+} from './questions.js';
 import type { ToolSpec } from '../native/modelProvider.js';
 
 export const TILLR_MCP_TIMEOUT_MS = 10 * 60 * 1000;
@@ -120,6 +125,11 @@ export class TillrMcpHost {
     return `http://127.0.0.1:${this.port}/hooks/pre-tool-use`;
   }
 
+  get agyHookUrl(): string {
+    if (!this.port) throw new Error('TillrMcpHost is not started');
+    return `http://127.0.0.1:${this.port}/hooks/agy-pre-tool-use`;
+  }
+
   /** Idempotent: a session keeps its token across respawns. */
   registerSession(
     sessionId: string,
@@ -193,7 +203,7 @@ export class TillrMcpHost {
 
   private async handle(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
     const pathname = (req.url ?? '').split('?')[0];
-    if (pathname !== '/mcp' && pathname !== '/hooks/pre-tool-use') {
+    if (pathname !== '/mcp' && pathname !== '/hooks/pre-tool-use' && pathname !== '/hooks/agy-pre-tool-use') {
       res.writeHead(404).end();
       return;
     }
@@ -208,6 +218,10 @@ export class TillrMcpHost {
     }
     if (pathname === '/hooks/pre-tool-use') {
       await this.handlePreToolUse(sessionId, req, res);
+      return;
+    }
+    if (pathname === '/hooks/agy-pre-tool-use') {
+      await this.handleAgyPreToolUse(sessionId, req, res);
       return;
     }
     const server = this.createMcpServer(sessionId);
@@ -289,55 +303,89 @@ export class TillrMcpHost {
         },
       }));
     };
-    const rawQuestions = input.questions;
-    if (!Array.isArray(rawQuestions) || rawQuestions.length === 0) {
-      reply('deny', 'AskUserQuestion requires a non-empty "questions" array');
-      return;
-    }
-    const questions: Array<{ question: string; header?: string; multiSelect: boolean; options: string[] }> = [];
-    for (const raw of rawQuestions) {
-      const q = raw && typeof raw === 'object' ? raw as Record<string, unknown> : {};
-      if (typeof q.question !== 'string' || !q.question.trim()) {
-        reply('deny', 'AskUserQuestion has an invalid question entry');
-        return;
-      }
-      const options = Array.isArray(q.options)
-        ? q.options.flatMap((o) => {
-          const label = typeof o === 'string' ? o : (o as { label?: unknown } | null)?.label;
-          return typeof label === 'string' && label ? [label] : [];
-        })
-        : [];
-      questions.push({
-        question: q.question,
-        ...(typeof q.header === 'string' && q.header.trim() ? { header: q.header } : {}),
-        multiSelect: q.multiSelect === true,
-        options,
-      });
-    }
-    if (new Set(questions.map((q) => q.question)).size !== questions.length) {
-      reply('deny', 'AskUserQuestion questions must have unique text');
+    const parsed = parseQuestionBatch(input.questions, 'AskUserQuestion');
+    if (!parsed.ok) {
+      reply('deny', parsed.error);
       return;
     }
     const abort = new AbortController();
     res.on('close', () => abort.abort());
-    const answers: Record<string, string> = {};
-    for (const q of questions) {
-      if (abort.signal.aborted) return;
-      const text = `${q.header ? `${q.header}: ` : ''}${q.question}`;
-      const r = await this.ask(sessionId, 'question', {
-        type: 'user_question',
-        requestId: crypto.randomUUID(),
-        question: text,
-        ...(q.options.length > 0 ? { options: q.options } : {}),
-        ...(q.multiSelect ? { multiSelect: true } : {}),
-      }, abort.signal);
-      if (r.outcome !== 'answered') {
-        reply('deny', `User did not answer the question (${r.outcome})`);
-        return;
-      }
-      answers[q.question] = r.answer ?? '';
+    const result = await askQuestionBatch(
+      (event, signal) => this.ask(sessionId, 'question', event, signal),
+      parsed.questions,
+      abort.signal,
+    );
+    if (result.outcome === 'aborted') return;
+    if (result.outcome !== 'answered') {
+      reply('deny', `User did not answer the question (${result.outcome})`);
+      return;
     }
+    const answers: Record<string, string> = {};
+    for (const entry of result.entries) answers[entry.question] = entry.answer;
     reply('allow', 'Answered via tillr', { ...input, answers });
+  }
+
+  /**
+   * Bridges agy's built-in ask_question/ask_user_question tool via PreToolUse deny-with-answer.
+   * Verified agy acp protojson contract:
+   * request `{ hookEventName, conversationId, stepIdx, workspacePaths, toolCall: { id, name, args } }`,
+   * response `{}` (allow/pass-through) or `{ decision: "deny", reason }`.
+   */
+  private async handleAgyPreToolUse(
+    sessionId: string,
+    req: http.IncomingMessage,
+    res: http.ServerResponse,
+  ): Promise<void> {
+    const replyJson = (payload: Record<string, unknown>) => {
+      if (res.writableEnded || res.destroyed) return;
+      res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(payload));
+    };
+    const chunks: Buffer[] = [];
+    for await (const chunk of req) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+    let body: unknown;
+    try {
+      body = JSON.parse(Buffer.concat(chunks).toString('utf8')) as unknown;
+    } catch {
+      res.writeHead(400, { 'content-type': 'application/json' }).end(JSON.stringify({ error: 'invalid JSON' }));
+      return;
+    }
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+      res.writeHead(400, { 'content-type': 'application/json' }).end(JSON.stringify({ error: 'invalid request body' }));
+      return;
+    }
+    const data = body as Record<string, unknown>;
+    const toolCall = data.toolCall && typeof data.toolCall === 'object' && !Array.isArray(data.toolCall)
+      ? (data.toolCall as Record<string, unknown>)
+      : undefined;
+    const toolName = typeof toolCall?.name === 'string' ? toolCall.name : '';
+    if (toolName !== 'ask_question' && toolName !== 'ask_user_question') {
+      replyJson({});
+      return;
+    }
+    const args = toolCall?.args && typeof toolCall.args === 'object' && !Array.isArray(toolCall.args)
+      ? (toolCall.args as Record<string, unknown>)
+      : {};
+    const parsed = parseQuestionBatch(args.questions, 'ask_question');
+    if (!parsed.ok) {
+      replyJson({ decision: 'deny', reason: parsed.error });
+      return;
+    }
+    const abort = new AbortController();
+    res.on('close', () => abort.abort());
+    const result = await askQuestionBatch(
+      (event, signal) => this.ask(sessionId, 'question', event, signal),
+      parsed.questions,
+      abort.signal,
+    );
+    if (result.outcome === 'aborted') return;
+    if (result.outcome !== 'answered') {
+      replyJson({
+        decision: 'deny',
+        reason: `User did not answer the question (${result.outcome}). Do not repeat the question automatically; wait for the user.`,
+      });
+      return;
+    }
+    replyJson({ decision: 'deny', reason: formatAgyHookAnswers(result.entries) });
   }
 
   private async ask(

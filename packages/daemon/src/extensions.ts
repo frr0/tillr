@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import {
   applyEdits,
@@ -19,6 +20,7 @@ import type {
   ExtensionsResponse,
   ToggleExtensionRequest,
 } from '@tillr/shared';
+import { isNodeSea } from './sea.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -76,6 +78,140 @@ function claudeHookSettings(tillrHookUrl: string): Record<string, unknown> {
     },
     httpHookAllowedEnvVars: ['TILLR_HOOK_TOKEN'],
   };
+}
+
+export const AGY_HOOK_KEY = 'tillr-questions';
+
+function shQuote(value: string): string {
+  return `'${value.replace(/'/g, `'\\''`)}'`;
+}
+
+function writeHooksJsonAtomic(filePath: string, data: Record<string, unknown>, existingMode: number | null): void {
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  const tmpPath = `${filePath}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+  fs.writeFileSync(tmpPath, `${JSON.stringify(data, null, 2)}\n`, { mode: existingMode ?? 0o600 });
+  fs.renameSync(tmpPath, filePath);
+}
+
+export function resolveAgyHookScriptPath(): string {
+  const here = path.dirname(fileURLToPath(import.meta.url));
+  const adjacent = path.join(here, 'tillrMcp', 'agyHookCli.js');
+  if (fs.existsSync(adjacent)) return adjacent;
+  const distCandidate = path.resolve(here, '..', 'dist', 'tillrMcp', 'agyHookCli.js');
+  if (fs.existsSync(distCandidate)) return distCandidate;
+  return adjacent;
+}
+
+/**
+ * Installs tillr's PreToolUse hook entry under the named key `tillr-questions` in
+ * `~/.gemini/config/hooks.json`. Verified agy format:
+ * `{ "<key>": { PreToolUse: [{ matcher, hooks: [{ type: "command", command, timeout }] }] } }`.
+ * Unrelated top-level keys are preserved, and malformed/non-object files are never overwritten.
+ */
+export function ensureAgyHooks(options?: {
+  homeDir?: string;
+  nodePath?: string;
+  scriptPath?: string;
+  sea?: boolean;
+  platform?: NodeJS.Platform;
+}): boolean {
+  const homeDir = options?.homeDir ?? os.homedir();
+  const nodePath = options?.nodePath ?? process.execPath;
+  const scriptPath = options?.scriptPath ?? resolveAgyHookScriptPath();
+  const sea = options?.sea ?? isNodeSea();
+  const platform = options?.platform ?? process.platform;
+  const filePath = path.join(homeDir, '.gemini', 'config', 'hooks.json');
+
+  let command: string;
+  if (sea) {
+    if (!fs.existsSync(nodePath)) {
+      console.warn(`[tillr] SEA binary not found at ${nodePath}; skipping agy hook install`);
+      return false;
+    }
+    command =
+      platform !== 'win32'
+        ? `if [ -n "$TILLR_HOOK_URL" ] && [ -n "$TILLR_HOOK_TOKEN" ] && [ -x ${shQuote(nodePath)} ]; then ${shQuote(nodePath)} agy-hook; else printf '{}'; fi`
+        : // On Windows, agy user hooks fail open if the command cannot run.
+          `${JSON.stringify(nodePath)} agy-hook`;
+  } else {
+    if (!fs.existsSync(scriptPath)) {
+      console.warn(`[tillr] agy hook script not found at ${scriptPath}; skipping agy hook install`);
+      return false;
+    }
+    command =
+      platform !== 'win32'
+        ? `if [ -n "$TILLR_HOOK_URL" ] && [ -n "$TILLR_HOOK_TOKEN" ] && [ -f ${shQuote(scriptPath)} ]; then ${shQuote(nodePath)} ${shQuote(scriptPath)}; else printf '{}'; fi`
+        : // On Windows, agy user hooks fail open if the command cannot run.
+          `${JSON.stringify(nodePath)} ${JSON.stringify(scriptPath)}`;
+  }
+
+  const desired = {
+    PreToolUse: [
+      {
+        matcher: 'ask_question|ask_user_question',
+        hooks: [
+          {
+            type: 'command',
+            command,
+            timeout: 3600,
+          },
+        ],
+      },
+    ],
+  };
+
+  let existing: Record<string, unknown> = {};
+  let existingMode: number | null = null;
+  try {
+    existingMode = fs.statSync(filePath).mode & 0o777;
+    const raw = fs.readFileSync(filePath, 'utf8');
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      console.warn(`[tillr] ${filePath} is not a JSON object; skipping agy hook install`);
+      return false;
+    }
+    existing = parsed as Record<string, unknown>;
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
+      console.warn(`[tillr] failed to parse ${filePath}; skipping agy hook install:`, (err as Error).message);
+      return false;
+    }
+  }
+
+  if (JSON.stringify(existing[AGY_HOOK_KEY]) === JSON.stringify(desired)) {
+    return false;
+  }
+
+  const next = { ...existing, [AGY_HOOK_KEY]: desired };
+  writeHooksJsonAtomic(filePath, next, existingMode);
+  return true;
+}
+
+/** Removes only tillr's `tillr-questions` key from `~/.gemini/config/hooks.json`. */
+export function removeAgyHooks(homeDir: string = os.homedir()): boolean {
+  const filePath = path.join(homeDir, '.gemini', 'config', 'hooks.json');
+  let existing: Record<string, unknown>;
+  let existingMode: number | null = null;
+  try {
+    existingMode = fs.statSync(filePath).mode & 0o777;
+    const raw = fs.readFileSync(filePath, 'utf8');
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      console.warn(`[tillr] ${filePath} is not a JSON object; skipping agy hook removal`);
+      return false;
+    }
+    existing = parsed as Record<string, unknown>;
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return false;
+    console.warn(`[tillr] failed to parse ${filePath}; skipping agy hook removal:`, (err as Error).message);
+    return false;
+  }
+
+  if (!(AGY_HOOK_KEY in existing)) return false;
+  const next = { ...existing };
+  delete next[AGY_HOOK_KEY];
+  writeHooksJsonAtomic(filePath, next, existingMode);
+  return true;
 }
 
 export function buildClaudeHooksOnlySettings(tillrHookUrl: string): string {

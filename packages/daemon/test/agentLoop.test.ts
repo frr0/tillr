@@ -185,7 +185,13 @@ describe('helm toolbox', () => {
     const specs = host.listToolSpecs();
     expect(specs.map((s) => s.name).sort()).toEqual(['ask_user', 'checkpoint', 'handoff', 'request_approval']);
     const ask = specs.find((s) => s.name === 'ask_user')!;
-    expect(ask.parameters).toMatchObject({ type: 'object', required: ['question'] });
+    expect(ask.parameters).toMatchObject({
+      type: 'object',
+      properties: {
+        question: { type: 'string' },
+        questions: { type: 'array' },
+      },
+    });
     expect(ask.parameters).not.toHaveProperty('$schema');
   });
 

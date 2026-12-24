@@ -254,6 +254,12 @@ pub enum StreamEventPayload {
         question: String,
         #[serde(default)]
         options: Option<Vec<String>>,
+        #[serde(default)]
+        multi_select: bool,
+        #[serde(default)]
+        question_index: Option<u32>,
+        #[serde(default)]
+        question_total: Option<u32>,
     },
     /// A pending MCP request was resolved (by any client); dismiss it locally.
     #[serde(rename = "mcp_request_resolved", rename_all = "camelCase")]
@@ -1108,16 +1114,30 @@ mod tests {
             r#"{"type":"user_question","requestId":"r1","question":"Pick?","options":["a","b"]}"#,
         )
         .unwrap();
-        assert!(
-            matches!(q, StreamEventPayload::UserQuestion { ref request_id, ref options, .. }
-            if request_id == "r1" && options.as_deref() == Some(&["a".to_string(), "b".to_string()][..]))
-        );
-        let q: StreamEventPayload =
-            serde_json::from_str(r#"{"type":"user_question","requestId":"r2","question":"?"}"#)
-                .unwrap();
         assert!(matches!(
             q,
-            StreamEventPayload::UserQuestion { options: None, .. }
+            StreamEventPayload::UserQuestion {
+                ref request_id,
+                ref options,
+                multi_select: false,
+                question_index: None,
+                question_total: None,
+                ..
+            } if request_id == "r1" && options.as_deref() == Some(&["a".to_string(), "b".to_string()][..])
+        ));
+        let q: StreamEventPayload = serde_json::from_str(
+            r#"{"type":"user_question","requestId":"r2","question":"?","multiSelect":true,"questionIndex":2,"questionTotal":4}"#,
+        )
+        .unwrap();
+        assert!(matches!(
+            q,
+            StreamEventPayload::UserQuestion {
+                options: None,
+                multi_select: true,
+                question_index: Some(2),
+                question_total: Some(4),
+                ..
+            }
         ));
         let r: StreamEventPayload = serde_json::from_str(
             r#"{"type":"mcp_request_resolved","requestId":"r1","outcome":"answered","answer":"a"}"#,

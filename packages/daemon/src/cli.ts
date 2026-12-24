@@ -2,8 +2,10 @@ import path from 'node:path';
 import { formatPairingUri } from '@tillr/shared';
 import { isLoopbackHost } from './bind.js';
 import { loadOrCreateConfigWithStatus } from './config.js';
+import { removeAgyHooks } from './extensions.js';
 import { migrateLegacyConfigDir } from './legacy.js';
 import { getServiceManager, UnsupportedPlatformError, type ServiceManager } from './platform/index.js';
+import { isNodeSea } from './sea.js';
 import { DAEMON_VERSION } from './version.js';
 
 export const USAGE = `Usage: tillr-daemon [command] [options]
@@ -12,6 +14,7 @@ Commands:
   serve [--local-only] [--show-pairing]   Run the daemon (default)
   service install|uninstall|status        Manage the background service
   pair                                    Print the pairing URI and a QR code
+  agy-hook                                Run the agy PreToolUse hook relay
   version                                 Print the version
   --help                                  Show this help
 `;
@@ -20,6 +23,7 @@ export type ParsedCommand =
   | { kind: 'serve'; localOnly: boolean; showPairing: boolean }
   | { kind: 'service'; action: 'install' | 'uninstall' | 'status' }
   | { kind: 'pair' }
+  | { kind: 'agy-hook' }
   | { kind: 'version' }
   | { kind: 'help' }
   | { kind: 'error'; message: string };
@@ -43,6 +47,8 @@ export function parseArgs(argv: string[]): ParsedCommand {
     }
     case 'pair':
       return rest.length ? { kind: 'error', message: 'pair takes no arguments' } : { kind: 'pair' };
+    case 'agy-hook':
+      return rest.length ? { kind: 'error', message: 'agy-hook takes no arguments' } : { kind: 'agy-hook' };
     case 'version':
       return { kind: 'version' };
     case 'help':
@@ -64,15 +70,6 @@ function parseServe(args: string[]): ParsedCommand {
   return { kind: 'serve', localOnly, showPairing };
 }
 
-function isNodeSea(): boolean {
-  try {
-    const sea = process.getBuiltinModule?.('node:sea') as { isSea(): boolean } | undefined;
-    return sea?.isSea() ?? false;
-  } catch {
-    return false;
-  }
-}
-
 /** Command line the service unit should run: the SEA binary itself, or node plus this script. */
 export function resolveExecStart(
   sea: boolean = isNodeSea(),
@@ -92,6 +89,8 @@ export interface CliDeps {
   serviceManager: () => ServiceManager;
   serve: (opts: { localOnly: boolean; showPairing: boolean }) => Promise<void>;
   pair: () => Promise<void>;
+  agyHook: () => Promise<void>;
+  removeAgyHooks: () => boolean;
 }
 
 async function pairCommand(out: (line: string) => void, err: (line: string) => void): Promise<void> {
@@ -115,6 +114,8 @@ const defaultDeps: CliDeps = {
   serviceManager: () => getServiceManager(),
   serve: async (opts) => (await import('./serve.js')).serve(opts),
   pair: () => pairCommand((l) => console.log(l), (l) => console.error(l)),
+  agyHook: async () => (await import('./tillrMcp/agyHook.js')).runAgyHook(),
+  removeAgyHooks: () => removeAgyHooks(),
 };
 
 /** Returns an exit code, or null when a long-running `serve` took over the process. */
@@ -138,6 +139,9 @@ export async function runCli(argv: string[], overrides: Partial<CliDeps> = {}): 
     case 'pair':
       await deps.pair();
       return 0;
+    case 'agy-hook':
+      await deps.agyHook();
+      return 0;
     case 'service':
       try {
         const sm = deps.serviceManager();
@@ -147,6 +151,13 @@ export async function runCli(argv: string[], overrides: Partial<CliDeps> = {}): 
             : cmd.action === 'uninstall'
               ? await sm.uninstall()
               : await sm.status();
+        if (cmd.action === 'uninstall') {
+          try {
+            deps.removeAgyHooks();
+          } catch (err) {
+            deps.err(`Warning: could not remove agy hook: ${(err as Error).message}`);
+          }
+        }
         for (const l of lines) deps.out(l);
         return 0;
       } catch (e) {

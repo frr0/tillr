@@ -32,6 +32,7 @@ const TILLR_RULES_KEY = 'helmRules';
 // Pre-rename metadata key; still read so rules applied by older versions get cleaned up.
 const LEGACY_HELM_RULES_KEY = 'shellguiHelmRules';
 const SKILL_RULE: OpencodeRule = { action: 'skill', resource: '*', effect: 'deny' };
+const QUESTION_RULE: OpencodeRule = { action: 'question', resource: '*', effect: 'deny' };
 
 /** opencode prefixes the tools of a server with its name, every unusual character becoming "_". */
 export function mcpNamespace(serverName: string): string {
@@ -47,6 +48,7 @@ function isSkillRule(r: OpencodeRule): boolean {
 export function buildOpencodeRules(input: OpencodeRuleInput): OpencodeRule[] {
   const rules: OpencodeRule[] = [];
   if (input.disableSkills) rules.push({ ...SKILL_RULE });
+  if (input.tillrEnabled) rules.push({ ...QUESTION_RULE });
   if (input.enabledMcps === undefined) return rules;
 
   const enabledNames = new Set(input.enabledMcps);
@@ -306,7 +308,12 @@ export const wantsRestrictions = (i: {
   disableSkills?: boolean;
   enabledMcps?: string[];
   permissionPolicy?: PermissionPolicy;
-}): boolean => Boolean(i.disableSkills) || i.enabledMcps !== undefined || i.permissionPolicy !== undefined;
+  tillrEnabled?: boolean;
+}): boolean =>
+  Boolean(i.disableSkills) ||
+  i.enabledMcps !== undefined ||
+  i.permissionPolicy !== undefined ||
+  Boolean(i.tillrEnabled);
 
 /**
  * Applies the rules before a turn. For a new chat with restrictions it creates the session (and
@@ -326,7 +333,9 @@ export async function prepareOpencodeSession(input: PrepareSessionInput): Promis
       buildPolicyRules({ preset }, policyOptions),
     ),
   ];
-  const metadata = { [TILLR_RULES_KEY]: policyRules };
+  const questionRules = input.tillrEnabled ? [QUESTION_RULE] : [];
+  const ownedMetadataRules = [...questionRules, ...policyRules];
+  const metadata = { [TILLR_RULES_KEY]: ownedMetadataRules };
 
   if (!input.sessionId) {
     if (!restricted) {
@@ -351,7 +360,11 @@ export async function prepareOpencodeSession(input: PrepareSessionInput): Promis
       cwd,
       'POST',
       '/api/session',
-      { location: { directory: cwd }, permissions, ...(input.permissionPolicy ? { metadata } : {}) },
+      {
+        location: { directory: cwd },
+        permissions,
+        ...(input.permissionPolicy || input.tillrEnabled ? { metadata } : {}),
+      },
       signal,
       env,
       server,
@@ -384,7 +397,9 @@ export async function prepareOpencodeSession(input: PrepareSessionInput): Promis
     }),
     ...policyRules,
   ];
-  const metadataSame = Array.isArray(stored) ? sameRules(stored, policyRules) : policyRules.length === 0;
+  const metadataSame = Array.isArray(stored)
+    ? sameRules(stored, ownedMetadataRules)
+    : ownedMetadataRules.length === 0;
   if (!sameRules(existing, next) || !metadataSame) {
     // Preserve unrelated metadata keys in case PATCH replaces the whole object instead of merging.
     const currentMetadata = session?.data?.metadata;
@@ -392,7 +407,21 @@ export async function prepareOpencodeSession(input: PrepareSessionInput): Promis
       ...(currentMetadata && typeof currentMetadata === 'object' && !Array.isArray(currentMetadata) ? currentMetadata : {}),
       ...metadata,
     };
-    await opencodeApi(binary, cwd, 'PATCH', sessionPath, { permissions: next, ...(input.permissionPolicy || Array.isArray(stored) ? { metadata: mergedMetadata } : {}) }, signal, env, server);
+    await opencodeApi(
+      binary,
+      cwd,
+      'PATCH',
+      sessionPath,
+      {
+        permissions: next,
+        ...(input.permissionPolicy || input.tillrEnabled || Array.isArray(stored)
+          ? { metadata: mergedMetadata }
+          : {}),
+      },
+      signal,
+      env,
+      server,
+    );
   }
   return undefined;
 }

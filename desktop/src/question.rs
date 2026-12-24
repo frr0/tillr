@@ -9,6 +9,8 @@ pub struct PendingQuestion {
     pub question: String,
     pub options: Vec<String>,
     pub multi_select: bool,
+    pub question_index: Option<u32>,
+    pub question_total: Option<u32>,
 }
 
 /// Agent questions of the active chat, built from `user_question` / `mcp_request_resolved`.
@@ -104,6 +106,8 @@ impl QuestionState {
                 question,
                 options,
                 multi_select,
+                question_index,
+                question_total,
             } => {
                 if self.closed.contains(request_id)
                     || self.pending.iter().any(|p| &p.request_id == request_id)
@@ -121,6 +125,8 @@ impl QuestionState {
                         .cloned()
                         .collect(),
                     multi_select: *multi_select,
+                    question_index: *question_index,
+                    question_total: *question_total,
                 });
             }
             StreamEventPayload::McpRequestResolved { request_id, .. }
@@ -147,6 +153,8 @@ mod tests {
             question: "Which one?".into(),
             options: options.map(|o| o.into_iter().map(String::from).collect()),
             multi_select,
+            question_index: None,
+            question_total: None,
         }
     }
 
@@ -221,5 +229,24 @@ mod tests {
         s.input = "  custom  ".into();
         assert!(s.can_send());
         assert_eq!(s.composed_answer().as_deref(), Some("custom"));
+    }
+
+    #[test]
+    fn preserves_question_index_and_total() {
+        let mut s = QuestionState::default();
+        s.apply(
+            &StreamEventPayload::UserQuestion {
+                request_id: "q1".into(),
+                question: "First".into(),
+                options: Some(vec!["A".into()]),
+                multi_select: false,
+                question_index: Some(1),
+                question_total: Some(3),
+            },
+            1,
+        );
+        let current = s.current().unwrap();
+        assert_eq!(current.question_index, Some(1));
+        assert_eq!(current.question_total, Some(3));
     }
 }

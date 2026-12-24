@@ -54,4 +54,14 @@ describe('QuestionCard', () => {
     fireEvent.submit(input.closest('form')!);
     await waitFor(() => expect(onResolve).toHaveBeenCalledWith('q1', { answer: 'only' }));
   });
+
+  it('shows progress counter in header for multi-question batches', () => {
+    setup({ questionIndex: 1, questionTotal: 3 });
+    expect(screen.getByRole('heading', { name: /Question from the agent \(1\/3\)/ })).toBeInTheDocument();
+  });
+
+  it('keeps default header for single questions', () => {
+    setup({ questionIndex: 1, questionTotal: 1 });
+    expect(screen.getByRole('heading', { name: /Question from the agent$/ })).toBeInTheDocument();
+  });
 });
