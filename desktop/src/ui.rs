@@ -2564,7 +2564,7 @@ fn draw_session_header(app: &mut TillrApp, ui: &mut Ui) {
                     } else {
                         theme::BG_ELEVATED
                     },
-                    "Settings (PC Status, Power & Connection)",
+                    "Settings",
                     icons::paint_settings,
                     if app.show_right_sidebar {
                         theme::ACCENT
@@ -2666,7 +2666,7 @@ fn draw_session_header(app: &mut TillrApp, ui: &mut Ui) {
                     } else {
                         theme::BG_ELEVATED
                     },
-                    "Settings (PC Status, Power & Connection)",
+                    "Settings",
                     icons::paint_settings,
                     if app.show_right_sidebar {
                         theme::ACCENT
@@ -8085,11 +8085,7 @@ fn draw_modals(app: &mut TillrApp, ctx: &egui::Context) {
                                     } else {
                                         Color32::TRANSPARENT
                                     })
-                                    .stroke(if is_cur {
-                                        Stroke::new(1.0_f32, theme::ACCENT)
-                                    } else {
-                                        Stroke::NONE
-                                    })
+                                    .stroke(Stroke::NONE)
                                     .corner_radius(CornerRadius::same(14))
                                     .inner_margin(Margin::symmetric(10, 8))
                                     .show(ui, |ui| {
@@ -8107,18 +8103,13 @@ fn draw_modals(app: &mut TillrApp, ctx: &egui::Context) {
                                                         icons::draw_icon(
                                                             ui,
                                                             13.0,
-                                                            theme::EMERALD,
+                                                            theme::TERRACOTTA,
                                                             icons::paint_check,
                                                         );
                                                     },
                                                 );
                                             }
                                         });
-                                        ui.label(
-                                            RichText::new("Use the agent's default model")
-                                                .size(11.5)
-                                                .color(theme::TEXT_DIM),
-                                        );
                                     })
                                     .response
                                     .interact(Sense::click());
@@ -8140,11 +8131,7 @@ fn draw_modals(app: &mut TillrApp, ctx: &egui::Context) {
                                     } else {
                                         Color32::TRANSPARENT
                                     })
-                                    .stroke(if is_cur {
-                                        Stroke::new(1.0_f32, theme::ACCENT)
-                                    } else {
-                                        Stroke::NONE
-                                    })
+                                    .stroke(Stroke::NONE)
                                     .corner_radius(CornerRadius::same(14))
                                     .inner_margin(Margin::symmetric(10, 8))
                                     .show(ui, |ui| {
@@ -8155,22 +8142,6 @@ fn draw_modals(app: &mut TillrApp, ctx: &egui::Context) {
                                                     .strong()
                                                     .color(theme::TEXT_PRIMARY),
                                             );
-                                            if !opt.group.is_empty() {
-                                                egui::Frame::new()
-                                                    .fill(theme::BG_ELEVATED)
-                                                    .stroke(Stroke::new(1.0_f32, theme::BORDER))
-                                                    .corner_radius(CornerRadius::same(
-                                                        theme::RADIUS_SM,
-                                                    ))
-                                                    .inner_margin(Margin::symmetric(5, 1))
-                                                    .show(ui, |ui| {
-                                                        ui.label(
-                                                            RichText::new(&opt.group)
-                                                                .size(10.5)
-                                                                .color(theme::TEXT_MUTED),
-                                                        );
-                                                    });
-                                            }
                                             if is_cur {
                                                 ui.with_layout(
                                                     Layout::right_to_left(Align::Center),
@@ -8178,18 +8149,13 @@ fn draw_modals(app: &mut TillrApp, ctx: &egui::Context) {
                                                         icons::draw_icon(
                                                             ui,
                                                             13.0,
-                                                            theme::EMERALD,
+                                                            theme::TERRACOTTA,
                                                             icons::paint_check,
                                                         );
                                                     },
                                                 );
                                             }
                                         });
-                                        if let Some(ref d) = opt.description {
-                                            ui.label(
-                                                RichText::new(d).size(11.5).color(theme::TEXT_DIM),
-                                            );
-                                        }
                                     })
                                     .response
                                     .interact(Sense::click());
@@ -9907,14 +9873,6 @@ impl McpState<'_> {
         matches!(self, Self::None)
     }
 
-    fn custom_count(&self) -> Option<usize> {
-        match self {
-            Self::CustomList(list) => Some(list.len()),
-            Self::CustomSet(set) => Some(set.len()),
-            Self::Default | Self::None => None,
-        }
-    }
-
     fn is_enabled(&self, item: &ExtensionItem) -> bool {
         match self {
             Self::Default => item.enabled,
@@ -10400,81 +10358,6 @@ fn draw_count_pill(ui: &mut Ui, count: usize) {
         });
 }
 
-fn draw_mcp_chip(
-    ui: &mut Ui,
-    id: egui::Id,
-    label: &str,
-    active: bool,
-    locked: bool,
-) -> egui::Response {
-    let hovered = !locked
-        && ui.rect_contains_pointer(
-            ui.ctx()
-                .data(|d| d.get_temp::<egui::Rect>(id))
-                .unwrap_or(egui::Rect::NOTHING),
-        );
-    let (fill, stroke_col, text_col, icon_col) = if active {
-        (
-            theme::ACCENT_SOFT,
-            if hovered {
-                theme::ACCENT_HOVER
-            } else {
-                theme::ACCENT
-            },
-            theme::TEXT_PRIMARY,
-            theme::ACCENT,
-        )
-    } else {
-        (
-            if hovered {
-                theme::BG_ELEVATED
-            } else {
-                theme::BG_BASE
-            },
-            if hovered {
-                theme::BORDER_STRONG
-            } else {
-                theme::BORDER
-            },
-            if locked {
-                theme::TEXT_DIM
-            } else if hovered {
-                theme::TEXT_BODY
-            } else {
-                theme::TEXT_MUTED
-            },
-            theme::TEXT_DIM,
-        )
-    };
-    let resp = egui::Frame::new()
-        .fill(fill)
-        .stroke(Stroke::new(1.0_f32, stroke_col))
-        .corner_radius(CornerRadius::same(theme::RADIUS_PILL))
-        .inner_margin(Margin::symmetric(10, 4))
-        .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 5.0;
-                if active {
-                    icons::draw_icon(ui, 10.0, icon_col, icons::paint_check);
-                } else {
-                    icons::draw_icon(ui, 6.0, icon_col, icons::paint_dot);
-                }
-                ui.add(
-                    egui::Label::new(RichText::new(label).size(11.0).strong().color(text_col))
-                        .wrap_mode(egui::TextWrapMode::Extend)
-                        .selectable(false),
-                );
-            });
-        })
-        .response
-        .interact(Sense::click());
-    ui.ctx().data_mut(|d| d.insert_temp(id, resp.rect));
-    if resp.hovered() && !locked {
-        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-    }
-    resp
-}
-
 fn draw_session_mcps_section(
     ui: &mut Ui,
     base_id: egui::Id,
@@ -10483,7 +10366,7 @@ fn draw_session_mcps_section(
     mcps: &[ExtensionItem],
     action: &mut Option<SessionOptionsAction>,
 ) {
-    // Header: "MCPs" + optional custom count | segmented (Default | Off)
+    // Header: "MCPs" | segmented (Default | Off)
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 8.0;
         ui.add(
@@ -10496,26 +10379,6 @@ fn draw_session_mcps_section(
             .wrap_mode(egui::TextWrapMode::Extend)
             .selectable(false),
         );
-        if let Some(count) = mcp_state.custom_count() {
-            egui::Frame::new()
-                .fill(theme::ACCENT_SOFT)
-                .stroke(Stroke::new(1.0_f32, theme::ACCENT.gamma_multiply(0.55)))
-                .corner_radius(CornerRadius::same(theme::RADIUS_PILL))
-                .inner_margin(Margin::symmetric(7, 1))
-                .show(ui, |ui| {
-                    ui.add(
-                        egui::Label::new(
-                            RichText::new(format!("{count} selected"))
-                                .size(10.0)
-                                .strong()
-                                .color(theme::ACCENT),
-                        )
-                        .wrap_mode(egui::TextWrapMode::Extend)
-                        .selectable(false),
-                    );
-                });
-        }
-
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             egui::Frame::new()
                 .fill(theme::BG_BASE)
@@ -10600,32 +10463,62 @@ fn draw_session_mcps_section(
             .color(theme::TEXT_DIM),
         );
     } else {
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
-            for mcp in mcps {
-                // OpenCode: an MCP turned off globally cannot be enabled per chat.
-                let locked = agent == AgentType::Opencode && !mcp.enabled;
-                let active = !locked && mcp_state.is_enabled(mcp);
-                let tip = if locked {
-                    mcp.summary.as_deref().unwrap_or("Disabled globally")
-                } else if active {
-                    "Click to disable for this session"
-                } else {
-                    "Click to enable for this session"
-                };
-                let resp = draw_mcp_chip(
-                    ui,
-                    base_id.with(("mcp_chip", &mcp.id)),
-                    &mcp.name,
-                    active,
-                    locked,
-                )
-                .on_hover_text(tip);
-                if resp.clicked() && !locked {
-                    *action = Some(SessionOptionsAction::ToggleMcpServer(mcp.id.clone()));
-                }
+        for (idx, mcp) in mcps.iter().enumerate() {
+            if idx > 0 {
+                ui.add_space(6.0);
             }
-        });
+            // OpenCode: an MCP turned off globally cannot be enabled per chat.
+            let locked = agent == AgentType::Opencode && !mcp.enabled;
+            let active = !locked && mcp_state.is_enabled(mcp);
+            let tip = if locked {
+                mcp.summary.as_deref().unwrap_or("Disabled globally")
+            } else if active {
+                "Enabled for this session (click to disable)"
+            } else {
+                "Disabled for this session (click to enable)"
+            };
+            let text_w = (ui.available_width() - 44.0).max(80.0);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 0.0;
+                ui.allocate_ui_with_layout(
+                    vec2(text_w, 0.0),
+                    Layout::top_down(Align::LEFT),
+                    |ui| {
+                        ui.set_max_width(text_w);
+                        ui.spacing_mut().item_spacing.y = 1.0;
+                        ui.add(
+                            egui::Label::new(RichText::new(&mcp.name).size(11.5).strong().color(
+                                if active {
+                                    theme::TEXT_PRIMARY
+                                } else {
+                                    theme::TEXT_MUTED
+                                },
+                            ))
+                            .wrap_mode(egui::TextWrapMode::Truncate)
+                            .selectable(false),
+                        );
+                        if let Some(ref sum) = mcp.summary
+                            && !sum.trim().is_empty()
+                        {
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(sum).size(10.5).color(theme::TEXT_DIM),
+                                )
+                                .wrap_mode(egui::TextWrapMode::Truncate)
+                                .selectable(false),
+                            );
+                        }
+                    },
+                );
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.add_enabled_ui(!locked, |ui| {
+                        if draw_toggle_switch(ui, active, tip).clicked() {
+                            *action = Some(SessionOptionsAction::ToggleMcpServer(mcp.id.clone()));
+                        }
+                    });
+                });
+            });
+        }
     }
 }
 
@@ -10638,7 +10531,7 @@ fn draw_global_extension_section(
 ) -> Option<(String, bool)> {
     let mut toggled: Option<(String, bool)> = None;
 
-    // Header: Title + count pill | "Saved on disk"
+    // Header: Title | "Saved on disk"
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 7.0;
         ui.add(
@@ -10651,7 +10544,6 @@ fn draw_global_extension_section(
             .wrap_mode(egui::TextWrapMode::Extend)
             .selectable(false),
         );
-        draw_count_pill(ui, items.len());
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.add(
                 egui::Label::new(
@@ -11226,7 +11118,7 @@ fn draw_unified_options_body(
                 ui.add_space(10.0);
             }
 
-            // c. Single MCPs section (Default | Off + wrapped server chips; locked while turn runs)
+            // c. Single MCPs section (Default | Off + server toggle rows; locked while turn runs)
             ui.add_enabled_ui(session_controls_enabled, |ui| {
                 draw_session_mcps_section(
                     ui,
@@ -11458,8 +11350,9 @@ fn settings_section_icon(
     match section {
         SettingsSection::Models => (icons::paint_layers, theme::TEXT_BODY),
         SettingsSection::Extensions => (icons::paint_plus, theme::TEXT_BODY),
+        SettingsSection::Handoff => (icons::paint_swap, theme::TEXT_BODY),
         SettingsSection::System => (icons::paint_terminal, theme::TEXT_BODY),
-        SettingsSection::Connection => (icons::paint_swap, theme::TEXT_BODY),
+        SettingsSection::RemoteAccess => (icons::paint_paperclip, theme::TEXT_BODY),
         SettingsSection::Notifications => (icons::paint_bell, theme::TEXT_BODY),
         SettingsSection::App => (icons::paint_settings, theme::TEXT_BODY),
     }
@@ -11543,91 +11436,37 @@ fn draw_settings_menu_card(ui: &mut Ui, section: SettingsSection) -> bool {
     resp.clicked()
 }
 
-fn pack_chip_rows(widths: &[f32], max_width: f32, gap: f32) -> Vec<Vec<usize>> {
-    let mut rows: Vec<Vec<usize>> = Vec::new();
-    let mut row: Vec<usize> = Vec::new();
-    let mut row_w = 0.0_f32;
-    let limit = max_width.max(0.0);
-
-    for (idx, &w) in widths.iter().enumerate() {
-        let chip_w = w.max(0.0);
-        if row.is_empty() {
-            row.push(idx);
-            row_w = chip_w;
-        } else if row_w + gap + chip_w <= limit {
-            row.push(idx);
-            row_w += gap + chip_w;
-        } else {
-            rows.push(row);
-            row = vec![idx];
-            row_w = chip_w;
-        }
+/// Plain list of models: one row per model, name on the left and a TERRACOTTA
+/// check on the selected one.
+fn draw_model_list(ui: &mut Ui, models: &[ModelOption], selected: Option<&str>) {
+    for m in models {
+        let is_sel = selected == Some(m.value.as_str());
+        ui.horizontal(|ui| {
+            ui.set_width(ui.available_width());
+            let label_w = (ui.available_width() - 20.0).max(40.0);
+            ui.allocate_ui_with_layout(
+                vec2(label_w, 0.0),
+                Layout::left_to_right(Align::Center),
+                |ui| {
+                    ui.set_max_width(label_w);
+                    ui.add(
+                        egui::Label::new(RichText::new(&m.label).size(11.5).color(if is_sel {
+                            theme::TEXT_PRIMARY
+                        } else {
+                            theme::TEXT_BODY
+                        }))
+                        .truncate(),
+                    )
+                    .on_hover_text(&m.value);
+                },
+            );
+            if is_sel {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    icons::draw_icon(ui, 13.0, theme::TERRACOTTA, icons::paint_check);
+                });
+            }
+        });
     }
-    if !row.is_empty() {
-        rows.push(row);
-    }
-    rows
-}
-
-fn draw_model_chips(ui: &mut Ui, models: &[ModelOption]) {
-    const GAP: f32 = 5.0;
-    const PAD_X: i8 = 7;
-    const PAD_Y: i8 = 3;
-    const STROKE_W: f32 = 1.0;
-    const FONT_SIZE: f32 = 10.5;
-
-    let max_w = (ui.available_width() - 1.0).max(40.0);
-    let font_id = egui::FontId::proportional(FONT_SIZE);
-    let extra_w = (PAD_X as f32 + STROKE_W) * 2.0;
-    let label_max_w = (max_w - extra_w).max(20.0);
-
-    let widths: Vec<f32> = ui.fonts(|f| {
-        models
-            .iter()
-            .map(|m| {
-                let text_w = f
-                    .layout_no_wrap(m.label.clone(), font_id.clone(), theme::TEXT_BODY)
-                    .size()
-                    .x;
-                (text_w + extra_w).min(max_w)
-            })
-            .collect()
-    });
-
-    let rows = pack_chip_rows(&widths, max_w, GAP);
-    ui.vertical(|ui| {
-        ui.spacing_mut().item_spacing.y = GAP;
-        for row in rows {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = GAP;
-                for idx in row {
-                    let m = &models[idx];
-                    let is_clamped = widths[idx] >= max_w - 0.5;
-                    egui::Frame::new()
-                        .fill(theme::BG_BASE)
-                        .stroke(Stroke::new(STROKE_W, theme::BORDER))
-                        .corner_radius(CornerRadius::same(8))
-                        .inner_margin(Margin::symmetric(PAD_X, PAD_Y))
-                        .show(ui, |ui| {
-                            ui.set_max_width(label_max_w);
-                            ui.add(
-                                egui::Label::new(
-                                    RichText::new(&m.label)
-                                        .size(FONT_SIZE)
-                                        .color(theme::TEXT_BODY),
-                                )
-                                .wrap_mode(if is_clamped {
-                                    egui::TextWrapMode::Truncate
-                                } else {
-                                    egui::TextWrapMode::Extend
-                                }),
-                            )
-                            .on_hover_text(&m.value);
-                        });
-                }
-            });
-        }
-    });
 }
 
 fn native_text_field(ui: &mut Ui, label: &str, value: &mut String, hint: &str, enabled: bool) {
@@ -12290,7 +12129,8 @@ fn draw_subscription_detail(
                                     .color(theme::TEXT_DIM),
                             );
                         } else {
-                            draw_model_chips(ui, models);
+                            let selected = app.launch_opts.model_for(agent).map(str::to_string);
+                            draw_model_list(ui, models, selected.as_deref());
                         }
                     } else {
                         ui.label(
@@ -12669,7 +12509,6 @@ fn draw_right_sidebar(app: &mut TillrApp, ui: &mut Ui) {
     let mut do_mark_all_read = false;
     let mut energy_update: Option<UpdateEnergySettingsRequest> = None;
     let mut open_next: Option<Modal> = None;
-    let mut open_ext_agent: Option<AgentType> = None;
     let mut open_section: Option<SettingsSection> = None;
     let mut go_back = false;
 
@@ -13478,8 +13317,9 @@ fn draw_right_sidebar(app: &mut TillrApp, ui: &mut Ui) {
                             }
                         });
                 }
-                Some(SettingsSection::Connection) => {
-                    // 2. Daemon Connection card (matching APK SetupScreen connection section)
+                Some(SettingsSection::RemoteAccess) => {
+                    draw_remote_access_card(ui, app);
+                    ui.add_space(10.0);
                     egui::Frame::new()
                         .fill(theme::BG_SURFACE)
                         .stroke(Stroke::new(1.0_f32, theme::BORDER))
@@ -13602,8 +13442,6 @@ fn draw_right_sidebar(app: &mut TillrApp, ui: &mut Ui) {
                                 }
                             }
                         });
-                    ui.add_space(10.0);
-                    draw_remote_access_card(ui, app);
                 }
                 Some(SettingsSection::Notifications) => {
                     // 3. Notifications card (matching APK SetupScreen Notifications card)
@@ -13703,9 +13541,10 @@ fn draw_right_sidebar(app: &mut TillrApp, ui: &mut Ui) {
                             );
                         });
                 }
-                Some(SettingsSection::App) => {
+                Some(SettingsSection::Handoff) => {
                     draw_handoff_settings_card(app, ui);
-                    ui.add_space(10.0);
+                }
+                Some(SettingsSection::App) => {
                     // 4. Strumenti rapidi card
                     egui::Frame::new()
                         .fill(theme::BG_SURFACE)
@@ -13723,32 +13562,6 @@ fn draw_right_sidebar(app: &mut TillrApp, ui: &mut Ui) {
                             ui.add_space(8.0);
                             ui.horizontal_wrapped(|ui| {
                                 ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
-
-                                let mcp_btn = egui::Frame::new()
-                                    .fill(theme::BG_ELEVATED)
-                                    .stroke(Stroke::new(1.0_f32, theme::BORDER_STRONG))
-                                    .corner_radius(CornerRadius::same(8))
-                                    .inner_margin(Margin::symmetric(10, 5))
-                                    .show(ui, |ui| {
-                                        ui.label(
-                                            RichText::new("MCP & Plugins")
-                                                .size(11.5)
-                                                .color(theme::TEXT_BODY),
-                                        );
-                                    })
-                                    .response
-                                    .interact(Sense::click());
-                                if mcp_btn.hovered() {
-                                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                                }
-                                if mcp_btn.clicked() {
-                                    open_ext_agent = Some(
-                                        app.active_session
-                                            .as_ref()
-                                            .map(|s| s.agent)
-                                            .unwrap_or(app.home_agent),
-                                    );
-                                }
 
                                 let quota_btn = egui::Frame::new()
                                     .fill(theme::BG_ELEVATED)
@@ -13856,9 +13669,7 @@ fn draw_right_sidebar(app: &mut TillrApp, ui: &mut Ui) {
     if let Some(req) = energy_update {
         app.update_energy_settings(req);
     }
-    if let Some(agent) = open_ext_agent {
-        app.open_extensions_settings(agent);
-    } else if let Some(next_modal) = open_next {
+    if let Some(next_modal) = open_next {
         app.modal = Some(next_modal);
     } else if close {
         app.close_right_sidebar();
@@ -14652,21 +14463,6 @@ mod tests {
     fn folder_display_name_uses_last_component() {
         assert_eq!(folder_display_name("/home/u/proj"), "proj");
         assert_eq!(folder_display_name("/"), "/");
-    }
-
-    #[test]
-    fn pack_chip_rows_wraps_without_overflow() {
-        // Two 80px chips + 5px gap = 165px fits in 200px; third 90px chip wraps.
-        assert_eq!(
-            pack_chip_rows(&[80.0, 80.0, 90.0, 40.0], 200.0, 5.0),
-            vec![vec![0, 1], vec![2, 3]]
-        );
-        // Oversized single chip occupies its own row rather than splitting or skipping.
-        assert_eq!(
-            pack_chip_rows(&[60.0, 260.0, 50.0], 200.0, 5.0),
-            vec![vec![0], vec![1], vec![2]]
-        );
-        assert!(pack_chip_rows(&[], 200.0, 5.0).is_empty());
     }
 
     #[test]
