@@ -226,6 +226,7 @@ export const QUICK_COMMANDS: Record<AgentType, QuickCommand[]> = {
   opencode: [],
   // Codex runs headless per turn: no interactive slash commands are known to work.
   codex: [],
+  copilot: [],
   native: [],
 };
 

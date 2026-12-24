@@ -159,7 +159,7 @@ export function OptionsContent({
   const isOpencode = agent === 'opencode';
   // Native has no effort, Chrome or permission-mode presets, but keeps safe mode.
   const isNative = agent === 'native';
-  const showEffort = !isOpencode && !isNative;
+  const showEffort = !isOpencode && !isNative && agent !== 'copilot';
   const skillsEnabled = !disableSkills;
   const effortText = effortLabel(effort);
   const showChrome = agent === 'claude' && Boolean(onToggleChrome);

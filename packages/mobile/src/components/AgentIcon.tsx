@@ -59,6 +59,27 @@ export function AgentIcon({ agent, className = 'w-3.5 h-3.5' }: AgentIconProps) 
     );
   }
 
+  if (agent === 'copilot') {
+    // Goggles: two lenses joined by a bridge, with a head strap.
+    return (
+      <svg
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="2"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        aria-hidden="true"
+        className={className}
+      >
+        <circle cx="7.5" cy="13" r="4" />
+        <circle cx="16.5" cy="13" r="4" />
+        <line x1="11.5" y1="13" x2="12.5" y2="13" />
+        <path d="M3.5 13 L4.5 7 C8 5 16 5 19.5 7 L20.5 13" />
+      </svg>
+    );
+  }
+
   if (agent === 'codex') {
     return (
       <svg

@@ -158,7 +158,7 @@ export function NewChatSheet({
       setSafeMode(false);
       setMcpMode('default');
     } else {
-      setEffort(agent === 'opencode' || agent === 'native' ? undefined : 'low');
+      setEffort(agent === 'opencode' || agent === 'copilot' || agent === 'native' ? undefined : 'low');
       setDisableSkills(true);
       setSafeMode(false);
       setMcpMode('none');
@@ -217,9 +217,9 @@ export function NewChatSheet({
   const selectedModelLabel = selectedModel
     ? (agentModels?.models.find((m) => m.value === selectedModel)?.label ?? selectedModel)
     : 'Default model (auto)';
-  // OpenCode and Native have no effort levels.
+  // OpenCode, Copilot and Native have no effort levels.
   const efforts =
-    agent === 'opencode' || agent === 'native'
+    agent === 'opencode' || agent === 'copilot' || agent === 'native'
       ? []
       : effortsFor(agentModels?.models, selectedModel);
   const nativeDefaultModel =
