@@ -10,7 +10,7 @@ ci = "github"
 # The installers to generate for each app
 installers = ["shell"]
 # Target platforms to build apps for (Rust target-triple syntax)
-targets = ["x86_64-unknown-linux-gnu", "aarch64-apple-darwin", "x86_64-apple-darwin"]
+targets = ["x86_64-unknown-linux-gnu"]
 # Custom job building the signed release APK
 global-artifacts-jobs = ["./build-apk"]
 # Extra steps run before `dist build` (Node toolchain for the daemon)
@@ -23,9 +23,3 @@ install-updater = false
 # compatibility; the Node SEA daemon must be built natively on each arch.
 [dist.github-custom-runners.x86_64-unknown-linux-gnu]
 runner = "ubuntu-22.04"
-
-[dist.github-custom-runners.aarch64-apple-darwin]
-runner = "macos-latest"
-
-[dist.github-custom-runners.x86_64-apple-darwin]
-runner = "macos-15-intel"
