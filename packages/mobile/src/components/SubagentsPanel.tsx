@@ -13,10 +13,6 @@ export function formatElapsed(ms: number): string {
   return `${s}s`;
 }
 
-function defaultExpandedForViewport(): boolean {
-  return typeof window === 'undefined' || window.innerWidth >= 640;
-}
-
 function activityKind(agent: SubagentInfo): ActivityKind {
   return agent.kind ?? 'subagent';
 }
@@ -120,7 +116,7 @@ export function SubagentsPanel({ subagents, onCancelDelegation }: SubagentsPanel
   const runningItems = subagents.filter((a) => a.status === 'running');
   const hasRunning = runningItems.length > 0;
   const hasError = subagents.some((a) => a.status === 'error');
-  const [expanded, setExpanded] = useState(() => hasRunning && defaultExpandedForViewport());
+  const [expanded, setExpanded] = useState(false);
   const [expandedRows, setExpandedRows] = useState<Set<string>>(() => new Set());
   const [now, setNow] = useState(() => Date.now());
   const prevHasRunningRef = useRef(hasRunning);
@@ -130,8 +126,6 @@ export function SubagentsPanel({ subagents, onCancelDelegation }: SubagentsPanel
     prevHasRunningRef.current = hasRunning;
     if (prev && !hasRunning) {
       setExpanded(false);
-    } else if (!prev && hasRunning) {
-      setExpanded(defaultExpandedForViewport());
     }
   }, [hasRunning]);
 
@@ -211,7 +205,7 @@ export function SubagentsPanel({ subagents, onCancelDelegation }: SubagentsPanel
       </button>
 
       {expanded && (
-        <ul id={listId} className="px-2 pb-2 space-y-1">
+        <ul id={listId} className="px-2 pb-2 space-y-1 max-h-[min(14rem,30dvh)] overflow-y-auto">
           {subagents.map((agent) => {
             const isRowExpanded = expandedRows.has(agent.id);
             const isDelegation = activityKind(agent) === 'delegation';
@@ -235,9 +229,9 @@ export function SubagentsPanel({ subagents, onCancelDelegation }: SubagentsPanel
                   <span className="shrink-0 rounded-full bg-white/[0.06] border border-white/[0.06] px-1.5 py-0.5 text-[10px] text-zinc-300">
                     {badge}
                   </span>
-                  <span className="truncate text-zinc-200" title={agent.name}>{agent.name}</span>
+                  <span className="min-w-0 truncate text-zinc-200" title={agent.name}>{agent.name}</span>
                   <span
-                    className="col-start-3 row-start-2 sm:col-start-4 sm:row-start-1 truncate text-zinc-500"
+                    className="min-w-0 col-start-3 row-start-2 sm:col-start-4 sm:row-start-1 truncate text-zinc-500"
                     title={statusText(agent)}
                   >
                     {statusText(agent)}
@@ -249,7 +243,7 @@ export function SubagentsPanel({ subagents, onCancelDelegation }: SubagentsPanel
                   ) : (
                     <span className="hidden sm:inline sm:col-start-5 sm:row-start-1" />
                   )}
-                  <span className="col-start-4 row-start-1 sm:col-start-6 sm:w-12 text-right tabular-nums text-zinc-500">
+                  <span className="col-start-4 row-start-1 sm:col-start-6 sm:w-12 shrink-0 text-right tabular-nums text-zinc-500">
                     {elapsedFor(agent, now)}
                   </span>
                 </button>
@@ -325,7 +319,7 @@ export function SubagentsPanel({ subagents, onCancelDelegation }: SubagentsPanel
                               <ToolStatusDot status={tool.status} />
                               <span className="font-medium text-zinc-200 shrink-0">{tool.name}</span>
                               {tool.summary && (
-                                <span className="font-mono text-zinc-500 truncate">{tool.summary}</span>
+                                <span className="min-w-0 font-mono text-zinc-500 truncate">{tool.summary}</span>
                               )}
                             </li>
                           ))}
