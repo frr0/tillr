@@ -1448,8 +1448,8 @@ fn activity_grouped_summary(agents: &[SubagentInfo], has_running: bool) -> Strin
     let mut engines: Vec<&str> = Vec::new();
 
     for item in agents {
-        // While anything is running, count only the running items (finished ones are history).
-        if has_running && item.status != SubagentStatus::Running {
+        // Count only items running right now; finished ones are history.
+        if item.status != SubagentStatus::Running {
             continue;
         }
         match activity_kind(item) {
@@ -1494,6 +1494,10 @@ fn activity_grouped_summary(agents: &[SubagentInfo], has_running: bool) -> Strin
     }
     if bg_count > 0 {
         parts.push(format!("{bg_count} bg"));
+    }
+    if parts.is_empty() {
+        // Nothing running: neutral label, no count.
+        return "Activity".to_string();
     }
     parts.join(" · ")
 }
@@ -13859,7 +13863,7 @@ mod tests {
         ];
         assert_eq!(
             super::activity_grouped_summary(&finished, false),
-            "2 subagents · 1 worker"
+            "Activity"
         );
         assert_eq!(
             super::activity_expanded_header(&finished),
