@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="18 18 72 72" width="512" height="512">
-  <!-- tillr app icon: same monogram as the Android adaptive icon
+  <!-- tillr app icon: same wordmark as the Android adaptive icon
        (packages/mobile/android/app/src/main/res/drawable/ic_launcher_*.xml),
        cropped to the 72dp safe zone with rounded corners. -->
   <defs>
@@ -9,6 +9,13 @@
     </linearGradient>
   </defs>
   <rect x="18" y="18" width="72" height="72" rx="16" fill="url(#bg)"/>
-  <rect x="34" y="33" width="40" height="10" fill="#E5C07B"/>
-  <rect x="49" y="46" width="10" height="29" fill="#706F6B"/>
+  <g transform="translate(26 36.77) scale(0.21538)">
+    <rect x="0" y="0" width="100" height="22" fill="#E5C07B"/>
+    <rect x="40" y="46" width="20" height="114" fill="#706F6B"/>
+    <rect x="80" y="46" width="20" height="114" fill="#706F6B"/>
+    <rect x="120" y="0" width="20" height="160" fill="#706F6B"/>
+    <rect x="160" y="0" width="20" height="160" fill="#706F6B"/>
+    <rect x="200" y="46" width="20" height="114" fill="#706F6B"/>
+    <rect x="200" y="46" width="60" height="22" fill="#706F6B"/>
+  </g>
 </svg>

@@ -51,7 +51,7 @@ import {
 import { HandoffSheet } from '../components/HandoffSheet';
 import { AgentIcon } from '../components/AgentIcon';
 import { agentMeta } from '../agents';
-import { TillrMark } from '../components/TillrLogo';
+import { TillrWordmark } from '../components/TillrLogo';
 import { SubagentsPanel } from '../components/SubagentsPanel';
 import { InterruptedNotice, RESUME_PROMPT } from '../components/InterruptedNotice';
 import { ApprovalCard, type ApprovalRequest } from '../components/ApprovalCard';
@@ -1305,7 +1305,7 @@ export function ChatScreen({
             aria-label="Open chats"
             className="relative shrink-0 rounded-xl active:scale-95 transition-transform"
           >
-            <TillrMark className="w-7 h-7 text-zinc-400" />
+            <TillrWordmark className="text-zinc-400 text-[2.25rem]" />
             {unreadCount > 0 && (
               <span
                 aria-label={`${unreadCount} unread chats`}

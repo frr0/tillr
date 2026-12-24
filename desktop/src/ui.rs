@@ -938,7 +938,7 @@ fn handle_dropped_files(app: &mut TillrApp, ctx: &egui::Context) {
 }
 
 fn draw_sidebar(app: &mut TillrApp, ui: &mut Ui) {
-    // Top header: tillr wordmark (the monogram is the t) + Refresh icon + Hide Sidebar button
+    // Top header: tillr wordmark (wordmark) + Refresh icon + Hide Sidebar button
     ui.horizontal(|ui| {
         let brand_resp = icons::draw_wordmark(ui, 20.0).on_hover_text("Home");
         brand_resp
