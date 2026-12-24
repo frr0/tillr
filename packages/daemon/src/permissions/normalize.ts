@@ -23,7 +23,7 @@ function stringValue(value: unknown): string | undefined {
 }
 
 function resolvePath(value: string, cwd: string, home: string): string {
-  const expanded = value === '~' ? home : value.startsWith('~/') ? path.join(home, value.slice(2)) : value;
+  const expanded = value === '~' ? home : value.startsWith('~/') || value.startsWith('~\\') ? path.join(home, value.slice(2)) : value;
   return path.normalize(path.isAbsolute(expanded) ? expanded : path.resolve(cwd, expanded));
 }
 

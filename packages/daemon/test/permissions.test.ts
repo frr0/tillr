@@ -80,7 +80,7 @@ describe('permission presets', () => {
     },
   );
 
-  it.skipIf(process.platform === 'win32').each(['standard', 'strict', 'bypass'] as const)(
+  it.each(['standard', 'strict', 'bypass'] as const)(
     '%s denies secret files inside dot directories',
     (preset) => {
       for (const secret of [
@@ -95,7 +95,7 @@ describe('permission presets', () => {
     },
   );
 
-  it.skipIf(process.platform === 'win32')('applies user ask rules inside dot directories', () => {
+  it('applies user ask rules inside dot directories', () => {
     const policy: PermissionPolicy = { preset: 'bypass', rules: [{ effect: 'ask', path: '**/*.sh' }] };
     expect(evaluateCall(policy, 'Read', { file_path: `${cwd}/.husky/pre-commit.sh` }).effect).toBe('ask');
   });

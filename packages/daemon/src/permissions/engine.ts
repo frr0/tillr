@@ -27,7 +27,7 @@ const PRIORITY: Record<PermissionEffect, number> = {
 function expandPathPattern(pattern: string, ctx: EvaluationContext): string {
   let expanded = pattern;
   if (expanded === '~') expanded = ctx.home;
-  else if (expanded.startsWith('~/')) expanded = path.join(ctx.home, expanded.slice(2));
+  else if (expanded.startsWith('~/') || expanded.startsWith('~\\')) expanded = path.join(ctx.home, expanded.slice(2));
   if (expanded === '${workspace}') expanded = ctx.workspace;
   else if (expanded.startsWith('${workspace}/')) {
     expanded = path.join(ctx.workspace, expanded.slice('${workspace}/'.length));
@@ -41,7 +41,16 @@ function wildcardMatches(value: string, pattern: string): boolean {
   return expression.test(value);
 }
 
-const DOT_PLACEHOLDER = '\uE000';
+/**
+ * Canonical form for glob matching. On Windows backslashes become `/` and case is
+ * folded (case-insensitive filesystem), so `~/.ssh/**` matches `C:\Users\x\.ssh\id_rsa`.
+ * POSIX values are untouched.
+ */
+export function toGlobPath(value: string, win32 = process.platform === 'win32'): string {
+  return win32 ? value.replaceAll('\\', '/').toLowerCase() : value;
+}
+
+const DOT_PLACEHOLDER ='\uE000';
 
 /** Replace the leading dot of hidden path segments so `*` and `**` can match them. */
 function revealDotSegments(value: string): string {
@@ -62,10 +71,17 @@ function revealDotSegments(value: string): string {
  * dot segments treated as ordinary names. Allow rules keep the stricter default so
  * they never widen into dot directories.
  */
-function pathGlobMatches(value: string, pattern: string, matchDotSegments = false): boolean {
+export function pathGlobMatches(
+  rawValue: string,
+  rawPattern: string,
+  matchDotSegments = false,
+  win32 = process.platform === 'win32',
+): boolean {
+  const value = toGlobPath(rawValue, win32);
+  const pattern = toGlobPath(rawPattern, win32);
   try {
-    if (path.matchesGlob(value, pattern)) return true;
-    return matchDotSegments && path.matchesGlob(revealDotSegments(value), revealDotSegments(pattern));
+    if (path.posix.matchesGlob(value, pattern)) return true;
+    return matchDotSegments && path.posix.matchesGlob(revealDotSegments(value), revealDotSegments(pattern));
   } catch {
     return false;
   }
