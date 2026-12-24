@@ -49,7 +49,8 @@ fs.writeFileSync(
 );
 execFileSync(process.execPath, ['--build-sea', blobConfig], { stdio: 'inherit' });
 if (process.platform === 'darwin') {
-  try { execFileSync('codesign', ['--sign', '-', binary], { stdio: 'inherit' }); } catch { /* best effort */ }
+  // Apple Silicon kills binaries with an invalid signature, so re-sign ad-hoc and fail loudly.
+  execFileSync('codesign', ['--force', '--sign', '-', binary], { stdio: 'inherit' });
 }
 fs.rmSync(blobConfig, { force: true });
 console.log(`Built ${binary} (v${version}, ${(fs.statSync(binary).size / 1048576).toFixed(1)} MiB)`);
