@@ -10,6 +10,7 @@ import {
   applyEdits,
   findNodeAtLocation,
   modify,
+  parse as parseJsonc,
   parseTree,
   type Node as JsonNode,
   type ParseError,
@@ -251,6 +252,16 @@ function readJsonSync(filePath: string): Record<string, unknown> {
     const raw = fs.readFileSync(filePath, 'utf8');
     const parsed = JSON.parse(raw);
     return parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : {};
+  } catch {
+    return {};
+  }
+}
+
+/** Lenient reader (comments, trailing commas) matching how toggleClaudeSkill parses settings.json. */
+function readJsoncSync(filePath: string): Record<string, unknown> {
+  try {
+    const parsed = parseJsonc(fs.readFileSync(filePath, 'utf8'), [], { allowTrailingComma: true });
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : {};
   } catch {
     return {};
   }
@@ -535,7 +546,7 @@ function claudeSkillOverrides(settings: Record<string, unknown>): Record<string,
 
 export function listClaudeSkillsSync(homeDir: string = os.homedir()): ExtensionItem[] {
   const root = path.join(homeDir, '.claude', 'skills');
-  const overrides = claudeSkillOverrides(readJsonSync(claudeSettingsPath(homeDir)));
+  const overrides = claudeSkillOverrides(readJsoncSync(claudeSettingsPath(homeDir)));
   let entries: fs.Dirent[];
   try {
     entries = fs.readdirSync(root, { withFileTypes: true });
@@ -543,6 +554,7 @@ export function listClaudeSkillsSync(homeDir: string = os.homedir()): ExtensionI
     return [];
   }
   const items: ExtensionItem[] = [];
+  const seen = new Set<string>();
   for (const entry of entries) {
     if (!entry.isDirectory() && !entry.isSymbolicLink()) continue;
     let text: string;
@@ -553,6 +565,8 @@ export function listClaudeSkillsSync(homeDir: string = os.homedir()): ExtensionI
     }
     const fm = parseSkillFrontmatter(text);
     const name = fm.name?.trim() || entry.name;
+    if (seen.has(name)) continue;
+    seen.add(name);
     items.push({
       id: name,
       name,
@@ -566,7 +580,7 @@ export function listClaudeSkillsSync(homeDir: string = os.homedir()): ExtensionI
 }
 
 /** Parses `gemini skills list --all`: `name [Enabled|Disabled]` headers followed by Description/Location lines. */
-export function parseGeminiSkillsList(stdout: string): ExtensionItem[] {
+export function parseGeminiSkillsList(stdout: string, homeDir: string = os.homedir()): ExtensionItem[] {
   const items: ExtensionItem[] = [];
   let current: ExtensionItem | null = null;
   for (const line of stdout.split(/\r?\n/)) {
@@ -580,7 +594,12 @@ export function parseGeminiSkillsList(stdout: string): ExtensionItem[] {
     const desc = /^\s+Description:\s*(.*)$/.exec(line);
     if (desc && desc[1].trim()) current.summary = truncateSummary(desc[1]);
     const loc = /^\s+Location:\s*(.*)$/.exec(line);
-    if (loc) current.origin = loc[1].trim().replace(os.homedir(), '~').replace(/\/SKILL\.md$/, '');
+    if (loc) {
+      let origin = loc[1].trim().replace(/[\\/]SKILL\.md$/, '');
+      if (origin === homeDir) origin = '~';
+      else if (origin.startsWith(homeDir + path.sep) || origin.startsWith(`${homeDir}/`)) origin = `~${origin.slice(homeDir.length)}`;
+      current.origin = origin;
+    }
   }
   return items.sort((a, b) => a.name.localeCompare(b.name));
 }
@@ -615,7 +634,7 @@ async function listAgySkills(
       timeout: GEMINI_TIMEOUT_MS,
       env: geminiEnv(homeDir, env),
     });
-    return parseGeminiSkillsList(stdout);
+    return parseGeminiSkillsList(stdout, homeDir);
   } catch {
     return [];
   }
@@ -626,14 +645,15 @@ async function toggleClaudeSkill(id: string, enabled: boolean, homeDir: string):
   let text: string;
   try {
     text = await fsp.readFile(file, 'utf8');
-  } catch {
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
     text = '';
   }
   if (!listClaudeSkillsSync(homeDir).some((s) => s.id === id)) throw new Error(`Skill not found: ${id}`);
   const errors: ParseError[] = [];
   if (text.trim() !== '') {
-    parseTree(text, errors, { allowTrailingComma: true });
-    if (errors.length > 0) throw new Error(`Cannot parse ${file}; refusing to modify it`);
+    const root = parseTree(text, errors, { allowTrailingComma: true });
+    if (errors.length > 0 || root?.type !== 'object') throw new Error(`Cannot parse ${file}; refusing to modify it`);
   } else {
     text = '{}\n';
   }

@@ -70,4 +70,104 @@ describe('ExtensionsSettingsCard', () => {
     expect(await screen.findByText(/No tillr-managed servers/)).toBeInTheDocument();
     expect(screen.queryByLabelText('Engine')).not.toBeInTheDocument();
   });
+
+  it('shows non-404 catalog errors without hiding the engine selector', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) =>
+        String(input).includes('/api/extensions/catalog')
+          ? new Response(JSON.stringify({ error: 'boom' }), { status: 500 })
+          : new Response('{}', { status: 200 }),
+      ),
+    );
+    render(<ExtensionsSettingsCard config={CONFIG} />);
+    expect(await screen.findByRole('alert')).toBeInTheDocument();
+    expect(screen.getByLabelText('Engine')).toBeInTheDocument();
+  });
+
+  it('shows description alongside origin', async () => {
+    const c = catalog(true);
+    c.skills![0].summary = 'Plans work';
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) =>
+        String(input).includes('/api/extensions/catalog')
+          ? new Response(JSON.stringify(c), { status: 200 })
+          : new Response('{}', { status: 200 }),
+      ),
+    );
+    render(<ExtensionsSettingsCard config={CONFIG} />);
+    expect(await screen.findByText('Plans work')).toBeInTheDocument();
+    expect(screen.getByText('~/.claude/skills')).toBeInTheDocument();
+  });
+
+  it('clears the catalog on engine switch and ignores stale responses and toggles', async () => {
+    let resolveClaude: ((r: Response) => void) | undefined;
+    const toggles: unknown[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url.includes('/api/extensions/catalog')) {
+          if (url.includes('agent=agy')) {
+            return new Response(
+              JSON.stringify({ agent: 'agy', mcps: [], plugins: [], skills: [{ id: 'g', name: 'gskill', enabled: true }] }),
+              { status: 200 },
+            );
+          }
+          if (resolveClaude === undefined && toggles.length === 0 && !(globalThis as { __first?: boolean }).__first) {
+            (globalThis as { __first?: boolean }).__first = true;
+            return new Response(JSON.stringify(catalog(true)), { status: 200 });
+          }
+          return new Promise<Response>((r) => {
+            resolveClaude = r;
+          });
+        }
+        if (url.endsWith('/api/extensions/toggle')) {
+          toggles.push(JSON.parse(String(init?.body)));
+          return new Response('{}', { status: 200 });
+        }
+        return new Response('{}', { status: 200 });
+      }),
+    );
+    try {
+      render(<ExtensionsSettingsCard config={CONFIG} />);
+      fireEvent.click(await screen.findByRole('switch', { name: 'Disable team-lead' }));
+      await waitFor(() => expect(toggles).toHaveLength(1));
+      expect(toggles[0]).toMatchObject({ agent: 'claude' });
+      fireEvent.change(screen.getByLabelText('Engine'), { target: { value: 'agy' } });
+      expect(screen.queryByText('team-lead')).not.toBeInTheDocument();
+      expect(await screen.findByText('gskill')).toBeInTheDocument();
+      await waitFor(() => expect(resolveClaude).toBeDefined());
+      resolveClaude!(new Response(JSON.stringify(catalog(false)), { status: 200 }));
+      await new Promise((r) => setTimeout(r, 20));
+      expect(screen.getByText('gskill')).toBeInTheDocument();
+      expect(screen.queryByText('team-lead')).not.toBeInTheDocument();
+    } finally {
+      delete (globalThis as { __first?: boolean }).__first;
+    }
+  });
+
+  it('disables toggles while a toggle is in flight', async () => {
+    let release: (() => void) | undefined;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes('/api/extensions/catalog')) return new Response(JSON.stringify(catalog(true)), { status: 200 });
+        if (url.endsWith('/api/extensions/toggle')) {
+          await new Promise<void>((r) => {
+            release = r;
+          });
+          return new Response('{}', { status: 200 });
+        }
+        return new Response('{}', { status: 200 });
+      }),
+    );
+    render(<ExtensionsSettingsCard config={CONFIG} />);
+    fireEvent.click(await screen.findByRole('switch', { name: 'Disable team-lead' }));
+    await waitFor(() => expect(screen.getByRole('switch', { name: 'Disable team-lead' })).toBeDisabled());
+    release!();
+    await waitFor(() => expect(screen.getByRole('switch', { name: 'Disable team-lead' })).not.toBeDisabled());
+  });
 });

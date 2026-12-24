@@ -233,6 +233,64 @@ describe('skills', () => {
     ).rejects.toThrow(/not found/);
   });
 
+  it('removes the emptied skillOverrides object when the last skill is re-enabled', async () => {
+    const home = makeTempHome();
+    writeSkill(home, 'alpha', '---\nname: alpha\n---\n');
+    const file = path.join(home, '.claude', 'settings.json');
+    fs.writeFileSync(file, JSON.stringify({ model: 'x', skillOverrides: { alpha: 'off' } }));
+    await toggleExtension({ agent: 'claude', kind: 'skill', id: 'alpha', enabled: true }, home, {});
+    expect(JSON.parse(fs.readFileSync(file, 'utf8'))).toEqual({ model: 'x' });
+  });
+
+  it('refuses to modify malformed or non-object settings.json', async () => {
+    const home = makeTempHome();
+    writeSkill(home, 'alpha', '---\nname: alpha\n---\n');
+    const file = path.join(home, '.claude', 'settings.json');
+    for (const bad of ['{ "a": ', '[1,2]']) {
+      fs.writeFileSync(file, bad);
+      await expect(
+        toggleExtension({ agent: 'claude', kind: 'skill', id: 'alpha', enabled: false }, home, {}),
+      ).rejects.toThrow(/refusing to modify/);
+      expect(fs.readFileSync(file, 'utf8')).toBe(bad);
+    }
+  });
+
+  it('does not overwrite settings.json on a non-ENOENT read error', async () => {
+    const home = makeTempHome();
+    writeSkill(home, 'alpha', '---\nname: alpha\n---\n');
+    // A directory at the settings path makes readFile fail with EISDIR (not ENOENT).
+    fs.mkdirSync(path.join(home, '.claude', 'settings.json'));
+    await expect(
+      toggleExtension({ agent: 'claude', kind: 'skill', id: 'alpha', enabled: false }, home, {}),
+    ).rejects.toThrow();
+    expect(fs.statSync(path.join(home, '.claude', 'settings.json')).isDirectory()).toBe(true);
+  });
+
+  it('reads skillOverrides from settings with trailing commas', () => {
+    const home = makeTempHome();
+    writeSkill(home, 'alpha', '---\nname: alpha\n---\n');
+    fs.writeFileSync(path.join(home, '.claude', 'settings.json'), '{ "skillOverrides": { "alpha": "off", }, }');
+    expect(listClaudeSkillsSync(home)[0].enabled).toBe(false);
+  });
+
+  it('dedupes skills sharing a frontmatter name', () => {
+    const home = makeTempHome();
+    writeSkill(home, 'a', '---\nname: same\n---\n');
+    writeSkill(home, 'b', '---\nname: same\n---\n');
+    expect(listClaudeSkillsSync(home).map((s) => s.id)).toEqual(['same']);
+  });
+
+  it('only abbreviates the real home directory in gemini locations', () => {
+    const out = [
+      'a [Enabled]',
+      '  Location:    /home/u/.gemini/skills/a/SKILL.md',
+      'b [Enabled]',
+      '  Location:    /home/u2/skills/b/SKILL.md',
+    ].join('\n');
+    const items = parseGeminiSkillsList(out, '/home/u');
+    expect(items.map((i) => i.origin)).toEqual(['~/.gemini/skills/a', '/home/u2/skills/b']);
+  });
+
   it('parses gemini skills list output', () => {
     const out = [
       'Discovered Agent Skills:',

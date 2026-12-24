@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { AgentType, ExtensionItem, ExtensionKind, ExtensionsCatalog } from '@tillr/shared';
 import { AGENT_META } from '../agents';
 import { TillrClient, type ConnectionConfig } from '../api/client';
@@ -49,9 +49,8 @@ function ItemRow({
             </span>
           )}
         </div>
-        {(item.origin || item.summary) && (
-          <p className="text-[11px] text-zinc-500 truncate">{item.origin ?? item.summary}</p>
-        )}
+        {item.summary && <p className="text-[11px] text-zinc-400 truncate">{item.summary}</p>}
+        {item.origin && <p className="text-[11px] text-zinc-500 truncate">{item.origin}</p>}
         {item.inactive && item.inactiveReason && (
           <p className="text-[11px] text-amber-300/80">{item.inactiveReason}</p>
         )}
@@ -72,13 +71,13 @@ function Group({
   title,
   kind,
   items,
-  busyId,
+  busy,
   onToggle,
 }: {
   title: string;
   kind: ExtensionKind;
   items: ExtensionItem[];
-  busyId: string | null;
+  busy: boolean;
   onToggle: (kind: ExtensionKind, item: ExtensionItem) => void;
 }) {
   if (items.length === 0) return null;
@@ -91,7 +90,7 @@ function Group({
             key={`${kind}:${it.id}`}
             item={it}
             kind={kind}
-            busy={busyId === `${kind}:${it.id}`}
+            busy={busy}
             onToggle={onToggle}
           />
         ))}
@@ -105,55 +104,113 @@ export function ExtensionsSettingsCard({ config, onCountChange }: Props) {
   const [catalog, setCatalog] = useState<ExtensionsCatalog | null>(null);
   const [unsupported, setUnsupported] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [busyId, setBusyId] = useState<string | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [toggling, setToggling] = useState(false);
   const [reload, setReload] = useState(0);
+  const genRef = useRef(0);
+  const unsupportedRef = useRef(false);
+  const mcpCountRef = useRef<number | null>(null);
+  const onCountRef = useRef(onCountChange);
+  onCountRef.current = onCountChange;
+  unsupportedRef.current = unsupported;
 
   useEffect(() => {
-    if (!config?.host || !config?.token) return;
-    let cancelled = false;
+    const gen = ++genRef.current;
+    if (!config?.host || !config?.token) {
+      setCatalog(null);
+      setLoading(false);
+      return () => {
+        genRef.current += 1;
+      };
+    }
+    let client: TillrClient;
+    try {
+      client = new TillrClient(config);
+    } catch {
+      setCatalog(null);
+      setLoading(false);
+      return () => {
+        genRef.current += 1;
+      };
+    }
     setError(null);
-    new TillrClient(config)
+    setLoading(true);
+    client
       .getExtensionsCatalog(agent)
       .then((c) => {
-        if (cancelled) return;
+        if (genRef.current !== gen) return;
         setCatalog(c);
         setUnsupported(false);
-        onCountChange?.(catalogCount(c));
+        setLoading(false);
+        onCountRef.current?.(catalogCount(c));
       })
-      .catch(() => {
-        // Old daemon without the catalog endpoint: fall back to the managed MCP card only.
-        if (!cancelled) {
-          setCatalog(null);
+      .catch((e: unknown) => {
+        if (genRef.current !== gen) return;
+        setCatalog(null);
+        setLoading(false);
+        if ((e as { status?: number } | null)?.status === 404) {
+          // Old daemon without the catalog endpoint: fall back to the managed MCP card only.
           setUnsupported(true);
+        } else {
+          setError(e instanceof Error && e.message ? e.message : 'Failed to load extensions');
         }
       });
     return () => {
-      cancelled = true;
+      genRef.current += 1;
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [config, agent, reload]);
+
+  const changeAgent = (next: AgentType) => {
+    // Drop the previous engine's catalog right away so it can never be toggled under the new engine.
+    genRef.current += 1;
+    setCatalog(null);
+    setError(null);
+    setAgent(next);
+  };
 
   const toggle = useCallback(
     async (kind: ExtensionKind, item: ExtensionItem) => {
       if (!config) return;
-      setBusyId(`${kind}:${item.id}`);
-      setError(null);
+      const clickAgent = agent;
+      const gen = genRef.current;
+      let client: TillrClient;
       try {
-        await new TillrClient(config).toggleExtension({ agent, kind, id: item.id, enabled: !item.enabled });
-        const fresh = await new TillrClient(config).getExtensionsCatalog(agent);
-        setCatalog(fresh);
-        onCountChange?.(catalogCount(fresh));
+        client = new TillrClient(config);
       } catch (e) {
         setError(e instanceof Error ? e.message : 'Toggle failed');
+        return;
+      }
+      setToggling(true);
+      setError(null);
+      try {
+        await client.toggleExtension({ agent: clickAgent, kind, id: item.id, enabled: !item.enabled });
+        const fresh = await client.getExtensionsCatalog(clickAgent);
+        if (genRef.current !== gen) return;
+        setCatalog(fresh);
+        onCountRef.current?.(catalogCount(fresh));
+      } catch (e) {
+        if (genRef.current === gen) setError(e instanceof Error ? e.message : 'Toggle failed');
       } finally {
-        setBusyId(null);
+        setToggling(false);
       }
     },
-    // eslint-disable-next-line react-hooks/exhaustive-deps
     [config, agent],
   );
 
+  const onMcpCount = useCallback((count: number) => {
+    const prev = mcpCountRef.current;
+    mcpCountRef.current = count;
+    if (unsupportedRef.current) {
+      onCountRef.current?.(count);
+    } else if (prev !== null && prev !== count) {
+      // The managed MCP list changed; refresh the combined catalog and count.
+      setReload((n) => n + 1);
+    }
+  }, []);
+
   const nativeMcps = catalog?.mcps.filter((m) => !m.managed && m.source !== 'tillr') ?? [];
+  const busy = loading || toggling;
+  const empty = catalog && nativeMcps.length === 0 && catalog.plugins.length === 0 && (catalog.skills ?? []).length === 0;
 
   return (
     <div className="space-y-4">
@@ -165,7 +222,7 @@ export function ExtensionsSettingsCard({ config, onCountChange }: Props) {
             <select
               aria-label="Engine"
               value={agent}
-              onChange={(e) => setAgent(e.target.value as AgentType)}
+              onChange={(e) => changeAgent(e.target.value as AgentType)}
               className="px-2 py-1.5 rounded-md bg-[#0a0a0b] border border-white/[0.1] text-xs text-[#f4f4f5] focus:outline-none"
             >
               {EXTENSION_ENGINES.map((a) => (
@@ -182,17 +239,16 @@ export function ExtensionsSettingsCard({ config, onCountChange }: Props) {
           {error}
         </p>
       )}
+      {loading && !catalog && <p className="text-xs text-zinc-500">Loading…</p>}
       {catalog && (
         <div className="space-y-4">
-          <Group title="MCP" kind="mcp" items={nativeMcps} busyId={busyId} onToggle={toggle} />
-          <Group title="Plugins" kind="plugin" items={catalog.plugins} busyId={busyId} onToggle={toggle} />
-          <Group title="Skills" kind="skill" items={catalog.skills ?? []} busyId={busyId} onToggle={toggle} />
+          <Group title="MCP" kind="mcp" items={nativeMcps} busy={busy} onToggle={toggle} />
+          <Group title="Plugins" kind="plugin" items={catalog.plugins} busy={busy} onToggle={toggle} />
+          <Group title="Skills" kind="skill" items={catalog.skills ?? []} busy={busy} onToggle={toggle} />
+          {empty && <p className="text-xs text-zinc-500">No native extensions for this engine.</p>}
         </div>
       )}
-      <McpServersSettingsCard
-        config={config}
-        onCountChange={unsupported || !catalog ? onCountChange : () => setReload((n) => n + 1)}
-      />
+      <McpServersSettingsCard config={config} onCountChange={onMcpCount} />
     </div>
   );
 }
