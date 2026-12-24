@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { ChevronRight } from 'lucide-react';
 import type { AgentType, ExtensionItem, ExtensionKind, ExtensionsCatalog } from '@tillr/shared';
 import { AGENT_META } from '../agents';
 import { TillrClient, type ConnectionConfig } from '../api/client';
@@ -206,23 +207,25 @@ export function ExtensionsSettingsCard({ config, onCountChange }: Props) {
   return (
     <div className="space-y-4">
       {!unsupported && (
-        <div className="flex items-center justify-between gap-3">
-          <label className="flex items-center gap-2 text-xs text-zinc-400">
-            Engine
-            <select
-              aria-label="Engine"
-              value={agent}
-              onChange={(e) => changeAgent(e.target.value as AgentType)}
-              className="px-2 py-1.5 rounded-md bg-[#0a0a0b] border border-white/[0.1] text-xs text-[#f4f4f5] focus:outline-none"
-            >
-              {EXTENSION_ENGINES.map((a) => (
-                <option key={a} value={a}>
-                  {AGENT_META[a].label}
-                </option>
-              ))}
-            </select>
-          </label>
-        </div>
+        <label className="relative flex items-center justify-between gap-3 rounded-xl bg-surface-card border border-white/[0.06] px-4 py-3 text-sm text-zinc-200">
+          <span>Engine</span>
+          <span className="flex items-center gap-1 text-zinc-400 min-w-0">
+            <span className="truncate">{AGENT_META[agent].label}</span>
+            <ChevronRight className="w-4 h-4 shrink-0" />
+          </span>
+          <select
+            aria-label="Engine"
+            value={agent}
+            onChange={(e) => changeAgent(e.target.value as AgentType)}
+            className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
+          >
+            {EXTENSION_ENGINES.map((a) => (
+              <option key={a} value={a}>
+                {AGENT_META[a].label}
+              </option>
+            ))}
+          </select>
+        </label>
       )}
       {error && (
         <p role="alert" className="text-xs text-red-400">

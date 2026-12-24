@@ -8,6 +8,7 @@ import type {
 import { ChevronDown, ChevronRight, Globe } from 'lucide-react';
 import { effortLabel } from '../effort';
 import { BottomSheet } from './BottomSheet';
+import { ChoiceList } from './ChoiceList';
 import { ToggleSwitch } from './ToggleSwitch';
 
 export type LaunchPreset = 'full' | 'lite' | 'custom';
@@ -106,13 +107,6 @@ const pillClass = (active: boolean) =>
       : 'bg-surface-card border-white/[0.08] text-zinc-300 hover:text-zinc-100'
   }`;
 
-const segmentClass = (active: boolean) =>
-  `px-3 py-1 rounded-full text-[11px] font-medium transition-colors disabled:opacity-50 ${
-    active
-      ? 'bg-accent/20 text-accent-soft ring-1 ring-accent/40'
-      : 'text-zinc-400 hover:text-zinc-200'
-  }`;
-
 export function OptionsContent({
   mode,
   agent,
@@ -201,39 +195,25 @@ export function OptionsContent({
       )}
 
       {/* Preset row: Full | Lite + conditional Custom badge */}
-      <div className="flex items-center justify-between gap-2">
-        <span className="text-xs font-medium text-zinc-400">Preset</span>
+      <div className="space-y-1">
         <div className="flex items-center gap-2">
+          <span className="text-xs font-medium text-zinc-400">Preset</span>
           {preset === 'custom' && (
-            <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-accent/15 border border-accent/40 text-accent-soft">
+            <span className="text-[11px] text-zinc-500">
               Custom
             </span>
           )}
-          <div
-            role="group"
-            aria-label="Preset"
-            className="inline-flex items-center p-0.5 rounded-full bg-[#0a0a0b] border border-white/[0.08]"
-          >
-            <button
-              type="button"
-              aria-pressed={preset === 'full'}
-              disabled={locked}
-              onClick={() => onApplyPreset('full')}
-              className={segmentClass(preset === 'full')}
-            >
-              Full
-            </button>
-            <button
-              type="button"
-              aria-pressed={preset === 'lite'}
-              disabled={locked}
-              onClick={() => onApplyPreset('lite')}
-              className={segmentClass(preset === 'lite')}
-            >
-              Lite
-            </button>
-          </div>
         </div>
+          <ChoiceList
+            label="Preset"
+            value={preset === 'custom' ? null : preset}
+            disabled={locked}
+            onSelect={(v) => onApplyPreset(v)}
+            options={[
+              { value: 'full', label: 'Full' },
+              { value: 'lite', label: 'Lite' },
+            ]}
+          />
       </div>
 
       {/* Chat controls (no duplicate MCP pill) */}
@@ -296,63 +276,41 @@ export function OptionsContent({
         )}
 
         {showPermissionMode && onSelectPermissionMode && (
-          <div className="flex items-center justify-between gap-3 px-3.5 py-2.5">
-            <span className="text-xs font-medium text-zinc-200 shrink-0">Permission mode</span>
-            <div
-              role="group"
-              aria-label="Permission mode"
-              className="inline-flex items-center p-0.5 rounded-full bg-surface-card border border-white/[0.08]"
-            >
-              {(['auto', 'bypassPermissions', 'plan'] as const).map((pm) => (
-                <button
-                  key={pm}
-                  type="button"
-                  aria-pressed={permissionMode === pm}
-                  disabled={locked}
-                  onClick={() => onSelectPermissionMode(pm)}
-                  className={segmentClass(permissionMode === pm)}
-                >
-                  {pm === 'bypassPermissions' ? 'bypass' : pm}
-                </button>
-              ))}
-            </div>
+          <div className="px-3.5 py-2.5 space-y-1">
+            <span className="block text-xs font-medium text-zinc-200">Permission mode</span>
+            <ChoiceList
+              label="Permission mode"
+              value={permissionMode}
+              disabled={locked}
+              onSelect={onSelectPermissionMode}
+              options={(['auto', 'bypassPermissions', 'plan'] as const).map((pm) => ({
+                value: pm,
+                label: pm === 'bypassPermissions' ? 'bypass' : pm,
+              }))}
+            />
           </div>
         )}
       </div>
 
       {/* Single MCPs section */}
       <div className="rounded-xl bg-[#0a0a0b] border border-white/[0.06] p-3 space-y-2.5">
-        <div className="flex items-center justify-between gap-2">
+        <div className="space-y-1">
           <div className="flex items-center gap-2 min-w-0">
             <span className="text-xs font-medium text-zinc-200">MCPs</span>
             {mcpMode === 'custom' && (
               <span className="text-[11px] text-zinc-500">{selectedMcps.length} selected</span>
             )}
           </div>
-          <div
-            role="group"
-            aria-label="MCP mode"
-            className="inline-flex items-center p-0.5 rounded-full bg-surface-card border border-white/[0.08]"
-          >
-            <button
-              type="button"
-              aria-pressed={mcpMode === 'default'}
-              disabled={locked}
-              onClick={() => onSelectMcpMode('default')}
-              className={segmentClass(mcpMode === 'default')}
-            >
-              Default
-            </button>
-            <button
-              type="button"
-              aria-pressed={mcpMode === 'none'}
-              disabled={locked}
-              onClick={() => onSelectMcpMode('none')}
-              className={segmentClass(mcpMode === 'none')}
-            >
-              Off
-            </button>
-          </div>
+          <ChoiceList
+            label="MCP mode"
+            value={mcpMode === 'custom' ? null : mcpMode}
+            disabled={locked}
+            onSelect={onSelectMcpMode}
+            options={[
+              { value: 'default', label: 'Default' },
+              { value: 'none', label: 'Off' },
+            ]}
+          />
         </div>
 
         {hasExtensions && (

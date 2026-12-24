@@ -17,24 +17,15 @@ export function ToggleSwitch({
       aria-label={label}
       disabled={disabled}
       onClick={onClick}
-      className={`inline-flex items-center gap-2 rounded-full pl-2.5 pr-1 py-1 text-[11px] font-medium border transition-colors disabled:opacity-50 shrink-0 ${
-        checked
-          ? 'bg-accent/15 border-accent/40 text-accent-soft'
-          : 'bg-surface-card border-white/[0.08] text-zinc-400 hover:text-zinc-200'
+      className={`relative inline-flex h-6 w-10 shrink-0 items-center rounded-full transition-colors disabled:opacity-50 ${
+        checked ? 'bg-accent' : 'bg-zinc-600'
       }`}
     >
-      <span>{checked ? 'On' : 'Off'}</span>
       <span
-        className={`relative inline-flex h-4 w-7 items-center rounded-full transition-colors ${
-          checked ? 'bg-accent' : 'bg-zinc-600'
+        className={`inline-block h-5 w-5 rounded-full bg-white shadow transition-transform ${
+          checked ? 'translate-x-[18px]' : 'translate-x-0.5'
         }`}
-      >
-        <span
-          className={`inline-block h-3 w-3 rounded-full transition-transform ${
-            checked ? 'translate-x-3.5 bg-[#0a0a0b]' : 'translate-x-0.5 bg-white'
-          }`}
-        />
-      </span>
+      />
     </button>
   );
 }

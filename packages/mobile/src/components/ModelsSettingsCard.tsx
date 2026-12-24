@@ -12,6 +12,7 @@ import type {
 import { Check, ChevronDown, ChevronRight } from 'lucide-react';
 import { AGENT_META, AGENT_ORDER, AGENT_SUBSCRIPTION } from '../agents';
 import { TillrClient, type ConnectionConfig } from '../api/client';
+import { ChoiceList } from './ChoiceList';
 import { AgentIcon } from './AgentIcon';
 
 interface ModelsSettingsCardProps {
@@ -569,27 +570,17 @@ export function ModelsSettingsCard({
                   <span className="text-[11px] font-medium text-zinc-500 uppercase tracking-wide">
                     Default billing
                   </span>
-                  <div
-                    role="group"
-                    aria-label="Default billing"
-                    className="inline-flex shrink-0 items-center p-0.5 rounded-full bg-surface-card border border-white/[0.08] whitespace-nowrap"
-                  >
-                    {(['api-key', 'local'] as const).map((mode) => (
-                      <button
-                        key={mode}
-                        type="button"
-                        aria-pressed={nativeDraft?.billingMode === mode}
-                        disabled={nativeControlsDisabled}
-                        onClick={() => updateNativeDraft({ billingMode: mode })}
-                        className={`rounded-full px-2.5 py-1 text-[11px] font-medium whitespace-nowrap transition-colors disabled:opacity-50 ${
-                          nativeDraft?.billingMode === mode
-                            ? 'bg-accent/20 text-accent-soft ring-1 ring-accent/40'
-                            : 'text-zinc-400 hover:text-zinc-200'
-                        }`}
-                      >
-                        {mode === 'local' ? 'Local' : 'API key'}
-                      </button>
-                    ))}
+                  <div className="w-full">
+                    <ChoiceList
+                      label="Default billing"
+                      value={nativeDraft?.billingMode}
+                      disabled={nativeControlsDisabled}
+                      onSelect={(mode) => updateNativeDraft({ billingMode: mode })}
+                      options={[
+                        { value: 'api-key', label: 'API key' },
+                        { value: 'local', label: 'Local' },
+                      ]}
+                    />
                   </div>
                 </div>
 

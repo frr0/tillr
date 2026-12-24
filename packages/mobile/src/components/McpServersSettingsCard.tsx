@@ -608,10 +608,10 @@ export function McpServersSettingsCard({ config, onCountChange }: McpServersSett
             setFormError(null);
             setDraft(emptyDraft());
           }}
-          className="w-full inline-flex items-center justify-center gap-1.5 text-xs font-medium px-3 py-2 rounded-lg bg-white/[0.08] hover:bg-white/[0.12] text-zinc-100"
+          className="w-full flex items-center gap-2 rounded-xl bg-surface-card border border-white/[0.06] px-4 py-3 text-sm text-zinc-200 hover:bg-white/[0.04] text-left"
         >
           <Plus className="w-3.5 h-3.5" />
-          Add server
+          Add MCP server
         </button>
       )}
     </div>
