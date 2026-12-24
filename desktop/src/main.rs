@@ -8,6 +8,7 @@ mod daemon_launcher;
 mod delegation;
 mod extensions;
 mod icons;
+mod login_path;
 mod markdown;
 mod notify_claim;
 mod protocol;
@@ -51,6 +52,9 @@ fn maybe_detach_from_terminal(foreground: bool) -> Result<bool> {
 
 fn main() -> Result<()> {
     let args = CliArgs::parse().with_legacy_env();
+    if !args.foreground {
+        login_path::import_if_gui_launch();
+    }
     let settings = connection::ClientSettings::load();
     let source = connection::resolve_source(args.url.as_deref(), args.config.is_some(), &settings);
     let autostart = remote_access::AutostartParams {
