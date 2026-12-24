@@ -7,6 +7,7 @@ import type {
   ExtensionsCatalog,
   ManagedMcpConfig,
 } from '@tillr/shared';
+import { MANAGED_MCP_ENGINES } from '@tillr/shared';
 import { AGENT_META } from '../agents';
 import { TillrClient, type ConnectionConfig } from '../api/client';
 import { countServers, entriesForScope, type McpLocation } from '../mcpServers';
@@ -94,11 +95,14 @@ function ExtensionList({
   busy,
   onToggle,
   onEdit,
+  canEdit,
 }: {
   rows: Array<{ kind: ExtensionKind; item: ExtensionItem }>;
   busy: boolean;
   onToggle: (kind: ExtensionKind, item: ExtensionItem) => void;
   onEdit: (kind: ExtensionKind, item: ExtensionItem) => void;
+  /** Hides Edit on managed rows that cannot be resolved to a config entry yet. */
+  canEdit: (item: ExtensionItem) => boolean;
 }) {
   if (rows.length === 0) return null;
   return (
@@ -110,7 +114,7 @@ function ExtensionList({
           kind={kind}
           busy={busy}
           onToggle={onToggle}
-          onEdit={kind === 'mcp' && item.managed ? (it) => onEdit(kind, it) : undefined}
+          onEdit={kind === 'mcp' && item.managed && canEdit(item) ? (it) => onEdit(kind, it) : undefined}
         />
       ))}
     </ul>
@@ -273,11 +277,11 @@ export function ExtensionsSettingsCard({ config, onCountChange }: Props) {
   // Old daemons without the catalog endpoint: list the managed servers directly from their config.
   const fallbackLocations = new Map<ExtensionItem, McpLocation>();
   if (unsupported) {
-    for (const scope of ['common', ...EXTENSION_ENGINES] as const) {
+    for (const scope of ['common', ...MANAGED_MCP_ENGINES] as const) {
       for (const e of entriesForScope(mcpCfg, scope)) {
         fallbackLocations.set(
           {
-            id: e.id,
+            id: `${scope}:${e.id}`,
             name: e.id,
             enabled: true,
             managed: true,
@@ -334,6 +338,7 @@ export function ExtensionsSettingsCard({ config, onCountChange }: Props) {
             busy={busy}
             onToggle={toggle}
             onEdit={editRow}
+            canEdit={(item) => locate(item.id) !== null}
           />
           {empty && <p className="text-xs text-zinc-500">No extensions for this engine.</p>}
         </div>
@@ -343,6 +348,7 @@ export function ExtensionsSettingsCard({ config, onCountChange }: Props) {
           rows={[...fallbackLocations.keys()].map((item) => ({ kind: 'mcp' as const, item }))}
           busy={false}
           onToggle={toggle}
+          canEdit={() => true}
           onEdit={(_k, item) => {
             const target = fallbackLocations.get(item);
             if (target) setForm({ target });

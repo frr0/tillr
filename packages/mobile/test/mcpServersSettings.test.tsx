@@ -166,4 +166,53 @@ describe('managed MCP servers in the unified Extensions list', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent('must not contain');
     expect(screen.getByLabelText('ID')).toHaveValue('a__b');
   });
+
+  it('prefers the engine override over the common entry when editing a shared id', async () => {
+    stubFetch({
+      common: { dup: { type: 'stdio', command: 'common-cmd' } },
+      engines: { claude: { dup: { type: 'stdio', command: 'claude-cmd' } } },
+    });
+    render(<ExtensionsSettingsCard config={CONFIG} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit dup' }));
+    expect(screen.getByLabelText('Command')).toHaveValue('claude-cmd');
+    expect(screen.getByLabelText('Scope')).toHaveValue('claude');
+  });
+
+  it('switches directly from editing one server to another', async () => {
+    stubFetch(INITIAL);
+    render(<ExtensionsSettingsCard config={CONFIG} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit playwright' }));
+    expect(screen.getByLabelText('ID')).toHaveValue('playwright');
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Edit ctx' }));
+    expect(screen.getByLabelText('ID')).toHaveValue('ctx');
+    expect(screen.getByLabelText('URL')).toHaveValue('https://x.test/mcp');
+  });
+
+  it('lists managed servers from the config on old daemons (404 catalog), scope-qualified', async () => {
+    const puts: ManagedMcpConfig[] = [];
+    const cfg: ManagedMcpConfig = {
+      common: { dup: { type: 'stdio', command: 'a' } },
+      engines: { claude: { dup: { type: 'stdio', command: 'b' } } },
+    };
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        if (String(input).endsWith('/api/mcp/servers')) {
+          if (init?.method === 'PUT') puts.push(JSON.parse(String(init.body)));
+          return new Response(JSON.stringify(cfg), { status: 200 });
+        }
+        return new Response('{}', { status: 404 });
+      }),
+    );
+    const onCount = vi.fn();
+    render(<ExtensionsSettingsCard config={CONFIG} onCountChange={onCount} />);
+    await waitFor(() => expect(screen.getAllByRole('button', { name: 'Edit dup' })).toHaveLength(2));
+    expect(screen.getByTestId('ext-mcp-common:dup')).toBeInTheDocument();
+    expect(screen.getByTestId('ext-mcp-claude:dup')).toBeInTheDocument();
+    expect(onCount).toHaveBeenLastCalledWith(2);
+    fireEvent.click(screen.getAllByRole('button', { name: 'Edit dup' })[1]);
+    expect(screen.getByLabelText('Command')).toHaveValue('b');
+    expect(screen.getByLabelText('Scope')).toHaveValue('claude');
+  });
 });

@@ -250,7 +250,6 @@ export function McpServersSettingsCard({ config, cfg, target, onSaved, onClose }
     void persist(applyDelete(cfg, draft.original));
   };
 
-  const closeForm = onClose;
   const patch = (p: Partial<Draft>) => setDraft((d) => ({ ...d, ...p }));
   const editing = draft.original !== null;
 
@@ -266,6 +265,9 @@ export function McpServersSettingsCard({ config, cfg, target, onSaved, onClose }
       <h2 className="text-sm font-semibold text-[#f4f4f5]">
         {editing ? 'Edit server' : 'Add server'}
       </h2>
+      <p className="text-xs text-zinc-400">
+        tillr-managed servers are injected per session (replaces Claude Code&apos;s config; merges on other engines). On OpenCode and Codex, managed credentials are passed via the engine process environment and Codex merges keys over ~/.codex/config.toml.
+      </p>
 
       <div>
         <label htmlFor="mcp-id" className={LABEL}>
@@ -453,7 +455,7 @@ export function McpServersSettingsCard({ config, cfg, target, onSaved, onClose }
           <span />
         )}
         <span className="flex items-center gap-1.5">
-          <button type="button" onClick={closeForm} disabled={saving} className={GHOST_BTN}>
+          <button type="button" onClick={onClose} disabled={saving} className={GHOST_BTN}>
             Cancel
           </button>
           <button
