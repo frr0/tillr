@@ -1,4 +1,8 @@
 use crate::client::{DaemonClient, StreamSignal};
+/// Allowed range of the auto-handoff context threshold (percent).
+pub const HANDOFF_MIN_PCT: u32 = 10;
+pub const HANDOFF_MAX_PCT: u32 = 95;
+
 use crate::clipboard::{
     ClipboardContent, copy_to_clipboard, extract_last_code_block, read_clipboard,
     try_load_image_from_text,
@@ -1021,8 +1025,8 @@ pub struct TillrApp {
     pub handoff_config: Option<HandoffConfigInfo>,
     pub handoff_config_loading: bool,
     pub handoff_config_error: Option<String>,
-    /// Threshold slider value being edited (saved on release).
-    pub handoff_threshold_draft: u32,
+    /// Threshold text field being edited (saved with the Save button).
+    pub handoff_threshold_text: String,
     /// Last native config load error; cleared by the next attempt.
     pub native_config_error: Option<String>,
     /// Invalidates in-flight config GETs (a Save bumps it so older GETs cannot overwrite it).
@@ -1163,7 +1167,7 @@ impl TillrApp {
             handoff_config: None,
             handoff_config_loading: false,
             handoff_config_error: None,
-            handoff_threshold_draft: 75,
+            handoff_threshold_text: "75".to_string(),
             native_config_error: None,
             native_config_req_id: 0,
             native_billing_choice: None,
@@ -4164,7 +4168,11 @@ impl TillrApp {
     }
 
     fn apply_handoff_config(&mut self, cfg: HandoffConfigInfo) {
-        self.handoff_threshold_draft = cfg.threshold_pct.round().clamp(10.0, 95.0) as u32;
+        self.handoff_threshold_text =
+            (cfg.threshold_pct
+                .round()
+                .clamp(HANDOFF_MIN_PCT as f64, HANDOFF_MAX_PCT as f64) as u32)
+                .to_string();
         self.handoff_config = Some(cfg);
     }
 

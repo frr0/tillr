@@ -1142,18 +1142,12 @@ fn draw_sidebar(app: &mut TillrApp, ui: &mut Ui) {
                             ui,
                             "sidebar_show_older_btn",
                             format!("Show older ({hidden_count} more)"),
-                            false,
                         )
                     {
                         expand_history = true;
                     }
                     if automated_total > 0 {
-                        toggle_automated = sidebar_more_button(
-                            ui,
-                            "sidebar_automated_btn",
-                            automated_label.clone(),
-                            true,
-                        );
+                        toggle_automated = sidebar_group_header(ui, &automated_label);
                     }
                 }
                 let is_active = active_cid.as_deref() == Some(conv.id.as_str());
@@ -1304,18 +1298,12 @@ fn draw_sidebar(app: &mut TillrApp, ui: &mut Ui) {
                         ui,
                         "sidebar_show_older_btn",
                         format!("Show older ({hidden_count} more)"),
-                        false,
                     )
                 {
                     expand_history = true;
                 }
                 if automated_total > 0 {
-                    toggle_automated = sidebar_more_button(
-                        ui,
-                        "sidebar_automated_btn",
-                        automated_label.clone(),
-                        true,
-                    );
+                    toggle_automated = sidebar_group_header(ui, &automated_label);
                 }
             }
             if automated_hidden > 0
@@ -1323,7 +1311,6 @@ fn draw_sidebar(app: &mut TillrApp, ui: &mut Ui) {
                     ui,
                     "sidebar_automated_older_btn",
                     format!("Show older ({automated_hidden} more)"),
-                    false,
                 )
             {
                 expand_automated = true;
@@ -1344,14 +1331,39 @@ fn draw_sidebar(app: &mut TillrApp, ui: &mut Ui) {
     }
 }
 
-/// Full-width pill button used under the sidebar chat lists ("Show older", "Automated").
-/// Returns true when clicked. `left_aligned` is used by the group header.
-fn sidebar_more_button(
-    ui: &mut egui::Ui,
-    id_salt: &str,
-    label: String,
-    left_aligned: bool,
-) -> bool {
+/// Flat collapsible group header (separator line + muted text, no pill), like the APK drawer.
+/// Returns true when clicked.
+fn sidebar_group_header(ui: &mut egui::Ui, label: &str) -> bool {
+    ui.add_space(6.0);
+    let (line, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
+    ui.painter().rect_filled(line, 0.0, theme::BORDER);
+    ui.add_space(4.0);
+    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 28.0), Sense::click());
+    if resp.hovered() {
+        ui.painter().rect_filled(
+            rect,
+            CornerRadius::same(theme::RADIUS_MD),
+            theme::BG_ELEVATED,
+        );
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    ui.painter().text(
+        rect.left_center() + vec2(8.0, 0.0),
+        egui::Align2::LEFT_CENTER,
+        label,
+        egui::FontId::proportional(11.5),
+        if resp.hovered() {
+            theme::TEXT_PRIMARY
+        } else {
+            theme::TEXT_MUTED
+        },
+    );
+    resp.clicked()
+}
+
+/// Full-width pill button used under the sidebar chat lists ("Show older").
+/// Returns true when clicked.
+fn sidebar_more_button(ui: &mut egui::Ui, id_salt: &str, label: String) -> bool {
     ui.add_space(4.0);
     let more_id = ui.make_persistent_id(id_salt);
     let more_hovered = ui.rect_contains_pointer(
@@ -1375,13 +1387,9 @@ fn sidebar_more_button(
         .inner_margin(Margin::symmetric(14, 8))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            if left_aligned {
+            ui.vertical_centered(|ui| {
                 ui.label(text);
-            } else {
-                ui.vertical_centered(|ui| {
-                    ui.label(text);
-                });
-            }
+            });
         })
         .response
         .interact(Sense::click());
@@ -9491,6 +9499,16 @@ enum SelectorTone {
     Accent,
 }
 
+use crate::state::{HANDOFF_MAX_PCT, HANDOFF_MIN_PCT};
+
+/// Parses the threshold input; `None` unless it is an integer within the allowed range.
+fn parse_handoff_threshold(text: &str) -> Option<u32> {
+    text.trim()
+        .parse::<u32>()
+        .ok()
+        .filter(|v| (HANDOFF_MIN_PCT..=HANDOFF_MAX_PCT).contains(v))
+}
+
 /// "Auto handoff" settings: mode, context threshold and the read-only vault path.
 fn draw_handoff_settings_card(app: &mut TillrApp, ui: &mut Ui) {
     let mut set_mode: Option<crate::protocol::HandoffMode> = None;
@@ -9550,18 +9568,35 @@ fn draw_handoff_settings_card(app: &mut TillrApp, ui: &mut Ui) {
                 }
             });
             ui.add_space(8.0);
+            ui.label(
+                RichText::new("CONTEXT THRESHOLD (%)")
+                    .size(10.5)
+                    .strong()
+                    .color(theme::TEXT_MUTED),
+            );
             ui.horizontal(|ui| {
-                ui.label(
-                    RichText::new("Threshold")
-                        .size(11.5)
-                        .color(theme::TEXT_BODY),
+                let edit = ui.add_sized(
+                    [64.0, 24.0],
+                    egui::TextEdit::singleline(&mut app.handoff_threshold_text)
+                        .margin(Margin::symmetric(6, 4)),
                 );
-                let resp = ui
-                    .add(egui::Slider::new(&mut app.handoff_threshold_draft, 10..=95).suffix("%"));
-                if resp.drag_stopped() || (resp.changed() && !resp.dragged()) {
-                    save_threshold = Some(app.handoff_threshold_draft);
+                let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                let parsed = parse_handoff_threshold(&app.handoff_threshold_text);
+                let changed = parsed.is_some_and(|v| v as f64 != cfg.threshold_pct.round());
+                let save = ui.add_enabled(
+                    changed,
+                    egui::Button::new(RichText::new("Save").size(11.5))
+                        .corner_radius(CornerRadius::same(8)),
+                );
+                if changed && (save.clicked() || enter) {
+                    save_threshold = parsed;
                 }
             });
+            ui.label(
+                RichText::new(format!("Between {HANDOFF_MIN_PCT} and {HANDOFF_MAX_PCT}."))
+                    .size(10.5)
+                    .color(theme::TEXT_DIM),
+            );
             if !cfg.vault_path.is_empty() {
                 ui.add_space(6.0);
                 ui.label(
@@ -11446,37 +11481,24 @@ fn draw_settings_menu_card(ui: &mut Ui, section: SettingsSection) -> bool {
     resp.clicked()
 }
 
-/// Plain list of models: one row per model, name on the left and a TERRACOTTA
-/// check on the selected one.
+/// Models as plain wrapped text: names separated by " · ", no frames or backgrounds.
+/// The selected model is drawn in the primary text color; hovering shows the raw id.
 fn draw_model_list(ui: &mut Ui, models: &[ModelOption], selected: Option<&str>) {
-    for m in models {
-        let is_sel = selected == Some(m.value.as_str());
-        ui.horizontal(|ui| {
-            ui.set_width(ui.available_width());
-            let label_w = (ui.available_width() - 20.0).max(40.0);
-            ui.allocate_ui_with_layout(
-                vec2(label_w, 0.0),
-                Layout::left_to_right(Align::Center),
-                |ui| {
-                    ui.set_max_width(label_w);
-                    ui.add(
-                        egui::Label::new(RichText::new(&m.label).size(11.5).color(if is_sel {
-                            theme::TEXT_PRIMARY
-                        } else {
-                            theme::TEXT_BODY
-                        }))
-                        .truncate(),
-                    )
-                    .on_hover_text(&m.value);
-                },
-            );
-            if is_sel {
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    icons::draw_icon(ui, 13.0, theme::TERRACOTTA, icons::paint_check);
-                });
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 0.0;
+        for (i, m) in models.iter().enumerate() {
+            if i > 0 {
+                ui.label(RichText::new(" \u{b7} ").size(11.5).color(theme::TEXT_DIM));
             }
-        });
-    }
+            let color = if selected == Some(m.value.as_str()) {
+                theme::TEXT_PRIMARY
+            } else {
+                theme::TEXT_MUTED
+            };
+            ui.label(RichText::new(&m.label).size(11.5).color(color))
+                .on_hover_text(&m.value);
+        }
+    });
 }
 
 fn native_text_field(ui: &mut Ui, label: &str, value: &mut String, hint: &str, enabled: bool) {
@@ -12509,6 +12531,274 @@ fn finish_ext_action(app: &mut TillrApp, action: Option<ExtAction>) {
     }
 }
 
+fn format_dur(secs: u64) -> String {
+    let days = secs / 86400;
+    let hours = (secs % 86400) / 3600;
+    let mins = (secs % 3600) / 60;
+    if days > 0 {
+        format!("{days}d {hours}h")
+    } else if hours > 0 {
+        format!("{hours}h {mins}m")
+    } else {
+        format!("{mins}m")
+    }
+}
+
+fn format_eur(eur: f64) -> String {
+    if eur < 0.01 && eur > 0.0 {
+        format!("€{eur:.4}")
+    } else {
+        format!("€{eur:.2}")
+    }
+}
+
+fn format_kwh(kwh: f64) -> String {
+    if kwh < 0.1 && kwh > 0.0 {
+        format!("{kwh:.3} kWh")
+    } else {
+        format!("{kwh:.2} kWh")
+    }
+}
+
+fn temp_color(c: Option<f64>) -> Color32 {
+    match c {
+        None => theme::TEXT_DIM,
+        Some(v) if v >= 80.0 => theme::RED,
+        Some(v) if v >= 65.0 => theme::AMBER,
+        Some(_) => theme::EMERALD_SOFT,
+    }
+}
+
+/// "host · up 6h 0m" shown in the PC status header.
+fn host_uptime_label(host: &str, uptime_secs: u64) -> String {
+    format!("{host} · up {}", format_dur(uptime_secs))
+}
+
+/// Where the power estimate comes from: "APU 5.0 W + 6 W", "Battery" or "Base estimate".
+fn power_source_label(source: &str, apu_watts: Option<f64>, overhead_watts: f64) -> String {
+    match source {
+        "battery-discharge" => "Battery".to_string(),
+        "apu-ppt" => format!("APU {:.1} W + {overhead_watts} W", apu_watts.unwrap_or(0.0)),
+        _ => "Base estimate".to_string(),
+    }
+}
+
+/// "€0.07/day · €1.98/month" projection value.
+fn projection_label(day_eur: f64, month_eur: f64) -> String {
+    format!(
+        "{}/day · {}/month",
+        format_eur(day_eur),
+        format_eur(month_eur)
+    )
+}
+
+/// "0.11 kWh · 7h 59m" secondary text of the energy rows.
+fn energy_detail_label(kwh: f64, secs: u64) -> String {
+    format!("{} · {}", format_kwh(kwh), format_dur(secs))
+}
+
+/// "11.0 W" value of the power row.
+fn watts_label(watts: f64) -> String {
+    format!("{watts:.1} W")
+}
+
+/// "100% Full · AC connected" (battery) or "AC direct" (no battery).
+fn power_supply_label(b: &crate::protocol::BatteryMetrics) -> String {
+    if !b.present {
+        return "AC direct".to_string();
+    }
+    let cap = b
+        .capacity_percent
+        .map(|v| format!("{v:.0}%"))
+        .unwrap_or_else(|| "—".into());
+    let status = b.status.as_deref().unwrap_or("");
+    let ac = if b.ac_online.unwrap_or(false) {
+        "AC connected"
+    } else {
+        "On battery"
+    };
+    format!("{cap} {status} · {ac}").replace("  ", " ")
+}
+
+const SYS_LABEL_W: f32 = 72.0;
+const SYS_VALUE_W: f32 = 56.0;
+const SYS_BAR_W: f32 = 56.0;
+
+/// Left-aligned cell of fixed width inside a wrapped row.
+fn sys_cell(ui: &mut Ui, width: f32, text: RichText) {
+    ui.allocate_ui_with_layout(
+        vec2(width, 18.0),
+        Layout::left_to_right(Align::Center),
+        |ui| {
+            ui.add(egui::Label::new(text).truncate());
+        },
+    );
+}
+
+fn sys_label(ui: &mut Ui, text: &str) {
+    sys_cell(
+        ui,
+        SYS_LABEL_W,
+        RichText::new(text).size(11.0).color(theme::TEXT_MUTED),
+    );
+}
+
+fn sys_value(ui: &mut Ui, text: &str) {
+    sys_cell(
+        ui,
+        SYS_VALUE_W,
+        RichText::new(text)
+            .size(12.0)
+            .monospace()
+            .strong()
+            .color(theme::TEXT_PRIMARY),
+    );
+}
+
+fn sys_weak(ui: &mut Ui, text: &str) {
+    ui.label(
+        RichText::new(text)
+            .size(10.5)
+            .monospace()
+            .color(theme::TEXT_DIM),
+    );
+}
+
+/// Label, bold value, weak detail (wraps below when the sidebar is narrow).
+fn sys_row(ui: &mut Ui, label: &str, value: &str, detail: &str) {
+    ui.horizontal_wrapped(|ui| {
+        sys_label(ui, label);
+        sys_value(ui, value);
+        sys_weak(ui, detail);
+    });
+}
+
+/// CPU / RAM row: label, percentage, thin progress bar, weak detail.
+fn sys_bar_row(ui: &mut Ui, label: &str, pct: Option<f64>, detail: &str) {
+    ui.horizontal_wrapped(|ui| {
+        sys_label(ui, label);
+        sys_value(
+            ui,
+            &pct.map(|v| format!("{v:.0}%"))
+                .unwrap_or_else(|| "—".into()),
+        );
+        let (bar, _) = ui.allocate_exact_size(vec2(SYS_BAR_W, 5.0), Sense::hover());
+        ui.painter()
+            .rect_filled(bar, CornerRadius::same(3), theme::BG_ELEVATED);
+        let mut fill = bar;
+        fill.set_width(bar.width() * (pct.unwrap_or(0.0) as f32 / 100.0).clamp(0.0, 1.0));
+        ui.painter()
+            .rect_filled(fill, CornerRadius::same(3), theme::ACCENT);
+        sys_weak(ui, detail);
+    });
+}
+
+/// Flat key/value rows of the PC status card. Returns true when "Rate" was clicked.
+fn draw_system_status_rows(ui: &mut Ui, s: &crate::protocol::SystemMetricsResponse) -> bool {
+    let mut rate_clicked = false;
+    ui.spacing_mut().item_spacing.y = 5.0;
+    sys_row(
+        ui,
+        "Power",
+        &watts_label(s.power.current_watts),
+        &power_source_label(&s.power.source, s.power.apu_watts, s.power.overhead_watts),
+    );
+    sys_row(
+        ui,
+        "Today",
+        &format_eur(s.energy.today_cost_eur),
+        &energy_detail_label(s.energy.today_kwh, s.energy.today_seconds),
+    );
+    sys_row(
+        ui,
+        "This month",
+        &format_eur(s.energy.month_cost_eur),
+        &energy_detail_label(s.energy.month_kwh, s.energy.month_seconds),
+    );
+    ui.horizontal_wrapped(|ui| {
+        sys_label(ui, "Projection");
+        ui.label(
+            RichText::new(projection_label(
+                s.energy.projected_day_cost_eur,
+                s.energy.projected_month_cost_eur,
+            ))
+            .size(12.0)
+            .monospace()
+            .strong()
+            .color(theme::TEXT_PRIMARY),
+        );
+        sys_weak(ui, &format!("{} €/kWh ·", s.energy.price_per_kwh));
+        let rate = ui.add(
+            egui::Label::new(
+                RichText::new("Rate")
+                    .size(10.5)
+                    .monospace()
+                    .underline()
+                    .color(theme::ACCENT),
+            )
+            .sense(Sense::click()),
+        );
+        if rate.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        rate_clicked = rate.clicked();
+    });
+    let gib = 1024.0 * 1024.0 * 1024.0;
+    sys_bar_row(
+        ui,
+        "CPU",
+        s.cpu.usage_percent,
+        &format!("{} core · load {:.2}", s.cpu.cores, s.cpu.load_avg[0]),
+    );
+    sys_bar_row(
+        ui,
+        "RAM",
+        Some(s.memory.used_percent),
+        &format!(
+            "{:.1} / {:.1} GB",
+            s.memory.used_bytes as f64 / gib,
+            s.memory.total_bytes as f64 / gib
+        ),
+    );
+    let t = &s.temperatures;
+    let temps = [("CPU", t.cpu_c), ("GPU", t.gpu_c), ("SSD", t.nvme_c)];
+    if temps.iter().any(|(_, v)| v.is_some()) || s.fan_rpm.is_some() {
+        ui.horizontal_wrapped(|ui| {
+            sys_label(ui, "Temp");
+            let mut first = true;
+            for (name, v) in temps {
+                let Some(v) = v else { continue };
+                if !first {
+                    sys_weak(ui, "·");
+                }
+                first = false;
+                ui.label(
+                    RichText::new(format!("{name} {v:.0}°"))
+                        .size(11.0)
+                        .monospace()
+                        .color(temp_color(Some(v))),
+                );
+            }
+            if let Some(rpm) = s.fan_rpm {
+                if !first {
+                    sys_weak(ui, "·");
+                }
+                sys_weak(ui, &format!("fan {rpm} RPM"));
+            }
+        });
+    }
+    ui.horizontal_wrapped(|ui| {
+        sys_label(ui, "Power supply");
+        ui.label(
+            RichText::new(power_supply_label(&s.battery))
+                .size(11.0)
+                .monospace()
+                .color(theme::TEXT_BODY),
+        );
+    });
+    rate_clicked
+}
+
 fn draw_right_sidebar(app: &mut TillrApp, ui: &mut Ui) {
     let mut close = false;
     let mut do_refresh = false;
@@ -12521,41 +12811,6 @@ fn draw_right_sidebar(app: &mut TillrApp, ui: &mut Ui) {
     let mut open_next: Option<Modal> = None;
     let mut open_section: Option<SettingsSection> = None;
     let mut go_back = false;
-
-    let format_dur = |secs: u64| -> String {
-        let days = secs / 86400;
-        let hours = (secs % 86400) / 3600;
-        let mins = (secs % 3600) / 60;
-        if days > 0 {
-            format!("{days}d {hours}h")
-        } else if hours > 0 {
-            format!("{hours}h {mins}m")
-        } else {
-            format!("{mins}m")
-        }
-    };
-    let format_eur = |eur: f64| -> String {
-        if eur < 0.01 && eur > 0.0 {
-            format!("€{eur:.4}")
-        } else {
-            format!("€{eur:.2}")
-        }
-    };
-    let format_kwh = |kwh: f64| -> String {
-        if kwh < 0.1 && kwh > 0.0 {
-            format!("{kwh:.3} kWh")
-        } else {
-            format!("{kwh:.2} kWh")
-        }
-    };
-    let temp_color = |c: Option<f64>| -> Color32 {
-        match c {
-            None => theme::TEXT_DIM,
-            Some(v) if v >= 80.0 => theme::RED,
-            Some(v) if v >= 65.0 => theme::AMBER,
-            Some(_) => theme::EMERALD_SOFT,
-        }
-    };
 
     // Header (matching APK SetupScreen header)
     ui.horizontal(|ui| {
@@ -12679,32 +12934,19 @@ fn draw_right_sidebar(app: &mut TillrApp, ui: &mut Ui) {
                         .show(ui, |ui| {
                             ui.set_width(ui.available_width());
 
+                            let mut rate_clicked = false;
                             ui.horizontal(|ui| {
-                                ui.vertical(|ui| {
-                                    ui.label(
-                                        RichText::new("PC Status & Power")
-                                            .size(13.0)
-                                            .strong()
-                                            .color(theme::TEXT_PRIMARY),
-                                    );
-                                    if let Some(ref s) = app.system {
-                                        ui.label(
-                                            RichText::new(format!(
-                                                "{} · up {}",
-                                                s.hostname,
-                                                format_dur(s.uptime_seconds)
-                                            ))
-                                            .size(10.5)
-                                            .monospace()
-                                            .color(theme::TEXT_DIM),
-                                        );
-                                    }
-                                });
+                                ui.label(
+                                    RichText::new("PC Status & Power")
+                                        .size(13.0)
+                                        .strong()
+                                        .color(theme::TEXT_PRIMARY),
+                                );
                                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                     if icons::icon_button(
                                         ui,
                                         24.0,
-                                        theme::BG_ELEVATED,
+                                        Color32::TRANSPARENT,
                                         "Refresh PC status",
                                         icons::paint_refresh,
                                         theme::TEXT_MUTED,
@@ -12714,53 +12956,24 @@ fn draw_right_sidebar(app: &mut TillrApp, ui: &mut Ui) {
                                     {
                                         do_refresh = true;
                                     }
-
-                                    let show_tariff = app.right_sidebar.show_tariff;
-                                    let tariff_resp = egui::Frame::new()
-                                        .fill(if show_tariff {
-                                            theme::ACCENT_SOFT
-                                        } else {
-                                            theme::BG_ELEVATED
-                                        })
-                                        .stroke(Stroke::new(
-                                            1.0_f32,
-                                            if show_tariff {
-                                                theme::ACCENT
-                                            } else {
-                                                theme::BORDER_STRONG
-                                            },
-                                        ))
-                                        .corner_radius(CornerRadius::same(8))
-                                        .inner_margin(Margin::symmetric(8, 3))
-                                        .show(ui, |ui| {
-                                            ui.label(RichText::new("Rate").size(11.0).color(
-                                                if show_tariff {
-                                                    theme::TEXT_PRIMARY
-                                                } else {
-                                                    theme::TEXT_BODY
-                                                },
-                                            ));
-                                        })
-                                        .response
-                                        .interact(Sense::click());
-                                    if tariff_resp.hovered() {
-                                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                                    }
-                                    if tariff_resp.clicked() {
-                                        app.right_sidebar.show_tariff =
-                                            !app.right_sidebar.show_tariff;
-                                        app.right_sidebar.error = None;
-                                        if app.right_sidebar.show_tariff
-                                            && let Some(ref s) = app.system
-                                        {
-                                            app.right_sidebar.price_input =
-                                                format!("{}", s.energy.price_per_kwh);
-                                            app.right_sidebar.overhead_input =
-                                                format!("{}", s.power.overhead_watts);
-                                        }
+                                    if let Some(ref s) = app.system {
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(host_uptime_label(
+                                                    &s.hostname,
+                                                    s.uptime_seconds,
+                                                ))
+                                                .size(10.5)
+                                                .color(theme::TEXT_DIM),
+                                            )
+                                            .truncate(),
+                                        );
                                     }
                                 });
                             });
+                            ui.add_space(4.0);
+                            ui.separator();
+                            ui.add_space(4.0);
 
                             if let Some(ref err) = app.right_sidebar.error {
                                 ui.add_space(6.0);
@@ -12929,394 +13142,8 @@ fn draw_right_sidebar(app: &mut TillrApp, ui: &mut Ui) {
                                     });
                             }
 
-                            ui.add_space(10.0);
-
                             if let Some(ref s) = app.system {
-                                let src_label = match s.power.source.as_str() {
-                                    "battery-discharge" => "Battery".to_string(),
-                                    "apu-ppt" => format!(
-                                        "APU {:.1}W + {}W",
-                                        s.power.apu_watts.unwrap_or(0.0),
-                                        s.power.overhead_watts
-                                    ),
-                                    _ => "Base estimate".to_string(),
-                                };
-
-                                // Energy & Cost box
-                                egui::Frame::new()
-                                    .fill(theme::BG_BASE)
-                                    .stroke(Stroke::new(1.0_f32, theme::BORDER))
-                                    .corner_radius(CornerRadius::same(10))
-                                    .inner_margin(Margin::same(10))
-                                    .show(ui, |ui| {
-                                        ui.set_width(ui.available_width());
-                                        ui.horizontal(|ui| {
-                                            ui.label(
-                                                RichText::new("Estimated power")
-                                                    .size(11.5)
-                                                    .color(theme::TEXT_BODY),
-                                            );
-                                            ui.with_layout(
-                                                Layout::right_to_left(Align::Center),
-                                                |ui| {
-                                                    ui.label(
-                                                        RichText::new(format!("({src_label})"))
-                                                            .size(10.0)
-                                                            .monospace()
-                                                            .color(theme::TEXT_DIM),
-                                                    );
-                                                    ui.label(
-                                                        RichText::new(format!(
-                                                            "{:.1} W",
-                                                            s.power.current_watts
-                                                        ))
-                                                        .size(12.5)
-                                                        .monospace()
-                                                        .strong()
-                                                        .color(theme::TEXT_PRIMARY),
-                                                    );
-                                                },
-                                            );
-                                        });
-
-                                        ui.add_space(8.0);
-                                        let energy_cards = [
-                                            (
-                                                "Today",
-                                                s.energy.today_cost_eur,
-                                                s.energy.today_kwh,
-                                                s.energy.today_seconds,
-                                            ),
-                                            (
-                                                "This month",
-                                                s.energy.month_cost_eur,
-                                                s.energy.month_kwh,
-                                                s.energy.month_seconds,
-                                            ),
-                                        ];
-                                        ui.columns(2, |cols| {
-                                            for (idx, (title, cost, kwh, secs)) in
-                                                energy_cards.iter().enumerate()
-                                            {
-                                                egui::Frame::new()
-                                                    .fill(theme::BG_SURFACE)
-                                                    .stroke(Stroke::new(1.0_f32, theme::BORDER))
-                                                    .corner_radius(CornerRadius::same(8))
-                                                    .inner_margin(Margin::same(8))
-                                                    .show(&mut cols[idx], |ui| {
-                                                        ui.set_width(ui.available_width());
-                                                        ui.vertical_centered(|ui| {
-                                                            ui.label(
-                                                                RichText::new(*title)
-                                                                    .size(10.5)
-                                                                    .color(theme::TEXT_MUTED),
-                                                            );
-                                                            ui.label(
-                                                                RichText::new(format_eur(*cost))
-                                                                    .size(14.5)
-                                                                    .monospace()
-                                                                    .strong()
-                                                                    .color(theme::TEXT_PRIMARY),
-                                                            );
-                                                            ui.label(
-                                                                RichText::new(format!(
-                                                                    "{} · {}",
-                                                                    format_kwh(*kwh),
-                                                                    format_dur(*secs)
-                                                                ))
-                                                                .size(10.0)
-                                                                .monospace()
-                                                                .color(theme::TEXT_DIM),
-                                                            );
-                                                        });
-                                                    });
-                                            }
-                                        });
-
-                                        ui.add_space(6.0);
-                                        ui.vertical_centered(|ui| {
-                                            ui.label(
-                                                RichText::new(format!(
-                                                    "Projection 24/7: {}/day · {}/month ({} €/kWh)",
-                                                    format_eur(s.energy.projected_day_cost_eur),
-                                                    format_eur(s.energy.projected_month_cost_eur),
-                                                    s.energy.price_per_kwh
-                                                ))
-                                                .size(10.0)
-                                                .monospace()
-                                                .color(theme::TEXT_DIM),
-                                            );
-                                        });
-                                    });
-
-                                ui.add_space(8.0);
-
-                                // 2x2 Hardware Grid
-                                let ram_used =
-                                    s.memory.used_bytes as f64 / (1024.0 * 1024.0 * 1024.0);
-                                let ram_tot =
-                                    s.memory.total_bytes as f64 / (1024.0 * 1024.0 * 1024.0);
-
-                                // Row 1: CPU & RAM
-                                ui.columns(2, |cols| {
-                                    // CPU card
-                                    egui::Frame::new()
-                                        .fill(theme::BG_BASE)
-                                        .stroke(Stroke::new(1.0_f32, theme::BORDER))
-                                        .corner_radius(CornerRadius::same(10))
-                                        .inner_margin(Margin::same(9))
-                                        .show(&mut cols[0], |ui| {
-                                            ui.set_width(ui.available_width());
-                                            let pct = s.cpu.usage_percent.unwrap_or(0.0);
-                                            ui.horizontal(|ui| {
-                                                ui.label(
-                                                    RichText::new("CPU")
-                                                        .size(11.0)
-                                                        .color(theme::TEXT_MUTED),
-                                                );
-                                                ui.with_layout(
-                                                    Layout::right_to_left(Align::Center),
-                                                    |ui| {
-                                                        let lbl = s
-                                                            .cpu
-                                                            .usage_percent
-                                                            .map(|v| format!("{v:.0}%"))
-                                                            .unwrap_or_else(|| "—".into());
-                                                        ui.label(
-                                                            RichText::new(lbl)
-                                                                .size(11.0)
-                                                                .monospace()
-                                                                .strong()
-                                                                .color(theme::TEXT_PRIMARY),
-                                                        );
-                                                    },
-                                                );
-                                            });
-                                            ui.add_space(4.0);
-                                            let (bar, _) = ui.allocate_exact_size(
-                                                vec2(ui.available_width(), 5.0),
-                                                Sense::hover(),
-                                            );
-                                            ui.painter().rect_filled(
-                                                bar,
-                                                CornerRadius::same(3),
-                                                theme::BG_ELEVATED,
-                                            );
-                                            let mut fill_bar = bar;
-                                            fill_bar.set_width(
-                                                bar.width() * (pct as f32 / 100.0).clamp(0.0, 1.0),
-                                            );
-                                            ui.painter().rect_filled(
-                                                fill_bar,
-                                                CornerRadius::same(3),
-                                                theme::ACCENT,
-                                            );
-                                            ui.add_space(4.0);
-                                            ui.vertical_centered(|ui| {
-                                                ui.label(
-                                                    RichText::new(format!(
-                                                        "{} core · load {:.2}",
-                                                        s.cpu.cores, s.cpu.load_avg[0]
-                                                    ))
-                                                    .size(10.0)
-                                                    .monospace()
-                                                    .color(theme::TEXT_DIM),
-                                                );
-                                            });
-                                        });
-
-                                    // RAM card
-                                    egui::Frame::new()
-                                        .fill(theme::BG_BASE)
-                                        .stroke(Stroke::new(1.0_f32, theme::BORDER))
-                                        .corner_radius(CornerRadius::same(10))
-                                        .inner_margin(Margin::same(9))
-                                        .show(&mut cols[1], |ui| {
-                                            ui.set_width(ui.available_width());
-                                            ui.horizontal(|ui| {
-                                                ui.label(
-                                                    RichText::new("RAM")
-                                                        .size(11.0)
-                                                        .color(theme::TEXT_MUTED),
-                                                );
-                                                ui.with_layout(
-                                                    Layout::right_to_left(Align::Center),
-                                                    |ui| {
-                                                        ui.label(
-                                                            RichText::new(format!(
-                                                                "{:.0}%",
-                                                                s.memory.used_percent
-                                                            ))
-                                                            .size(11.0)
-                                                            .monospace()
-                                                            .strong()
-                                                            .color(theme::TEXT_PRIMARY),
-                                                        );
-                                                    },
-                                                );
-                                            });
-                                            ui.add_space(4.0);
-                                            let (bar, _) = ui.allocate_exact_size(
-                                                vec2(ui.available_width(), 5.0),
-                                                Sense::hover(),
-                                            );
-                                            ui.painter().rect_filled(
-                                                bar,
-                                                CornerRadius::same(3),
-                                                theme::BG_ELEVATED,
-                                            );
-                                            let mut fill_bar = bar;
-                                            fill_bar.set_width(
-                                                bar.width()
-                                                    * (s.memory.used_percent as f32 / 100.0)
-                                                        .clamp(0.0, 1.0),
-                                            );
-                                            ui.painter().rect_filled(
-                                                fill_bar,
-                                                CornerRadius::same(3),
-                                                theme::ACCENT,
-                                            );
-                                            ui.add_space(4.0);
-                                            ui.vertical_centered(|ui| {
-                                                ui.label(
-                                                    RichText::new(format!(
-                                                        "{ram_used:.1} / {ram_tot:.1} GB"
-                                                    ))
-                                                    .size(10.0)
-                                                    .monospace()
-                                                    .color(theme::TEXT_DIM),
-                                                );
-                                            });
-                                        });
-                                });
-
-                                ui.add_space(8.0);
-
-                                // Row 2: Temperature & Power supply
-                                ui.columns(2, |cols| {
-                                    // Temperature card
-                                    egui::Frame::new()
-                                        .fill(theme::BG_BASE)
-                                        .stroke(Stroke::new(1.0_f32, theme::BORDER))
-                                        .corner_radius(CornerRadius::same(10))
-                                        .inner_margin(Margin::same(9))
-                                        .show(&mut cols[0], |ui| {
-                                            ui.set_width(ui.available_width());
-                                            ui.vertical_centered(|ui| {
-                                                ui.label(
-                                                    RichText::new("Temperature")
-                                                        .size(11.0)
-                                                        .color(theme::TEXT_MUTED),
-                                                );
-                                                ui.add_space(2.0);
-                                                ui.horizontal_wrapped(|ui| {
-                                                    ui.spacing_mut().item_spacing.x = 5.0;
-                                                    let cpu_lbl = s
-                                                        .temperatures
-                                                        .cpu_c
-                                                        .map(|v| format!("CPU {v:.0}°"))
-                                                        .unwrap_or_else(|| "CPU —".into());
-                                                    let gpu_lbl = s
-                                                        .temperatures
-                                                        .gpu_c
-                                                        .map(|v| format!("GPU {v:.0}°"))
-                                                        .unwrap_or_else(|| "GPU —".into());
-                                                    let ssd_lbl = s
-                                                        .temperatures
-                                                        .nvme_c
-                                                        .map(|v| format!("SSD {v:.0}°"))
-                                                        .unwrap_or_else(|| "SSD —".into());
-                                                    ui.label(
-                                                        RichText::new(cpu_lbl)
-                                                            .size(10.5)
-                                                            .monospace()
-                                                            .color(temp_color(
-                                                                s.temperatures.cpu_c,
-                                                            )),
-                                                    );
-                                                    ui.label(
-                                                        RichText::new(gpu_lbl)
-                                                            .size(10.5)
-                                                            .monospace()
-                                                            .color(temp_color(
-                                                                s.temperatures.gpu_c,
-                                                            )),
-                                                    );
-                                                    ui.label(
-                                                        RichText::new(ssd_lbl)
-                                                            .size(10.5)
-                                                            .monospace()
-                                                            .color(temp_color(
-                                                                s.temperatures.nvme_c,
-                                                            )),
-                                                    );
-                                                });
-                                                if let Some(rpm) = s.fan_rpm {
-                                                    ui.label(
-                                                        RichText::new(format!("{rpm} RPM"))
-                                                            .size(10.0)
-                                                            .monospace()
-                                                            .color(theme::TEXT_DIM),
-                                                    );
-                                                }
-                                            });
-                                        });
-
-                                    // Power supply card
-                                    egui::Frame::new()
-                                        .fill(theme::BG_BASE)
-                                        .stroke(Stroke::new(1.0_f32, theme::BORDER))
-                                        .corner_radius(CornerRadius::same(10))
-                                        .inner_margin(Margin::same(9))
-                                        .show(&mut cols[1], |ui| {
-                                            ui.set_width(ui.available_width());
-                                            ui.vertical_centered(|ui| {
-                                                ui.label(
-                                                    RichText::new("Power supply")
-                                                        .size(11.0)
-                                                        .color(theme::TEXT_MUTED),
-                                                );
-                                                ui.add_space(2.0);
-                                                if s.battery.present {
-                                                    let cap = s
-                                                        .battery
-                                                        .capacity_percent
-                                                        .map(|v| format!("{v:.0}%"))
-                                                        .unwrap_or_else(|| "—".into());
-                                                    let status_str =
-                                                        s.battery.status.as_deref().unwrap_or("");
-                                                    ui.label(
-                                                        RichText::new(format!(
-                                                            "{cap} {status_str}"
-                                                        ))
-                                                        .size(11.0)
-                                                        .monospace()
-                                                        .strong()
-                                                        .color(theme::TEXT_PRIMARY),
-                                                    );
-                                                    let ac = if s.battery.ac_online.unwrap_or(false)
-                                                    {
-                                                        "AC connected"
-                                                    } else {
-                                                        "On battery"
-                                                    };
-                                                    ui.label(
-                                                        RichText::new(ac)
-                                                            .size(10.0)
-                                                            .monospace()
-                                                            .color(theme::TEXT_DIM),
-                                                    );
-                                                } else {
-                                                    ui.label(
-                                                        RichText::new("AC direct")
-                                                            .size(11.0)
-                                                            .monospace()
-                                                            .color(theme::TEXT_BODY),
-                                                    );
-                                                }
-                                            });
-                                        });
-                                });
+                                rate_clicked = draw_system_status_rows(ui, s);
                             } else {
                                 ui.label(
                                     RichText::new("Reading PC sensors...")
@@ -13324,6 +13151,18 @@ fn draw_right_sidebar(app: &mut TillrApp, ui: &mut Ui) {
                                         .monospace()
                                         .color(theme::TEXT_DIM),
                                 );
+                            }
+                            if rate_clicked {
+                                app.right_sidebar.show_tariff = !app.right_sidebar.show_tariff;
+                                app.right_sidebar.error = None;
+                                if app.right_sidebar.show_tariff
+                                    && let Some(ref s) = app.system
+                                {
+                                    app.right_sidebar.price_input =
+                                        format!("{}", s.energy.price_per_kwh);
+                                    app.right_sidebar.overhead_input =
+                                        format!("{}", s.power.overhead_watts);
+                                }
                             }
                         });
                 }
@@ -13688,6 +13527,95 @@ fn draw_right_sidebar(app: &mut TillrApp, ui: &mut Ui) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn system_rows_fit_narrow_sidebar() {
+        let s: crate::protocol::SystemMetricsResponse = serde_json::from_value(serde_json::json!({
+            "timestamp": "t", "hostname": "cachyos-Thinkpad", "uptimeSeconds": 21600,
+            "cpu": {"usagePercent": 3.0, "cores": 12, "loadAvg": [1.48, 1.0, 1.0]},
+            "memory": {"usedBytes": 4187593114u64, "totalBytes": 15461882265u64, "usedPercent": 27.0},
+            "temperatures": {"cpuC": 44.0, "gpuC": 42.0, "nvmeC": 29.0},
+            "fanRpm": 3571,
+            "battery": {"present": true, "acOnline": true, "status": "Full", "capacityPercent": 100.0, "powerWatts": null},
+            "power": {"currentWatts": 11.0, "apuWatts": 5.0, "overheadWatts": 6.0, "source": "apu-ppt"},
+            "energy": {"pricePerKwh": 0.25, "todayKey": "d", "todayKwh": 0.11, "todayCostEur": 0.03,
+                "todaySeconds": 28740, "monthKey": "m", "monthKwh": 1.75, "monthCostEur": 0.44,
+                "monthSeconds": 518400, "projectedDayCostEur": 0.07, "projectedMonthCostEur": 1.98}
+        }))
+        .unwrap();
+        let ctx = egui::Context::default();
+        let viewport = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(600.0, 600.0));
+        let mut right = 0.0_f32;
+        let mut limit = 0.0_f32;
+        for _ in 0..3 {
+            let input = egui::RawInput {
+                screen_rect: Some(viewport),
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    ui.allocate_ui(egui::vec2(258.0, 600.0), |ui| {
+                        limit = ui.max_rect().right();
+                        super::draw_system_status_rows(ui, &s);
+                        right = ui.min_rect().right();
+                    });
+                });
+            });
+        }
+        assert!(right <= limit + 0.5, "rows overflow: {right} > {limit}");
+    }
+
+    #[test]
+    fn system_labels_format_as_designed() {
+        use super::*;
+        assert_eq!(host_uptime_label("box", 6 * 3600), "box · up 6h 0m");
+        assert_eq!(watts_label(11.0), "11.0 W");
+        assert_eq!(
+            power_source_label("apu-ppt", Some(5.0), 6.0),
+            "APU 5.0 W + 6 W"
+        );
+        assert_eq!(
+            power_source_label("battery-discharge", None, 6.0),
+            "Battery"
+        );
+        assert_eq!(power_source_label("x", None, 6.0), "Base estimate");
+        assert_eq!(projection_label(0.07, 1.98), "€0.07/day · €1.98/month");
+        assert_eq!(
+            energy_detail_label(0.11, 7 * 3600 + 59 * 60),
+            "0.11 kWh · 7h 59m"
+        );
+        assert_eq!(format_dur(6 * 86400), "6d 0h");
+    }
+
+    #[test]
+    fn power_supply_label_cases() {
+        use super::*;
+        let mut b = crate::protocol::BatteryMetrics {
+            present: true,
+            ac_online: Some(true),
+            status: Some("Full".into()),
+            capacity_percent: Some(100.0),
+            power_watts: None,
+        };
+        assert_eq!(power_supply_label(&b), "100% Full · AC connected");
+        b.ac_online = Some(false);
+        b.status = None;
+        assert_eq!(power_supply_label(&b), "100% · On battery");
+        b.present = false;
+        assert_eq!(power_supply_label(&b), "AC direct");
+    }
+
+    #[test]
+    fn handoff_threshold_parsing() {
+        use super::parse_handoff_threshold as p;
+        assert_eq!(p(" 75 "), Some(75));
+        assert_eq!(p("10"), Some(10));
+        assert_eq!(p("95"), Some(95));
+        assert_eq!(p("9"), None);
+        assert_eq!(p("96"), None);
+        assert_eq!(p("7.5"), None);
+        assert_eq!(p(""), None);
+    }
+
     #[tokio::test]
     async fn composer_normal_v_enters_chat_at_latest_response() {
         let cfg = crate::config::AppConfig {
