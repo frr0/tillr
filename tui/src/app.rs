@@ -3079,7 +3079,7 @@ impl App {
                         .mcp_config
                         .as_ref()
                         .and_then(|c| extensions::get_server(c, scope, name))
-                        .map(|srv| extensions::format_server_line(name, &srv));
+                        .map(|srv| extensions::format_target(&srv));
                     if let Some(line) = line {
                         self.open_mcp_input(scope, Some(name.to_string()), line, back);
                     }
@@ -3368,20 +3368,16 @@ impl App {
                 }
                 Ok(InputSubmit::Mcp {
                     scope,
-                    old,
+                    edit,
                     name,
                     server,
                 }) => {
                     match self.mcp_config.as_ref() {
                         Some(cfg) => {
-                            let next = extensions::upsert_server(
-                                cfg,
-                                &scope,
-                                old.as_deref(),
-                                &name,
-                                server,
-                            );
-                            m.req_id = self.submit_mcp_config(next);
+                            match extensions::upsert_server(cfg, &scope, edit, &name, server) {
+                                Ok(next) => m.req_id = self.submit_mcp_config(next),
+                                Err(e) => m.error = Some(e),
+                            }
                         }
                         None => m.error = Some("MCP servers not loaded yet".to_string()),
                     }
@@ -3914,10 +3910,11 @@ impl App {
                     self.refresh_settings_popup();
                 }
                 Ok(_) => {}
-                Err(err) => {
+                Err(err) if agent == self.ext_agent => {
                     self.status_banner = format!("Extensions error: {err}");
                     self.refresh_settings_popup();
                 }
+                Err(_) => {}
             },
             AppAction::McpConfigLoaded(Ok(c)) => {
                 self.mcp_config = Some(c);
@@ -9362,7 +9359,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn mcp_input_submit_updates_config_and_remove_needs_config() {
+    async fn mcp_input_submit_sends_update_and_keeps_modal_until_answered() {
         let mut app = mk_app();
         app.mcp_config = Some(ManagedMcpConfig::default());
         app.modal = Some(Modal::Input(InputModal::new(
@@ -11353,5 +11350,60 @@ mod tests {
         assert!(!app.activity_panel_open);
         assert_eq!(app.activity_selected, 0);
         assert!(app.activity_expanded_ids.is_empty());
+    }
+
+    #[tokio::test]
+    async fn mcp_add_duplicate_is_rejected_and_edit_never_renames() {
+        let mut app = mk_app();
+        let (_, srv) = extensions::parse_server_line("gh npx x").unwrap();
+        app.mcp_config = Some(ManagedMcpConfig {
+            common: Some([("gh".to_string(), srv)].into()),
+            engines: None,
+        });
+        let modal = |edit: Option<&str>, buf: &str| {
+            Modal::Input(InputModal::new(
+                InputKind::McpServer {
+                    scope: "common".into(),
+                    edit: edit.map(str::to_string),
+                },
+                buf,
+                (vec![0], 0),
+            ))
+        };
+        app.modal = Some(modal(None, "gh npx y"));
+        let Some(Modal::Input(m)) = app.modal.take() else {
+            panic!()
+        };
+        app.handle_input_key(m, key(KeyCode::Enter));
+        let Some(Modal::Input(m)) = &app.modal else {
+            panic!()
+        };
+        assert!(m.error.as_deref().unwrap().contains("already exists"));
+        assert!(app.settings_pending.is_none());
+        // Editing validates the target only; the name comes from the entry.
+        let m = InputModal::new(
+            InputKind::McpServer {
+                scope: "common".into(),
+                edit: Some("gh".into()),
+            },
+            "npx z",
+            (vec![0], 0),
+        );
+        assert!(matches!(
+            m.validate(),
+            Ok(InputSubmit::Mcp { name, edit: true, .. }) if name == "gh"
+        ));
+    }
+
+    #[tokio::test]
+    async fn catalog_error_for_another_engine_is_ignored() {
+        let mut app = mk_app();
+        app.ext_agent = AgentType::Claude;
+        let before = app.status_banner.clone();
+        app.handle_action(AppAction::ExtCatalogLoaded {
+            agent: AgentType::Agy,
+            result: Err("boom".into()),
+        });
+        assert_eq!(app.status_banner, before);
     }
 }

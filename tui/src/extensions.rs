@@ -76,18 +76,21 @@ pub fn remove_server(cfg: &ManagedMcpConfig, scope: &str, name: &str) -> Managed
     next
 }
 
-/// Adds or replaces `name` in `scope`. When editing (`old` set) the previous entry is removed and
-/// its env / headers / auto-allow carry over, so redacted secrets are never retyped.
+/// Adds `name` to `scope`, or edits it in place (`edit`: the name never changes, because the daemon
+/// resolves redacted placeholders by server id). Env / headers / auto-allow carry over on edit.
 pub fn upsert_server(
     cfg: &ManagedMcpConfig,
     scope: &str,
-    old: Option<&str>,
+    edit: bool,
     name: &str,
     mut server: ManagedMcpServer,
-) -> ManagedMcpConfig {
+) -> Result<ManagedMcpConfig, String> {
     let mut next = cfg.clone();
     let servers = scope_servers(&mut next, scope);
-    if let Some(prev) = old.and_then(|o| servers.remove(o)) {
+    if !edit && servers.contains_key(name) {
+        return Err(format!("{name} already exists in {scope}"));
+    }
+    if let Some(prev) = edit.then(|| servers.get(name)).flatten().cloned() {
         if prev.kind == server.kind {
             server.env = prev.env;
             server.headers = prev.headers;
@@ -96,7 +99,7 @@ pub fn upsert_server(
     }
     servers.insert(name.to_string(), server);
     prune(&mut next);
-    next
+    Ok(next)
 }
 
 fn valid_name(name: &str) -> bool {
@@ -105,52 +108,101 @@ fn valid_name(name: &str) -> bool {
         && name
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+        && !name.contains("__")
         && !matches!(name, "tillr" | "helm")
+}
+
+/// Splits on whitespace; `'...'` and `"..."` group words (no escapes).
+fn split_words(line: &str) -> Result<Vec<String>, String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut quote: Option<char> = None;
+    let mut started = false;
+    for c in line.chars() {
+        match (quote, c) {
+            (Some(q), c) if c == q => quote = None,
+            (Some(_), c) => cur.push(c),
+            (None, '\'' | '"') => {
+                quote = Some(c);
+                started = true;
+            }
+            (None, c) if c.is_whitespace() => {
+                if started {
+                    out.push(std::mem::take(&mut cur));
+                    started = false;
+                }
+            }
+            (None, c) => {
+                cur.push(c);
+                started = true;
+            }
+        }
+    }
+    if quote.is_some() {
+        return Err("Unclosed quote".to_string());
+    }
+    if started {
+        out.push(cur);
+    }
+    Ok(out)
+}
+
+fn quote_word(w: &str) -> String {
+    if !w.is_empty() && !w.contains(|c: char| c.is_whitespace() || c == '\'' || c == '"') {
+        w.to_string()
+    } else if !w.contains('"') {
+        format!("\"{w}\"")
+    } else {
+        format!("'{w}'")
+    }
+}
+
+/// Parses `command [args...]` (quotes group words) or `https://url`.
+pub fn parse_target(line: &str) -> Result<ManagedMcpServer, String> {
+    let mut words = split_words(line)?.into_iter();
+    let first = words.next().ok_or("Enter a command or a URL")?;
+    if first.starts_with("http://") || first.starts_with("https://") {
+        if words.next().is_some() {
+            return Err("A URL server takes no extra arguments".to_string());
+        }
+        return Ok(ManagedMcpServer {
+            kind: "http".into(),
+            url: Some(first),
+            ..Default::default()
+        });
+    }
+    let args: Vec<String> = words.collect();
+    Ok(ManagedMcpServer {
+        kind: "stdio".into(),
+        command: Some(first),
+        args: (!args.is_empty()).then_some(args),
+        ..Default::default()
+    })
 }
 
 /// Parses `name command [args...]` or `name https://url`.
 pub fn parse_server_line(line: &str) -> Result<(String, ManagedMcpServer), String> {
-    let mut parts = line.split_whitespace();
-    let name = parts
-        .next()
-        .ok_or("Enter: name command [args] | name url")?;
+    let line = line.trim_start();
+    let (name, rest) = line.split_once(char::is_whitespace).unwrap_or((line, ""));
     if !valid_name(name) {
-        return Err("Name: letters, digits, _ and - (not tillr/helm)".to_string());
+        return Err("Name: letters, digits, _ and - (no __, not tillr/helm)".to_string());
     }
-    let first = parts
-        .next()
-        .ok_or("Add a command or a URL after the name")?;
-    let server = if first.starts_with("http://") || first.starts_with("https://") {
-        if parts.next().is_some() {
-            return Err("A URL server takes no extra arguments".to_string());
-        }
-        ManagedMcpServer {
-            kind: "http".into(),
-            url: Some(first.to_string()),
-            ..Default::default()
-        }
-    } else {
-        let args: Vec<String> = parts.map(str::to_string).collect();
-        ManagedMcpServer {
-            kind: "stdio".into(),
-            command: Some(first.to_string()),
-            args: (!args.is_empty()).then_some(args),
-            ..Default::default()
-        }
-    };
-    Ok((name.to_string(), server))
+    if rest.trim().is_empty() {
+        return Err("Add a command or a URL after the name".to_string());
+    }
+    Ok((name.to_string(), parse_target(rest)?))
 }
 
-/// Inverse of `parse_server_line`, used to prefill the edit modal.
-pub fn format_server_line(name: &str, s: &ManagedMcpServer) -> String {
-    let target = match s.kind.as_str() {
+/// Inverse of `parse_target`, used to prefill the edit modal.
+pub fn format_target(s: &ManagedMcpServer) -> String {
+    match s.kind.as_str() {
         "http" => s.url.clone().unwrap_or_default(),
         _ => std::iter::once(s.command.clone().unwrap_or_default())
             .chain(s.args.iter().flatten().cloned())
+            .map(|w| quote_word(&w))
             .collect::<Vec<_>>()
             .join(" "),
-    };
-    format!("{name} {target}")
+    }
 }
 
 fn type_label(kind: &str) -> &'static str {
@@ -396,27 +448,41 @@ mod tests {
         let (n, s) = parse_server_line("fs  npx -y server /tmp").unwrap();
         assert_eq!((n.as_str(), s.kind.as_str()), ("fs", "stdio"));
         assert_eq!(s.args.as_deref().unwrap(), ["-y", "server", "/tmp"]);
-        assert_eq!(format_server_line(&n, &s), "fs npx -y server /tmp");
+        assert_eq!(format_target(&s), "npx -y server /tmp");
         let (_, h) = parse_server_line("web https://x.dev/mcp").unwrap();
         assert_eq!(h.url.as_deref(), Some("https://x.dev/mcp"));
         assert!(parse_server_line("web").is_err());
         assert!(parse_server_line("bad!name cmd").is_err());
         assert!(parse_server_line("tillr cmd").is_err());
+        assert!(parse_server_line("a__b cmd").is_err());
         assert!(parse_server_line("w https://x extra").is_err());
     }
 
     #[test]
-    fn upsert_keeps_secrets_and_remove_prunes() {
+    fn quoted_args_roundtrip_through_edit_prefill() {
+        let (_, s) = parse_server_line(r#"fs node "my server.js" --root '/a b' "" x"#).unwrap();
+        assert_eq!(s.command.as_deref(), Some("node"));
+        assert_eq!(
+            s.args.as_deref().unwrap(),
+            ["my server.js", "--root", "/a b", "", "x"]
+        );
+        assert_eq!(parse_target(&format_target(&s)).unwrap(), s);
+        assert!(parse_target("node 'oops").is_err());
+    }
+
+    #[test]
+    fn edit_keeps_name_and_secrets_and_add_rejects_duplicates() {
         let mut c = cfg();
         c.common.as_mut().unwrap().get_mut("gh").unwrap().env =
             Some(BTreeMap::from([("T".into(), "********".into())]));
-        let (_, s) = parse_server_line("gh2 npx other").unwrap();
-        let n = upsert_server(&c, COMMON, Some("gh"), "gh2", s);
+        let s = parse_target("npx other").unwrap();
+        let n = upsert_server(&c, COMMON, true, "gh", s.clone()).unwrap();
         let common = n.common.unwrap();
-        assert!(!common.contains_key("gh"));
-        assert_eq!(common["gh2"].env.as_ref().unwrap()["T"], "********");
-        let (_, s) = parse_server_line("e https://u").unwrap();
-        let n = upsert_server(&ManagedMcpConfig::default(), "claude", None, "e", s);
+        assert_eq!(common.keys().collect::<Vec<_>>(), ["gh"]);
+        assert_eq!(common["gh"].env.as_ref().unwrap()["T"], "********");
+        assert!(upsert_server(&c, COMMON, false, "gh", s).is_err());
+        let e = parse_target("https://u").unwrap();
+        let n = upsert_server(&ManagedMcpConfig::default(), "claude", false, "e", e).unwrap();
         assert_eq!(
             find_scope(&n, AgentType::Claude, "e").as_deref(),
             Some("claude")

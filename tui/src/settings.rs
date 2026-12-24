@@ -314,7 +314,7 @@ pub enum InputSubmit {
     Pairing(String),
     Mcp {
         scope: String,
-        old: Option<String>,
+        edit: bool,
         name: String,
         server: crate::protocol::ManagedMcpServer,
     },
@@ -377,7 +377,11 @@ impl InputModal {
                 } else {
                     "Add MCP server"
                 },
-                format!("name command [args...] | name https://url  ({scope})"),
+                if edit.is_some() {
+                    format!("command [args...] | https://url  ({scope})")
+                } else {
+                    format!("name command [args...] | name https://url  ({scope})")
+                },
                 false,
             ),
             InputKind::HandoffThreshold => (
@@ -439,10 +443,14 @@ impl InputModal {
         };
         match &self.kind {
             InputKind::McpServer { scope, edit } => {
-                let (name, server) = crate::extensions::parse_server_line(&self.buf)?;
+                // Editing never renames: the daemon keys redacted secrets by server id.
+                let (name, server) = match edit {
+                    Some(name) => (name.clone(), crate::extensions::parse_target(&self.buf)?),
+                    None => crate::extensions::parse_server_line(&self.buf)?,
+                };
                 Ok(InputSubmit::Mcp {
                     scope: scope.clone(),
-                    old: edit.clone(),
+                    edit: edit.is_some(),
                     name,
                     server,
                 })
