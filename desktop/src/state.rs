@@ -4150,7 +4150,7 @@ impl TillrApp {
     }
 
     fn fetch_handoff_config_impl(&mut self, clear_error: bool) {
-        if self.handoff_config_loading {
+        if self.handoff_config_loading || self.handoff_config_saving {
             return;
         }
         self.handoff_config_loading = true;
@@ -4626,6 +4626,8 @@ impl TillrApp {
             AppAction::HandoffConfigLoaded(req_id, result) => {
                 if req_id == self.handoff_config_req_id {
                     self.handoff_config_loading = false;
+                    self.handoff_config_saving = false;
+                    self.handoff_config_prev = None;
                     match result {
                         Ok(cfg) => self.apply_handoff_config(cfg),
                         Err(err) => self.handoff_config_error = Some(err),
@@ -9851,6 +9853,95 @@ mod tests {
         assert!(!app.handoff_config_saving);
         assert!(app.handoff_config_prev.is_none());
         assert!(app.handoff_config_error.is_none());
+    }
+
+    #[tokio::test]
+    async fn fetch_handoff_config_skips_while_saving() {
+        use crate::protocol::{HandoffConfigInfo, HandoffMode, UpdateHandoffConfigRequest};
+        let cfg = crate::config::AppConfig {
+            base_url: "http://127.0.0.1:1".into(),
+            auth_token: "test".into(),
+            projects_root: None,
+        };
+        let client = DaemonClient::new(&cfg).unwrap();
+        let mut app = TillrApp::new(
+            tokio::runtime::Handle::current(),
+            client,
+            "/tmp".into(),
+            None,
+            None,
+        );
+        app.apply_handoff_config(HandoffConfigInfo {
+            mode: HandoffMode::Ask,
+            threshold_pct: 75.0,
+            vault_path: "/tmp/vault".into(),
+        });
+
+        // In-flight save: fetch_handoff_config must be a no-op.
+        app.save_handoff_config(UpdateHandoffConfigRequest {
+            mode: Some(HandoffMode::Off),
+            threshold_pct: None,
+        });
+        let save_req = app.handoff_config_req_id;
+        app.fetch_handoff_config();
+        assert_eq!(app.handoff_config_req_id, save_req);
+        assert!(!app.handoff_config_loading);
+        assert!(app.handoff_config_saving);
+        assert_eq!(
+            app.handoff_config_prev.as_ref().unwrap().mode,
+            HandoffMode::Ask
+        );
+
+        // Save error reply is still accepted and rolls back cleanly.
+        app.handle_action(AppAction::HandoffConfigSaved(
+            save_req,
+            Err("put failed".into()),
+        ));
+        assert_eq!(app.handoff_config.as_ref().unwrap().mode, HandoffMode::Ask);
+        assert!(!app.handoff_config_saving);
+        assert!(app.handoff_config_prev.is_none());
+        assert_eq!(app.handoff_config_error.as_deref(), Some("put failed"));
+
+        // Second in-flight save + fetch no-op + success reply commits cleanly.
+        app.save_handoff_config(UpdateHandoffConfigRequest {
+            mode: Some(HandoffMode::Auto),
+            threshold_pct: None,
+        });
+        let save_req_2 = app.handoff_config_req_id;
+        app.fetch_handoff_config();
+        assert_eq!(app.handoff_config_req_id, save_req_2);
+        app.handle_action(AppAction::HandoffConfigSaved(
+            save_req_2,
+            Ok(HandoffConfigInfo {
+                mode: HandoffMode::Auto,
+                threshold_pct: 75.0,
+                vault_path: "/tmp/vault".into(),
+            }),
+        ));
+        assert_eq!(app.handoff_config.as_ref().unwrap().mode, HandoffMode::Auto);
+        assert!(!app.handoff_config_saving);
+        assert!(app.handoff_config_prev.is_none());
+        assert!(app.handoff_config_error.is_none());
+
+        // Accepted HandoffConfigLoaded clears any lingering saving/prev state.
+        app.handoff_config_saving = true;
+        app.handoff_config_prev = Some(HandoffConfigInfo {
+            mode: HandoffMode::Off,
+            threshold_pct: 50.0,
+            vault_path: String::new(),
+        });
+        let load_req = app.handoff_config_req_id;
+        app.handle_action(AppAction::HandoffConfigLoaded(
+            load_req,
+            Ok(HandoffConfigInfo {
+                mode: HandoffMode::Ask,
+                threshold_pct: 70.0,
+                vault_path: "/tmp/vault".into(),
+            }),
+        ));
+        assert!(!app.handoff_config_saving);
+        assert!(app.handoff_config_prev.is_none());
+        assert_eq!(app.handoff_config.as_ref().unwrap().mode, HandoffMode::Ask);
     }
 
     #[tokio::test]

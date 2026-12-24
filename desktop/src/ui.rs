@@ -9574,6 +9574,7 @@ fn draw_handoff_settings_card(app: &mut TillrApp, ui: &mut Ui) {
             ui.label(RichText::new(msg).size(11.5).color(theme::TEXT_MUTED));
             return;
         };
+        let saving = app.handoff_config_saving;
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
             for mode in crate::protocol::HandoffMode::ALL {
@@ -9584,7 +9585,8 @@ fn draw_handoff_settings_card(app: &mut TillrApp, ui: &mut Ui) {
                     theme::TEXT_MUTED
                 });
                 let text = if on { text.strong() } else { text };
-                let btn = ui.add(
+                let btn = ui.add_enabled(
+                    !saving,
                     egui::Button::new(text)
                         .min_size(vec2(52.0, 26.0))
                         .fill(if on {
@@ -9602,14 +9604,14 @@ fn draw_handoff_settings_card(app: &mut TillrApp, ui: &mut Ui) {
                         ))
                         .corner_radius(SETTINGS_RADIUS),
                 );
-                if btn.hovered() {
+                if btn.hovered() && !saving {
                     ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                 }
                 if btn.clicked() && !on {
                     set_mode = Some(mode);
                 }
             }
-            if app.handoff_config_saving {
+            if saving {
                 ui.add_space(4.0);
                 ui.label(RichText::new("Saving…").size(10.5).color(theme::TEXT_DIM));
             }
@@ -9626,24 +9628,27 @@ fn draw_handoff_settings_card(app: &mut TillrApp, ui: &mut Ui) {
         ui.add_space(4.0);
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
-            let edit = ui.add_sized(
-                [64.0, 26.0],
+            let edit = ui.add_enabled(
+                !saving,
                 egui::TextEdit::singleline(&mut app.handoff_threshold_text)
+                    .desired_width(64.0)
+                    .min_size(vec2(64.0, 26.0))
                     .margin(Margin::symmetric(8, 4)),
             );
             let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
             let parsed = parse_handoff_threshold(&app.handoff_threshold_text);
             let changed = parsed.is_some_and(|v| v as f64 != cfg.threshold_pct.round());
+            let can_save = !saving && changed;
             let save = ui.add_enabled(
-                changed,
+                can_save,
                 egui::Button::new(RichText::new("Save").size(11.5))
                     .min_size(vec2(52.0, 26.0))
                     .corner_radius(SETTINGS_RADIUS),
             );
-            if save.hovered() && changed {
+            if save.hovered() && can_save {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
             }
-            if changed && (save.clicked() || enter) {
+            if can_save && (save.clicked() || enter) {
                 save_threshold = parsed;
             }
         });
