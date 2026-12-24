@@ -3626,13 +3626,13 @@ fn draw_question_card(
                 ui.add_space(12.0);
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 8.0;
-                    let pad_x = 14.0_f32;
-                    let pad_y = 10.0_f32;
-                    let min_h = 40.0_f32;
+                    let pad_x = 12.0_f32;
+                    let pad_y = 6.0_f32;
+                    let min_h = 30.0_f32;
                     let indicator_slot = if multi { 24.0_f32 } else { 0.0_f32 };
                     let text_font = egui::FontId::proportional(13.5);
-                    let row_w = ui.available_width();
-                    let text_max_w = (row_w - pad_x * 2.0 - indicator_slot).max(40.0);
+                    let full_w = ui.available_width();
+                    let text_max_w = (full_w - pad_x * 2.0 - indicator_slot).max(40.0);
 
                     for (idx, option) in current.options.iter().enumerate() {
                         let is_selected = multi && questions.is_selected(option);
@@ -3645,6 +3645,8 @@ fn draw_question_card(
                             ui.painter()
                                 .layout(option.clone(), text_font.clone(), fg, text_max_w);
                         let row_h = (galley.size().y + pad_y * 2.0).max(min_h);
+                        // Pills hug their label instead of spanning the whole card.
+                        let row_w = (galley.size().x + pad_x * 2.0 + indicator_slot).min(full_w);
                         let (rect, _) = ui.allocate_exact_size(vec2(row_w, row_h), Sense::hover());
                         let sense = if submitting {
                             Sense::hover()

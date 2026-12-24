@@ -2392,8 +2392,27 @@ fn draw_question_overlay(frame: &mut Frame, app: &App, m: &crate::app::QuestionM
         return Rect::default();
     };
     let width = comp.width.clamp(20.min(screen.width), screen.width);
+    let inner = (width as usize).saturating_sub(4);
+    // The full question is wrapped inside the box (never truncated in the title).
+    let prefix = match (q.question_index, q.question_total) {
+        (Some(idx), Some(total)) if total > 1 => format!("? ({idx}/{total}) "),
+        _ => "? ".to_string(),
+    };
+    let header: Vec<String> = q
+        .question
+        .lines()
+        .enumerate()
+        .flat_map(|(i, l)| {
+            let l = if i == 0 {
+                format!("{prefix}{l}")
+            } else {
+                l.to_string()
+            };
+            wrap_line(&l, inner.saturating_sub(1).max(1))
+        })
+        .collect();
     let rows = q.options.len() + 1;
-    let want = rows as u16 + 3 + u16::from(m.typing.is_some());
+    let want = (header.len() + rows) as u16 + 2 + u16::from(m.typing.is_some());
     let avail = comp.y.saturating_sub(screen.y).max(3);
     let height = want.min(avail).min(screen.height);
     let area = Rect {
@@ -2403,7 +2422,6 @@ fn draw_question_overlay(frame: &mut Frame, app: &App, m: &crate::app::QuestionM
         height,
     };
     frame.render_widget(Clear, area);
-    let inner = (width as usize).saturating_sub(4);
     let mut lines: Vec<Line> = Vec::new();
     let row = |selected: bool, text: String| {
         let (mark, style) = if selected {
@@ -2442,12 +2460,19 @@ fn draw_question_overlay(frame: &mut Frame, app: &App, m: &crate::app::QuestionM
         m.selected == q.options.len() && m.typing.is_none(),
         "✎ free answer (Tab)".to_string(),
     ));
-    // Scroll the list so the selected row stays visible when it exceeds the height.
-    let visible = (height as usize)
-        .saturating_sub(2 + usize::from(m.typing.is_some()))
-        .max(1);
+    // Scroll the options so the selected row stays visible; the question keeps
+    // as many lines as fit while leaving room for at least one option row.
+    let body = (height as usize).saturating_sub(2 + usize::from(m.typing.is_some()));
+    let header_shown = header.len().min(body.saturating_sub(1));
+    let visible = body.saturating_sub(header_shown).max(1);
     let offset = (m.selected.min(rows - 1) + 1).saturating_sub(visible);
     lines.drain(..offset.min(lines.len()));
+    let head_style = Style::default()
+        .fg(theme::TEXT_PRIMARY)
+        .add_modifier(Modifier::BOLD);
+    for (i, l) in header.into_iter().take(header_shown).enumerate() {
+        lines.insert(i, Line::from(Span::styled(format!(" {l}"), head_style)));
+    }
     if let Some(buf) = &m.typing {
         let n = buf.chars().count();
         let tail: String = buf
@@ -2467,13 +2492,7 @@ fn draw_question_overlay(frame: &mut Frame, app: &App, m: &crate::app::QuestionM
     } else {
         " j/k·1-9 choose  ⏎ send  Esc later (Q reopens) "
     };
-    let heading = match (q.question_index, q.question_total) {
-        (Some(idx), Some(total)) if total > 1 => format!(" ? ({idx}/{total}) {} ", q.question),
-        _ => format!(" ? {} ", q.question),
-    };
-    let title = truncate_one_line(&heading, inner);
     let block = Block::default()
-        .title(title)
         .title_bottom(hint)
         .borders(Borders::ALL)
         .border_style(Style::default().fg(theme::ACCENT))
@@ -4206,6 +4225,36 @@ mod tests {
         assert!(text.contains("[ ] 1. Alpha"));
         assert!(text.contains("[x] 2. Beta"));
         assert!(text.contains("Space/1-9 toggle"));
+    }
+
+    #[test]
+    fn question_overlay_wraps_long_question_without_truncating() {
+        let mut app = test_app();
+        app.layout.composer = Rect::new(0, 30, 40, 6);
+        app.pending_questions
+            .push_back(crate::app::PendingQuestion {
+                session_id: "s".into(),
+                request_id: "r".into(),
+                question: "May I edit the alacritty config outside the repo to add the Shift+Enter binding END".into(),
+                options: vec!["Yes".into(), "No".into()],
+                multi_select: false,
+                question_index: None,
+                question_total: None,
+                draft: None,
+            });
+        let m = crate::app::QuestionModal::default();
+        let mut term = Terminal::new(TestBackend::new(40, 40)).unwrap();
+        let mut area = Rect::default();
+        term.draw(|f| area = draw_question_overlay(f, &app, &m))
+            .unwrap();
+        let buf = term.backend().buffer().clone();
+        let text: String = (area.y..area.y + area.height)
+            .map(|y| row(&buf, y))
+            .collect();
+        assert!(text.contains("END"));
+        assert!(!text.contains('…'));
+        assert!(text.contains("▶ 1. Yes"));
+        assert!(text.contains("free answer"));
     }
 
     #[test]
