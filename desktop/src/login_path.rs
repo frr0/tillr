@@ -110,7 +110,8 @@ pub fn import_if_gui_launch() {
         cmd.args(args);
         if let Some(login) = run_for_path(cmd, std::time::Duration::from_secs(3)) {
             let current = std::env::var("PATH").unwrap_or_default();
-            // SAFETY: called first thing in `main`, while the process is still single-threaded.
+            // SAFETY: called early in `main` before other threads start; the only extra thread
+            // (the shell reader in `run_for_path`) never touches the environment.
             unsafe { std::env::set_var("PATH", merge_paths(&login, &current)) };
         }
     }
