@@ -228,6 +228,8 @@ export const QUICK_COMMANDS: Record<AgentType, QuickCommand[]> = {
   // Codex runs headless per turn: no interactive slash commands are known to work.
   codex: [],
   copilot: [],
+  // Kimi runs over ACP: no interactive slash commands are known to work.
+  kimi: [],
   native: [],
 };
 

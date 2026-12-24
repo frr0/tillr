@@ -131,13 +131,25 @@ function availableModelIds(models: unknown): Set<string> {
   );
 }
 
+export interface AcpEngine {
+  label: string;
+  toolIdPrefix: string;
+  applyEffort: boolean;
+  /** Config option id carrying the thought level (default `thought_level`). */
+  effortConfigId?: string;
+  /** Per-engine effort to option value map (default: agy thought levels). */
+  effortValues?: Partial<Record<string, string>>;
+  /** Value of the `mode` config option that auto-approves everything, set when no permission policy is active. */
+  autoModeValue?: string;
+}
+
 export function spawnAcpProcess(
   binary: string,
   opts: SpawnOptions,
   args: string[],
   getEnv: () => Record<string, string | undefined>,
   spawnChild: SpawnCommandFn = spawnCommand,
-  engine: { label: string; toolIdPrefix: string; applyEffort: boolean } = {
+  engine: AcpEngine = {
     label: 'agy',
     toolIdPrefix: 'agy-acp-tool-',
     applyEffort: true,
@@ -366,14 +378,19 @@ export function spawnAcpProcess(
       await request('session/set_model', { sessionId, modelId: opts.model });
     }
     if (opts.effort && engine.applyEffort) {
-      const thoughtLevel = thoughtLevels[opts.effort];
-      if (configOptionValues(result.configOptions, 'thought_level').has(thoughtLevel)) {
-        await request('session/set_config_option', {
-          sessionId,
-          configId: 'thought_level',
-          value: thoughtLevel,
-        });
+      const configId = engine.effortConfigId ?? 'thought_level';
+      const thoughtLevel = (engine.effortValues ?? thoughtLevels)[opts.effort];
+      if (thoughtLevel && configOptionValues(result.configOptions, configId).has(thoughtLevel)) {
+        await request('session/set_config_option', { sessionId, configId, value: thoughtLevel });
       }
+    }
+    if (engine.autoModeValue && !opts.permissionPolicy &&
+        configOptionValues(result.configOptions, 'mode').has(engine.autoModeValue)) {
+      await request('session/set_config_option', {
+        sessionId,
+        configId: 'mode',
+        value: engine.autoModeValue,
+      });
     }
   })();
 

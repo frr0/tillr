@@ -1037,7 +1037,7 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
     if (params.agent === 'codex') {
       return readCodexConversation(params.id, codexSessionsDir);
     }
-    if (params.agent === 'copilot') {
+    if (params.agent === 'copilot' || params.agent === 'kimi') {
       return [];
     }
     return reply.code(400).send({ error: 'Invalid agent' });
