@@ -5,6 +5,7 @@ import path from 'node:path';
 import type { CreateSessionRequest, StreamEventPayload } from '@tillr/shared';
 import type { SessionEventContext, SessionManager } from '../src/sessions/sessionManager.js';
 import { SessionNotFoundError } from '../src/sessions/sessionManager.js';
+import { normalizeHandoffConfig } from '../src/config.js';
 import { buildServer } from '../src/server.js';
 import { HANDOFF_NOTE_PROMPT, HandoffConflictError, HandoffManager, noteTitle, sanitizeProjectName } from '../src/handoff.js';
 
@@ -57,7 +58,7 @@ class FakeManager {
 }
 
 const dirs: string[] = [];
-async function setup(handoff?: { mode: 'off' | 'ask' | 'auto'; thresholdPct: number }, noteTimeoutMs?: number) {
+async function setup(handoff?: { mode: 'off' | 'ask' | 'auto'; thresholdPct: number; thresholdTokens?: number }, noteTimeoutMs?: number) {
   const vault = await fs.mkdtemp(path.join(os.tmpdir(), 'helm-handoff-'));
   dirs.push(vault);
   const manager = new FakeManager();
@@ -84,7 +85,33 @@ describe('HandoffManager thresholds', () => {
     expect(f.manager.kinds()).toEqual([]);
     f.manager.fire(complete(61));
     f.manager.fire(complete(70));
-    expect(f.manager.events).toEqual([{ id: 's1', event: { type: 'handoff_suggested', reason: 'context', contextPct: 61 } }]);
+    expect(f.manager.events).toEqual([{ id: 's1', event: { type: 'handoff_suggested', reason: 'context', contextTokens: 610, contextPct: 61 } }]);
+  });
+
+  it('token threshold fires with a 1M context window', async () => {
+    const f = await setup();
+    const ev = (t: number): StreamEventPayload => ({ type: 'turn_complete', contextTokens: t, contextWindow: 1_000_000 });
+    f.manager.fire(ev(149_999));
+    expect(f.manager.kinds()).toEqual([]);
+    f.manager.fire(ev(150_000));
+    f.manager.fire(ev(200_000));
+    expect(f.manager.events).toEqual([{ id: 's1', event: { type: 'handoff_suggested', reason: 'context', contextTokens: 150_000, contextPct: 15 } }]);
+  });
+
+  it('token threshold works without a context window and honours custom values', async () => {
+    const f = await setup({ mode: 'ask', thresholdPct: 60, thresholdTokens: 50_000 });
+    f.manager.fire({ type: 'turn_complete', contextTokens: 49_000 });
+    expect(f.manager.kinds()).toEqual([]);
+    f.manager.fire({ type: 'turn_complete', contextTokens: 50_000 });
+    expect(f.manager.events).toEqual([{ id: 's1', event: { type: 'handoff_suggested', reason: 'context', contextTokens: 50_000 } }]);
+  });
+
+  it('normalizeHandoffConfig validates thresholdTokens', () => {
+    expect(normalizeHandoffConfig(undefined).thresholdTokens).toBe(150_000);
+    expect(normalizeHandoffConfig({ thresholdTokens: 80_000 }).thresholdTokens).toBe(80_000);
+    for (const bad of [100, 3_000_000, '5', NaN, null]) {
+      expect(normalizeHandoffConfig({ thresholdTokens: bad }).thresholdTokens).toBe(150_000);
+    }
   });
 
   it('off mode does nothing', async () => {
@@ -278,15 +305,15 @@ describe('handoff REST', () => {
   it('GET/PUT config validates and persists', async () => {
     const { app, dir, config } = await build();
     const get = await app.inject({ method: 'GET', url: '/api/handoff/config', headers });
-    expect(get.json()).toEqual({ mode: 'ask', thresholdPct: 60, vaultPath: path.join(dir, 'vault') });
+    expect(get.json()).toEqual({ mode: 'ask', thresholdPct: 60, thresholdTokens: 150000, vaultPath: path.join(dir, 'vault') });
     const put = await app.inject({ method: 'PUT', url: '/api/handoff/config', headers, payload: { mode: 'auto', thresholdPct: 75 } });
     expect(put.statusCode).toBe(200);
     expect(put.json()).toMatchObject({ mode: 'auto', thresholdPct: 75 });
-    expect(config.handoff).toEqual({ mode: 'auto', thresholdPct: 75 });
-    expect(JSON.parse(await fs.readFile(path.join(dir, 'config.json'), 'utf8')).handoff).toEqual({ mode: 'auto', thresholdPct: 75 });
+    expect(config.handoff).toEqual({ mode: 'auto', thresholdPct: 75, thresholdTokens: 150000 });
+    expect(JSON.parse(await fs.readFile(path.join(dir, 'config.json'), 'utf8')).handoff).toEqual({ mode: 'auto', thresholdPct: 75, thresholdTokens: 150000 });
     const partial = await app.inject({ method: 'PUT', url: '/api/handoff/config', headers, payload: { mode: 'off' } });
     expect(partial.json()).toMatchObject({ mode: 'off', thresholdPct: 75 });
-    for (const payload of [{ mode: 'x' }, { thresholdPct: 5 }, { thresholdPct: 99 }, { thresholdPct: '60' }, { foo: 1 }]) {
+    for (const payload of [{ mode: 'x' }, { thresholdPct: 5 }, { thresholdPct: 99 }, { thresholdPct: '60' }, { thresholdTokens: 100 }, { thresholdTokens: 5_000_000 }, { thresholdTokens: '1' }, { foo: 1 }]) {
       const bad = await app.inject({ method: 'PUT', url: '/api/handoff/config', headers, payload });
       expect(bad.statusCode).toBe(400);
     }

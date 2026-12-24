@@ -531,7 +531,7 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
     if (!body || typeof body !== 'object' || Array.isArray(body)) {
       return reply.code(400).send({ error: 'Body must be an object' });
     }
-    const unknown = Object.keys(body).filter((k) => k !== 'mode' && k !== 'thresholdPct');
+    const unknown = Object.keys(body).filter((k) => k !== 'mode' && k !== 'thresholdPct' && k !== 'thresholdTokens');
     if (unknown.length > 0) return reply.code(400).send({ error: `Unknown field: ${unknown[0]}` });
     if (body.mode !== undefined && body.mode !== 'off' && body.mode !== 'ask' && body.mode !== 'auto') {
       return reply.code(400).send({ error: 'Invalid mode (off | ask | auto)' });
@@ -541,6 +541,12 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
       (typeof body.thresholdPct !== 'number' || !Number.isFinite(body.thresholdPct) || body.thresholdPct < 10 || body.thresholdPct > 95)
     ) {
       return reply.code(400).send({ error: 'Invalid thresholdPct (10-95)' });
+    }
+    if (
+      body.thresholdTokens !== undefined &&
+      (typeof body.thresholdTokens !== 'number' || !Number.isFinite(body.thresholdTokens) || body.thresholdTokens < 20_000 || body.thresholdTokens > 2_000_000)
+    ) {
+      return reply.code(400).send({ error: 'Invalid thresholdTokens (20000-2000000)' });
     }
     const next = normalizeHandoffConfig({ ...handoffManager.getConfig(), ...body });
     saveConfigAtomic(configPath, { ...config, handoff: next });

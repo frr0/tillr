@@ -180,12 +180,21 @@ export class HandoffManager {
       return;
     }
     if (state.suggested) return;
-    if (!event.contextTokens || !event.contextWindow) return;
-    const pct = (event.contextTokens / event.contextWindow) * 100;
-    if (pct < config.thresholdPct) return;
+    if (!event.contextTokens) return;
+    const pct = event.contextWindow ? (event.contextTokens / event.contextWindow) * 100 : undefined;
+    const pctHit = pct !== undefined && pct >= config.thresholdPct;
+    const tokensHit = config.thresholdTokens !== undefined && event.contextTokens >= config.thresholdTokens;
+    if (!pctHit && !tokensHit) return;
     state.suggested = true;
     if (config.mode === 'auto') this.runAuto(ctx.sessionId, {});
-    else this.options.manager.emitSessionEvent(ctx.sessionId, { type: 'handoff_suggested', reason: 'context', contextPct: Math.round(pct) });
+    else {
+      this.options.manager.emitSessionEvent(ctx.sessionId, {
+        type: 'handoff_suggested',
+        reason: 'context',
+        contextTokens: event.contextTokens,
+        ...(pct !== undefined ? { contextPct: Math.round(pct) } : {}),
+      });
+    }
   }
 
   private runAuto(sessionId: string, opts: HandoffRequest): void {
