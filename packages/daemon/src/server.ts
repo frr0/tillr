@@ -43,7 +43,7 @@ import type {
   UpdateSessionRequest,
   SessionSupervisorSettings,
 } from '@tillr/shared';
-import { NATIVE_BILLING_MODES, type ExtensionItem } from '@tillr/shared';
+import { NATIVE_BILLING_MODES, type ExtensionItem, type ExtensionsCatalog } from '@tillr/shared';
 import { defaultConfigPath, normalizeHandoffConfig, saveConfigAtomic, type DaemonConfig, type NativeConfig } from './config.js';
 import { isAllowedOrigin, TicketStore, verifyBearerToken } from './auth.js';
 import { isValidExtensionId, listExtensions, toggleExtension } from './extensions.js';
@@ -662,23 +662,50 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
     return redactManagedMcp(config.mcpServers);
   });
 
-  app.get('/api/extensions', async (request, reply) => {
-    const { agent } = request.query as { agent?: string };
-    if (!isAgentType(agent)) {
-      return reply.code(400).send({ error: 'Invalid agent' });
-    }
-    const result = await listExtensions(agent, extensionsHomeDir, buildProviderEnv(agent, config));
+  function managedExtensionItems(agent: AgentType): ExtensionItem[] {
     const managed = MANAGED_MCP_ENGINES.includes(agent) ? resolveManagedMcp(config.mcpServers, agent) : {};
-    if (Object.keys(managed).length === 0) return result;
-    const mcps: ExtensionItem[] = Object.entries(managed).map(([id, server]) => ({
+    return Object.entries(managed).map(([id, server]) => ({
       id,
       name: id,
       enabled: true,
       // maskUrl hides userinfo and query values only; tokens embedded in the path are not masked (use headers/query).
       summary: server.type === 'http' ? maskUrl(server.url) : [server.command, ...(server.args ?? [])].join(' '),
       managed: true,
+      source: 'tillr',
+      origin: 'tillr',
+      toggleable: false,
     }));
-    return { ...result, mcps };
+  }
+
+  app.get('/api/extensions', async (request, reply) => {
+    const { agent } = request.query as { agent?: string };
+    if (!isAgentType(agent)) {
+      return reply.code(400).send({ error: 'Invalid agent' });
+    }
+    const result = await listExtensions(agent, extensionsHomeDir, buildProviderEnv(agent, config));
+    const managed = managedExtensionItems(agent);
+    if (managed.length === 0) return result;
+    return { ...result, mcps: managed };
+  });
+
+  app.get('/api/extensions/catalog', async (request, reply) => {
+    const { agent } = request.query as { agent?: string };
+    if (!isAgentType(agent)) {
+      return reply.code(400).send({ error: 'Invalid agent' });
+    }
+    const result = await listExtensions(agent, extensionsHomeDir, buildProviderEnv(agent, config), {
+      includeSkills: true,
+    });
+    const managed = managedExtensionItems(agent);
+    // Claude runs in replace mode (--strict-mcp-config) when tillr-managed servers are configured.
+    const replaced = agent === 'claude' && managed.length > 0;
+    const native: ExtensionItem[] = result.mcps.map((m) =>
+      replaced
+        ? { ...m, inactive: true, inactiveReason: 'tillr-managed MCPs replace native ones for this engine' }
+        : m,
+    );
+    const catalog: ExtensionsCatalog = { ...result, mcps: [...managed, ...native], skills: result.skills ?? [] };
+    return catalog;
   });
 
   app.post('/api/extensions/toggle', async (request, reply) => {
@@ -686,7 +713,7 @@ export function buildServer(deps: ServerDeps): FastifyInstance {
     if (
       !body ||
       !isAgentType(body.agent) ||
-      (body.kind !== 'mcp' && body.kind !== 'plugin') ||
+      (body.kind !== 'mcp' && body.kind !== 'plugin' && body.kind !== 'skill') ||
       typeof body.id !== 'string' ||
       !isValidExtensionId(body.id) ||
       typeof body.enabled !== 'boolean'

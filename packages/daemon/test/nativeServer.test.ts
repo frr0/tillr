@@ -257,7 +257,7 @@ describe('native agent over HTTP', () => {
   it('returns no extensions for native and refuses to toggle them', async () => {
     const list = await app.inject({ method: 'GET', url: '/api/extensions?agent=native', headers: auth });
     expect(list.statusCode).toBe(200);
-    expect(list.json()).toEqual({ agent: 'native', mcps: [], plugins: [] });
+    expect(list.json()).toEqual({ agent: 'native', mcps: [], plugins: [], skills: [] });
     const toggle = await app.inject({
       method: 'POST',
       url: '/api/extensions/toggle',

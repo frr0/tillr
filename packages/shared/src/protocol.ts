@@ -60,17 +60,39 @@ export interface ExtensionItem {
   summary?: string;
   /** True for tillr-managed MCP servers (configured in tillr, not in the engine's own config). */
   managed?: boolean;
+  /** Where the item comes from; absent on older daemons. */
+  source?: ExtensionSource;
+  /** Human-readable origin, e.g. the config file or skills directory. */
+  origin?: string;
+  /** Listed but not used by new chats, e.g. native MCPs while tillr-managed MCPs are active. */
+  inactive?: boolean;
+  /** Why the item is inactive. */
+  inactiveReason?: string;
+  /** False when the item cannot be toggled from tillr (e.g. managed MCPs: edit or delete instead). */
+  toggleable?: boolean;
 }
+
+export type ExtensionSource = 'tillr' | 'native' | 'plugin' | 'claude.ai';
+
+export type ExtensionKind = 'mcp' | 'plugin' | 'skill';
 
 export interface ExtensionsResponse {
   agent: AgentType;
   mcps: ExtensionItem[];
   plugins: ExtensionItem[];
+  /** Skills; absent on older daemons. */
+  skills?: ExtensionItem[];
 }
+
+/**
+ * Settings-level catalog for one engine (`GET /api/extensions/catalog?agent=`): tillr-managed and
+ * native MCPs together, plugins and skills, each with its source. Toggles set the default for new chats.
+ */
+export type ExtensionsCatalog = Required<Pick<ExtensionsResponse, 'skills'>> & ExtensionsResponse;
 
 export interface ToggleExtensionRequest {
   agent: AgentType;
-  kind: 'mcp' | 'plugin';
+  kind: ExtensionKind;
   id: string;
   enabled: boolean;
 }

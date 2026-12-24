@@ -10,6 +10,7 @@ import {
   applyEdits,
   findNodeAtLocation,
   modify,
+  parse as parseJsonc,
   parseTree,
   type Node as JsonNode,
   type ParseError,
@@ -256,6 +257,16 @@ function readJsonSync(filePath: string): Record<string, unknown> {
   }
 }
 
+/** Lenient reader (comments, trailing commas) matching how toggleClaudeSkill parses settings.json. */
+function readJsoncSync(filePath: string): Record<string, unknown> {
+  try {
+    const parsed = parseJsonc(fs.readFileSync(filePath, 'utf8'), [], { allowTrailingComma: true });
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : {};
+  } catch {
+    return {};
+  }
+}
+
 async function readJsonAsync(filePath: string): Promise<Record<string, unknown>> {
   try {
     const raw = await fsp.readFile(filePath, 'utf8');
@@ -283,6 +294,8 @@ export function listAgyMcpsSync(homeDir: string = os.homedir()): ExtensionItem[]
       id: name,
       name,
       enabled: v.disabled !== true,
+      source: 'native' as const,
+      origin: '~/.gemini/settings.json',
     }))
     .sort((a, b) => a.name.localeCompare(b.name));
 }
@@ -308,6 +321,8 @@ export function listClaudeMcpsSync(homeDir: string = os.homedir()): ExtensionIte
       id: name,
       name,
       enabled: !denied.has(name),
+      source: 'native' as const,
+      origin: '~/.claude.json',
     }))
     .sort((a, b) => a.name.localeCompare(b.name));
   return [
@@ -316,6 +331,7 @@ export function listClaudeMcpsSync(homeDir: string = os.homedir()): ExtensionIte
       id: CLAUDE_AI_CONNECTORS_ID,
       name: 'claude.ai connectors',
       enabled: connectorsEnabled(settings),
+      source: 'claude.ai' as const,
     },
   ];
 }
@@ -342,6 +358,7 @@ async function listAgyPlugins(
           id: String(p.name),
           name: String(p.name),
           enabled: p.enabled !== false,
+          source: 'plugin' as const,
           ...(parts.length > 0 ? { summary: parts.join(', ') } : {}),
         };
       })
@@ -383,6 +400,7 @@ async function listClaudePlugins(
           id,
           name,
           enabled: p.enabled === true,
+          source: 'plugin' as const,
           ...(summary ? { summary } : {}),
         };
       })
@@ -454,6 +472,8 @@ export function listOpencodeMcpsSync(homeDir: string = os.homedir()): ExtensionI
       id: name,
       name,
       enabled: !disabled,
+      source: 'native' as const,
+      origin: '~/.config/opencode',
       ...(disabled ? { summary: OPENCODE_DISABLED_SUMMARY } : {}),
     }))
     .sort((a, b) => a.name.localeCompare(b.name));
@@ -488,41 +508,221 @@ async function toggleOpencodeMcp(id: string, enabled: boolean, homeDir: string):
   }
 }
 
+// ---- skills ----
+
+const CLAUDE_SKILLS_ORIGIN = '~/.claude/skills';
+const SKILL_SUMMARY_MAX = 100;
+
+function truncateSummary(text: string): string {
+  const flat = text.replace(/\s+/g, ' ').trim();
+  return flat.length > SKILL_SUMMARY_MAX ? `${flat.slice(0, SKILL_SUMMARY_MAX - 1).trimEnd()}…` : flat;
+}
+
+/** Minimal frontmatter reader: `key: value` lines and `>`/`|` folded blocks of the first `---` block. */
+function parseSkillFrontmatter(text: string): { name?: string; description?: string } {
+  const match = /^---\r?\n([\s\S]*?)\r?\n---/.exec(text);
+  if (!match) return {};
+  const lines = match[1].split(/\r?\n/);
+  const out: Record<string, string> = {};
+  for (let i = 0; i < lines.length; i++) {
+    const m = /^([A-Za-z_-]+):\s*(.*)$/.exec(lines[i]);
+    if (!m) continue;
+    let value = m[2].trim();
+    if (/^[>|][+-]?$/.test(value)) {
+      const parts: string[] = [];
+      while (i + 1 < lines.length && /^\s+\S/.test(lines[i + 1])) parts.push(lines[++i].trim());
+      value = parts.join(' ');
+    }
+    value = value.replace(/^(["'])(.*)\1$/, '$2');
+    out[m[1]] = value;
+  }
+  return { name: out.name, description: out.description };
+}
+
+function claudeSkillOverrides(settings: Record<string, unknown>): Record<string, unknown> {
+  const o = settings.skillOverrides;
+  return o && typeof o === 'object' && !Array.isArray(o) ? (o as Record<string, unknown>) : {};
+}
+
+export function listClaudeSkillsSync(homeDir: string = os.homedir()): ExtensionItem[] {
+  const root = path.join(homeDir, '.claude', 'skills');
+  const overrides = claudeSkillOverrides(readJsoncSync(claudeSettingsPath(homeDir)));
+  let entries: fs.Dirent[];
+  try {
+    entries = fs.readdirSync(root, { withFileTypes: true });
+  } catch {
+    return [];
+  }
+  const items: ExtensionItem[] = [];
+  const seen = new Set<string>();
+  for (const entry of entries) {
+    if (!entry.isDirectory() && !entry.isSymbolicLink()) continue;
+    let text: string;
+    try {
+      text = fs.readFileSync(path.join(root, entry.name, 'SKILL.md'), 'utf8');
+    } catch {
+      continue;
+    }
+    const fm = parseSkillFrontmatter(text);
+    const name = fm.name?.trim() || entry.name;
+    if (seen.has(name)) continue;
+    seen.add(name);
+    items.push({
+      id: name,
+      name,
+      enabled: overrides[name] !== 'off',
+      source: 'native',
+      origin: CLAUDE_SKILLS_ORIGIN,
+      ...(fm.description ? { summary: truncateSummary(fm.description) } : {}),
+    });
+  }
+  return items.sort((a, b) => a.name.localeCompare(b.name));
+}
+
+/** Parses `gemini skills list --all`: `name [Enabled|Disabled]` headers followed by Description/Location lines. */
+export function parseGeminiSkillsList(stdout: string, homeDir: string = os.homedir()): ExtensionItem[] {
+  const items: ExtensionItem[] = [];
+  let current: ExtensionItem | null = null;
+  for (const line of stdout.split(/\r?\n/)) {
+    const head = /^(\S+) \[(Enabled|Disabled)\]\s*$/.exec(line);
+    if (head) {
+      current = { id: head[1], name: head[1], enabled: head[2] === 'Enabled', source: 'native' };
+      items.push(current);
+      continue;
+    }
+    if (!current) continue;
+    const desc = /^\s+Description:\s*(.*)$/.exec(line);
+    if (desc && desc[1].trim()) current.summary = truncateSummary(desc[1]);
+    const loc = /^\s+Location:\s*(.*)$/.exec(line);
+    if (loc) {
+      let origin = loc[1].trim().replace(/[\\/]SKILL\.md$/, '');
+      if (origin === homeDir) origin = '~';
+      else if (origin.startsWith(homeDir + path.sep) || origin.startsWith(`${homeDir}/`)) origin = `~${origin.slice(homeDir.length)}`;
+      current.origin = origin;
+    }
+  }
+  return items.sort((a, b) => a.name.localeCompare(b.name));
+}
+
+function geminiEnv(homeDir: string, env?: Record<string, string | undefined>): Record<string, string | undefined> {
+  return { ...(env ?? process.env), FORCE_COLOR: '0', HOME: homeDir };
+}
+
+/** Runs the gemini CLI; injectable so tests never spawn the real binary. */
+export type GeminiRunner = (
+  args: string[],
+  options: { env: Record<string, string | undefined>; timeout: number },
+) => Promise<{ stdout: string }>;
+
+const defaultGeminiRunner: GeminiRunner = (args, options) => execFileAsync('gemini', args, options);
+
+export interface ExtensionsOptions {
+  /** List skills even where that spawns a CLI (agy). Claude skills are a cheap fs read and always listed. */
+  includeSkills?: boolean;
+  runGemini?: GeminiRunner;
+}
+
+const GEMINI_TIMEOUT_MS = 8_000;
+
+async function listAgySkills(
+  homeDir: string,
+  env?: Record<string, string | undefined>,
+  run: GeminiRunner = defaultGeminiRunner,
+): Promise<ExtensionItem[]> {
+  try {
+    const { stdout } = await run(['skills', 'list', '--all'], {
+      timeout: GEMINI_TIMEOUT_MS,
+      env: geminiEnv(homeDir, env),
+    });
+    return parseGeminiSkillsList(stdout, homeDir);
+  } catch {
+    return [];
+  }
+}
+
+async function toggleClaudeSkill(id: string, enabled: boolean, homeDir: string): Promise<void> {
+  const file = claudeSettingsPath(homeDir);
+  let text: string;
+  try {
+    text = await fsp.readFile(file, 'utf8');
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+    text = '';
+  }
+  if (!listClaudeSkillsSync(homeDir).some((s) => s.id === id)) throw new Error(`Skill not found: ${id}`);
+  const errors: ParseError[] = [];
+  if (text.trim() !== '') {
+    const root = parseTree(text, errors, { allowTrailingComma: true });
+    if (errors.length > 0 || root?.type !== 'object') throw new Error(`Cannot parse ${file}; refusing to modify it`);
+  } else {
+    text = '{}\n';
+  }
+  const edits = modify(text, ['skillOverrides', id], enabled ? undefined : 'off', {
+    formattingOptions: { insertSpaces: true, tabSize: 2 },
+  });
+  let next = applyEdits(text, edits);
+  // Drop an emptied skillOverrides object so enabling everything leaves the file as it was.
+  const after = parseTree(next);
+  const node = after ? findNodeAtLocation(after, ['skillOverrides']) : undefined;
+  if (node && node.type === 'object' && (node.children?.length ?? 0) === 0) {
+    next = applyEdits(next, modify(next, ['skillOverrides'], undefined, { formattingOptions: { insertSpaces: true, tabSize: 2 } }));
+  }
+  if (next === text) return;
+  await fsp.mkdir(path.dirname(file), { recursive: true });
+  let mode = 0o600;
+  try {
+    mode = (await fsp.stat(file)).mode & 0o777;
+  } catch {
+    // New file.
+  }
+  const tmpPath = `${file}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+  try {
+    await fsp.writeFile(tmpPath, next, { mode });
+    await fsp.rename(tmpPath, file);
+  } catch (err) {
+    await fsp.rm(tmpPath, { force: true });
+    throw err;
+  }
+}
+
 export async function listExtensions(
   agent: AgentType,
   homeDir: string = os.homedir(),
   env?: Record<string, string | undefined>,
+  options: ExtensionsOptions = {},
 ): Promise<ExtensionsResponse> {
   if (agent === 'opencode') {
-    return { agent, mcps: listOpencodeMcpsSync(homeDir), plugins: [] };
+    return { agent, mcps: listOpencodeMcpsSync(homeDir), plugins: [], skills: [] };
   }
   if (agent === 'codex' || agent === 'copilot' || agent === 'native') {
-    return { agent, mcps: [], plugins: [] };
+    return { agent, mcps: [], plugins: [], skills: [] };
   }
   if (agent === 'agy') {
-    const [mcps, plugins] = await Promise.all([
+    const [mcps, plugins, skills] = await Promise.all([
       Promise.resolve(listAgyMcpsSync(homeDir)),
       listAgyPlugins(env),
+      options.includeSkills ? listAgySkills(homeDir, env, options.runGemini) : Promise.resolve(undefined),
     ]);
-    return { agent, mcps, plugins };
+    return { agent, mcps, plugins, ...(skills ? { skills } : {}) };
   }
   const [mcps, plugins] = await Promise.all([
     Promise.resolve(listClaudeMcpsSync(homeDir)),
     listClaudePlugins(env),
   ]);
-  return { agent, mcps, plugins };
+  return { agent, mcps, plugins, skills: listClaudeSkillsSync(homeDir) };
 }
 
 export async function toggleExtension(
   req: ToggleExtensionRequest,
   homeDir: string = os.homedir(),
   env?: Record<string, string | undefined>,
+  options: ExtensionsOptions = {},
 ): Promise<ExtensionsResponse> {
   if (!isValidExtensionId(req.id)) {
     throw new Error('Invalid extension id');
   }
   if (req.agent === 'opencode') {
-    if (req.kind === 'plugin') throw new Error('Plugins are not supported for opencode');
+    if (req.kind !== 'mcp') throw new Error(`${req.kind === 'skill' ? 'Skills' : 'Plugins'} are not supported for opencode`);
     await toggleOpencodeMcp(req.id, req.enabled, homeDir);
     return listExtensions('opencode', homeDir, env);
   }
@@ -532,6 +732,18 @@ export async function toggleExtension(
         ? 'Extensions are not supported for native'
         : `Extensions are not yet supported for ${req.agent}`,
     );
+  }
+
+  if (req.kind === 'skill') {
+    if (req.agent === 'agy') {
+      await (options.runGemini ?? defaultGeminiRunner)(['skills', req.enabled ? 'enable' : 'disable', req.id], {
+        timeout: GEMINI_TIMEOUT_MS,
+        env: geminiEnv(homeDir, env),
+      });
+    } else {
+      await toggleClaudeSkill(req.id, req.enabled, homeDir);
+    }
+    return listExtensions(req.agent, homeDir, env, { ...options, includeSkills: true });
   }
 
   if (req.kind === 'plugin') {

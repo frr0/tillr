@@ -18,7 +18,7 @@ import {
 import { AGENT_META } from '../agents';
 import { TillrClient, type ConnectionConfig } from '../api/client';
 import { TillrWordmark } from '../components/TillrLogo';
-import { McpServersSettingsCard } from '../components/McpServersSettingsCard';
+import { ExtensionsSettingsCard, catalogCount } from '../components/ExtensionsSettingsCard';
 import { ModelsSettingsCard } from '../components/ModelsSettingsCard';
 import { HandoffSettingsCard } from '../components/HandoffSettingsCard';
 import { SystemStatusCard } from '../components/SystemStatusCard';
@@ -34,7 +34,7 @@ const SETTINGS_SECTIONS: ReadonlyArray<{
   icon: typeof Cpu;
 }> = [
   { id: 'models', label: 'Models', icon: Cpu },
-  { id: 'mcp', label: 'MCP servers', icon: Plug },
+  { id: 'mcp', label: 'MCP & skills', icon: Plug },
   { id: 'handoff', label: 'Auto handoff', icon: ArrowRightLeft },
   { id: 'system', label: 'System', icon: Activity },
   { id: 'connection', label: 'Connection', icon: Wifi },
@@ -84,9 +84,11 @@ export function SetupScreen({ initialConfig, onConnected, onClose }: SetupScreen
           if (!cancelled) setDaemonVersion(null);
         });
       client
-        .getMcpServers()
-        .then((cfg) => {
-          if (!cancelled) setMcpCount(countServers(cfg));
+        .getExtensionsCatalog('claude')
+        .then((c) => catalogCount(c))
+        .catch(() => client.getMcpServers().then((cfg) => countServers(cfg)))
+        .then((n) => {
+          if (!cancelled) setMcpCount(n);
         })
         .catch(() => {
           if (!cancelled) setMcpCount(null);
@@ -231,7 +233,7 @@ export function SetupScreen({ initialConfig, onConnected, onClose }: SetupScreen
                 <span className="flex items-center gap-2 shrink-0">
                   {id === 'mcp' && mcpCount !== null && (
                     <span
-                      aria-label={`${mcpCount} servers`}
+                      aria-label={`${mcpCount} items`}
                       className="text-[11px] px-1.5 py-0.5 rounded-full bg-white/[0.08] text-zinc-300"
                     >
                       {mcpCount}
@@ -253,7 +255,7 @@ export function SetupScreen({ initialConfig, onConnected, onClose }: SetupScreen
         )}
 
         {activeSection === 'mcp' && (
-          <McpServersSettingsCard config={initialConfig} onCountChange={setMcpCount} />
+          <ExtensionsSettingsCard config={initialConfig} onCountChange={setMcpCount} />
         )}
 
         {activeSection === 'handoff' && <HandoffSettingsCard config={initialConfig} />}

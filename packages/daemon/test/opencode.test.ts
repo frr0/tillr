@@ -944,7 +944,7 @@ describe('opencode global MCP config', () => {
   });
 
   it('lists nothing without a config file', async () => {
-    expect(await listExtensions('opencode', home)).toEqual({ agent: 'opencode', mcps: [], plugins: [] });
+    expect(await listExtensions('opencode', home)).toEqual({ agent: 'opencode', mcps: [], plugins: [], skills: [] });
   });
 
   it('lists servers from JSONC and toggles while preserving comments', async () => {
@@ -966,8 +966,8 @@ describe('opencode global MCP config', () => {
     );
     const listed = await listExtensions('opencode', home);
     expect(listed.mcps).toEqual([
-      { id: '__proto__', name: '__proto__', enabled: false, summary: 'Disabled globally' },
-      { id: 'a', name: 'a', enabled: true },
+      expect.objectContaining({ id: '__proto__', name: '__proto__', enabled: false, summary: 'Disabled globally' }),
+      expect.objectContaining({ id: 'a', name: 'a', enabled: true }),
     ]);
     const res = await toggleExtension({ agent: 'opencode', kind: 'mcp', id: 'a', enabled: false }, home);
     expect(res.mcps.find((m) => m.id === 'a')?.enabled).toBe(false);
