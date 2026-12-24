@@ -1381,7 +1381,7 @@ fn build_composer_paragraph(app: &App, width: u16) -> (Paragraph<'static>, usize
         }
     }
 
-    // Three vim modes, three colors: chat focus (j/k scroll), NORMAL, INSERT.
+    // Three modes, three colors: NORMAL (chat focus), EDIT (composer vim), INSERT.
     let border_color = if !is_focused {
         theme::SLATE_MUTED
     } else if app.composer_mode == ComposerMode::Insert {
@@ -2976,7 +2976,7 @@ fn draw_help_modal(frame: &mut Frame) -> Rect {
                 .fg(theme::ACCENT)
                 .add_modifier(Modifier::BOLD),
         )),
-        Line::from("   h / l · Ctrl+w h/j/k/l  Switch panes (Chat / Composer)"),
+        Line::from("   Tab · Ctrl+w h/j/k/l    Switch panes (Chat / Composer)"),
         Line::from("   j / k                   Move selection / scroll chat"),
         Line::from("   Ctrl+d / Ctrl+u         Half-page down / up"),
         Line::from("   Ctrl+f / Ctrl+b         Full-page down / up"),
@@ -2992,10 +2992,10 @@ fn draw_help_modal(frame: &mut Frame) -> Rect {
                 .fg(theme::ACCENT)
                 .add_modifier(Modifier::BOLD),
         )),
-        Line::from("   i / a / I / A / o       Enter Composer in INSERT mode"),
-        Line::from("   Esc (in INSERT)         Switch to Composer NORMAL mode"),
-        Line::from("   v (in NORMAL)           Jump to responses pane (last item selected)"),
-        Line::from("   h/l/w/b/e/0/$           Move cursor in NORMAL mode"),
+        Line::from("   i / a / I / A / o       NORMAL -> INSERT (type in the composer)"),
+        Line::from("   Esc (in INSERT / EDIT)  Back to NORMAL (chat commands: n p b r ...)"),
+        Line::from("   e (in NORMAL)           EDIT the composer with vim keys"),
+        Line::from("   h/l/w/b/e/0/$           Move cursor in EDIT mode"),
         Line::from("   x / dd / D / C          Delete char / clear / delete or change to end"),
         Line::from("   Ctrl+w / Ctrl+u         Delete word / clear to start (INSERT)"),
         Line::from("   Ctrl+v / Ctrl+x         Paste image from clipboard / remove last image"),
