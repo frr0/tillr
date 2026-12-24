@@ -1,8 +1,16 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ChevronRight } from 'lucide-react';
-import type { AgentType, ExtensionItem, ExtensionKind, ExtensionsCatalog } from '@tillr/shared';
+import { ChevronRight, Plus } from 'lucide-react';
+import type {
+  AgentType,
+  ExtensionItem,
+  ExtensionKind,
+  ExtensionsCatalog,
+  ManagedMcpConfig,
+} from '@tillr/shared';
+import { MANAGED_MCP_ENGINES } from '@tillr/shared';
 import { AGENT_META } from '../agents';
 import { TillrClient, type ConnectionConfig } from '../api/client';
+import { countServers, entriesForScope, type McpLocation } from '../mcpServers';
 import { McpServersSettingsCard } from './McpServersSettingsCard';
 import { ToggleSwitch } from './ToggleSwitch';
 
@@ -31,11 +39,13 @@ function ItemRow({
   kind,
   busy,
   onToggle,
+  onEdit,
 }: {
   item: ExtensionItem;
   kind: ExtensionKind;
   busy: boolean;
   onToggle: (kind: ExtensionKind, item: ExtensionItem) => void;
+  onEdit?: (item: ExtensionItem) => void;
 }) {
   const rawSource = item.source ? (SOURCE_LABEL[item.source] ?? item.source) : null;
   const sourceLabel = rawSource && rawSource.toLowerCase() !== TYPE_LABEL[kind].toLowerCase() ? rawSource : null;
@@ -57,6 +67,17 @@ function ItemRow({
           <p className="text-[11px] text-amber-300/80">{item.inactiveReason}</p>
         )}
       </div>
+      {onEdit && (
+        <button
+          type="button"
+          onClick={() => onEdit(item)}
+          aria-label={`Edit ${item.name}`}
+          disabled={busy}
+          className="text-[11px] px-2.5 py-1.5 rounded-md bg-white/[0.06] hover:bg-white/[0.1] text-zinc-300 transition-colors disabled:opacity-50"
+        >
+          Edit
+        </button>
+      )}
       {item.toggleable !== false && (
         <ToggleSwitch
           checked={item.enabled}
@@ -73,16 +94,28 @@ function ExtensionList({
   rows,
   busy,
   onToggle,
+  onEdit,
+  canEdit,
 }: {
   rows: Array<{ kind: ExtensionKind; item: ExtensionItem }>;
   busy: boolean;
   onToggle: (kind: ExtensionKind, item: ExtensionItem) => void;
+  onEdit: (kind: ExtensionKind, item: ExtensionItem) => void;
+  /** Hides Edit on managed rows that cannot be resolved to a config entry yet. */
+  canEdit: (item: ExtensionItem) => boolean;
 }) {
   if (rows.length === 0) return null;
   return (
     <ul aria-label="Extensions" className="divide-y divide-white/[0.06]">
       {rows.map(({ kind, item }) => (
-        <ItemRow key={`${kind}:${item.id}`} item={item} kind={kind} busy={busy} onToggle={onToggle} />
+        <ItemRow
+          key={`${kind}:${item.id}`}
+          item={item}
+          kind={kind}
+          busy={busy}
+          onToggle={onToggle}
+          onEdit={kind === 'mcp' && item.managed && canEdit(item) ? (it) => onEdit(kind, it) : undefined}
+        />
       ))}
     </ul>
   );
@@ -98,10 +131,40 @@ export function ExtensionsSettingsCard({ config, onCountChange }: Props) {
   const [reload, setReload] = useState(0);
   const genRef = useRef(0);
   const unsupportedRef = useRef(false);
-  const mcpCountRef = useRef<number | null>(null);
   const onCountRef = useRef(onCountChange);
   onCountRef.current = onCountChange;
   unsupportedRef.current = unsupported;
+  const [mcpCfg, setMcpCfg] = useState<ManagedMcpConfig | null>(null);
+  const [mcpError, setMcpError] = useState<string | null>(null);
+  // null: form closed; { target: null }: add; { target }: edit that server.
+  const [form, setForm] = useState<{ target: McpLocation | null } | null>(null);
+  const connected = Boolean(config?.host && config?.token);
+
+  // Single fetch of the managed MCP config: feeds the unified rows' edit actions and the form.
+  useEffect(() => {
+    setForm(null);
+    setMcpError(null);
+    setMcpCfg(null);
+    if (!config?.host || !config?.token) return;
+    let alive = true;
+    let client: TillrClient;
+    try {
+      client = new TillrClient(config);
+    } catch {
+      return;
+    }
+    client
+      .getMcpServers()
+      .then((res) => {
+        if (alive) setMcpCfg(res);
+      })
+      .catch((err: unknown) => {
+        if (alive) setMcpError((err as Error).message || 'Failed to load MCP servers');
+      });
+    return () => {
+      alive = false;
+    };
+  }, [config]);
 
   useEffect(() => {
     const gen = ++genRef.current;
@@ -142,7 +205,6 @@ export function ExtensionsSettingsCard({ config, onCountChange }: Props) {
         if ((e as { status?: number } | null)?.status === 404) {
           // Old daemon without the catalog endpoint: fall back to the managed MCP card only.
           setUnsupported(true);
-          if (mcpCountRef.current !== null) onCountRef.current?.(mcpCountRef.current);
         } else {
           setError(e instanceof Error && e.message ? e.message : 'Failed to load extensions');
         }
@@ -190,20 +252,51 @@ export function ExtensionsSettingsCard({ config, onCountChange }: Props) {
     [config, agent],
   );
 
-  const onMcpCount = useCallback((count: number) => {
-    const prev = mcpCountRef.current;
-    mcpCountRef.current = count;
-    if (unsupportedRef.current) {
-      onCountRef.current?.(count);
-    } else if (prev !== null && prev !== count) {
-      // The managed MCP list changed; refresh the combined catalog and count.
-      setReload((n) => n + 1);
-    }
+  useEffect(() => {
+    if (unsupported && mcpCfg) onCountRef.current?.(countServers(mcpCfg));
+  }, [unsupported, mcpCfg]);
+
+  const onMcpSaved = useCallback((next: ManagedMcpConfig) => {
+    setMcpCfg(next);
+    setForm(null);
+    if (!unsupportedRef.current) setReload((n) => n + 1); // refresh the combined catalog and count
   }, []);
 
-  const nativeMcps = catalog?.mcps.filter((m) => !m.managed && m.source !== 'tillr') ?? [];
+  // Where a managed row lives: an engine-specific entry overrides the common one.
+  const locate = (id: string): McpLocation | null => {
+    for (const scope of [agent, 'common'] as const) {
+      if (entriesForScope(mcpCfg, scope).some((e) => e.id === id)) return { scope, id };
+    }
+    return null;
+  };
+  const editRow = (_kind: ExtensionKind, item: ExtensionItem) => {
+    const target = locate(item.id);
+    if (target) setForm({ target });
+  };
+
+  // Old daemons without the catalog endpoint: list the managed servers directly from their config.
+  const fallbackLocations = new Map<ExtensionItem, McpLocation>();
+  if (unsupported) {
+    for (const scope of ['common', ...MANAGED_MCP_ENGINES] as const) {
+      for (const e of entriesForScope(mcpCfg, scope)) {
+        fallbackLocations.set(
+          {
+            id: `${scope}:${e.id}`,
+            name: e.id,
+            enabled: true,
+            managed: true,
+            source: 'tillr',
+            origin: scope === 'common' ? 'All engines' : AGENT_META[scope].label,
+            toggleable: false,
+          },
+          { scope, id: e.id },
+        );
+      }
+    }
+  }
+  const mcps = catalog?.mcps ?? [];
   const busy = loading || toggling;
-  const empty = catalog && nativeMcps.length === 0 && catalog.plugins.length === 0 && (catalog.skills ?? []).length === 0;
+  const empty = catalog && mcps.length === 0 && catalog.plugins.length === 0 && (catalog.skills ?? []).length === 0;
 
   return (
     <div className="space-y-4">
@@ -238,17 +331,63 @@ export function ExtensionsSettingsCard({ config, onCountChange }: Props) {
         <div className="space-y-4">
           <ExtensionList
             rows={[
-              ...nativeMcps.map((item) => ({ kind: 'mcp' as const, item })),
+              ...mcps.map((item) => ({ kind: 'mcp' as const, item })),
               ...catalog.plugins.map((item) => ({ kind: 'plugin' as const, item })),
               ...(catalog.skills ?? []).map((item) => ({ kind: 'skill' as const, item })),
             ]}
             busy={busy}
             onToggle={toggle}
+            onEdit={editRow}
+            canEdit={(item) => locate(item.id) !== null}
           />
-          {empty && <p className="text-xs text-zinc-500">No native extensions for this engine.</p>}
+          {empty && <p className="text-xs text-zinc-500">No extensions for this engine.</p>}
         </div>
       )}
-      <McpServersSettingsCard config={config} onCountChange={onMcpCount} />
+      {unsupported && mcpCfg && (
+        <ExtensionList
+          rows={[...fallbackLocations.keys()].map((item) => ({ kind: 'mcp' as const, item }))}
+          busy={false}
+          onToggle={toggle}
+          canEdit={() => true}
+          onEdit={(_k, item) => {
+            const target = fallbackLocations.get(item);
+            if (target) setForm({ target });
+          }}
+        />
+      )}
+      {unsupported && mcpCfg && countServers(mcpCfg) === 0 && (
+        <p className="text-xs text-zinc-500">No tillr-managed servers. Engines use their own MCP config.</p>
+      )}
+      {mcpError && (
+        <p role="alert" className="text-[11px] text-red-400">
+          {mcpError}
+        </p>
+      )}
+      {!connected && (
+        <p className="rounded-xl bg-surface-card border border-white/[0.06] p-4 text-sm text-zinc-400">
+          Connect to your daemon to manage MCP servers.
+        </p>
+      )}
+      {mcpCfg && form && (
+        <McpServersSettingsCard
+          key={form.target ? `${form.target.scope}:${form.target.id}` : 'new'}
+          config={config}
+          cfg={mcpCfg}
+          target={form.target}
+          onSaved={onMcpSaved}
+          onClose={() => setForm(null)}
+        />
+      )}
+      {mcpCfg && !form && (
+        <button
+          type="button"
+          onClick={() => setForm({ target: null })}
+          className="w-full flex items-center gap-2 rounded-xl bg-surface-card border border-white/[0.06] px-4 py-3 text-sm text-zinc-200 hover:bg-white/[0.04] text-left"
+        >
+          <Plus className="w-3.5 h-3.5" />
+          Add MCP server
+        </button>
+      )}
     </div>
   );
 }
