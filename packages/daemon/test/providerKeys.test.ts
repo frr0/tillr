@@ -69,6 +69,7 @@ describe('providerKeys helpers', () => {
       opencode: 'OPENCODE_API_KEY',
       codex: 'OPENAI_API_KEY',
       copilot: 'COPILOT_GITHUB_TOKEN',
+      kimi: 'KIMI_API_KEY',
       native: 'TILLR_NATIVE_API_KEY',
     });
 
@@ -79,7 +80,7 @@ describe('providerKeys helpers', () => {
     expect(envWithConfig.PATH).toBe('/usr/bin');
 
     const status = getProviderKeysResponse({ providerKeys: { codex: 'sk-config-1111' } }, baseEnv);
-    expect(status.keys.map((k) => k.agent)).toEqual(['agy', 'claude', 'opencode', 'codex', 'copilot', 'native']);
+    expect(status.keys.map((k) => k.agent)).toEqual(['agy', 'claude', 'opencode', 'codex', 'copilot', 'kimi', 'native']);
     expect(status.keys.find((k) => k.agent === 'codex')).toEqual({
       agent: 'codex',
       envVar: 'OPENAI_API_KEY',
@@ -184,7 +185,7 @@ describe('GET/PUT /api/providers/keys', () => {
     const initial = await app.inject({ method: 'GET', url: '/api/providers/keys', headers });
     expect(initial.statusCode).toBe(200);
     const initialBody = initial.json() as ProviderKeysResponse;
-    expect(initialBody.keys.map((k) => k.agent)).toEqual(['agy', 'claude', 'opencode', 'codex', 'copilot', 'native']);
+    expect(initialBody.keys.map((k) => k.agent)).toEqual(['agy', 'claude', 'opencode', 'codex', 'copilot', 'kimi', 'native']);
     expect(initialBody.keys.every((k) => !k.configured && k.source === 'none')).toBe(true);
 
     const setRes = await app.inject({
@@ -345,7 +346,7 @@ describe('GET/PUT /api/providers/keys', () => {
     try {
       const res = await failingApp.inject({ method: 'GET', url: '/api/providers/keys', headers });
       expect(res.statusCode).toBe(200);
-      expect((res.json() as ProviderKeysResponse).keys).toHaveLength(6);
+      expect((res.json() as ProviderKeysResponse).keys).toHaveLength(7);
     } finally {
       await failingApp.close();
     }

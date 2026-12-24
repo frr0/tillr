@@ -59,6 +59,25 @@ export function AgentIcon({ agent, className = 'w-3.5 h-3.5' }: AgentIconProps) 
     );
   }
 
+  if (agent === 'kimi') {
+    // Simple "K" glyph: vertical stem plus two diagonal strokes.
+    return (
+      <svg
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="2.2"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        aria-hidden="true"
+        className={className}
+      >
+        <line x1="7" y1="4.5" x2="7" y2="19.5" />
+        <polyline points="17,4.5 7,12 17,19.5" />
+      </svg>
+    );
+  }
+
   if (agent === 'copilot') {
     // Goggles: two lenses joined by a bridge, with a head strap.
     return (

@@ -254,7 +254,11 @@ pub fn quick_commands_for_agent(agent: AgentType) -> &'static [QuickCommand] {
     match agent {
         AgentType::Claude => &CLAUDE_COMMANDS,
         AgentType::Agy => &AGY_COMMANDS,
-        AgentType::Opencode | AgentType::Codex | AgentType::Copilot | AgentType::Native => &[],
+        AgentType::Opencode
+        | AgentType::Codex
+        | AgentType::Copilot
+        | AgentType::Kimi
+        | AgentType::Native => &[],
     }
 }
 

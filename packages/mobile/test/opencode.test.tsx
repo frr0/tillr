@@ -120,10 +120,10 @@ describe('opencode agent', () => {
       agent: 'opencode',
       cwd: '/repo',
     });
-    expect(handoffTargets('opencode')).toEqual(['agy', 'claude', 'codex', 'copilot', 'native']);
-    expect(handoffTargets('claude')).toEqual(['agy', 'opencode', 'codex', 'copilot', 'native']);
-    expect(handoffTargets('agy')).toEqual(['claude', 'opencode', 'codex', 'copilot', 'native']);
-    expect(handoffTargets('codex')).toEqual(['agy', 'claude', 'opencode', 'copilot', 'native']);
-    expect(handoffTargets('native')).toEqual(['agy', 'claude', 'opencode', 'codex', 'copilot']);
+    expect(handoffTargets('opencode')).toEqual(['agy', 'claude', 'codex', 'copilot', 'kimi', 'native']);
+    expect(handoffTargets('claude')).toEqual(['agy', 'opencode', 'codex', 'copilot', 'kimi', 'native']);
+    expect(handoffTargets('agy')).toEqual(['claude', 'opencode', 'codex', 'copilot', 'kimi', 'native']);
+    expect(handoffTargets('codex')).toEqual(['agy', 'claude', 'opencode', 'copilot', 'kimi', 'native']);
+    expect(handoffTargets('native')).toEqual(['agy', 'claude', 'opencode', 'codex', 'copilot', 'kimi']);
   });
 });

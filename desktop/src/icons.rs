@@ -662,6 +662,18 @@ pub fn paint_copilot_logo(p: &egui::Painter, r: Rect, color: Color32) {
     }
 }
 
+/// Simple "K" glyph for Kimi: a vertical stem and two diagonal strokes.
+pub fn paint_kimi_logo(p: &egui::Painter, r: Rect, color: Color32) {
+    let c = r.center();
+    let size = r.width().min(r.height());
+    let stroke = Stroke::new((size * 0.11).clamp(1.15, 2.0), color);
+    let h = size * 0.38;
+    let x = c.x - size * 0.2;
+    p.line_segment([pos2(x, c.y - h), pos2(x, c.y + h)], stroke);
+    p.line_segment([pos2(c.x + size * 0.24, c.y - h), pos2(x, c.y)], stroke);
+    p.line_segment([pos2(x, c.y), pos2(c.x + size * 0.24, c.y + h)], stroke);
+}
+
 /// Simple diamond with a center dot for the native (API key / local model) agent.
 pub fn paint_native_logo(p: &egui::Painter, r: Rect, color: Color32) {
     let c = r.center();
@@ -693,6 +705,7 @@ pub fn paint_agent_logo(
         crate::protocol::AgentType::Opencode => paint_opencode_logo(p, r, color),
         crate::protocol::AgentType::Codex => paint_codex_logo(p, r, color),
         crate::protocol::AgentType::Copilot => paint_copilot_logo(p, r, color),
+        crate::protocol::AgentType::Kimi => paint_kimi_logo(p, r, color),
         crate::protocol::AgentType::Native => paint_native_logo(p, r, color),
     }
 }

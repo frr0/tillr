@@ -13,6 +13,7 @@ export const PROVIDER_KEY_ENV_VARS: Record<AgentType, string> = {
   opencode: 'OPENCODE_API_KEY',
   codex: 'OPENAI_API_KEY',
   copilot: 'COPILOT_GITHUB_TOKEN',
+  kimi: 'KIMI_API_KEY',
   native: 'TILLR_NATIVE_API_KEY',
 };
 

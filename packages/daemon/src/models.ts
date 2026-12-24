@@ -4,6 +4,7 @@ import { promisify } from 'node:util';
 import type { AgentType, EffortLevel, ModelOption, ModelsResponse, NativeBillingMode } from '@tillr/shared';
 import { NdjsonLineSplitter } from './adapters/ndjsonLineSplitter.js';
 import { resolveCopilotBinary } from './adapters/copilotAdapter.js';
+import { resolveKimiBinary } from './adapters/kimiAdapter.js';
 import { OPENCODE_FALLBACK_MODEL, resolveOpencodeBinary } from './adapters/opencodeAdapter.js';
 
 const execFileAsync = promisify(execFile);
@@ -144,19 +145,23 @@ export function parseCopilotModels(result: unknown): ModelOption[] {
   return models;
 }
 
-/** Lists models via `copilot --acp` (initialize + session/new); rejects on any failure. */
-export function fetchCopilotModels(
-  getEnv: EnvForAgent = defaultEnvForAgent,
-  spawnChild: typeof spawn = spawn,
-  timeoutMs = 15_000,
+/** Lists models via an ACP server (initialize + session/new); rejects on any failure. */
+function fetchAcpModels(
+  agent: 'copilot' | 'kimi',
+  binary: string,
+  args: string[],
+  parse: (result: unknown) => ModelOption[],
+  getEnv: EnvForAgent,
+  spawnChild: typeof spawn,
+  timeoutMs: number,
 ): Promise<ModelsResponse> {
   return new Promise((resolve, reject) => {
     let child: ReturnType<typeof spawn>;
     try {
-      child = spawnChild(resolveCopilotBinary(), ['--acp'], {
+      child = spawnChild(binary, args, {
         cwd: os.tmpdir(),
         stdio: ['pipe', 'pipe', 'ignore'],
-        env: getEnv('copilot'),
+        env: getEnv(agent),
       });
     } catch (err) {
       reject(err);
@@ -175,15 +180,15 @@ export function fetchCopilotModels(
         // Already exited.
       }
       if (models instanceof Error) reject(models);
-      else if (models.length) resolve({ agent: 'copilot', models });
-      else reject(new Error('copilot returned no models'));
+      else if (models.length) resolve({ agent, models });
+      else reject(new Error(`${agent} returned no models`));
     };
     const timer = setTimeout(() => finish(new Error('timed out')), timeoutMs);
     const send = (id: number, method: string, params: Record<string, unknown>) =>
       child.stdin?.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n');
 
     child.on('error', (err) => finish(err));
-    child.on('close', () => finish(new Error('copilot exited before listing models')));
+    child.on('close', () => finish(new Error(`${agent} exited before listing models`)));
     child.stdin?.on('error', () => {
       // The close handler reports the failure.
     });
@@ -195,9 +200,9 @@ export function fetchCopilotModels(
         } catch {
           continue;
         }
-        if (msg.error) finish(new Error('copilot ACP error (not signed in?)'));
+        if (msg.error) finish(new Error(`${agent} ACP error (not signed in?)`));
         else if (msg.id === 1) send(2, 'session/new', { cwd: os.tmpdir(), mcpServers: [] });
-        else if (msg.id === 2) finish(parseCopilotModels(msg.result));
+        else if (msg.id === 2) finish(parse(msg.result));
       }
     });
     send(1, 'initialize', {
@@ -205,6 +210,50 @@ export function fetchCopilotModels(
       clientCapabilities: { fs: { readTextFile: false, writeTextFile: false } },
     });
   });
+}
+
+/** Lists models via `copilot --acp` (initialize + session/new); rejects on any failure. */
+export function fetchCopilotModels(
+  getEnv: EnvForAgent = defaultEnvForAgent,
+  spawnChild: typeof spawn = spawn,
+  timeoutMs = 15_000,
+): Promise<ModelsResponse> {
+  return fetchAcpModels('copilot', resolveCopilotBinary(), ['--acp'], parseCopilotModels, getEnv, spawnChild, timeoutMs);
+}
+
+/** Maps the `model` config option of `session/new` (falling back to `models.availableModels`). */
+export function parseKimiModels(result: unknown): ModelOption[] {
+  const configOptions = (result as { configOptions?: unknown } | null)?.configOptions;
+  const modelOption = Array.isArray(configOptions)
+    ? (configOptions.find((o) => (o as { id?: unknown })?.id === 'model') as { options?: unknown } | undefined)
+    : undefined;
+  if (!Array.isArray(modelOption?.options)) return parseCopilotModels(result).map((m) => ({ ...m, group: 'Kimi' }));
+  const seen = new Set<string>();
+  const models: ModelOption[] = [];
+  for (const o of modelOption.options) {
+    const value = (o as { value?: unknown })?.value;
+    if (typeof value !== 'string' || !value || seen.has(value)) continue;
+    seen.add(value);
+    const name = (o as { name?: unknown }).name;
+    const description = (o as { description?: unknown }).description;
+    models.push({
+      value,
+      label: typeof name === 'string' && name ? name : value,
+      ...(typeof description === 'string' && description ? { description } : {}),
+      group: 'Kimi',
+      efforts: ['low', 'high', 'max'],
+    });
+  }
+  return models;
+}
+
+/** Lists models via `kimi acp` (initialize + session/new); rejects on any failure. */
+export function fetchKimiModels(
+  getEnv: EnvForAgent = defaultEnvForAgent,
+  spawnChild: typeof spawn = spawn,
+  timeoutMs = 15_000,
+): Promise<ModelsResponse> {
+  return fetchAcpModels('kimi', resolveKimiBinary(), ['acp'], parseKimiModels, getEnv, spawnChild, timeoutMs);
 }
 
 type EnvForAgent = (agent: AgentType) => Record<string, string | undefined>;
@@ -330,6 +379,7 @@ export function createDefaultModelFetchers(
     opencode: () => fetchOpencodeModels(getEnv),
     codex: fetchCodexModels,
     copilot: () => fetchCopilotModels(getEnv),
+    kimi: () => fetchKimiModels(getEnv),
     native: async (opts) => ({
       agent: 'native',
       models: (await nativeModels(opts?.billingMode)).map((id) => ({ value: id, label: id, group: 'Native' })),

@@ -8,6 +8,7 @@ import { ClaudeAdapter } from './adapters/claudeAdapter.js';
 import { CodexAdapter } from './adapters/codexAdapter.js';
 import { NativeAdapter } from './native/nativeAdapter.js';
 import { CopilotAdapter } from './adapters/copilotAdapter.js';
+import { KimiAdapter } from './adapters/kimiAdapter.js';
 import { OpencodeAdapter } from './adapters/opencodeAdapter.js';
 import { createDefaultModelFetchers, ModelService } from './models.js';
 import { buildProviderEnv } from './providerKeys.js';
@@ -81,6 +82,7 @@ export async function serve(options: ServeOptions): Promise<void> {
     ),
     codex: new CodexAdapter(() => buildProviderEnv('codex', config)),
     copilot: new CopilotAdapter(() => buildProviderEnv('copilot', config)),
+    kimi: new KimiAdapter(() => buildProviderEnv('kimi', config)),
     native: (nativeAdapter = new NativeAdapter(
       () => config,
       () => tillrMcp,

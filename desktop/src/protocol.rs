@@ -12,16 +12,18 @@ pub enum AgentType {
     Opencode,
     Codex,
     Copilot,
+    Kimi,
     Native,
 }
 
 /// All harnesses in the order shown in pickers.
-pub const AGENT_ORDER: [AgentType; 6] = [
+pub const AGENT_ORDER: [AgentType; 7] = [
     AgentType::Agy,
     AgentType::Claude,
     AgentType::Opencode,
     AgentType::Codex,
     AgentType::Copilot,
+    AgentType::Kimi,
     AgentType::Native,
 ];
 
@@ -45,6 +47,7 @@ impl AgentType {
             AgentType::Opencode => "opencode",
             AgentType::Codex => "codex",
             AgentType::Copilot => "copilot",
+            AgentType::Kimi => "kimi",
             AgentType::Native => "native",
         }
     }
@@ -56,6 +59,7 @@ impl AgentType {
             AgentType::Opencode => "opencode",
             AgentType::Codex => "codex",
             AgentType::Copilot => "copilot",
+            AgentType::Kimi => "kimi",
             AgentType::Native => "native",
         }
     }
@@ -76,6 +80,7 @@ impl AgentType {
             AgentType::Opencode => "OpenCode free",
             AgentType::Codex => "ChatGPT / OpenAI",
             AgentType::Copilot => "GitHub Copilot",
+            AgentType::Kimi => "Kimi Code subscription",
             AgentType::Native => "API key or local model",
         }
     }
@@ -1669,6 +1674,7 @@ mod tests {
                 AgentType::Opencode,
                 AgentType::Codex,
                 AgentType::Copilot,
+                AgentType::Kimi,
                 AgentType::Native
             ]
         );
@@ -1677,7 +1683,8 @@ mod tests {
     #[test]
     fn agent_next_prev_follow_order_and_wrap() {
         assert_eq!(AgentType::Codex.next(), AgentType::Copilot);
-        assert_eq!(AgentType::Copilot.next(), AgentType::Native);
+        assert_eq!(AgentType::Copilot.next(), AgentType::Kimi);
+        assert_eq!(AgentType::Kimi.next(), AgentType::Native);
         assert_eq!(AgentType::Native.next(), AgentType::Agy);
         assert_eq!(AgentType::Agy.prev(), AgentType::Native);
         assert_eq!(AgentType::Copilot.prev(), AgentType::Codex);
@@ -1695,6 +1702,15 @@ mod tests {
     }
 
     #[test]
+    fn kimi_parses_and_round_trips() {
+        let a: AgentType = serde_json::from_str("\"kimi\"").unwrap();
+        assert_eq!(a, AgentType::Kimi);
+        assert_eq!(a.as_str(), "kimi");
+        assert_eq!(a.label(), "kimi");
+        assert_eq!(serde_json::to_string(&a).unwrap(), "\"kimi\"");
+    }
+
+    #[test]
     fn handoff_targets_are_ordered_and_exclude_source() {
         assert_eq!(
             AgentType::handoff_targets(AgentType::Agy),
@@ -1703,6 +1719,7 @@ mod tests {
                 AgentType::Opencode,
                 AgentType::Codex,
                 AgentType::Copilot,
+                AgentType::Kimi,
                 AgentType::Native
             ]
         );
@@ -1713,6 +1730,7 @@ mod tests {
                 AgentType::Opencode,
                 AgentType::Codex,
                 AgentType::Copilot,
+                AgentType::Kimi,
                 AgentType::Native
             ]
         );
@@ -1723,6 +1741,7 @@ mod tests {
                 AgentType::Claude,
                 AgentType::Codex,
                 AgentType::Copilot,
+                AgentType::Kimi,
                 AgentType::Native
             ]
         );
@@ -1733,6 +1752,7 @@ mod tests {
                 AgentType::Claude,
                 AgentType::Opencode,
                 AgentType::Copilot,
+                AgentType::Kimi,
                 AgentType::Native
             ]
         );
@@ -1743,7 +1763,8 @@ mod tests {
                 AgentType::Claude,
                 AgentType::Opencode,
                 AgentType::Codex,
-                AgentType::Copilot
+                AgentType::Copilot,
+                AgentType::Kimi
             ]
         );
         assert_eq!(
@@ -1753,6 +1774,7 @@ mod tests {
                 AgentType::Claude,
                 AgentType::Opencode,
                 AgentType::Codex,
+                AgentType::Kimi,
                 AgentType::Native
             ]
         );

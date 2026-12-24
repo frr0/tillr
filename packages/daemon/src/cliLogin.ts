@@ -155,6 +155,23 @@ export function detectCopilotLogin(
   return /"loggedInUsers"\s*:\s*\[\s*\{/.test(text) ? 'logged-in' : 'logged-out';
 }
 
+/**
+ * Kimi has no `login status` command: logged in when `~/.kimi-code/credentials/` holds at least
+ * one file or KIMI_API_KEY is set. Only file names are listed; no credential is read.
+ */
+export function detectKimiLogin(
+  env: Record<string, string | undefined> = process.env,
+  homeDir: string = os.homedir(),
+): CliLoginStatus {
+  if (env.KIMI_API_KEY?.trim()) return 'logged-in';
+  try {
+    const files = fs.readdirSync(path.join(homeDir, '.kimi-code', 'credentials'));
+    return files.some((f) => f.endsWith('.json')) ? 'logged-in' : 'logged-out';
+  } catch {
+    return 'logged-out';
+  }
+}
+
 export async function detectCliLogin(
   agent: Exclude<AgentType, 'native'>,
   runner: CliRunner = defaultCliRunner,
@@ -172,6 +189,8 @@ export async function detectCliLogin(
         return parseOpencodeAuthList(await runner(resolveOpencodeBinary(), ['auth', 'list']));
       case 'copilot':
         return detectCopilotLogin();
+      case 'kimi':
+        return detectKimiLogin();
       case 'agy':
         return parseAgyLoginStatus(await runner('agy', ['login', '--status']));
     }
@@ -180,7 +199,7 @@ export async function detectCliLogin(
   }
 }
 
-const CLI_AGENTS: readonly Exclude<AgentType, 'native'>[] = ['agy', 'claude', 'opencode', 'codex', 'copilot'];
+const CLI_AGENTS: readonly Exclude<AgentType, 'native'>[] = ['agy', 'claude', 'opencode', 'codex', 'copilot', 'kimi'];
 
 export class CliLoginService {
   private cache: { value: Partial<Record<AgentType, CliLoginStatus>>; expiresAt: number } | null =
