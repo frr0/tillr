@@ -18,10 +18,20 @@ import { listExtensions, toggleExtension } from '../src/extensions.js';
 let tmp: string;
 let fake: string;
 
-/** Writes a fake CLI; on Windows also an npm-style `.cmd` shim next to it (the extensionless file runs as CommonJS). */
+/**
+ * Writes a fake CLI. On Windows it mimics an npm install: the script lives under `node_modules` and an
+ * npm-style `.cmd` shim next to `file` invokes it with node, which the daemon unwraps into a direct node spawn
+ * (so JSON arguments never travel through cmd.exe).
+ */
 function writeFakeBin(file: string, content: string) {
   fs.writeFileSync(file, content, { mode: 0o755 });
-  if (process.platform === 'win32') fs.writeFileSync(`${file}.cmd`, `@node "%~dp0${path.basename(file)}" %*\r\n`);
+  if (process.platform === 'win32') {
+    const base = path.basename(file);
+    const real = path.join(path.dirname(file), 'node_modules', `fake-${base}`, 'bin', base);
+    fs.mkdirSync(path.dirname(real), { recursive: true });
+    fs.writeFileSync(real, content);
+    fs.writeFileSync(`${file}.cmd`, `@node "%~dp0node_modules\\fake-${base}\\bin\\${base}" %*\r\n`);
+  }
 }
 
 // Fake `opencode`: the message decides the behaviour; by default it echoes its argv as text.
@@ -983,7 +993,7 @@ describe('opencode global MCP config', () => {
     expect(text).toContain('// keep me');
     expect(text).toContain('// trailing');
     expect(text).toContain('"theme": "x"');
-    expect(fs.statSync(file).mode & 0o777).toBe(0o640);
+    if (process.platform !== 'win32') expect(fs.statSync(file).mode & 0o777).toBe(0o640);
     await toggleExtension({ agent: 'opencode', kind: 'mcp', id: 'a', enabled: true }, home);
     text = fs.readFileSync(file, 'utf8');
     expect((await listExtensions('opencode', home)).mcps.find((m) => m.id === 'a')?.enabled).toBe(true);

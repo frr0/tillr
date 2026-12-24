@@ -194,7 +194,7 @@ describe('Supervisor', () => {
       expect(await check).toMatchObject({ exitCode: 130 });
       await new Promise((resolve) => setTimeout(resolve, 50));
       expect(() => process.kill(childPid, 0)).toThrow();
-    } finally { controller.abort(); await fs.rm(root, { recursive: true, force: true }); }
+    } finally { controller.abort(); await fs.rm(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 }); }
   });
 
   it('aborts a running check on Stop and ignores a turn while rewinding', async () => {
