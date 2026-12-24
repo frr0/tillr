@@ -124,6 +124,21 @@ pub fn apk_line(s: &RemoteAccessStatus) -> Option<Result<String, &'static str>> 
     s.apk_url.clone().map(Ok)
 }
 
+/// Shortens `s` to at most `max` chars, replacing the middle with an ellipsis.
+pub fn truncate_middle(s: &str, max: usize) -> String {
+    let chars: Vec<char> = s.chars().collect();
+    if chars.len() <= max || max < 3 {
+        return s.to_string();
+    }
+    let keep = max - 1;
+    let head = keep.div_ceil(2);
+    let tail = keep - head;
+    let mut out: String = chars[..head].iter().collect();
+    out.push('…');
+    out.extend(chars[chars.len() - tail..].iter());
+    out
+}
+
 /// Human message for a failed toggle request.
 pub fn error_message(code: Option<&str>, fallback: &str) -> String {
     match code {
@@ -197,6 +212,15 @@ pub async fn toggle_flow(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn truncate_middle_keeps_short_and_shortens_long() {
+        assert_eq!(truncate_middle("short", 10), "short");
+        let t = truncate_middle("abcdefghijklmnopqrstuvwxyz", 10);
+        assert_eq!(t.chars().count(), 10);
+        assert!(t.starts_with("abcde") && t.ends_with("wxyz") && t.contains('…'));
+        assert_eq!(truncate_middle("àèìòùàèìòù", 6).chars().count(), 6);
+    }
 
     fn status(json: &str) -> RemoteAccessStatus {
         serde_json::from_str(json).unwrap()
