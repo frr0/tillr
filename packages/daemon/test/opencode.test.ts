@@ -5,7 +5,7 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type { StreamEventPayload } from '@tillr/shared';
 import { OpencodeAdapter, OPENCODE_FALLBACK_MODEL } from '../src/adapters/opencodeAdapter.js';
-import { buildOpencodeRules, buildPolicyRules, mcpNamespace, stripOwnedRules, wantsRestrictions } from '../src/adapters/opencodePermissions.js';
+import { opencodeApi, buildOpencodeRules, buildPolicyRules, mcpNamespace, stripOwnedRules, wantsRestrictions } from '../src/adapters/opencodePermissions.js';
 import { parseOpencodeModels, pickOpencodeDefaultModel } from '../src/models.js';
 import { isAgentType } from '../src/agents.js';
 import { isValidConversationId, listAllConversations } from '../src/history/index.js';
@@ -951,6 +951,45 @@ describe('OpencodeAdapter session restrictions', () => {
     expect(k.events.filter((e) => e.type === 'turn_complete')).toHaveLength(1);
     expect(k.exits).toHaveLength(1);
     expect(runs()).toEqual([]);
+  });
+});
+
+const FAKE_RAW_API_CLI = `#!/usr/bin/env node
+const p = process.argv[process.argv.indexOf('api') + 2];
+if (p === '/utf8') {
+  const buf = Buffer.from(JSON.stringify({ data: 'caf\u00e9 \u4e16\u754c \ud83d\ude00' }));
+  const cut = buf.indexOf(0xe4) + 1; // splits the 3-byte char U+4E16
+  process.stdout.write(buf.subarray(0, cut), () => setTimeout(() => process.stdout.write(buf.subarray(cut)), 50));
+} else if (p === '/fail') {
+  console.error('server down');
+  process.exit(3);
+} else {
+  setInterval(() => {}, 1000);
+}
+`;
+
+describe('opencodeApi', () => {
+  let bin: string;
+  beforeAll(() => {
+    bin = path.join(tmp, 'opencode-raw');
+    writeFakeBin(bin, FAKE_RAW_API_CLI);
+  });
+
+  it('decodes multibyte characters split across stdout chunks', async () => {
+    const res = await opencodeApi(bin, tmp, 'GET', '/utf8', undefined);
+    expect(res).toEqual({ data: 'caf\u00e9 \u4e16\u754c \ud83d\ude00' });
+  });
+
+  it('rejects with stderr on a non-zero exit', async () => {
+    await expect(opencodeApi(bin, tmp, 'GET', '/fail', undefined)).rejects.toThrow(/failed: server down/);
+  });
+
+  it('rejects when aborted while running and when already aborted', async () => {
+    const ac = new AbortController();
+    const pending = opencodeApi(bin, tmp, 'GET', '/hang', undefined, ac.signal);
+    setTimeout(() => ac.abort(), 200);
+    await expect(pending).rejects.toThrow(/aborted/);
+    await expect(opencodeApi(bin, tmp, 'GET', '/hang', undefined, ac.signal)).rejects.toThrow(/aborted/);
   });
 });
 

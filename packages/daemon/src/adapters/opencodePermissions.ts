@@ -216,6 +216,10 @@ export function opencodeApi(
   args.push(method, apiPath);
   if (body !== undefined) args.push('-d', JSON.stringify(body));
   return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(new Error(`opencode api ${method} ${apiPath} failed: aborted`));
+      return;
+    }
     // spawnCommand (not execFile) so npm .cmd shims resolve on Windows.
     let child: ReturnType<typeof spawnCommand>;
     try {
@@ -224,8 +228,10 @@ export function opencodeApi(
       reject(new Error(`opencode api ${method} ${apiPath} failed: ${(err as Error).message}`));
       return;
     }
-    let stdout = '';
-    let stderr = '';
+    const out: Buffer[] = [];
+    const err: Buffer[] = [];
+    let outBytes = 0;
+    let errBytes = 0;
     let settled = false;
     const done = (fn: () => void) => {
       if (settled) return;
@@ -243,23 +249,29 @@ export function opencodeApi(
       killChild(child);
       fail(`timed out after ${API_TIMEOUT_MS}ms`);
     }, API_TIMEOUT_MS);
-    if (signal?.aborted) return onAbort();
     signal?.addEventListener('abort', onAbort, { once: true });
     const MAX = 16 * 1024 * 1024;
     child.stdout!.on('data', (c: Buffer) => {
-      stdout += c.toString('utf8');
-      if (stdout.length > MAX) {
+      outBytes += c.length;
+      if (outBytes > MAX) {
         killChild(child);
         fail('output too large');
+        return;
       }
+      out.push(c);
     });
     child.stderr!.on('data', (c: Buffer) => {
-      stderr = (stderr + c.toString('utf8')).slice(-4000);
+      err.push(c);
+      errBytes += c.length;
+      while (errBytes > 4000 && err.length > 1) errBytes -= err.shift()!.length;
     });
-    child.on('error', (err) => fail(err.message));
-    child.on('close', (code) => {
-      if (code !== 0) return fail(stderr.trim() || `exit code ${code}`);
-      const text = stdout.trim();
+    child.on('error', (e) => fail(e.message));
+    child.on('close', (code, sig) => {
+      if (code !== 0) {
+        const detail = Buffer.concat(err).toString('utf8').trim();
+        return fail(detail || (code === null ? `terminated by signal ${sig}` : `exit code ${code}`));
+      }
+      const text = Buffer.concat(out).toString('utf8').trim();
       done(() => {
         if (!text) return resolve(undefined);
         try {
