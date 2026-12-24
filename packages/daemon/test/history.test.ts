@@ -41,8 +41,8 @@ describe('conversation history readers', () => {
           created_at: '2026-12-14T09:00:05Z',
           thinking: 'Let me inspect auth.ts',
           tool_calls: [
-            { name: 'read_file', args: { Path: '/home/francesco/Progetti/shellgui/auth.ts' } },
-            { name: 'read_file', args: { Path: '/home/francesco/Progetti/shellgui/user.ts' } },
+            { name: 'read_file', args: { Path: '/home/user/projects/shellgui/auth.ts' } },
+            { name: 'read_file', args: { Path: '/home/user/projects/shellgui/user.ts' } },
           ],
         }),
         JSON.stringify({
@@ -67,7 +67,7 @@ describe('conversation history readers', () => {
     );
 
     // Create claude fixture
-    const claudeProj = path.join(claudeDir, '-home-francesco-Progetti-demo');
+    const claudeProj = path.join(claudeDir, '-home-user-projects-demo');
     await fs.mkdir(claudeProj, { recursive: true });
     await fs.writeFile(
       path.join(claudeProj, 'claude-conv-1.jsonl'),
@@ -76,14 +76,14 @@ describe('conversation history readers', () => {
         JSON.stringify({
           type: 'user',
           isMeta: true,
-          cwd: '/home/francesco/Progetti/demo',
+          cwd: '/home/user/projects/demo',
           timestamp: '2026-12-14T09:59:59Z',
           message: { role: 'user', content: 'INTERNAL META CAVEAT' },
         }),
         'truncated json {',
         JSON.stringify({
           type: 'user',
-          cwd: '/home/francesco/Progetti/demo',
+          cwd: '/home/user/projects/demo',
           timestamp: '2026-12-14T10:00:00Z',
           message: { role: 'user', content: 'Add unit tests for parser' },
         }),
@@ -124,7 +124,7 @@ describe('conversation history readers', () => {
       path.join(claudeProj, 'claude-usage-noise.jsonl'),
       JSON.stringify({
         type: 'user',
-        cwd: '/home/francesco/Progetti/shellgui/packages/daemon',
+        cwd: '/home/user/projects/shellgui/packages/daemon',
         timestamp: '2026-12-14T11:00:00Z',
         message: {
           role: 'user',
@@ -139,13 +139,13 @@ describe('conversation history readers', () => {
   });
 
   it('lists and reads agy conversations while skipping malformed JSON lines', async () => {
-    const list = await listAgyConversations(brainDir, new Set(), '/home/francesco/Progetti');
+    const list = await listAgyConversations(brainDir, new Set(), '/home/user/projects');
     expect(list).toHaveLength(1);
     expect(list[0]).toMatchObject({
       id: 'agy-conv-1',
       agent: 'agy',
       title: 'Fix the login bug in auth.ts',
-      cwd: '/home/francesco/Progetti/shellgui',
+      cwd: '/home/user/projects/shellgui',
     });
 
     const msgs = await readAgyConversation('agy-conv-1', brainDir);
@@ -155,13 +155,13 @@ describe('conversation history readers', () => {
     expect(msgs[1].thinking).toContain('Let me inspect auth.ts');
     expect(msgs[1].toolCalls?.[0]).toMatchObject({
       name: 'read_file',
-      input: { Path: '/home/francesco/Progetti/shellgui/auth.ts' },
+      input: { Path: '/home/user/projects/shellgui/auth.ts' },
       output: 'export const ok = true;',
       status: 'done',
     });
     expect(msgs[1].toolCalls?.[1]).toMatchObject({
       name: 'read_file',
-      input: { Path: '/home/francesco/Progetti/shellgui/user.ts' },
+      input: { Path: '/home/user/projects/shellgui/user.ts' },
       output: 'export const user = true;',
       status: 'done',
     });
@@ -178,7 +178,7 @@ describe('conversation history readers', () => {
   });
 
   it('hides background task notifications from claude history', async () => {
-    const file = path.join(claudeDir, '-home-francesco-Progetti-demo', 'claude-bg.jsonl');
+    const file = path.join(claudeDir, '-home-user-projects-demo', 'claude-bg.jsonl');
     await fs.mkdir(path.dirname(file), { recursive: true });
     const user = (content: string, origin?: object) =>
       JSON.stringify({ type: 'user', origin, message: { role: 'user', content } });
@@ -200,7 +200,7 @@ describe('conversation history readers', () => {
       id: 'claude-conv-1',
       agent: 'claude',
       title: 'Add unit tests for parser',
-      cwd: '/home/francesco/Progetti/demo',
+      cwd: '/home/user/projects/demo',
     });
 
     const msgs = await readClaudeConversation('claude-conv-1', claudeDir);
@@ -237,7 +237,7 @@ describe('conversation history readers', () => {
     const first = await listAllConversations({
       brainDir,
       claudeProjectsDir: claudeDir,
-      projectsRoot: '/home/francesco/Progetti',
+      projectsRoot: '/home/user/projects',
       activeIds: new Set(['agy-conv-1']),
     });
     expect(first.find((c) => c.id === 'agy-conv-1')?.running).toBe(true);
@@ -247,7 +247,7 @@ describe('conversation history readers', () => {
     const second = await listAllConversations({
       brainDir,
       claudeProjectsDir: claudeDir,
-      projectsRoot: '/home/francesco/Progetti',
+      projectsRoot: '/home/user/projects',
       activeIds: new Set(['claude-conv-1']),
     });
     expect(second.find((c) => c.id === 'agy-conv-1')?.running).toBe(false);
@@ -264,7 +264,7 @@ describe('conversation history readers', () => {
         content: 'Follow-up reply.',
       }) + '\n',
     );
-    const third = await listAgyConversations(brainDir, new Set(), '/home/francesco/Progetti');
+    const third = await listAgyConversations(brainDir, new Set(), '/home/user/projects');
     expect(third[0].updatedAt).toBe('2026-12-14T12:00:00Z');
   });
 
@@ -308,7 +308,7 @@ describe('conversation history readers', () => {
       path.join(logs, 'transcript.jsonl'),
       JSON.stringify({ type: 'USER_INPUT', content: `List the files in ${general}` }) + '\n',
     );
-    const root = '/home/francesco/Progetti';
+    const root = '/home/user/projects';
     const list = await listAgyConversations(brainDir, new Set(), root, general);
     expect(list.find((c) => c.id === 'agy-general')?.cwd).toBe(general);
     expect(list.find((c) => c.id === 'agy-conv-1')?.cwd).toBe(`${root}/shellgui`);

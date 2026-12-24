@@ -14,7 +14,7 @@ The user currently controls AI coding agents (`agy` and `claude`) on their Linux
 ### Goals
 - **Unified mobile client for `agy` and `claude`:** One Android APK to start new agent conversations and resume existing ones running on the user's PC.
 - **Chat-first mobile UX:** Clean Markdown rendering, syntax-highlighted code blocks with one-tap copy, collapsible tool-call cards (tool name, args, result), live streaming, and a stop/cancel button.
-- **Session & project management:** Browse project directories on the PC (defaulting to `/home/francesco/Progetti`), pick agent (`agy` or `claude`), start new sessions, and list/resume past conversations (`--resume` / `--conversation`).
+- **Session & project management:** Browse project directories on the PC (defaulting to `/home/user/projects`), pick agent (`agy` or `claude`), start new sessions, and list/resume past conversations (`--resume` / `--conversation`).
 - **Match PC agent workflow:** Non-interactive tool permissions in v1 — `agy` runs with `--sandbox --dangerously-skip-permissions` by default, and `claude` defaults to `--permission-mode auto` (with selectable `bypassPermissions` or read-only `plan` mode per session). Normal multi-turn conversational Q&A works seamlessly for both agents: whenever `agy` or `claude` ends a turn asking a question, the user simply replies in the chat composer (and if an agent emits a structured question tool call with options, it is rendered cleanly in chat with tappable reply chips).
 - **Resilient mobile connectivity:** Agent processes are owned by the PC daemon, so backgrounding the app or switching Wi-Fi ↔ mobile data never kills a running turn; reconnecting catches up seamlessly.
 - **Private & authenticated over Tailscale:** The PC daemon binds only to the Tailscale interface (plus `127.0.0.1` for local development) and requires a shared Bearer token.
@@ -37,7 +37,7 @@ The user currently controls AI coding agents (`agy` and `claude`) on their Linux
 - **PC (Host):** Linux with `systemd --user`, `tailscale`, `node`, `npm`, `java`, `adb`, `agy` (`1.5.30`), and `claude` (`2.1.346`) already installed.
 - **Android Toolchain:** `ANDROID_HOME` / `sdkmanager` / `gradle` are not currently installed. APK builds will use lightweight Android Command-Line Tools (`cmdline-tools`) + Capacitor's Gradle wrapper (`./gradlew assembleDebug`), avoiding Android Studio.
 - **Client Device:** Android smartphone on the same Tailscale tailnet; APK installed via `adb install` or direct sideloading.
-- **Workspace Discovery:** User's projects live under `/home/francesco/Progetti` (configurable in daemon settings).
+- **Workspace Discovery:** User's projects live under `/home/user/projects` (configurable in daemon settings).
 
 ## 4. Approaches Considered
 
@@ -105,7 +105,7 @@ A unified `AgentAdapter` interface normalizes both CLIs into a single event stre
 
 #### REST & WebSocket Surface
 - `GET /api/health` — connectivity & version check (authenticated).
-- `GET /api/projects` — list project directories under `projectsRoot` (default `/home/francesco/Progetti`).
+- `GET /api/projects` — list project directories under `projectsRoot` (default `/home/user/projects`).
 - `GET /api/conversations?agent=agy|claude&project=<path>` — list recent conversations (merged or filtered).
 - `GET /api/conversations/:agent/:id` — fetch normalized message history for a conversation.
 - `POST /api/sessions` — start a new session or attach/resume an existing one (`agent`, `cwd`, optional `conversationId`, optional `permissionMode` / `model`).
@@ -153,7 +153,7 @@ A unified `AgentAdapter` interface normalizes both CLIs into a single event stre
 - **Transport security:** HTTP/WS over Tailscale WireGuard tunnel + Bearer token auth (no self-signed TLS certs to manage on Android).
 - **Claude default permission mode:** Default to `auto` in the new-chat sheet, with one-tap options for `bypassPermissions` or read-only `plan` (avoiding modes like `acceptEdits` that would silently auto-deny Bash tools in non-interactive `--print` mode).
 - **Multi-turn Q&A:** Both agents run in multi-turn `stream-json` sessions so any question the agent asks in text (or via structured question payloads) is answered directly via the chat input (or tappable option chips when structured options are present).
-- **Projects root:** Default to `/home/francesco/Progetti`, configurable in `~/.config/shellgui/config.json`.
+- **Projects root:** Default to `/home/user/projects`, configurable in `~/.config/shellgui/config.json`.
 - **Single-turn vs persistent child process:** Keep a persistent `stream-json` child process per active session while open, with automatic respawn via `--resume` if idle-timed-out or daemon restarted.
 
 ### Left to the Builder

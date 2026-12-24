@@ -8,7 +8,7 @@ describe('SessionsScreen', () => {
       id: 'c1',
       agent: 'agy' as const,
       title: 'Refactor auth middleware',
-      cwd: '/home/francesco/Progetti/app1',
+      cwd: '/home/user/projects/app1',
       updatedAt: '2026-12-14T10:00:00Z',
       running: true,
     },
@@ -16,15 +16,15 @@ describe('SessionsScreen', () => {
       id: 'c2',
       agent: 'claude' as const,
       title: 'Add unit tests',
-      cwd: '/home/francesco/Progetti/app2',
+      cwd: '/home/user/projects/app2',
       updatedAt: '2026-12-14T09:00:00Z',
       running: false,
     },
   ];
 
   const projects = [
-    { name: 'app1', path: '/home/francesco/Progetti/app1' },
-    { name: 'app2', path: '/home/francesco/Progetti/app2' },
+    { name: 'app1', path: '/home/user/projects/app1' },
+    { name: 'app2', path: '/home/user/projects/app2' },
   ];
 
   it('filters conversations by agent chip and starts a new chat from NewChatSheet', () => {
@@ -55,7 +55,7 @@ describe('SessionsScreen', () => {
 
     expect(onCreateSession).toHaveBeenCalledWith({
       agent: 'claude',
-      cwd: '/home/francesco/Progetti/app1',
+      cwd: '/home/user/projects/app1',
       permissionMode: 'auto',
     });
   });
@@ -104,7 +104,7 @@ describe('SessionsScreen', () => {
 
     expect(onCreateSession).toHaveBeenCalledWith({
       agent: 'agy',
-      cwd: '/home/francesco/Progetti/app1',
+      cwd: '/home/user/projects/app1',
       permissionMode: undefined,
       effort: 'low',
       disableSkills: true,

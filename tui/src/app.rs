@@ -6193,7 +6193,7 @@ mod tests {
             session_id: "s1".to_string(),
             draft: false,
             agent: AgentType::Agy,
-            cwd: "/home/francesco/Progetti/shellgui".to_string(),
+            cwd: "/home/user/projects/shellgui".to_string(),
             conversation_id: None,
             title: "Test".to_string(),
             status: SessionStatus::Running,
@@ -8005,22 +8005,19 @@ mod tests {
 
     #[test]
     fn new_chat_modal_preselects_active_project_and_filters_with_search() {
-        let mut app = mk_app_with_cwd(
-            "/home/francesco/Progetti/shellgui",
-            Some("/home/francesco/Progetti"),
-        );
+        let mut app = mk_app_with_cwd("/home/user/projects/shellgui", Some("/home/user/projects"));
         app.projects = vec![
             ProjectInfo {
                 name: "alpha".into(),
-                path: "/home/francesco/Progetti/alpha".into(),
+                path: "/home/user/projects/alpha".into(),
             },
             ProjectInfo {
                 name: "shellgui".into(),
-                path: "/home/francesco/Progetti/shellgui".into(),
+                path: "/home/user/projects/shellgui".into(),
             },
             ProjectInfo {
                 name: "zeta".into(),
-                path: "/home/francesco/Progetti/zeta".into(),
+                path: "/home/user/projects/zeta".into(),
             },
         ];
 

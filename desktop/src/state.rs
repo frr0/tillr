@@ -5985,11 +5985,11 @@ mod tests {
     }
 
     async fn handoff_app(agent: AgentType) -> TillrApp {
-        let mut app = general_app("/home/francesco/Progetti/alpha", Some(GENERAL)).await;
+        let mut app = general_app("/home/user/projects/alpha", Some(GENERAL)).await;
         app.active_session = Some(ActiveSession {
             session_id: "s1".into(),
             agent,
-            cwd: "/home/francesco/Progetti/alpha".into(),
+            cwd: "/home/user/projects/alpha".into(),
             conversation_id: None,
             title: "Handoff".into(),
             status: SessionStatus::Idle,
@@ -6453,7 +6453,7 @@ mod tests {
             panic!("expected handoff modal");
         };
         assert_eq!(m.source, AgentType::Agy);
-        assert_eq!(m.cwd, "/home/francesco/Progetti/alpha");
+        assert_eq!(m.cwd, "/home/user/projects/alpha");
         assert_eq!(m.step(), HandoffStep::ChooseHarness);
         assert_eq!(m.target, None);
         assert_eq!(m.next_request, "now add tests");
@@ -6661,14 +6661,14 @@ mod tests {
         let cfg = crate::config::AppConfig {
             base_url: "http://127.0.0.1:7890".into(),
             auth_token: "test".into(),
-            projects_root: Some("/home/francesco/Progetti".into()),
+            projects_root: Some("/home/user/projects".into()),
         };
         let client = DaemonClient::new(&cfg).unwrap();
         let mut app = TillrApp::new(
             tokio::runtime::Handle::current(),
             client,
-            "/home/francesco/Progetti/shellgui/desktop".into(),
-            Some("/home/francesco/Progetti".into()),
+            "/home/user/projects/shellgui/desktop".into(),
+            Some("/home/user/projects".into()),
             None,
         );
         app.handle_action(AppAction::ConversationsLoaded(Ok(vec![
@@ -6676,7 +6676,7 @@ mod tests {
                 id: "c1".into(),
                 agent: AgentType::Agy,
                 title: "Tillr desktop".into(),
-                cwd: "/home/francesco/Progetti/shellgui".into(),
+                cwd: "/home/user/projects/shellgui".into(),
                 updated_at: "2026-12-15T09:00:00Z".into(),
                 running: false,
                 running_subagents: 0,
@@ -6686,10 +6686,7 @@ mod tests {
         // Must NOT auto-open an existing chat or auto-pick an agent
         assert_eq!(app.open_req_id, 0);
         assert!(app.active_session.is_none());
-        assert_eq!(
-            app.active_cwd(),
-            "/home/francesco/Progetti/shellgui/desktop"
-        );
+        assert_eq!(app.active_cwd(), "/home/user/projects/shellgui/desktop");
 
         // Explicitly choosing an agent starts a new chat in launch_cwd
         app.start_launch_session(AgentType::Claude);
@@ -6699,7 +6696,7 @@ mod tests {
 
     #[tokio::test]
     async fn new_chat_here_keeps_agent_and_ignores_repeats_while_opening() {
-        let mut app = general_app("/home/francesco", Some(GENERAL)).await;
+        let mut app = general_app("/home/user", Some(GENERAL)).await;
         // Without an open chat it behaves like the plain New Chat.
         app.new_chat_here();
         assert!(!app.opening_session);
@@ -6707,7 +6704,7 @@ mod tests {
         app.active_session = Some(ActiveSession {
             session_id: "s1".into(),
             agent: AgentType::Claude,
-            cwd: "/home/francesco/Progetti/alpha".into(),
+            cwd: "/home/user/projects/alpha".into(),
             conversation_id: None,
             title: "Test".into(),
             status: SessionStatus::Idle,
@@ -6897,7 +6894,7 @@ mod tests {
                     AgentType::Claude
                 },
                 title: format!("Chat {i}"),
-                cwd: "/home/francesco/Progetti/shellgui".into(),
+                cwd: "/home/user/projects/shellgui".into(),
                 updated_at: "2026-12-15T09:00:00Z".into(),
                 running: false,
                 running_subagents: 0,
@@ -6991,14 +6988,14 @@ mod tests {
         let cfg = crate::config::AppConfig {
             base_url: "http://127.0.0.1:7890".into(),
             auth_token: "test".into(),
-            projects_root: Some("/home/francesco/Progetti".into()),
+            projects_root: Some("/home/user/projects".into()),
         };
         let client = DaemonClient::new(&cfg).unwrap();
         let mut app = TillrApp::new(
             tokio::runtime::Handle::current(),
             client,
-            "/home/francesco/Progetti/other-project".into(),
-            Some("/home/francesco/Progetti".into()),
+            "/home/user/projects/other-project".into(),
+            Some("/home/user/projects".into()),
             None,
         );
         app.home_agent = AgentType::Claude;
@@ -7030,50 +7027,50 @@ mod tests {
         let cfg = crate::config::AppConfig {
             base_url: "http://127.0.0.1:7890".into(),
             auth_token: "test".into(),
-            projects_root: Some("/home/francesco/Progetti".into()),
+            projects_root: Some("/home/user/projects".into()),
         };
         let client = DaemonClient::new(&cfg).unwrap();
         let app = TillrApp::new(
             tokio::runtime::Handle::current(),
             client,
             "/srv/elsewhere".into(),
-            Some("/home/francesco/Progetti".into()),
+            Some("/home/user/projects".into()),
             None,
         );
-        assert_eq!(app.active_cwd(), "/home/francesco/Progetti");
+        assert_eq!(app.active_cwd(), "/home/user/projects");
     }
 
     async fn general_app(launch: &str, general: Option<&str>) -> TillrApp {
         let cfg = crate::config::AppConfig {
             base_url: "http://127.0.0.1:7890".into(),
             auth_token: "test".into(),
-            projects_root: Some("/home/francesco/Progetti".into()),
+            projects_root: Some("/home/user/projects".into()),
         };
         let client = DaemonClient::new(&cfg).unwrap();
         let mut app = TillrApp::new(
             tokio::runtime::Handle::current(),
             client,
             launch.into(),
-            Some("/home/francesco/Progetti".into()),
+            Some("/home/user/projects".into()),
             None,
         );
         app.general_dir = general.map(String::from);
         app.projects = vec![
             ProjectInfo {
                 name: "alpha".into(),
-                path: "/home/francesco/Progetti/alpha".into(),
+                path: "/home/user/projects/alpha".into(),
                 pinned: false,
             },
             ProjectInfo {
                 name: "beta".into(),
-                path: "/home/francesco/Progetti/beta".into(),
+                path: "/home/user/projects/beta".into(),
                 pinned: false,
             },
         ];
         app
     }
 
-    const GENERAL: &str = "/home/francesco/.local/share/helm/General";
+    const GENERAL: &str = "/home/user/.local/share/helm/General";
 
     #[tokio::test]
     async fn launch_outside_home_and_root_defaults_to_general() {
@@ -7091,15 +7088,15 @@ mod tests {
 
     #[tokio::test]
     async fn launch_inside_repo_or_root_keeps_it() {
-        let app = general_app("/home/francesco/Progetti/alpha", Some(GENERAL)).await;
-        assert_eq!(app.active_cwd(), "/home/francesco/Progetti/alpha");
-        let app = general_app("/home/francesco/Progetti", Some(GENERAL)).await;
-        assert_eq!(app.active_cwd(), "/home/francesco/Progetti");
+        let app = general_app("/home/user/projects/alpha", Some(GENERAL)).await;
+        assert_eq!(app.active_cwd(), "/home/user/projects/alpha");
+        let app = general_app("/home/user/projects", Some(GENERAL)).await;
+        assert_eq!(app.active_cwd(), "/home/user/projects");
     }
 
     #[tokio::test]
     async fn picking_general_sticks() {
-        let mut app = general_app("/home/francesco/Progetti/alpha", Some(GENERAL)).await;
+        let mut app = general_app("/home/user/projects/alpha", Some(GENERAL)).await;
         app.launch_cwd = GENERAL.into();
         assert_eq!(app.active_cwd(), GENERAL);
     }
@@ -7107,12 +7104,12 @@ mod tests {
     #[tokio::test]
     async fn missing_general_dir_falls_back_to_projects_root() {
         let app = general_app("/srv/elsewhere", None).await;
-        assert_eq!(app.active_cwd(), "/home/francesco/Progetti");
+        assert_eq!(app.active_cwd(), "/home/user/projects");
     }
 
     #[tokio::test]
     async fn project_entries_put_general_first_and_filter() {
-        let app = general_app("/home/francesco", Some(GENERAL)).await;
+        let app = general_app("/home/user", Some(GENERAL)).await;
         let all = app.project_entries("");
         let names: Vec<_> = all.iter().map(|e| e.name).collect();
         assert_eq!(names, ["General", "alpha", "beta"]);
@@ -7131,7 +7128,7 @@ mod tests {
     fn proj(name: &str, pinned: bool) -> ProjectInfo {
         ProjectInfo {
             name: name.into(),
-            path: format!("/home/francesco/Progetti/{name}"),
+            path: format!("/home/user/projects/{name}"),
             pinned,
         }
     }
@@ -7158,7 +7155,7 @@ mod tests {
 
     #[tokio::test]
     async fn entries_are_ordered_general_pinned_recent_other_without_duplicates() {
-        let mut app = general_app("/home/francesco", Some(GENERAL)).await;
+        let mut app = general_app("/home/user", Some(GENERAL)).await;
         app.projects = vec![
             proj("a", false),
             proj("b", true),
@@ -7167,9 +7164,9 @@ mod tests {
             proj("e", false),
         ];
         app.conversations = vec![
-            conv("/home/francesco/Progetti/c", "2026-01-02"),
-            conv("/home/francesco/Progetti/a/sub/dir", "2026-01-03"),
-            conv("/home/francesco/Progetti/b", "2026-01-09"),
+            conv("/home/user/projects/c", "2026-01-02"),
+            conv("/home/user/projects/a/sub/dir", "2026-01-03"),
+            conv("/home/user/projects/b", "2026-01-09"),
         ];
         assert_eq!(
             order(&app, ""),
@@ -7191,19 +7188,19 @@ mod tests {
 
     #[tokio::test]
     async fn recent_is_capped_and_ignores_prefix_siblings() {
-        let mut app = general_app("/home/francesco", None).await;
+        let mut app = general_app("/home/user", None).await;
         app.projects = (0..8).map(|i| proj(&format!("p{i}"), false)).collect();
         app.conversations = (0..8)
             .map(|i| {
                 conv(
-                    &format!("/home/francesco/Progetti/p{i}"),
+                    &format!("/home/user/projects/p{i}"),
                     &format!("2026-01-0{i}"),
                 )
             })
             .collect();
         // Sibling sharing a name prefix must not count for "p1".
         app.conversations
-            .push(conv("/home/francesco/Progetti/p1-extra", "2026-02-01"));
+            .push(conv("/home/user/projects/p1-extra", "2026-02-01"));
         let o = order(&app, "");
         assert_eq!(
             &o[..5],
@@ -7221,9 +7218,9 @@ mod tests {
 
     #[tokio::test]
     async fn filtering_keeps_sections_stable() {
-        let mut app = general_app("/home/francesco", Some(GENERAL)).await;
+        let mut app = general_app("/home/user", Some(GENERAL)).await;
         app.projects = vec![proj("a1", false), proj("a2", true), proj("b1", false)];
-        app.conversations = vec![conv("/home/francesco/Progetti/b1", "2026-01-01")];
+        app.conversations = vec![conv("/home/user/projects/b1", "2026-01-01")];
         assert_eq!(order(&app, "1"), ["b1:Recent", "a1:Other"]);
         assert_eq!(order(&app, "2"), ["a2:Pinned"]);
         assert_eq!(order(&app, "gener"), ["General:General"]);
@@ -7252,9 +7249,9 @@ mod tests {
 
     #[tokio::test]
     async fn modal_selection_follows_project_across_reorder() {
-        let mut app = general_app("/home/francesco", None).await;
+        let mut app = general_app("/home/user", None).await;
         app.projects = vec![proj("a", false), proj("b", false), proj("c", false)];
-        let target = "/home/francesco/Progetti/c";
+        let target = "/home/user/projects/c";
         let idx = |app: &TillrApp| {
             app.project_entries("")
                 .iter()
@@ -7269,13 +7266,13 @@ mod tests {
 
     #[tokio::test]
     async fn new_chat_modal_preselects_general() {
-        let mut app = general_app("/home/francesco", Some(GENERAL)).await;
+        let mut app = general_app("/home/user", Some(GENERAL)).await;
         app.open_new_chat_modal();
         let Some(Modal::NewChat(m)) = &app.modal else {
             panic!("expected NewChat modal");
         };
         assert_eq!(m.project_idx, 0);
-        let mut app = general_app("/home/francesco/Progetti/beta", Some(GENERAL)).await;
+        let mut app = general_app("/home/user/projects/beta", Some(GENERAL)).await;
         app.open_new_chat_modal();
         let Some(Modal::NewChat(m)) = &app.modal else {
             panic!("expected NewChat modal");
@@ -7317,20 +7314,20 @@ mod tests {
         let cfg = crate::config::AppConfig {
             base_url: "http://127.0.0.1:7890".into(),
             auth_token: "test".into(),
-            projects_root: Some("/home/francesco/Progetti".into()),
+            projects_root: Some("/home/user/projects".into()),
         };
         let client = DaemonClient::new(&cfg).unwrap();
         let mut app = TillrApp::new(
             tokio::runtime::Handle::current(),
             client,
-            "/home/francesco/Progetti/shellgui".into(),
-            Some("/home/francesco/Progetti".into()),
+            "/home/user/projects/shellgui".into(),
+            Some("/home/user/projects".into()),
             None,
         );
         app.active_session = Some(ActiveSession {
             session_id: "s1".into(),
             agent: AgentType::Claude,
-            cwd: "/home/francesco/Progetti/shellgui".into(),
+            cwd: "/home/user/projects/shellgui".into(),
             conversation_id: None,
             title: "Test".into(),
             status: SessionStatus::Running,
@@ -7823,20 +7820,20 @@ mod tests {
         let cfg = crate::config::AppConfig {
             base_url: "http://127.0.0.1:1".into(),
             auth_token: "test".into(),
-            projects_root: Some("/home/francesco/Progetti".into()),
+            projects_root: Some("/home/user/projects".into()),
         };
         let client = DaemonClient::new(&cfg).unwrap();
         let mut app = TillrApp::new(
             tokio::runtime::Handle::current(),
             client,
-            "/home/francesco/Progetti/shellgui".into(),
-            Some("/home/francesco/Progetti".into()),
+            "/home/user/projects/shellgui".into(),
+            Some("/home/user/projects".into()),
             None,
         );
         app.active_session = Some(ActiveSession {
             session_id: "s1".into(),
             agent: AgentType::Claude,
-            cwd: "/home/francesco/Progetti/shellgui".into(),
+            cwd: "/home/user/projects/shellgui".into(),
             conversation_id: conversation_id.map(str::to_string),
             title: "Test".into(),
             status: SessionStatus::Running,
@@ -8065,20 +8062,20 @@ mod tests {
         let cfg = crate::config::AppConfig {
             base_url: "http://127.0.0.1:7890".into(),
             auth_token: "test".into(),
-            projects_root: Some("/home/francesco/Progetti".into()),
+            projects_root: Some("/home/user/projects".into()),
         };
         let client = DaemonClient::new(&cfg).unwrap();
         let mut app = TillrApp::new(
             tokio::runtime::Handle::current(),
             client,
-            "/home/francesco/Progetti/shellgui".into(),
-            Some("/home/francesco/Progetti".into()),
+            "/home/user/projects/shellgui".into(),
+            Some("/home/user/projects".into()),
             None,
         );
         app.active_session = Some(ActiveSession {
             session_id: "s1".into(),
             agent: AgentType::Agy,
-            cwd: "/home/francesco/Progetti/shellgui".into(),
+            cwd: "/home/user/projects/shellgui".into(),
             conversation_id: None,
             title: "Test".into(),
             status: SessionStatus::Running,
@@ -8151,20 +8148,20 @@ mod tests {
         let cfg = crate::config::AppConfig {
             base_url: "http://127.0.0.1:7890".into(),
             auth_token: "test".into(),
-            projects_root: Some("/home/francesco/Progetti".into()),
+            projects_root: Some("/home/user/projects".into()),
         };
         let client = DaemonClient::new(&cfg).unwrap();
         let mut app = TillrApp::new(
             tokio::runtime::Handle::current(),
             client,
-            "/home/francesco/Progetti/shellgui".into(),
-            Some("/home/francesco/Progetti".into()),
+            "/home/user/projects/shellgui".into(),
+            Some("/home/user/projects".into()),
             None,
         );
         app.active_session = Some(ActiveSession {
             session_id: "s1".into(),
             agent: AgentType::Agy,
-            cwd: "/home/francesco/Progetti/shellgui".into(),
+            cwd: "/home/user/projects/shellgui".into(),
             conversation_id: None,
             title: "Test".into(),
             status: SessionStatus::Running,
@@ -8227,14 +8224,14 @@ mod tests {
         let cfg = crate::config::AppConfig {
             base_url: "http://127.0.0.1:7890".into(),
             auth_token: "test".into(),
-            projects_root: Some("/home/francesco/Progetti".into()),
+            projects_root: Some("/home/user/projects".into()),
         };
         let client = DaemonClient::new(&cfg).unwrap();
         let mut app = TillrApp::new(
             tokio::runtime::Handle::current(),
             client,
-            "/home/francesco/Progetti/shellgui".into(),
-            Some("/home/francesco/Progetti".into()),
+            "/home/user/projects/shellgui".into(),
+            Some("/home/user/projects".into()),
             None,
         );
         assert!(!app.show_right_sidebar);
@@ -8247,7 +8244,7 @@ mod tests {
         app.handle_action(AppAction::HealthLoaded(Ok(HealthResponse {
             ok: true,
             version: "0.2.0".into(),
-            projects_root: "/home/francesco/Progetti".into(),
+            projects_root: "/home/user/projects".into(),
             general_dir: None,
         })));
         assert!(!app.right_sidebar.testing_connection);
@@ -8980,27 +8977,27 @@ mod tests {
 
     #[tokio::test]
     async fn create_session_request_does_not_inherit_launch_permission_mode_when_none() {
-        let mut app = general_app("/home/francesco", Some(GENERAL)).await;
+        let mut app = general_app("/home/user", Some(GENERAL)).await;
         app.launch_opts
             .set_permission_mode(ClaudePermissionMode::BypassPermissions);
 
         let inherited_none = app.build_create_session_request(
             AgentType::Claude,
-            "/home/francesco/Progetti/alpha".into(),
+            "/home/user/projects/alpha".into(),
             None,
         );
         assert_eq!(inherited_none.permission_mode, None);
 
         let explicit = app.build_create_session_request(
             AgentType::Claude,
-            "/home/francesco/Progetti/alpha".into(),
+            "/home/user/projects/alpha".into(),
             Some(ClaudePermissionMode::Plan),
         );
         assert_eq!(explicit.permission_mode, Some(ClaudePermissionMode::Plan));
 
         let agy_req = app.build_create_session_request(
             AgentType::Agy,
-            "/home/francesco/Progetti/alpha".into(),
+            "/home/user/projects/alpha".into(),
             Some(ClaudePermissionMode::BypassPermissions),
         );
         assert_eq!(agy_req.permission_mode, None);

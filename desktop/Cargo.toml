@@ -2,6 +2,7 @@
 name = "tillr"
 version = "0.1.0"
 edition = "2024"
+license = "GPL-3.0-or-later"
 description = "tillr Desktop — Fast native Rust GUI client for the tillr daemon"
 
 [[bin]]

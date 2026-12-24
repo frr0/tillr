@@ -242,7 +242,7 @@ export function ChatScreen({
   client,
   sessionId,
   agent,
-  cwd = '/home/francesco/Progetti',
+  cwd,
   projectName,
   title,
   initialMessages,
@@ -1660,7 +1660,7 @@ export function ChatScreen({
         daemonMode={handoffDaemonMode}
       />
 
-      {showTerminal && (
+      {showTerminal && cwd && (
         <QuickTerminalSheet
           client={client}
           cwd={cwd}

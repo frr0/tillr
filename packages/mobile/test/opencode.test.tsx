@@ -10,7 +10,7 @@ import { agentMeta } from '../src/agents';
 import { handoffTargets } from '../src/handoff';
 import { extractTapTarget } from '../src/notifications';
 
-const projects = [{ name: 'app1', path: '/home/francesco/Progetti/app1' }];
+const projects = [{ name: 'app1', path: '/home/user/projects/app1' }];
 
 describe('opencode agent', () => {
   it('starts a new chat with agent opencode and the selected model, without launch options', async () => {
@@ -76,14 +76,14 @@ describe('opencode agent', () => {
       id,
       agent,
       title: `chat-${id}`,
-      cwd: '/home/francesco/Progetti/app1',
+      cwd: '/home/user/projects/app1',
       updatedAt: '2026-12-16T09:00:00Z',
       running: false,
     });
     render(
       <SessionsScreen
         conversations={[conv('1', 'opencode'), conv('2', 'claude')]}
-        projects={[{ name: 'app1', path: '/home/francesco/Progetti/app1' }]}
+        projects={[{ name: 'app1', path: '/home/user/projects/app1' }]}
         loading={false}
         onRefresh={() => {}}
         onOpenConversation={() => {}}

@@ -318,7 +318,7 @@ export function NewChatPage({
   };
 
   const buildRequest = (): CreateSessionRequest | null => {
-    const targetCwd = cwd.trim() || defaultCwd || '/home/francesco/Progetti';
+    const targetCwd = cwd.trim() || defaultCwd;
     if (!targetCwd) return null;
     const req: CreateSessionRequest = {
       agent,

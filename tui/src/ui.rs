@@ -2634,7 +2634,7 @@ mod tests {
 
     #[test]
     fn parses_attached_image_marker() {
-        let m = "[Attached image: /home/francesco/.cache/tillr/uploads/123-clipboard-1.png — inspect this image file with read_file]";
+        let m = "[Attached image: /home/user/.cache/tillr/uploads/123-clipboard-1.png — inspect this image file with read_file]";
         assert_eq!(
             parse_attached_image_marker(m).as_deref(),
             Some("123-clipboard-1.png")
