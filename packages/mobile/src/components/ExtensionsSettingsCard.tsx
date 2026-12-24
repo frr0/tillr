@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { ChevronRight } from 'lucide-react';
 import type { AgentType, ExtensionItem, ExtensionKind, ExtensionsCatalog } from '@tillr/shared';
 import { AGENT_META } from '../agents';
 import { TillrClient, type ConnectionConfig } from '../api/client';
@@ -23,6 +24,8 @@ const SOURCE_LABEL: Record<string, string> = {
   'claude.ai': 'account connector',
 };
 
+const TYPE_LABEL: Record<ExtensionKind, string> = { mcp: 'MCP', skill: 'Skill', plugin: 'Plugin' };
+
 function ItemRow({
   item,
   kind,
@@ -34,7 +37,8 @@ function ItemRow({
   busy: boolean;
   onToggle: (kind: ExtensionKind, item: ExtensionItem) => void;
 }) {
-  const sourceLabel = item.source ? (SOURCE_LABEL[item.source] ?? item.source) : null;
+  const rawSource = item.source ? (SOURCE_LABEL[item.source] ?? item.source) : null;
+  const sourceLabel = rawSource && rawSource.toLowerCase() !== TYPE_LABEL[kind].toLowerCase() ? rawSource : null;
   return (
     <li
       data-testid={`ext-${kind}-${item.id}`}
@@ -43,12 +47,10 @@ function ItemRow({
       <div className="min-w-0 flex-1">
         <div className="flex items-center gap-2 min-w-0">
           <span className="text-sm text-[#f4f4f5] truncate">{item.name}</span>
-          {sourceLabel && (
-            <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-white/[0.08] text-zinc-300 shrink-0">
-              {sourceLabel}
-            </span>
-          )}
         </div>
+        <p className="text-[11px] text-zinc-500 truncate">
+          {[TYPE_LABEL[kind], sourceLabel].filter(Boolean).join(' · ')}
+        </p>
         {item.summary && <p className="text-[11px] text-zinc-400 truncate">{item.summary}</p>}
         {item.origin && <p className="text-[11px] text-zinc-500 truncate">{item.origin}</p>}
         {item.inactive && item.inactiveReason && (
@@ -67,35 +69,22 @@ function ItemRow({
   );
 }
 
-function Group({
-  title,
-  kind,
-  items,
+function ExtensionList({
+  rows,
   busy,
   onToggle,
 }: {
-  title: string;
-  kind: ExtensionKind;
-  items: ExtensionItem[];
+  rows: Array<{ kind: ExtensionKind; item: ExtensionItem }>;
   busy: boolean;
   onToggle: (kind: ExtensionKind, item: ExtensionItem) => void;
 }) {
-  if (items.length === 0) return null;
+  if (rows.length === 0) return null;
   return (
-    <section aria-label={title}>
-      <h3 className="text-xs font-medium text-zinc-400 mb-1">{title}</h3>
-      <ul className="divide-y divide-white/[0.06]">
-        {items.map((it) => (
-          <ItemRow
-            key={`${kind}:${it.id}`}
-            item={it}
-            kind={kind}
-            busy={busy}
-            onToggle={onToggle}
-          />
-        ))}
-      </ul>
-    </section>
+    <ul aria-label="Extensions" className="divide-y divide-white/[0.06]">
+      {rows.map(({ kind, item }) => (
+        <ItemRow key={`${kind}:${item.id}`} item={item} kind={kind} busy={busy} onToggle={onToggle} />
+      ))}
+    </ul>
   );
 }
 
@@ -219,24 +208,25 @@ export function ExtensionsSettingsCard({ config, onCountChange }: Props) {
   return (
     <div className="space-y-4">
       {!unsupported && (
-        <div className="flex items-center justify-between gap-3">
-          <span className="text-xs text-zinc-400">Defaults for new chats</span>
-          <label className="flex items-center gap-2 text-xs text-zinc-400">
-            Engine
-            <select
-              aria-label="Engine"
-              value={agent}
-              onChange={(e) => changeAgent(e.target.value as AgentType)}
-              className="px-2 py-1.5 rounded-md bg-[#0a0a0b] border border-white/[0.1] text-xs text-[#f4f4f5] focus:outline-none"
-            >
-              {EXTENSION_ENGINES.map((a) => (
-                <option key={a} value={a}>
-                  {AGENT_META[a].label}
-                </option>
-              ))}
-            </select>
-          </label>
-        </div>
+        <label className="relative focus-within:ring-1 focus-within:ring-accent/60 flex items-center justify-between gap-3 rounded-xl bg-surface-card border border-white/[0.06] px-4 py-3 text-sm text-zinc-200">
+          <span>Engine</span>
+          <span className="flex items-center gap-1 text-zinc-400 min-w-0">
+            <span className="truncate">{AGENT_META[agent].label}</span>
+            <ChevronRight className="w-4 h-4 shrink-0" />
+          </span>
+          <select
+            aria-label="Engine"
+            value={agent}
+            onChange={(e) => changeAgent(e.target.value as AgentType)}
+            className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
+          >
+            {EXTENSION_ENGINES.map((a) => (
+              <option key={a} value={a}>
+                {AGENT_META[a].label}
+              </option>
+            ))}
+          </select>
+        </label>
       )}
       {error && (
         <p role="alert" className="text-xs text-red-400">
@@ -246,9 +236,15 @@ export function ExtensionsSettingsCard({ config, onCountChange }: Props) {
       {loading && !catalog && <p className="text-xs text-zinc-500">Loading…</p>}
       {catalog && (
         <div className="space-y-4">
-          <Group title="MCP" kind="mcp" items={nativeMcps} busy={busy} onToggle={toggle} />
-          <Group title="Plugins" kind="plugin" items={catalog.plugins} busy={busy} onToggle={toggle} />
-          <Group title="Skills" kind="skill" items={catalog.skills ?? []} busy={busy} onToggle={toggle} />
+          <ExtensionList
+            rows={[
+              ...nativeMcps.map((item) => ({ kind: 'mcp' as const, item })),
+              ...catalog.plugins.map((item) => ({ kind: 'plugin' as const, item })),
+              ...(catalog.skills ?? []).map((item) => ({ kind: 'skill' as const, item })),
+            ]}
+            busy={busy}
+            onToggle={toggle}
+          />
           {empty && <p className="text-xs text-zinc-500">No native extensions for this engine.</p>}
         </div>
       )}

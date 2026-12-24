@@ -5,9 +5,10 @@ import type {
   EffortLevel,
   ExtensionsResponse,
 } from '@tillr/shared';
-import { Check, ChevronDown, ChevronRight, Globe } from 'lucide-react';
+import { ChevronDown, ChevronRight, Globe } from 'lucide-react';
 import { effortLabel } from '../effort';
 import { BottomSheet } from './BottomSheet';
+import { ChoiceList } from './ChoiceList';
 import { ToggleSwitch } from './ToggleSwitch';
 
 export type LaunchPreset = 'full' | 'lite' | 'custom';
@@ -103,14 +104,7 @@ const pillClass = (active: boolean) =>
   `px-3 py-1.5 rounded-full text-[11px] font-medium border text-center transition-colors disabled:opacity-50 ${
     active
       ? 'bg-accent/15 border-accent/40 text-accent-soft'
-      : 'bg-[#17171a] border-white/[0.08] text-zinc-300 hover:text-zinc-100'
-  }`;
-
-const segmentClass = (active: boolean) =>
-  `px-3 py-1 rounded-full text-[11px] font-medium transition-colors disabled:opacity-50 ${
-    active
-      ? 'bg-accent/20 text-accent-soft ring-1 ring-accent/40'
-      : 'text-zinc-400 hover:text-zinc-200'
+      : 'bg-surface-card border-white/[0.08] text-zinc-300 hover:text-zinc-100'
   }`;
 
 export function OptionsContent({
@@ -201,39 +195,25 @@ export function OptionsContent({
       )}
 
       {/* Preset row: Full | Lite + conditional Custom badge */}
-      <div className="flex items-center justify-between gap-2">
-        <span className="text-xs font-medium text-zinc-400">Preset</span>
+      <div className="space-y-1">
         <div className="flex items-center gap-2">
+          <span className="text-xs font-medium text-zinc-400">Preset</span>
           {preset === 'custom' && (
-            <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-accent/15 border border-accent/40 text-accent-soft">
+            <span className="text-[11px] text-zinc-500">
               Custom
             </span>
           )}
-          <div
-            role="group"
-            aria-label="Preset"
-            className="inline-flex items-center p-0.5 rounded-full bg-[#0a0a0b] border border-white/[0.08]"
-          >
-            <button
-              type="button"
-              aria-pressed={preset === 'full'}
-              disabled={locked}
-              onClick={() => onApplyPreset('full')}
-              className={segmentClass(preset === 'full')}
-            >
-              Full
-            </button>
-            <button
-              type="button"
-              aria-pressed={preset === 'lite'}
-              disabled={locked}
-              onClick={() => onApplyPreset('lite')}
-              className={segmentClass(preset === 'lite')}
-            >
-              Lite
-            </button>
-          </div>
         </div>
+        <ChoiceList
+          label="Preset"
+          value={preset === 'custom' ? null : preset}
+          disabled={locked}
+          onSelect={(v) => onApplyPreset(v)}
+          options={[
+            { value: 'full', label: 'Full' },
+            { value: 'lite', label: 'Lite' },
+          ]}
+        />
       </div>
 
       {/* Chat controls (no duplicate MCP pill) */}
@@ -296,65 +276,41 @@ export function OptionsContent({
         )}
 
         {showPermissionMode && onSelectPermissionMode && (
-          <div className="flex items-center justify-between gap-3 px-3.5 py-2.5">
-            <span className="text-xs font-medium text-zinc-200 shrink-0">Permission mode</span>
-            <div
-              role="group"
-              aria-label="Permission mode"
-              className="inline-flex items-center p-0.5 rounded-full bg-[#17171a] border border-white/[0.08]"
-            >
-              {(['auto', 'bypassPermissions', 'plan'] as const).map((pm) => (
-                <button
-                  key={pm}
-                  type="button"
-                  aria-pressed={permissionMode === pm}
-                  disabled={locked}
-                  onClick={() => onSelectPermissionMode(pm)}
-                  className={segmentClass(permissionMode === pm)}
-                >
-                  {pm === 'bypassPermissions' ? 'bypass' : pm}
-                </button>
-              ))}
-            </div>
+          <div className="px-3.5 py-2.5 space-y-1">
+            <span className="block text-xs font-medium text-zinc-200">Permission mode</span>
+            <ChoiceList
+              label="Permission mode"
+              value={permissionMode}
+              disabled={locked}
+              onSelect={onSelectPermissionMode}
+              options={(['auto', 'bypassPermissions', 'plan'] as const).map((pm) => ({
+                value: pm,
+                label: pm === 'bypassPermissions' ? 'bypass' : pm,
+              }))}
+            />
           </div>
         )}
       </div>
 
       {/* Single MCPs section */}
       <div className="rounded-xl bg-[#0a0a0b] border border-white/[0.06] p-3 space-y-2.5">
-        <div className="flex items-center justify-between gap-2">
+        <div className="space-y-1">
           <div className="flex items-center gap-2 min-w-0">
             <span className="text-xs font-medium text-zinc-200">MCPs</span>
             {mcpMode === 'custom' && (
-              <span className="px-2 py-0.5 rounded-full text-[10px] font-medium bg-white/[0.1] text-zinc-100 border border-white/[0.2]">
-                {selectedMcps.length} selected
-              </span>
+              <span className="text-[11px] text-zinc-500">{selectedMcps.length} selected</span>
             )}
           </div>
-          <div
-            role="group"
-            aria-label="MCP mode"
-            className="inline-flex items-center p-0.5 rounded-full bg-[#17171a] border border-white/[0.08]"
-          >
-            <button
-              type="button"
-              aria-pressed={mcpMode === 'default'}
-              disabled={locked}
-              onClick={() => onSelectMcpMode('default')}
-              className={segmentClass(mcpMode === 'default')}
-            >
-              Default
-            </button>
-            <button
-              type="button"
-              aria-pressed={mcpMode === 'none'}
-              disabled={locked}
-              onClick={() => onSelectMcpMode('none')}
-              className={segmentClass(mcpMode === 'none')}
-            >
-              Off
-            </button>
-          </div>
+          <ChoiceList
+            label="MCP mode"
+            value={mcpMode === 'custom' ? null : mcpMode}
+            disabled={locked}
+            onSelect={onSelectMcpMode}
+            options={[
+              { value: 'default', label: 'Default' },
+              { value: 'none', label: 'Off' },
+            ]}
+          />
         </div>
 
         {hasExtensions && (
@@ -378,7 +334,7 @@ export function OptionsContent({
                 )}
               </div>
             ) : mcps.length > 0 ? (
-              <div className="flex flex-wrap gap-1.5">
+              <ul className="divide-y divide-white/[0.05]">
                 {mcps.map((m) => {
                   const isSelected =
                     mcpMode === 'custom'
@@ -386,41 +342,31 @@ export function OptionsContent({
                       : mcpMode === 'default'
                         ? m.enabled
                         : false;
-                  const chipClass =
-                    mcpMode === 'custom' && isSelected
-                      ? 'bg-white/[0.1] border-white/[0.2] text-zinc-100'
-                      : mcpMode === 'default' && isSelected
-                        ? 'bg-white/[0.05] border-white/[0.16] text-zinc-200 hover:border-white/[0.25]'
-                        : 'bg-[#17171a] border-white/[0.06] text-zinc-500 hover:text-zinc-300';
                   // OpenCode cannot enable per chat what is disabled globally.
                   const globallyOff = isOpencode && !m.enabled;
+                  const description = globallyOff
+                    ? m.summary || 'Disabled globally'
+                    : m.managed
+                      ? 'tillr'
+                      : '';
                   return (
-                    <button
-                      key={m.id}
-                      type="button"
-                      aria-pressed={isSelected && !globallyOff}
-                      disabled={locked || globallyOff}
-                      onClick={() => onToggleMcp(m.id)}
-                      className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-medium border transition-colors disabled:opacity-50 ${
-                        globallyOff
-                          ? 'bg-[#17171a] border-white/[0.06] text-zinc-600 cursor-not-allowed'
-                          : chipClass
-                      }`}
-                    >
-                      {mcpMode === 'custom' && isSelected && !globallyOff && (
-                        <Check className="w-3 h-3 shrink-0" />
-                      )}
-                      <span>{m.name}</span>
-                      {m.managed && <span className="text-[10px] text-zinc-500">tillr</span>}
-                      {globallyOff && (
-                        <span className="text-[10px] text-zinc-500">
-                          {m.summary || 'Disabled globally'}
-                        </span>
-                      )}
-                    </button>
+                    <li key={m.id} className="flex items-center justify-between gap-3 py-2">
+                      <div className="min-w-0">
+                        <p className="text-xs font-medium text-zinc-200 truncate">{m.name}</p>
+                        {description && (
+                          <p className="text-[11px] text-zinc-500 truncate">{description}</p>
+                        )}
+                      </div>
+                      <ToggleSwitch
+                        checked={isSelected && !globallyOff}
+                        label={`MCP ${m.name}`}
+                        disabled={locked || globallyOff}
+                        onClick={() => onToggleMcp(m.id)}
+                      />
+                    </li>
                   );
                 })}
-              </div>
+              </ul>
             ) : null}
           </>
         )}
@@ -466,7 +412,7 @@ export function OptionsContent({
                     {plugins.length === 0 ? (
                       <p className="text-xs text-zinc-500">No plugins configured</p>
                     ) : (
-                      <div className="rounded-lg bg-[#17171a] border border-white/[0.06] divide-y divide-white/[0.04]">
+                      <div className="rounded-lg bg-surface-card border border-white/[0.06] divide-y divide-white/[0.04]">
                         {plugins.map((item) => (
                           <div
                             key={item.id}
@@ -504,7 +450,7 @@ export function OptionsContent({
                     {mcps.length === 0 ? (
                       <p className="text-xs text-zinc-500">No MCP servers configured</p>
                     ) : (
-                      <div className="rounded-lg bg-[#17171a] border border-white/[0.06] divide-y divide-white/[0.04]">
+                      <div className="rounded-lg bg-surface-card border border-white/[0.06] divide-y divide-white/[0.04]">
                         {mcps.map((item) => (
                           <div
                             key={item.id}

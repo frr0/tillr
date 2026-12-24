@@ -18,7 +18,7 @@ import type {
 } from '@tillr/shared';
 import { TillrClient, type ConnectionConfig } from './api/client';
 import { loadConnectionConfig, saveConnectionConfig } from './store/connectionStore';
-import { SetupScreen } from './screens/SetupScreen';
+import { SetupScreen, type SettingsSection } from './screens/SetupScreen';
 import { NewChatPage } from './screens/NewChatPage';
 import { ChatScreen, type HandoffCompletedInfo } from './screens/ChatScreen';
 import { reopenConversation } from './reopenChat';
@@ -69,6 +69,15 @@ export function App() {
   const [config, setConfig] = useState<ConnectionConfig | null>(null);
   const [client, setClient] = useState<TillrClient | null>(null);
   const [showSetup, setShowSetup] = useState(true);
+  const [setupSection, setSetupSection] = useState<SettingsSection | null>(null);
+  const openSettings = useCallback((section?: SettingsSection) => {
+    setSetupSection(section ?? null);
+    setShowSetup(true);
+  }, []);
+  const closeSettings = useCallback(() => {
+    setSetupSection(null);
+    setShowSetup(false);
+  }, []);
   const [conversations, setConversations] = useState<ConversationSummary[]>([]);
   const [projects, setProjects] = useState<ProjectInfo[]>([]);
   const [generalDir, setGeneralDir] = useState<string | undefined>();
@@ -93,9 +102,9 @@ export function App() {
         setConfig(saved);
         try {
           setClient(new TillrClient(saved));
-          setShowSetup(false);
+          closeSettings();
         } catch {
-          setShowSetup(true);
+          openSettings();
         }
       }
     });
@@ -140,7 +149,7 @@ export function App() {
         return;
       }
       if (setup && c) {
-        setShowSetup(false);
+        closeSettings();
         return;
       }
       if (chat) {
@@ -214,7 +223,7 @@ export function App() {
     async (c: TillrClient, target: NotificationTapTarget) => {
       const seq = ++tapRequestSeqRef.current;
       setShowDrawer(false);
-      setShowSetup(false);
+      closeSettings();
 
       const currentChat = stateRef.current.activeChat;
       const viewingSameChat = Boolean(
@@ -360,7 +369,7 @@ export function App() {
     const nextClient = new TillrClient(nextConfig);
     setConfig(nextConfig);
     setClient(nextClient);
-    setShowSetup(false);
+    closeSettings();
   };
 
   const handleCreateProject = async (name: string): Promise<ProjectInfo> => {
@@ -606,7 +615,8 @@ export function App() {
       <SetupScreen
         initialConfig={config}
         onConnected={handleConnected}
-        onClose={client ? () => setShowSetup(false) : undefined}
+        onClose={client ? closeSettings : undefined}
+        initialSection={setupSection}
       />
     );
   }
@@ -661,7 +671,7 @@ export function App() {
           initialNotice={activeChat.initialNotice}
           onOpenDrawer={openDrawer}
           onNewChat={() => setActiveChat(null)}
-          onOpenSettings={() => setShowSetup(true)}
+          onOpenSettings={openSettings}
           onBack={() => {
             setActiveChat(null);
             refreshData(client);
@@ -680,7 +690,7 @@ export function App() {
           error={error}
           onOpenDrawer={openDrawer}
           onRefresh={() => refreshData(client, true)}
-          onOpenSettings={() => setShowSetup(true)}
+          onOpenSettings={openSettings}
           onStartChat={handleCreateSession}
           onCreateProject={handleCreateProject}
           onListModels={(agent, opts) => client.listModels(agent, opts)}
@@ -711,7 +721,7 @@ export function App() {
         onRefresh={() => refreshData(client, true)}
         onOpenSettings={() => {
           setShowDrawer(false);
-          setShowSetup(true);
+          openSettings();
         }}
       />
     </div>

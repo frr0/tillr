@@ -48,7 +48,7 @@ export function HandoffSettingsCard({ config, client: injected }: HandoffSetting
 
   if (!client) {
     return (
-      <div className="rounded-xl bg-[#17171a] border border-white/[0.06] p-4 text-sm text-zinc-400">
+      <div className="rounded-xl bg-surface-card border border-white/[0.06] p-4 text-sm text-zinc-400">
         Connect to your daemon to configure auto handoff.
       </div>
     );
@@ -73,9 +73,9 @@ export function HandoffSettingsCard({ config, client: injected }: HandoffSetting
   const mode = cfg?.mode;
 
   return (
-    <div className="space-y-4 rounded-xl bg-[#17171a] border border-white/[0.06] p-4">
+    <div className="space-y-4 rounded-xl bg-surface-card border border-white/[0.06] p-4">
       <div>
-        <h3 className="text-sm font-semibold text-[#f4f4f5]">Auto handoff</h3>
+        <h3 className="text-sm font-semibold text-[#f4f4f5]">Handoff</h3>
         <p className="mt-1 text-xs text-zinc-400">
           When the context is large, continue in a fresh chat that starts from a short note saved to Obsidian.
         </p>

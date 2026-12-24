@@ -26,7 +26,7 @@ import { getNotificationPermission, sendTestNotification } from '../notification
 import { countServers } from '../mcpServers';
 import { formatAppVersion } from '../version';
 
-type SettingsSection = 'models' | 'mcp' | 'handoff' | 'system' | 'connection' | 'notifications' | 'app';
+export type SettingsSection = 'models' | 'extensions' | 'handoff' | 'system' | 'remote' | 'notifications' | 'app';
 
 const SETTINGS_SECTIONS: ReadonlyArray<{
   id: SettingsSection;
@@ -34,10 +34,10 @@ const SETTINGS_SECTIONS: ReadonlyArray<{
   icon: typeof Cpu;
 }> = [
   { id: 'models', label: 'Models', icon: Cpu },
-  { id: 'mcp', label: 'MCP & skills', icon: Plug },
-  { id: 'handoff', label: 'Auto handoff', icon: ArrowRightLeft },
+  { id: 'extensions', label: 'Extensions', icon: Plug },
+  { id: 'handoff', label: 'Handoff', icon: ArrowRightLeft },
   { id: 'system', label: 'System', icon: Activity },
-  { id: 'connection', label: 'Connection', icon: Wifi },
+  { id: 'remote', label: 'Remote access', icon: Wifi },
   { id: 'notifications', label: 'Notifications', icon: Bell },
   { id: 'app', label: 'App', icon: Smartphone },
 ];
@@ -46,11 +46,13 @@ interface SetupScreenProps {
   initialConfig: ConnectionConfig | null;
   onConnected: (config: ConnectionConfig) => void;
   onClose?: () => void;
+  /** Section to open directly (e.g. /extensions from chat). */
+  initialSection?: SettingsSection | null;
 }
 
-export function SetupScreen({ initialConfig, onConnected, onClose }: SetupScreenProps) {
+export function SetupScreen({ initialConfig, onConnected, onClose, initialSection }: SetupScreenProps) {
   const [activeSection, setActiveSection] = useState<SettingsSection | null>(() =>
-    onClose ? null : 'connection',
+    initialSection ?? (onClose ? null : 'remote'),
   );
   const [modelsAgent, setModelsAgent] = useState<AgentType | null>(null);
   const [pairingUri, setPairingUri] = useState('');
@@ -222,7 +224,7 @@ export function SetupScreen({ initialConfig, onConnected, onClose }: SetupScreen
                 key={id}
                 type="button"
                 onClick={() => setActiveSection(id)}
-                className="w-full flex items-center justify-between gap-3 rounded-xl bg-[#17171a] hover:bg-[#222226] border border-white/[0.06] px-4 py-3.5 text-left active:scale-[0.99] transition-all"
+                className="w-full flex items-center justify-between gap-3 rounded-xl bg-surface-card hover:bg-[#222226] border border-white/[0.06] px-4 py-3.5 text-left active:scale-[0.99] transition-all"
               >
                 <span className="flex items-center gap-3 min-w-0">
                   <span className="w-8 h-8 rounded-lg bg-white/[0.08] text-zinc-200 flex items-center justify-center shrink-0">
@@ -231,7 +233,7 @@ export function SetupScreen({ initialConfig, onConnected, onClose }: SetupScreen
                   <span className="text-sm font-medium text-[#f4f4f5] truncate">{label}</span>
                 </span>
                 <span className="flex items-center gap-2 shrink-0">
-                  {id === 'mcp' && mcpCount !== null && (
+                  {id === 'extensions' && mcpCount !== null && (
                     <span
                       aria-label={`${mcpCount} items`}
                       className="text-[11px] px-1.5 py-0.5 rounded-full bg-white/[0.08] text-zinc-300"
@@ -254,7 +256,7 @@ export function SetupScreen({ initialConfig, onConnected, onClose }: SetupScreen
           />
         )}
 
-        {activeSection === 'mcp' && (
+        {activeSection === 'extensions' && (
           <ExtensionsSettingsCard config={initialConfig} onCountChange={setMcpCount} />
         )}
 
@@ -264,12 +266,12 @@ export function SetupScreen({ initialConfig, onConnected, onClose }: SetupScreen
           (initialConfig?.host && initialConfig?.token ? (
             <SystemStatusCard config={initialConfig} />
           ) : (
-            <div className="rounded-xl bg-[#17171a] border border-white/[0.06] p-4 text-sm text-zinc-400">
+            <div className="rounded-xl bg-surface-card border border-white/[0.06] p-4 text-sm text-zinc-400">
               Connect to your daemon to view system status and energy metrics.
             </div>
           ))}
 
-        {activeSection === 'connection' && (
+        {activeSection === 'remote' && (
           <div className="space-y-5">
             <div className="space-y-2">
               <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-white/[0.1] text-zinc-100 text-xs font-medium ring-1 ring-inset ring-white/[0.16]">
@@ -370,7 +372,7 @@ export function SetupScreen({ initialConfig, onConnected, onClose }: SetupScreen
         )}
 
         {activeSection === 'notifications' && (
-          <div className="rounded-xl bg-[#17171a] border border-white/[0.06] p-4 space-y-2.5">
+          <div className="rounded-xl bg-surface-card border border-white/[0.06] p-4 space-y-2.5">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <Bell className="w-4 h-4 text-zinc-300" />
@@ -404,7 +406,7 @@ export function SetupScreen({ initialConfig, onConnected, onClose }: SetupScreen
                 type="button"
                 disabled={downloadingApk}
                 onClick={handleDownloadApk}
-                className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-[#17171a] hover:bg-[#222226] disabled:opacity-50 border border-white/[0.08] py-3 text-sm font-medium text-zinc-200 transition-colors"
+                className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-surface-card hover:bg-[#222226] disabled:opacity-50 border border-white/[0.08] py-3 text-sm font-medium text-zinc-200 transition-colors"
               >
                 <Download className="w-4 h-4 text-zinc-300" />
                 {downloadingApk ? 'Preparing APK download...' : 'Download Latest APK'}
@@ -420,7 +422,7 @@ export function SetupScreen({ initialConfig, onConnected, onClose }: SetupScreen
 
             <div
               data-testid="version-info"
-              className="rounded-xl bg-[#17171a] border border-white/[0.06] p-4 flex flex-col items-center gap-1 text-xs font-mono text-zinc-400"
+              className="rounded-xl bg-surface-card border border-white/[0.06] p-4 flex flex-col items-center gap-1 text-xs font-mono text-zinc-400"
             >
               <span>App {formatAppVersion()}</span>
               {daemonVersion && <span className="text-zinc-500">Daemon v{daemonVersion}</span>}

@@ -26,6 +26,7 @@ import {
   Settings,
   SlidersHorizontal,
 } from 'lucide-react';
+import type { SettingsSection } from './SetupScreen';
 import { cycleEffort, effortsFor } from '../effort';
 import { BottomSheet } from '../components/BottomSheet';
 import { SlashHelpSheet } from '../components/SlashHelpSheet';
@@ -98,7 +99,7 @@ export interface NewChatPageProps {
   onOpenDrawer: () => void;
   onNewChat?: () => void;
   onRefresh: () => void;
-  onOpenSettings: () => void;
+  onOpenSettings: (section?: SettingsSection) => void;
   onStartChat: (
     req: CreateSessionRequest,
     initialPrompt?: string,
@@ -381,7 +382,7 @@ export function NewChatPage({
       model: () => setActiveSheet('model'),
       sub: () => setActiveSheet('provider'),
       options: () => setActiveSheet('options'),
-      extensions: () => setActiveSheet('options'),
+      extensions: () => onOpenSettings('extensions'),
       new: () => {
         setComposerResetSeq((n) => n + 1);
         setDraftInsert(null);
@@ -398,8 +399,8 @@ export function NewChatPage({
               : 'usage-claude'
             : 'menu',
         ),
-      settings: onOpenSettings,
-      system: onOpenSettings,
+      settings: () => onOpenSettings(),
+      system: () => onOpenSettings(),
     };
     actions[entry.action]?.();
   };
@@ -494,7 +495,7 @@ export function NewChatPage({
           </button>
           <button
             type="button"
-            onClick={onOpenSettings}
+            onClick={() => onOpenSettings()}
             aria-label="Settings"
             className="w-8 h-8 flex items-center justify-center rounded-full text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.06] active:scale-95 transition-all"
           >

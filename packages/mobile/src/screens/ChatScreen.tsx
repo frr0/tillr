@@ -36,6 +36,7 @@ import {
 } from '../components/MessageBubble';
 import { Composer, type ComposerDraft, type QueuedComposerMessage } from '../components/Composer';
 import { filterSlashCommands, type TillrAction, type SlashEntry } from '../slashCommands';
+import type { SettingsSection } from './SetupScreen';
 import { ChatSettingsBar } from '../components/ChatSettingsBar';
 import { ChatQuotaSummary, QuotaDetailsSheet, hasChatQuota } from '../components/QuotaStrip';
 import { BottomSheet } from '../components/BottomSheet';
@@ -114,7 +115,7 @@ interface ChatScreenProps {
   /** Starts a new chat (wired to the + button next to the top-left logo). */
   onNewChat?: () => void;
   /** Opens the settings screen (slash /settings and /system). */
-  onOpenSettings?: () => void;
+  onOpenSettings?: (section?: SettingsSection) => void;
   /** Sent once on mount (used to start a handed-off chat or first prompt from NewChatPage). */
   initialPrompt?: string;
   initialImages?: ImageAttachment[];
@@ -1246,7 +1247,7 @@ export function ChatScreen({
       queue: () => setShowQueue(true),
       model: () => requestSheet('models'),
       options: () => requestSheet('options'),
-      extensions: () => requestSheet('options'),
+      extensions: () => (onOpenSettings ? onOpenSettings('extensions') : requestSheet('options')),
       new: () => (onNewChat ? onNewChat() : onBack()),
       'new-in': () => (onNewChat ? onNewChat() : onBack()),
       chats: () => onOpenDrawer?.(),

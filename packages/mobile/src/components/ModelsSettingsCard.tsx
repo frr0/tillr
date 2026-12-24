@@ -9,9 +9,10 @@ import type {
   QuotaResponse,
   UpdateNativeConfigRequest,
 } from '@tillr/shared';
-import { ChevronDown, ChevronRight } from 'lucide-react';
+import { Check, ChevronDown, ChevronRight } from 'lucide-react';
 import { AGENT_META, AGENT_ORDER, AGENT_SUBSCRIPTION } from '../agents';
 import { TillrClient, type ConnectionConfig } from '../api/client';
+import { ChoiceList } from './ChoiceList';
 import { AgentIcon } from './AgentIcon';
 
 interface ModelsSettingsCardProps {
@@ -475,7 +476,7 @@ export function ModelsSettingsCard({
             type="button"
             data-testid={`provider-row-${agent}`}
             onClick={() => selectAgent(agent)}
-            className="w-full flex items-center justify-between gap-3 rounded-xl bg-[#17171a] hover:bg-[#222226] border border-white/[0.06] px-4 py-3.5 text-left active:scale-[0.99] transition-all"
+            className="w-full flex items-center justify-between gap-3 rounded-xl bg-surface-card hover:bg-[#222226] border border-white/[0.06] px-4 py-3.5 text-left active:scale-[0.99] transition-all"
           >
             <span className="flex items-center gap-3 min-w-0">
               <span className="w-9 h-9 rounded-lg bg-white/[0.05] border border-white/[0.06] flex items-center justify-center shrink-0 text-zinc-200">
@@ -537,7 +538,7 @@ export function ModelsSettingsCard({
           <div
             key={agent}
             data-testid={`provider-card-${agent}`}
-            className="rounded-xl bg-[#17171a] border border-white/[0.06] p-4 space-y-3"
+            className="rounded-xl bg-surface-card border border-white/[0.06] p-4 space-y-3"
           >
             <div className="flex items-start gap-3">
               <div
@@ -569,27 +570,17 @@ export function ModelsSettingsCard({
                   <span className="text-[11px] font-medium text-zinc-500 uppercase tracking-wide">
                     Default billing
                   </span>
-                  <div
-                    role="group"
-                    aria-label="Default billing"
-                    className="inline-flex shrink-0 items-center p-0.5 rounded-full bg-[#17171a] border border-white/[0.08] whitespace-nowrap"
-                  >
-                    {(['api-key', 'local'] as const).map((mode) => (
-                      <button
-                        key={mode}
-                        type="button"
-                        aria-pressed={nativeDraft?.billingMode === mode}
-                        disabled={nativeControlsDisabled}
-                        onClick={() => updateNativeDraft({ billingMode: mode })}
-                        className={`rounded-full px-2.5 py-1 text-[11px] font-medium whitespace-nowrap transition-colors disabled:opacity-50 ${
-                          nativeDraft?.billingMode === mode
-                            ? 'bg-accent/20 text-accent-soft ring-1 ring-accent/40'
-                            : 'text-zinc-400 hover:text-zinc-200'
-                        }`}
-                      >
-                        {mode === 'local' ? 'Local' : 'API key'}
-                      </button>
-                    ))}
+                  <div className="w-full">
+                    <ChoiceList
+                      label="Default billing"
+                      value={nativeDraft?.billingMode}
+                      disabled={nativeControlsDisabled}
+                      onSelect={(mode) => updateNativeDraft({ billingMode: mode })}
+                      options={[
+                        { value: 'api-key', label: 'API key' },
+                        { value: 'local', label: 'Local' },
+                      ]}
+                    />
                   </div>
                 </div>
 
@@ -606,7 +597,7 @@ export function ModelsSettingsCard({
                       placeholder="https://api.openai.com/v1"
                       autoCapitalize="none"
                       autoCorrect="off"
-                      className="w-full px-2.5 py-1.5 rounded-md bg-[#17171a] border border-white/[0.1] text-xs text-[#f4f4f5] placeholder:text-zinc-600 focus:outline-none focus:border-white/[0.25] disabled:opacity-50"
+                      className="w-full px-2.5 py-1.5 rounded-md bg-surface-card border border-white/[0.1] text-xs text-[#f4f4f5] placeholder:text-zinc-600 focus:outline-none focus:border-white/[0.25] disabled:opacity-50"
                     />
                   </label>
                 </div>
@@ -683,7 +674,7 @@ export function ModelsSettingsCard({
                       placeholder={keyInfo?.envVar ? `Paste ${keyInfo.envVar}` : 'Paste API key'}
                       aria-label={`${meta.label} API key`}
                       autoComplete="off"
-                      className="flex-1 min-w-0 px-2.5 py-1.5 rounded-md bg-[#17171a] border border-white/[0.1] text-xs font-mono text-[#f4f4f5] placeholder:text-zinc-500 focus:outline-none focus:border-white/[0.25]"
+                      className="flex-1 min-w-0 px-2.5 py-1.5 rounded-md bg-surface-card border border-white/[0.1] text-xs font-mono text-[#f4f4f5] placeholder:text-zinc-500 focus:outline-none focus:border-white/[0.25]"
                     />
                     <div className="flex items-center gap-1.5 shrink-0">
                       <button
@@ -730,7 +721,7 @@ export function ModelsSettingsCard({
                     placeholder="http://localhost:11434/v1"
                     autoCapitalize="none"
                     autoCorrect="off"
-                    className="w-full px-2.5 py-1.5 rounded-md bg-[#17171a] border border-white/[0.1] text-xs text-[#f4f4f5] placeholder:text-zinc-600 focus:outline-none focus:border-white/[0.25] disabled:opacity-50"
+                    className="w-full px-2.5 py-1.5 rounded-md bg-surface-card border border-white/[0.1] text-xs text-[#f4f4f5] placeholder:text-zinc-600 focus:outline-none focus:border-white/[0.25] disabled:opacity-50"
                   />
                 </label>
               </div>
@@ -768,7 +759,7 @@ export function ModelsSettingsCard({
                           placeholder="gpt-4o"
                           autoCapitalize="none"
                           autoCorrect="off"
-                          className="w-full px-2.5 py-1.5 rounded-md bg-[#17171a] border border-white/[0.1] text-xs text-[#f4f4f5] placeholder:text-zinc-600 focus:outline-none focus:border-white/[0.25] disabled:opacity-50"
+                          className="w-full px-2.5 py-1.5 rounded-md bg-surface-card border border-white/[0.1] text-xs text-[#f4f4f5] placeholder:text-zinc-600 focus:outline-none focus:border-white/[0.25] disabled:opacity-50"
                         />
                       </label>
                       <label className="block space-y-1">
@@ -782,7 +773,7 @@ export function ModelsSettingsCard({
                           placeholder="qwen2.5-coder"
                           autoCapitalize="none"
                           autoCorrect="off"
-                          className="w-full px-2.5 py-1.5 rounded-md bg-[#17171a] border border-white/[0.1] text-xs text-[#f4f4f5] placeholder:text-zinc-600 focus:outline-none focus:border-white/[0.25] disabled:opacity-50"
+                          className="w-full px-2.5 py-1.5 rounded-md bg-surface-card border border-white/[0.1] text-xs text-[#f4f4f5] placeholder:text-zinc-600 focus:outline-none focus:border-white/[0.25] disabled:opacity-50"
                         />
                       </label>
                     </div>
@@ -792,17 +783,32 @@ export function ModelsSettingsCard({
                   ) : state?.loading ? (
                     <p className="text-xs text-zinc-500">Loading models...</p>
                   ) : state?.models && state.models.length > 0 ? (
-                    <div className="flex flex-wrap gap-1.5">
-                      {state.models.map((model) => (
-                        <span
-                          key={model.value}
-                          title={model.description || model.value}
-                          className="text-[11px] px-2.5 py-1 rounded-lg bg-[#0a0a0b] border border-white/[0.06] text-zinc-300 whitespace-nowrap"
-                        >
-                          {model.label}
-                        </span>
-                      ))}
-                    </div>
+                    <ul
+                      data-testid={`models-list-${agent}`}
+                      className="rounded-lg bg-[#0a0a0b] border border-white/[0.05] divide-y divide-white/[0.05]"
+                    >
+                      {state.models.map((model) => {
+                        const activeModel =
+                          nativeDraft?.billingMode === 'local' ? nativeDraft.localModel : nativeDraft?.model;
+                        const selected = isNative && activeModel === model.value;
+                        return (
+                          <li
+                            key={model.value}
+                            title={model.description || model.value}
+                            aria-current={selected ? 'true' : undefined}
+                            className="flex items-center justify-between gap-3 px-3 py-2.5 text-sm text-zinc-200"
+                          >
+                            <span className="min-w-0 truncate">{model.label}</span>
+                            {selected && (
+                              <Check
+                                aria-label="Selected"
+                                className="w-4 h-4 text-accent shrink-0"
+                              />
+                            )}
+                          </li>
+                        );
+                      })}
+                    </ul>
                   ) : (
                     <p className="text-xs text-zinc-500">
                       {state?.error ? 'Unavailable offline' : 'No models available'}

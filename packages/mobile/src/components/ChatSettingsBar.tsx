@@ -426,7 +426,7 @@ export function ChatSettingsBar({
               Use the agent&apos;s default model
             </span>
           </span>
-          {!model && <Check className="w-4 h-4 text-zinc-300 shrink-0" />}
+          {!model && <Check className="w-4 h-4 text-accent shrink-0" />}
         </button>
         {groups.map((group) => (
           <section key={group}>
@@ -454,7 +454,7 @@ export function ChatSettingsBar({
                         <span className="block truncate text-xs text-zinc-500">{m.description}</span>
                       )}
                     </span>
-                    {m.value === model && <Check className="w-4 h-4 text-zinc-300 shrink-0" />}
+                    {m.value === model && <Check className="w-4 h-4 text-accent shrink-0" />}
                   </button>
                 ))}
             </div>

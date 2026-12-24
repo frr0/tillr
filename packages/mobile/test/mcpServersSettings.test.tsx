@@ -53,7 +53,7 @@ describe('McpServersSettingsCard', () => {
   it('adds a stdio server and PUTs the full config', async () => {
     const puts = stubFetch(INITIAL);
     render(<McpServersSettingsCard config={CONFIG} />);
-    fireEvent.click(await screen.findByRole('button', { name: /Add server/ }));
+    fireEvent.click(await screen.findByRole('button', { name: /Add MCP server/ }));
     fireEvent.change(screen.getByLabelText('ID'), { target: { value: 'obsidian' } });
     fireEvent.change(screen.getByLabelText('Scope'), { target: { value: 'agy' } });
     fireEvent.change(screen.getByLabelText('Command'), { target: { value: 'node' } });
@@ -120,7 +120,7 @@ describe('McpServersSettingsCard', () => {
       () => new Response(JSON.stringify({ error: 'server id "a__b" must not contain "__"' }), { status: 400 }),
     );
     render(<McpServersSettingsCard config={CONFIG} />);
-    fireEvent.click(await screen.findByRole('button', { name: /Add server/ }));
+    fireEvent.click(await screen.findByRole('button', { name: /Add MCP server/ }));
     fireEvent.change(screen.getByLabelText('ID'), { target: { value: 'a__b' } });
     fireEvent.change(screen.getByLabelText('Command'), { target: { value: 'x' } });
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
