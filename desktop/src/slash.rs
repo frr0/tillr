@@ -24,72 +24,68 @@ pub enum TillrCommand {
     System,
     Quota,
     Settings,
+    Queue,
     Resume,
     Rewind,
 }
 
-/// Tillr commands available on the desktop. `/queue` is omitted: queued
-/// messages are always listed (and removable) right above the composer.
-pub const TILLR_COMMANDS: [(&str, &str, TillrCommand); 18] = [
-    ("model", "Change model", TillrCommand::Model),
-    (
-        "sub",
-        "Change subscription or hand off chat",
-        TillrCommand::Sub,
-    ),
-    (
-        "handoff",
-        "Switch subscription, carrying context over",
-        TillrCommand::Handoff,
-    ),
-    (
-        "handoff-note",
-        "New chat with a handoff note (saved to Obsidian)",
-        TillrCommand::HandoffNote,
-    ),
-    ("copy", "Copy the last reply", TillrCommand::Copy),
-    ("chats", "Switch chat", TillrCommand::Chats),
-    (
-        "options",
-        "Effort, MCP, skills, billing (Ctrl+O)",
-        TillrCommand::Options,
-    ),
-    (
-        "extensions",
-        "Enable MCP servers and plugins",
-        TillrCommand::Extensions,
-    ),
-    ("new", "Start a new chat", TillrCommand::New),
-    (
-        "new-in",
-        "Start a new chat in another folder",
-        TillrCommand::NewIn,
-    ),
-    ("help", "Show keybindings and commands", TillrCommand::Help),
-    ("cancel", "Stop the running turn", TillrCommand::Cancel),
-    ("quit", "Quit tillr", TillrCommand::Quit),
-    ("system", "System and energy details", TillrCommand::System),
-    (
-        "quota",
-        "Subscription quota (5h / weekly)",
-        TillrCommand::Quota,
-    ),
-    (
-        "settings",
-        "Connection, notifications, provider keys",
-        TillrCommand::Settings,
-    ),
-    (
-        "resume",
-        "Continue an interrupted turn",
-        TillrCommand::Resume,
-    ),
-    (
-        "rewind",
-        "Rewind files (and chat) to the latest turn",
-        TillrCommand::Rewind,
-    ),
+/// Shared registry (`packages/shared/src/commands.json`): name, description and the clients
+/// exposing each command. Handlers stay local to this client.
+const REGISTRY_JSON: &str = include_str!("../../packages/shared/src/commands.json");
+
+#[derive(serde::Deserialize)]
+struct RegistryEntry {
+    name: String,
+    description: String,
+    clients: Vec<String>,
+}
+
+/// Local handler of every command this client implements.
+const HANDLERS: [(&str, TillrCommand); 19] = [
+    ("model", TillrCommand::Model),
+    ("sub", TillrCommand::Sub),
+    ("handoff", TillrCommand::Handoff),
+    ("handoff-note", TillrCommand::HandoffNote),
+    ("copy", TillrCommand::Copy),
+    ("chats", TillrCommand::Chats),
+    ("options", TillrCommand::Options),
+    ("extensions", TillrCommand::Extensions),
+    ("new", TillrCommand::New),
+    ("new-in", TillrCommand::NewIn),
+    ("help", TillrCommand::Help),
+    ("cancel", TillrCommand::Cancel),
+    ("quit", TillrCommand::Quit),
+    ("system", TillrCommand::System),
+    ("quota", TillrCommand::Quota),
+    ("settings", TillrCommand::Settings),
+    ("queue", TillrCommand::Queue),
+    ("resume", TillrCommand::Resume),
+    ("rewind", TillrCommand::Rewind),
 ];
+
+/// Tillr commands exposed to this client, in registry order.
+pub fn tillr_commands() -> &'static [(&'static str, &'static str, TillrCommand)] {
+    static CELL: std::sync::OnceLock<Vec<(&'static str, &'static str, TillrCommand)>> =
+        std::sync::OnceLock::new();
+    CELL.get_or_init(|| {
+        let entries: Vec<RegistryEntry> =
+            serde_json::from_str(REGISTRY_JSON).expect("valid shared command registry");
+        entries
+            .into_iter()
+            .filter(|e| e.clients.iter().any(|c| c == "desktop"))
+            .map(|e| {
+                let cmd = HANDLERS
+                    .iter()
+                    .find(|(n, _)| *n == e.name)
+                    .map(|(_, c)| *c)
+                    .unwrap_or_else(|| panic!("no handler for /{}", e.name));
+                let name: &'static str = Box::leak(e.name.into_boxed_str());
+                let desc: &'static str = Box::leak(e.description.into_boxed_str());
+                (name, desc, cmd)
+            })
+            .collect()
+    })
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SlashAction {
@@ -136,7 +132,7 @@ pub fn is_slash_query(text: &str) -> bool {
 /// before substring and fuzzy ones across both groups. Tillr names win on clashes.
 pub fn filter(agent: Option<AgentType>, text: &str) -> Vec<SlashEntry> {
     let query = text.trim_start_matches('/');
-    let mut all: Vec<(u8, SlashEntry)> = TILLR_COMMANDS
+    let mut all: Vec<(u8, SlashEntry)> = tillr_commands()
         .iter()
         .filter_map(|(name, desc, cmd)| {
             match_rank(name, query).map(|r| {
@@ -155,7 +151,7 @@ pub fn filter(agent: Option<AgentType>, text: &str) -> Vec<SlashEntry> {
         all.extend(
             quick_commands_for_agent(agent)
                 .iter()
-                .filter(|c| !TILLR_COMMANDS.iter().any(|(n, _, _)| *n == c.id))
+                .filter(|c| !tillr_commands().iter().any(|(n, _, _)| *n == c.id))
                 .filter_map(|c| {
                     match_rank(c.id, query).map(|r| {
                         (
@@ -259,18 +255,18 @@ mod tests {
     #[test]
     fn empty_query_lists_tillr_then_agent_commands() {
         let all = filter(Some(AgentType::Claude), "/");
-        assert!(all.len() > TILLR_COMMANDS.len());
+        assert!(all.len() > tillr_commands().len());
         assert_eq!(all[0].label, "/model");
         assert!(matches!(
             all[0].action,
             SlashAction::Tillr(TillrCommand::Model)
         ));
         assert!(
-            all[TILLR_COMMANDS.len()..]
+            all[tillr_commands().len()..]
                 .iter()
                 .all(|e| matches!(e.action, SlashAction::Agent(_)))
         );
-        assert_eq!(filter(None, "/").len(), TILLR_COMMANDS.len());
+        assert_eq!(filter(None, "/").len(), tillr_commands().len());
     }
 
     #[test]
@@ -320,7 +316,7 @@ mod tests {
     fn tillr_names_are_not_duplicated_by_agent_commands() {
         for agent in [AgentType::Claude, AgentType::Agy] {
             let r = filter(Some(agent), "/");
-            for (n, _, _) in TILLR_COMMANDS {
+            for (n, _, _) in tillr_commands() {
                 assert_eq!(
                     r.iter().filter(|e| e.label == format!("/{n}")).count(),
                     1,
@@ -343,5 +339,22 @@ mod tests {
             panic!("expected agent command");
         };
         assert_eq!(c.mode, crate::commands::CommandMode::Insert);
+    }
+
+    #[test]
+    fn registry_and_handlers_are_in_parity() {
+        let reg: Vec<RegistryEntry> = serde_json::from_str(REGISTRY_JSON).unwrap();
+        let names: Vec<&str> = reg
+            .iter()
+            .filter(|e| e.clients.iter().any(|c| c == "desktop"))
+            .map(|e| e.name.as_str())
+            .collect();
+        // Every registry command has a handler (tillr_commands() panics otherwise)...
+        assert_eq!(tillr_commands().len(), names.len());
+        // ...and no handler exists outside the registry.
+        for (n, _) in HANDLERS {
+            assert!(names.contains(&n), "handler /{n} missing from registry");
+        }
+        assert_eq!(HANDLERS.len(), names.len());
     }
 }

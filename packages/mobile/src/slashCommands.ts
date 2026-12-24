@@ -1,4 +1,5 @@
 import type { AgentType } from '@tillr/shared';
+import registry from '../../shared/src/commands.json';
 
 export interface QuickCommand {
   id: string;
@@ -230,43 +231,44 @@ export const QUICK_COMMANDS: Record<AgentType, QuickCommand[]> = {
   native: [],
 };
 
-/** tillr actions a slash command can trigger (mirrors tui/src/commands.rs, minus /quit). */
-export type TillrAction =
-  | 'model'
-  | 'sub'
-  | 'handoff'
-  | 'handoff-note'
-  | 'copy'
-  | 'chats'
-  | 'options'
-  | 'extensions'
-  | 'new'
-  | 'new-in'
-  | 'cancel'
-  | 'system'
-  | 'quota'
-  | 'settings'
-  | 'resume'
-  | 'rewind';
+/**
+ * tillr actions the mobile app handles. Name and description come from the shared registry
+ * (`packages/shared/src/commands.json`); ChatScreen maps each action to a handler.
+ */
+export const TILLR_ACTIONS = [
+  'model',
+  'sub',
+  'handoff',
+  'handoff-note',
+  'copy',
+  'chats',
+  'options',
+  'extensions',
+  'new',
+  'new-in',
+  'help',
+  'cancel',
+  'system',
+  'quota',
+  'settings',
+  'queue',
+  'resume',
+  'rewind',
+] as const;
 
-export const TILLR_COMMANDS: readonly { name: TillrAction; description: string }[] = [
-  { name: 'model', description: 'Change model' },
-  { name: 'sub', description: 'Change subscription (new chats only)' },
-  { name: 'handoff', description: 'Switch subscription, carrying context over' },
-  { name: 'handoff-note', description: 'New chat with a handoff note' },
-  { name: 'copy', description: 'Copy chat' },
-  { name: 'chats', description: 'Switch chat' },
-  { name: 'options', description: 'Effort, MCP, skills and presets' },
-  { name: 'extensions', description: 'Enable MCP servers and plugins' },
-  { name: 'new', description: 'Start a new chat' },
-  { name: 'new-in', description: 'Start a new chat in another folder' },
-  { name: 'cancel', description: 'Stop the running turn' },
-  { name: 'system', description: 'System and energy details' },
-  { name: 'quota', description: 'Subscription quota (5h / weekly)' },
-  { name: 'settings', description: 'System, connection, notifications, provider keys' },
-  { name: 'resume', description: 'Continue an interrupted turn' },
-  { name: 'rewind', description: 'Rewind files (and chat) to an earlier turn' },
-];
+export type TillrAction = (typeof TILLR_ACTIONS)[number];
+
+interface RegistryCommand {
+  name: string;
+  description: string;
+  clients: string[];
+}
+
+export const TILLR_COMMANDS: readonly { name: TillrAction; description: string }[] = (
+  registry as RegistryCommand[]
+)
+  .filter((c) => c.clients.includes('mobile'))
+  .map((c) => ({ name: c.name as TillrAction, description: c.description }));
 
 export type SlashEntry =
   | { kind: 'helm'; id: string; label: string; description: string; action: TillrAction }

@@ -1,0 +1,21 @@
+[
+  {"name": "model", "description": "Change model", "clients": ["tui", "desktop", "mobile"]},
+  {"name": "sub", "description": "Change subscription or hand off chat", "clients": ["tui", "desktop", "mobile"]},
+  {"name": "handoff", "description": "Switch subscription, carrying context over", "clients": ["tui", "desktop", "mobile"]},
+  {"name": "handoff-note", "description": "New chat with a handoff note", "clients": ["tui", "desktop", "mobile"]},
+  {"name": "copy", "description": "Copy chat, reply or code block", "clients": ["tui", "desktop", "mobile"]},
+  {"name": "chats", "description": "Switch chat", "clients": ["tui", "desktop", "mobile"]},
+  {"name": "options", "description": "Effort, MCP, skills and presets", "clients": ["tui", "desktop", "mobile"]},
+  {"name": "extensions", "description": "Enable MCP servers and plugins", "clients": ["tui", "desktop", "mobile"]},
+  {"name": "new", "description": "Start a new chat", "clients": ["tui", "desktop", "mobile"]},
+  {"name": "new-in", "description": "Start a new chat in another folder", "clients": ["tui", "desktop", "mobile"]},
+  {"name": "help", "description": "Show keybindings and commands", "clients": ["tui", "desktop", "mobile"]},
+  {"name": "cancel", "description": "Stop the running turn", "clients": ["tui", "desktop", "mobile"]},
+  {"name": "quit", "description": "Quit tillr", "clients": ["tui", "desktop"]},
+  {"name": "system", "description": "System and energy details", "clients": ["tui", "desktop", "mobile"]},
+  {"name": "quota", "description": "Subscription quota (5h / weekly)", "clients": ["tui", "desktop", "mobile"]},
+  {"name": "settings", "description": "System, connection, notifications, provider keys", "clients": ["tui", "desktop", "mobile"]},
+  {"name": "queue", "description": "Manage queued messages", "clients": ["tui", "desktop", "mobile"]},
+  {"name": "resume", "description": "Continue an interrupted turn", "clients": ["tui", "desktop", "mobile"]},
+  {"name": "rewind", "description": "Rewind files (and chat) to an earlier turn", "clients": ["tui", "desktop", "mobile"]}
+]
