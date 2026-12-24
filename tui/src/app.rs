@@ -5509,20 +5509,10 @@ impl App {
                             m.project_idx = m.project_idx.saturating_sub(1);
                         }
                         (KeyCode::Tab, _) => {
-                            m.agent = match m.agent {
-                                AgentType::Agy => AgentType::Claude,
-                                AgentType::Claude => AgentType::Opencode,
-                                AgentType::Opencode => AgentType::Codex,
-                                AgentType::Codex => AgentType::Agy,
-                            };
+                            m.agent = m.agent.next();
                         }
                         (KeyCode::BackTab, _) => {
-                            m.agent = match m.agent {
-                                AgentType::Agy => AgentType::Codex,
-                                AgentType::Claude => AgentType::Agy,
-                                AgentType::Opencode => AgentType::Claude,
-                                AgentType::Codex => AgentType::Opencode,
-                            };
+                            m.agent = m.agent.prev();
                         }
                         (KeyCode::Backspace, _) => {
                             m.query.pop();
@@ -5557,22 +5547,12 @@ impl App {
                     (KeyCode::Left, _)
                     | (KeyCode::BackTab, _)
                     | (KeyCode::Char('h'), KeyModifiers::NONE) => {
-                        m.agent = match m.agent {
-                            AgentType::Agy => AgentType::Codex,
-                            AgentType::Claude => AgentType::Agy,
-                            AgentType::Opencode => AgentType::Claude,
-                            AgentType::Codex => AgentType::Opencode,
-                        };
+                        m.agent = m.agent.prev();
                     }
                     (KeyCode::Right, _)
                     | (KeyCode::Char('l'), KeyModifiers::NONE)
                     | (KeyCode::Tab, _) => {
-                        m.agent = match m.agent {
-                            AgentType::Agy => AgentType::Claude,
-                            AgentType::Claude => AgentType::Opencode,
-                            AgentType::Opencode => AgentType::Codex,
-                            AgentType::Codex => AgentType::Agy,
-                        };
+                        m.agent = m.agent.next();
                     }
                     (KeyCode::Down, _) | (KeyCode::Char('j'), KeyModifiers::NONE) => {
                         if filtered_len > 0 {
@@ -7803,6 +7783,39 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn new_chat_modal_shows_all_agent_pills_at_80_cols() {
+        let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
+        let mut app = mk_app();
+        app.handle_key(key(KeyCode::Char('N')));
+        term.draw(|f| crate::ui::draw(f, &mut app)).unwrap();
+        let buf = term.backend().buffer().clone();
+        let text: String = (0..buf.area.height)
+            .map(|y| {
+                (0..buf.area.width)
+                    .map(|x| buf[(x, y)].symbol().to_string())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        for name in ["agy", "claude", "opencode", "codex", "copilot"] {
+            assert!(
+                text.contains(&format!(" {name} ")),
+                "{name} missing:\n{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn agent_next_prev_follow_all_order_and_wrap() {
+        for (i, a) in AgentType::ALL.into_iter().enumerate() {
+            assert_eq!(a.next(), AgentType::ALL[(i + 1) % AgentType::ALL.len()]);
+            assert_eq!(a.next().prev(), a);
+        }
+        assert_eq!(AgentType::Copilot.next(), AgentType::Agy);
+        assert_eq!(AgentType::Agy.prev(), AgentType::Copilot);
+    }
+
+    #[tokio::test]
     async fn statusline_click_opens_model_picker_on_model_block_and_system_elsewhere() {
         let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 20)).unwrap();
         let mut app = mk_app();
@@ -8266,7 +8279,7 @@ mod tests {
             panic!("expected target popup");
         };
         assert_eq!(st.kind, PopupKind::Handoff);
-        assert_eq!(st.popup.items().len(), 3);
+        assert_eq!(st.popup.items().len(), 4);
         assert!(st.popup.items().iter().all(|i| i.label != "claude"));
 
         app.run_popup_action(PopupKind::Handoff, "codex");
@@ -8747,7 +8760,11 @@ mod tests {
         app.handle_key(key(KeyCode::Tab));
         assert_eq!(agent(&app), AgentType::Codex);
         app.handle_key(key(KeyCode::Tab));
+        assert_eq!(agent(&app), AgentType::Copilot);
+        app.handle_key(key(KeyCode::Tab));
         assert_eq!(agent(&app), AgentType::Agy);
+        app.handle_key(key(KeyCode::BackTab));
+        assert_eq!(agent(&app), AgentType::Copilot);
         app.handle_key(key(KeyCode::BackTab));
         assert_eq!(agent(&app), AgentType::Codex);
     }

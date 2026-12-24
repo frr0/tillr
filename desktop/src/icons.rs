@@ -683,6 +683,21 @@ pub fn paint_codex_logo(p: &egui::Painter, r: Rect, color: Color32) {
     }
 }
 
+/// Simple pilot-visor glyph for GitHub Copilot: a rounded head outline with two eyes.
+pub fn paint_copilot_logo(p: &egui::Painter, r: Rect, color: Color32) {
+    let c = r.center();
+    let size = r.width().min(r.height());
+    let stroke = Stroke::new((size * 0.11).clamp(1.15, 2.0), color);
+    let head = Rect::from_center_size(c, egui::vec2(size * 0.88, size * 0.64));
+    p.rect_stroke(head, size * 0.26, stroke, egui::StrokeKind::Inside);
+    let eye_dx = size * 0.17;
+    let eye_half = size * 0.09;
+    for sx in [-1.0, 1.0] {
+        let x = c.x + sx * eye_dx;
+        p.line_segment([pos2(x, c.y - eye_half), pos2(x, c.y + eye_half)], stroke);
+    }
+}
+
 /// Simple diamond with a center dot for the native (API key / local model) agent.
 pub fn paint_native_logo(p: &egui::Painter, r: Rect, color: Color32) {
     let c = r.center();
@@ -713,6 +728,7 @@ pub fn paint_agent_logo(
         crate::protocol::AgentType::Claude => paint_claude_logo(p, r, color),
         crate::protocol::AgentType::Opencode => paint_opencode_logo(p, r, color),
         crate::protocol::AgentType::Codex => paint_codex_logo(p, r, color),
+        crate::protocol::AgentType::Copilot => paint_copilot_logo(p, r, color),
         crate::protocol::AgentType::Native => paint_native_logo(p, r, color),
     }
 }

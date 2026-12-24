@@ -10,25 +10,40 @@ pub enum AgentType {
     Claude,
     Opencode,
     Codex,
+    Copilot,
     Native,
 }
 
 /// All harnesses in the order shown in pickers.
-pub const AGENT_ORDER: [AgentType; 5] = [
+pub const AGENT_ORDER: [AgentType; 6] = [
     AgentType::Agy,
     AgentType::Claude,
     AgentType::Opencode,
     AgentType::Codex,
+    AgentType::Copilot,
     AgentType::Native,
 ];
 
 impl AgentType {
+    /// Next agent in picker order, wrapping around.
+    pub fn next(self) -> AgentType {
+        let i = AGENT_ORDER.iter().position(|a| *a == self).unwrap_or(0);
+        AGENT_ORDER[(i + 1) % AGENT_ORDER.len()]
+    }
+
+    /// Previous agent in picker order, wrapping around.
+    pub fn prev(self) -> AgentType {
+        let i = AGENT_ORDER.iter().position(|a| *a == self).unwrap_or(0);
+        AGENT_ORDER[(i + AGENT_ORDER.len() - 1) % AGENT_ORDER.len()]
+    }
+
     pub fn as_str(&self) -> &'static str {
         match self {
             AgentType::Agy => "agy",
             AgentType::Claude => "claude",
             AgentType::Opencode => "opencode",
             AgentType::Codex => "codex",
+            AgentType::Copilot => "copilot",
             AgentType::Native => "native",
         }
     }
@@ -39,6 +54,7 @@ impl AgentType {
             AgentType::Claude => "claude",
             AgentType::Opencode => "opencode",
             AgentType::Codex => "codex",
+            AgentType::Copilot => "copilot",
             AgentType::Native => "native",
         }
     }
@@ -56,8 +72,9 @@ impl AgentType {
         match self {
             AgentType::Agy => "Google Antigravity · Gemini subscription",
             AgentType::Claude => "Claude subscription · Claude Code",
-            AgentType::Opencode => "OpenCode free · GitHub Copilot",
+            AgentType::Opencode => "OpenCode free",
             AgentType::Codex => "ChatGPT / OpenAI",
+            AgentType::Copilot => "GitHub Copilot",
             AgentType::Native => "API key or local model",
         }
     }
@@ -1597,9 +1614,30 @@ mod tests {
                 AgentType::Claude,
                 AgentType::Opencode,
                 AgentType::Codex,
+                AgentType::Copilot,
                 AgentType::Native
             ]
         );
+    }
+
+    #[test]
+    fn agent_next_prev_follow_order_and_wrap() {
+        assert_eq!(AgentType::Codex.next(), AgentType::Copilot);
+        assert_eq!(AgentType::Copilot.next(), AgentType::Native);
+        assert_eq!(AgentType::Native.next(), AgentType::Agy);
+        assert_eq!(AgentType::Agy.prev(), AgentType::Native);
+        assert_eq!(AgentType::Copilot.prev(), AgentType::Codex);
+    }
+
+    #[test]
+    fn copilot_parses_and_round_trips() {
+        let a: AgentType = serde_json::from_str("\"copilot\"").unwrap();
+        assert_eq!(a, AgentType::Copilot);
+        assert_eq!(a.as_str(), "copilot");
+        assert_eq!(a.label(), "copilot");
+        assert_eq!(a.subscription_subtitle(), "GitHub Copilot");
+        assert_eq!(serde_json::to_string(&a).unwrap(), "\"copilot\"");
+        assert_eq!(AgentType::Opencode.subscription_subtitle(), "OpenCode free");
     }
 
     #[test]
@@ -1610,6 +1648,7 @@ mod tests {
                 AgentType::Claude,
                 AgentType::Opencode,
                 AgentType::Codex,
+                AgentType::Copilot,
                 AgentType::Native
             ]
         );
@@ -1619,6 +1658,7 @@ mod tests {
                 AgentType::Agy,
                 AgentType::Opencode,
                 AgentType::Codex,
+                AgentType::Copilot,
                 AgentType::Native
             ]
         );
@@ -1628,6 +1668,7 @@ mod tests {
                 AgentType::Agy,
                 AgentType::Claude,
                 AgentType::Codex,
+                AgentType::Copilot,
                 AgentType::Native
             ]
         );
@@ -1637,6 +1678,7 @@ mod tests {
                 AgentType::Agy,
                 AgentType::Claude,
                 AgentType::Opencode,
+                AgentType::Copilot,
                 AgentType::Native
             ]
         );
@@ -1646,7 +1688,18 @@ mod tests {
                 AgentType::Agy,
                 AgentType::Claude,
                 AgentType::Opencode,
-                AgentType::Codex
+                AgentType::Codex,
+                AgentType::Copilot
+            ]
+        );
+        assert_eq!(
+            AgentType::handoff_targets(AgentType::Copilot),
+            vec![
+                AgentType::Agy,
+                AgentType::Claude,
+                AgentType::Opencode,
+                AgentType::Codex,
+                AgentType::Native
             ]
         );
     }

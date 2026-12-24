@@ -10,15 +10,29 @@ pub enum AgentType {
     Claude,
     Opencode,
     Codex,
+    Copilot,
 }
 
 impl AgentType {
-    pub const ALL: [AgentType; 4] = [
+    pub const ALL: [AgentType; 5] = [
         AgentType::Agy,
         AgentType::Claude,
         AgentType::Opencode,
         AgentType::Codex,
+        AgentType::Copilot,
     ];
+
+    /// Next agent in picker order, wrapping around.
+    pub fn next(self) -> AgentType {
+        let i = Self::ALL.iter().position(|a| *a == self).unwrap_or(0);
+        Self::ALL[(i + 1) % Self::ALL.len()]
+    }
+
+    /// Previous agent in picker order, wrapping around.
+    pub fn prev(self) -> AgentType {
+        let i = Self::ALL.iter().position(|a| *a == self).unwrap_or(0);
+        Self::ALL[(i + Self::ALL.len() - 1) % Self::ALL.len()]
+    }
 
     /// Parses an agent name (case-insensitive).
     pub fn parse(s: &str) -> Option<AgentType> {
@@ -32,6 +46,7 @@ impl AgentType {
             AgentType::Claude => "claude",
             AgentType::Opencode => "opencode",
             AgentType::Codex => "codex",
+            AgentType::Copilot => "copilot",
         }
     }
 
@@ -41,6 +56,7 @@ impl AgentType {
             AgentType::Claude => "claude",
             AgentType::Opencode => "opencode",
             AgentType::Codex => "codex",
+            AgentType::Copilot => "copilot",
         }
     }
 }
@@ -1092,6 +1108,20 @@ mod tests {
             serde_json::to_string(&AgentType::Codex).unwrap(),
             "\"codex\""
         );
+    }
+
+    #[test]
+    fn copilot_parses_and_round_trips() {
+        assert_eq!(AgentType::parse("copilot"), Some(AgentType::Copilot));
+        assert_eq!(AgentType::parse(" Copilot "), Some(AgentType::Copilot));
+        assert_eq!(AgentType::Copilot.as_str(), "copilot");
+        assert_eq!(AgentType::Copilot.label(), "copilot");
+        assert_eq!(
+            serde_json::to_string(&AgentType::Copilot).unwrap(),
+            "\"copilot\""
+        );
+        let a: AgentType = serde_json::from_str("\"copilot\"").unwrap();
+        assert_eq!(a, AgentType::Copilot);
     }
 
     #[test]

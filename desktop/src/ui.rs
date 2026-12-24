@@ -2165,6 +2165,7 @@ fn agent_accent(agent: AgentType) -> Color32 {
         AgentType::Claude => theme::CLAUDE,
         AgentType::Opencode => theme::OPENCODE,
         AgentType::Codex => theme::CODEX,
+        AgentType::Copilot => theme::COPILOT,
         AgentType::Native => theme::NATIVE,
     }
 }
@@ -5799,6 +5800,7 @@ fn home_agent_short_label(ag: AgentType) -> &'static str {
         AgentType::Claude => "Claude",
         AgentType::Opencode => "OpenCode",
         AgentType::Codex => "Codex",
+        AgentType::Copilot => "Copilot",
         AgentType::Native => "Native",
     }
 }
@@ -6525,6 +6527,12 @@ fn agent_meta(ag: AgentType) -> (&'static str, &'static str, Color32, Color32) {
         AgentType::Claude => ("claude", "Claude Code", theme::CLAUDE, theme::CLAUDE_BG),
         AgentType::Opencode => ("opencode", "OpenCode", theme::OPENCODE, theme::OPENCODE_BG),
         AgentType::Codex => ("codex", "OpenAI Codex", theme::CODEX, theme::CODEX_BG),
+        AgentType::Copilot => (
+            "copilot",
+            "GitHub Copilot",
+            theme::COPILOT,
+            theme::COPILOT_BG,
+        ),
         AgentType::Native => ("native", "Native", theme::NATIVE, theme::NATIVE_BG),
     }
 }
@@ -6894,9 +6902,10 @@ fn draw_modals(app: &mut TillrApp, ctx: &egui::Context) {
                                                                         );
                                                                     });
                                                                 }
-                                                                // No quota is reported for OpenCode, Codex or Native.
+                                                                // No quota is reported for OpenCode, Codex, Copilot or Native.
                                                                 AgentType::Opencode
                                                                 | AgentType::Codex
+                                                                | AgentType::Copilot
                                                                 | AgentType::Native => {}
                                                             }
                                                         }
@@ -6932,7 +6941,7 @@ fn draw_modals(app: &mut TillrApp, ctx: &egui::Context) {
                                             app.claude_extensions.as_ref(),
                                             app.extensions_error_claude.as_deref(),
                                         ),
-                                        AgentType::Opencode | AgentType::Native => (None, None),
+                                        AgentType::Opencode | AgentType::Copilot | AgentType::Native => (None, None),
                                         AgentType::Codex => (
                                             app.codex_extensions.as_ref(),
                                             app.extensions_error_codex.as_deref(),
@@ -7058,21 +7067,9 @@ fn draw_modals(app: &mut TillrApp, ctx: &egui::Context) {
                                         }
                                         if i.key_pressed(Key::Tab) {
                                             m.agent = if i.modifiers.shift {
-                                                match m.agent {
-                                                    AgentType::Agy => AgentType::Native,
-                                                    AgentType::Claude => AgentType::Agy,
-                                                    AgentType::Opencode => AgentType::Claude,
-                                                    AgentType::Codex => AgentType::Opencode,
-                                                    AgentType::Native => AgentType::Codex,
-                                                }
+                                                m.agent.prev()
                                             } else {
-                                                match m.agent {
-                                                    AgentType::Agy => AgentType::Claude,
-                                                    AgentType::Claude => AgentType::Opencode,
-                                                    AgentType::Opencode => AgentType::Codex,
-                                                    AgentType::Codex => AgentType::Native,
-                                                    AgentType::Native => AgentType::Agy,
-                                                }
+                                                m.agent.next()
                                             };
                                         }
                                         if (i.key_pressed(Key::ArrowDown)
@@ -7103,24 +7100,12 @@ fn draw_modals(app: &mut TillrApp, ctx: &egui::Context) {
                                         if !search_focused
                                             && i.key_pressed(Key::L)
                                         {
-                                            m.agent = match m.agent {
-                                                AgentType::Agy => AgentType::Claude,
-                                                AgentType::Claude => AgentType::Opencode,
-                                                AgentType::Opencode => AgentType::Codex,
-                                                AgentType::Codex => AgentType::Native,
-                                                AgentType::Native => AgentType::Agy,
-                                            };
+                                            m.agent = m.agent.next();
                                         }
                                         if !search_focused
                                             && i.key_pressed(Key::H)
                                         {
-                                            m.agent = match m.agent {
-                                                AgentType::Agy => AgentType::Native,
-                                                AgentType::Claude => AgentType::Agy,
-                                                AgentType::Opencode => AgentType::Claude,
-                                                AgentType::Codex => AgentType::Opencode,
-                                                AgentType::Native => AgentType::Codex,
-                                            };
+                                            m.agent = m.agent.prev();
                                         }
                                         if i.key_pressed(Key::Enter)
                                             && let Some(p) =
@@ -7999,6 +7984,7 @@ fn draw_modals(app: &mut TillrApp, ctx: &egui::Context) {
                 AgentType::Claude => app.extensions_error_claude.as_deref(),
                 AgentType::Opencode => app.extensions_error_opencode.as_deref(),
                 AgentType::Codex => app.extensions_error_codex.as_deref(),
+                AgentType::Copilot => None,
                 AgentType::Native => app.extensions_error_native.as_deref(),
             };
 
@@ -8426,6 +8412,7 @@ fn draw_modals(app: &mut TillrApp, ctx: &egui::Context) {
                         AgentType::Claude => app.extensions_error_claude.as_deref(),
                         AgentType::Opencode => app.extensions_error_opencode.as_deref(),
                         AgentType::Codex => app.extensions_error_codex.as_deref(),
+                        AgentType::Copilot => None,
                         AgentType::Native => app.extensions_error_native.as_deref(),
                     });
                     let active_toggling = ext
@@ -11440,6 +11427,7 @@ fn provider_display_name(agent: AgentType) -> &'static str {
         AgentType::Claude => "Claude",
         AgentType::Opencode => "OpenCode",
         AgentType::Codex => "Codex",
+        AgentType::Copilot => "Copilot",
         AgentType::Native => "Native",
     }
 }
@@ -14008,7 +13996,7 @@ mod tests {
         assert_eq!(rows.len(), 3);
         assert_eq!(rows[0].len(), 2);
         assert_eq!(rows[1].len(), 2);
-        assert_eq!(rows[2], vec![AgentType::Native]);
+        assert_eq!(rows[2], vec![AgentType::Copilot, AgentType::Native]);
         let flat: Vec<AgentType> = rows.into_iter().flatten().collect();
         assert_eq!(flat, AGENT_ORDER);
 
@@ -14066,6 +14054,7 @@ mod tests {
         assert_eq!(home_agent_short_label(AgentType::Claude), "Claude");
         assert_eq!(home_agent_short_label(AgentType::Opencode), "OpenCode");
         assert_eq!(home_agent_short_label(AgentType::Codex), "Codex");
+        assert_eq!(home_agent_short_label(AgentType::Copilot), "Copilot");
     }
 
     #[test]

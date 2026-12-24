@@ -1248,7 +1248,7 @@ fn draw_statusline(frame: &mut Frame, app: &App, area: Rect) -> (Rect, Rect) {
     let quota = app.quota.as_ref().and_then(|q| match agent {
         AgentType::Agy => Some((q.agy.five_hour_remaining, q.agy.weekly_remaining)),
         AgentType::Claude => Some((q.claude.five_hour_remaining, q.claude.weekly_remaining)),
-        AgentType::Opencode | AgentType::Codex => None,
+        AgentType::Opencode | AgentType::Codex | AgentType::Copilot => None,
     });
     let mut extras = Vec::new();
     if !app.pending_images.is_empty() {
@@ -1479,7 +1479,14 @@ fn compute_composer_cursor_pos(app: &App, area: Rect, scroll_y: usize) -> (u16, 
 }
 
 fn draw_new_chat_modal(frame: &mut Frame, app: &App, m: &crate::app::NewChatModal) -> Rect {
-    let area = centered_rect(60, 65, frame.area());
+    let mut area = centered_rect(60, 65, frame.area());
+    // The agent row needs 56 columns; keep the modal wide enough on narrow terminals.
+    let full = frame.area();
+    let min_w = 60.min(full.width);
+    if area.width < min_w {
+        area.width = min_w;
+        area.x = full.x + (full.width - min_w) / 2;
+    }
     frame.render_widget(Clear, area);
 
     let title = if m.searching {
@@ -1539,6 +1546,15 @@ fn draw_new_chat_modal(frame: &mut Frame, app: &App, m: &crate::app::NewChatModa
         Style::default().fg(theme::TEXT_DIM)
     };
 
+    let copilot_style = if m.agent == AgentType::Copilot {
+        Style::default()
+            .fg(theme::BG_BASE)
+            .bg(theme::COPILOT)
+            .add_modifier(Modifier::BOLD)
+    } else {
+        Style::default().fg(theme::TEXT_DIM)
+    };
+
     frame.render_widget(
         Paragraph::new(Line::from(vec![
             Span::styled(" Agent:  ", Style::default().fg(theme::TEXT_MUTED)),
@@ -1549,6 +1565,8 @@ fn draw_new_chat_modal(frame: &mut Frame, app: &App, m: &crate::app::NewChatModa
             Span::styled(" opencode ", opencode_style),
             Span::raw("  "),
             Span::styled(" codex ", codex_style),
+            Span::raw("  "),
+            Span::styled(" copilot ", copilot_style),
         ])),
         chunks[0],
     );

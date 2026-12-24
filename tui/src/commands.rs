@@ -225,7 +225,7 @@ pub fn agent_commands(agent: AgentType) -> &'static [AgentCommand] {
     match agent {
         AgentType::Claude => &CLAUDE_COMMANDS,
         AgentType::Agy => &AGY_COMMANDS,
-        AgentType::Opencode | AgentType::Codex => &[],
+        AgentType::Opencode | AgentType::Codex | AgentType::Copilot => &[],
     }
 }
 
