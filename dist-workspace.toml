@@ -16,8 +16,8 @@ tap = "frr0/homebrew-tillr"
 # Publish the npm package and the Homebrew formula (need the NPM_TOKEN and
 # HOMEBREW_TAP_TOKEN secrets, see docs/RELEASING.md). dist skips both for prerelease tags.
 publish-jobs = ["npm", "homebrew"]
-# Custom job building the signed release APK
-global-artifacts-jobs = ["./build-apk"]
+# Custom jobs building the signed release APK and the macOS app bundles
+global-artifacts-jobs = ["./build-apk", "./build-macos-app"]
 # Extra steps run before `dist build` (Node toolchain for the daemon)
 github-build-setup = "../build-setup.yml"
 # Path that installers should place binaries in

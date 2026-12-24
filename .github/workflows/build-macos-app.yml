@@ -1,0 +1,73 @@
+name: Build macOS app
+
+# Reusable workflow called by release.yml (dist `global-artifacts-jobs`).
+# Uploads `artifacts-*` artifacts so the dist host job attaches the zips to the release.
+# Also runnable by hand (workflow_dispatch) to try the bundle on a branch without releasing.
+on:
+  workflow_call:
+    inputs:
+      plan:
+        required: true
+        type: string
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-macos-app:
+    # Release runs only build on tag pushes; manual runs always build.
+    if: ${{ github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-latest
+            arch: arm64
+          - runner: macos-15-intel
+            arch: x86_64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check tag matches package versions
+        if: ${{ startsWith(github.ref, 'refs/tags/') }}
+        env:
+          TAG: ${{ github.ref_name }}
+        run: node scripts/set-version.mjs --check "$TAG"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: lts/*
+          cache: npm
+      - name: Install Rust toolchain
+        run: rustup toolchain install stable --profile minimal && rustup default stable
+      - name: Build daemon (Node SEA, native)
+        run: |
+          export TILLR_VERSION="$(node -p "require('./package.json').version")"
+          npm ci
+          npm --workspace=@tillr/shared run build
+          npm run build:daemon-bin
+      - name: Build desktop client
+        run: cargo build --release --locked --manifest-path desktop/Cargo.toml
+      - name: Assemble Tillr.app
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          version="$(node -p "require('./package.json').version")"
+          scripts/macos-app.sh desktop/target/release/tillr packages/daemon/dist-bin/tillr-daemon "$version" "$ARCH" macos-out
+          (cd macos-out && shasum -a 256 Tillr-*.app.zip > "Tillr-${version}-${ARCH}.app.zip.sha256")
+      - name: Smoke test the bundle
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          mkdir smoke && ditto -x -k macos-out/Tillr-*-"$ARCH".app.zip smoke
+          codesign --verify --strict smoke/Tillr.app
+          smoke/Tillr.app/Contents/MacOS/tillr-daemon --version
+          smoke/Tillr.app/Contents/MacOS/tillr --version
+      - uses: actions/upload-artifact@v4
+        with:
+          # dist's host job downloads every `artifacts-*` artifact into the release.
+          name: artifacts-build-macos-app-${{ matrix.arch }}
+          path: macos-out/*

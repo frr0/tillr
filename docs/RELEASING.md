@@ -60,6 +60,19 @@ git tag vX.Y.Z && git push origin vX.Y.Z
 The release fails early if the tag does not match the versions in the repo or if a
 signing secret is missing.
 
+## macOS app bundle
+
+The release also attaches `Tillr-<version>-arm64.app.zip` and `Tillr-<version>-x86_64.app.zip`
+(plus `.sha256`), built by the custom job `.github/workflows/build-macos-app.yml` (listed in
+`global-artifacts-jobs` in `dist-workspace.toml`). Each arch builds natively on its own macOS runner
+(`macos-latest`, `macos-15-intel`): Node SEA daemon + desktop client, assembled by
+`scripts/macos-app.sh` into `Tillr.app` (`dev.tillr.desktop`, daemon next to the client in
+`Contents/MacOS`). Artifacts are named `artifacts-build-macos-app-<arch>` so dist's `host` job
+uploads them. The app is only ad-hoc signed (`codesign -s -`), not notarized: users must clear the
+quarantine flag (see README). To try it without releasing, run the "Build macOS app" workflow
+manually (`workflow_dispatch`) on a branch and download the artifacts. After editing
+`dist-workspace.toml`, regenerate `release.yml` with `dist generate --mode ci`.
+
 ## Prereleases for testers
 
 Push a tag like `vX.Y.Z-beta.N` (after `set-version.mjs X.Y.Z-beta.N` is merged). The same
