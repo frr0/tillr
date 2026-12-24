@@ -28,7 +28,7 @@ export interface DaemonConfig {
   native?: NativeConfig;
   /** tillr-managed MCP servers; when non-empty for an engine they replace the user's MCP config. */
   mcpServers?: ManagedMcpConfig;
-  /** Session handoff (continue in a fresh session with a note). Defaults to `{ mode: 'ask', thresholdPct: 60 }`. */
+  /** Session handoff (continue in a fresh session with a note). Defaults to `{ mode: 'ask', thresholdPct: 60, thresholdTokens: 150000 }`. */
   handoff?: Partial<HandoffConfig>;
   /**
    * Remote access toggle. `false` makes `serve` bind loopback only (like `--local-only`)
