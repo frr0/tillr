@@ -55,9 +55,15 @@ describe('SubagentsPanel', () => {
     );
 
     const header = screen.getByTestId('activity-panel-header');
+    // Always defaults collapsed even on wide viewports
+    expect(header).toHaveAttribute('aria-expanded', 'false');
+    expect(header.querySelectorAll('.animate-spin')).toHaveLength(1);
+    expect(container.querySelectorAll('.animate-spin')).toHaveLength(1);
+
+    // Expanding shows static header (ZERO spinner) and 1 spinner per running row
+    fireEvent.click(header);
     expect(header).toHaveAttribute('aria-expanded', 'true');
     expect(header).toHaveTextContent('Activity · 1 active, 1 done');
-    // Expanded header has ZERO spinner
     expect(header.querySelector('.animate-spin')).toBeNull();
     // Only the 1 running row spins (not the done row)
     expect(container.querySelectorAll('.animate-spin')).toHaveLength(1);
@@ -91,7 +97,7 @@ describe('SubagentsPanel', () => {
     expect(header.querySelectorAll('.animate-spin')).toHaveLength(1);
   });
 
-  it('auto-collapses when all activities finish, stays expandable, and resets for a new batch', () => {
+  it('defaults closed on wide viewports, does not auto-expand on new batches, and auto-collapses manually opened panel when finished', () => {
     Object.defineProperty(window, 'innerWidth', { writable: true, configurable: true, value: 1024 });
     const { rerender, container } = render(
       <SubagentsPanel
@@ -103,6 +109,10 @@ describe('SubagentsPanel', () => {
       />,
     );
     const header = screen.getByTestId('activity-panel-header');
+    expect(header).toHaveAttribute('aria-expanded', 'false');
+
+    // User manually opens it
+    fireEvent.click(header);
     expect(header).toHaveAttribute('aria-expanded', 'true');
 
     // Finish all items -> auto-collapses with 0 spinners
@@ -124,7 +134,7 @@ describe('SubagentsPanel', () => {
     expect(header).toHaveAttribute('aria-expanded', 'true');
     expect(header).toHaveTextContent('Activity · 3 done');
 
-    // Close manually, then start a new running batch -> resets to responsive default (expanded)
+    // Close manually, then start a new running batch -> stays closed (no auto-expand)
     fireEvent.click(header);
     expect(header).toHaveAttribute('aria-expanded', 'false');
     rerender(
@@ -132,7 +142,21 @@ describe('SubagentsPanel', () => {
         subagents={[agent({ id: 'n1', name: 'New task', status: 'running' })]}
       />,
     );
-    expect(header).toHaveAttribute('aria-expanded', 'true');
+    expect(header).toHaveAttribute('aria-expanded', 'false');
+  });
+
+  it('bounds the expanded list height and enables vertical scrolling', () => {
+    Object.defineProperty(window, 'innerWidth', { writable: true, configurable: true, value: 1024 });
+    const many = Array.from({ length: 30 }, (_, i) =>
+      agent({ id: `a${i}`, name: `Long running task number ${i}`, activity: `Working on step ${i}` }),
+    );
+    const { container } = render(<SubagentsPanel subagents={many} />);
+    fireEvent.click(screen.getByTestId('activity-panel-header'));
+    const list = container.querySelector('#subagents-list');
+    expect(list).not.toBeNull();
+    expect(list?.className).toContain('overflow-y-auto');
+    expect(list?.className).toMatch(/max-h-/);
+    expect(screen.getAllByTestId('subagent-row')).toHaveLength(30);
   });
 
   it('renders kind/engine badges and expands row details for recentTools and delegation cancel', () => {
@@ -160,6 +184,7 @@ describe('SubagentsPanel', () => {
       />,
     );
 
+    fireEvent.click(screen.getByTestId('activity-panel-header'));
     expect(screen.getByText('subagent')).toBeInTheDocument();
     expect(screen.getByText('worker · claude')).toBeInTheDocument();
     expect(screen.getByText('bg')).toBeInTheDocument();
@@ -194,6 +219,7 @@ describe('SubagentsPanel', () => {
   it('does not render a stray 0 when toolCount is 0', () => {
     Object.defineProperty(window, 'innerWidth', { writable: true, configurable: true, value: 1024 });
     const { container } = render(<SubagentsPanel subagents={[agent({ toolCount: 0 })]} />);
+    fireEvent.click(screen.getByTestId('activity-panel-header'));
     const row = screen.getByTestId('subagent-row');
     fireEvent.click(within(row).getByRole('button'));
     expect(within(row).queryByText('0')).not.toBeInTheDocument();
@@ -272,13 +298,15 @@ describe('ChatScreen subagents', () => {
     emit({ type: 'tool_result', id: 'main-t1', output: 'ok' });
     expect(screen.getByText(/thinking…/i)).toBeInTheDocument();
 
-    // Subagent hides Thinking pill and shows Activity panel above composer
+    // Subagent hides Thinking pill and shows Activity panel (collapsed) above composer
     emit({ type: 'subagents_updated', subagents: [agent({})] });
     expect(screen.queryByText(/thinking…/i)).not.toBeInTheDocument();
-    expect(screen.getByTestId('activity-panel-header')).toHaveTextContent('Activity · 1 active');
+    expect(screen.getByTestId('activity-panel-header')).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.getByTestId('activity-panel-header')).toHaveTextContent('1 subagent');
 
     emit({ type: 'subagents_updated', subagents: [agent({}), agent({ id: 'a2', name: 'Other' })] });
-    expect(screen.getByTestId('activity-panel-header')).toHaveTextContent('Activity · 2 active');
+    expect(screen.getByTestId('activity-panel-header')).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.getByTestId('activity-panel-header')).toHaveTextContent('2 subagents');
 
     // Finished subagents stay visible (collapsed) until cleared by next turn
     emit({
@@ -378,10 +406,13 @@ describe('ChatScreen subagents', () => {
   it('initialises from the session response, does not add messages, and resets on another chat', () => {
     Object.defineProperty(window, 'innerWidth', { writable: true, configurable: true, value: 1024 });
     const { view, ui, emit } = setupChat([agent({})]);
-    expect(screen.getByTestId('activity-panel-header')).toHaveTextContent('Activity · 1 active');
+    const header = screen.getByTestId('activity-panel-header');
+    expect(header).toHaveAttribute('aria-expanded', 'false');
+    expect(header).toHaveTextContent('1 subagent');
     const before = document.querySelectorAll('[data-message-id], .prose').length;
     emit({ type: 'subagents_updated', subagents: [agent({ activity: 'Reading files' })] });
     expect(document.querySelectorAll('[data-message-id], .prose').length).toBe(before);
+    fireEvent.click(header);
     expect(screen.getByText('Reading files')).toBeInTheDocument();
     view.rerender(ui('s2', undefined));
     expect(screen.queryByTestId('activity-panel')).not.toBeInTheDocument();

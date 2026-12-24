@@ -1638,6 +1638,17 @@ fn elide_chars(text: &str, max_chars: usize) -> String {
     }
 }
 
+/// Maximum height of the scrollable Activity items list: at most 240px and at most 30% of
+/// the viewport height, floored at 80px (or the viewport height itself if even smaller).
+fn activity_panel_max_height(viewport_height: f32) -> f32 {
+    if !viewport_height.is_finite() || viewport_height <= 0.0 {
+        return 0.0;
+    }
+    (viewport_height * 0.30)
+        .min(240.0)
+        .max(80.0_f32.min(viewport_height))
+}
+
 /// Unified collapsible Activity panel above the composer for subagents, delegated workers,
 /// and background tasks. Returns a delegation id if Cancel is clicked on a running worker.
 fn draw_subagents_panel(
@@ -1659,6 +1670,7 @@ fn draw_subagents_panel(
             .request_repaint_after(std::time::Duration::from_secs(1));
     }
     let panel_id = ui.make_persistent_id("activity_panel");
+    let max_list_h = activity_panel_max_height(ui.ctx().screen_rect().height());
     let mut cancel_clicked = None;
 
     egui::Frame::new()
@@ -1668,70 +1680,14 @@ fn draw_subagents_panel(
         .inner_margin(Margin::symmetric(12, 7))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            let header = ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 7.0;
-                if *expanded {
-                    // Expanded header is strictly STATIC: zero spinner here.
-                    ui.add(
-                        egui::Label::new(
-                            RichText::new(activity_expanded_header(agents))
-                                .size(12.2)
-                                .strong()
-                                .color(theme::TEXT_BODY),
-                        )
-                        .truncate(),
-                    );
-                } else {
-                    if has_running {
-                        icons::draw_icon(ui, 13.0, theme::ACCENT, |p, r, c| {
-                            icons::paint_spinner_arc(p, r, c, time_secs)
-                        });
-                    } else if has_error {
-                        icons::draw_icon(ui, 12.0, theme::RED, icons::paint_close);
-                    } else {
-                        icons::draw_icon(ui, 12.0, theme::EMERALD_SOFT, icons::paint_check);
-                    }
-                    let summary = activity_grouped_summary(agents, has_running);
-                    ui.add(
-                        egui::Label::new(RichText::new(summary).size(12.2).color(theme::TEXT_BODY))
-                            .truncate(),
-                    );
-                    let elapsed_text = primary_active
-                        .and_then(|a| subagent_elapsed_secs(a, now))
-                        .or_else(|| activity_total_elapsed_secs(agents, now))
-                        .map(format_elapsed);
-                    if let Some(active) = primary_active {
-                        ui.add(
-                            egui::Label::new(
-                                RichText::new(format!("· {}", elide_chars(&active.name, 40)))
-                                    .size(12.0)
-                                    .color(theme::TEXT_DIM),
-                            )
-                            .truncate(),
-                        );
-                    } else if let Some(ref elapsed) = elapsed_text {
-                        ui.label(
-                            RichText::new(format!("· {elapsed}"))
-                                .size(11.5)
-                                .color(theme::TEXT_DIM),
-                        );
-                    }
-                    if primary_active.is_some()
-                        && let Some(elapsed) = elapsed_text
-                    {
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            icons::draw_icon(ui, 12.0, theme::TEXT_DIM, icons::paint_chevron_down);
-                            ui.label(
-                                RichText::new(elapsed)
-                                    .monospace()
-                                    .size(11.2)
-                                    .color(theme::TEXT_DIM),
-                            );
-                        });
-                        return;
-                    }
-                }
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            let header_w = ui.available_width().max(0.0);
+            let header_h = ui.spacing().interact_size.y.max(18.0);
+            let header = ui.allocate_ui_with_layout(
+                vec2(header_w, header_h),
+                Layout::right_to_left(Align::Center),
+                |ui| {
+                    ui.spacing_mut().item_spacing.x = 7.0;
+                    // Allocate right-side controls first so left-side labels can never overlap them.
                     icons::draw_icon(ui, 12.0, theme::TEXT_DIM, |p, r, c| {
                         if *expanded {
                             icons::paint_chevron_up(p, r, c)
@@ -1739,8 +1695,95 @@ fn draw_subagents_panel(
                             icons::paint_chevron_down(p, r, c)
                         }
                     });
-                });
-            });
+                    let elapsed_text = if !*expanded {
+                        primary_active
+                            .and_then(|a| subagent_elapsed_secs(a, now))
+                            .or_else(|| activity_total_elapsed_secs(agents, now))
+                            .map(format_elapsed)
+                    } else {
+                        None
+                    };
+                    if !*expanded
+                        && primary_active.is_some()
+                        && let Some(ref elapsed) = elapsed_text
+                    {
+                        ui.label(
+                            RichText::new(elapsed)
+                                .monospace()
+                                .size(11.2)
+                                .color(theme::TEXT_DIM),
+                        );
+                    }
+                    let left_w = ui.available_width().max(0.0);
+                    ui.allocate_ui_with_layout(
+                        vec2(left_w, header_h),
+                        Layout::left_to_right(Align::Center),
+                        |ui| {
+                            ui.spacing_mut().item_spacing.x = 7.0;
+                            ui.set_max_width(left_w);
+                            ui.set_clip_rect(ui.clip_rect().intersect(ui.max_rect()));
+                            if *expanded {
+                                // Expanded header is strictly STATIC: zero spinner here.
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(activity_expanded_header(agents))
+                                            .size(12.2)
+                                            .strong()
+                                            .color(theme::TEXT_BODY),
+                                    )
+                                    .truncate(),
+                                );
+                            } else {
+                                if has_running {
+                                    icons::draw_icon(ui, 13.0, theme::ACCENT, |p, r, c| {
+                                        icons::paint_spinner_arc(p, r, c, time_secs)
+                                    });
+                                } else if has_error {
+                                    icons::draw_icon(ui, 12.0, theme::RED, icons::paint_close);
+                                } else {
+                                    icons::draw_icon(
+                                        ui,
+                                        12.0,
+                                        theme::EMERALD_SOFT,
+                                        icons::paint_check,
+                                    );
+                                }
+                                let summary = activity_grouped_summary(agents, has_running);
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(summary).size(12.2).color(theme::TEXT_BODY),
+                                    )
+                                    .truncate(),
+                                );
+                                if ui.available_width() > 16.0 {
+                                    if let Some(active) = primary_active {
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(format!(
+                                                    "· {}",
+                                                    elide_chars(&active.name, 40)
+                                                ))
+                                                .size(12.0)
+                                                .color(theme::TEXT_DIM),
+                                            )
+                                            .truncate(),
+                                        );
+                                    } else if let Some(ref elapsed) = elapsed_text {
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(format!("· {elapsed}"))
+                                                    .size(11.5)
+                                                    .color(theme::TEXT_DIM),
+                                            )
+                                            .truncate(),
+                                        );
+                                    }
+                                }
+                            }
+                        },
+                    );
+                },
+            );
             let header_resp = ui.interact(
                 header.response.rect,
                 panel_id.with("header"),
@@ -1757,294 +1800,398 @@ fn draw_subagents_panel(
             }
 
             ui.add_space(5.0);
-            for a in agents {
-                let row_expanded = expanded_ids.contains(&a.id);
-                let is_delegation = activity_kind(a) == ActivityKind::Delegation;
-                let badge = activity_kind_badge(a);
-                let status_text = activity_status_text(a);
-                let time_text = subagent_elapsed_secs(a, now)
-                    .map(format_elapsed)
-                    .unwrap_or_default();
+            egui::ScrollArea::vertical()
+                .id_salt("activity_panel_scroll")
+                .max_height(max_list_h)
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    let row_h = ui.spacing().interact_size.y.max(18.0);
+                    for a in agents {
+                        let row_expanded = expanded_ids.contains(&a.id);
+                        let is_delegation = activity_kind(a) == ActivityKind::Delegation;
+                        let badge = activity_kind_badge(a);
+                        let status_text = activity_status_text(a);
+                        let time_text = subagent_elapsed_secs(a, now)
+                            .map(format_elapsed)
+                            .unwrap_or_default();
+                        let row_w = ui.available_width().max(0.0);
 
-                let row_resp = ui
-                    .horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 7.0;
-                        ui.set_width(ui.available_width());
-                        match a.status {
-                            SubagentStatus::Running => {
-                                icons::draw_icon(ui, 12.0, theme::ACCENT, |p, r, c| {
-                                    icons::paint_spinner_arc(p, r, c, time_secs)
-                                });
-                            }
-                            SubagentStatus::Done => {
-                                icons::draw_icon(ui, 12.0, theme::EMERALD_SOFT, icons::paint_check);
-                            }
-                            SubagentStatus::Error => {
-                                icons::draw_icon(ui, 12.0, theme::RED, icons::paint_close);
-                            }
-                        }
-                        egui::Frame::new()
-                            .fill(theme::BG_ELEVATED)
-                            .stroke(Stroke::new(1.0_f32, theme::BORDER))
-                            .corner_radius(CornerRadius::same(theme::RADIUS_PILL))
-                            .inner_margin(Margin::symmetric(6, 1))
-                            .show(ui, |ui| {
-                                ui.label(RichText::new(badge).size(10.0).color(theme::TEXT_MUTED));
-                            });
-                        ui.add(
-                            egui::Label::new(
-                                RichText::new(&a.name).size(12.0).color(theme::TEXT_BODY),
-                            )
-                            .truncate(),
-                        );
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if !time_text.is_empty() {
-                                ui.label(
-                                    RichText::new(time_text)
-                                        .monospace()
-                                        .size(11.0)
-                                        .color(theme::TEXT_DIM),
-                                );
-                            }
-                            if let Some(count) = a.tool_count.filter(|&c| c > 0) {
-                                egui::Frame::new()
-                                    .fill(theme::BG_ELEVATED)
-                                    .corner_radius(CornerRadius::same(theme::RADIUS_PILL))
-                                    .inner_margin(Margin::symmetric(6, 1))
-                                    .show(ui, |ui| {
+                        let row_resp = ui
+                            .allocate_ui_with_layout(
+                                vec2(row_w, row_h),
+                                Layout::right_to_left(Align::Center),
+                                |ui| {
+                                    ui.spacing_mut().item_spacing.x = 7.0;
+                                    // Allocate right-side metadata first so left content cannot overlap it.
+                                    if !time_text.is_empty() {
                                         ui.label(
-                                            RichText::new(format!(
-                                                "{count} {}",
-                                                if count == 1 { "tool" } else { "tools" }
-                                            ))
-                                            .size(10.0)
-                                            .color(theme::TEXT_DIM),
-                                        );
-                                    });
-                            }
-                            let act_color = if a.status == SubagentStatus::Error {
-                                theme::RED
-                            } else {
-                                theme::TEXT_DIM
-                            };
-                            ui.add(
-                                egui::Label::new(
-                                    RichText::new(&status_text).size(11.2).color(act_color),
-                                )
-                                .truncate(),
-                            );
-                        });
-                    })
-                    .response;
-                let row_click =
-                    ui.interact(row_resp.rect, panel_id.with(("row", &a.id)), Sense::click());
-                if row_click.hovered() {
-                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                }
-                if row_click.clicked() {
-                    if row_expanded {
-                        expanded_ids.remove(&a.id);
-                    } else {
-                        expanded_ids.insert(a.id.clone());
-                    }
-                }
-                row_click.on_hover_text(format!("{}\n{}", a.name, status_text));
-
-                if row_expanded {
-                    ui.add_space(3.0);
-                    ui.horizontal(|ui| {
-                        ui.add_space(20.0);
-                        egui::Frame::new()
-                            .fill(theme::BG_CODE)
-                            .stroke(Stroke::new(1.0_f32, theme::BORDER))
-                            .corner_radius(CornerRadius::same(theme::RADIUS_MD))
-                            .inner_margin(Margin::symmetric(10, 6))
-                            .show(ui, |ui| {
-                                ui.set_width(ui.available_width());
-                                let mut has_details = false;
-                                if is_delegation {
-                                    if let Some(branch) =
-                                        a.branch.as_deref().filter(|s| !s.trim().is_empty())
-                                    {
-                                        has_details = true;
-                                        ui.add(
-                                            egui::Label::new(
-                                                RichText::new(format!("branch: {branch}"))
-                                                    .monospace()
-                                                    .size(10.8)
-                                                    .color(theme::TEXT_DIM),
-                                            )
-                                            .truncate(),
+                                            RichText::new(&time_text)
+                                                .monospace()
+                                                .size(11.0)
+                                                .color(theme::TEXT_DIM),
                                         );
                                     }
-                                    if !a.changed_files.is_empty() {
-                                        has_details = true;
-                                        ui.label(
-                                            RichText::new(format!(
-                                                "Changed files ({})",
-                                                a.changed_files.len()
-                                            ))
-                                            .size(10.0)
-                                            .color(theme::TEXT_DIM),
-                                        );
-                                        for file in &a.changed_files {
-                                            ui.add(
-                                                egui::Label::new(
-                                                    RichText::new(file)
-                                                        .monospace()
-                                                        .size(10.5)
-                                                        .color(theme::TEXT_MUTED),
-                                                )
-                                                .truncate(),
+                                    if let Some(count) = a.tool_count.filter(|&c| c > 0) {
+                                        egui::Frame::new()
+                                            .fill(theme::BG_ELEVATED)
+                                            .corner_radius(CornerRadius::same(theme::RADIUS_PILL))
+                                            .inner_margin(Margin::symmetric(6, 1))
+                                            .show(ui, |ui| {
+                                                ui.label(
+                                                    RichText::new(format!(
+                                                        "{count} {}",
+                                                        if count == 1 { "tool" } else { "tools" }
+                                                    ))
+                                                    .size(10.0)
+                                                    .color(theme::TEXT_DIM),
+                                                );
+                                            });
+                                    }
+                                    if !status_text.is_empty() {
+                                        let act_color = if a.status == SubagentStatus::Error {
+                                            theme::RED
+                                        } else {
+                                            theme::TEXT_DIM
+                                        };
+                                        let max_status_w = (row_w * 0.38).clamp(0.0, 240.0);
+                                        let avail_for_status =
+                                            ui.available_width().max(0.0).min(max_status_w);
+                                        let natural_w = ui
+                                            .painter()
+                                            .layout_no_wrap(
+                                                status_text.clone(),
+                                                egui::FontId::proportional(11.2),
+                                                act_color,
+                                            )
+                                            .size()
+                                            .x
+                                            + 2.0;
+                                        let status_w = natural_w.min(avail_for_status).max(0.0);
+                                        if status_w > 0.0 {
+                                            ui.allocate_ui_with_layout(
+                                                vec2(status_w, row_h),
+                                                Layout::left_to_right(Align::Center),
+                                                |ui| {
+                                                    ui.set_max_width(status_w);
+                                                    ui.set_clip_rect(
+                                                        ui.clip_rect().intersect(ui.max_rect()),
+                                                    );
+                                                    ui.add(
+                                                        egui::Label::new(
+                                                            RichText::new(&status_text)
+                                                                .size(11.2)
+                                                                .color(act_color),
+                                                        )
+                                                        .truncate(),
+                                                    );
+                                                },
                                             );
                                         }
                                     }
-                                    if let Some(summary) =
-                                        a.summary.as_deref().filter(|s| !s.trim().is_empty())
-                                    {
-                                        has_details = true;
-                                        ui.add(
-                                            egui::Label::new(
-                                                RichText::new(summary)
-                                                    .size(11.2)
-                                                    .color(theme::TEXT_BODY),
-                                            )
-                                            .wrap(),
-                                        );
-                                    }
-                                    if let Some(err) =
-                                        a.error.as_deref().filter(|s| !s.trim().is_empty())
-                                    {
-                                        has_details = true;
-                                        ui.add(
-                                            egui::Label::new(
-                                                RichText::new(err).size(11.2).color(theme::RED),
-                                            )
-                                            .wrap(),
-                                        );
-                                    }
-                                    if let Some(err) = cancel_error
-                                        .filter(|(id, _)| id == &a.id)
-                                        .map(|(_, msg)| msg.as_str())
-                                        .filter(|s| !s.trim().is_empty())
-                                    {
-                                        has_details = true;
-                                        ui.add(
-                                            egui::Label::new(
-                                                RichText::new(format!("Cancel failed: {err}"))
-                                                    .size(11.2)
-                                                    .color(theme::RED),
-                                            )
-                                            .wrap(),
-                                        );
-                                    }
-                                    if a.status == SubagentStatus::Running {
-                                        has_details = true;
-                                        let is_pending = cancel_pending == Some(a.id.as_str());
-                                        ui.with_layout(
-                                            Layout::right_to_left(Align::Center),
-                                            |ui| {
-                                                let btn = ui.add_enabled(
-                                                    !is_pending,
-                                                    egui::Button::new(
-                                                        RichText::new("Cancel")
-                                                            .size(11.0)
-                                                            .color(theme::TEXT_PRIMARY),
-                                                    )
-                                                    .fill(theme::BG_ELEVATED)
-                                                    .stroke(Stroke::new(1.0_f32, theme::BORDER))
-                                                    .corner_radius(CornerRadius::same(
-                                                        theme::RADIUS_PILL,
-                                                    )),
-                                                );
-                                                if btn.hovered() && !is_pending {
-                                                    ui.ctx().set_cursor_icon(
-                                                        egui::CursorIcon::PointingHand,
+                                    let left_w = ui.available_width().max(0.0);
+                                    ui.allocate_ui_with_layout(
+                                        vec2(left_w, row_h),
+                                        Layout::left_to_right(Align::Center),
+                                        |ui| {
+                                            ui.spacing_mut().item_spacing.x = 7.0;
+                                            ui.set_max_width(left_w);
+                                            ui.set_clip_rect(
+                                                ui.clip_rect().intersect(ui.max_rect()),
+                                            );
+                                            match a.status {
+                                                SubagentStatus::Running => {
+                                                    icons::draw_icon(
+                                                        ui,
+                                                        12.0,
+                                                        theme::ACCENT,
+                                                        |p, r, c| {
+                                                            icons::paint_spinner_arc(
+                                                                p, r, c, time_secs,
+                                                            )
+                                                        },
                                                     );
                                                 }
-                                                if btn.clicked() {
-                                                    cancel_clicked = Some(a.id.clone());
+                                                SubagentStatus::Done => {
+                                                    icons::draw_icon(
+                                                        ui,
+                                                        12.0,
+                                                        theme::EMERALD_SOFT,
+                                                        icons::paint_check,
+                                                    );
                                                 }
-                                            },
-                                        );
-                                    }
-                                } else if let Some(err) =
-                                    a.error.as_deref().filter(|s| !s.trim().is_empty())
-                                {
-                                    has_details = true;
-                                    ui.add(
-                                        egui::Label::new(
-                                            RichText::new(err).size(11.2).color(theme::RED),
-                                        )
-                                        .wrap(),
-                                    );
-                                } else if let Some(summary) =
-                                    a.summary.as_deref().filter(|s| !s.trim().is_empty())
-                                {
-                                    has_details = true;
-                                    ui.add(
-                                        egui::Label::new(
-                                            RichText::new(summary)
-                                                .size(11.2)
-                                                .color(theme::TEXT_BODY),
-                                        )
-                                        .wrap(),
-                                    );
-                                }
-
-                                if !a.recent_tools.is_empty() {
-                                    has_details = true;
-                                    ui.label(
-                                        RichText::new("Recent tools")
-                                            .size(10.0)
-                                            .color(theme::TEXT_DIM),
-                                    );
-                                    for tool in &a.recent_tools {
-                                        let dot_color = match tool.status {
-                                            SubagentStatus::Running => theme::TEXT_DIM,
-                                            SubagentStatus::Done => theme::EMERALD_SOFT,
-                                            SubagentStatus::Error => theme::RED,
-                                        };
-                                        ui.horizontal(|ui| {
-                                            ui.spacing_mut().item_spacing.x = 6.0;
-                                            icons::draw_icon(ui, 6.0, dot_color, icons::paint_dot);
-                                            ui.label(
-                                                RichText::new(&tool.name)
-                                                    .monospace()
-                                                    .size(10.8)
-                                                    .color(theme::TEXT_BODY),
+                                                SubagentStatus::Error => {
+                                                    icons::draw_icon(
+                                                        ui,
+                                                        12.0,
+                                                        theme::RED,
+                                                        icons::paint_close,
+                                                    );
+                                                }
+                                            }
+                                            egui::Frame::new()
+                                                .fill(theme::BG_ELEVATED)
+                                                .stroke(Stroke::new(1.0_f32, theme::BORDER))
+                                                .corner_radius(CornerRadius::same(
+                                                    theme::RADIUS_PILL,
+                                                ))
+                                                .inner_margin(Margin::symmetric(6, 1))
+                                                .show(ui, |ui| {
+                                                    ui.label(
+                                                        RichText::new(badge)
+                                                            .size(10.0)
+                                                            .color(theme::TEXT_MUTED),
+                                                    );
+                                                });
+                                            ui.add(
+                                                egui::Label::new(
+                                                    RichText::new(&a.name)
+                                                        .size(12.0)
+                                                        .color(theme::TEXT_BODY),
+                                                )
+                                                .truncate(),
                                             );
-                                            if let Some(s) = tool
-                                                .summary
-                                                .as_deref()
-                                                .filter(|s| !s.trim().is_empty())
+                                        },
+                                    );
+                                },
+                            )
+                            .response;
+                        let row_click = ui.interact(
+                            row_resp.rect,
+                            panel_id.with(("row", &a.id)),
+                            Sense::click(),
+                        );
+                        if row_click.hovered() {
+                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                        }
+                        if row_click.clicked() {
+                            if row_expanded {
+                                expanded_ids.remove(&a.id);
+                            } else {
+                                expanded_ids.insert(a.id.clone());
+                            }
+                        }
+                        row_click.on_hover_text(format!("{}\n{}", a.name, status_text));
+
+                        if row_expanded {
+                            ui.add_space(3.0);
+                            ui.horizontal(|ui| {
+                                ui.add_space(20.0);
+                                egui::Frame::new()
+                                    .fill(theme::BG_CODE)
+                                    .stroke(Stroke::new(1.0_f32, theme::BORDER))
+                                    .corner_radius(CornerRadius::same(theme::RADIUS_MD))
+                                    .inner_margin(Margin::symmetric(10, 6))
+                                    .show(ui, |ui| {
+                                        ui.set_width(ui.available_width());
+                                        let mut has_details = false;
+                                        if is_delegation {
+                                            if let Some(branch) =
+                                                a.branch.as_deref().filter(|s| !s.trim().is_empty())
                                             {
+                                                has_details = true;
                                                 ui.add(
                                                     egui::Label::new(
-                                                        RichText::new(s)
+                                                        RichText::new(format!("branch: {branch}"))
                                                             .monospace()
-                                                            .size(10.5)
+                                                            .size(10.8)
                                                             .color(theme::TEXT_DIM),
                                                     )
                                                     .truncate(),
                                                 );
                                             }
-                                        });
-                                    }
-                                }
+                                            if !a.changed_files.is_empty() {
+                                                has_details = true;
+                                                ui.label(
+                                                    RichText::new(format!(
+                                                        "Changed files ({})",
+                                                        a.changed_files.len()
+                                                    ))
+                                                    .size(10.0)
+                                                    .color(theme::TEXT_DIM),
+                                                );
+                                                for file in &a.changed_files {
+                                                    ui.add(
+                                                        egui::Label::new(
+                                                            RichText::new(file)
+                                                                .monospace()
+                                                                .size(10.5)
+                                                                .color(theme::TEXT_MUTED),
+                                                        )
+                                                        .truncate(),
+                                                    );
+                                                }
+                                            }
+                                            if let Some(summary) = a
+                                                .summary
+                                                .as_deref()
+                                                .filter(|s| !s.trim().is_empty())
+                                            {
+                                                has_details = true;
+                                                ui.add(
+                                                    egui::Label::new(
+                                                        RichText::new(summary)
+                                                            .size(11.2)
+                                                            .color(theme::TEXT_BODY),
+                                                    )
+                                                    .wrap(),
+                                                );
+                                            }
+                                            if let Some(err) =
+                                                a.error.as_deref().filter(|s| !s.trim().is_empty())
+                                            {
+                                                has_details = true;
+                                                ui.add(
+                                                    egui::Label::new(
+                                                        RichText::new(err)
+                                                            .size(11.2)
+                                                            .color(theme::RED),
+                                                    )
+                                                    .wrap(),
+                                                );
+                                            }
+                                            if let Some(err) = cancel_error
+                                                .filter(|(id, _)| id == &a.id)
+                                                .map(|(_, msg)| msg.as_str())
+                                                .filter(|s| !s.trim().is_empty())
+                                            {
+                                                has_details = true;
+                                                ui.add(
+                                                    egui::Label::new(
+                                                        RichText::new(format!(
+                                                            "Cancel failed: {err}"
+                                                        ))
+                                                        .size(11.2)
+                                                        .color(theme::RED),
+                                                    )
+                                                    .wrap(),
+                                                );
+                                            }
+                                            if a.status == SubagentStatus::Running {
+                                                has_details = true;
+                                                let is_pending =
+                                                    cancel_pending == Some(a.id.as_str());
+                                                ui.with_layout(
+                                                    Layout::right_to_left(Align::Center),
+                                                    |ui| {
+                                                        let btn = ui.add_enabled(
+                                                            !is_pending,
+                                                            egui::Button::new(
+                                                                RichText::new("Cancel")
+                                                                    .size(11.0)
+                                                                    .color(theme::TEXT_PRIMARY),
+                                                            )
+                                                            .fill(theme::BG_ELEVATED)
+                                                            .stroke(Stroke::new(
+                                                                1.0_f32,
+                                                                theme::BORDER,
+                                                            ))
+                                                            .corner_radius(CornerRadius::same(
+                                                                theme::RADIUS_PILL,
+                                                            )),
+                                                        );
+                                                        if btn.hovered() && !is_pending {
+                                                            ui.ctx().set_cursor_icon(
+                                                                egui::CursorIcon::PointingHand,
+                                                            );
+                                                        }
+                                                        if btn.clicked() {
+                                                            cancel_clicked = Some(a.id.clone());
+                                                        }
+                                                    },
+                                                );
+                                            }
+                                        } else if let Some(err) =
+                                            a.error.as_deref().filter(|s| !s.trim().is_empty())
+                                        {
+                                            has_details = true;
+                                            ui.add(
+                                                egui::Label::new(
+                                                    RichText::new(err).size(11.2).color(theme::RED),
+                                                )
+                                                .wrap(),
+                                            );
+                                        } else if let Some(summary) =
+                                            a.summary.as_deref().filter(|s| !s.trim().is_empty())
+                                        {
+                                            has_details = true;
+                                            ui.add(
+                                                egui::Label::new(
+                                                    RichText::new(summary)
+                                                        .size(11.2)
+                                                        .color(theme::TEXT_BODY),
+                                                )
+                                                .wrap(),
+                                            );
+                                        }
 
-                                if !has_details {
-                                    ui.label(
-                                        RichText::new("No additional details")
-                                            .size(11.0)
-                                            .color(theme::TEXT_DIM),
-                                    );
-                                }
+                                        if !a.recent_tools.is_empty() {
+                                            has_details = true;
+                                            ui.label(
+                                                RichText::new("Recent tools")
+                                                    .size(10.0)
+                                                    .color(theme::TEXT_DIM),
+                                            );
+                                            for tool in &a.recent_tools {
+                                                let dot_color = match tool.status {
+                                                    SubagentStatus::Running => theme::TEXT_DIM,
+                                                    SubagentStatus::Done => theme::EMERALD_SOFT,
+                                                    SubagentStatus::Error => theme::RED,
+                                                };
+                                                ui.horizontal(|ui| {
+                                                    ui.spacing_mut().item_spacing.x = 6.0;
+                                                    let max_w = ui.available_width().max(0.0);
+                                                    ui.set_max_width(max_w);
+                                                    ui.set_clip_rect(
+                                                        ui.clip_rect().intersect(ui.max_rect()),
+                                                    );
+                                                    icons::draw_icon(
+                                                        ui,
+                                                        6.0,
+                                                        dot_color,
+                                                        icons::paint_dot,
+                                                    );
+                                                    ui.add(
+                                                        egui::Label::new(
+                                                            RichText::new(&tool.name)
+                                                                .monospace()
+                                                                .size(10.8)
+                                                                .color(theme::TEXT_BODY),
+                                                        )
+                                                        .truncate(),
+                                                    );
+                                                    if let Some(s) = tool
+                                                        .summary
+                                                        .as_deref()
+                                                        .filter(|s| !s.trim().is_empty())
+                                                        && ui.available_width() > 8.0
+                                                    {
+                                                        ui.add(
+                                                            egui::Label::new(
+                                                                RichText::new(s)
+                                                                    .monospace()
+                                                                    .size(10.5)
+                                                                    .color(theme::TEXT_DIM),
+                                                            )
+                                                            .truncate(),
+                                                        );
+                                                    }
+                                                });
+                                            }
+                                        }
+
+                                        if !has_details {
+                                            ui.label(
+                                                RichText::new("No additional details")
+                                                    .size(11.0)
+                                                    .color(theme::TEXT_DIM),
+                                            );
+                                        }
+                                    });
                             });
-                    });
-                    ui.add_space(3.0);
-                }
-            }
+                            ui.add_space(3.0);
+                        }
+                    }
+                });
         });
     cancel_clicked
 }
@@ -13712,6 +13859,118 @@ mod tests {
             super::activity_expanded_header(&finished),
             "Activity · 2 done, 1 failed"
         );
+    }
+
+    #[test]
+    fn activity_panel_max_height_caps_at_240_and_30_pct() {
+        assert_eq!(super::activity_panel_max_height(0.0), 0.0);
+        assert_eq!(super::activity_panel_max_height(-100.0), 0.0);
+        assert_eq!(super::activity_panel_max_height(f32::NAN), 0.0);
+        assert_eq!(super::activity_panel_max_height(50.0), 50.0);
+        assert_eq!(super::activity_panel_max_height(200.0), 80.0);
+        assert!((super::activity_panel_max_height(400.0) - 120.0).abs() < 1e-3);
+        assert_eq!(super::activity_panel_max_height(600.0), 180.0);
+        assert_eq!(super::activity_panel_max_height(800.0), 240.0);
+        assert_eq!(super::activity_panel_max_height(1200.0), 240.0);
+    }
+
+    #[test]
+    fn draw_subagents_panel_bounds_height_and_avoids_text_overlap() {
+        use crate::protocol::{ActivityKind, SubagentInfo, SubagentStatus};
+        use std::collections::HashSet;
+
+        let viewport = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(640.0, 600.0));
+        let agents: Vec<SubagentInfo> = (0..35)
+            .map(|i| SubagentInfo {
+                id: format!("a{i}"),
+                name: format!("Very long subagent task name number {i} that should truncate cleanly before hitting metadata"),
+                status: SubagentStatus::Running,
+                kind: Some(ActivityKind::Subagent),
+                engine: None,
+                tool_use_id: None,
+                activity: Some(format!("Executing a very long running command step {i} across multiple workspace packages")),
+                tool_count: Some(12),
+                recent_tools: Vec::new(),
+                branch: None,
+                changed_files: Vec::new(),
+                summary: None,
+                error: None,
+                started_at: chrono::Utc::now().to_rfc3339(),
+                ended_at: None,
+            })
+            .collect();
+
+        let ctx = egui::Context::default();
+        let mut expanded = true;
+        let mut expanded_ids = HashSet::new();
+        let mut panel_rect = egui::Rect::NOTHING;
+        let mut output = egui::FullOutput::default();
+
+        for _ in 0..2 {
+            let input = egui::RawInput {
+                screen_rect: Some(viewport),
+                ..Default::default()
+            };
+            output = ctx.run(input, |ctx| {
+                egui::TopBottomPanel::bottom("composer_test").show(ctx, |ui| {
+                    let resp = ui.scope(|ui| {
+                        super::draw_subagents_panel(
+                            ui,
+                            &agents,
+                            &mut expanded,
+                            &mut expanded_ids,
+                            None,
+                            None,
+                            0.0,
+                        );
+                    });
+                    panel_rect = resp.response.rect;
+                });
+            });
+        }
+
+        let max_list_h = super::activity_panel_max_height(viewport.height());
+        assert_eq!(max_list_h, 180.0);
+        // Header + frame margins + scroll area must stay well below the viewport height.
+        assert!(
+            panel_rect.height() <= max_list_h + 60.0,
+            "panel height {} exceeded bounded cap {}",
+            panel_rect.height(),
+            max_list_h + 60.0
+        );
+
+        // Verify left-side agent name rects never overlap right-side status/tool/time rects.
+        let mut name_rects = Vec::new();
+        let mut right_rects = Vec::new();
+        for clipped in &output.shapes {
+            if let egui::Shape::Text(text) = &clipped.shape {
+                let s = text.galley.job.text.as_str();
+                let r = clipped.clip_rect.intersect(text.visual_bounding_rect());
+                if r.is_positive() {
+                    if s.starts_with("Very long subagent task name") {
+                        name_rects.push(r);
+                    } else if s.starts_with("Executing a very long") || s == "12 tools" {
+                        right_rects.push(r);
+                    }
+                }
+            }
+        }
+        assert!(!name_rects.is_empty(), "expected rendered agent names");
+        assert!(
+            !right_rects.is_empty(),
+            "expected rendered right-side labels"
+        );
+        for nr in &name_rects {
+            for rr in &right_rects {
+                let same_row = (nr.center().y - rr.center().y).abs() < 6.0;
+                if same_row {
+                    assert!(
+                        !nr.intersects(*rr),
+                        "name rect {nr:?} overlapped right-side rect {rr:?}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]
