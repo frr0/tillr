@@ -47,7 +47,11 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         let modal_rect = match modal {
             Modal::Question(ref m) => draw_question_overlay(frame, app, m),
             Modal::NewChat(ref m) => draw_new_chat_modal(frame, app, m),
-            Modal::ModelPicker(ref m) => draw_model_picker_modal(frame, m),
+            Modal::ModelPicker(ref m) => draw_model_picker_modal(
+                frame,
+                m,
+                app.active_session.as_ref().and_then(|s| s.model.as_deref()),
+            ),
             Modal::Popup(ref st) => draw_popup_modal(frame, &st.popup),
             Modal::SystemDetail => draw_system_modal(frame, app),
             Modal::Help => draw_help_modal(frame),
@@ -1686,7 +1690,11 @@ fn draw_new_chat_modal(frame: &mut Frame, app: &App, m: &crate::app::NewChatModa
     area
 }
 
-fn draw_model_picker_modal(frame: &mut Frame, m: &crate::app::ModelPickerModal) -> Rect {
+fn draw_model_picker_modal(
+    frame: &mut Frame,
+    m: &crate::app::ModelPickerModal,
+    current: Option<&str>,
+) -> Rect {
     let area = centered_rect(60, 60, frame.area());
     frame.render_widget(Clear, area);
 
@@ -1715,19 +1723,31 @@ fn draw_model_picker_modal(frame: &mut Frame, m: &crate::app::ModelPickerModal) 
         .iter()
         .map(|opt| {
             let desc = opt.description.as_deref().unwrap_or("");
-            ListItem::new(Line::from(vec![
+            let active = opt.value == current.unwrap_or("");
+            let mut spans = vec![
                 Span::styled(
-                    format!(" {} ", opt.label),
+                    if active { " ✓ " } else { "   " },
+                    Style::default().fg(theme::TEXT_ACCENT),
+                ),
+                Span::styled(
+                    opt.label.clone(),
                     Style::default()
                         .fg(theme::TEXT_PRIMARY)
                         .add_modifier(Modifier::BOLD),
                 ),
-                Span::styled(
-                    format!("[{}] ", opt.group),
-                    Style::default().fg(theme::CLAUDE),
-                ),
-                Span::styled(desc, Style::default().fg(theme::TEXT_DIM)),
-            ]))
+            ];
+            let muted = [opt.group.as_str(), desc]
+                .into_iter()
+                .filter(|t| !t.is_empty())
+                .collect::<Vec<_>>()
+                .join(" · ");
+            if !muted.is_empty() {
+                spans.push(Span::styled(
+                    format!(" · {muted}"),
+                    Style::default().fg(theme::TEXT_DIM),
+                ));
+            }
+            ListItem::new(Line::from(spans))
         })
         .collect();
     let mut state = ListState::default();
@@ -1865,7 +1885,8 @@ fn draw_popup_modal(frame: &mut Frame, popup: &crate::popup::Popup) -> Rect {
             Style::default().fg(theme::TEXT_BODY)
         };
         let value = match (&it.kind, &it.value) {
-            (ItemKind::Toggle { on, .. }, _) => (if *on { "on" } else { "off" }).to_string(),
+            (ItemKind::Toggle { on, .. }, _) => (if *on { "[on]" } else { "[off]" }).to_string(),
+            (_, Some(v)) if v == "current" => "✓".to_string(),
             (_, Some(v)) => v.clone(),
             _ => String::new(),
         };
@@ -1885,12 +1906,27 @@ fn draw_popup_modal(frame: &mut Frame, popup: &crate::popup::Popup) -> Rect {
         if let Some(rest) = label.strip_prefix("● ") {
             spans.push(Span::styled("●", style.fg(theme::EMERALD)));
             spans.push(Span::styled(format!(" {rest}"), style));
+        } else if let Some((name, desc)) = label.split_once(" · ") {
+            // `name · description`: the description is secondary text.
+            spans.push(Span::styled(name.to_string(), style));
+            spans.push(Span::styled(
+                format!(" · {desc}"),
+                style.fg(theme::TEXT_DIM).remove_modifier(Modifier::BOLD),
+            ));
         } else {
             spans.push(Span::styled(label, style));
         }
+        let accent = match &it.kind {
+            ItemKind::Toggle { on, .. } => *on,
+            _ => it.value.as_deref() == Some("current"),
+        };
         spans.push(Span::styled(
             format!("  {right}"),
-            Style::default().fg(theme::TEXT_DIM),
+            Style::default().fg(if accent {
+                theme::TEXT_ACCENT
+            } else {
+                theme::TEXT_DIM
+            }),
         ));
         lines.push(Line::from(spans));
     }

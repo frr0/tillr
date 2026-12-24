@@ -215,11 +215,22 @@ pub fn settings_popup(d: &SettingsData) -> Popup {
         conn_items.push(busy("Test connection", "conn:test"));
         conn_items.push(busy("Apply & reconnect", "conn:apply"));
     }
-    conn_items.push(info(
-        "Projects folder",
-        d.projects_root.unwrap_or("unknown"),
-    ));
-    let connection = submenu("Connection", Some(status), conn_items);
+    // The Android app / pairing entry lives with the rest of remote access.
+    conn_items.push(if kind == "remote" {
+        info("Android app", "Managed on the remote machine")
+    } else {
+        PopupItem::action("Android app / pairing", "remote:open")
+            .with_value(crate::remote::row_value(d.remote))
+    });
+    let connection = submenu("Remote access", Some(status), conn_items);
+    let app = submenu(
+        "App",
+        None,
+        vec![info(
+            "Projects folder",
+            d.projects_root.unwrap_or("unknown"),
+        )],
+    );
     let notifications = submenu(
         "Notifications",
         Some(format!("{} unread", d.unread)),
@@ -228,16 +239,17 @@ pub fn settings_popup(d: &SettingsData) -> Popup {
             PopupItem::action("Mark all read", "notif:all"),
         ],
     );
+    // Models: per-provider API keys (the model itself is chosen with /model).
     let keys = match d.keys {
         None => submenu(
-            "Provider keys",
+            "Models",
             Some("loading...".into()),
             vec![info("Loading...", "")],
         ),
-        Some([]) => submenu("Provider keys", None, vec![info("No providers", "")]),
+        Some([]) => submenu("Models", None, vec![info("No providers", "")]),
         Some(keys) => submenu(
-            "Provider keys",
-            None,
+            "Models",
+            Some("provider keys".into()),
             keys.iter()
                 .map(|k| submenu(&k.agent, Some(key_status(k)), provider_key_actions(k)))
                 .collect(),
@@ -245,12 +257,12 @@ pub fn settings_popup(d: &SettingsData) -> Popup {
     };
     let handoff = match d.handoff {
         None => submenu(
-            "Auto handoff",
+            "Handoff",
             Some("loading...".into()),
             vec![info("Loading...", "")],
         ),
         Some(h) => submenu(
-            "Auto handoff",
+            "Handoff",
             Some(format!("{} · {}%", h.mode.label(), h.threshold_pct.round())),
             vec![
                 PopupItem::action("Mode (off / ask / auto)", "handoff:mode")
@@ -261,25 +273,16 @@ pub fn settings_popup(d: &SettingsData) -> Popup {
             ],
         ),
     };
-    let remote = if kind == "remote" {
-        info(
-            "Remote access / Android app",
-            "Managed on the remote machine",
-        )
-    } else {
-        PopupItem::action("Remote access / Android app", "remote:open")
-            .with_value(crate::remote::row_value(d.remote))
-    };
     Popup::new(
         "Settings",
         vec![
+            keys,
             crate::extensions::extensions_menu(&d.ext),
+            handoff,
             system,
             connection,
             notifications,
-            keys,
-            handoff,
-            remote,
+            app,
         ],
     )
 }
@@ -580,10 +583,14 @@ mod tests {
                     config: None,
                 },
             });
-            let ItemKind::Submenu(items) = &p.items()[2].kind else {
-                panic!("connection submenu");
+            let ItemKind::Submenu(items) = &p.items()[4].kind else {
+                panic!("remote access submenu");
             };
-            let remote = p.items().last().unwrap().clone();
+            let remote = items
+                .iter()
+                .find(|i| i.label.starts_with("Android app"))
+                .unwrap()
+                .clone();
             (
                 items.iter().map(|i| i.label.clone()).collect::<Vec<_>>(),
                 remote,
@@ -655,22 +662,22 @@ mod tests {
         assert_eq!(
             names,
             [
+                "Models",
                 "Extensions",
+                "Handoff",
                 "System",
-                "Connection",
+                "Remote access",
                 "Notifications",
-                "Provider keys",
-                "Auto handoff",
-                "Remote access / Android app"
+                "App"
             ]
         );
-        assert_eq!(p.items()[5].value.as_deref(), Some("ask · 70%"));
+        assert_eq!(p.items()[2].value.as_deref(), Some("ask · 70%"));
         assert_eq!(
-            p.items()[2].value.as_deref(),
+            p.items()[4].value.as_deref(),
             Some("connected · remote (local)")
         );
-        assert_eq!(p.items()[3].value.as_deref(), Some("3 unread"));
-        let ItemKind::Submenu(agents) = &p.items()[4].kind else {
+        assert_eq!(p.items()[5].value.as_deref(), Some("3 unread"));
+        let ItemKind::Submenu(agents) = &p.items()[0].kind else {
             panic!("keys submenu");
         };
         assert_eq!(agents[0].value.as_deref(), Some("configured sk-…abcd"));
