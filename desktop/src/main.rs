@@ -6,6 +6,7 @@ mod config;
 mod connection;
 mod daemon_launcher;
 mod delegation;
+mod extensions;
 mod icons;
 mod markdown;
 mod notify_claim;

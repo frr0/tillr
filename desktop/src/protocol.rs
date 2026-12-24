@@ -2,8 +2,9 @@
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::collections::BTreeMap;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum AgentType {
     Agy,
@@ -160,7 +161,7 @@ impl EffortLevel {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ExtensionItem {
     pub id: String,
@@ -168,6 +169,16 @@ pub struct ExtensionItem {
     pub enabled: bool,
     #[serde(default)]
     pub summary: Option<String>,
+    /// tillr-managed MCP server (edit/remove instead of toggling).
+    #[serde(default)]
+    pub managed: bool,
+    /// `tillr`, `native`, `plugin` or `claude.ai`; absent on older daemons.
+    #[serde(default)]
+    pub source: Option<String>,
+    #[serde(default)]
+    pub inactive: bool,
+    #[serde(default)]
+    pub toggleable: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -178,7 +189,50 @@ pub struct ExtensionsResponse {
     pub mcps: Vec<ExtensionItem>,
     #[serde(default)]
     pub plugins: Vec<ExtensionItem>,
+    /// Skills; absent on older daemons and in `/api/extensions`.
+    #[serde(default)]
+    pub skills: Vec<ExtensionItem>,
 }
+
+/// One tillr-managed MCP server (`/api/mcp/servers`); secret values arrive redacted.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "lowercase")]
+pub enum ManagedMcpServer {
+    Stdio {
+        command: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        args: Vec<String>,
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        env: BTreeMap<String, String>,
+        #[serde(default, rename = "autoAllow", skip_serializing_if = "is_false")]
+        auto_allow: bool,
+    },
+    Http {
+        url: String,
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        headers: BTreeMap<String, String>,
+        #[serde(default, rename = "autoAllow", skip_serializing_if = "is_false")]
+        auto_allow: bool,
+    },
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
+}
+
+pub type ManagedMcpServers = BTreeMap<String, ManagedMcpServer>;
+
+/// Common servers plus per-engine overrides (engine key = agent id).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ManagedMcpConfig {
+    #[serde(default)]
+    pub common: ManagedMcpServers,
+    #[serde(default)]
+    pub engines: BTreeMap<String, ManagedMcpServers>,
+}
+
+/// Placeholder the daemon returns in place of secret values.
+pub const MANAGED_MCP_REDACTED: &str = "********";
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
