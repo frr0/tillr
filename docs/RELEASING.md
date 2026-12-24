@@ -62,6 +62,15 @@ Tester instructions (replace the tag):
   repo in Obtainium.
 - macOS and Windows: not available yet (#177, #178).
 
+## How users update
+
+- Shell installer: `tillr-update` (installed next to the binaries; dist `install-updater = true`), or
+  `tillr-daemon update`, which runs it and schedules a restart of the installed service.
+  `tillr-daemon update --check` exits 0 (up to date), 10 (newer stable release), 1 (error).
+  Prereleases are never offered by `--check`.
+- npm: `npm i -g tillr`.
+- Android: Obtainium or the APK on the release page.
+
 ## cargo binstall
 
 `desktop/Cargo.toml` has `[package.metadata.binstall]` pointing at the dist archives, so

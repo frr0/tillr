@@ -21,7 +21,7 @@ github-build-setup = "../build-setup.yml"
 # Path that installers should place binaries in
 install-path = "~/.local/bin"
 # Whether to install an updater program
-install-updater = false
+install-updater = true
 # Build runners. Linux uses an older glibc than ubuntu-latest for wider
 # compatibility; the Node SEA daemon must be built natively on each arch.
 [dist.github-custom-runners.x86_64-unknown-linux-gnu]
