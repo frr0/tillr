@@ -621,7 +621,7 @@ export function App() {
   };
 
   return (
-    <div className="relative h-full w-full overflow-hidden bg-[#0a0a0b]">
+    <div className="relative h-full w-full overflow-hidden bg-surface-base">
       {activeChat ? (
         <ChatScreen
           key={activeChat.sessionId}

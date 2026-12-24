@@ -102,14 +102,14 @@ export interface OptionsContentProps {
 const pillClass = (active: boolean) =>
   `px-3 py-1.5 rounded-full text-[11px] font-medium border text-center transition-colors disabled:opacity-50 ${
     active
-      ? 'bg-violet-500/15 border-violet-400/35 text-violet-200'
+      ? 'bg-accent/15 border-accent/40 text-accent-soft'
       : 'bg-[#17171a] border-white/[0.08] text-zinc-300 hover:text-zinc-100'
   }`;
 
 const segmentClass = (active: boolean) =>
   `px-3 py-1 rounded-full text-[11px] font-medium transition-colors disabled:opacity-50 ${
     active
-      ? 'bg-violet-500/20 text-violet-200 ring-1 ring-violet-400/35'
+      ? 'bg-accent/20 text-accent-soft ring-1 ring-accent/40'
       : 'text-zinc-400 hover:text-zinc-200'
   }`;
 
@@ -205,7 +205,7 @@ export function OptionsContent({
         <span className="text-xs font-medium text-zinc-400">Preset</span>
         <div className="flex items-center gap-2">
           {preset === 'custom' && (
-            <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-violet-500/15 border border-violet-400/35 text-violet-200">
+            <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-accent/15 border border-accent/40 text-accent-soft">
               Custom
             </span>
           )}

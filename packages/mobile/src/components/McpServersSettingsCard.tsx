@@ -518,7 +518,7 @@ export function McpServersSettingsCard({ config, onCountChange }: McpServersSett
             <button
               type="submit"
               disabled={saving}
-              className="text-[11px] font-medium px-2.5 py-1.5 rounded-md bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-300 border border-emerald-500/30 transition-colors disabled:opacity-50"
+              className="text-[11px] font-medium px-2.5 py-1.5 rounded-md bg-accent/20 hover:bg-accent/30 text-accent-soft border border-accent/30 transition-colors disabled:opacity-50"
             >
               Save
             </button>

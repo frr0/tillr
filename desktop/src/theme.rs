@@ -43,6 +43,9 @@ pub const BRAND_TERRACOTTA: Color32 = Color32::from_rgb(0xd9, 0x77, 0x57); // #d
 pub const BG_INLINE_CODE: Color32 = Color32::from_rgb(35, 34, 32); // #232220
 pub const TEXT_INLINE_CODE: Color32 = Color32::from_rgb(0xfd, 0xe6, 0x8a); // amber-200 #fde68a
 
+// Single accent (terracotta) for toggles, selection and primary actions.
+pub const TERRACOTTA: Color32 = Color32::from_rgb(217, 119, 87); // #d97757
+pub const TERRACOTTA_SOFT: Color32 = Color32::from_rgb(229, 143, 114); // #e58f72 hover
 pub const EMERALD: Color32 = Color32::from_rgb(52, 211, 153);
 pub const EMERALD_SOFT: Color32 = Color32::from_rgb(110, 231, 183);
 pub const AMBER: Color32 = Color32::from_rgb(251, 191, 36);

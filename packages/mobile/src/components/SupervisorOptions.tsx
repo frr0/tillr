@@ -236,7 +236,7 @@ export function SupervisorSection({
             <button
               type="button"
               onClick={onRetryLoad}
-              className="shrink-0 min-h-10 px-3 rounded-lg text-xs font-medium text-violet-300 hover:bg-white/[0.06]"
+              className="shrink-0 min-h-10 px-3 rounded-lg text-xs font-medium text-accent-soft hover:bg-white/[0.06]"
             >
               Retry
             </button>
@@ -250,7 +250,7 @@ export function SupervisorSection({
             <button
               type="button"
               onClick={onVerifyRetry}
-              className="shrink-0 min-h-10 px-3 rounded-lg text-xs font-medium text-violet-300 hover:bg-white/[0.06]"
+              className="shrink-0 min-h-10 px-3 rounded-lg text-xs font-medium text-accent-soft hover:bg-white/[0.06]"
             >
               Retry
             </button>
@@ -270,7 +270,7 @@ export function SupervisorSection({
           onClick={() => setEditing(true)}
           disabled={!verify}
           aria-label={hasChecks ? 'Edit verification checks' : 'Configure checks'}
-          className="shrink-0 inline-flex items-center gap-0.5 min-h-10 px-2 rounded-lg text-xs font-medium text-violet-300 hover:bg-white/[0.06] disabled:opacity-40"
+          className="shrink-0 inline-flex items-center gap-0.5 min-h-10 px-2 rounded-lg text-xs font-medium text-accent-soft hover:bg-white/[0.06] disabled:opacity-40"
         >
           {hasChecks ? 'Edit' : 'Configure checks'}
           <ChevronRight className="w-3.5 h-3.5" />
@@ -447,7 +447,7 @@ export function VerifyChecksSheet({
             type="button"
             onClick={() => void save()}
             disabled={saving}
-            className="min-h-10 px-4 rounded-lg text-sm font-medium bg-violet-500/25 text-violet-100 ring-1 ring-violet-400/35 disabled:opacity-50"
+            className="min-h-10 px-4 rounded-lg text-sm font-medium bg-accent/25 text-accent-soft ring-1 ring-accent/40 disabled:opacity-50"
           >
             {saving ? 'Saving…' : 'Save'}
           </button>
@@ -473,7 +473,7 @@ export function VerifyChecksSheet({
                 onChange={() =>
                   setItems((prev) => prev.map((p, j) => (j === i ? { ...p, enabled: !p.enabled } : p)))
                 }
-                className="w-5 h-5 shrink-0 accent-violet-500"
+                className="w-5 h-5 shrink-0 accent-accent"
               />
               <span className="min-w-0 flex-1 px-1 py-2 text-xs text-zinc-100 font-mono break-all">
                 {item.command}
@@ -531,7 +531,7 @@ export function VerifyChecksSheet({
             <button
               type="button"
               onClick={addCommand}
-              className="shrink-0 min-h-10 px-3 rounded-lg text-xs font-medium text-violet-300 hover:bg-white/[0.06]"
+              className="shrink-0 min-h-10 px-3 rounded-lg text-xs font-medium text-accent-soft hover:bg-white/[0.06]"
             >
               + Add command
             </button>
@@ -548,7 +548,7 @@ export function VerifyChecksSheet({
             type="checkbox"
             checked={defaultEnabled}
             onChange={(e) => setDefaultEnabled(e.target.checked)}
-            className="w-5 h-5 accent-violet-500"
+            className="w-5 h-5 accent-accent"
           />
           Enable by default for new chats
         </label>

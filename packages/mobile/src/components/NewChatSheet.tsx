@@ -419,7 +419,7 @@ export function NewChatSheet({
                     onClick={() => handleBillingModeChange(mode)}
                     className={`rounded-lg px-3 py-2 text-xs font-medium whitespace-nowrap transition-colors ${
                       nativeBillingMode === mode
-                        ? 'bg-violet-500/20 text-violet-200 ring-1 ring-violet-400/35'
+                        ? 'bg-accent/20 text-accent-soft ring-1 ring-accent/40'
                         : 'text-zinc-400 hover:text-zinc-200'
                     }`}
                   >

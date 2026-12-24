@@ -603,10 +603,10 @@ impl SettingsSection {
 
     pub fn label(&self) -> &'static str {
         match self {
-            SettingsSection::Models => "Modelli",
-            SettingsSection::System => "Sistema",
-            SettingsSection::Connection => "Connessione",
-            SettingsSection::Notifications => "Notifiche",
+            SettingsSection::Models => "Models",
+            SettingsSection::System => "System",
+            SettingsSection::Connection => "Connection",
+            SettingsSection::Notifications => "Notifications",
             SettingsSection::App => "App",
         }
     }
@@ -920,7 +920,7 @@ pub struct TillrApp {
     pub settings_section: Option<SettingsSection>,
     /// Subscription whose detail page is open in Settings › Models (`None` = list).
     pub settings_subscription: Option<AgentType>,
-    /// Whether the "Modelli" section of the subscription page is expanded (not persisted).
+    /// Whether the "Models" section of the subscription page is expanded (not persisted).
     pub settings_models_open: bool,
     pub show_terminal: bool,
     pub focus_terminal_input: bool,
@@ -9414,7 +9414,7 @@ mod tests {
     #[test]
     fn settings_sections_have_single_word_labels() {
         assert_eq!(SettingsSection::ALL.len(), 5);
-        let expected = ["Modelli", "Sistema", "Connessione", "Notifiche", "App"];
+        let expected = ["Models", "System", "Connection", "Notifications", "App"];
         for (section, exp) in SettingsSection::ALL.iter().zip(expected.iter()) {
             let lbl = section.label();
             assert_eq!(lbl, *exp);
