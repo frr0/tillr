@@ -299,17 +299,27 @@ fn is_tool_tracked_in_panel(tool: &ToolCallBlock, subagents: &[SubagentInfo]) ->
     false
 }
 
+struct ToolRow<'a> {
+    msg_id: &'a str,
+    index: usize,
+    tool: &'a ToolCallBlock,
+    children: &'a [&'a ToolCallBlock],
+}
+
 /// Renders one tool-call row (plus its expanded body and nested child tools) for tool `i` of message `msg_id`.
 fn render_tool_item(
     lines: &mut Vec<Line<'static>>,
     selected_line: &mut Option<usize>,
-    msg_id: &str,
-    i: usize,
-    tool: &ToolCallBlock,
-    children: &[&ToolCallBlock],
+    row: ToolRow<'_>,
     v: &ChatView,
     width: usize,
 ) {
+    let ToolRow {
+        msg_id,
+        index: i,
+        tool,
+        children,
+    } = row;
     let key = ItemKey::tool(msg_id, i);
     let body = tool_body(tool);
     let has_children = !children.is_empty();
@@ -649,10 +659,12 @@ fn build_chat_lines(v: &ChatView) -> (Vec<Line<'static>>, Option<usize>) {
                             render_tool_item(
                                 &mut lines,
                                 &mut selected_line,
-                                &msg.id,
-                                i,
-                                tool,
-                                children,
+                                ToolRow {
+                                    msg_id: &msg.id,
+                                    index: i,
+                                    tool,
+                                    children,
+                                },
                                 v,
                                 width,
                             );
@@ -2972,7 +2984,7 @@ fn draw_help_modal(frame: &mut Frame) -> Rect {
             "   n  New chat · N  New chat in folder · m  Model · c  Chrome · t  Expand/collapse all",
         ),
         Line::from(
-            "   p / Alt+a               Toggle Activity panel (j/k move · Enter details · Esc close)",
+            "   p (chat) / Alt+a        Toggle Activity panel (j/k move · Enter details · Esc close)",
         ),
         Line::from("   1..9  Quick replies · s  System/Energy"),
         Line::from("   x / Ctrl+C  Cancel turn · r  Refresh · q / ZZ  Quit"),

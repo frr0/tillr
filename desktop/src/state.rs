@@ -3287,6 +3287,12 @@ impl TillrApp {
         self.start_new_assistant = true;
         session.status = SessionStatus::Running;
         self.interrupted_before_send = self.interrupted.take();
+        self.subagents.retain(|a| a.status == SubagentStatus::Running);
+        if self.subagents.is_empty() {
+            self.activity_panel_expanded = false;
+            self.activity_panel_had_running = false;
+            self.expanded_activity_ids.clear();
+        }
         self.scroll_to_bottom = true;
         self.status_text.clear();
 
@@ -4952,7 +4958,17 @@ impl TillrApp {
                         self.rewind
                             .record_user_message(&self.messages, text, event.seq);
                     }
-                    StreamEventPayload::TurnComplete { .. } => self.fetch_checkpoints(),
+                    StreamEventPayload::TurnComplete { .. } => {
+                        self.activity_panel_expanded = false;
+                        self.activity_panel_had_running = false;
+                        self.fetch_checkpoints();
+                    }
+                    StreamEventPayload::StatusChange {
+                        status: SessionStatus::Idle,
+                    } => {
+                        self.activity_panel_expanded = false;
+                        self.activity_panel_had_running = false;
+                    }
                     StreamEventPayload::HandoffSuggested {
                         reason,
                         context_pct,
@@ -7497,6 +7513,94 @@ mod tests {
         app.activity_panel_expanded = false;
         app.set_subagents(vec![sub("c", SubagentStatus::Running)]);
         assert!(app.activity_panel_expanded);
+    }
+
+    #[tokio::test]
+    async fn finished_subagents_remain_collapsed_after_turn_complete_and_idle() {
+        let cfg = crate::config::AppConfig {
+            base_url: "http://127.0.0.1:9".into(),
+            auth_token: "tok".into(),
+            projects_root: Some("/tmp".into()),
+        };
+        let client = DaemonClient::new(&cfg).unwrap();
+        let mut app = TillrApp::new(
+            tokio::runtime::Handle::current(),
+            client,
+            "/tmp".into(),
+            Some("/tmp".into()),
+            None,
+        );
+        app.active_session = Some(ActiveSession {
+            session_id: "s1".into(),
+            agent: AgentType::Claude,
+            cwd: "/tmp".into(),
+            conversation_id: Some("c1".into()),
+            title: "t".into(),
+            status: SessionStatus::Running,
+            model: None,
+            chrome: false,
+            effort: None,
+            disable_skills: false,
+            safe_mode: false,
+            enabled_mcps: None,
+            billing_mode: None,
+            last_seq: 1,
+            resume_user_seq: None,
+        });
+        let sub = SubagentInfo {
+            id: "sa-1".into(),
+            name: "Explore".into(),
+            status: SubagentStatus::Done,
+            kind: Some(ActivityKind::Subagent),
+            engine: None,
+            tool_use_id: None,
+            activity: None,
+            tool_count: None,
+            recent_tools: Vec::new(),
+            branch: None,
+            changed_files: Vec::new(),
+            summary: Some("Done".into()),
+            error: None,
+            started_at: "2026-01-01T00:00:00Z".into(),
+            ended_at: Some("2026-01-01T00:00:05Z".into()),
+        };
+
+        app.set_subagents(vec![sub.clone()]);
+        app.activity_panel_expanded = true;
+
+        app.handle_stream_signal(StreamSignal::Event {
+            session_id: "s1".into(),
+            event: SequencedEvent {
+                seq: 2,
+                timestamp: "2026-01-01T00:00:06Z".into(),
+                event: StreamEventPayload::TurnComplete {
+                    conversation_id: Some("c1".into()),
+                    cost_usd: None,
+                    usage: None,
+                },
+            },
+        });
+        assert_eq!(app.subagents.len(), 1);
+        assert_eq!(app.subagents[0].id, "sa-1");
+        assert!(!app.activity_panel_expanded);
+
+        app.activity_panel_expanded = true;
+        app.handle_stream_signal(StreamSignal::Event {
+            session_id: "s1".into(),
+            event: SequencedEvent {
+                seq: 3,
+                timestamp: "2026-01-01T00:00:07Z".into(),
+                event: StreamEventPayload::StatusChange {
+                    status: SessionStatus::Idle,
+                },
+            },
+        });
+        assert_eq!(app.subagents.len(), 1);
+        assert!(!app.activity_panel_expanded);
+
+        app.send_text_and_images("next prompt".into(), None);
+        assert!(app.subagents.is_empty());
+        assert!(!app.activity_panel_expanded);
     }
 
     #[test]

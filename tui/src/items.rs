@@ -239,11 +239,6 @@ pub fn shorten_home(path: &str) -> String {
     shorten_home_with(path, std::env::var("HOME").ok().as_deref())
 }
 
-/// One-line preview of a tool input (command, file path, pattern, ...), cut to `max_chars`.
-pub fn summarize_tool_input(input: &Value, max_chars: usize) -> Option<String> {
-    summarize_tool_input_for("", input, max_chars)
-}
-
 /// Tool-name-aware one-line preview (prioritizes description/Role for subagents and task for delegate).
 pub fn summarize_tool_input_for(tool_name: &str, input: &Value, max_chars: usize) -> Option<String> {
     let obj = input.as_object()?;
@@ -351,34 +346,34 @@ mod tests {
     #[test]
     fn summarizes_command_path_and_pattern() {
         assert_eq!(
-            summarize_tool_input(&json!({"command": "cargo test"}), 50).as_deref(),
+            summarize_tool_input_for("", &json!({"command": "cargo test"}), 50).as_deref(),
             Some("cargo test")
         );
         assert_eq!(
-            summarize_tool_input(&json!({"file_path": "src/ui.rs", "x": 1}), 50).as_deref(),
+            summarize_tool_input_for("", &json!({"file_path": "src/ui.rs", "x": 1}), 50).as_deref(),
             Some("src/ui.rs")
         );
         assert_eq!(
-            summarize_tool_input(&json!({"pattern": "fn main"}), 50).as_deref(),
+            summarize_tool_input_for("", &json!({"pattern": "fn main"}), 50).as_deref(),
             Some("fn main")
         );
     }
 
     #[test]
     fn summary_is_none_for_unknown_or_empty_input() {
-        assert_eq!(summarize_tool_input(&json!({"foo": "bar"}), 50), None);
-        assert_eq!(summarize_tool_input(&json!({"command": "  "}), 50), None);
-        assert_eq!(summarize_tool_input(&Value::Null, 50), None);
+        assert_eq!(summarize_tool_input_for("", &json!({"foo": "bar"}), 50), None);
+        assert_eq!(summarize_tool_input_for("", &json!({"command": "  "}), 50), None);
+        assert_eq!(summarize_tool_input_for("", &Value::Null, 50), None);
     }
 
     #[test]
     fn summary_uses_first_line_and_truncates() {
         assert_eq!(
-            summarize_tool_input(&json!({"command": "echo a\necho b"}), 50).as_deref(),
+            summarize_tool_input_for("", &json!({"command": "echo a\necho b"}), 50).as_deref(),
             Some("echo a")
         );
         assert_eq!(
-            summarize_tool_input(&json!({"command": "abcdefghij"}), 5).as_deref(),
+            summarize_tool_input_for("", &json!({"command": "abcdefghij"}), 5).as_deref(),
             Some("abcd…")
         );
     }

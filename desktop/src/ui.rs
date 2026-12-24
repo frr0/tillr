@@ -1571,6 +1571,7 @@ fn is_tool_tracked_in_panel(tool: &ToolCallBlock, subagents: &[SubagentInfo]) ->
     if direct_match {
         return true;
     }
+    // Heuristic fallback for daemons that do not populate `tool_use_id` on subagent entries.
     is_subagent_tool_name(&tool.name)
         && subagents
             .iter()
@@ -1625,7 +1626,7 @@ fn elide_chars(text: &str, max_chars: usize) -> String {
     let flat = text.replace('\n', " ");
     if flat.chars().count() > max_chars {
         let cut: String = flat.chars().take(max_chars.saturating_sub(1)).collect();
-        format!("{cut}...")
+        format!("{cut}…")
     } else {
         flat
     }
@@ -1639,6 +1640,7 @@ fn draw_subagents_panel(
     expanded: &mut bool,
     expanded_ids: &mut std::collections::HashSet<String>,
     cancel_pending: Option<&str>,
+    cancel_error: Option<&(String, String)>,
     time_secs: f64,
 ) -> Option<String> {
     let primary_active = agents.iter().find(|a| a.status == SubagentStatus::Running);
@@ -1919,6 +1921,21 @@ fn draw_subagents_panel(
                                         ui.add(
                                             egui::Label::new(
                                                 RichText::new(err).size(11.2).color(theme::RED),
+                                            )
+                                            .wrap(),
+                                        );
+                                    }
+                                    if let Some(err) = cancel_error
+                                        .filter(|(id, _)| id == &a.id)
+                                        .map(|(_, msg)| msg.as_str())
+                                        .filter(|s| !s.trim().is_empty())
+                                    {
+                                        has_details = true;
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(format!("Cancel failed: {err}"))
+                                                    .size(11.2)
+                                                    .color(theme::RED),
                                             )
                                             .wrap(),
                                         );
@@ -2527,21 +2544,21 @@ fn draw_chat_messages(app: &mut TillrApp, ui: &mut Ui) {
     let side_pad = ((avail_w - col_w) * 0.5).max(0.0);
 
     let scroll_out = scroll.show(ui, |ui| {
-        let mut child_tools_by_parent: std::collections::HashMap<String, Vec<ToolCallBlock>> =
+        let mut child_tools_by_parent: std::collections::HashMap<String, Vec<(usize, usize)>> =
             std::collections::HashMap::new();
-        for msg in &app.messages {
+        for (m_idx, msg) in app.messages.iter().enumerate() {
             if let Some(ref tools) = msg.tool_calls {
-                for tool in tools {
+                for (t_idx, tool) in tools.iter().enumerate() {
                     if let Some(ref parent_id) = tool.parent_tool_use_id {
                         child_tools_by_parent
                             .entry(parent_id.clone())
                             .or_default()
-                            .push(tool.clone());
+                            .push((m_idx, t_idx));
                     }
                 }
             }
         }
-        let empty_children: [ToolCallBlock; 0] = [];
+        let empty_children: [(usize, usize); 0] = [];
 
         // Center the reading column with strict width bounds so lines wrap cleanly
         ui.horizontal(|ui| {
@@ -3001,6 +3018,7 @@ fn draw_chat_messages(app: &mut TillrApp, ui: &mut Ui) {
                                                     draw_tool_call_card(
                                                         ui,
                                                         tool,
+                                                        &app.messages,
                                                         children,
                                                         tracked,
                                                         app.show_all_details,
@@ -3031,6 +3049,7 @@ fn draw_chat_messages(app: &mut TillrApp, ui: &mut Ui) {
                                                 draw_tool_call_card(
                                                     ui,
                                                     tool,
+                                                    &app.messages,
                                                     children,
                                                     tracked,
                                                     app.show_all_details,
@@ -3057,6 +3076,7 @@ fn draw_chat_messages(app: &mut TillrApp, ui: &mut Ui) {
                                             draw_tool_call_card(
                                                 ui,
                                                 tool,
+                                                &app.messages,
                                                 children,
                                                 tracked,
                                                 app.show_all_details,
@@ -4010,10 +4030,12 @@ fn draw_delegation_card(
     cancel_clicked
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw_tool_call_card(
     ui: &mut Ui,
     tool: &ToolCallBlock,
-    child_tools: &[ToolCallBlock],
+    messages: &[ChatMessage],
+    child_tools: &[(usize, usize)],
     tracked_in_panel: bool,
     show_all_details: bool,
     expanded_tools: &mut std::collections::HashSet<String>,
@@ -4132,7 +4154,14 @@ fn draw_tool_call_card(
                     .inner_margin(Margin::symmetric(10, 7))
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width());
-                        for child in child_tools {
+                        for &(m_idx, t_idx) in child_tools {
+                            let Some(child) = messages
+                                .get(m_idx)
+                                .and_then(|m| m.tool_calls.as_deref())
+                                .and_then(|tools| tools.get(t_idx))
+                            else {
+                                continue;
+                            };
                             let child_color = match child.status {
                                 ToolStatus::Running => theme::TEXT_DIM,
                                 ToolStatus::Done => theme::EMERALD_SOFT,
@@ -4432,6 +4461,7 @@ fn draw_composer(app: &mut TillrApp, ui: &mut Ui) {
                     &mut app.activity_panel_expanded,
                     &mut app.expanded_activity_ids,
                     app.delegation_cancel_pending.as_deref(),
+                    app.delegation_cancel_error.as_ref(),
                     time_secs,
                 );
                 ui.add_space(6.0);
@@ -13695,8 +13725,14 @@ mod tests {
             started_at: "2026-01-01T00:00:00Z".into(),
             ended_at: None,
         };
-        assert!(super::is_tool_tracked_in_panel(&agent_tool, &[sub.clone()]));
-        assert!(!super::is_tool_tracked_in_panel(&other_tool, &[sub.clone()]));
+        assert!(super::is_tool_tracked_in_panel(
+            &agent_tool,
+            std::slice::from_ref(&sub)
+        ));
+        assert!(!super::is_tool_tracked_in_panel(
+            &other_tool,
+            std::slice::from_ref(&sub)
+        ));
         assert_eq!(
             super::tool_card_preview(&agent_tool).as_deref(),
             Some("Explore code")

@@ -4358,8 +4358,8 @@ impl App {
             return;
         }
 
-        // When the Activity panel is open in Normal mode, handle navigation/toggle/close.
-        if !in_insert && self.activity_panel_open {
+        // When the Activity panel is open outside the composer, handle navigation/toggle/close.
+        if self.focus != Focus::Composer && self.activity_panel_open {
             let len = self.activity_count();
             if len == 0 {
                 self.activity_panel_open = false;
@@ -4848,13 +4848,7 @@ impl App {
             (KeyCode::Char('y'), KeyModifiers::NONE) => {
                 self.pending_key = Some('y');
             }
-            (KeyCode::Char('p'), KeyModifiers::NONE) => {
-                if self.yank_register.is_some() {
-                    self.put_register(false);
-                } else {
-                    self.toggle_activity_panel();
-                }
-            }
+            (KeyCode::Char('p'), KeyModifiers::NONE) => self.put_register(false),
             (KeyCode::Char('P'), _) => self.put_register(true),
             (KeyCode::Char('h'), KeyModifiers::NONE) | (KeyCode::Left, _) => {
                 let (s, _) = self.current_line_bounds();
@@ -6157,6 +6151,11 @@ pub fn apply_stream_event(
                 if msg.role != MessageRole::Assistant {
                     continue;
                 }
+                let has_top_level_part = msg.parts.as_deref().is_some_and(|parts| {
+                    parts
+                        .iter()
+                        .any(|p| matches!(p, MessagePart::Tool { tool_id } if tool_id == id))
+                });
                 if let Some(tools) = msg.tool_calls.as_mut()
                     && let Some(tool) = tools.iter_mut().find(|t| t.id == *id)
                 {
@@ -6166,7 +6165,10 @@ pub fn apply_stream_event(
                     } else {
                         ToolStatus::Done
                     };
-                    if tool.parent_tool_use_id.is_none() && parent_tool_use_id.is_some() {
+                    if tool.parent_tool_use_id.is_none()
+                        && parent_tool_use_id.is_some()
+                        && !has_top_level_part
+                    {
                         tool.parent_tool_use_id = parent_tool_use_id.clone();
                     }
                     break;
@@ -10321,6 +10323,23 @@ mod tests {
                 tool_id: "p1".into()
             }]
         );
+
+        // ToolResult must not adopt parent_tool_use_id onto an existing top-level tool.
+        apply_stream_event(
+            &mut msgs,
+            None,
+            &mut start_new,
+            &ev(
+                5,
+                StreamEventPayload::ToolResult {
+                    id: "p1".into(),
+                    output: "done".into(),
+                    is_error: Some(false),
+                    parent_tool_use_id: Some("other".into()),
+                },
+            ),
+        );
+        assert_eq!(msgs[0].tool_calls.as_ref().unwrap()[0].parent_tool_use_id, None);
     }
 
     #[tokio::test]
@@ -10392,6 +10411,20 @@ mod tests {
         app.focus = Focus::Chat;
         app.handle_key(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::NONE));
         assert!(app.activity_panel_open);
+
+        // In Composer Normal mode, p/j/k/Esc are NOT intercepted by the Activity panel.
+        app.focus = Focus::Composer;
+        app.composer_mode = ComposerMode::Normal;
+        app.composer = "a".into();
+        app.composer_cursor = 0;
+        app.yank_register = Some("bc".into());
+        app.handle_key(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::NONE));
+        assert!(app.activity_panel_open);
+        assert_eq!(app.composer, "a\nbc");
+        app.handle_key(KeyEvent::new(KeyCode::Char('j'), KeyModifiers::NONE));
+        assert_eq!(app.activity_selected, 0);
+
+        app.focus = Focus::Chat;
         app.handle_key(KeyEvent::new(KeyCode::Char('j'), KeyModifiers::NONE));
         assert_eq!(app.activity_selected, 1);
         app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
