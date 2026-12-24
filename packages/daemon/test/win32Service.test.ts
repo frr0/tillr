@@ -155,8 +155,8 @@ describe('win32 service manager', () => {
     expect(await sm.queryState()).toEqual({ active: false, enabled: true });
     state = { exists: true, status: 'Disabled' };
     expect(await sm.queryState()).toEqual({ active: false, enabled: false });
-    state = { exists: true, status: 'Disabled' };
-    expect(await sm.queryState()).toEqual({ active: false, enabled: false });
+    state = { exists: true, status: 'Queued' };
+    expect(await sm.queryState()).toEqual({ active: false, enabled: true });
   });
   it('honours unitPath without dir and places the launcher and log next to it', async () => {
     const sm = createWin32ServiceManager({ run, env, unitPath: path.join(dir, 'x.xml') });
@@ -193,9 +193,9 @@ describe('win32 service manager', () => {
   it('schedules detached actions through WMI with an encoded script', async () => {
     const decode = (args: string[]) => {
       expect(args.slice(0, 3)).toEqual(['-NoProfile', '-NonInteractive', '-Command']);
-      const m = /CommandLine='(.*)'}; exit \(\[int\]\$r.ReturnValue\)$/.exec(args[3])!;
+      const m = /CommandLine='(.*)'}; if \(\$null -eq \$r\) \{ exit 1 \}; exit \(\[int\]\$r.ReturnValue\)$/.exec(args[3])!;
       const enc = /-EncodedCommand (\S+)$/.exec(m[1].replace(/''/g, "'"))!;
-      expect(args[3]).toContain('Invoke-CimMethod -ClassName Win32_Process -MethodName Create');
+      expect(args[3]).toContain('Invoke-CimMethod -ClassName Win32_Process -MethodName Create -ErrorAction Stop');
       return Buffer.from(enc[1], 'base64').toString('utf16le');
     };
     await mk().scheduleRestart(3.7);

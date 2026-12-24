@@ -8,13 +8,13 @@ export const WIN32_TASK_NAME = 'tillr-daemon';
 export const WIN32_MARKER = '<!-- Managed by tillr -->';
 const LAUNCHER_MARKER = 'rem Managed by tillr';
 
-/** Windows paths use win32 rules; plain POSIX dirs (used by tests on Linux) keep the host rules. */
 function xmlEscape(s: string): string {
   // eslint-disable-next-line no-control-regex
   if (/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(s)) throw new Error('Refusing to write a task definition with control characters in a value.');
   return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&apos;');
 }
 
+/** Windows paths use win32 rules; plain POSIX dirs (used by tests on Linux) keep the host rules. */
 function pathFor(dir: string): typeof path.posix {
   return /^[A-Za-z]:|^\\\\/.test(dir) ? path.win32 : path;
 }
@@ -170,7 +170,7 @@ export function createWin32ServiceManager(options: Win32ServiceOptions = {}): Se
       '-NoProfile',
       '-NonInteractive',
       '-Command',
-      `$r = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{CommandLine=${psQuote(inner)}}; exit ([int]$r.ReturnValue)`,
+      `$r = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -ErrorAction Stop -Arguments @{CommandLine=${psQuote(inner)}}; if ($null -eq $r) { exit 1 }; exit ([int]$r.ReturnValue)`,
     ]);
     if (r.code !== 0) throw new Error(`Could not launch the detached helper (exit ${r.code}): ${(r.stderr || r.stdout).trim()}`);
   };
