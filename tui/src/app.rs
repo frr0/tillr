@@ -1648,7 +1648,8 @@ impl App {
             .front()
             .is_some_and(|q| q.request_id == request_id);
         let before = self.pending_questions.len();
-        self.pending_questions.retain(|q| q.request_id != request_id);
+        self.pending_questions
+            .retain(|q| q.request_id != request_id);
         if self.pending_questions.len() == before {
             return;
         }
@@ -9846,7 +9847,15 @@ mod tests {
         app.start_default_draft();
         app.active_session.as_mut().unwrap().session_id = "s1".into();
         app.modal = Some(Modal::Help);
-        app.on_user_question("s1", "r1".into(), "?".into(), vec!["a".into()], false, None, None);
+        app.on_user_question(
+            "s1",
+            "r1".into(),
+            "?".into(),
+            vec!["a".into()],
+            false,
+            None,
+            None,
+        );
         assert!(matches!(app.modal, Some(Modal::Help)));
         assert!(app.current_question().is_some());
         assert!(app.status_banner.contains("Q"));
@@ -9870,10 +9879,42 @@ mod tests {
         let mut app = mk_app();
         app.start_default_draft();
         app.active_session.as_mut().unwrap().session_id = "s1".into();
-        app.on_user_question("s1", "r1".into(), "Q1".into(), vec!["a".into()], false, Some(1), Some(3));
-        app.on_user_question("s1", "r1".into(), "Q1-dup".into(), vec!["x".into()], false, Some(1), Some(3));
-        app.on_user_question("s1", "r2".into(), "Q2".into(), vec!["b".into()], false, Some(2), Some(3));
-        app.on_user_question("s1", "r3".into(), "Q3".into(), vec!["c".into()], false, Some(3), Some(3));
+        app.on_user_question(
+            "s1",
+            "r1".into(),
+            "Q1".into(),
+            vec!["a".into()],
+            false,
+            Some(1),
+            Some(3),
+        );
+        app.on_user_question(
+            "s1",
+            "r1".into(),
+            "Q1-dup".into(),
+            vec!["x".into()],
+            false,
+            Some(1),
+            Some(3),
+        );
+        app.on_user_question(
+            "s1",
+            "r2".into(),
+            "Q2".into(),
+            vec!["b".into()],
+            false,
+            Some(2),
+            Some(3),
+        );
+        app.on_user_question(
+            "s1",
+            "r3".into(),
+            "Q3".into(),
+            vec!["c".into()],
+            false,
+            Some(3),
+            Some(3),
+        );
         assert_eq!(app.pending_questions.len(), 3);
         assert_eq!(app.current_question().unwrap().request_id, "r1");
         assert_eq!(app.current_question().unwrap().question, "Q1");
@@ -10000,7 +10041,15 @@ mod tests {
     #[test]
     fn quick_replies_hidden_while_user_question_pending() {
         let mut app = app_with_quick_replies();
-        app.on_user_question("s1", "r1".into(), "?".into(), vec!["a".into()], false, None, None);
+        app.on_user_question(
+            "s1",
+            "r1".into(),
+            "?".into(),
+            vec!["a".into()],
+            false,
+            None,
+            None,
+        );
         assert!(app.latest_question_options().is_none());
         app.modal = None;
         let before = app.messages.len();
