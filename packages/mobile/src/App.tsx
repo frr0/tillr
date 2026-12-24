@@ -690,7 +690,7 @@ export function App() {
           error={error}
           onOpenDrawer={openDrawer}
           onRefresh={() => refreshData(client, true)}
-          onOpenSettings={() => openSettings()}
+          onOpenSettings={openSettings}
           onStartChat={handleCreateSession}
           onCreateProject={handleCreateProject}
           onListModels={(agent, opts) => client.listModels(agent, opts)}
