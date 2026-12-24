@@ -47,11 +47,11 @@ const rowNames = () =>
     .filter((t) => t && t !== '');
 
 describe('TillrWordmark', () => {
-  it('is named "tillr" and renders the mark in place of the leading t', () => {
-    render(<TillrWordmark />);
+  it('is named "tillr" and renders the geometric SVG wordmark', () => {
+    const { container } = render(<TillrWordmark />);
     expect(screen.getByRole('img', { name: 'tillr' })).toBeInTheDocument();
     expect(screen.queryByText('tillr')).not.toBeInTheDocument();
-    expect(screen.getByText('ıllr')).toBeInTheDocument();
+    expect(container.querySelectorAll('svg rect')).toHaveLength(7);
   });
 });
 
