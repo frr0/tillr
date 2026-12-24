@@ -119,7 +119,6 @@ export function spawnStreamJsonProcess(
 
   // Claude ends its turn (`result`) while background agents are still working, then starts another
   // one when they report. The held turn_complete is sent only once no agent work is left.
-  let runningAgents = 0;
   let agentReportPending = false;
   let heldTurnComplete: StreamEventPayload | null = null;
   let wakeTimer: NodeJS.Timeout | null = null;
@@ -179,7 +178,7 @@ export function spawnStreamJsonProcess(
   /** Releases the held turn_complete if no agent is running and Claude does not resume shortly. */
   const scheduleHeldTurnRelease = () => {
     clearWakeTimer();
-    if (heldTurnComplete && runningAgents === 0) {
+    if (heldTurnComplete && !subagents.hasRunningAgents()) {
       wakeTimer = setTimeout(releaseHeldTurn, AGENT_WAKE_GRACE_MS);
     }
   };
@@ -370,13 +369,10 @@ export function spawnStreamJsonProcess(
     if (type === 'system' && subagents.handle(obj)) return;
 
     if (type === 'system' && obj.subtype === 'background_tasks_changed') {
-      subagents.sync(obj.tasks);
       // Background shells are ignored: a dev server may never end.
-      const agents = Array.isArray(obj.tasks)
-        ? obj.tasks.filter((t) => t?.task_type === 'local_agent').length
-        : 0;
-      if (agents < runningAgents) agentReportPending = true;
-      runningAgents = agents;
+      const prevAgents = subagents.runningSubagentCount;
+      subagents.sync(obj.tasks);
+      if (subagents.runningSubagentCount < prevAgents) agentReportPending = true;
       scheduleHeldTurnRelease();
       return;
     }
@@ -526,7 +522,7 @@ export function spawnStreamJsonProcess(
       };
       turnUsage = undefined;
       turnContextTokens = undefined;
-      if (runningAgents > 0 || agentReportPending) {
+      if (subagents.hasRunningAgents() || agentReportPending) {
         sawTextDelta = false;
         sawThinkingDelta = false;
         scheduleHeldTurnRelease();

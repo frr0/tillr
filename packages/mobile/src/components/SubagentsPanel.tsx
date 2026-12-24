@@ -242,7 +242,7 @@ export function SubagentsPanel({ subagents, onCancelDelegation }: SubagentsPanel
                   >
                     {statusText(agent)}
                   </span>
-                  {agent.toolCount && agent.toolCount > 0 ? (
+                  {(agent.toolCount ?? 0) > 0 ? (
                     <span className="hidden sm:inline sm:col-start-5 sm:row-start-1 shrink-0 rounded-full bg-white/[0.05] px-1.5 py-0.5 text-[10px] tabular-nums text-zinc-400">
                       {agent.toolCount} {agent.toolCount === 1 ? 'tool' : 'tools'}
                     </span>
@@ -260,7 +260,7 @@ export function SubagentsPanel({ subagents, onCancelDelegation }: SubagentsPanel
                     data-testid="activity-row-details"
                     className="ml-6 mr-1.5 mb-1.5 mt-0.5 rounded-xl border border-white/[0.06] bg-[#0e0e11] px-2.5 py-2 space-y-2 text-[11px]"
                   >
-                    {agent.toolCount && agent.toolCount > 0 && (
+                    {(agent.toolCount ?? 0) > 0 && (
                       <div className="sm:hidden text-[10px] text-zinc-400 tabular-nums">
                         {agent.toolCount} {agent.toolCount === 1 ? 'tool' : 'tools'}
                       </div>

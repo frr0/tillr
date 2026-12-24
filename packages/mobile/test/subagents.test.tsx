@@ -190,6 +190,15 @@ describe('SubagentsPanel', () => {
     });
     expect(screen.getByText('13s')).toBeInTheDocument();
   });
+
+  it('does not render a stray 0 when toolCount is 0', () => {
+    Object.defineProperty(window, 'innerWidth', { writable: true, configurable: true, value: 1024 });
+    const { container } = render(<SubagentsPanel subagents={[agent({ toolCount: 0 })]} />);
+    const row = screen.getByTestId('subagent-row');
+    fireEvent.click(within(row).getByRole('button'));
+    expect(within(row).queryByText('0')).not.toBeInTheDocument();
+    expect(container.textContent).not.toMatch(/\b0\b/);
+  });
 });
 
 describe('ToolCallCard', () => {
@@ -307,6 +316,15 @@ describe('ChatScreen subagents', () => {
       type: 'tool_result',
       id: 'tu-child-1',
       output: 'found 3 matches',
+      parentToolUseId: 'tu-agent',
+    });
+
+    // Duplicate child tool_use with the same id is ignored
+    emit({
+      type: 'tool_use',
+      id: 'tu-child-1',
+      name: 'Grep',
+      input: { query: 'SubagentInfo' },
       parentToolUseId: 'tu-agent',
     });
 

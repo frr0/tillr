@@ -572,7 +572,7 @@ export class SessionManager {
         s.turnOpen ||
         s.rewinding ||
         s.queue.length > 0 ||
-        s.subagents.some((a) => a.status === 'running')
+        s.subagents.some((a) => a.status === 'running' && a.kind !== 'background')
       ) {
         continue;
       }
@@ -1599,7 +1599,7 @@ export class SessionManager {
     const counts = new Map<string, number>();
     for (const s of this.sessions.values()) {
       if (!s.conversationId) continue;
-      const n = s.subagents.filter((a) => a.status === 'running').length;
+      const n = s.subagents.filter((a) => a.status === 'running' && a.kind !== 'background').length;
       if (n > 0) counts.set(s.conversationId, (counts.get(s.conversationId) ?? 0) + n);
     }
     return counts;

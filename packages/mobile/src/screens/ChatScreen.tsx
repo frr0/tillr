@@ -780,6 +780,9 @@ export function ChatScreen({
         if (ev.type === 'tool_use' && ev.parentToolUseId) {
           const parentId = ev.parentToolUseId;
           setMessages((prev) => {
+            if (prev.some((msg) => msg.role === 'assistant' && msg.toolCalls?.some((t) => t.id === ev.id))) {
+              return prev;
+            }
             const next = [...prev];
             const childBlock = {
               id: ev.id,

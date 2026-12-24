@@ -923,5 +923,24 @@ describe('SessionManager', () => {
       });
       sm.shutdownAll();
     });
+
+    it('excludes background tasks from running subagent counts and allows evicting idle sessions with them', async () => {
+      const { adapter, sm, proc } = await setup({ maxRunningProcesses: 1 });
+      proc.emit({
+        type: 'subagents_updated',
+        subagents: [
+          { ...agent('bg-1', 'running', 'dev server'), kind: 'background' as const },
+        ],
+      });
+      expect(sm.getRunningSubagentCounts().size).toBe(0);
+
+      // End the turn so the session is idle while the background shell stays running.
+      proc.emit({ type: 'turn_complete' });
+      const second = await sm.createSession({ agent: 'claude', cwd: tmpDir });
+      sm.sendMessage(second.sessionId, 'second');
+      expect(adapter.lastProcess).not.toBe(proc);
+      expect(proc.killed).toBe(true);
+      sm.shutdownAll();
+    });
   });
 });
