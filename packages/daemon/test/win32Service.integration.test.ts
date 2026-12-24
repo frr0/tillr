@@ -18,7 +18,11 @@ describe.skipIf(!enabled)('win32 service (real Task Scheduler)', () => {
   afterAll(async () => {
     await defaultRunner('schtasks', ['/End', '/TN', 'tillr-daemon']);
     await defaultRunner('schtasks', ['/Delete', '/TN', 'tillr-daemon', '/F']);
-    fs.rmSync(dir, { recursive: true, force: true });
+    try {
+      fs.rmSync(dir, { recursive: true, force: true });
+    } catch {
+      // A cleanup failure must not mask the real assertion.
+    }
   });
 
   it('installs, runs through conhost and the launcher, and uninstalls', async () => {

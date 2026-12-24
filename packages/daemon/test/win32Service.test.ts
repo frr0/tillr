@@ -127,7 +127,8 @@ describe('win32 service manager', () => {
     const out = (await mk().install(opts)).join('\n');
     expect(out).toContain('Overwriting existing launcher');
     expect(out).toContain('already running');
-    expect(out).toContain('schtasks /End /TN tillr-daemon, then schtasks /Run /TN tillr-daemon');
+    expect(out).toContain('tillr-daemon service uninstall followed by service install');
+    expect(out).not.toContain('/End');
     expect(out).not.toContain('restart:daemon');
     expect(calls.some((c) => c.includes('/Run'))).toBe(false);
   });
@@ -139,8 +140,13 @@ describe('win32 service manager', () => {
     await mk().install({ ...opts, start: false });
     state.exists = true;
     calls = [];
+    spawned = [];
     await mk().uninstall();
-    expect(calls).toEqual(['schtasks /End /TN tillr-daemon', 'schtasks /Delete /TN tillr-daemon /F']);
+    expect(calls).toEqual([expect.stringContaining('powershell.exe -NoProfile -NonInteractive -EncodedCommand'), 'schtasks /Delete /TN tillr-daemon /F']);
+    const kill = Buffer.from(spawned[0][1][3], 'base64').toString('utf16le');
+    expect(kill).toContain(`CommandLine.Contains('${cmd()}')`);
+    expect(kill).toContain('taskkill.exe /PID $_.ProcessId /T /F');
+    expect(kill.endsWith('; schtasks /End /TN tillr-daemon')).toBe(true);
     expect(fs.existsSync(xml())).toBe(false);
     expect(fs.existsSync(cmd())).toBe(false);
     state.exists = false;
@@ -180,6 +186,13 @@ describe('win32 service manager', () => {
     helperCode = 5;
     await expect(mk().scheduleRestart(1)).rejects.toThrow(/detached helper.*denied/);
   });
+  it('quotes a launcher path containing a single quote in the kill snippet', async () => {
+    const sm = mk({ dir: undefined, unitPath: path.join(dir, "it's [x]", 'tillr-daemon.xml') });
+    await sm.scheduleRestart(0);
+    const m = /-EncodedCommand (\S+)$/.exec(/CommandLine='(.*)'}; if/.exec(spawned[0][1][3])![1].replace(/''/g, "'"))!;
+    const script = Buffer.from(m[1], 'base64').toString('utf16le');
+    expect(script).toContain(`CommandLine.Contains('${path.join(dir, "it''s [x]", 'tillr-daemon.cmd')}')`);
+  });
   it('reports status', async () => {
     state = { exists: true, status: 'Running' };
     const out = (await mk().status()).join('\n');
@@ -202,7 +215,12 @@ describe('win32 service manager', () => {
     await mk().scheduleStart(2);
     await mk().scheduleUninstall(1);
     expect(spawned.every(([c]) => c === 'powershell.exe')).toBe(true);
-    expect(decode(spawned[0][1])).toBe('Start-Sleep -Seconds 3; schtasks /End /TN tillr-daemon; Start-Sleep -Seconds 1; schtasks /Run /TN tillr-daemon');
+    const killSnippet = (script: string) => script.slice(script.indexOf('Get-CimInstance'), script.indexOf('schtasks /End /TN tillr-daemon') + 'schtasks /End /TN tillr-daemon'.length);
+    const restart = decode(spawned[0][1]);
+    expect(restart.startsWith('Start-Sleep -Seconds 3; Get-CimInstance Win32_Process -Filter "Name=\'cmd.exe\'"')).toBe(true);
+    expect(restart.endsWith('schtasks /End /TN tillr-daemon; Start-Sleep -Seconds 1; schtasks /Run /TN tillr-daemon')).toBe(true);
+    expect(restart).toContain(`CommandLine.Contains('${cmd()}')`);
+    expect(killSnippet(decode(spawned[2][1]))).toBe(killSnippet(restart));
     expect(decode(spawned[1][1])).toBe('Start-Sleep -Seconds 2; schtasks /Run /TN tillr-daemon');
     const un = decode(spawned[2][1]);
     expect(un).toContain('schtasks /Delete /TN tillr-daemon /F');

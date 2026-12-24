@@ -174,7 +174,13 @@ export function createWin32ServiceManager(options: Win32ServiceOptions = {}): Se
     ]);
     if (r.code !== 0) throw new Error(`Could not launch the detached helper (exit ${r.code}): ${(r.stderr || r.stdout).trim()}`);
   };
-  const endTask = `schtasks /End /TN ${WIN32_TASK_NAME}`;
+  /**
+   * Task Scheduler's /End does not kill the daemon: it runs outside the task's job object (conhost -> cmd -> node).
+   * Kill the launcher's cmd.exe tree first (.Contains, not -like: brackets in a path would act as wildcards).
+   */
+  const endTask =
+    `Get-CimInstance Win32_Process -Filter "Name='cmd.exe'" | Where-Object { $_.CommandLine -and $_.CommandLine.Contains(${psQuote(cmdPath)}) } | ` +
+    `ForEach-Object { taskkill.exe /PID $_.ProcessId /T /F | Out-Null }; schtasks /End /TN ${WIN32_TASK_NAME}`;
   const runTask = `schtasks /Run /TN ${WIN32_TASK_NAME}`;
 
   /** One locale-independent probe: the ScheduledTask State enum (a missing task makes PowerShell exit non-zero). */
@@ -230,7 +236,7 @@ export function createWin32ServiceManager(options: Win32ServiceOptions = {}): Se
       const out = [...notes, `Installed ${xmlPath}`, `Installed ${cmdPath}`];
       if (opts.start !== false) {
         if (wasActive) {
-          out.push(`${WIN32_TASK_NAME} was already running: restart it to apply the new launcher (schtasks /End /TN ${WIN32_TASK_NAME}, then schtasks /Run /TN ${WIN32_TASK_NAME}).`);
+          out.push(`${WIN32_TASK_NAME} was already running: apply the new launcher with tillr-daemon service uninstall followed by service install, or sign out and back in.`);
         } else {
           await must('/Run', '/TN', WIN32_TASK_NAME);
         }
@@ -242,7 +248,8 @@ export function createWin32ServiceManager(options: Win32ServiceOptions = {}): Se
     },
     async uninstall() {
       const existed = fs.existsSync(xmlPath) || fs.existsSync(cmdPath);
-      await schtasks('/End', '/TN', WIN32_TASK_NAME); // best effort: may not be running
+      // Best effort: kill the daemon tree and end the task; either may not be running.
+      await run('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(endTask, 'utf16le').toString('base64')]);
       const del = await schtasks('/Delete', '/TN', WIN32_TASK_NAME, '/F');
       fs.rmSync(xmlPath, { force: true });
       fs.rmSync(cmdPath, { force: true });
