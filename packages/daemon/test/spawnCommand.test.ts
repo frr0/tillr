@@ -180,6 +180,21 @@ describe('killProcessTree / killChild', () => {
     expect(again.calls[0].slice(0, 2)).toEqual(['taskkill', ['/PID', '7', '/T', '/F']]);
   });
 
+  it('on win32 the returned promise settles only once taskkill has exited', async () => {
+    const handlers: Record<string, () => void> = {};
+    const calls: unknown[][] = [];
+    const fn = ((...a: unknown[]) => { calls.push(a); return { on: (ev: string, h: () => void) => { handlers[ev] = h; } }; }) as unknown as typeof spawn;
+    const result = killProcessTree({ pid: 5, kill: () => true }, 'win32', fn);
+    let settled = false;
+    void (result as Promise<void>).then(() => { settled = true; });
+    await new Promise((r) => setTimeout(r, 20));
+    expect(settled).toBe(false);
+    handlers.close();
+    await result;
+    expect(settled).toBe(true);
+    expect(calls).toHaveLength(1);
+  });
+
   it('keeps plain child.kill(signal) off win32', () => {
     const { calls, fn } = fakeSpawn();
     const sent: string[] = [];

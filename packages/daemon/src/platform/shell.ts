@@ -67,6 +67,7 @@ function taskkillTree(child: Killable, spawnFn: typeof spawn): Promise<void> {
   };
   return new Promise<void>((resolve) => {
     const timer = setTimeout(resolve, 5000);
+    timer.unref();
     const done = () => {
       clearTimeout(timer);
       resolve();

@@ -244,7 +244,8 @@ export function opencodeApi(
     // Reject only after the child is gone, so callers (and temp dir cleanup) never see it still running.
     let killReason: string | undefined;
     const afterKill = (detail: string) => {
-      killReason ??= detail;
+      if (killReason) return; // already killing: no repeated taskkill, the first reason wins
+      killReason = detail;
       const killed = killChild(child);
       if (killed) void killed.then(() => fail(detail));
       else fail(detail);
@@ -268,9 +269,12 @@ export function opencodeApi(
       errBytes += c.length;
       while (errBytes > 4000 && err.length > 1) errBytes -= err.shift()!.length;
     });
-    child.on('error', (e) => fail(e.message));
+    // Once a kill is pending, only the kill outcome settles the call (close can precede taskkill's exit).
+    child.on('error', (e) => {
+      if (!killReason) fail(e.message);
+    });
     child.on('close', (code, sig) => {
-      if (killReason) return fail(killReason);
+      if (killReason) return;
       if (code !== 0) {
         const detail = Buffer.concat(err).toString('utf8').trim();
         return fail(detail || (code === null ? `terminated by signal ${sig}` : `exit code ${code}`));

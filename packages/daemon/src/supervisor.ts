@@ -1,5 +1,5 @@
 import { StringDecoder } from 'node:string_decoder';
-import { spawn } from 'node:child_process';
+import { spawn, type ChildProcess } from 'node:child_process';
 import { killProcessTree, resolveShell } from './platform/shell.js';
 import type { AgentType, ProjectVerifySettings, SessionSupervisorSettings, StreamEventPayload, VerificationResult } from '@tillr/shared';
 import type { SessionEventContext, SessionManager } from './sessions/sessionManager.js';
@@ -52,7 +52,12 @@ function stripAnsi(value: string): string {
   return value.replace(/\x1b\[[0-9;]*[a-zA-Z]/g, '');
 }
 
-export const runVerificationCommand: CheckRunner = (command, cwd, signal) => new Promise((resolve) => {
+export interface RunCheckDeps {
+  /** Test seam for the process-tree kill; may return a promise that settles once the tree is gone. */
+  kill?: (child: ChildProcess) => Promise<void> | void;
+}
+
+export const runVerificationCommand = (command: string, cwd: string, signal: AbortSignal, deps: RunCheckDeps = {}): ReturnType<CheckRunner> => new Promise((resolve) => {
   const started = Date.now();
   if (signal.aborted) {
     resolve({ exitCode: 130, durationMs: 0, outputTail: '' });
@@ -81,26 +86,26 @@ export const runVerificationCommand: CheckRunner = (command, cwd, signal) => new
     signal.removeEventListener('abort', abort);
     resolve({ exitCode, durationMs: Date.now() - started, outputTail: stripAnsi(output).slice(-OUTPUT_TAIL_LENGTH) });
   };
-  const killGroup = () => killProcessTree(child);
-  const abort = () => {
-    // On Windows, taskkill is asynchronous: report the cancel only once the tree is gone.
-    const killed = killGroup();
-    if (killed) void killed.then(() => finish(130));
-    else finish(130);
+  // Set once abort/timeout starts the kill: from then on only the kill outcome settles the check, so the child's
+  // own close (which can precede taskkill's exit on Windows) never wins with its exit code.
+  let killExitCode: number | undefined;
+  const finishAfterKill = (exitCode: number) => {
+    if (killExitCode !== undefined) return;
+    killExitCode = exitCode;
+    const killed = (deps.kill ?? killProcessTree)(child);
+    if (killed) void killed.then(() => finish(exitCode));
+    else finish(exitCode);
   };
-  const timeout = setTimeout(() => {
-    const killed = killGroup();
-    if (killed) void killed.then(() => finish(124));
-    else finish(124);
-  }, CHECK_TIMEOUT_MS);
+  const abort = () => finishAfterKill(130);
+  const timeout = setTimeout(() => finishAfterKill(124), CHECK_TIMEOUT_MS);
   signal.addEventListener('abort', abort, { once: true });
   child.on('error', (err) => {
     appendText(err.message);
-    finish(1);
+    if (killExitCode === undefined) finish(1);
   });
   child.on('close', (code) => {
     appendText(decoders.stdout.end() + decoders.stderr.end());
-    finish(code ?? 1);
+    if (killExitCode === undefined) finish(code ?? 1);
   });
 });
 
