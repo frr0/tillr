@@ -12621,7 +12621,7 @@ fn power_supply_label(b: &crate::protocol::BatteryMetrics) -> String {
 }
 
 const SYS_LABEL_W: f32 = 72.0;
-const SYS_VALUE_W: f32 = 48.0;
+const SYS_VALUE_W: f32 = 56.0;
 const SYS_BAR_W: f32 = 56.0;
 
 /// Left-aligned cell of fixed width inside a wrapped row.
@@ -12727,7 +12727,7 @@ fn draw_system_status_rows(ui: &mut Ui, s: &crate::protocol::SystemMetricsRespon
             .strong()
             .color(theme::TEXT_PRIMARY),
         );
-        sys_weak(ui, &format!("({} €/kWh", s.energy.price_per_kwh));
+        sys_weak(ui, &format!("{} €/kWh ·", s.energy.price_per_kwh));
         let rate = ui.add(
             egui::Label::new(
                 RichText::new("Rate")
@@ -12742,7 +12742,6 @@ fn draw_system_status_rows(ui: &mut Ui, s: &crate::protocol::SystemMetricsRespon
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         }
         rate_clicked = rate.clicked();
-        sys_weak(ui, ")");
     });
     let gib = 1024.0 * 1024.0 * 1024.0;
     sys_bar_row(
