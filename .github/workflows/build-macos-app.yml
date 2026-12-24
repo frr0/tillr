@@ -2,7 +2,8 @@ name: Build macOS app
 
 # Reusable workflow called by release.yml (dist `global-artifacts-jobs`).
 # Uploads `artifacts-*` artifacts so the dist host job attaches the zips to the release.
-# Also runnable by hand (workflow_dispatch) to try the bundle on a branch without releasing.
+# Also runs on PRs that touch the bundle inputs, and by hand (workflow_dispatch),
+# to try the bundle without releasing.
 on:
   workflow_call:
     inputs:
@@ -10,14 +11,20 @@ on:
         required: true
         type: string
   workflow_dispatch:
+  pull_request:
+    branches: [main]
+    paths:
+      - scripts/macos-app.sh
+      - .github/workflows/build-macos-app.yml
+      - desktop/src/login_path.rs
 
 permissions:
   contents: read
 
 jobs:
   build-macos-app:
-    # Release runs only build on tag pushes; manual runs always build.
-    if: ${{ github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/') }}
+    # Release runs only build on tag pushes; manual and PR runs always build.
+    if: ${{ github.event_name == 'workflow_dispatch' || github.event_name == 'pull_request' || startsWith(github.ref, 'refs/tags/') }}
     strategy:
       fail-fast: false
       matrix:
