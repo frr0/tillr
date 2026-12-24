@@ -9873,14 +9873,6 @@ impl McpState<'_> {
         matches!(self, Self::None)
     }
 
-    fn custom_count(&self) -> Option<usize> {
-        match self {
-            Self::CustomList(list) => Some(list.len()),
-            Self::CustomSet(set) => Some(set.len()),
-            Self::Default | Self::None => None,
-        }
-    }
-
     fn is_enabled(&self, item: &ExtensionItem) -> bool {
         match self {
             Self::Default => item.enabled,
