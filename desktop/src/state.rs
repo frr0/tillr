@@ -952,6 +952,8 @@ pub struct TillrApp {
     pub messages: Vec<ChatMessage>,
     pub start_new_assistant: bool,
     pub scroll_to_bottom: bool,
+    /// Frames left in which the chat view keeps re-pinning to the bottom (set when a chat opens).
+    pub force_bottom_frames: u8,
     pub scroll_to_top: bool,
     pub chat_scroll_delta: f32,
     pub chat_scroll_offset: f32,
@@ -1116,6 +1118,7 @@ impl TillrApp {
             messages: Vec::new(),
             start_new_assistant: true,
             scroll_to_bottom: false,
+            force_bottom_frames: 0,
             scroll_to_top: false,
             chat_scroll_delta: 0.0,
             chat_scroll_offset: 0.0,
@@ -2005,6 +2008,7 @@ impl TillrApp {
             self.expanded_tools.clear();
             self.start_new_assistant = true;
             self.scroll_to_bottom = true;
+            self.force_bottom_frames = 4;
             self.close_transient_modals();
             self.status_text = format!("Opening {} ({})...", conv.title, conv.agent.label());
         }
@@ -4411,6 +4415,7 @@ impl TillrApp {
                             self.messages = msgs;
                             self.start_new_assistant = true;
                             self.scroll_to_bottom = true;
+                            self.force_bottom_frames = 4;
                         } else if !msgs.is_empty() {
                             let mut combined = msgs;
                             for live in self.messages.drain(..) {
@@ -4424,6 +4429,7 @@ impl TillrApp {
                             }
                             self.messages = combined;
                             self.scroll_to_bottom = true;
+                            self.force_bottom_frames = 4;
                         }
                         // Checkpoints may have loaded first: map them onto the new transcript.
                         self.rewind.remap(&self.messages);
@@ -5272,6 +5278,20 @@ impl TillrApp {
         self.active_session
             .as_ref()
             .is_some_and(|s| s.session_id == session_id)
+    }
+
+    /// Per-frame step of the open-chat re-pin: an explicit upward scroll cancels it, otherwise
+    /// it requests a bottom scroll and consumes one frame. Returns true while still pinning.
+    pub fn tick_force_bottom(&mut self, scrolled_up: bool) -> bool {
+        if scrolled_up {
+            self.force_bottom_frames = 0;
+        }
+        if self.force_bottom_frames > 0 {
+            self.force_bottom_frames -= 1;
+            self.scroll_to_bottom = true;
+            return true;
+        }
+        false
     }
 
     /// Updates bottom-following after a frame: moving up stops it, reaching the end resumes it, and
@@ -7533,6 +7553,52 @@ mod tests {
         assert!(
             app.chat_stick_to_bottom,
             "shrinking content keeps following"
+        );
+    }
+
+    #[tokio::test]
+    async fn force_bottom_frames_set_on_open_decrement_and_cancel_on_scroll_up() {
+        let cfg = crate::config::AppConfig {
+            base_url: "http://127.0.0.1:7890".into(),
+            auth_token: "test".into(),
+            projects_root: None,
+        };
+        let client = DaemonClient::new(&cfg).unwrap();
+        let mut app = TillrApp::new(
+            tokio::runtime::Handle::current(),
+            client,
+            String::new(),
+            None,
+            None,
+        );
+        let conv = ConversationSummary {
+            id: "c1".into(),
+            agent: AgentType::Claude,
+            title: "t".into(),
+            cwd: "/tmp".into(),
+            updated_at: "2026-12-15T09:00:00Z".into(),
+            running: false,
+            running_subagents: 0,
+            automated: false,
+        };
+        app.open_conversation(&conv);
+        assert_eq!(app.force_bottom_frames, 4, "opening a chat arms the re-pin");
+
+        app.scroll_to_bottom = false;
+        assert!(app.tick_force_bottom(false));
+        assert_eq!(app.force_bottom_frames, 3);
+        assert!(app.scroll_to_bottom, "tick requests a bottom scroll");
+
+        app.scroll_to_bottom = false;
+        assert!(!app.tick_force_bottom(true), "upward scroll cancels");
+        assert_eq!(app.force_bottom_frames, 0);
+        assert!(!app.scroll_to_bottom);
+
+        app.force_bottom_frames = 1;
+        assert!(app.tick_force_bottom(false));
+        assert!(
+            !app.tick_force_bottom(false),
+            "re-pin ends after its frames"
         );
     }
 
