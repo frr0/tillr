@@ -9607,10 +9607,11 @@ mod tests {
 
         let mut draft = crate::extensions::McpDraft::new("common");
         draft.id = "srv".into();
+        draft.command = "x".into();
         app.ext_settings.draft = Some(draft);
+        // Without the loaded config nothing is saved, even with a valid draft.
+        app.ext_settings.mcp = None;
         app.submit_ext_draft();
-        assert!(app.ext_settings.draft.as_ref().unwrap().error.is_some());
-        // Without the loaded config nothing is saved.
         assert!(!app.ext_settings.saving);
         assert!(app.ext_settings.draft.as_ref().unwrap().error.is_some());
         app.ext_settings.mcp = Some(ManagedMcpConfig::default());
