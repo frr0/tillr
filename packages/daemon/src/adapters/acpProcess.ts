@@ -1,4 +1,5 @@
-import { spawn, type ChildProcess } from 'node:child_process';
+import type { ChildProcess } from 'node:child_process';
+import { spawnCommand, type SpawnCommandFn } from '../platform/spawnCommand.js';
 import readline from 'node:readline';
 import type { ImageAttachment, StreamEventPayload } from '@tillr/shared';
 import type { AgentProcess, SpawnOptions } from './types.js';
@@ -7,6 +8,7 @@ import { evaluate } from '../permissions/engine.js';
 import { SessionGrants } from '../permissions/grants.js';
 import { normalizeAcpCall } from '../permissions/normalizeAcp.js';
 import { AGY_PRE_TOOL_DENY_PREFIX, TILLR_ANSWERED_PREFIX } from '../tillrMcp/questions.js';
+import { killChild } from '../platform/shell.js';
 
 interface RpcMessage {
   id?: number | string;
@@ -134,7 +136,7 @@ export function spawnAcpProcess(
   opts: SpawnOptions,
   args: string[],
   getEnv: () => Record<string, string | undefined>,
-  spawnChild: typeof spawn = spawn,
+  spawnChild: SpawnCommandFn = spawnCommand,
   engine: { label: string; toolIdPrefix: string; applyEffort: boolean } = {
     label: 'agy',
     toolIdPrefix: 'agy-acp-tool-',
@@ -418,7 +420,7 @@ export function spawnAcpProcess(
     if (!killed && !closed) {
       emit({ type: 'error', message: error instanceof Error ? error.message : String(error) });
       try {
-        child.kill('SIGTERM');
+        killChild(child, 'SIGTERM');
       } catch {
         // The child may already have exited.
       }
@@ -439,7 +441,7 @@ export function spawnAcpProcess(
       killed = true;
       rejectPending(new Error(`${engine.label} ACP process was killed`));
       try {
-        child.kill('SIGTERM');
+        killChild(child, 'SIGTERM');
       } catch {
         // The child may already have exited.
       }

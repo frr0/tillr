@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process';
+import { spawnCommand, type SpawnCommandFn } from '../platform/spawnCommand.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -30,7 +30,7 @@ export class CopilotAdapter implements AgentAdapter {
       ...process.env,
       FORCE_COLOR: '0',
     }),
-    private readonly spawnChild: typeof spawn = spawn,
+    private readonly spawnChild: SpawnCommandFn = spawnCommand,
   ) {}
 
   /** With a policy, copilot must keep asking so `session/request_permission` reaches the engine. */

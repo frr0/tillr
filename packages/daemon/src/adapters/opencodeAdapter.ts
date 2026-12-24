@@ -1,4 +1,4 @@
-import { spawn, type ChildProcess } from 'node:child_process';
+import { type ChildProcess } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -9,6 +9,8 @@ import { toOpencodeMcpConfig } from '../managedMcp.js';
 import { NdjsonLineSplitter } from './ndjsonLineSplitter.js';
 import { prepareOpencodeSession, wantsRestrictions } from './opencodePermissions.js';
 import type { AgentAdapter, AgentProcess, SpawnOptions } from './types.js';
+import { spawnCommand } from '../platform/spawnCommand.js';
+import { killChild } from '../platform/shell.js';
 
 /** Free model used for new sessions, so opencode never falls back to a billed provider. */
 export const OPENCODE_FALLBACK_MODEL = 'opencode/deepseek-v4.1-flash-free';
@@ -18,7 +20,8 @@ export function resolveOpencodeBinary(): string {
   const fromEnv = tillrEnv('OPENCODE_BIN')?.trim();
   if (fromEnv) return fromEnv;
   const installed = path.join(os.homedir(), '.opencode', 'bin', 'opencode');
-  return fs.existsSync(installed) ? installed : 'opencode';
+  const candidates = process.platform === 'win32' ? [`${installed}.exe`, `${installed}.cmd`, installed] : [installed];
+  return candidates.find((c) => fs.existsSync(c)) ?? 'opencode';
 }
 
 type Json = Record<string, any>;
@@ -212,7 +215,7 @@ export function spawnOpencodeProcess(
     serveChild = null;
     serveUrl = null;
     try {
-      proc.kill('SIGTERM');
+      killChild(proc, 'SIGTERM');
     } catch {
       // Already exited.
     }
@@ -242,7 +245,7 @@ export function spawnOpencodeProcess(
           OPENCODE_PASSWORD: servePassword,
           OPENCODE_CONFIG_CONTENT: withOpencodeMcpConfig(baseEnv, opts.tillrMcp, managedOpencode?.mcp),
         };
-        proc = spawn(binary, ['serve', '--hostname', '127.0.0.1', '--port', '0'], {
+        proc = spawnCommand(binary, ['serve', '--hostname', '127.0.0.1', '--port', '0'], {
           cwd: opts.cwd,
           stdio: ['ignore', 'pipe', 'pipe'],
           env: serverEnv,
@@ -495,7 +498,7 @@ export function spawnOpencodeProcess(
       }
       // `--` keeps a message starting with '-' from being parsed as a flag.
       args.push('--', text);
-      child = spawn(binary, args, {
+      child = spawnCommand(binary, args, {
         cwd: opts.cwd,
         stdio: ['ignore', 'pipe', 'pipe'],
         env: clientEnv,
@@ -525,7 +528,7 @@ export function spawnOpencodeProcess(
       pending.length = 0;
       setupAbort?.abort();
       try {
-        child?.kill('SIGINT');
+        killChild(child, 'SIGINT');
       } catch {
         // Already exited.
       }
@@ -538,7 +541,7 @@ export function spawnOpencodeProcess(
       stopServe();
       if (child) {
         try {
-          child.kill('SIGTERM');
+          killChild(child, 'SIGTERM');
         } catch {
           // Already exited.
         }

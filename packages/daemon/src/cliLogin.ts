@@ -1,9 +1,10 @@
-import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type { AgentType, CliLoginStatus } from '@tillr/shared';
 import { resolveOpencodeBinary } from './adapters/opencodeAdapter.js';
+import { spawnCommand } from './platform/spawnCommand.js';
+import { killChild } from './platform/shell.js';
 
 export interface CliRunResult {
   stdout: string;
@@ -40,7 +41,7 @@ export const defaultCliRunner: CliRunner = (binary, args, timeoutMs = DEFAULT_TI
     let child;
     try {
       // stdin is ignored so a probing command can never block on interactive input.
-      child = spawn(binary, args, {
+      child = spawnCommand(binary, args, {
         stdio: ['ignore', 'pipe', 'pipe'],
         env: { ...process.env, FORCE_COLOR: '0' },
       });
@@ -55,7 +56,7 @@ export const defaultCliRunner: CliRunner = (binary, args, timeoutMs = DEFAULT_TI
     }
 
     timer = setTimeout(() => {
-      child.kill('SIGKILL');
+      killChild(child, 'SIGKILL');
       finish({ stdout, stderr, exitCode: 1, spawnError: 'TIMEOUT' });
     }, timeoutMs);
 

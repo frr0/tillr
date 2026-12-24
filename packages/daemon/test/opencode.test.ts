@@ -18,6 +18,12 @@ import { listExtensions, toggleExtension } from '../src/extensions.js';
 let tmp: string;
 let fake: string;
 
+/** Writes a fake CLI; on Windows also an npm-style `.cmd` shim next to it (the extensionless file runs as CommonJS). */
+function writeFakeBin(file: string, content: string) {
+  fs.writeFileSync(file, content, { mode: 0o755 });
+  if (process.platform === 'win32') fs.writeFileSync(`${file}.cmd`, `@node "%~dp0${path.basename(file)}" %*\r\n`);
+}
+
 // Fake `opencode`: the message decides the behaviour; by default it echoes its argv as text.
 const FAKE_CLI = `#!/usr/bin/env node
 const argv = process.argv.slice(2);
@@ -55,7 +61,7 @@ if (msg === 'SLEEP') {
 beforeAll(() => {
   tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'oc-test-'));
   fake = path.join(tmp, 'opencode');
-  fs.writeFileSync(fake, FAKE_CLI, { mode: 0o755 });
+  writeFakeBin(fake, FAKE_CLI);
 });
 afterAll(() => fs.rmSync(tmp, { recursive: true, force: true }));
 
@@ -93,8 +99,7 @@ describe('OpencodeAdapter', () => {
     ]);
   });
 
-  // Windows gap (#178): fake opencode CLIs are shebang scripts (spawn EFTYPE); needs .cmd shim support
-  it.skipIf(process.platform === 'win32')('maps events, protects a leading dash, and uses the default model for new sessions', async () => {
+  it('maps events, protects a leading dash, and uses the default model for new sessions', async () => {
     const { turn, exits } = start();
     const evs = await turn('-rf hello');
     expect(evs.map((e) => e.type)).toEqual([
@@ -116,8 +121,7 @@ describe('OpencodeAdapter', () => {
     expect(exits).toEqual([]);
   });
 
-  // Windows gap (#178): fake opencode CLIs are shebang scripts (spawn EFTYPE); needs .cmd shim support
-  it.skipIf(process.platform === 'win32')('reuses the session on later turns and stays alive between them', async () => {
+  it('reuses the session on later turns and stays alive between them', async () => {
     const { turn, exits } = start({}, async () => 'opencode/other-free');
     const first = await turn('one');
     expect(argvOf(first)[argvOf(first).indexOf('-m') + 1]).toBe('opencode/other-free');
@@ -128,16 +132,14 @@ describe('OpencodeAdapter', () => {
     expect(exits).toEqual([]);
   });
 
-  // Windows gap (#178): fake opencode CLIs are shebang scripts (spawn EFTYPE); needs .cmd shim support
-  it.skipIf(process.platform === 'win32')('resumes without -m when no model was selected', async () => {
+  it('resumes without -m when no model was selected', async () => {
     const { turn } = start({ conversationId: 'ses_old' });
     const argv = argvOf(await turn('hi'));
     expect(argv).not.toContain('-m');
     expect(argv[argv.indexOf('-s') + 1]).toBe('ses_old');
   });
 
-  // Windows gap (#178): fake opencode CLIs are shebang scripts (spawn EFTYPE); needs .cmd shim support
-  it.skipIf(process.platform === 'win32')('reports errors and still completes the turn', async () => {
+  it('reports errors and still completes the turn', async () => {
     const { turn } = start({ model: 'opencode/x' });
     const err = await turn('ERR');
     expect(err.map((e) => e.type)).toEqual(['session_started', 'error', 'turn_complete']);
@@ -148,8 +150,7 @@ describe('OpencodeAdapter', () => {
     for (let i = 0; i < 100 && exits.length === 0; i++) await new Promise((r) => setTimeout(r, 20));
   };
 
-  // Windows gap (#178): fake opencode CLIs are shebang scripts (spawn EFTYPE); needs .cmd shim support
-  it.skipIf(process.platform === 'win32')('reports a crash without an agent error as an exit, flagged synthetic, and no turn_complete', async () => {
+  it('reports a crash without an agent error as an exit, flagged synthetic, and no turn_complete', async () => {
     const { proc, events, exits } = start({ model: 'opencode/x' });
     proc.sendUserMessage('FAIL');
     await exited(exits);
@@ -158,7 +159,7 @@ describe('OpencodeAdapter', () => {
     expect(events.some((e) => e.type === 'turn_complete')).toBe(false);
   });
 
-  // Windows gap (#178): fake opencode CLIs are shebang scripts (spawn EFTYPE); needs .cmd shim support
+  // Windows has no signals: SIGINT/SIGKILL semantics (graceful cancel, signal in the exit event) cannot be asserted
   it.skipIf(process.platform === 'win32')('reports a SIGKILLed child as an exit with the signal and no turn_complete', async () => {
     const { proc, events, exits } = start({ model: 'opencode/x' });
     proc.sendUserMessage('KILL');
@@ -182,7 +183,7 @@ describe('OpencodeAdapter', () => {
     expect(events.map((e) => e.type)).toEqual(['error', 'turn_complete']);
   });
 
-  // Windows gap (#178): fake opencode CLIs are shebang scripts (spawn EFTYPE); needs .cmd shim support
+  // Windows has no signals: SIGINT/SIGKILL semantics (graceful cancel, signal in the exit event) cannot be asserted
   it.skipIf(process.platform === 'win32')('cancel stops the turn with a single turn_complete and keeps the process usable', async () => {
     const { proc, turn, events, exits } = start({ model: 'opencode/x' });
     const pendingTurn = turn('SLEEP');
@@ -207,8 +208,7 @@ describe('OpencodeAdapter', () => {
     proc.sendUserMessage('ignored');
   });
 
-  // Windows gap (#178): fake opencode CLIs are shebang scripts (spawn EFTYPE); needs .cmd shim support
-  it.skipIf(process.platform === 'win32')('passes images as --file and removes them after the turn', async () => {
+  it('passes images as --file and removes them after the turn', async () => {
     const proc = new OpencodeAdapter().spawn({ cwd: tmp, binary: fake, model: 'a/b' });
     const events: StreamEventPayload[] = [];
     proc.onEvent((e) => events.push(e));
@@ -547,7 +547,7 @@ describe('OpencodeAdapter session restrictions', () => {
   beforeEach(() => {
     state = fs.mkdtempSync(path.join(tmp, 'state-'));
     bin = path.join(state, 'opencode');
-    fs.writeFileSync(bin, FAKE_API_CLI, { mode: 0o755 });
+    writeFakeBin(bin, FAKE_API_CLI);
     process.env.OC_STATE = state;
   });
   afterEach(() => {
@@ -577,8 +577,7 @@ describe('OpencodeAdapter session restrictions', () => {
     return { proc, events, exits, turn };
   }
 
-  // Windows gap (#178): fake opencode CLIs are shebang scripts (spawn EFTYPE); needs .cmd shim support
-  it.skipIf(process.platform === 'win32')('makes no API call for an unrestricted new chat', async () => {
+  it('makes no API call for an unrestricted new chat', async () => {
     const { turn } = go({});
     const evs = await turn();
     expect(calls().filter((c) => c.method)).toEqual([]);
@@ -588,8 +587,7 @@ describe('OpencodeAdapter session restrictions', () => {
     expect(evs.map((e) => e.type)).toEqual(['session_started', 'text_delta', 'turn_complete']);
   });
 
-  // Windows gap (#178): fake opencode CLIs are shebang scripts (spawn EFTYPE); needs .cmd shim support
-  it.skipIf(process.platform === 'win32')('runs helm sessions through one dedicated server with merged config and shared password', async () => {
+  it('runs helm sessions through one dedicated server with merged config and shared password', async () => {
     put('mcp-sequence.json', [[], ['tillr', 'foo']]);
     const getEnv = () => ({
       ...process.env,
@@ -634,8 +632,7 @@ describe('OpencodeAdapter session restrictions', () => {
     ]);
   });
 
-  // Windows gap (#178): fake opencode CLIs are shebang scripts (spawn EFTYPE); needs .cmd shim support
-  it.skipIf(process.platform === 'win32')('waits for helm before an unrestricted first turn', async () => {
+  it('waits for helm before an unrestricted first turn', async () => {
     put('mcp.json', ['tillr']);
     const { turn } = go({ tillrMcp: { sessionId: 'ses_helm', url: 'http://127.0.0.1/helm', token: 'token' } });
     await turn();
@@ -647,8 +644,7 @@ describe('OpencodeAdapter session restrictions', () => {
     expect(entries.filter((call) => call.method === 'GET' && call.p.startsWith('/api/mcp'))).toHaveLength(1);
   });
 
-  // Windows gap (#178): fake opencode CLIs are shebang scripts (spawn EFTYPE); needs .cmd shim support
-  it.skipIf(process.platform === 'win32')('latches shared fallback after a dedicated server exits', async () => {
+  it('latches shared fallback after a dedicated server exits', async () => {
     put('mcp.json', ['tillr']);
     const getEnv = () => ({ ...process.env, OC_STATE: state, OC_DIE_SERVER_AFTER_START: '1' });
     const { turn } = go({ tillrMcp: { sessionId: 'ses_helm', url: 'http://127.0.0.1/helm', token: 'token' } }, undefined, getEnv);
@@ -669,8 +665,7 @@ describe('OpencodeAdapter session restrictions', () => {
     expect(events.some((event) => event.type === 'error')).toBe(true);
   });
 
-  // Windows gap (#178): fake opencode CLIs are shebang scripts (spawn EFTYPE); needs .cmd shim support
-  it.skipIf(process.platform === 'win32')('buffers split listen URLs and drains serve stdout after startup', async () => {
+  it('buffers split listen URLs and drains serve stdout after startup', async () => {
     put('mcp.json', ['tillr']);
     const getEnv = () => ({ ...process.env, OC_STATE: state, OC_SPLIT_SERVER_URL: '1', OC_SPAM_SERVE_STDOUT: '1' });
     const { proc, turn } = go({ tillrMcp: { sessionId: 'ses_helm', url: 'http://127.0.0.1/helm', token: 'token' } }, undefined, getEnv);
@@ -686,8 +681,7 @@ describe('OpencodeAdapter session restrictions', () => {
     }
   });
 
-  // Windows gap (#178): fake opencode CLIs are shebang scripts (spawn EFTYPE); needs .cmd shim support
-  it.skipIf(process.platform === 'win32')('falls back to the shared service when the dedicated server fails to start', async () => {
+  it('falls back to the shared service when the dedicated server fails to start', async () => {
     process.env.OC_FAIL_SERVE = '1';
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const { turn } = go({ tillrMcp: { sessionId: 'ses_helm', url: 'http://127.0.0.1/helm', token: 'token' } });
@@ -700,8 +694,7 @@ describe('OpencodeAdapter session restrictions', () => {
     warn.mockRestore();
   });
 
-  // Windows gap (#178): fake opencode CLIs are shebang scripts (spawn EFTYPE); needs .cmd shim support
-  it.skipIf(process.platform === 'win32')('kills the dedicated server when the agent process is killed', async () => {
+  it('kills the dedicated server when the agent process is killed', async () => {
     put('mcp.json', ['tillr']);
     const { proc, turn } = go({ tillrMcp: { sessionId: 'ses_helm', url: 'http://127.0.0.1/helm', token: 'token' } });
     await turn();
@@ -720,8 +713,7 @@ describe('OpencodeAdapter session restrictions', () => {
     expect(fs.readFileSync(path.join(state, 'serve-exit.log'), 'utf8')).toBe('stopped');
   });
 
-  // Windows gap (#178): fake opencode CLIs are shebang scripts (spawn EFTYPE); needs .cmd shim support
-  it.skipIf(process.platform === 'win32')('creates the session with rules for a restricted new chat and keeps the default model', async () => {
+  it('creates the session with rules for a restricted new chat and keeps the default model', async () => {
     put('mcp.json', ['a', 'b']);
     const { turn } = go({ disableSkills: true, enabledMcps: ['a'] });
     const evs = await turn();
@@ -745,8 +737,7 @@ describe('OpencodeAdapter session restrictions', () => {
     expect(calls().slice(before).every((c) => c.run)).toBe(true);
   });
 
-  // Windows gap (#178): fake opencode CLIs are shebang scripts (spawn EFTYPE); needs .cmd shim support
-  it.skipIf(process.platform === 'win32')('replaces prior preset rules on resume while retaining unrelated user rules', async () => {
+  it('replaces prior preset rules on resume while retaining unrelated user rules', async () => {
     const foreign = { action: 'bash', resource: 'rm *', effect: 'deny' };
     put('session.json', {
       id: 'ses_1',
@@ -763,8 +754,7 @@ describe('OpencodeAdapter session restrictions', () => {
     expect(patch.body.permissions).not.toContainEqual({ action: 'shell', resource: 'rm -rf*', effect: 'deny' });
   });
 
-  // Windows gap (#178): fake opencode CLIs are shebang scripts (spawn EFTYPE); needs .cmd shim support
-  it.skipIf(process.platform === 'win32')('strips previously stored helm rules on resume and stores the new set in metadata', async () => {
+  it('strips previously stored helm rules on resume and stores the new set in metadata', async () => {
     const stale = { action: 'read', resource: '/old/**', effect: 'allow' };
     const foreign = { action: 'bash', resource: 'rm *', effect: 'deny' };
     put('session.json', { id: 'ses_1', permissions: [stale, foreign], metadata: { helmRules: [stale] } });
@@ -776,8 +766,7 @@ describe('OpencodeAdapter session restrictions', () => {
     expect(patch.body.metadata.helmRules.length).toBeGreaterThan(0);
   });
 
-  // Windows gap (#178): fake opencode CLIs are shebang scripts (spawn EFTYPE); needs .cmd shim support
-  it.skipIf(process.platform === 'win32')('creates a session with translated permission-policy rules before running', async () => {
+  it('creates a session with translated permission-policy rules before running', async () => {
     const { turn } = go({ permissionPolicy: { preset: 'strict' } });
     const evs = await turn();
     const post = calls().find((c) => c.method === 'POST');
@@ -788,8 +777,7 @@ describe('OpencodeAdapter session restrictions', () => {
     expect(evs.some((event) => event.type === 'error')).toBe(false);
   });
 
-  // Windows gap (#178): fake opencode CLIs are shebang scripts (spawn EFTYPE); needs .cmd shim support
-  it.skipIf(process.platform === 'win32')('replaces owned rules on a resumed chat and keeps foreign ones', async () => {
+  it('replaces owned rules on a resumed chat and keeps foreign ones', async () => {
     put('mcp.json', ['a', 'b']);
     const foreign = { action: 'bash', resource: 'rm *', effect: 'deny' };
     put('session.json', {
@@ -803,8 +791,7 @@ describe('OpencodeAdapter session restrictions', () => {
     expect(patch.body.permissions).toEqual([foreign, { action: 'b_*', resource: '*', effect: 'deny' }]);
   });
 
-  // Windows gap (#178): fake opencode CLIs are shebang scripts (spawn EFTYPE); needs .cmd shim support
-  it.skipIf(process.platform === 'win32')('does not PATCH when nothing changes and clears denies when unrestricted', async () => {
+  it('does not PATCH when nothing changes and clears denies when unrestricted', async () => {
     put('mcp.json', ['a']);
     put('session.json', { id: 'ses_1', permissions: [{ action: 'a_*', resource: '*', effect: 'deny' }] });
     const same = go({ conversationId: 'ses_1', enabledMcps: [] });
@@ -815,8 +802,7 @@ describe('OpencodeAdapter session restrictions', () => {
     expect(calls().find((c) => c.method === 'PATCH').body).toEqual({ permissions: [] });
   });
 
-  // Windows gap (#178): fake opencode CLIs are shebang scripts (spawn EFTYPE); needs .cmd shim support
-  it.skipIf(process.platform === 'win32')('keeps user question deny rule on resume unless recorded in helmRules metadata', async () => {
+  it('keeps user question deny rule on resume unless recorded in helmRules metadata', async () => {
     put('mcp.json', ['a']);
     const userQuestionDeny = { action: 'question', resource: '*', effect: 'deny' };
     put('session.json', { id: 'ses_user_q', permissions: [userQuestionDeny, { action: 'a_*', resource: '*', effect: 'deny' }] });
@@ -837,8 +823,7 @@ describe('OpencodeAdapter session restrictions', () => {
     });
   });
 
-  // Windows gap (#178): fake opencode CLIs are shebang scripts (spawn EFTYPE); needs .cmd shim support
-  it.skipIf(process.platform === 'win32')('stops with an error when restrictions cannot be applied, then retries next turn', async () => {
+  it('stops with an error when restrictions cannot be applied, then retries next turn', async () => {
     put('fail.json', true);
     const { turn, events } = go({ disableSkills: true });
     const evs = await turn();
@@ -851,8 +836,7 @@ describe('OpencodeAdapter session restrictions', () => {
     expect(events.filter((e) => e.type === 'turn_complete')).toHaveLength(2);
   });
 
-  // Windows gap (#178): fake opencode CLIs are shebang scripts (spawn EFTYPE); needs .cmd shim support
-  it.skipIf(process.platform === 'win32')('ignores failures when no restriction is requested', async () => {
+  it('ignores failures when no restriction is requested', async () => {
     put('fail.json', true);
     put('session.json', { id: 'ses_1', permissions: [{ action: 'a_*', resource: '*', effect: 'deny' }] });
     const { turn } = go({ conversationId: 'ses_1' });
@@ -861,8 +845,7 @@ describe('OpencodeAdapter session restrictions', () => {
     expect(runs()).toHaveLength(1);
   });
 
-  // Windows gap (#178): fake opencode CLIs are shebang scripts (spawn EFTYPE); needs .cmd shim support
-  it.skipIf(process.platform === 'win32')('injects managed MCPs via {env:...} on dedicated server, strips TILLR_MCP_* / HELM_MCP_* from client, and lets tillr win', async () => {
+  it('injects managed MCPs via {env:...} on dedicated server, strips TILLR_MCP_* / HELM_MCP_* from client, and lets tillr win', async () => {
     put('mcp.json', ['tillr', 'pw']);
     const getEnv = () => ({
       ...process.env,
@@ -910,8 +893,7 @@ describe('OpencodeAdapter session restrictions', () => {
     }
   });
 
-  // Windows gap (#178): fake opencode CLIs are shebang scripts (spawn EFTYPE); needs .cmd shim support
-  it.skipIf(process.platform === 'win32')('starts a dedicated server for managed MCP without tillrMcp and does not wait for tillr', async () => {
+  it('starts a dedicated server for managed MCP without tillrMcp and does not wait for tillr', async () => {
     put('mcp.json', ['pw']);
     const managedMcp = {
       pw: { type: 'stdio' as const, command: 'npx', env: { API_KEY: 'only-managed' } },
@@ -926,8 +908,7 @@ describe('OpencodeAdapter session restrictions', () => {
     expect(runs()[0]).toContain('--server');
   });
 
-  // Windows gap (#178): fake opencode CLIs are shebang scripts (spawn EFTYPE); needs .cmd shim support
-  it.skipIf(process.platform === 'win32')('skips managed MCP in safeMode and does not start a dedicated server without tillrMcp', async () => {
+  it('skips managed MCP in safeMode and does not start a dedicated server without tillrMcp', async () => {
     const managedMcp = {
       pw: { type: 'stdio' as const, command: 'npx', env: { API_KEY: 'never-used' } },
     };
@@ -937,8 +918,7 @@ describe('OpencodeAdapter session restrictions', () => {
     expect(runs()[0]).not.toContain('--server');
   });
 
-  // Windows gap (#178): fake opencode CLIs are shebang scripts (spawn EFTYPE); needs .cmd shim support
-  it.skipIf(process.platform === 'win32')('honours cancel and kill during setup', async () => {
+  it('honours cancel and kill during setup', async () => {
     put('delay.json', 3000);
     const c = go({ disableSkills: true });
     c.proc.sendUserMessage('hi');
@@ -975,8 +955,7 @@ describe('opencode global MCP config', () => {
     expect(await listExtensions('opencode', home)).toEqual({ agent: 'opencode', mcps: [], plugins: [], skills: [] });
   });
 
-  // Windows gap (#178): fake opencode CLIs are shebang scripts (spawn EFTYPE); needs .cmd shim support
-  it.skipIf(process.platform === 'win32')('lists servers from JSONC and toggles while preserving comments', async () => {
+  it('lists servers from JSONC and toggles while preserving comments', async () => {
     const file = path.join(dir(), 'opencode.jsonc');
     fs.writeFileSync(
       file,
