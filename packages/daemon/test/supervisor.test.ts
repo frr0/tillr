@@ -44,6 +44,14 @@ async function setup(runCheck: CheckRunner, maxRetries = 3, agent: SessionEventC
   return { root, manager, store, supervisor, notifications };
 }
 
+async function until(cond: () => boolean, timeoutMs = 5000) {
+  const start = Date.now();
+  while (!cond()) {
+    if (Date.now() - start > timeoutMs) throw new Error('until: condition not met in time');
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+}
+
 async function flush() { await new Promise((resolve) => setTimeout(resolve, 40)); }
 
 afterEach(() => vi.useRealTimers());
@@ -268,7 +276,7 @@ describe('Supervisor', () => {
   });
 
   it('does not run the watchdog while checks execute or after checks become empty', async () => {
-    let release!: () => void;
+    let release: (() => void) | undefined;
     let calls = 0;
     const f = await setup(async () => {
       if (++calls === 1) return { exitCode: 1, durationMs: 1, outputTail: 'e1' };
@@ -277,20 +285,22 @@ describe('Supervisor', () => {
     }, 3, 'opencode', 100);
     try {
       f.manager.emit({ type: 'turn_complete' });
-      await flush();
+      await until(() => f.manager.events.some((e) => e.type === 'verification' && e.phase === 'failed'));
       f.manager.emit({ type: 'user_message', text: 'fix', source: 'supervisor' });
       f.manager.emit({ type: 'turn_complete' });
+      // The second check run is blocked on `release`; wait until it actually started, then outlive the watchdog.
+      await until(() => release !== undefined);
       await new Promise((resolve) => setTimeout(resolve, 300));
       expect(f.manager.events.some((e) => e.type === 'verification' && e.phase === 'gave_up')).toBe(false);
-      release();
-      await flush();
+      release?.();
+      await until(() => f.manager.events.some((e) => e.type === 'verification' && e.phase === 'passed'));
       expect(f.manager.events).toContainEqual(expect.objectContaining({ type: 'verification', phase: 'passed' }));
     } finally { f.supervisor.dispose(); await fs.rm(f.root, { recursive: true, force: true }); }
 
     const g = await setup(async () => ({ exitCode: 1, durationMs: 1, outputTail: 'e' }), 3, 'opencode', 100);
     try {
       g.manager.emit({ type: 'turn_complete' });
-      await flush();
+      await until(() => g.manager.events.some((e) => e.type === 'verification' && e.phase === 'failed'));
       await g.store.set(g.root, { checks: [], defaultEnabled: true });
       g.manager.emit({ type: 'user_message', text: 'fix', source: 'supervisor' });
       g.manager.emit({ type: 'turn_complete' });
