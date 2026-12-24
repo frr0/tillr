@@ -315,6 +315,9 @@ pub struct PendingQuestion {
     pub draft: Option<String>,
 }
 
+/// Delay after a question appears during which answer-producing input is ignored.
+pub const QUESTION_ARM_MS: u64 = 700;
+
 /// View state of the question overlay; the queue itself lives in `App::pending_questions`.
 #[derive(Debug, Clone, Default)]
 pub struct QuestionModal {
@@ -527,6 +530,9 @@ pub struct App {
 
     /// FIFO queue of unanswered agent questions (hidden with Esc, reopen with Q).
     pub pending_questions: VecDeque<PendingQuestion>,
+    /// When the question overlay was last opened; answer-producing keys are ignored until
+    /// `QUESTION_ARM_MS` has elapsed so stray keystrokes cannot answer it.
+    pub question_shown_at: Option<std::time::Instant>,
 
     pub active_session: Option<ActiveSession>,
     models_cache: HashMap<AgentType, Vec<ModelOption>>,
@@ -649,6 +655,7 @@ impl App {
             projects: Vec::new(),
             conversations: Vec::new(),
             pending_questions: VecDeque::new(),
+            question_shown_at: None,
             active_session: None,
             open_req_id: 0,
             lost_reopen: None,
@@ -1733,7 +1740,14 @@ impl App {
             .is_some_and(|(q, s)| q.session_id == s.session_id);
         if matches_active {
             self.modal = Some(Modal::Question(QuestionModal::default()));
+            self.question_shown_at = Some(std::time::Instant::now());
         }
+    }
+
+    /// True once the overlay has been visible long enough to accept answer-producing keys.
+    fn question_armed(&self) -> bool {
+        self.question_shown_at
+            .is_none_or(|t| t.elapsed() >= std::time::Duration::from_millis(QUESTION_ARM_MS))
     }
 
     /// Sends `answer` for the front pending question and advances to the next queued one.
@@ -1764,6 +1778,7 @@ impl App {
             return;
         };
         let n = q.options.len();
+        let armed = self.question_armed();
         if m.typing.is_some() {
             match key.code {
                 KeyCode::Esc => {
@@ -1772,6 +1787,7 @@ impl App {
                     }
                     m.typing = None;
                 }
+                KeyCode::Enter if !armed => {}
                 KeyCode::Enter => {
                     let answer = m.composed_answer(&q, m.typing.as_deref());
                     if let Some(answer) = answer {
@@ -1805,6 +1821,7 @@ impl App {
             KeyCode::Down | KeyCode::Char('j') => m.selected = (m.selected + 1).min(n),
             KeyCode::Up | KeyCode::Char('k') => m.selected = m.selected.saturating_sub(1),
             KeyCode::Tab => m.typing = Some(q.draft.clone().unwrap_or_default()),
+            KeyCode::Enter | KeyCode::Char(' ') | KeyCode::Char('1'..='9') if !armed => {}
             KeyCode::Char(' ') if q.multi_select => {
                 if m.selected < n && !m.checked.remove(&m.selected) {
                     m.checked.insert(m.selected);
@@ -10412,7 +10429,68 @@ mod tests {
             None,
             None,
         );
+        arm_question(&mut app);
         app
+    }
+
+    fn arm_question(app: &mut App) {
+        app.question_shown_at = Some(
+            std::time::Instant::now() - std::time::Duration::from_millis(QUESTION_ARM_MS + 100),
+        );
+    }
+
+    #[tokio::test]
+    async fn question_ignores_answer_keys_until_armed() {
+        for key_code in [KeyCode::Char('2'), KeyCode::Enter] {
+            let mut app = app_with_question(&["a", "b"]);
+            app.question_shown_at = Some(std::time::Instant::now());
+            app.handle_key(key(key_code));
+            assert!(
+                app.current_question().is_some(),
+                "{key_code:?} answered early"
+            );
+            assert!(matches!(app.modal, Some(Modal::Question(_))));
+            // Navigation still works while unarmed.
+            app.handle_key(key(KeyCode::Char('j')));
+            match &app.modal {
+                Some(Modal::Question(m)) => assert_eq!(m.selected, 1),
+                _ => panic!("expected question modal"),
+            }
+            arm_question(&mut app);
+            app.handle_key(key(key_code));
+            assert!(
+                app.current_question().is_none(),
+                "{key_code:?} ignored once armed"
+            );
+        }
+    }
+
+    #[test]
+    fn question_space_ignored_until_armed_for_multi_select() {
+        let mut app = mk_app();
+        app.start_default_draft();
+        app.active_session.as_mut().unwrap().session_id = "s1".into();
+        app.on_user_question(
+            "s1",
+            "r1".into(),
+            "?".into(),
+            vec!["a".into()],
+            true,
+            None,
+            None,
+        );
+        app.handle_key(key(KeyCode::Char(' ')));
+        app.handle_key(key(KeyCode::Char('1')));
+        match &app.modal {
+            Some(Modal::Question(m)) => assert!(m.checked.is_empty()),
+            _ => panic!("expected question modal"),
+        }
+        arm_question(&mut app);
+        app.handle_key(key(KeyCode::Char(' ')));
+        match &app.modal {
+            Some(Modal::Question(m)) => assert_eq!(m.checked.len(), 1),
+            _ => panic!("expected question modal"),
+        }
     }
 
     fn app_session_for_question() -> ActiveSession {
@@ -10499,6 +10577,7 @@ mod tests {
         );
         assert!(matches!(app.modal, Some(Modal::Question(_))));
         assert_eq!(app.focus, Focus::Chat);
+        arm_question(&mut app);
         app.handle_key(key(KeyCode::Char('2')));
         assert!(app.current_question().is_none());
         assert!(app.modal.is_none());
@@ -10614,6 +10693,7 @@ mod tests {
             Some(1),
             Some(2),
         );
+        arm_question(&mut app);
         // Space toggles option 0 and 2 (reverse toggle order: 2 then 0).
         app.handle_key(key(KeyCode::Char('j')));
         app.handle_key(key(KeyCode::Char('j')));

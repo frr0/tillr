@@ -3530,6 +3530,14 @@ fn draw_question_card(
     questions: &mut crate::question::QuestionState,
 ) -> Option<String> {
     let current = questions.current()?.clone();
+    let now = std::time::Instant::now();
+    questions.note_shown(now);
+    let arm_left = questions.arm_remaining(now);
+    let armed = questions.is_armed(now);
+    if !armed {
+        // Become clickable without needing extra input.
+        ui.ctx().request_repaint_after(arm_left);
+    }
     let submitting = questions.submitting.is_some();
     let multi = current.multi_select;
     let error = questions
@@ -3737,7 +3745,7 @@ fn draw_question_card(
                             );
                             p.galley(text_pos, galley, fg);
                         }
-                        if resp.clicked() && !submitting {
+                        if resp.clicked() && !submitting && armed {
                             if multi {
                                 questions.toggle_option(option);
                             } else {
@@ -3875,6 +3883,7 @@ fn draw_question_card(
             });
 
             if (send_clicked || enter_pressed)
+                && armed
                 && questions.can_send()
                 && let Some(composed) = questions.composed_answer()
             {

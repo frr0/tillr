@@ -1,8 +1,19 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { QuestionCard, type QuestionRequest } from '../src/components/QuestionCard';
+import { QUESTION_ARM_MS, QuestionCard, type QuestionRequest } from '../src/components/QuestionCard';
 
-function setup(extra: Partial<QuestionRequest> = {}) {
+let now = 1_000_000;
+
+beforeEach(() => {
+  now = 1_000_000;
+  vi.spyOn(Date, 'now').mockImplementation(() => now);
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
+function setup(extra: Partial<QuestionRequest> = {}, armed = true) {
   const onResolve = vi.fn().mockResolvedValue(undefined);
   const onNotFound = vi.fn();
   const request = {
@@ -15,10 +26,22 @@ function setup(extra: Partial<QuestionRequest> = {}) {
     ...extra,
   } as QuestionRequest;
   render(<QuestionCard request={request} onResolve={onResolve} onNotFound={onNotFound} />);
+  if (armed) now += QUESTION_ARM_MS;
   return { onResolve };
 }
 
 describe('QuestionCard', () => {
+  it('ignores option taps and Send until the arm delay has elapsed', async () => {
+    const { onResolve } = setup({}, false);
+    fireEvent.click(screen.getByRole('button', { name: 'b' }));
+    fireEvent.change(screen.getByLabelText('Other answer'), { target: { value: 'x' } });
+    fireEvent.submit(screen.getByLabelText('Other answer').closest('form')!);
+    expect(onResolve).not.toHaveBeenCalled();
+    now += QUESTION_ARM_MS;
+    fireEvent.click(screen.getByRole('button', { name: 'b' }));
+    await waitFor(() => expect(onResolve).toHaveBeenCalledWith('q1', { answer: 'b' }));
+  });
+
   it('single-select sends immediately on option click', async () => {
     const { onResolve } = setup();
     fireEvent.click(screen.getByRole('button', { name: 'b' }));

@@ -1,8 +1,22 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { SequencedEvent } from '@tillr/shared';
 import type { TillrClient, StreamHandlers } from '../src/api/client';
 import { ChatScreen } from '../src/screens/ChatScreen';
+
+let dateSpy: { mockRestore: () => void } | null = null;
+
+afterEach(() => {
+  dateSpy?.mockRestore();
+  dateSpy = null;
+});
+
+/** Moves the clock past the question arm delay so taps are accepted. */
+function skipQuestionArmDelay() {
+  dateSpy?.mockRestore();
+  const real = Date.now();
+  dateSpy = vi.spyOn(Date, 'now').mockReturnValue(real + 1000);
+}
 
 function setup(resolveImpl?: (...args: unknown[]) => Promise<unknown>) {
   let handlers: StreamHandlers | null = null;
@@ -124,6 +138,7 @@ describe('approval requests', () => {
   it('shows a question card and answers with an option', async () => {
     const { emit, resolveMcpRequest } = setup();
     emit(1, { type: 'user_question', requestId: 'q1', question: 'Choose an option?', options: ['Alpha', 'Beta'] });
+    skipQuestionArmDelay();
 
     expect(screen.getByTestId('question-card')).toBeInTheDocument();
     expect(screen.getByText('❓ Question from the agent')).toBeInTheDocument();
@@ -135,6 +150,7 @@ describe('approval requests', () => {
   it('sends a free-text answer', async () => {
     const { emit, resolveMcpRequest } = setup();
     emit(1, { type: 'user_question', requestId: 'q1', question: 'Name?' });
+    skipQuestionArmDelay();
 
     expect(screen.getByRole('button', { name: 'Send answer' })).toBeDisabled();
     fireEvent.change(screen.getByPlaceholderText('Other answer…'), { target: { value: ' custom ' } });
@@ -161,6 +177,7 @@ describe('approval requests', () => {
   it('does not post a second answer after a successful one', async () => {
     const { emit, resolveMcpRequest } = setup();
     emit(1, { type: 'user_question', requestId: 'q1', question: 'Name?', options: ['Yes'] });
+    skipQuestionArmDelay();
     const button = screen.getByRole('button', { name: 'Yes' });
     fireEvent.click(button);
     await waitFor(() => expect(resolveMcpRequest).toHaveBeenCalledTimes(1));
@@ -173,6 +190,7 @@ describe('approval requests', () => {
       throw Object.assign(new Error('HTTP 404'), { status: 404 });
     });
     emit(1, { type: 'user_question', requestId: 'q1', question: 'Name?', options: ['Yes'] });
+    skipQuestionArmDelay();
     fireEvent.click(screen.getByRole('button', { name: 'Yes' }));
 
     await waitFor(() => expect(screen.queryByTestId('question-card')).not.toBeInTheDocument());

@@ -6,6 +6,9 @@ export type QuestionRequest = Extract<SequencedEvent['event'], { type: 'user_que
   seq: number;
 };
 
+/** Taps within this window after a question appears are ignored (guards against stray taps). */
+export const QUESTION_ARM_MS = 700;
+
 export function QuestionCard({
   request,
   onResolve,
@@ -20,6 +23,11 @@ export function QuestionCard({
   const [text, setText] = useState('');
   const [selected, setSelected] = useState<string[]>([]);
   const busyRef = useRef(false);
+  const shownRef = useRef<{ id: string; at: number } | null>(null);
+  if (shownRef.current?.id !== request.requestId) {
+    shownRef.current = { id: request.requestId, at: Date.now() };
+  }
+  const isArmed = () => Date.now() - (shownRef.current?.at ?? 0) >= QUESTION_ARM_MS;
   const multi = request.multiSelect === true;
   const title =
     request.questionIndex !== undefined &&
@@ -28,8 +36,10 @@ export function QuestionCard({
       ? `Question from the agent (${request.questionIndex}/${request.questionTotal})`
       : 'Question from the agent';
 
-  const toggle = (option: string) =>
+  const toggle = (option: string) => {
+    if (!isArmed()) return;
     setSelected((prev) => (prev.includes(option) ? prev.filter((o) => o !== option) : [...prev, option]));
+  };
 
   const submit = () => {
     if (!multi) return answer(text);
@@ -41,7 +51,7 @@ export function QuestionCard({
 
   const answer = async (value: string) => {
     const trimmed = value.trim();
-    if (!trimmed || busyRef.current) return;
+    if (!trimmed || busyRef.current || !isArmed()) return;
     busyRef.current = true;
     setBusy(true);
     setError(null);
