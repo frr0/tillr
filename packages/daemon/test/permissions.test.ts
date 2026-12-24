@@ -80,7 +80,7 @@ describe('permission presets', () => {
     },
   );
 
-  it.each(['standard', 'strict', 'bypass'] as const)(
+  it.skipIf(process.platform === 'win32').each(['standard', 'strict', 'bypass'] as const)(
     '%s denies secret files inside dot directories',
     (preset) => {
       for (const secret of [

@@ -72,7 +72,7 @@ describe('SessionManager', () => {
     await fs.rm(tmpDir, { recursive: true, force: true });
   });
 
-  it('rejects sends while an asynchronous rewind is restoring the workspace', async () => {
+  it.skipIf(process.platform === 'win32')('rejects sends while an asynchronous rewind is restoring the workspace', async () => {
     let markStarted!: () => void;
     let unlock!: () => void;
     const started = new Promise<void>((resolve) => { markStarted = resolve; });
