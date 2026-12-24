@@ -1142,7 +1142,6 @@ fn draw_sidebar(app: &mut TillrApp, ui: &mut Ui) {
                             ui,
                             "sidebar_show_older_btn",
                             format!("Show older ({hidden_count} more)"),
-                            false,
                         )
                     {
                         expand_history = true;
@@ -1299,7 +1298,6 @@ fn draw_sidebar(app: &mut TillrApp, ui: &mut Ui) {
                         ui,
                         "sidebar_show_older_btn",
                         format!("Show older ({hidden_count} more)"),
-                        false,
                     )
                 {
                     expand_history = true;
@@ -1313,7 +1311,6 @@ fn draw_sidebar(app: &mut TillrApp, ui: &mut Ui) {
                     ui,
                     "sidebar_automated_older_btn",
                     format!("Show older ({automated_hidden} more)"),
-                    false,
                 )
             {
                 expand_automated = true;
@@ -1365,13 +1362,8 @@ fn sidebar_group_header(ui: &mut egui::Ui, label: &str) -> bool {
 }
 
 /// Full-width pill button used under the sidebar chat lists ("Show older").
-/// Returns true when clicked. `left_aligned` is kept for callers wanting a left-aligned label.
-fn sidebar_more_button(
-    ui: &mut egui::Ui,
-    id_salt: &str,
-    label: String,
-    left_aligned: bool,
-) -> bool {
+/// Returns true when clicked.
+fn sidebar_more_button(ui: &mut egui::Ui, id_salt: &str, label: String) -> bool {
     ui.add_space(4.0);
     let more_id = ui.make_persistent_id(id_salt);
     let more_hovered = ui.rect_contains_pointer(
@@ -1395,13 +1387,9 @@ fn sidebar_more_button(
         .inner_margin(Margin::symmetric(14, 8))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            if left_aligned {
+            ui.vertical_centered(|ui| {
                 ui.label(text);
-            } else {
-                ui.vertical_centered(|ui| {
-                    ui.label(text);
-                });
-            }
+            });
         })
         .response
         .interact(Sense::click());
@@ -9511,8 +9499,7 @@ enum SelectorTone {
     Accent,
 }
 
-const HANDOFF_MIN_PCT: u32 = 10;
-const HANDOFF_MAX_PCT: u32 = 95;
+use crate::state::{HANDOFF_MAX_PCT, HANDOFF_MIN_PCT};
 
 /// Parses the threshold input; `None` unless it is an integer within the allowed range.
 fn parse_handoff_threshold(text: &str) -> Option<u32> {
@@ -9581,7 +9568,6 @@ fn draw_handoff_settings_card(app: &mut TillrApp, ui: &mut Ui) {
                 }
             });
             ui.add_space(8.0);
-            ui.add_space(6.0);
             ui.label(
                 RichText::new("CONTEXT THRESHOLD (%)")
                     .size(10.5)
@@ -9589,11 +9575,12 @@ fn draw_handoff_settings_card(app: &mut TillrApp, ui: &mut Ui) {
                     .color(theme::TEXT_MUTED),
             );
             ui.horizontal(|ui| {
-                ui.add_sized(
+                let edit = ui.add_sized(
                     [64.0, 24.0],
                     egui::TextEdit::singleline(&mut app.handoff_threshold_text)
                         .margin(Margin::symmetric(6, 4)),
                 );
+                let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                 let parsed = parse_handoff_threshold(&app.handoff_threshold_text);
                 let changed = parsed.is_some_and(|v| v as f64 != cfg.threshold_pct.round());
                 let save = ui.add_enabled(
@@ -9601,7 +9588,7 @@ fn draw_handoff_settings_card(app: &mut TillrApp, ui: &mut Ui) {
                     egui::Button::new(RichText::new("Save").size(11.5))
                         .corner_radius(CornerRadius::same(8)),
                 );
-                if save.clicked() {
+                if changed && (save.clicked() || enter) {
                     save_threshold = parsed;
                 }
             });
@@ -11495,27 +11482,23 @@ fn draw_settings_menu_card(ui: &mut Ui, section: SettingsSection) -> bool {
 }
 
 /// Models as plain wrapped text: names separated by " · ", no frames or backgrounds.
-/// The selected model is drawn in the primary text color.
+/// The selected model is drawn in the primary text color; hovering shows the raw id.
 fn draw_model_list(ui: &mut Ui, models: &[ModelOption], selected: Option<&str>) {
-    let mut job = egui::text::LayoutJob::default();
-    job.wrap.max_width = ui.available_width();
-    let font = egui::FontId::proportional(11.5);
-    for (i, m) in models.iter().enumerate() {
-        if i > 0 {
-            job.append(
-                " \u{b7} ",
-                0.0,
-                egui::TextFormat::simple(font.clone(), theme::TEXT_DIM),
-            );
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 0.0;
+        for (i, m) in models.iter().enumerate() {
+            if i > 0 {
+                ui.label(RichText::new(" \u{b7} ").size(11.5).color(theme::TEXT_DIM));
+            }
+            let color = if selected == Some(m.value.as_str()) {
+                theme::TEXT_PRIMARY
+            } else {
+                theme::TEXT_MUTED
+            };
+            ui.label(RichText::new(&m.label).size(11.5).color(color))
+                .on_hover_text(&m.value);
         }
-        let color = if selected == Some(m.value.as_str()) {
-            theme::TEXT_PRIMARY
-        } else {
-            theme::TEXT_MUTED
-        };
-        job.append(&m.label, 0.0, egui::TextFormat::simple(font.clone(), color));
-    }
-    ui.add(egui::Label::new(job));
+    });
 }
 
 fn native_text_field(ui: &mut Ui, label: &str, value: &mut String, hint: &str, enabled: bool) {
@@ -12637,27 +12620,38 @@ fn power_supply_label(b: &crate::protocol::BatteryMetrics) -> String {
     format!("{cap} {status} · {ac}").replace("  ", " ")
 }
 
-const SYS_LABEL_W: f32 = 84.0;
-const SYS_VALUE_W: f32 = 76.0;
-const SYS_BAR_W: f32 = 90.0;
+const SYS_LABEL_W: f32 = 72.0;
+const SYS_VALUE_W: f32 = 48.0;
+const SYS_BAR_W: f32 = 56.0;
+
+/// Left-aligned cell of fixed width inside a wrapped row.
+fn sys_cell(ui: &mut Ui, width: f32, text: RichText) {
+    ui.allocate_ui_with_layout(
+        vec2(width, 18.0),
+        Layout::left_to_right(Align::Center),
+        |ui| {
+            ui.add(egui::Label::new(text).truncate());
+        },
+    );
+}
 
 fn sys_label(ui: &mut Ui, text: &str) {
-    ui.add_sized(
-        [SYS_LABEL_W, 18.0],
-        egui::Label::new(RichText::new(text).size(11.0).color(theme::TEXT_MUTED)),
+    sys_cell(
+        ui,
+        SYS_LABEL_W,
+        RichText::new(text).size(11.0).color(theme::TEXT_MUTED),
     );
 }
 
 fn sys_value(ui: &mut Ui, text: &str) {
-    ui.add_sized(
-        [SYS_VALUE_W, 18.0],
-        egui::Label::new(
-            RichText::new(text)
-                .size(12.0)
-                .monospace()
-                .strong()
-                .color(theme::TEXT_PRIMARY),
-        ),
+    sys_cell(
+        ui,
+        SYS_VALUE_W,
+        RichText::new(text)
+            .size(12.0)
+            .monospace()
+            .strong()
+            .color(theme::TEXT_PRIMARY),
     );
 }
 
@@ -12670,9 +12664,9 @@ fn sys_weak(ui: &mut Ui, text: &str) {
     );
 }
 
-/// Label, bold value, weak detail.
+/// Label, bold value, weak detail (wraps below when the sidebar is narrow).
 fn sys_row(ui: &mut Ui, label: &str, value: &str, detail: &str) {
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         sys_label(ui, label);
         sys_value(ui, value);
         sys_weak(ui, detail);
@@ -12681,7 +12675,7 @@ fn sys_row(ui: &mut Ui, label: &str, value: &str, detail: &str) {
 
 /// CPU / RAM row: label, percentage, thin progress bar, weak detail.
 fn sys_bar_row(ui: &mut Ui, label: &str, pct: Option<f64>, detail: &str) {
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         sys_label(ui, label);
         sys_value(
             ui,
@@ -12721,7 +12715,7 @@ fn draw_system_status_rows(ui: &mut Ui, s: &crate::protocol::SystemMetricsRespon
         &format_eur(s.energy.month_cost_eur),
         &energy_detail_label(s.energy.month_kwh, s.energy.month_seconds),
     );
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         sys_label(ui, "Projection");
         ui.label(
             RichText::new(projection_label(
@@ -12733,8 +12727,7 @@ fn draw_system_status_rows(ui: &mut Ui, s: &crate::protocol::SystemMetricsRespon
             .strong()
             .color(theme::TEXT_PRIMARY),
         );
-        sys_weak(ui, &format!("({} €/kWh ·", s.energy.price_per_kwh));
-        ui.spacing_mut().item_spacing.x = 2.0;
+        sys_weak(ui, &format!("({} €/kWh", s.energy.price_per_kwh));
         let rate = ui.add(
             egui::Label::new(
                 RichText::new("Rate")
@@ -12771,7 +12764,7 @@ fn draw_system_status_rows(ui: &mut Ui, s: &crate::protocol::SystemMetricsRespon
     let t = &s.temperatures;
     let temps = [("CPU", t.cpu_c), ("GPU", t.gpu_c), ("SSD", t.nvme_c)];
     if temps.iter().any(|(_, v)| v.is_some()) || s.fan_rpm.is_some() {
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             sys_label(ui, "Temp");
             let mut first = true;
             for (name, v) in temps {
@@ -12795,7 +12788,7 @@ fn draw_system_status_rows(ui: &mut Ui, s: &crate::protocol::SystemMetricsRespon
             }
         });
     }
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         sys_label(ui, "Power supply");
         ui.label(
             RichText::new(power_supply_label(&s.battery))
@@ -12965,13 +12958,16 @@ fn draw_right_sidebar(app: &mut TillrApp, ui: &mut Ui) {
                                         do_refresh = true;
                                     }
                                     if let Some(ref s) = app.system {
-                                        ui.label(
-                                            RichText::new(host_uptime_label(
-                                                &s.hostname,
-                                                s.uptime_seconds,
-                                            ))
-                                            .size(10.5)
-                                            .color(theme::TEXT_DIM),
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(host_uptime_label(
+                                                    &s.hostname,
+                                                    s.uptime_seconds,
+                                                ))
+                                                .size(10.5)
+                                                .color(theme::TEXT_DIM),
+                                            )
+                                            .truncate(),
                                         );
                                     }
                                 });
@@ -13532,6 +13528,43 @@ fn draw_right_sidebar(app: &mut TillrApp, ui: &mut Ui) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn system_rows_fit_narrow_sidebar() {
+        let s: crate::protocol::SystemMetricsResponse = serde_json::from_value(serde_json::json!({
+            "timestamp": "t", "hostname": "cachyos-Thinkpad", "uptimeSeconds": 21600,
+            "cpu": {"usagePercent": 3.0, "cores": 12, "loadAvg": [1.48, 1.0, 1.0]},
+            "memory": {"usedBytes": 4187593114u64, "totalBytes": 15461882265u64, "usedPercent": 27.0},
+            "temperatures": {"cpuC": 44.0, "gpuC": 42.0, "nvmeC": 29.0},
+            "fanRpm": 3571,
+            "battery": {"present": true, "acOnline": true, "status": "Full", "capacityPercent": 100.0, "powerWatts": null},
+            "power": {"currentWatts": 11.0, "apuWatts": 5.0, "overheadWatts": 6.0, "source": "apu-ppt"},
+            "energy": {"pricePerKwh": 0.25, "todayKey": "d", "todayKwh": 0.11, "todayCostEur": 0.03,
+                "todaySeconds": 28740, "monthKey": "m", "monthKwh": 1.75, "monthCostEur": 0.44,
+                "monthSeconds": 518400, "projectedDayCostEur": 0.07, "projectedMonthCostEur": 1.98}
+        }))
+        .unwrap();
+        let ctx = egui::Context::default();
+        let viewport = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(600.0, 600.0));
+        let mut right = 0.0_f32;
+        let mut limit = 0.0_f32;
+        for _ in 0..3 {
+            let input = egui::RawInput {
+                screen_rect: Some(viewport),
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    ui.allocate_ui(egui::vec2(258.0, 600.0), |ui| {
+                        limit = ui.max_rect().right();
+                        super::draw_system_status_rows(ui, &s);
+                        right = ui.min_rect().right();
+                    });
+                });
+            });
+        }
+        assert!(right <= limit + 0.5, "rows overflow: {right} > {limit}");
+    }
+
     #[test]
     fn system_labels_format_as_designed() {
         use super::*;

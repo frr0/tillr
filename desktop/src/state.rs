@@ -1,4 +1,8 @@
 use crate::client::{DaemonClient, StreamSignal};
+/// Allowed range of the auto-handoff context threshold (percent).
+pub const HANDOFF_MIN_PCT: u32 = 10;
+pub const HANDOFF_MAX_PCT: u32 = 95;
+
 use crate::clipboard::{
     ClipboardContent, copy_to_clipboard, extract_last_code_block, read_clipboard,
     try_load_image_from_text,
@@ -4165,7 +4169,10 @@ impl TillrApp {
 
     fn apply_handoff_config(&mut self, cfg: HandoffConfigInfo) {
         self.handoff_threshold_text =
-            (cfg.threshold_pct.round().clamp(10.0, 95.0) as u32).to_string();
+            (cfg.threshold_pct
+                .round()
+                .clamp(HANDOFF_MIN_PCT as f64, HANDOFF_MAX_PCT as f64) as u32)
+                .to_string();
         self.handoff_config = Some(cfg);
     }
 
