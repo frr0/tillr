@@ -28,7 +28,7 @@ export interface DaemonConfig {
   native?: NativeConfig;
   /** tillr-managed MCP servers; when non-empty for an engine they replace the user's MCP config. */
   mcpServers?: ManagedMcpConfig;
-  /** Session handoff (continue in a fresh session with a note). Defaults to `{ mode: 'ask', thresholdPct: 60 }`. */
+  /** Session handoff (continue in a fresh session with a note). Defaults to `{ mode: 'ask', thresholdPct: 60, thresholdTokens: 150000 }`. */
   handoff?: Partial<HandoffConfig>;
   /**
    * Remote access toggle. `false` makes `serve` bind loopback only (like `--local-only`)
@@ -37,7 +37,7 @@ export interface DaemonConfig {
   remoteAccess?: boolean;
 }
 
-export const DEFAULT_HANDOFF: HandoffConfig = { mode: 'ask', thresholdPct: 60 };
+export const DEFAULT_HANDOFF: HandoffConfig = { mode: 'ask', thresholdPct: 60, thresholdTokens: 150_000 };
 
 export function normalizeHandoffConfig(raw: unknown): HandoffConfig {
   const r = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
@@ -45,7 +45,10 @@ export function normalizeHandoffConfig(raw: unknown): HandoffConfig {
   const pct = typeof r.thresholdPct === 'number' && Number.isFinite(r.thresholdPct)
     ? Math.min(95, Math.max(10, r.thresholdPct))
     : DEFAULT_HANDOFF.thresholdPct;
-  return { mode, thresholdPct: pct };
+  const tokens = typeof r.thresholdTokens === 'number' && Number.isFinite(r.thresholdTokens) && r.thresholdTokens >= 20_000 && r.thresholdTokens <= 2_000_000
+    ? Math.round(r.thresholdTokens)
+    : (DEFAULT_HANDOFF.thresholdTokens as number);
+  return { mode, thresholdPct: pct, thresholdTokens: tokens };
 }
 
 export interface NativeConfig {

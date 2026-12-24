@@ -227,7 +227,7 @@ export type StreamEventPayload =
     }
   | { type: 'rewound'; seq: number; conversationRewound: boolean }
   /** tillr suggests continuing in a fresh session (context getting large, or the agent closed its task). */
-  | { type: 'handoff_suggested'; reason: 'context' | 'agent'; contextPct?: number; note?: string }
+  | { type: 'handoff_suggested'; reason: 'context' | 'agent'; contextPct?: number; contextTokens?: number; note?: string }
   | { type: 'handoff_completed'; newSessionId: string; notePath: string; agent: AgentType; model?: string }
   | { type: 'handoff_failed'; error: string }
   | { type: 'error'; message: string }
@@ -333,6 +333,8 @@ export interface HandoffConfig {
   mode: HandoffMode;
   /** Context usage percentage (10-95) at which a handoff is suggested/started. */
   thresholdPct: number;
+  /** Absolute context tokens (20000-2000000, default 150000) at which a handoff is suggested/started, whichever of pct/tokens is reached first. */
+  thresholdTokens?: number;
 }
 
 export interface HandoffConfigResponse extends HandoffConfig {
