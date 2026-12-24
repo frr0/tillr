@@ -32,6 +32,7 @@ const TILLR_RULES_KEY = 'helmRules';
 // Pre-rename metadata key; still read so rules applied by older versions get cleaned up.
 const LEGACY_HELM_RULES_KEY = 'shellguiHelmRules';
 const SKILL_RULE: OpencodeRule = { action: 'skill', resource: '*', effect: 'deny' };
+const QUESTION_RULE: OpencodeRule = { action: 'question', resource: '*', effect: 'deny' };
 
 /** opencode prefixes the tools of a server with its name, every unusual character becoming "_". */
 export function mcpNamespace(serverName: string): string {
@@ -44,9 +45,14 @@ function isSkillRule(r: OpencodeRule): boolean {
   return r.action === SKILL_RULE.action && r.resource === '*' && r.effect === 'deny';
 }
 
+function isQuestionRule(r: OpencodeRule): boolean {
+  return r.action === QUESTION_RULE.action && r.resource === '*' && r.effect === 'deny';
+}
+
 export function buildOpencodeRules(input: OpencodeRuleInput): OpencodeRule[] {
   const rules: OpencodeRule[] = [];
   if (input.disableSkills) rules.push({ ...SKILL_RULE });
+  if (input.tillrEnabled) rules.push({ ...QUESTION_RULE });
   if (input.enabledMcps === undefined) return rules;
 
   const enabledNames = new Set(input.enabledMcps);
@@ -171,6 +177,7 @@ export function stripOwnedRules(
   return existing.filter(
     (r) =>
       !isSkillRule(r) &&
+      !isQuestionRule(r) &&
       !(r.resource === '*' && owned.has(r.action)) &&
       !ownedPolicy.has(`${r.action}\0${r.resource}\0${r.effect}`),
   );
@@ -306,7 +313,12 @@ export const wantsRestrictions = (i: {
   disableSkills?: boolean;
   enabledMcps?: string[];
   permissionPolicy?: PermissionPolicy;
-}): boolean => Boolean(i.disableSkills) || i.enabledMcps !== undefined || i.permissionPolicy !== undefined;
+  tillrEnabled?: boolean;
+}): boolean =>
+  Boolean(i.disableSkills) ||
+  i.enabledMcps !== undefined ||
+  i.permissionPolicy !== undefined ||
+  Boolean(i.tillrEnabled);
 
 /**
  * Applies the rules before a turn. For a new chat with restrictions it creates the session (and

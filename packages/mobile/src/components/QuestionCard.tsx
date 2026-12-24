@@ -21,6 +21,10 @@ export function QuestionCard({
   const [selected, setSelected] = useState<string[]>([]);
   const busyRef = useRef(false);
   const multi = request.multiSelect === true;
+  const title =
+    request.questionIndex && request.questionTotal && request.questionTotal > 1
+      ? `Question from the agent (${request.questionIndex}/${request.questionTotal})`
+      : 'Question from the agent';
 
   const toggle = (option: string) =>
     setSelected((prev) => (prev.includes(option) ? prev.filter((o) => o !== option) : [...prev, option]));
@@ -58,10 +62,10 @@ export function QuestionCard({
   return (
     <section
       data-testid="question-card"
-      aria-label="Question from the agent"
+      aria-label={title}
       className="mx-3 mb-2 rounded-2xl border border-white/[0.06] bg-[#222226] px-3.5 py-3"
     >
-      <h2 className="text-sm font-medium text-[#f4f4f5]">❓ Question from the agent</h2>
+      <h2 className="text-sm font-medium text-[#f4f4f5]">❓ {title}</h2>
       <p className="mt-1 whitespace-pre-wrap text-sm text-[#f4f4f5]">{request.question}</p>
       {error && (
         <p role="alert" className="mt-2 text-xs text-red-300">

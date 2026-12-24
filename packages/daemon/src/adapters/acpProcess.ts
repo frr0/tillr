@@ -6,6 +6,7 @@ import { toAcpMcpEntry } from '../managedMcp.js';
 import { evaluate } from '../permissions/engine.js';
 import { SessionGrants } from '../permissions/grants.js';
 import { normalizeAcpCall } from '../permissions/normalizeAcp.js';
+import { AGY_PRE_TOOL_DENY_PREFIX, TILLR_ANSWERED_PREFIX } from '../tillrMcp/questions.js';
 
 interface RpcMessage {
   id?: number | string;
@@ -165,7 +166,14 @@ export function spawnAcpProcess(
   let child: ChildProcess;
   let home = opts.cwd;
   try {
-    const env = getEnv();
+    const baseEnv = getEnv();
+    const env = opts.tillrMcp?.hookUrl
+      ? {
+          ...baseEnv,
+          TILLR_HOOK_URL: opts.tillrMcp.hookUrl,
+          TILLR_HOOK_TOKEN: opts.tillrMcp.token,
+        }
+      : baseEnv;
     home = env.HOME ?? process.env.HOME ?? opts.cwd;
     child = spawnChild(binary, args, { cwd: opts.cwd, stdio: ['pipe', 'pipe', 'pipe'], env });
   } catch (error) {
@@ -221,8 +229,15 @@ export function spawnAcpProcess(
     if (!['completed', 'failed', 'error', 'cancelled'].includes(status) || emittedToolResults.has(id)) return;
     emittedToolResults.add(id);
     const isError = status === 'failed' || status === 'error' || status === 'cancelled';
-    const output = update.rawOutput ?? update.output ?? update.result ?? update.content ?? '';
-    emit({ type: 'tool_result', id, output: stringifyOutput(output), ...(isError ? { isError: true } : {}) });
+    const rawText = stringifyOutput(update.rawOutput ?? update.output ?? update.result ?? update.content ?? '');
+    if ((name === 'ask_question' || name === 'ask_user_question') && isError && rawText.includes(TILLR_ANSWERED_PREFIX)) {
+      const cleaned = rawText.startsWith(AGY_PRE_TOOL_DENY_PREFIX)
+        ? rawText.slice(AGY_PRE_TOOL_DENY_PREFIX.length)
+        : rawText;
+      emit({ type: 'tool_result', id, output: cleaned });
+      return;
+    }
+    emit({ type: 'tool_result', id, output: rawText, ...(isError ? { isError: true } : {}) });
   };
 
   const handleMessage = (message: RpcMessage) => {

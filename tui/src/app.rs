@@ -12,7 +12,7 @@ use crate::settings::{self, InputKind, InputModal, InputOutcome, InputSubmit, Se
 use chrono::Utc;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::layout::{Position, Rect};
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap, VecDeque};
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
@@ -305,17 +305,44 @@ pub struct PendingQuestion {
     pub request_id: String,
     pub question: String,
     pub options: Vec<String>,
+    pub multi_select: bool,
+    pub question_index: Option<u32>,
+    pub question_total: Option<u32>,
     /// Free-text answer typed so far; survives hiding the overlay.
     pub draft: Option<String>,
 }
 
-/// View state of the question overlay; the question itself lives in `App::pending_question`.
+/// View state of the question overlay; the queue itself lives in `App::pending_questions`.
 #[derive(Debug, Clone, Default)]
 pub struct QuestionModal {
     /// Selected row; `options.len()` is the free-answer row.
     pub selected: usize,
+    /// Toggled option indices when `multi_select` is true.
+    pub checked: BTreeSet<usize>,
     /// `Some` while typing a free-text answer.
     pub typing: Option<String>,
+}
+
+impl QuestionModal {
+    /// Builds the answer string for submission, matching Desktop's ordering rules.
+    pub fn composed_answer(&self, q: &PendingQuestion, typing_buf: Option<&str>) -> Option<String> {
+        let other = typing_buf
+            .or(q.draft.as_deref())
+            .map(str::trim)
+            .unwrap_or("");
+        if !q.multi_select {
+            return (!other.is_empty()).then(|| other.to_string());
+        }
+        let mut parts: Vec<&str> = self
+            .checked
+            .iter()
+            .filter_map(|&idx| q.options.get(idx).map(String::as_str))
+            .collect();
+        if !other.is_empty() {
+            parts.push(other);
+        }
+        (!parts.is_empty()).then(|| parts.join(", "))
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -491,8 +518,8 @@ pub struct App {
     pub projects: Vec<ProjectInfo>,
     pub conversations: Vec<ConversationSummary>,
 
-    /// Unanswered agent question of the active session (hidden with Esc, reopen with Q).
-    pub pending_question: Option<PendingQuestion>,
+    /// FIFO queue of unanswered agent questions (hidden with Esc, reopen with Q).
+    pub pending_questions: VecDeque<PendingQuestion>,
 
     pub active_session: Option<ActiveSession>,
     models_cache: HashMap<AgentType, Vec<ModelOption>>,
@@ -604,7 +631,7 @@ impl App {
             status_banner: "Connecting to tillr-daemon...".to_string(),
             projects: Vec::new(),
             conversations: Vec::new(),
-            pending_question: None,
+            pending_questions: VecDeque::new(),
             active_session: None,
             open_req_id: 0,
             messages: Vec::new(),
@@ -1176,10 +1203,15 @@ impl App {
         self.status_banner = format!("Subscription: {}", agent.label());
     }
 
+    /// The active (front) unanswered agent question, if any.
+    pub fn current_question(&self) -> Option<&PendingQuestion> {
+        self.pending_questions.front()
+    }
+
     /// Quick replies are only valid while the agent is idle and no structured
     /// `user_question` is waiting for an answer.
     pub fn quick_replies_available(&self) -> bool {
-        self.pending_question.is_none()
+        self.pending_questions.is_empty()
             && self
                 .active_session
                 .as_ref()
@@ -1572,66 +1604,93 @@ impl App {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn on_user_question(
         &mut self,
         session_id: &str,
         request_id: String,
         question: String,
         options: Vec<String>,
+        multi_select: bool,
+        question_index: Option<u32>,
+        question_total: Option<u32>,
     ) {
-        self.pending_question = Some(PendingQuestion {
+        if self
+            .pending_questions
+            .iter()
+            .any(|q| q.request_id == request_id)
+        {
+            return;
+        }
+        let was_empty = self.pending_questions.is_empty();
+        self.pending_questions.push_back(PendingQuestion {
             session_id: session_id.to_string(),
             request_id,
             question,
             options,
+            multi_select,
+            question_index,
+            question_total,
             draft: None,
         });
         if self.modal.is_none() {
             // Keys must reach the overlay, not the composer.
             self.composer_mode = ComposerMode::Normal;
             self.open_question_modal();
-        } else {
+        } else if was_empty {
             self.status_banner = "Agent question pending (Esc, then Q to answer)".to_string();
         }
     }
 
     fn on_question_resolved(&mut self, request_id: &str) {
-        if self
-            .pending_question
-            .as_ref()
-            .is_some_and(|q| q.request_id == request_id)
-        {
-            self.pending_question = None;
-            if matches!(self.modal, Some(Modal::Question(_))) {
-                self.modal = None;
+        let was_front = self
+            .pending_questions
+            .front()
+            .is_some_and(|q| q.request_id == request_id);
+        let before = self.pending_questions.len();
+        self.pending_questions.retain(|q| q.request_id != request_id);
+        if self.pending_questions.len() == before {
+            return;
+        }
+        if was_front && matches!(self.modal, Some(Modal::Question(_))) {
+            self.modal = None;
+            if self.current_question().is_some() {
+                self.open_question_modal();
             }
         }
     }
 
-    /// Drops a pending question that does not belong to the active session.
+    /// Drops pending questions that do not belong to the active session.
     fn sync_question(&mut self) {
-        let keep = self
-            .pending_question
-            .as_ref()
-            .zip(self.active_session.as_ref())
-            .is_some_and(|(q, s)| q.session_id == s.session_id);
-        if !keep {
+        let Some(active_id) = self.active_session.as_ref().map(|s| s.session_id.as_str()) else {
             self.clear_question();
+            return;
+        };
+        let front_dropped = self
+            .pending_questions
+            .front()
+            .is_some_and(|q| q.session_id != active_id);
+        self.pending_questions.retain(|q| q.session_id == active_id);
+        if front_dropped && matches!(self.modal, Some(Modal::Question(_))) {
+            self.modal = None;
+            if self.current_question().is_some() {
+                self.open_question_modal();
+            }
         }
     }
 
     fn clear_question(&mut self) {
-        self.pending_question = None;
+        self.pending_questions.clear();
         if matches!(self.modal, Some(Modal::Question(_))) {
             self.modal = None;
         }
     }
 
-    /// Shows the question overlay for the active session's pending question, if any.
+    /// Shows the question overlay for the active session's front pending question, if any.
     pub fn open_question_modal(&mut self) {
         let matches_active = self
-            .pending_question
-            .as_ref()
+            .pending_questions
+            .front()
             .zip(self.active_session.as_ref())
             .is_some_and(|(q, s)| q.session_id == s.session_id);
         if matches_active {
@@ -1639,11 +1698,17 @@ impl App {
         }
     }
 
-    /// Sends `answer` for the pending question and dismisses it optimistically.
+    /// Sends `answer` for the front pending question and advances to the next queued one.
     fn answer_question(&mut self, answer: String) {
-        let Some(question) = self.pending_question.take() else {
+        let Some(question) = self.pending_questions.pop_front() else {
             return;
         };
+        if matches!(self.modal, Some(Modal::Question(_))) {
+            self.modal = None;
+        }
+        if self.current_question().is_some() {
+            self.open_question_modal();
+        }
         self.status_banner = "Sending answer...".to_string();
         let client = self.client.clone();
         let tx = self.action_tx.clone();
@@ -1657,33 +1722,37 @@ impl App {
     }
 
     fn handle_question_key(&mut self, mut m: QuestionModal, key: KeyEvent) {
-        let Some(q) = self.pending_question.clone() else {
+        let Some(q) = self.current_question().cloned() else {
             return;
         };
         let n = q.options.len();
-        if let Some(buf) = m.typing.as_mut() {
+        if m.typing.is_some() {
             match key.code {
                 KeyCode::Esc => {
-                    if let Some(p) = self.pending_question.as_mut() {
-                        p.draft = Some(buf.clone());
+                    if let Some(p) = self.pending_questions.front_mut() {
+                        p.draft = m.typing.clone();
                     }
                     m.typing = None;
                 }
                 KeyCode::Enter => {
-                    let answer = buf.trim().to_string();
-                    if !answer.is_empty() {
+                    let answer = m.composed_answer(&q, m.typing.as_deref());
+                    if let Some(answer) = answer {
                         self.answer_question(answer);
                         return;
                     }
                 }
                 KeyCode::Backspace => {
-                    buf.pop();
+                    if let Some(buf) = m.typing.as_mut() {
+                        buf.pop();
+                    }
                 }
                 KeyCode::Char(c)
                     if !key.modifiers.contains(KeyModifiers::CONTROL)
                         && !key.modifiers.contains(KeyModifiers::ALT) =>
                 {
-                    buf.push(c);
+                    if let Some(buf) = m.typing.as_mut() {
+                        buf.push(c);
+                    }
                 }
                 _ => {}
             }
@@ -1698,17 +1767,39 @@ impl App {
             KeyCode::Down | KeyCode::Char('j') => m.selected = (m.selected + 1).min(n),
             KeyCode::Up | KeyCode::Char('k') => m.selected = m.selected.saturating_sub(1),
             KeyCode::Tab => m.typing = Some(q.draft.clone().unwrap_or_default()),
-            KeyCode::Enter => {
-                if let Some(opt) = q.options.get(m.selected) {
-                    self.answer_question(opt.clone());
-                    return;
+            KeyCode::Char(' ') if q.multi_select => {
+                if m.selected < n && !m.checked.remove(&m.selected) {
+                    m.checked.insert(m.selected);
                 }
-                m.typing = Some(q.draft.clone().unwrap_or_default());
+            }
+            KeyCode::Enter => {
+                if q.multi_select {
+                    if m.selected == n {
+                        m.typing = Some(q.draft.clone().unwrap_or_default());
+                    } else if let Some(answer) = m.composed_answer(&q, None) {
+                        self.answer_question(answer);
+                        return;
+                    }
+                } else {
+                    if let Some(opt) = q.options.get(m.selected) {
+                        self.answer_question(opt.clone());
+                        return;
+                    }
+                    m.typing = Some(q.draft.clone().unwrap_or_default());
+                }
             }
             KeyCode::Char(d) if ('1'..='9').contains(&d) => {
-                if let Some(opt) = q.options.get((d as u8 - b'1') as usize) {
-                    self.answer_question(opt.clone());
-                    return;
+                let idx = (d as u8 - b'1') as usize;
+                if let Some(opt) = q.options.get(idx) {
+                    if q.multi_select {
+                        m.selected = idx;
+                        if !m.checked.remove(&idx) {
+                            m.checked.insert(idx);
+                        }
+                    } else {
+                        self.answer_question(opt.clone());
+                        return;
+                    }
                 }
             }
             _ => {}
@@ -3079,7 +3170,7 @@ impl App {
         self.options_in_flight = false;
         self.models_cache.clear();
         self.extensions_cache = None;
-        self.pending_question = None;
+        self.pending_questions.clear();
         self.unread_notifications.clear();
         self.daemon_online = false;
         self.daemon_version = None;
@@ -3658,9 +3749,17 @@ impl App {
                         .active_session
                         .as_ref()
                         .is_some_and(|s| s.session_id == question.session_id);
-                    if self.pending_question.is_none() && still_active {
-                        self.pending_question = Some(question);
-                        self.open_question_modal();
+                    if still_active
+                        && !self
+                            .pending_questions
+                            .iter()
+                            .any(|q| q.request_id == question.request_id)
+                    {
+                        let had_question_modal = matches!(self.modal, Some(Modal::Question(_)));
+                        self.pending_questions.push_front(question);
+                        if self.modal.is_none() || had_question_modal {
+                            self.open_question_modal();
+                        }
                     }
                 }
             },
@@ -4085,11 +4184,17 @@ impl App {
                         request_id,
                         question,
                         options,
+                        multi_select,
+                        question_index,
+                        question_total,
                     } => self.on_user_question(
                         &session_id,
                         request_id.clone(),
                         question.clone(),
                         options.clone().unwrap_or_default(),
+                        *multi_select,
+                        *question_index,
+                        *question_total,
                     ),
                     StreamEventPayload::McpRequestResolved { request_id, .. } => {
                         self.on_question_resolved(request_id);
@@ -4324,7 +4429,7 @@ impl App {
         }
 
         // Outside composer INSERT mode `Q` reopens a hidden agent question.
-        if !in_insert && key.code == KeyCode::Char('Q') && self.pending_question.is_some() {
+        if !in_insert && key.code == KeyCode::Char('Q') && self.current_question().is_some() {
             self.open_question_modal();
             return;
         }
@@ -4434,7 +4539,7 @@ impl App {
                 self.modal = Some(Modal::SystemDetail);
             }
             (KeyCode::Char(d), KeyModifiers::NONE) if ('1'..='9').contains(&d) => {
-                if self.pending_question.is_some() {
+                if self.current_question().is_some() {
                     // A structured question owns the digit keys; never fall through.
                     if self.modal.is_none() {
                         self.open_question_modal();
@@ -9622,6 +9727,9 @@ mod tests {
             request_id: "r1".into(),
             question: "Pick?".into(),
             options: opts.iter().map(|s| s.to_string()).collect(),
+            multi_select: false,
+            question_index: None,
+            question_total: None,
             draft: None,
         }
     }
@@ -9636,6 +9744,9 @@ mod tests {
             "r1".into(),
             "Pick?".into(),
             opts.iter().map(|s| s.to_string()).collect(),
+            false,
+            None,
+            None,
         );
         app
     }
@@ -9650,11 +9761,11 @@ mod tests {
     fn question_opens_overlay_and_resolved_dismisses_it() {
         let mut app = app_with_question(&["a", "b"]);
         assert!(matches!(app.modal, Some(Modal::Question(_))));
-        assert_eq!(app.pending_question, Some(pq(&["a", "b"])));
+        assert_eq!(app.current_question(), Some(&pq(&["a", "b"])));
         app.on_question_resolved("other");
-        assert!(app.pending_question.is_some());
+        assert!(app.current_question().is_some());
         app.on_question_resolved("r1");
-        assert!(app.pending_question.is_none());
+        assert!(app.current_question().is_none());
         assert!(app.modal.is_none());
     }
 
@@ -9663,7 +9774,7 @@ mod tests {
         let mut app = app_with_question(&["a"]);
         app.handle_key(key(KeyCode::Esc));
         assert!(app.modal.is_none());
-        assert!(app.pending_question.is_some());
+        assert!(app.current_question().is_some());
         app.focus = Focus::Chat;
         app.handle_key(KeyEvent::new(KeyCode::Char('Q'), KeyModifiers::SHIFT));
         assert!(matches!(app.modal, Some(Modal::Question(_))));
@@ -9673,7 +9784,7 @@ mod tests {
     async fn question_number_and_enter_send_answer() {
         let mut app = app_with_question(&["a", "b"]);
         app.handle_key(key(KeyCode::Char('2')));
-        assert!(app.pending_question.is_none());
+        assert!(app.current_question().is_none());
         assert!(app.modal.is_none());
 
         let mut app = app_with_question(&["a", "b"]);
@@ -9683,7 +9794,7 @@ mod tests {
             _ => panic!("overlay closed"),
         }
         app.handle_key(key(KeyCode::Enter));
-        assert!(app.pending_question.is_none());
+        assert!(app.current_question().is_none());
     }
 
     #[tokio::test]
@@ -9697,7 +9808,7 @@ mod tests {
             _ => panic!(),
         }
         app.handle_key(key(KeyCode::Enter));
-        assert!(app.pending_question.is_none());
+        assert!(app.current_question().is_none());
 
         let mut app = app_with_question(&[]);
         app.handle_key(key(KeyCode::Enter));
@@ -9713,11 +9824,19 @@ mod tests {
         app.active_session.as_mut().unwrap().session_id = "s1".into();
         app.focus = Focus::Composer;
         app.composer_mode = ComposerMode::Insert;
-        app.on_user_question("s1", "r1".into(), "?".into(), vec!["a".into(), "b".into()]);
+        app.on_user_question(
+            "s1",
+            "r1".into(),
+            "?".into(),
+            vec!["a".into(), "b".into()],
+            false,
+            None,
+            None,
+        );
         assert!(matches!(app.modal, Some(Modal::Question(_))));
         assert_eq!(app.composer_mode, ComposerMode::Normal);
         app.handle_key(key(KeyCode::Char('2')));
-        assert!(app.pending_question.is_none());
+        assert!(app.current_question().is_none());
         assert!(app.modal.is_none());
     }
 
@@ -9727,9 +9846,9 @@ mod tests {
         app.start_default_draft();
         app.active_session.as_mut().unwrap().session_id = "s1".into();
         app.modal = Some(Modal::Help);
-        app.on_user_question("s1", "r1".into(), "?".into(), vec!["a".into()]);
+        app.on_user_question("s1", "r1".into(), "?".into(), vec!["a".into()], false, None, None);
         assert!(matches!(app.modal, Some(Modal::Help)));
-        assert!(app.pending_question.is_some());
+        assert!(app.current_question().is_some());
         assert!(app.status_banner.contains("Q"));
     }
 
@@ -9738,12 +9857,91 @@ mod tests {
         let mut app = app_with_question(&["a"]);
         app.active_session.as_mut().unwrap().session_id = "other".into();
         app.handle_key(key(KeyCode::Char('x')));
-        assert!(app.pending_question.is_none());
+        assert!(app.current_question().is_none());
         assert!(app.modal.is_none());
 
         let mut app = app_with_question(&["a"]);
         app.clear_question();
-        assert!(app.pending_question.is_none() && app.modal.is_none());
+        assert!(app.current_question().is_none() && app.modal.is_none());
+    }
+
+    #[test]
+    fn question_queue_fifo_dedup_and_out_of_order_resolve() {
+        let mut app = mk_app();
+        app.start_default_draft();
+        app.active_session.as_mut().unwrap().session_id = "s1".into();
+        app.on_user_question("s1", "r1".into(), "Q1".into(), vec!["a".into()], false, Some(1), Some(3));
+        app.on_user_question("s1", "r1".into(), "Q1-dup".into(), vec!["x".into()], false, Some(1), Some(3));
+        app.on_user_question("s1", "r2".into(), "Q2".into(), vec!["b".into()], false, Some(2), Some(3));
+        app.on_user_question("s1", "r3".into(), "Q3".into(), vec!["c".into()], false, Some(3), Some(3));
+        assert_eq!(app.pending_questions.len(), 3);
+        assert_eq!(app.current_question().unwrap().request_id, "r1");
+        assert_eq!(app.current_question().unwrap().question, "Q1");
+
+        // Resolve middle question out of order: active front question stays open.
+        app.on_question_resolved("r2");
+        assert_eq!(app.pending_questions.len(), 2);
+        assert_eq!(app.current_question().unwrap().request_id, "r1");
+        assert!(matches!(app.modal, Some(Modal::Question(_))));
+
+        // Resolve front question: modal switches to r3.
+        app.on_question_resolved("r1");
+        assert_eq!(app.pending_questions.len(), 1);
+        assert_eq!(app.current_question().unwrap().request_id, "r3");
+        assert!(matches!(app.modal, Some(Modal::Question(_))));
+
+        // Resolve last question: queue empty and modal closed.
+        app.on_question_resolved("r3");
+        assert!(app.pending_questions.is_empty());
+        assert!(app.modal.is_none());
+    }
+
+    #[tokio::test]
+    async fn question_multi_select_toggle_compose_and_space_in_free_text() {
+        let mut app = mk_app();
+        app.start_default_draft();
+        app.active_session.as_mut().unwrap().session_id = "s1".into();
+        app.on_user_question(
+            "s1",
+            "r1".into(),
+            "Pick many".into(),
+            vec!["Alpha".into(), "Beta".into(), "Gamma".into()],
+            true,
+            Some(1),
+            Some(2),
+        );
+        // Space toggles option 0 and 2 (reverse toggle order: 2 then 0).
+        app.handle_key(key(KeyCode::Char('j')));
+        app.handle_key(key(KeyCode::Char('j')));
+        app.handle_key(key(KeyCode::Char(' ')));
+        app.handle_key(key(KeyCode::Char('k')));
+        app.handle_key(key(KeyCode::Char('k')));
+        app.handle_key(key(KeyCode::Char(' ')));
+        match &app.modal {
+            Some(Modal::Question(m)) => {
+                let q = app.current_question().unwrap();
+                assert_eq!(m.composed_answer(q, None).as_deref(), Some("Alpha, Gamma"));
+            }
+            _ => panic!("expected question modal"),
+        }
+        // Typing spaces in free text inserts literal spaces instead of toggling.
+        app.handle_key(key(KeyCode::Tab));
+        app.handle_key(key(KeyCode::Char('a')));
+        app.handle_key(key(KeyCode::Char(' ')));
+        app.handle_key(key(KeyCode::Char('b')));
+        match &app.modal {
+            Some(Modal::Question(m)) => {
+                assert_eq!(m.typing.as_deref(), Some("a b"));
+                let q = app.current_question().unwrap();
+                assert_eq!(
+                    m.composed_answer(q, m.typing.as_deref()).as_deref(),
+                    Some("Alpha, Gamma, a b")
+                );
+            }
+            _ => panic!("expected question modal"),
+        }
+        app.handle_key(key(KeyCode::Enter));
+        assert!(app.current_question().is_none());
     }
 
     #[test]
@@ -9802,7 +10000,7 @@ mod tests {
     #[test]
     fn quick_replies_hidden_while_user_question_pending() {
         let mut app = app_with_quick_replies();
-        app.on_user_question("s1", "r1".into(), "?".into(), vec!["a".into()]);
+        app.on_user_question("s1", "r1".into(), "?".into(), vec!["a".into()], false, None, None);
         assert!(app.latest_question_options().is_none());
         app.modal = None;
         let before = app.messages.len();

@@ -5,7 +5,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AgyAdapter } from '../src/adapters/agyAdapter.js';
 import { ClaudeAdapter } from '../src/adapters/claudeAdapter.js';
 import {
+  AGY_HOOK_KEY,
   buildClaudeSessionSettings,
+  ensureAgyHooks,
   listAgyMcpsSync,
   listClaudeMcpsSync,
   toggleExtension,
@@ -188,5 +190,55 @@ describe('extensions service', () => {
     });
     expect(claudeSafeArgs).toContain('--safe-mode');
     expect(claudeSafeArgs).not.toContain('--disable-slash-commands');
+  });
+});
+
+describe('ensureAgyHooks', () => {
+  it('creates hooks.json, preserves other keys, is idempotent, and refuses malformed JSON', () => {
+    const home = makeTempHome();
+    const hooksPath = path.join(home, '.gemini', 'config', 'hooks.json');
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      expect(ensureAgyHooks({ homeDir: home, nodePath: '/usr/bin/node', scriptPath: '/opt/agyHook.js' })).toBe(true);
+      const created = JSON.parse(fs.readFileSync(hooksPath, 'utf8'));
+      expect(created).toEqual({
+        [AGY_HOOK_KEY]: {
+          PreToolUse: [
+            {
+              matcher: 'ask_question|ask_user_question',
+              hooks: [
+                {
+                  type: 'command',
+                  command: '"/usr/bin/node" "/opt/agyHook.js"',
+                  timeout: 3600,
+                },
+              ],
+            },
+          ],
+        },
+      });
+      // Idempotent second call skips write.
+      expect(ensureAgyHooks({ homeDir: home, nodePath: '/usr/bin/node', scriptPath: '/opt/agyHook.js' })).toBe(false);
+
+      // Preserves unrelated top-level keys.
+      fs.writeFileSync(hooksPath, JSON.stringify({ other: { enabled: true } }));
+      expect(ensureAgyHooks({ homeDir: home, nodePath: '/usr/bin/node', scriptPath: '/opt/agyHook.js' })).toBe(true);
+      const merged = JSON.parse(fs.readFileSync(hooksPath, 'utf8'));
+      expect(merged.other).toEqual({ enabled: true });
+      expect(merged[AGY_HOOK_KEY]).toBeDefined();
+
+      // Refuses to overwrite malformed JSON.
+      fs.writeFileSync(hooksPath, '{not valid json');
+      expect(ensureAgyHooks({ homeDir: home, nodePath: '/usr/bin/node', scriptPath: '/opt/agyHook.js' })).toBe(false);
+      expect(fs.readFileSync(hooksPath, 'utf8')).toBe('{not valid json');
+      expect(warn).toHaveBeenCalled();
+
+      // Refuses to overwrite non-object JSON.
+      fs.writeFileSync(hooksPath, '[]');
+      expect(ensureAgyHooks({ homeDir: home, nodePath: '/usr/bin/node', scriptPath: '/opt/agyHook.js' })).toBe(false);
+      expect(fs.readFileSync(hooksPath, 'utf8')).toBe('[]');
+    } finally {
+      warn.mockRestore();
+    }
   });
 });

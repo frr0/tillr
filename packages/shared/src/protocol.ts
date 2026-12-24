@@ -255,7 +255,15 @@ export type StreamEventPayload =
       preview?: string;
     }
   /** The agent asked the user a question via the `helm` MCP server. */
-  | { type: 'user_question'; requestId: string; question: string; options?: string[]; multiSelect?: boolean }
+  | {
+      type: 'user_question';
+      requestId: string;
+      question: string;
+      options?: string[];
+      multiSelect?: boolean;
+      questionIndex?: number;
+      questionTotal?: number;
+    }
   /** An approval/question request ended. `answer` is set for 'answered', `reason` optionally for others. */
   | {
       type: 'mcp_request_resolved';

@@ -449,6 +449,10 @@ pub enum StreamEventPayload {
         options: Option<Vec<String>>,
         #[serde(default)]
         multi_select: bool,
+        #[serde(default)]
+        question_index: Option<u32>,
+        #[serde(default)]
+        question_total: Option<u32>,
     },
     /// A pending request was closed (answered anywhere, timed out or cancelled).
     #[serde(rename = "mcp_request_resolved", rename_all = "camelCase")]
@@ -1230,27 +1234,35 @@ mod tests {
                 question,
                 options,
                 multi_select,
+                question_index,
+                question_total,
             } => {
                 assert_eq!(request_id, "q1");
                 assert_eq!(question, "Which?");
                 assert_eq!(options, Some(vec!["A".to_string(), "B".to_string()]));
                 assert!(!multi_select);
+                assert_eq!(question_index, None);
+                assert_eq!(question_total, None);
             }
             other => panic!("unexpected {other:?}"),
         }
 
         let multi: SequencedEvent = serde_json::from_str(
-            r#"{"seq":10,"timestamp":"t","event":{"type":"user_question","requestId":"q2","question":"Pick many","options":["X","Y"],"multiSelect":true}}"#,
+            r#"{"seq":10,"timestamp":"t","event":{"type":"user_question","requestId":"q2","question":"Pick many","options":["X","Y"],"multiSelect":true,"questionIndex":2,"questionTotal":3}}"#,
         )
         .unwrap();
         match multi.event {
             StreamEventPayload::UserQuestion {
                 request_id,
                 multi_select,
+                question_index,
+                question_total,
                 ..
             } => {
                 assert_eq!(request_id, "q2");
                 assert!(multi_select);
+                assert_eq!(question_index, Some(2));
+                assert_eq!(question_total, Some(3));
             }
             other => panic!("unexpected {other:?}"),
         }

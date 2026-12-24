@@ -419,7 +419,14 @@ describe('opencode permission rules', () => {
     ]);
     expect(buildOpencodeRules({ enabledMcps: ['a', 'ghost'], serverNames: ['a', 'b'] })).toEqual([rule('b_*')]);
     expect(buildOpencodeRules({ enabledMcps: [], serverNames: ['tillr'] })).toEqual([rule('tillr_*')]);
-    expect(buildOpencodeRules({ enabledMcps: [], serverNames: ['tillr', 'tillr_x'], tillrEnabled: true })).toEqual([rule('tillr_x_*')]);
+    expect(buildOpencodeRules({ enabledMcps: [], serverNames: ['tillr', 'tillr_x'], tillrEnabled: true })).toEqual([
+      rule('question'),
+      rule('tillr_x_*'),
+    ]);
+    expect(buildOpencodeRules({ enabledMcps: undefined, serverNames: [], tillrEnabled: true })).toEqual([
+      rule('question'),
+    ]);
+    expect(wantsRestrictions({ tillrEnabled: true })).toBe(true);
   });
 
   it('normalises server names', () => {
@@ -446,7 +453,7 @@ describe('opencode permission rules', () => {
   it('strips only the rules it owns', () => {
     const foreign = { action: 'bash', resource: 'rm *', effect: 'deny' as const };
     const other = rule('other_*');
-    expect(stripOwnedRules([rule('skill'), foreign, rule('a_*'), rule('a_*', 'allow'), other], ['a'])).toEqual([
+    expect(stripOwnedRules([rule('skill'), rule('question'), foreign, rule('a_*'), rule('a_*', 'allow'), other], ['a'])).toEqual([
       foreign, other,
     ]);
     expect(stripOwnedRules([rule('helm_*'), rule('helm_x_*')], ['helm_x'])).toEqual([rule('helm_*')]);
@@ -610,6 +617,7 @@ describe('OpencodeAdapter session restrictions', () => {
       return call?.config === undefined && call?.token === undefined;
     })).toBe(true);
     expect(calls().find((call) => call.method === 'POST').body.permissions).toEqual([
+      { action: 'question', resource: '*', effect: 'deny' },
       { action: 'foo_*', resource: '*', effect: 'deny' },
     ]);
   });

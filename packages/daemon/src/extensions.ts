@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import {
   applyEdits,
@@ -76,6 +77,69 @@ function claudeHookSettings(tillrHookUrl: string): Record<string, unknown> {
     },
     httpHookAllowedEnvVars: ['TILLR_HOOK_TOKEN'],
   };
+}
+
+export const AGY_HOOK_KEY = 'tillr-questions';
+
+export function resolveAgyHookScriptPath(): string {
+  const here = path.dirname(fileURLToPath(import.meta.url));
+  const adjacent = path.join(here, 'tillrMcp', 'agyHook.js');
+  if (fs.existsSync(adjacent)) return adjacent;
+  const distCandidate = path.resolve(here, '..', 'dist', 'tillrMcp', 'agyHook.js');
+  if (fs.existsSync(distCandidate)) return distCandidate;
+  return adjacent;
+}
+
+export function ensureAgyHooks(options?: {
+  homeDir?: string;
+  nodePath?: string;
+  scriptPath?: string;
+}): boolean {
+  const homeDir = options?.homeDir ?? os.homedir();
+  const nodePath = options?.nodePath ?? process.execPath;
+  const scriptPath = options?.scriptPath ?? resolveAgyHookScriptPath();
+  const filePath = path.join(homeDir, '.gemini', 'config', 'hooks.json');
+  const desired = {
+    PreToolUse: [
+      {
+        matcher: 'ask_question|ask_user_question',
+        hooks: [
+          {
+            type: 'command',
+            command: `${JSON.stringify(nodePath)} ${JSON.stringify(scriptPath)}`,
+            timeout: 3600,
+          },
+        ],
+      },
+    ],
+  };
+
+  let existing: Record<string, unknown> = {};
+  try {
+    const raw = fs.readFileSync(filePath, 'utf8');
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      console.warn(`[tillr] ${filePath} is not a JSON object; skipping agy hook install`);
+      return false;
+    }
+    existing = parsed as Record<string, unknown>;
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
+      console.warn(`[tillr] failed to parse ${filePath}; skipping agy hook install:`, (err as Error).message);
+      return false;
+    }
+  }
+
+  if (JSON.stringify(existing[AGY_HOOK_KEY]) === JSON.stringify(desired)) {
+    return false;
+  }
+
+  const next = { ...existing, [AGY_HOOK_KEY]: desired };
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  const tmpPath = `${filePath}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+  fs.writeFileSync(tmpPath, `${JSON.stringify(next, null, 2)}\n`, { mode: 0o600 });
+  fs.renameSync(tmpPath, filePath);
+  return true;
 }
 
 export function buildClaudeHooksOnlySettings(tillrHookUrl: string): string {

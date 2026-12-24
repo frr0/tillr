@@ -3,6 +3,7 @@ import { z } from 'zod';
 import type { StreamEventPayload } from '@tillr/shared';
 import type { ToolSpec } from '../native/modelProvider.js';
 import type { McpResolution } from './requestRegistry.js';
+import { askQuestionBatch, parseQuestionBatch } from './questions.js';
 
 /** Result of a helm tool call, independent of the transport (MCP or in-process). */
 export interface TillrToolResult {
@@ -94,6 +95,22 @@ export interface TillrToolDef {
 const ok = (text: string): TillrToolResult => ({ text, isError: false });
 const fail = (text: string): TillrToolResult => ({ text, isError: true });
 
+const askUserOptionSchema = z.union([
+  z.string(),
+  z.object({
+    label: z.string(),
+    description: z.string().optional(),
+  }),
+]);
+
+const askUserQuestionItemSchema = z.object({
+  question: z.string(),
+  header: z.string().optional(),
+  options: z.array(askUserOptionSchema).optional(),
+  multiSelect: z.boolean().optional(),
+  is_multi_select: z.boolean().optional(),
+});
+
 export const TILLR_TOOLS: TillrToolDef[] = [
   {
     name: 'approve',
@@ -168,24 +185,52 @@ export const TILLR_TOOLS: TillrToolDef[] = [
   },
   {
     name: 'ask_user',
-    description: 'Ask the user a question and wait for the answer.',
+    description:
+      'Ask the user one or more clarifying or multiple-choice questions and wait for the answers. Prefer calling this tool instead of writing numbered question lists in plain text. Pass either "question" (with optional "options", "multiSelect", "header") or a "questions" array for a multi-question batch.',
     native: true,
-    shape: { question: z.string(), options: z.array(z.string()).optional() },
+    shape: {
+      question: z.string().optional(),
+      header: z.string().optional(),
+      options: z.array(askUserOptionSchema).optional(),
+      multiSelect: z.boolean().optional(),
+      questions: z.array(askUserQuestionItemSchema).optional(),
+    },
     async run(deps, args, signal) {
-      const question = args.question as string;
-      const options = args.options as string[] | undefined;
-      const r = await deps.ask(
-        'question',
-        {
-          type: 'user_question',
-          requestId: crypto.randomUUID(),
-          question,
-          ...(options !== undefined ? { options } : {}),
-        },
+      if (args.questions !== undefined) {
+        const parsed = parseQuestionBatch(args.questions, 'ask_user');
+        if (!parsed.ok) return fail(parsed.error);
+        const r = await askQuestionBatch(
+          (event, sig) => deps.ask('question', event, sig),
+          parsed.questions,
+          signal,
+        );
+        if (r.outcome !== 'answered') return fail(`no answer (${r.outcome})`);
+        const answers: Record<string, string> = {};
+        for (const entry of r.entries) answers[entry.question] = entry.answer;
+        return ok(JSON.stringify({ answers }));
+      }
+      if (typeof args.question !== 'string' || !args.question.trim()) {
+        return fail('ask_user requires either "question" or a non-empty "questions" array');
+      }
+      const parsed = parseQuestionBatch(
+        [
+          {
+            question: args.question,
+            header: args.header,
+            options: args.options,
+            multiSelect: args.multiSelect,
+          },
+        ],
+        'ask_user',
+      );
+      if (!parsed.ok) return fail(parsed.error);
+      const r = await askQuestionBatch(
+        (event, sig) => deps.ask('question', event, sig),
+        parsed.questions,
         signal,
       );
-      if (r.outcome === 'answered') return ok(r.answer ?? '');
-      return fail(`no answer (${r.outcome})`);
+      if (r.outcome !== 'answered') return fail(`no answer (${r.outcome})`);
+      return ok(r.entries[0]?.answer ?? '');
     },
   },
   {

@@ -637,3 +637,157 @@ describe('approvalPreview', () => {
     expect(out.endsWith('😀…')).toBe(true);
   });
 });
+
+describe('unified questions (agy hook + ask_user)', () => {
+  let c: Ctx;
+
+  beforeEach(async () => {
+    const events: Ctx['events'] = [];
+    const host = new TillrMcpHost({
+      emit: (sessionId, event) => events.push({ sessionId, event }),
+      requestTimeoutMs: 10 * 60 * 1000,
+    });
+    await host.start();
+    c = { host, events };
+  });
+
+  afterEach(async () => {
+    await c.host.close();
+  });
+
+  const allQuestions = () =>
+    c.events
+      .filter((e) => e.event.type === 'user_question')
+      .map((e) => e.event as never as Record<string, unknown>);
+
+  it('handles agy PreToolUse batch with is_multi_select and questionIndex/questionTotal', async () => {
+    const { token } = c.host.registerSession('s1');
+    const post = (body: unknown) =>
+      fetch(c.host.agyHookUrl, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
+        body: JSON.stringify(body),
+      });
+
+    // Non-question tool returns empty protojson object.
+    const other = await post({ toolCall: { name: 'read_file', args: { path: 'a.ts' } } });
+    expect(other.status).toBe(200);
+    expect(await other.json()).toEqual({});
+
+    // Invalid input denies with error.
+    const invalid = await post({ toolCall: { name: 'ask_question', args: {} } });
+    expect(invalid.status).toBe(200);
+    const invalidBody = await invalid.json();
+    expect(invalidBody.decision).toBe('deny');
+    expect(invalidBody.reason).toContain('non-empty "questions" array');
+
+    // Valid batch.
+    const resp = post({
+      toolCall: {
+        name: 'ask_question',
+        args: {
+          questions: [
+            { question: 'DB?', header: 'Storage', options: [{ label: 'pg' }, 'sqlite'] },
+            { question: 'Extras?', is_multi_select: true, options: ['cache', 'metrics'] },
+          ],
+        },
+      },
+    });
+    const q1 = await waitFor(() => allQuestions()[0]);
+    expect(q1).toMatchObject({
+      question: 'Storage: DB?',
+      options: ['pg', 'sqlite'],
+      questionIndex: 1,
+      questionTotal: 2,
+    });
+    c.host.registry.resolve('s1', q1.requestId as string, { outcome: 'answered', answer: 'pg' });
+
+    const q2 = await waitFor(() => allQuestions()[1]);
+    expect(q2).toMatchObject({
+      question: 'Extras?',
+      options: ['cache', 'metrics'],
+      multiSelect: true,
+      questionIndex: 2,
+      questionTotal: 2,
+    });
+    c.host.registry.resolve('s1', q2.requestId as string, { outcome: 'answered', answer: 'cache, metrics' });
+
+    const body = await (await resp).json();
+    expect(body.decision).toBe('deny');
+    expect(body.reason).toContain('Answered via tillr');
+    expect(body.reason).toContain('- DB?: pg');
+    expect(body.reason).toContain('- Extras?: cache, metrics');
+  });
+
+  it('handles agy PreToolUse single question and cancellation', async () => {
+    const { token } = c.host.registerSession('s1');
+    const post = (body: unknown) =>
+      fetch(c.host.agyHookUrl, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
+        body: JSON.stringify(body),
+      });
+
+    const resp = post({
+      toolCall: {
+        name: 'ask_user_question',
+        args: { questions: [{ question: 'Proceed?', options: ['yes', 'no'] }] },
+      },
+    });
+    const q = await waitFor(() => allQuestions()[0]);
+    expect(q.questionIndex).toBeUndefined();
+    expect(q.questionTotal).toBeUndefined();
+    c.host.registry.cancelRequest('s1', q.requestId as string);
+    const out = await (await resp).json();
+    expect(out.decision).toBe('deny');
+    expect(out.reason).toContain('User did not answer the question (cancelled)');
+  });
+
+  it('supports ask_user single (multiSelect, header) and batch modes over MCP', async () => {
+    const { url, token } = c.host.registerSession('s1');
+    const client = await connect(url, token);
+
+    // Invalid args.
+    const invalid = await client.callTool({ name: 'ask_user', arguments: {} });
+    expect(invalid.isError).toBe(true);
+
+    // Single with header + multiSelect + object options.
+    const singleCall = client.callTool({
+      name: 'ask_user',
+      arguments: {
+        question: 'Features?',
+        header: 'Scope',
+        multiSelect: true,
+        options: [{ label: 'auth', description: 'login' }, 'billing'],
+      },
+    });
+    const sq = await waitFor(() => allQuestions()[0]);
+    expect(sq).toMatchObject({
+      question: 'Scope: Features?',
+      multiSelect: true,
+      options: ['auth', 'billing'],
+    });
+    expect(sq.questionIndex).toBeUndefined();
+    c.host.registry.resolve('s1', sq.requestId as string, { outcome: 'answered', answer: 'auth' });
+    expect(text(await singleCall)).toBe('auth');
+
+    // Batch mode.
+    const batchCall = client.callTool({
+      name: 'ask_user',
+      arguments: {
+        questions: [
+          { question: 'Q1?', options: ['a', 'b'] },
+          { question: 'Q2?', is_multi_select: true, options: [{ label: 'x' }, { label: 'y' }] },
+        ],
+      },
+    });
+    const bq1 = await waitFor(() => allQuestions()[1]);
+    expect(bq1).toMatchObject({ question: 'Q1?', questionIndex: 1, questionTotal: 2 });
+    c.host.registry.resolve('s1', bq1.requestId as string, { outcome: 'answered', answer: 'a' });
+    const bq2 = await waitFor(() => allQuestions()[2]);
+    expect(bq2).toMatchObject({ question: 'Q2?', multiSelect: true, questionIndex: 2, questionTotal: 2 });
+    c.host.registry.resolve('s1', bq2.requestId as string, { outcome: 'answered', answer: 'x, y' });
+    expect(JSON.parse(text(await batchCall))).toEqual({ answers: { 'Q1?': 'a', 'Q2?': 'x, y' } });
+    await client.close();
+  });
+});

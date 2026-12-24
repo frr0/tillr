@@ -3066,9 +3066,15 @@ fn draw_question_card(
                         theme::TEXT_PRIMARY,
                     );
                 }
+                let title = match (current.question_index, current.question_total) {
+                    (Some(idx), Some(total)) if total > 1 => {
+                        format!("Question from the agent ({idx}/{total})")
+                    }
+                    _ => "Question from the agent".to_string(),
+                };
                 ui.add(
                     egui::Label::new(
-                        RichText::new("Question from the agent")
+                        RichText::new(title)
                             .font(egui::FontId::new(14.0, theme::bold_family()))
                             .color(theme::TEXT_PRIMARY),
                     )

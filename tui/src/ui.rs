@@ -1892,7 +1892,7 @@ fn truncate_one_line(s: &str, max: usize) -> String {
 fn draw_question_overlay(frame: &mut Frame, app: &App, m: &crate::app::QuestionModal) -> Rect {
     let screen = frame.area();
     let comp = app.layout.composer;
-    let Some(q) = app.pending_question.as_ref() else {
+    let Some(q) = app.current_question() else {
         return Rect::default();
     };
     let width = comp.width.clamp(20.min(screen.width), screen.width);
@@ -1923,10 +1923,19 @@ fn draw_question_overlay(frame: &mut Frame, app: &App, m: &crate::app::QuestionM
         Line::from(Span::styled(format!(" {mark}{text}"), style))
     };
     for (i, opt) in q.options.iter().enumerate() {
-        let label = if i < 9 {
-            format!("{}. {opt}", i + 1)
+        let check = if q.multi_select {
+            if m.checked.contains(&i) {
+                "[x] "
+            } else {
+                "[ ] "
+            }
         } else {
-            opt.clone()
+            ""
+        };
+        let label = if i < 9 {
+            format!("{check}{}. {opt}", i + 1)
+        } else {
+            format!("{check}{opt}")
         };
         lines.push(row(
             m.selected == i && m.typing.is_none(),
@@ -1957,10 +1966,16 @@ fn draw_question_overlay(frame: &mut Frame, app: &App, m: &crate::app::QuestionM
     }
     let hint = if m.typing.is_some() {
         " ⏎ send  Esc back "
+    } else if q.multi_select {
+        " j/k move  Space/1-9 toggle  ⏎ send  Esc later (Q reopens) "
     } else {
         " j/k·1-9 choose  ⏎ send  Esc later (Q reopens) "
     };
-    let title = truncate_one_line(&format!(" ? {} ", q.question), inner);
+    let heading = match (q.question_index, q.question_total) {
+        (Some(idx), Some(total)) if total > 1 => format!(" ? ({idx}/{total}) {} ", q.question),
+        _ => format!(" ? {} ", q.question),
+    };
+    let title = truncate_one_line(&heading, inner);
     let block = Block::default()
         .title(title)
         .title_bottom(hint)
@@ -3596,13 +3611,17 @@ mod tests {
     fn question_overlay_renders_options_and_free_row_above_composer() {
         let mut app = test_app();
         app.layout.composer = Rect::new(0, 30, 80, 6);
-        app.pending_question = Some(crate::app::PendingQuestion {
-            session_id: "s".into(),
-            request_id: "r".into(),
-            question: "Which branch?".into(),
-            options: vec!["feat/a".into(), "main".into()],
-            draft: None,
-        });
+        app.pending_questions
+            .push_back(crate::app::PendingQuestion {
+                session_id: "s".into(),
+                request_id: "r".into(),
+                question: "Which branch?".into(),
+                options: vec!["feat/a".into(), "main".into()],
+                multi_select: false,
+                question_index: None,
+                question_total: None,
+                draft: None,
+            });
         let m = crate::app::QuestionModal::default();
         let mut term = Terminal::new(TestBackend::new(80, 40)).unwrap();
         let mut area = Rect::default();
@@ -3621,18 +3640,54 @@ mod tests {
     }
 
     #[test]
+    fn question_overlay_renders_multi_select_and_counter() {
+        let mut app = test_app();
+        app.layout.composer = Rect::new(0, 30, 80, 6);
+        app.pending_questions
+            .push_back(crate::app::PendingQuestion {
+                session_id: "s".into(),
+                request_id: "r".into(),
+                question: "Pick many".into(),
+                options: vec!["Alpha".into(), "Beta".into()],
+                multi_select: true,
+                question_index: Some(2),
+                question_total: Some(3),
+                draft: None,
+            });
+        let mut m = crate::app::QuestionModal::default();
+        m.checked.insert(1);
+        let mut term = Terminal::new(TestBackend::new(80, 40)).unwrap();
+        let mut area = Rect::default();
+        term.draw(|f| area = draw_question_overlay(f, &app, &m))
+            .unwrap();
+        let buf = term.backend().buffer().clone();
+        let text: String = (area.y..area.y + area.height)
+            .map(|y| row(&buf, y))
+            .collect();
+        assert!(text.contains("? (2/3) Pick many"));
+        assert!(text.contains("[ ] 1. Alpha"));
+        assert!(text.contains("[x] 2. Beta"));
+        assert!(text.contains("Space/1-9 toggle"));
+    }
+
+    #[test]
     fn question_overlay_scrolls_to_selected_row() {
         let mut app = test_app();
         app.layout.composer = Rect::new(0, 6, 80, 6);
-        app.pending_question = Some(crate::app::PendingQuestion {
-            session_id: "s".into(),
-            request_id: "r".into(),
-            question: "Q".into(),
-            options: (1..=9).map(|i| format!("opt{i}")).collect(),
-            draft: None,
-        });
+        app.pending_questions
+            .push_back(crate::app::PendingQuestion {
+                session_id: "s".into(),
+                request_id: "r".into(),
+                question: "Q".into(),
+                options: (1..=9).map(|i| format!("opt{i}")).collect(),
+                multi_select: false,
+                question_index: None,
+                question_total: None,
+                draft: None,
+            });
         let m = crate::app::QuestionModal {
             selected: 8,
+            checked: Default::default(),
             typing: None,
         };
         let mut term = Terminal::new(TestBackend::new(80, 20)).unwrap();

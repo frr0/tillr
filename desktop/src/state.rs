@@ -5784,6 +5784,8 @@ mod tests {
                 question: "?".into(),
                 options: None,
                 multi_select: false,
+                question_index: None,
+                question_total: None,
             },
             2,
         );
@@ -7634,6 +7636,8 @@ mod tests {
                 question: "Pick".into(),
                 options: Some(vec!["A".into(), "B".into()]),
                 multi_select: false,
+                question_index: None,
+                question_total: None,
             },
         );
         assert_eq!(app.questions.pending.len(), 1);
@@ -7670,6 +7674,8 @@ mod tests {
                 question: "Again".into(),
                 options: None,
                 multi_select: false,
+                question_index: None,
+                question_total: None,
             },
         );
         send(

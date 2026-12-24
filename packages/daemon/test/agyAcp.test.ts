@@ -449,4 +449,72 @@ describe('agy ACP process', () => {
     proc.kill();
     expect(child.kill).toHaveBeenCalledWith('SIGTERM');
   });
+
+  it('passes TILLR_HOOK_URL and TILLR_HOOK_TOKEN when hookUrl is configured and invokes ensureHooks', async () => {
+    const ensureHooks = vi.fn();
+    const child = new FakeChild();
+    const spawnChild = vi.fn((_binary: string, _args: string[], _options: NodeSpawnOptions) => child);
+    const adapter = new AgyAdapter(
+      () => ({ PATH: '/bin' }),
+      spawnChild as unknown as typeof import('node:child_process').spawn,
+      ensureHooks,
+    );
+    const proc = adapter.spawn({
+      cwd: '/workspace',
+      binary: '/usr/bin/agy',
+      tillrMcp: { ...tillrMcp, hookUrl: 'http://127.0.0.1:4123/hooks/agy-pre-tool-use' },
+    });
+    expect(ensureHooks).toHaveBeenCalledTimes(1);
+    const spawnOpts = spawnChild.mock.calls[0][2] as { env?: Record<string, string | undefined> };
+    expect(spawnOpts.env?.TILLR_HOOK_URL).toBe('http://127.0.0.1:4123/hooks/agy-pre-tool-use');
+    expect(spawnOpts.env?.TILLR_HOOK_TOKEN).toBe('secret');
+    proc.kill();
+  });
+
+  it('unwraps answered ask_question hook denials without isError while keeping real errors', async () => {
+    const { child, events, proc } = start({ tillrMcp }, true);
+    proc.sendUserMessage('ask');
+    await waitForCondition(() => events.some((event) => event.type === 'status_change' && event.status === 'running'));
+    child.stdout.write(`${JSON.stringify({
+      jsonrpc: '2.0',
+      method: 'session/update',
+      params: {
+        sessionId: 'acp_new',
+        update: {
+          sessionUpdate: 'tool_call_update',
+          toolCallId: 'q-ok',
+          name: 'ask_question',
+          status: 'failed',
+          rawOutput: 'tool call denied by pre-tool hook: Answered via tillr (the user already answered via interactive UI; proceed using these answers without repeating the question):\n- DB?: pg',
+        },
+      },
+    })}\n`);
+    child.stdout.write(`${JSON.stringify({
+      jsonrpc: '2.0',
+      method: 'session/update',
+      params: {
+        sessionId: 'acp_new',
+        update: {
+          sessionUpdate: 'tool_call_update',
+          toolCallId: 'q-fail',
+          name: 'ask_question',
+          status: 'failed',
+          rawOutput: 'network timeout',
+        },
+      },
+    })}\n`);
+    await waitForCondition(
+      () =>
+        events.some((e) => e.type === 'tool_result' && e.id === 'q-ok') &&
+        events.some((e) => e.type === 'tool_result' && e.id === 'q-fail'),
+    );
+    const okRes = events.find((e) => e.type === 'tool_result' && e.id === 'q-ok');
+    expect(okRes).toBeDefined();
+    expect(okRes).not.toHaveProperty('isError');
+    expect((okRes as { output: string }).output).toMatch(/^Answered via tillr/);
+    expect((okRes as { output: string }).output).not.toContain('tool call denied by pre-tool hook:');
+    const failRes = events.find((e) => e.type === 'tool_result' && e.id === 'q-fail');
+    expect(failRes).toMatchObject({ isError: true, output: 'network timeout' });
+    proc.kill();
+  });
 });
