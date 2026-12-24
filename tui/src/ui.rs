@@ -2995,6 +2995,7 @@ fn draw_help_modal(frame: &mut Frame) -> Rect {
         Line::from("   i / a / I / A / o       NORMAL -> INSERT (type in the composer)"),
         Line::from("   Esc (in INSERT / EDIT)  Back to NORMAL (chat commands: n p b r ...)"),
         Line::from("   e (in NORMAL)           EDIT the composer with vim keys"),
+        Line::from("   Esc (in EDIT)           Cancel a pending d/y/g first, then back to NORMAL"),
         Line::from("   h/l/w/b/e/0/$           Move cursor in EDIT mode"),
         Line::from("   x / dd / D / C          Delete char / clear / delete or change to end"),
         Line::from("   Ctrl+w / Ctrl+u         Delete word / clear to start (INSERT)"),

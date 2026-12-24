@@ -4785,6 +4785,7 @@ impl App {
             (KeyCode::Char('e'), KeyModifiers::NONE) => {
                 self.focus = Focus::Composer;
                 self.composer_mode = ComposerMode::Normal;
+                self.clamp_normal_cursor();
             }
             (KeyCode::Char(']'), KeyModifiers::NONE) => self.move_item_cursor(true),
             (KeyCode::Char('['), KeyModifiers::NONE) => self.move_item_cursor(false),
@@ -4931,7 +4932,6 @@ impl App {
                 // INSERT -> NORMAL (chat focus). `composer_mode` stays Insert so
                 // that Tab/`i` back into the composer resumes typing.
                 self.focus = Focus::Chat;
-                self.composer_cursor = self.composer_cursor.saturating_sub(1);
             }
             (KeyCode::Tab, _) => {
                 self.focus = Focus::Chat;
@@ -7094,6 +7094,34 @@ mod tests {
         assert_eq!(app.focus, Focus::Chat);
         app.handle_key(key(KeyCode::Char('n')));
         assert!(app.active_session.is_some());
+    }
+
+    fn typed_abc_then_esc() -> App {
+        let mut app = mk_app();
+        app.focus = Focus::Composer;
+        app.composer_mode = ComposerMode::Insert;
+        for ch in "abc".chars() {
+            app.handle_key(key(KeyCode::Char(ch)));
+        }
+        app.handle_key(key(KeyCode::Esc));
+        assert_eq!(app.focus, Focus::Chat);
+        app
+    }
+
+    #[test]
+    fn esc_then_tab_then_type_appends_at_old_cursor() {
+        let mut app = typed_abc_then_esc();
+        app.handle_key(key(KeyCode::Tab));
+        app.handle_key(key(KeyCode::Char('X')));
+        assert_eq!(app.composer, "abcX");
+    }
+
+    #[test]
+    fn esc_then_i_then_type_appends_at_old_cursor() {
+        let mut app = typed_abc_then_esc();
+        app.handle_key(key(KeyCode::Char('i')));
+        app.handle_key(key(KeyCode::Char('X')));
+        assert_eq!(app.composer, "abcX");
     }
 
     #[test]
