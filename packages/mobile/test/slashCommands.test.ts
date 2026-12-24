@@ -66,3 +66,10 @@ describe('shared command registry parity', () => {
     expect(ALL).toEqual(names);
   });
 });
+
+describe('/help', () => {
+  it('is offered when available and listed in the registry', () => {
+    expect(filterSlashCommands('claude', 'help', ALL).map((e) => e.label)).toEqual(['/help']);
+    expect(filterSlashCommands('claude', 'help', ['new'])).toEqual([]);
+  });
+});

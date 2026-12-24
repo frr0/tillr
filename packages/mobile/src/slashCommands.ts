@@ -261,15 +261,14 @@ export type TillrAction = (typeof TILLR_ACTIONS)[number];
 interface RegistryCommand {
   name: string;
   description: string;
-  args?: string;
   clients: string[];
 }
 
-export const TILLR_COMMANDS: readonly { name: TillrAction; description: string; args?: string }[] = (
+export const TILLR_COMMANDS: readonly { name: TillrAction; description: string }[] = (
   registry as RegistryCommand[]
 )
   .filter((c) => c.clients.includes('mobile'))
-  .map((c) => ({ name: c.name as TillrAction, description: c.description, args: c.args }));
+  .map((c) => ({ name: c.name as TillrAction, description: c.description }));
 
 export type SlashEntry =
   | { kind: 'helm'; id: string; label: string; description: string; action: TillrAction }

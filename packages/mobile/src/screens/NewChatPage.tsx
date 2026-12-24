@@ -28,6 +28,7 @@ import {
 } from 'lucide-react';
 import { cycleEffort, effortsFor } from '../effort';
 import { BottomSheet } from '../components/BottomSheet';
+import { SlashHelpSheet } from '../components/SlashHelpSheet';
 import { filterSlashCommands, type TillrAction, type SlashEntry } from '../slashCommands';
 import {
   derivePreset,
@@ -367,6 +368,7 @@ export function NewChatPage({
     setActiveSheet('folder');
   };
 
+  const [showHelp, setShowHelp] = useState(false);
   const handleSlashSelect = (entry: SlashEntry) => {
     if (creating) return;
     if (entry.kind === 'agent') {
@@ -375,6 +377,7 @@ export function NewChatPage({
       return;
     }
     const actions: Partial<Record<TillrAction, () => void>> = {
+      help: () => setShowHelp(true),
       model: () => setActiveSheet('model'),
       sub: () => setActiveSheet('provider'),
       options: () => setActiveSheet('options'),
@@ -437,6 +440,7 @@ export function NewChatPage({
   const slashAvailable: TillrAction[] = [
     ...(onListModels ? (['model'] as const) : []),
     'sub',
+    'help',
     'options',
     'extensions',
     'new',
@@ -595,6 +599,8 @@ export function NewChatPage({
       />
 
       {/* Provider / Subscription Picker Sheet */}
+      <SlashHelpSheet open={showHelp} onClose={() => setShowHelp(false)} />
+
       <BottomSheet
         open={activeSheet === 'provider'}
         onClose={() => setActiveSheet(null)}

@@ -35,10 +35,11 @@ import {
   isToolTrackedInPanel,
 } from '../components/MessageBubble';
 import { Composer, type ComposerDraft, type QueuedComposerMessage } from '../components/Composer';
-import { filterSlashCommands, TILLR_COMMANDS, type TillrAction, type SlashEntry } from '../slashCommands';
+import { filterSlashCommands, type TillrAction, type SlashEntry } from '../slashCommands';
 import { ChatSettingsBar } from '../components/ChatSettingsBar';
 import { ChatQuotaSummary, QuotaDetailsSheet, hasChatQuota } from '../components/QuotaStrip';
 import { BottomSheet } from '../components/BottomSheet';
+import { SlashHelpSheet } from '../components/SlashHelpSheet';
 import { QuickTerminalSheet } from '../components/QuickTerminalSheet';
 import {
   buildHandoffContext,
@@ -1224,7 +1225,7 @@ export function ChatScreen({
     'new',
     'new-in',
     'chats',
-    ...(onHandoff && messages.length > 0 ? (['handoff'] as const) : []),
+    ...(onHandoff && messages.length > 0 ? (['sub', 'handoff'] as const) : []),
     ...(onHandoffCompleted ? (['handoff-note'] as const) : []),
     ...(messages.length > 0 ? (['copy'] as const) : []),
     ...(running ? (['cancel'] as const) : []),
@@ -1657,16 +1658,7 @@ export function ChatScreen({
         }
       />
 
-      <BottomSheet open={showHelp} onClose={() => setShowHelp(false)} title="Slash commands">
-        <div className="-mx-5 -my-4 divide-y divide-white/[0.04]">
-          {TILLR_COMMANDS.map((c) => (
-            <div key={c.name} className="px-5 py-2.5">
-              <div className="text-sm text-zinc-100">/{c.name}</div>
-              <div className="text-xs text-zinc-500">{c.description}</div>
-            </div>
-          ))}
-        </div>
-      </BottomSheet>
+      <SlashHelpSheet open={showHelp} onClose={() => setShowHelp(false)} />
 
       <BottomSheet
         open={showQueue}
