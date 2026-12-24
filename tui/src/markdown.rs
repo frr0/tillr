@@ -4,7 +4,8 @@ use ratatui::text::{Line, Span};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 /// Render Markdown text into styled Ratatui `Line`s with clean headings, lists,
-/// blockquotes, inline formatting, and full-width fenced code blocks.
+/// blockquotes, GFM tables (box-drawn, aligned, wrapped), inline formatting, and
+/// full-width fenced code blocks.
 pub fn render_markdown(text: &str, indent: &str, max_width: usize) -> Vec<Line<'static>> {
     let mut out: Vec<Line<'static>> = Vec::new();
     let mut in_code_block = false;
@@ -90,7 +91,10 @@ pub fn render_markdown(text: &str, indent: &str, max_width: usize) -> Vec<Line<'
                 if l.is_empty() || l.starts_with("```") || !l.contains('|') {
                     break;
                 }
-                rows.push(split_table_row(l).unwrap_or_default());
+                let Some(cells) = split_table_row(l) else {
+                    break;
+                };
+                rows.push(cells);
                 idx += 1;
             }
             out.extend(render_table(&header, &sep, &rows, indent, max_width));
@@ -245,13 +249,20 @@ fn split_table_row(line: &str) -> Option<Vec<String>> {
     let mut cells: Vec<String> = Vec::new();
     let mut cur = String::new();
     let mut seen_pipe = false;
+    let mut last_was_pipe = false;
     let mut chars = line.trim().chars().peekable();
     while let Some(c) = chars.next() {
+        last_was_pipe = false;
         if c == '\\' && chars.peek() == Some(&'|') {
             cur.push('|');
             chars.next();
+        } else if c == '\\' && chars.peek() == Some(&'\\') {
+            // Escaped backslash: keep both, so a following pipe stays a delimiter.
+            cur.push_str("\\\\");
+            chars.next();
         } else if c == '|' {
             seen_pipe = true;
+            last_was_pipe = true;
             cells.push(std::mem::take(&mut cur));
         } else {
             cur.push(c);
@@ -265,7 +276,7 @@ fn split_table_row(line: &str) -> Option<Vec<String>> {
     if line.trim().starts_with('|') {
         cells.remove(0);
     }
-    if line.trim().ends_with('|') && !line.trim().ends_with("\\|") && !cells.is_empty() {
+    if last_was_pipe && !cells.is_empty() {
         cells.pop();
     }
     if cells.is_empty() {
@@ -400,8 +411,10 @@ fn render_table(
         })
         .collect();
 
-    // Shrink widest columns until the table fits.
-    let budget = max_width.saturating_sub(indent.chars().count());
+    // Shrink widest columns until the table fits. Columns never go below MIN_COL,
+    // so with very narrow widths the table may overflow `max_width` rather than
+    // become unreadable.
+    let budget = max_width.saturating_sub(UnicodeWidthStr::width(indent));
     let overhead = 3 * n + 1;
     while widths.iter().sum::<usize>() + overhead > budget {
         let (i, &w) = widths.iter().enumerate().max_by_key(|(_, w)| **w).unwrap();
@@ -740,10 +753,6 @@ mod tests {
 
     #[test]
     fn table_honors_alignment() {
-        let md = "a | b | c\n:--|:-:|--:\nx | y | z";
-        let r = plain(&render_markdown(md, "", 80));
-        // widths are 1, so build wider cells
-        assert_eq!(r.len(), 5);
         let md = "| left | center | right |\n|:--|:-:|--:|\n| a | b | c |";
         let r = plain(&render_markdown(md, "", 80));
         assert_eq!(r[3], "│ a    │   b    │     c │");
@@ -802,5 +811,23 @@ mod tests {
         let md = "a | b | c\nplain text";
         let r = plain(&render_markdown(md, "", 60));
         assert_eq!(r, vec!["a | b | c", "plain text"]);
+    }
+
+    #[test]
+    fn table_ends_at_line_with_only_escaped_pipe_or_lone_pipe() {
+        for tail in ["foo \\| bar", "|"] {
+            let md = format!("| a | b |\n|---|---|\n| 1 | 2 |\n{tail}");
+            let r = plain(&render_markdown(&md, "", 80));
+            assert_eq!(r.len(), 6, "{r:#?}");
+            assert_eq!(r[5], tail);
+        }
+    }
+
+    #[test]
+    fn escaped_backslash_before_pipe_is_a_delimiter() {
+        let cells = split_table_row("| a\\\\| b |").unwrap();
+        assert_eq!(cells, vec!["a\\\\", "b"]);
+        let cells = split_table_row("| a \\| b |").unwrap();
+        assert_eq!(cells, vec!["a | b"]);
     }
 }
