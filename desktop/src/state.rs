@@ -952,6 +952,8 @@ pub struct TillrApp {
     pub messages: Vec<ChatMessage>,
     pub start_new_assistant: bool,
     pub scroll_to_bottom: bool,
+    /// Frames left in which the chat view keeps re-pinning to the bottom (set when a chat opens).
+    pub force_bottom_frames: u8,
     pub scroll_to_top: bool,
     pub chat_scroll_delta: f32,
     pub chat_scroll_offset: f32,
@@ -1116,6 +1118,7 @@ impl TillrApp {
             messages: Vec::new(),
             start_new_assistant: true,
             scroll_to_bottom: false,
+            force_bottom_frames: 0,
             scroll_to_top: false,
             chat_scroll_delta: 0.0,
             chat_scroll_offset: 0.0,
@@ -2005,6 +2008,7 @@ impl TillrApp {
             self.expanded_tools.clear();
             self.start_new_assistant = true;
             self.scroll_to_bottom = true;
+            self.force_bottom_frames = 4;
             self.close_transient_modals();
             self.status_text = format!("Opening {} ({})...", conv.title, conv.agent.label());
         }
@@ -4411,6 +4415,7 @@ impl TillrApp {
                             self.messages = msgs;
                             self.start_new_assistant = true;
                             self.scroll_to_bottom = true;
+                            self.force_bottom_frames = 4;
                         } else if !msgs.is_empty() {
                             let mut combined = msgs;
                             for live in self.messages.drain(..) {
@@ -4424,6 +4429,7 @@ impl TillrApp {
                             }
                             self.messages = combined;
                             self.scroll_to_bottom = true;
+                            self.force_bottom_frames = 4;
                         }
                         // Checkpoints may have loaded first: map them onto the new transcript.
                         self.rewind.remap(&self.messages);
