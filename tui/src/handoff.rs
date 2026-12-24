@@ -197,8 +197,9 @@ pub fn subscription_subtitle(agent: AgentType) -> &'static str {
     match agent {
         AgentType::Agy => "Google Antigravity · Gemini subscription",
         AgentType::Claude => "Claude subscription · Claude Code",
-        AgentType::Opencode => "OpenCode free · GitHub Copilot",
+        AgentType::Opencode => "OpenCode free",
         AgentType::Codex => "ChatGPT / OpenAI",
+        AgentType::Copilot => "GitHub Copilot",
     }
 }
 
@@ -469,7 +470,8 @@ mod tests {
     #[test]
     fn targets_exclude_current_agent() {
         let t = handoff_targets(AgentType::Claude);
-        assert_eq!(t.len(), 3);
+        assert_eq!(t.len(), 4);
         assert!(!t.contains(&AgentType::Claude));
+        assert!(t.contains(&AgentType::Copilot));
     }
 }

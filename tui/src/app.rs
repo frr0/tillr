@@ -5513,15 +5513,17 @@ impl App {
                                 AgentType::Agy => AgentType::Claude,
                                 AgentType::Claude => AgentType::Opencode,
                                 AgentType::Opencode => AgentType::Codex,
-                                AgentType::Codex => AgentType::Agy,
+                                AgentType::Codex => AgentType::Copilot,
+                                AgentType::Copilot => AgentType::Agy,
                             };
                         }
                         (KeyCode::BackTab, _) => {
                             m.agent = match m.agent {
-                                AgentType::Agy => AgentType::Codex,
+                                AgentType::Agy => AgentType::Copilot,
                                 AgentType::Claude => AgentType::Agy,
                                 AgentType::Opencode => AgentType::Claude,
                                 AgentType::Codex => AgentType::Opencode,
+                                AgentType::Copilot => AgentType::Codex,
                             };
                         }
                         (KeyCode::Backspace, _) => {
@@ -5558,10 +5560,11 @@ impl App {
                     | (KeyCode::BackTab, _)
                     | (KeyCode::Char('h'), KeyModifiers::NONE) => {
                         m.agent = match m.agent {
-                            AgentType::Agy => AgentType::Codex,
+                            AgentType::Agy => AgentType::Copilot,
                             AgentType::Claude => AgentType::Agy,
                             AgentType::Opencode => AgentType::Claude,
                             AgentType::Codex => AgentType::Opencode,
+                            AgentType::Copilot => AgentType::Codex,
                         };
                     }
                     (KeyCode::Right, _)
@@ -5571,7 +5574,8 @@ impl App {
                             AgentType::Agy => AgentType::Claude,
                             AgentType::Claude => AgentType::Opencode,
                             AgentType::Opencode => AgentType::Codex,
-                            AgentType::Codex => AgentType::Agy,
+                            AgentType::Codex => AgentType::Copilot,
+                            AgentType::Copilot => AgentType::Agy,
                         };
                     }
                     (KeyCode::Down, _) | (KeyCode::Char('j'), KeyModifiers::NONE) => {
@@ -8266,7 +8270,7 @@ mod tests {
             panic!("expected target popup");
         };
         assert_eq!(st.kind, PopupKind::Handoff);
-        assert_eq!(st.popup.items().len(), 3);
+        assert_eq!(st.popup.items().len(), 4);
         assert!(st.popup.items().iter().all(|i| i.label != "claude"));
 
         app.run_popup_action(PopupKind::Handoff, "codex");
@@ -8747,7 +8751,11 @@ mod tests {
         app.handle_key(key(KeyCode::Tab));
         assert_eq!(agent(&app), AgentType::Codex);
         app.handle_key(key(KeyCode::Tab));
+        assert_eq!(agent(&app), AgentType::Copilot);
+        app.handle_key(key(KeyCode::Tab));
         assert_eq!(agent(&app), AgentType::Agy);
+        app.handle_key(key(KeyCode::BackTab));
+        assert_eq!(agent(&app), AgentType::Copilot);
         app.handle_key(key(KeyCode::BackTab));
         assert_eq!(agent(&app), AgentType::Codex);
     }

@@ -10,14 +10,16 @@ pub enum AgentType {
     Claude,
     Opencode,
     Codex,
+    Copilot,
 }
 
 impl AgentType {
-    pub const ALL: [AgentType; 4] = [
+    pub const ALL: [AgentType; 5] = [
         AgentType::Agy,
         AgentType::Claude,
         AgentType::Opencode,
         AgentType::Codex,
+        AgentType::Copilot,
     ];
 
     /// Parses an agent name (case-insensitive).
@@ -32,6 +34,7 @@ impl AgentType {
             AgentType::Claude => "claude",
             AgentType::Opencode => "opencode",
             AgentType::Codex => "codex",
+            AgentType::Copilot => "copilot",
         }
     }
 
@@ -41,6 +44,7 @@ impl AgentType {
             AgentType::Claude => "claude",
             AgentType::Opencode => "opencode",
             AgentType::Codex => "codex",
+            AgentType::Copilot => "copilot",
         }
     }
 }
@@ -1092,6 +1096,20 @@ mod tests {
             serde_json::to_string(&AgentType::Codex).unwrap(),
             "\"codex\""
         );
+    }
+
+    #[test]
+    fn copilot_parses_and_round_trips() {
+        assert_eq!(AgentType::parse("copilot"), Some(AgentType::Copilot));
+        assert_eq!(AgentType::parse(" Copilot "), Some(AgentType::Copilot));
+        assert_eq!(AgentType::Copilot.as_str(), "copilot");
+        assert_eq!(AgentType::Copilot.label(), "copilot");
+        assert_eq!(
+            serde_json::to_string(&AgentType::Copilot).unwrap(),
+            "\"copilot\""
+        );
+        let a: AgentType = serde_json::from_str("\"copilot\"").unwrap();
+        assert_eq!(a, AgentType::Copilot);
     }
 
     #[test]

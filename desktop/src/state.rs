@@ -61,6 +61,8 @@ pub struct LaunchOptions {
     pub opencode_model_label: Option<String>,
     pub codex_model: Option<String>,
     pub codex_model_label: Option<String>,
+    pub copilot_model: Option<String>,
+    pub copilot_model_label: Option<String>,
     pub native_model: Option<String>,
     pub native_model_label: Option<String>,
     pub agy_efforts: Option<Vec<EffortLevel>>,
@@ -87,6 +89,8 @@ impl Default for LaunchOptions {
             opencode_model_label: None,
             codex_model: None,
             codex_model_label: None,
+            copilot_model: None,
+            copilot_model_label: None,
             native_model: None,
             native_model_label: None,
             agy_efforts: None,
@@ -103,6 +107,7 @@ impl LaunchOptions {
             AgentType::Claude => self.claude_model.as_deref(),
             AgentType::Opencode => self.opencode_model.as_deref(),
             AgentType::Codex => self.codex_model.as_deref(),
+            AgentType::Copilot => self.copilot_model.as_deref(),
             AgentType::Native => self.native_model.as_deref(),
         }
     }
@@ -125,6 +130,10 @@ impl LaunchOptions {
                 .codex_model_label
                 .as_deref()
                 .or(self.codex_model.as_deref()),
+            AgentType::Copilot => self
+                .copilot_model_label
+                .as_deref()
+                .or(self.copilot_model.as_deref()),
             AgentType::Native => self
                 .native_model_label
                 .as_deref()
@@ -136,8 +145,8 @@ impl LaunchOptions {
         match agent {
             AgentType::Agy => self.agy_efforts.as_deref(),
             AgentType::Claude => self.claude_efforts.as_deref(),
-            // OpenCode and native models take no effort level.
-            AgentType::Opencode | AgentType::Native => Some(&[][..]),
+            // OpenCode, Copilot and native models take no effort level.
+            AgentType::Opencode | AgentType::Copilot | AgentType::Native => Some(&[][..]),
             AgentType::Codex => self.codex_efforts.as_deref(),
         }
         .unwrap_or(EffortLevel::DEFAULTS)
@@ -174,6 +183,10 @@ impl LaunchOptions {
                 self.codex_model = value;
                 self.codex_model_label = label;
                 self.codex_efforts = efforts;
+            }
+            AgentType::Copilot => {
+                self.copilot_model = value;
+                self.copilot_model_label = label;
             }
             AgentType::Native => {
                 self.native_model = value;
@@ -605,7 +618,8 @@ fn settings_agent_slot(agent: AgentType) -> usize {
         AgentType::Claude => 1,
         AgentType::Opencode => 2,
         AgentType::Codex => 3,
-        AgentType::Native => 4,
+        AgentType::Copilot => 4,
+        AgentType::Native => 5,
     }
 }
 
@@ -2712,6 +2726,8 @@ impl TillrApp {
             AgentType::Claude => self.claude_extensions.as_ref(),
             AgentType::Opencode => self.opencode_extensions.as_ref(),
             AgentType::Codex => self.codex_extensions.as_ref(),
+            // Copilot exposes no extensions listing.
+            AgentType::Copilot => None,
             AgentType::Native => self.native_extensions.as_ref(),
         }
     }
@@ -2722,6 +2738,7 @@ impl TillrApp {
             AgentType::Claude => self.extensions_loading_claude,
             AgentType::Opencode => self.extensions_loading_opencode,
             AgentType::Codex => self.extensions_loading_codex,
+            AgentType::Copilot => false,
             AgentType::Native => self.extensions_loading_native,
         }
     }
@@ -2732,6 +2749,7 @@ impl TillrApp {
             AgentType::Claude => self.extensions_loading_claude = loading,
             AgentType::Opencode => self.extensions_loading_opencode = loading,
             AgentType::Codex => self.extensions_loading_codex = loading,
+            AgentType::Copilot => {}
             AgentType::Native => self.extensions_loading_native = loading,
         }
     }
@@ -2742,6 +2760,7 @@ impl TillrApp {
             AgentType::Claude => self.extensions_error_claude.as_deref(),
             AgentType::Opencode => self.extensions_error_opencode.as_deref(),
             AgentType::Codex => self.extensions_error_codex.as_deref(),
+            AgentType::Copilot => None,
             AgentType::Native => self.extensions_error_native.as_deref(),
         }
     }
@@ -2752,6 +2771,7 @@ impl TillrApp {
             AgentType::Claude => self.extensions_error_claude = err,
             AgentType::Opencode => self.extensions_error_opencode = err,
             AgentType::Codex => self.extensions_error_codex = err,
+            AgentType::Copilot => {}
             AgentType::Native => self.extensions_error_native = err,
         }
     }
@@ -4184,6 +4204,7 @@ impl TillrApp {
                             AgentType::Claude => self.claude_extensions = Some(ext),
                             AgentType::Opencode => self.opencode_extensions = Some(ext),
                             AgentType::Codex => self.codex_extensions = Some(ext),
+                            AgentType::Copilot => {}
                             AgentType::Native => self.native_extensions = Some(ext),
                         }
                         if let Some(Modal::Extensions(ref mut m)) = self.modal
@@ -4215,6 +4236,7 @@ impl TillrApp {
                             AgentType::Claude => self.claude_extensions = Some(ext),
                             AgentType::Opencode => self.opencode_extensions = Some(ext),
                             AgentType::Codex => self.codex_extensions = Some(ext),
+                            AgentType::Copilot => {}
                             AgentType::Native => self.native_extensions = Some(ext),
                         }
                         if let Some(Modal::Extensions(ref mut m)) = self.modal

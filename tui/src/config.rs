@@ -29,7 +29,7 @@ pub struct CliArgs {
     #[arg(long, env = "TILLR_CONFIG")]
     pub config: Option<PathBuf>,
 
-    /// Subscription for the initial draft chat (agy, claude, opencode, codex);
+    /// Subscription for the initial draft chat (agy, claude, opencode, codex, copilot);
     /// overrides the last used one
     #[arg(short = 'a', long, value_parser = parse_agent_arg)]
     pub agent: Option<AgentType>,

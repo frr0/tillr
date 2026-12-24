@@ -16,6 +16,7 @@ pub const BRAND_ACCENT: Color = Color::Rgb(229, 192, 123); // #e5c07b Tillr logo
 pub const AGY: Color = Color::Rgb(125, 211, 252); // sky-300 #7dd3fc
 pub const OPENCODE: Color = Color::Rgb(110, 231, 183); // emerald-300 #6ee7b7
 pub const CODEX: Color = Color::Rgb(16, 163, 127); // #10a37f
+pub const COPILOT: Color = Color::Rgb(137, 87, 229); // #8957e5
 pub const CLAUDE: Color = Color::Rgb(232, 150, 122); // #e8967a
 pub const TEXT_PRIMARY: Color = Color::Rgb(245, 244, 239); // #f5f4ef
 pub const TEXT_BODY: Color = Color::Rgb(228, 227, 221); // #e4e3dd
@@ -39,5 +40,6 @@ pub fn agent_color(agent: AgentType) -> Color {
         AgentType::Claude => CLAUDE,
         AgentType::Opencode => OPENCODE,
         AgentType::Codex => CODEX,
+        AgentType::Copilot => COPILOT,
     }
 }
