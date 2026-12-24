@@ -104,7 +104,8 @@ describe('SessionManager', () => {
     }
   });
 
-  it('ignores a stale snapshot after a cancelled turn starts a newer turn', async () => {
+  // Windows gap (#178): timing/EBUSY on temp dir cleanup with the fake agent process
+  it.skipIf(process.platform === 'win32')('ignores a stale snapshot after a cancelled turn starts a newer turn', async () => {
     execFileSync('git', ['init', '-q'], { cwd: tmpDir });
     execFileSync('git', ['config', 'user.name', 'Test User'], { cwd: tmpDir });
     execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: tmpDir });
