@@ -9,6 +9,7 @@ import type {
   CreateTerminalRequest,
   EnqueueMessageResponse,
   ExtensionsResponse,
+  ExtensionsCatalog,
   HealthResponse,
   ImageAttachment,
   InterruptSendResponse,
@@ -382,6 +383,10 @@ export class TillrClient {
 
   getExtensions(agent: AgentType): Promise<ExtensionsResponse> {
     return this.request<ExtensionsResponse>(`/api/extensions?agent=${agent}`);
+  }
+
+  getExtensionsCatalog(agent: AgentType): Promise<ExtensionsCatalog> {
+    return this.request<ExtensionsCatalog>(`/api/extensions/catalog?agent=${agent}`);
   }
 
   toggleExtension(req: ToggleExtensionRequest): Promise<ExtensionsResponse> {

@@ -832,12 +832,40 @@ describe('daemon HTTP/WS server', () => {
     expect((await app.inject({ method: 'PUT', url: '/api/mcp/servers', headers, payload: {} })).statusCode).toBe(200);
   });
 
+  it('serves the extensions catalog with managed MCPs and validates toggle kinds', async () => {
+    const headers = { authorization: `Bearer ${token}` };
+    const payload = { common: { pw: { type: 'http', url: 'https://u:pass@example.com/mcp?token=abc' } } };
+    expect((await app.inject({ method: 'PUT', url: '/api/mcp/servers', headers, payload })).statusCode).toBe(200);
+    const cat = await app.inject({ method: 'GET', url: '/api/extensions/catalog?agent=claude', headers });
+    expect(cat.statusCode).toBe(200);
+    expect(cat.body).not.toContain('pass@');
+    const body = cat.json();
+    expect(body.skills).toEqual([]);
+    expect(body.mcps[0]).toMatchObject({ id: 'pw', managed: true, source: 'tillr', toggleable: false });
+    const native = body.mcps.find((m: { id: string }) => m.id === 'claude.ai');
+    expect(native).toMatchObject({ source: 'claude.ai', inactive: true });
+    expect(native.inactiveReason).toContain('tillr-managed');
+    const opencode = await app.inject({ method: 'GET', url: '/api/extensions/catalog?agent=opencode', headers });
+    expect(opencode.json().mcps.map((m: { id: string }) => m.id)).toEqual(['pw']);
+    expect((await app.inject({ method: 'GET', url: '/api/extensions/catalog?agent=x', headers })).statusCode).toBe(400);
+    const bad = await app.inject({
+      method: 'POST',
+      url: '/api/extensions/toggle',
+      headers,
+      payload: { agent: 'claude', kind: 'bogus', id: 'x', enabled: true },
+    });
+    expect(bad.statusCode).toBe(400);
+    expect((await app.inject({ method: 'PUT', url: '/api/mcp/servers', headers, payload: {} })).statusCode).toBe(200);
+    const clean = await app.inject({ method: 'GET', url: '/api/extensions/catalog?agent=claude', headers });
+    expect(clean.json().mcps.every((m: { inactive?: boolean }) => !m.inactive)).toBe(true);
+  });
+
   it('serves opencode models, empty extensions and rejects its extension toggles', async () => {
     const headers = { authorization: `Bearer ${token}` };
     const models = await app.inject({ method: 'GET', url: '/api/models?agent=opencode', headers });
     expect(models.json().models[0].value).toBe('opencode/big-pickle');
     const ext = await app.inject({ method: 'GET', url: '/api/extensions?agent=opencode', headers });
-    expect(ext.json()).toEqual({ agent: 'opencode', mcps: [], plugins: [] });
+    expect(ext.json()).toEqual({ agent: 'opencode', mcps: [], plugins: [], skills: [] });
     const toggle = await app.inject({
       method: 'POST',
       url: '/api/extensions/toggle',

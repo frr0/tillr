@@ -11,6 +11,9 @@ import {
   ensureAgyHooks,
   listAgyMcpsSync,
   listClaudeMcpsSync,
+  listClaudeSkillsSync,
+  listExtensions,
+  parseGeminiSkillsList,
   removeAgyHooks,
   toggleExtension,
   writeSessionMcpOverride,
@@ -51,16 +54,16 @@ describe('extensions service', () => {
     );
 
     expect(listAgyMcpsSync(home)).toEqual([
-      { id: 'booking', name: 'booking', enabled: false },
-      { id: 'rea', name: 'rea', enabled: true },
+      expect.objectContaining({ id: 'booking', name: 'booking', enabled: false }),
+      expect.objectContaining({ id: 'rea', name: 'rea', enabled: true }),
     ]);
 
     await toggleExtension({ agent: 'agy', kind: 'mcp', id: 'rea', enabled: false }, home);
     await toggleExtension({ agent: 'agy', kind: 'mcp', id: 'booking', enabled: true }, home);
 
     expect(listAgyMcpsSync(home)).toEqual([
-      { id: 'booking', name: 'booking', enabled: true },
-      { id: 'rea', name: 'rea', enabled: false },
+      expect.objectContaining({ id: 'booking', name: 'booking', enabled: true }),
+      expect.objectContaining({ id: 'rea', name: 'rea', enabled: false }),
     ]);
 
     const overrideFile = writeSessionMcpOverride('agy', ['booking'], home);
@@ -90,16 +93,16 @@ describe('extensions service', () => {
     );
 
     expect(listClaudeMcpsSync(home)).toEqual([
-      { id: 'context7', name: 'context7', enabled: true },
-      { id: 'playwright', name: 'playwright', enabled: false },
-      { id: 'claude.ai', name: 'claude.ai connectors', enabled: false },
+      expect.objectContaining({ id: 'context7', name: 'context7', enabled: true }),
+      expect.objectContaining({ id: 'playwright', name: 'playwright', enabled: false }),
+      expect.objectContaining({ id: 'claude.ai', name: 'claude.ai connectors', enabled: false }),
     ]);
 
     await toggleExtension({ agent: 'claude', kind: 'mcp', id: 'context7', enabled: false }, home);
     expect(listClaudeMcpsSync(home)).toEqual([
-      { id: 'context7', name: 'context7', enabled: false },
-      { id: 'playwright', name: 'playwright', enabled: false },
-      { id: 'claude.ai', name: 'claude.ai connectors', enabled: false },
+      expect.objectContaining({ id: 'context7', name: 'context7', enabled: false }),
+      expect.objectContaining({ id: 'playwright', name: 'playwright', enabled: false }),
+      expect.objectContaining({ id: 'claude.ai', name: 'claude.ai connectors', enabled: false }),
     ]);
 
     const overrideFile = writeSessionMcpOverride('claude', ['context7'], home);
@@ -192,6 +195,82 @@ describe('extensions service', () => {
     });
     expect(claudeSafeArgs).toContain('--safe-mode');
     expect(claudeSafeArgs).not.toContain('--disable-slash-commands');
+  });
+});
+
+describe('skills', () => {
+  function writeSkill(home: string, dir: string, fm: string): void {
+    fs.mkdirSync(path.join(home, '.claude', 'skills', dir), { recursive: true });
+    fs.writeFileSync(path.join(home, '.claude', 'skills', dir, 'SKILL.md'), fm);
+  }
+
+  it('lists claude skills with overrides and toggles skillOverrides', async () => {
+    const home = makeTempHome();
+    writeSkill(home, 'alpha', `---\nname: alpha\ndescription: ${'x'.repeat(150)}\n---\nbody`);
+    writeSkill(home, 'beta-dir', '---\ndescription: >\n  Folded\n  text\n---\n');
+    writeSkill(home, 'nofm', 'no frontmatter');
+    fs.mkdirSync(path.join(home, '.claude', 'skills', 'empty'), { recursive: true });
+    fs.writeFileSync(path.join(home, '.claude', 'settings.json'), JSON.stringify({ model: 'x', skillOverrides: { nofm: 'name-only' } }));
+
+    const skills = listClaudeSkillsSync(home);
+    expect(skills.map((s) => s.id)).toEqual(['alpha', 'beta-dir', 'nofm']);
+    expect(skills[0].summary!.length).toBeLessThanOrEqual(100);
+    expect(skills[0]).toMatchObject({ source: 'native', origin: '~/.claude/skills', enabled: true });
+    expect(skills[1].summary).toBe('Folded text');
+    expect(skills[2].enabled).toBe(true);
+
+    const res = await toggleExtension({ agent: 'claude', kind: 'skill', id: 'alpha', enabled: false }, home, {});
+    expect(res.skills!.find((s) => s.id === 'alpha')!.enabled).toBe(false);
+    const file = path.join(home, '.claude', 'settings.json');
+    expect(JSON.parse(fs.readFileSync(file, 'utf8'))).toEqual({
+      model: 'x',
+      skillOverrides: { nofm: 'name-only', alpha: 'off' },
+    });
+    await toggleExtension({ agent: 'claude', kind: 'skill', id: 'alpha', enabled: true }, home, {});
+    expect(JSON.parse(fs.readFileSync(file, 'utf8')).skillOverrides).toEqual({ nofm: 'name-only' });
+    await expect(
+      toggleExtension({ agent: 'claude', kind: 'skill', id: 'ghost', enabled: false }, home, {}),
+    ).rejects.toThrow(/not found/);
+  });
+
+  it('parses gemini skills list output', () => {
+    const out = [
+      'Discovered Agent Skills:',
+      '',
+      'foo [Enabled]',
+      '  Description: Does foo',
+      '  Location:    /somewhere/foo/SKILL.md',
+      '',
+      'bar [Disabled]',
+      '  Description: Does bar',
+      '  Location:    /somewhere/bar/SKILL.md',
+    ].join('\n');
+    expect(parseGeminiSkillsList(out)).toEqual([
+      { id: 'bar', name: 'bar', enabled: false, source: 'native', summary: 'Does bar', origin: '/somewhere/bar' },
+      { id: 'foo', name: 'foo', enabled: true, source: 'native', summary: 'Does foo', origin: '/somewhere/foo' },
+    ]);
+  });
+
+  it('lists and toggles agy skills through an injected gemini runner', async () => {
+    const home = makeTempHome();
+    const calls: string[][] = [];
+    const runGemini = async (args: string[]) => {
+      calls.push(args);
+      return { stdout: 'foo [Disabled]\n  Description: Does foo\n' };
+    };
+    const env = { PATH: '' };
+    const plain = await listExtensions('agy', home, env, { runGemini });
+    expect(plain.skills).toBeUndefined();
+    expect(calls).toEqual([]);
+    const full = await listExtensions('agy', home, env, { includeSkills: true, runGemini });
+    expect(full.skills).toEqual([expect.objectContaining({ id: 'foo', enabled: false })]);
+    await toggleExtension({ agent: 'agy', kind: 'skill', id: 'foo', enabled: true }, home, env, { runGemini });
+    expect(calls.map((c) => c.slice(0, 2).join(' '))).toEqual(['skills list', 'skills enable', 'skills list']);
+  });
+
+  it('returns no skills for engines without skill support', async () => {
+    const home = makeTempHome();
+    expect((await listExtensions('codex', home)).skills).toEqual([]);
   });
 });
 
