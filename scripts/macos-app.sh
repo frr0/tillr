@@ -25,10 +25,10 @@ bundle_id="dev.tillr.desktop"
 for f in "$tillr_bin" "$daemon_bin" "$icon_png"; do
   [ -f "$f" ] || { echo "missing file: $f" >&2; exit 1; }
 done
-case "$version" in
-  [0-9]*.[0-9]*.[0-9]*) ;;
-  *) echo "invalid version: $version" >&2; exit 1 ;;
-esac
+if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.-]+)?$ ]]; then
+  echo "invalid version: $version" >&2
+  exit 1
+fi
 
 mkdir -p "$out_dir"
 out_dir="$(cd "$out_dir" && pwd)"
