@@ -1,4 +1,4 @@
-import { spawn, type ChildProcess } from 'node:child_process';
+import { type ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -7,6 +7,7 @@ import { tillrEnv } from '../legacy.js';
 import { toCodexMcpConfig, tomlStringArray } from '../managedMcp.js';
 import { NdjsonLineSplitter } from './ndjsonLineSplitter.js';
 import type { AgentAdapter, AgentProcess, SpawnOptions } from './types.js';
+import { spawnCommand } from '../platform/spawnCommand.js';
 
 export type EnvProvider = () => Record<string, string | undefined>;
 
@@ -466,7 +467,7 @@ export function spawnCodexProcess(
         ...(managedEnv ?? {}),
         ...(opts.tillrMcp ? { TILLR_MCP_TOKEN: opts.tillrMcp.token } : {}),
       };
-      child = spawn(binary, args, {
+      child = spawnCommand(binary, args, {
         cwd: opts.cwd,
         stdio: ['pipe', 'pipe', 'pipe'],
         env,

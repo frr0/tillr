@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import { killProcessTree, resolveShell } from '../platform/shell.js';
 import { StringDecoder } from 'node:string_decoder';
 import type { ToolSpec } from './modelProvider.js';
 import type { ToolResult } from './fsTools.js';
@@ -65,9 +66,11 @@ export async function runBash(
   if (signal.aborted) return { output: 'Cancelled before the command ran.', isError: true };
 
   return new Promise<ToolResult>((resolve) => {
-    const child = spawn('bash', ['-lc', command], {
+    const shell = resolveShell();
+    const child = spawn(shell.command, [...shell.args, command], {
       cwd: workspace,
-      detached: true, // own process group so the whole tree can be killed
+      windowsHide: true,
+      detached: process.platform !== 'win32', // own process group so the whole tree can be killed (taskkill /T on Windows)
       stdio: ['ignore', 'pipe', 'pipe'],
     });
     const stdout = new OutputBuffer(MAX_BASH_OUTPUT_CHARS);
@@ -76,13 +79,7 @@ export async function runBash(
     let reason: 'timeout' | 'abort' | null = null;
     child.stdout.on('data', (d: Buffer) => stdout.write(d));
     child.stderr.on('data', (d: Buffer) => stderr.write(d));
-    const killGroup = () => {
-      try {
-        if (child.pid) process.kill(-child.pid, 'SIGKILL');
-      } catch {
-        child.kill('SIGKILL');
-      }
-    };
+    const killGroup = () => killProcessTree(child);
     const timer = setTimeout(() => {
       reason = 'timeout';
       killGroup();

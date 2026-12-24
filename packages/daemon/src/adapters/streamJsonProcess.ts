@@ -1,4 +1,4 @@
-import { execFile, spawn } from 'node:child_process';
+import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -7,6 +7,7 @@ import { NdjsonLineSplitter } from './ndjsonLineSplitter.js';
 import type { AgentProcess } from './types.js';
 import { SubagentTracker } from './subagentTracker.js';
 import { parseStopHookUsage, readAgyUsage, recordClaudeLimits } from '../usageLine.js';
+import { resolveSpawnTarget, spawnCommand } from '../platform/spawnCommand.js';
 
 function stringifyContent(content: unknown): string {
   if (typeof content === 'string') return content;
@@ -88,7 +89,7 @@ export function spawnStreamJsonProcess(
   protocol: AgentType = 'claude',
   getEnv: () => Record<string, string | undefined> = () => ({ ...process.env, FORCE_COLOR: '0' }),
 ): AgentProcess {
-  const child = spawn(binary, args, {
+  const child = spawnCommand(binary, args, {
     cwd,
     stdio: ['pipe', 'pipe', 'pipe'],
     env: getEnv(),
@@ -219,10 +220,11 @@ export function spawnStreamJsonProcess(
   };
 
   const runAgyOneShotSlash = (cmdText: string) => {
+    const target = resolveSpawnTarget(binary, ['--print', cmdText], { env: getEnv() });
     execFile(
-      binary,
-      ['--print', cmdText],
-      { cwd, timeout: 15000, env: getEnv() },
+      target.command,
+      target.args,
+      { cwd, timeout: 15000, env: getEnv(), windowsHide: true, windowsVerbatimArguments: target.windowsVerbatimArguments },
       (err, stdout, stderr) => {
         if (err) {
           emit({

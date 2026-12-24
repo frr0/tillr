@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process';
 import { spawnAcpProcess } from './acpProcess.js';
 import { spawnStreamJsonProcess } from './streamJsonProcess.js';
 import type { AgentAdapter, AgentProcess, SpawnOptions } from './types.js';
+import { spawnCommand } from '../platform/spawnCommand.js';
 
 export class AgyAdapter implements AgentAdapter {
   readonly agent = 'agy' as const;
@@ -12,7 +13,7 @@ export class AgyAdapter implements AgentAdapter {
       ...process.env,
       FORCE_COLOR: '0',
     }),
-    private readonly spawnChild: typeof spawn = spawn,
+    private readonly spawnChild: typeof spawn = spawnCommand as typeof spawn,
     private readonly ensureHooks: () => void = () => {},
   ) {}
 

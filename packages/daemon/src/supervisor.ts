@@ -1,5 +1,6 @@
 import { StringDecoder } from 'node:string_decoder';
 import { spawn } from 'node:child_process';
+import { killProcessTree, resolveShell } from './platform/shell.js';
 import type { AgentType, ProjectVerifySettings, SessionSupervisorSettings, StreamEventPayload, VerificationResult } from '@tillr/shared';
 import type { SessionEventContext, SessionManager } from './sessions/sessionManager.js';
 import type { QuotaService } from './quota.js';
@@ -57,8 +58,10 @@ export const runVerificationCommand: CheckRunner = (command, cwd, signal) => new
     resolve({ exitCode: 130, durationMs: 0, outputTail: '' });
     return;
   }
-  const child = spawn('bash', ['-lc', command], {
+  const shell = resolveShell();
+  const child = spawn(shell.command, [...shell.args, command], {
     cwd,
+    windowsHide: true,
     detached: process.platform !== 'win32',
     env: { ...process.env, FORCE_COLOR: '0', NO_COLOR: '1', PYTHON_COLORS: '0' },
     stdio: ['ignore', 'pipe', 'pipe'],
@@ -78,15 +81,7 @@ export const runVerificationCommand: CheckRunner = (command, cwd, signal) => new
     signal.removeEventListener('abort', abort);
     resolve({ exitCode, durationMs: Date.now() - started, outputTail: stripAnsi(output).slice(-OUTPUT_TAIL_LENGTH) });
   };
-  const killGroup = () => {
-    if (child.pid) {
-      try {
-        process.kill(process.platform === 'win32' ? child.pid : -child.pid, 'SIGKILL');
-      } catch {
-        child.kill('SIGKILL');
-      }
-    }
-  };
+  const killGroup = () => killProcessTree(child);
   const abort = () => {
     killGroup();
     finish(130);
