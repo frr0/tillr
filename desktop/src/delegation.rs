@@ -320,6 +320,7 @@ mod tests {
             input,
             output: None,
             status: ToolStatus::Done,
+            parent_tool_use_id: None,
         };
         let input = serde_json::json!({"agent": "codex", "task": "Add tests for quota.ts"});
         let entries = vec![entry()];

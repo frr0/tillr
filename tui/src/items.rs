@@ -2,7 +2,7 @@
 
 use crate::protocol::{ChatMessage, MessagePart, MessageRole, ToolCallBlock};
 use serde_json::Value;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 /// Stable identity of a collapsible item: the message id plus a slot
 /// (`0` = thinking block, `i + 1` = tool call `i`).
@@ -93,9 +93,49 @@ pub enum Segment<'a> {
     Tool(usize),
 }
 
+pub fn is_subagent_tool_name(name: &str) -> bool {
+    matches!(name, "Agent" | "invoke_subagent" | "Task")
+}
+
+pub fn is_delegate_tool_name(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    if lower == "delegate" {
+        return true;
+    }
+    lower.strip_suffix("delegate").is_some_and(|prefix| {
+        prefix
+            .chars()
+            .last()
+            .is_some_and(|c| !c.is_ascii_alphanumeric())
+    })
+}
+
+/// Groups child tool calls (those with `parent_tool_use_id`) under their parent id,
+/// deduplicated by child tool id.
+pub fn collect_child_tools(messages: &[ChatMessage]) -> HashMap<String, Vec<&ToolCallBlock>> {
+    let mut by_parent: HashMap<String, Vec<&ToolCallBlock>> = HashMap::new();
+    let mut seen: HashSet<&str> = HashSet::new();
+    for msg in messages {
+        if let Some(tools) = &msg.tool_calls {
+            for tool in tools {
+                if let Some(parent_id) = tool.parent_tool_use_id.as_deref()
+                    && seen.insert(tool.id.as_str())
+                {
+                    by_parent
+                        .entry(parent_id.to_string())
+                        .or_default()
+                        .push(tool);
+                }
+            }
+        }
+    }
+    by_parent
+}
+
 /// Display order of an assistant reply body. With `parts`, text and tool calls
 /// interleave chronologically (tools not referenced by any part go last);
 /// without, all tool calls come first, then the text.
+/// Child tools (`parent_tool_use_id.is_some()`) are never emitted top-level.
 pub fn segments(msg: &ChatMessage) -> Vec<Segment<'_>> {
     let tools = msg.tool_calls.as_deref().unwrap_or(&[]);
     let mut out = Vec::new();
@@ -108,6 +148,7 @@ pub fn segments(msg: &ChatMessage) -> Vec<Segment<'_>> {
                     MessagePart::Tool { tool_id } => {
                         if let Some(i) = tools.iter().position(|t| t.id == *tool_id)
                             && !used[i]
+                            && tools[i].parent_tool_use_id.is_none()
                         {
                             used[i] = true;
                             out.push(Segment::Tool(i));
@@ -116,13 +157,19 @@ pub fn segments(msg: &ChatMessage) -> Vec<Segment<'_>> {
                 }
             }
             for (i, u) in used.iter().enumerate() {
-                if !u {
+                if !u && tools[i].parent_tool_use_id.is_none() {
                     out.push(Segment::Tool(i));
                 }
             }
         }
         _ => {
-            out.extend((0..tools.len()).map(Segment::Tool));
+            out.extend(
+                tools
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, t)| t.parent_tool_use_id.is_none())
+                    .map(|(i, _)| Segment::Tool(i)),
+            );
             out.push(Segment::Text(&msg.text));
         }
     }
@@ -131,6 +178,7 @@ pub fn segments(msg: &ChatMessage) -> Vec<Segment<'_>> {
 
 /// All collapsible items of the conversation, in display order.
 pub fn collapsible_items(messages: &[ChatMessage]) -> Vec<ItemKey> {
+    let children = collect_child_tools(messages);
     let mut out = Vec::new();
     for m in messages {
         if m.role != MessageRole::Assistant {
@@ -141,10 +189,13 @@ pub fn collapsible_items(messages: &[ChatMessage]) -> Vec<ItemKey> {
         }
         if let Some(tools) = &m.tool_calls {
             for seg in segments(m) {
-                if let Segment::Tool(i) = seg
-                    && !tool_body(&tools[i]).is_empty()
-                {
-                    out.push(ItemKey::tool(&m.id, i));
+                if let Segment::Tool(i) = seg {
+                    let tool = &tools[i];
+                    if !tool_body(tool).is_empty()
+                        || children.get(&tool.id).is_some_and(|c| !c.is_empty())
+                    {
+                        out.push(ItemKey::tool(&m.id, i));
+                    }
                 }
             }
         }
@@ -190,20 +241,60 @@ pub fn shorten_home(path: &str) -> String {
 
 /// One-line preview of a tool input (command, file path, pattern, ...), cut to `max_chars`.
 pub fn summarize_tool_input(input: &Value, max_chars: usize) -> Option<String> {
+    summarize_tool_input_for("", input, max_chars)
+}
+
+/// Tool-name-aware one-line preview (prioritizes description/Role for subagents and task for delegate).
+pub fn summarize_tool_input_for(tool_name: &str, input: &Value, max_chars: usize) -> Option<String> {
     let obj = input.as_object()?;
-    for key in [
-        "CommandLine",
-        "command",
-        "Path",
-        "path",
-        "file_path",
-        "filePath",
-        "pattern",
-        "Query",
-        "query",
-        "url",
-    ] {
-        if let Some(s) = obj.get(key).and_then(Value::as_str) {
+    let keys: &[&str] = if is_subagent_tool_name(tool_name) {
+        &[
+            "description",
+            "Role",
+            "subagent_type",
+            "CommandLine",
+            "command",
+            "Path",
+            "path",
+            "file_path",
+            "filePath",
+            "pattern",
+            "Query",
+            "query",
+            "url",
+        ]
+    } else if is_delegate_tool_name(tool_name) {
+        &[
+            "task",
+            "description",
+            "agent",
+            "CommandLine",
+            "command",
+            "Path",
+            "path",
+            "file_path",
+            "filePath",
+            "pattern",
+            "Query",
+            "query",
+            "url",
+        ]
+    } else {
+        &[
+            "CommandLine",
+            "command",
+            "Path",
+            "path",
+            "file_path",
+            "filePath",
+            "pattern",
+            "Query",
+            "query",
+            "url",
+        ]
+    };
+    for key in keys {
+        if let Some(s) = obj.get(*key).and_then(Value::as_str) {
             let first_line = s.trim().lines().next().unwrap_or("").trim();
             if !first_line.is_empty() {
                 return Some(cut_end(&shorten_home(first_line), max_chars));
@@ -253,6 +344,7 @@ mod tests {
             input,
             output: output.map(str::to_string),
             status: ToolStatus::Done,
+            parent_tool_use_id: None,
         }
     }
 
@@ -373,5 +465,56 @@ mod tests {
             Some(items[0].clone())
         );
         assert_eq!(step_cursor(&[], None, true), None);
+    }
+
+    #[test]
+    fn child_tools_are_nested_deduped_and_never_flat() {
+        let parent = ToolCallBlock {
+            id: "p1".into(),
+            name: "Agent".into(),
+            input: json!({"description": "Explore codebase"}),
+            output: None,
+            status: ToolStatus::Running,
+            parent_tool_use_id: None,
+        };
+        let child1 = ToolCallBlock {
+            id: "c1".into(),
+            name: "Read".into(),
+            input: json!({"file_path": "src/main.rs"}),
+            output: Some("ok".into()),
+            status: ToolStatus::Done,
+            parent_tool_use_id: Some("p1".into()),
+        };
+        let child1_dup = child1.clone();
+        let msg = ChatMessage {
+            id: "m1".into(),
+            role: MessageRole::Assistant,
+            text: "Working".into(),
+            images: None,
+            thinking: None,
+            tool_calls: Some(vec![parent, child1, child1_dup]),
+            parts: Some(vec![
+                MessagePart::Tool { tool_id: "p1".into() },
+                MessagePart::Tool { tool_id: "c1".into() },
+            ]),
+            question_options: None,
+            usage: None,
+            context_tokens: None,
+            context_window: None,
+            created_at: String::new(),
+        };
+        let segs = segments(&msg);
+        assert_eq!(segs, vec![Segment::Tool(0)]);
+        let by_parent = collect_child_tools(std::slice::from_ref(&msg));
+        assert_eq!(by_parent.get("p1").unwrap().len(), 1);
+        assert_eq!(collapsible_items(&[msg]), vec![ItemKey::tool("m1", 0)]);
+        assert_eq!(
+            summarize_tool_input_for("Agent", &json!({"description": "Scan", "path": "/x"}), 40)
+                .as_deref(),
+            Some("Scan")
+        );
+        assert!(is_delegate_tool_name("delegate"));
+        assert!(is_delegate_tool_name("mcp__tillr__delegate"));
+        assert!(!is_delegate_tool_name("undelegate"));
     }
 }

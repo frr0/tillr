@@ -215,7 +215,29 @@ pub enum DelegationStatus {
     Cancelled,
 }
 
-/// A background agent started by the main agent of a session.
+/// Category of an entry in the unified activity panel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ActivityKind {
+    Delegation,
+    Background,
+    #[default]
+    #[serde(other)]
+    Subagent,
+}
+
+/// Concise summary of a tool executed by a subagent or background activity.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ActivityToolSummary {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub summary: Option<String>,
+    pub status: SubagentStatus,
+}
+
+/// A subagent, delegated worker, or background task associated with a session.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SubagentInfo {
@@ -223,7 +245,25 @@ pub struct SubagentInfo {
     pub name: String,
     pub status: SubagentStatus,
     #[serde(default)]
+    pub kind: Option<ActivityKind>,
+    #[serde(default)]
+    pub engine: Option<String>,
+    #[serde(default)]
+    pub tool_use_id: Option<String>,
+    #[serde(default)]
     pub activity: Option<String>,
+    #[serde(default)]
+    pub tool_count: Option<u32>,
+    #[serde(default)]
+    pub recent_tools: Vec<ActivityToolSummary>,
+    #[serde(default)]
+    pub branch: Option<String>,
+    #[serde(default)]
+    pub changed_files: Vec<String>,
+    #[serde(default)]
+    pub summary: Option<String>,
+    #[serde(default)]
+    pub error: Option<String>,
     pub started_at: String,
     #[serde(default)]
     pub ended_at: Option<String>,
@@ -247,6 +287,8 @@ pub struct ToolCallBlock {
     #[serde(default)]
     pub output: Option<String>,
     pub status: ToolStatus,
+    #[serde(default, rename = "parentToolUseId")]
+    pub parent_tool_use_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -354,6 +396,8 @@ pub enum StreamEventPayload {
         name: String,
         #[serde(default)]
         input: Value,
+        #[serde(default, rename = "parentToolUseId")]
+        parent_tool_use_id: Option<String>,
     },
     #[serde(rename = "tool_result", rename_all = "camelCase")]
     ToolResult {
@@ -361,6 +405,8 @@ pub enum StreamEventPayload {
         output: String,
         #[serde(default)]
         is_error: Option<bool>,
+        #[serde(default, rename = "parentToolUseId")]
+        parent_tool_use_id: Option<String>,
     },
     #[serde(rename = "question_options")]
     QuestionOptions { options: Vec<QuestionOption> },
@@ -1194,6 +1240,93 @@ mod tests {
     }
 
     #[test]
+    fn subagents_updated_parses_unified_activity_fields_and_unknown_kind() {
+        let json = r#"{"seq":4,"timestamp":"t","event":{"type":"subagents_updated","subagents":[
+            {
+                "id":"w1",
+                "name":"Fix tests",
+                "status":"running",
+                "kind":"delegation",
+                "engine":"claude",
+                "toolUseId":"tu-1",
+                "activity":"Running cargo test",
+                "toolCount":3,
+                "recentTools":[
+                    {"id":"rt-1","name":"Bash","summary":"cargo test","status":"running"},
+                    {"id":"rt-2","name":"Read","status":"done"}
+                ],
+                "branch":"feat/x",
+                "changedFiles":["a.rs","b.rs"],
+                "summary":"partial",
+                "error":null,
+                "startedAt":"2026-01-01T00:00:00Z"
+            },
+            {
+                "id":"u1",
+                "name":"Future",
+                "status":"done",
+                "kind":"something_new",
+                "startedAt":"2026-01-01T00:00:00Z",
+                "endedAt":"2026-01-01T00:00:10Z"
+            }
+        ]}}"#;
+        let ev: SequencedEvent = serde_json::from_str(json).unwrap();
+        match ev.event {
+            StreamEventPayload::SubagentsUpdated { subagents } => {
+                assert_eq!(subagents.len(), 2);
+                let w = &subagents[0];
+                assert_eq!(w.kind, Some(ActivityKind::Delegation));
+                assert_eq!(w.engine.as_deref(), Some("claude"));
+                assert_eq!(w.tool_use_id.as_deref(), Some("tu-1"));
+                assert_eq!(w.tool_count, Some(3));
+                assert_eq!(w.recent_tools.len(), 2);
+                assert_eq!(w.recent_tools[0].summary.as_deref(), Some("cargo test"));
+                assert_eq!(w.recent_tools[0].status, SubagentStatus::Running);
+                assert!(w.recent_tools[1].summary.is_none());
+                assert_eq!(w.branch.as_deref(), Some("feat/x"));
+                assert_eq!(w.changed_files, vec!["a.rs", "b.rs"]);
+                assert_eq!(w.summary.as_deref(), Some("partial"));
+                assert!(w.error.is_none());
+                assert_eq!(subagents[1].kind, Some(ActivityKind::Subagent));
+                assert!(subagents[1].recent_tools.is_empty());
+                assert!(subagents[1].changed_files.is_empty());
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+
+    #[test]
+    fn tool_events_and_blocks_parse_parent_tool_use_id() {
+        let use_ev: SequencedEvent = serde_json::from_str(
+            r#"{"seq":1,"timestamp":"t","event":{"type":"tool_use","id":"c1","name":"Read","input":{"path":"a.rs"},"parentToolUseId":"p1"}}"#,
+        )
+        .unwrap();
+        match use_ev.event {
+            StreamEventPayload::ToolUse {
+                parent_tool_use_id, ..
+            } => assert_eq!(parent_tool_use_id.as_deref(), Some("p1")),
+            other => panic!("unexpected {other:?}"),
+        }
+
+        let res_ev: SequencedEvent = serde_json::from_str(
+            r#"{"seq":2,"timestamp":"t","event":{"type":"tool_result","id":"c1","output":"ok","parentToolUseId":"p1"}}"#,
+        )
+        .unwrap();
+        match res_ev.event {
+            StreamEventPayload::ToolResult {
+                parent_tool_use_id, ..
+            } => assert_eq!(parent_tool_use_id.as_deref(), Some("p1")),
+            other => panic!("unexpected {other:?}"),
+        }
+
+        let block: ToolCallBlock = serde_json::from_str(
+            r#"{"id":"c1","name":"Read","input":{},"status":"done","parentToolUseId":"p1"}"#,
+        )
+        .unwrap();
+        assert_eq!(block.parent_tool_use_id.as_deref(), Some("p1"));
+    }
+
+    #[test]
     fn conversation_summary_running_subagents_defaults_to_zero() {
         let a: ConversationSummary = serde_json::from_str(
             r#"{"id":"1","agent":"claude","title":"t","cwd":"/x","updatedAt":"u","running":true,"runningSubagents":2}"#,
@@ -1557,10 +1690,12 @@ mod tests {
                 id,
                 output,
                 is_error,
+                parent_tool_use_id,
             } => {
                 assert_eq!(id, "call_1");
                 assert_eq!(output, "ok");
                 assert_eq!(is_error, Some(false));
+                assert!(parent_tool_use_id.is_none());
             }
             other => panic!("Unexpected event: {other:?}"),
         }

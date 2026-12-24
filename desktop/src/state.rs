@@ -955,8 +955,17 @@ pub struct TillrApp {
     lost_reopen: Option<(ConversationSummary, u32)>,
     /// The pending history load replaces the transcript (reopen of a lost session).
     replace_history: bool,
-    /// Background subagents of the active chat (replaced wholesale by `subagents_updated`).
+    /// Subagents, delegated workers, and background tasks of the active chat
+    /// (replaced wholesale by `subagents_updated`).
     pub subagents: Vec<SubagentInfo>,
+    /// Whether the unified Activity panel above the composer is expanded.
+    pub activity_panel_expanded: bool,
+    /// Tracks whether the previous `subagents_updated` snapshot had any running item,
+    /// so we auto-collapse on `>0 -> 0` and re-expand on `0 -> >0` while respecting
+    /// manual toggles during the same running batch.
+    activity_panel_had_running: bool,
+    /// Activity row ids expanded to show recent tools / delegation details.
+    pub expanded_activity_ids: HashSet<String>,
     /// Cross-agent delegations of the active chat, built from `delegation_*` events.
     pub delegations: Vec<crate::delegation::DelegationEntry>,
     /// Permission requests of the active chat awaiting the user's answer.
@@ -1106,6 +1115,9 @@ impl TillrApp {
             lost_reopen: None,
             replace_history: false,
             subagents: Vec::new(),
+            activity_panel_expanded: false,
+            activity_panel_had_running: false,
+            expanded_activity_ids: HashSet::new(),
             delegations: Vec::new(),
             approvals: crate::approval::ApprovalState::default(),
             questions: crate::question::QuestionState::default(),
@@ -1947,7 +1959,7 @@ impl TillrApp {
             self.interrupted_before_send = None;
             self.lost_reopen = None;
             self.queued_messages = self.queued_by_conv.remove(&conv.id).unwrap_or_default();
-            self.subagents.clear();
+            self.clear_activity_state();
             self.clear_delegations();
             self.approvals.clear();
             self.questions.clear();
@@ -2430,7 +2442,7 @@ impl TillrApp {
         self.lost_reopen = None;
         self.opening_session = true;
         self.queued_messages.clear();
-        self.subagents.clear();
+        self.clear_activity_state();
         self.clear_delegations();
         self.approvals.clear();
         self.questions.clear();
@@ -2592,7 +2604,7 @@ impl TillrApp {
         self.lost_reopen = None;
         self.pending_initial_message = None;
         self.queued_messages.clear();
-        self.subagents.clear();
+        self.clear_activity_state();
         self.clear_delegations();
         self.approvals.clear();
         self.questions.clear();
@@ -3447,6 +3459,25 @@ impl TillrApp {
         self.delegation_cancel_error = None;
     }
 
+    pub fn set_subagents(&mut self, subagents: Vec<SubagentInfo>) {
+        let has_running = subagents.iter().any(|a| a.status == SubagentStatus::Running);
+        let had_running = self.activity_panel_had_running;
+        if !has_running && had_running {
+            self.activity_panel_expanded = false;
+        } else if has_running && !had_running {
+            self.activity_panel_expanded = true;
+        }
+        self.activity_panel_had_running = has_running;
+        self.subagents = subagents;
+    }
+
+    pub fn clear_activity_state(&mut self) {
+        self.subagents.clear();
+        self.activity_panel_expanded = false;
+        self.activity_panel_had_running = false;
+        self.expanded_activity_ids.clear();
+    }
+
     pub fn toggle_sidebar(&mut self) {
         self.show_sidebar = !self.show_sidebar;
         if self.show_sidebar {
@@ -3872,7 +3903,7 @@ impl TillrApp {
         self.opening_session = false;
         self.pending_initial_message = None;
         self.queued_messages.clear();
-        self.subagents.clear();
+        self.clear_activity_state();
         self.clear_delegations();
         self.approvals.clear();
         self.questions.clear();
@@ -4269,7 +4300,8 @@ impl TillrApp {
                             .into_iter()
                             .map(QueuedMessage::from_item)
                             .collect();
-                        self.subagents = resp.subagents.unwrap_or_default();
+                        self.clear_activity_state();
+                        self.set_subagents(resp.subagents.unwrap_or_default());
                         self.interrupted = resp.interrupted;
                         self.interrupted_before_send = None;
                         self.lost_reopen = None;
@@ -4855,7 +4887,7 @@ impl TillrApp {
                         .collect();
                 }
                 if let StreamEventPayload::SubagentsUpdated { ref subagents } = event.event {
-                    self.subagents = subagents.clone();
+                    self.set_subagents(subagents.clone());
                 }
                 if matches!(
                     &event.event,
@@ -5004,7 +5036,7 @@ impl TillrApp {
                         s.status = SessionStatus::Idle;
                     }
                     settle_running_tool_calls(&mut self.messages, ToolStatus::Done);
-                    self.subagents.clear();
+                    self.clear_activity_state();
                     self.clear_delegations();
                     self.approvals.clear();
                     self.questions.clear();
@@ -5018,7 +5050,7 @@ impl TillrApp {
                         s.status = SessionStatus::Idle;
                     }
                     settle_running_tool_calls(&mut self.messages, ToolStatus::Done);
-                    self.subagents.clear();
+                    self.clear_activity_state();
                     self.clear_delegations();
                     self.approvals.clear();
                     self.questions.clear();
@@ -5314,7 +5346,12 @@ pub fn apply_stream_event(
             msg.thinking.get_or_insert_with(String::new).push_str(text);
             false
         }
-        StreamEventPayload::ToolUse { id, name, input } => {
+        StreamEventPayload::ToolUse {
+            id,
+            name,
+            input,
+            parent_tool_use_id,
+        } => {
             let msg = ensure_assistant_message(messages, start_new_assistant, &ev.timestamp);
             let tools = msg.tool_calls.get_or_insert_with(Vec::new);
             if !tools.iter().any(|t| t.id == *id) {
@@ -5324,19 +5361,22 @@ pub fn apply_stream_event(
                     input: input.clone(),
                     output: None,
                     status: ToolStatus::Running,
+                    parent_tool_use_id: parent_tool_use_id.clone(),
                 });
-                let parts = msg.parts.get_or_insert_with(|| {
-                    if msg.text.is_empty() {
-                        Vec::new()
-                    } else {
-                        vec![MessagePart::Text {
-                            text: msg.text.clone(),
-                        }]
-                    }
-                });
-                parts.push(MessagePart::Tool {
-                    tool_id: id.clone(),
-                });
+                if parent_tool_use_id.is_none() {
+                    let parts = msg.parts.get_or_insert_with(|| {
+                        if msg.text.is_empty() {
+                            Vec::new()
+                        } else {
+                            vec![MessagePart::Text {
+                                text: msg.text.clone(),
+                            }]
+                        }
+                    });
+                    parts.push(MessagePart::Tool {
+                        tool_id: id.clone(),
+                    });
+                }
             }
             false
         }
@@ -5344,6 +5384,7 @@ pub fn apply_stream_event(
             id,
             output,
             is_error,
+            ..
         } => {
             for msg in messages.iter_mut().rev() {
                 if msg.role != MessageRole::Assistant {
@@ -7345,7 +7386,16 @@ mod tests {
             id: id.into(),
             name: id.into(),
             status,
+            kind: None,
+            engine: None,
+            tool_use_id: None,
             activity: None,
+            tool_count: None,
+            recent_tools: Vec::new(),
+            branch: None,
+            changed_files: Vec::new(),
+            summary: None,
+            error: None,
             started_at: "2026-01-01T00:00:00Z".into(),
             ended_at: None,
         };
@@ -7383,8 +7433,154 @@ mod tests {
         assert!(app.subagents.is_empty());
 
         send(&mut app, 6, vec![sub("e", SubagentStatus::Running)]);
+        app.expanded_activity_ids.insert("e".into());
         app.new_chat_here();
         assert!(app.subagents.is_empty());
+        assert!(!app.activity_panel_expanded);
+        assert!(app.expanded_activity_ids.is_empty());
+    }
+
+    #[tokio::test]
+    async fn activity_panel_auto_collapse_respects_manual_toggle_and_resets_on_new_batch() {
+        let cfg = crate::config::AppConfig {
+            base_url: "http://127.0.0.1:1".into(),
+            auth_token: "test".into(),
+            projects_root: None,
+        };
+        let client = DaemonClient::new(&cfg).unwrap();
+        let mut app = TillrApp::new(
+            tokio::runtime::Handle::current(),
+            client,
+            "/tmp".into(),
+            None,
+            None,
+        );
+        let sub = |id: &str, status| SubagentInfo {
+            id: id.into(),
+            name: id.into(),
+            status,
+            kind: Some(ActivityKind::Subagent),
+            engine: None,
+            tool_use_id: None,
+            activity: None,
+            tool_count: None,
+            recent_tools: Vec::new(),
+            branch: None,
+            changed_files: Vec::new(),
+            summary: None,
+            error: None,
+            started_at: "2026-01-01T00:00:00Z".into(),
+            ended_at: None,
+        };
+
+        // Initially collapsed
+        assert!(!app.activity_panel_expanded);
+        // 0 -> 1 running expands
+        app.set_subagents(vec![sub("a", SubagentStatus::Running)]);
+        assert!(app.activity_panel_expanded);
+        // Manual collapse respected during the same running batch
+        app.activity_panel_expanded = false;
+        app.set_subagents(vec![
+            sub("a", SubagentStatus::Running),
+            sub("b", SubagentStatus::Running),
+        ]);
+        assert!(!app.activity_panel_expanded);
+        // 2 -> 0 auto-collapses
+        app.activity_panel_expanded = true;
+        app.set_subagents(vec![sub("a", SubagentStatus::Done)]);
+        assert!(!app.activity_panel_expanded);
+        // Manual expand while idle stays until next batch transition
+        app.activity_panel_expanded = true;
+        app.set_subagents(vec![sub("a", SubagentStatus::Done)]);
+        assert!(app.activity_panel_expanded);
+        // New running batch (0 -> 1) resets to expanded
+        app.activity_panel_expanded = false;
+        app.set_subagents(vec![sub("c", SubagentStatus::Running)]);
+        assert!(app.activity_panel_expanded);
+    }
+
+    #[test]
+    fn child_tool_use_appends_without_part_and_dedups_and_updates_result() {
+        let mk_ev = |seq, event| SequencedEvent {
+            seq,
+            timestamp: "2026-01-01T00:00:00Z".into(),
+            event,
+        };
+        let mut msgs = Vec::new();
+        let mut start_new = true;
+        apply_stream_event(
+            &mut msgs,
+            None,
+            &mut start_new,
+            &mk_ev(
+                1,
+                StreamEventPayload::ToolUse {
+                    id: "parent".into(),
+                    name: "Agent".into(),
+                    input: serde_json::json!({ "description": "Explore" }),
+                    parent_tool_use_id: None,
+                },
+            ),
+        );
+        apply_stream_event(
+            &mut msgs,
+            None,
+            &mut start_new,
+            &mk_ev(
+                2,
+                StreamEventPayload::ToolUse {
+                    id: "child-1".into(),
+                    name: "Read".into(),
+                    input: serde_json::json!({ "path": "a.rs" }),
+                    parent_tool_use_id: Some("parent".into()),
+                },
+            ),
+        );
+        // Duplicate child tool_use is ignored
+        apply_stream_event(
+            &mut msgs,
+            None,
+            &mut start_new,
+            &mk_ev(
+                3,
+                StreamEventPayload::ToolUse {
+                    id: "child-1".into(),
+                    name: "Read".into(),
+                    input: serde_json::json!({ "path": "a.rs" }),
+                    parent_tool_use_id: Some("parent".into()),
+                },
+            ),
+        );
+        apply_stream_event(
+            &mut msgs,
+            None,
+            &mut start_new,
+            &mk_ev(
+                4,
+                StreamEventPayload::ToolResult {
+                    id: "child-1".into(),
+                    output: "file contents".into(),
+                    is_error: Some(false),
+                    parent_tool_use_id: Some("parent".into()),
+                },
+            ),
+        );
+
+        let tools = msgs[0].tool_calls.as_ref().unwrap();
+        assert_eq!(tools.len(), 2);
+        assert_eq!(tools[1].id, "child-1");
+        assert_eq!(tools[1].parent_tool_use_id.as_deref(), Some("parent"));
+        assert_eq!(tools[1].status, ToolStatus::Done);
+        assert_eq!(tools[1].output.as_deref(), Some("file contents"));
+
+        let parts = msgs[0].parts.as_ref().unwrap();
+        assert_eq!(parts.len(), 1);
+        assert_eq!(
+            parts[0],
+            MessagePart::Tool {
+                tool_id: "parent".into()
+            }
+        );
     }
 
     #[tokio::test]
@@ -8269,11 +8465,13 @@ mod tests {
                 id: "t1".into(),
                 name: "Bash".into(),
                 input: serde_json::json!({ "command": "ls" }),
+                parent_tool_use_id: None,
             },
             StreamEventPayload::ToolResult {
                 id: "t1".into(),
                 output: "ok".into(),
                 is_error: Some(false),
+                parent_tool_use_id: None,
             },
             StreamEventPayload::TextDelta {
                 text: "Second step.".into(),
@@ -8330,6 +8528,7 @@ mod tests {
                     id: "task-94".into(),
                     name: "run_command".into(),
                     input: serde_json::json!({ "CommandLine": "gh pr create" }),
+                    parent_tool_use_id: None,
                 },
             ),
         );
@@ -8381,6 +8580,7 @@ mod tests {
                     id: "task-95".into(),
                     name: "run_command".into(),
                     input: serde_json::json!({}),
+                    parent_tool_use_id: None,
                 },
             ),
         );
@@ -8413,6 +8613,7 @@ mod tests {
                     id: "task-96".into(),
                     name: "run_command".into(),
                     input: serde_json::json!({}),
+                    parent_tool_use_id: None,
                 },
             ),
         );
@@ -8445,6 +8646,7 @@ mod tests {
                     id: "task-97".into(),
                     name: "run_command".into(),
                     input: serde_json::json!({}),
+                    parent_tool_use_id: None,
                 },
             ),
         );
@@ -8471,6 +8673,7 @@ mod tests {
                     id: "task-97".into(),
                     output: "done".into(),
                     is_error: Some(false),
+                    parent_tool_use_id: None,
                 },
             ),
         );

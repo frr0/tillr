@@ -513,6 +513,11 @@ pub struct App {
     /// Scroll the selected item into view on the next draw.
     pub reveal_item_cursor: bool,
 
+    /// Unified Activity panel state (reset on session switch).
+    pub activity_panel_open: bool,
+    pub activity_selected: usize,
+    pub activity_expanded_ids: std::collections::HashSet<String>,
+
     pub composer: String,
     pub composer_cursor: usize,
     pub composer_mode: ComposerMode,
@@ -616,6 +621,9 @@ impl App {
             toggled_items: std::collections::HashSet::new(),
             item_cursor: None,
             reveal_item_cursor: false,
+            activity_panel_open: false,
+            activity_selected: 0,
+            activity_expanded_ids: std::collections::HashSet::new(),
             composer: String::new(),
             composer_cursor: 0,
             composer_mode: ComposerMode::Insert,
@@ -737,6 +745,7 @@ impl App {
         self.active_session = Some(ActiveSession::new_draft(agent, cwd, permission_mode));
         self.options_in_flight = false;
         self.reset_rewind_state();
+        self.reset_activity_state();
         self.messages.clear();
         self.reset_item_state();
         self.pending_images.clear();
@@ -1111,6 +1120,7 @@ impl App {
         self.handoff_busy = false;
         self.handoff_suggestion = None;
         self.reset_rewind_state();
+        self.reset_activity_state();
         self.messages.clear();
         self.reset_item_state();
         self.start_new_assistant = true;
@@ -1350,6 +1360,7 @@ impl App {
         self.handoff_continued = None;
         self.handoff_busy = false;
         self.reset_rewind_state();
+        self.reset_activity_state();
         self.messages.clear();
         self.reset_item_state();
         self.start_new_assistant = true;
@@ -3329,6 +3340,7 @@ impl App {
         self.handoff_continued = None;
         self.handoff_busy = false;
         self.reset_rewind_state();
+        self.reset_activity_state();
         self.fetch_checkpoints();
         self.connect_stream(session_id, since_seq);
         self.focus = Focus::Composer;
@@ -4057,12 +4069,14 @@ impl App {
                     let key = self.context_window_key();
                     self.context_windows.insert(key, *w);
                 }
+                let prev_running = self.running_activity_count();
                 let refresh_convs = apply_stream_event(
                     &mut self.messages,
                     self.active_session.as_mut(),
                     &mut self.start_new_assistant,
                     &event,
                 );
+                self.sync_activity_state(prev_running);
                 self.auto_scroll = true;
                 if matches!(event.event, StreamEventPayload::UserMessage { .. }) {
                     record_user_seq(&self.messages, &mut self.msg_seq, &event);
@@ -4247,6 +4261,15 @@ impl App {
             return;
         }
 
+        // Global Alt+a: toggle unified Activity panel from any pane/mode
+        if key.modifiers.contains(KeyModifiers::ALT)
+            && matches!(key.code, KeyCode::Char('a') | KeyCode::Char('A'))
+        {
+            self.pending_key = None;
+            self.toggle_activity_panel();
+            return;
+        }
+
         // "Continued in a new chat" notice: Alt+o opens the new session.
         if key.modifiers.contains(KeyModifiers::ALT)
             && matches!(key.code, KeyCode::Char('o' | 'O'))
@@ -4333,6 +4356,34 @@ impl App {
         if !in_insert && key.code == KeyCode::Char('/') && key.modifiers == KeyModifiers::NONE {
             self.open_chats_popup();
             return;
+        }
+
+        // When the Activity panel is open in Normal mode, handle navigation/toggle/close.
+        if !in_insert && self.activity_panel_open {
+            let len = self.activity_count();
+            if len == 0 {
+                self.activity_panel_open = false;
+            } else {
+                match (key.code, key.modifiers) {
+                    (KeyCode::Esc, _) | (KeyCode::Char('p'), KeyModifiers::NONE) => {
+                        self.activity_panel_open = false;
+                        return;
+                    }
+                    (KeyCode::Down, _) | (KeyCode::Char('j'), KeyModifiers::NONE) => {
+                        self.activity_selected = (self.activity_selected + 1).min(len - 1);
+                        return;
+                    }
+                    (KeyCode::Up, _) | (KeyCode::Char('k'), KeyModifiers::NONE) => {
+                        self.activity_selected = self.activity_selected.saturating_sub(1);
+                        return;
+                    }
+                    (KeyCode::Enter, _) | (KeyCode::Char(' '), KeyModifiers::NONE) => {
+                        self.toggle_selected_activity_row();
+                        return;
+                    }
+                    _ => {}
+                }
+            }
         }
 
         if self.focus == Focus::Composer {
@@ -4427,6 +4478,7 @@ impl App {
             }
             (KeyCode::Char('y'), KeyModifiers::NONE) => self.yank_last_assistant_message(),
             (KeyCode::Char('Y'), _) => self.yank_last_code_block(),
+            (KeyCode::Char('p'), KeyModifiers::NONE) => self.toggle_activity_panel(),
             (KeyCode::Char('c'), KeyModifiers::NONE) => self.toggle_claude_chrome(),
             (KeyCode::Char('x'), KeyModifiers::NONE) => self.cancel_active_turn(),
             (KeyCode::Char('s'), KeyModifiers::NONE) => {
@@ -4511,6 +4563,68 @@ impl App {
         self.toggled_items.clear();
         self.item_cursor = None;
         self.reveal_item_cursor = false;
+    }
+
+    pub fn running_activity_count(&self) -> usize {
+        self.active_session
+            .as_ref()
+            .map(|s| {
+                s.subagents
+                    .iter()
+                    .filter(|a| a.status == SubagentStatus::Running)
+                    .count()
+            })
+            .unwrap_or(0)
+    }
+
+    fn activity_count(&self) -> usize {
+        self.active_session
+            .as_ref()
+            .map(|s| s.subagents.len())
+            .unwrap_or(0)
+    }
+
+    fn reset_activity_state(&mut self) {
+        self.activity_panel_open = false;
+        self.activity_selected = 0;
+        self.activity_expanded_ids.clear();
+    }
+
+    pub fn sync_activity_state(&mut self, prev_running: usize) {
+        let len = self.activity_count();
+        let now_running = self.running_activity_count();
+        if len == 0 {
+            self.reset_activity_state();
+            return;
+        }
+        if prev_running > 0 && now_running == 0 {
+            self.activity_panel_open = false;
+        }
+        self.activity_selected = self.activity_selected.min(len - 1);
+    }
+
+    pub fn toggle_activity_panel(&mut self) {
+        let len = self.activity_count();
+        if len == 0 {
+            self.activity_panel_open = false;
+            return;
+        }
+        self.activity_panel_open = !self.activity_panel_open;
+        self.activity_selected = self.activity_selected.min(len - 1);
+    }
+
+    fn toggle_selected_activity_row(&mut self) {
+        let Some(id) = self
+            .active_session
+            .as_ref()
+            .and_then(|s| s.subagents.get(self.activity_selected))
+            .map(|a| a.id.clone())
+        else {
+            return;
+        };
+        if !self.activity_expanded_ids.remove(&id) {
+            self.activity_expanded_ids.insert(id);
+        }
     }
 
     fn move_item_cursor(&mut self, forward: bool) {
@@ -4734,7 +4848,13 @@ impl App {
             (KeyCode::Char('y'), KeyModifiers::NONE) => {
                 self.pending_key = Some('y');
             }
-            (KeyCode::Char('p'), KeyModifiers::NONE) => self.put_register(false),
+            (KeyCode::Char('p'), KeyModifiers::NONE) => {
+                if self.yank_register.is_some() {
+                    self.put_register(false);
+                } else {
+                    self.toggle_activity_panel();
+                }
+            }
             (KeyCode::Char('P'), _) => self.put_register(true),
             (KeyCode::Char('h'), KeyModifiers::NONE) | (KeyCode::Left, _) => {
                 let (s, _) = self.current_line_bounds();
@@ -5993,21 +6113,37 @@ pub fn apply_stream_event(
             msg.thinking.get_or_insert_with(String::new).push_str(text);
             false
         }
-        StreamEventPayload::ToolUse { id, name, input } => {
+        StreamEventPayload::ToolUse {
+            id,
+            name,
+            input,
+            parent_tool_use_id,
+        } => {
+            let duplicate_child = parent_tool_use_id.is_some()
+                && messages.iter().any(|m| {
+                    m.tool_calls
+                        .as_deref()
+                        .unwrap_or(&[])
+                        .iter()
+                        .any(|t| t.id == *id)
+                });
             let msg = ensure_assistant_message(messages, start_new_assistant, &ev.timestamp);
             let tools = msg.tool_calls.get_or_insert_with(Vec::new);
-            if !tools.iter().any(|t| t.id == *id) {
+            if !duplicate_child && !tools.iter().any(|t| t.id == *id) {
                 tools.push(ToolCallBlock {
                     id: id.clone(),
                     name: name.clone(),
                     input: input.clone(),
                     output: None,
                     status: ToolStatus::Running,
+                    parent_tool_use_id: parent_tool_use_id.clone(),
                 });
-                let parts = msg.parts.get_or_insert_with(|| seed_parts(&msg.text));
-                parts.push(MessagePart::Tool {
-                    tool_id: id.clone(),
-                });
+                if parent_tool_use_id.is_none() {
+                    let parts = msg.parts.get_or_insert_with(|| seed_parts(&msg.text));
+                    parts.push(MessagePart::Tool {
+                        tool_id: id.clone(),
+                    });
+                }
             }
             false
         }
@@ -6015,6 +6151,7 @@ pub fn apply_stream_event(
             id,
             output,
             is_error,
+            parent_tool_use_id,
         } => {
             for msg in messages.iter_mut().rev() {
                 if msg.role != MessageRole::Assistant {
@@ -6029,6 +6166,9 @@ pub fn apply_stream_event(
                     } else {
                         ToolStatus::Done
                     };
+                    if tool.parent_tool_use_id.is_none() && parent_tool_use_id.is_some() {
+                        tool.parent_tool_use_id = parent_tool_use_id.clone();
+                    }
                     break;
                 }
             }
@@ -6096,6 +6236,102 @@ pub fn apply_stream_event(
         StreamEventPayload::SubagentsUpdated { subagents } => {
             if let Some(s) = session {
                 s.subagents = subagents.clone();
+            }
+            false
+        }
+        StreamEventPayload::DelegationStarted {
+            delegation_id,
+            agent,
+            task,
+            branch,
+            started_at,
+            ..
+        } => {
+            if let Some(s) = session {
+                let title = crate::items::cut_end(
+                    task.trim().lines().next().unwrap_or(task.trim()),
+                    48,
+                );
+                if let Some(existing) = s.subagents.iter_mut().find(|a| a.id == *delegation_id) {
+                    if existing.kind.is_none() {
+                        existing.kind = Some(ActivityKind::Delegation);
+                    }
+                    if existing.engine.is_none() {
+                        existing.engine = Some(agent.clone());
+                    }
+                    if existing.branch.is_none() {
+                        existing.branch = Some(branch.clone());
+                    }
+                    if existing.name.is_empty() && !title.is_empty() {
+                        existing.name = title;
+                    }
+                } else {
+                    s.subagents.push(SubagentInfo {
+                        id: delegation_id.clone(),
+                        name: if title.is_empty() {
+                            format!("{agent} worker")
+                        } else {
+                            title
+                        },
+                        status: SubagentStatus::Running,
+                        kind: Some(ActivityKind::Delegation),
+                        engine: Some(agent.clone()),
+                        tool_use_id: None,
+                        activity: Some("starting".to_string()),
+                        tool_count: None,
+                        recent_tools: None,
+                        branch: Some(branch.clone()),
+                        changed_files: None,
+                        summary: None,
+                        error: None,
+                        started_at: started_at.clone(),
+                        ended_at: None,
+                    });
+                }
+            }
+            false
+        }
+        StreamEventPayload::DelegationProgress {
+            delegation_id,
+            activity,
+        } => {
+            if let Some(s) = session
+                && let Some(existing) = s.subagents.iter_mut().find(|a| a.id == *delegation_id)
+                && existing.status == SubagentStatus::Running
+            {
+                existing.activity = Some(activity.clone());
+            }
+            false
+        }
+        StreamEventPayload::DelegationFinished {
+            delegation_id,
+            status,
+            summary,
+            error,
+            changed_files,
+            ended_at,
+        } => {
+            if let Some(s) = session
+                && let Some(existing) = s.subagents.iter_mut().find(|a| a.id == *delegation_id)
+            {
+                existing.status = match status {
+                    DelegationFinishStatus::Done => SubagentStatus::Done,
+                    DelegationFinishStatus::Failed | DelegationFinishStatus::Cancelled => {
+                        SubagentStatus::Error
+                    }
+                };
+                if summary.is_some() {
+                    existing.summary = summary.clone();
+                }
+                if error.is_some() {
+                    existing.error = error.clone();
+                } else if *status == DelegationFinishStatus::Cancelled && existing.error.is_none() {
+                    existing.error = Some("Cancelled".to_string());
+                }
+                if !changed_files.is_empty() {
+                    existing.changed_files = Some(changed_files.clone());
+                }
+                existing.ended_at = Some(ended_at.clone());
             }
             false
         }
@@ -6263,6 +6499,7 @@ mod tests {
                     id: "t1".into(),
                     name: "read_file".into(),
                     input: serde_json::json!({"path": "Cargo.toml"}),
+                    parent_tool_use_id: None,
                 },
             },
             SequencedEvent {
@@ -6272,6 +6509,7 @@ mod tests {
                     id: "t1".into(),
                     output: "ok".into(),
                     is_error: Some(false),
+                    parent_tool_use_id: None,
                 },
             },
             SequencedEvent {
@@ -6333,6 +6571,7 @@ mod tests {
             id: id.into(),
             name: "Bash".into(),
             input: serde_json::json!({}),
+            parent_tool_use_id: None,
         };
         let events = vec![
             ev(1, text("Let me ")),
@@ -6424,6 +6663,7 @@ mod tests {
                     id: "task-94".into(),
                     name: "run_command".into(),
                     input: serde_json::json!({ "CommandLine": "gh pr create" }),
+                    parent_tool_use_id: None,
                 },
             ),
         );
@@ -6464,6 +6704,7 @@ mod tests {
                     id: "task-95".into(),
                     name: "run_command".into(),
                     input: serde_json::json!({}),
+                    parent_tool_use_id: None,
                 },
             ),
         );
@@ -6496,6 +6737,7 @@ mod tests {
                     id: "task-96".into(),
                     name: "run_command".into(),
                     input: serde_json::json!({}),
+                    parent_tool_use_id: None,
                 },
             ),
         );
@@ -6531,6 +6773,7 @@ mod tests {
                 input: serde_json::json!({}),
                 output: Some("out".into()),
                 status: ToolStatus::Done,
+                parent_tool_use_id: None,
             }]),
             parts: None,
             question_options: None,
@@ -7127,6 +7370,7 @@ mod tests {
                     input: serde_json::Value::Null,
                     output: None,
                     status: ToolStatus::Done,
+                    parent_tool_use_id: None,
                 }]),
             ),
             mk(MessageRole::Assistant, "  ", None),
@@ -7657,7 +7901,16 @@ mod tests {
                 id: "s1".into(),
                 name: "Explore".into(),
                 status: SubagentStatus::Running,
+                kind: None,
+                engine: None,
+                tool_use_id: None,
                 activity: None,
+                tool_count: None,
+                recent_tools: None,
+                branch: None,
+                changed_files: None,
+                summary: None,
+                error: None,
                 started_at: "2026-12-22T10:00:00Z".into(),
                 ended_at: None,
             });
@@ -9988,5 +10241,239 @@ mod tests {
             ("new-2", AgentType::Codex)
         );
         assert!(app.handoff_continued.is_none());
+    }
+
+    #[tokio::test]
+    async fn live_child_tools_nest_without_top_level_parts_and_dedupe() {
+        let mut msgs = Vec::new();
+        let mut start_new = true;
+        let ev = |seq, event| SequencedEvent {
+            seq,
+            timestamp: "2026-12-24T12:00:00Z".into(),
+            event,
+        };
+        apply_stream_event(
+            &mut msgs,
+            None,
+            &mut start_new,
+            &ev(
+                1,
+                StreamEventPayload::ToolUse {
+                    id: "p1".into(),
+                    name: "Agent".into(),
+                    input: serde_json::json!({"description": "Investigate"}),
+                    parent_tool_use_id: None,
+                },
+            ),
+        );
+        apply_stream_event(
+            &mut msgs,
+            None,
+            &mut start_new,
+            &ev(
+                2,
+                StreamEventPayload::ToolUse {
+                    id: "c1".into(),
+                    name: "Read".into(),
+                    input: serde_json::json!({"path": "a.rs"}),
+                    parent_tool_use_id: Some("p1".into()),
+                },
+            ),
+        );
+        apply_stream_event(
+            &mut msgs,
+            None,
+            &mut start_new,
+            &ev(
+                3,
+                StreamEventPayload::ToolUse {
+                    id: "c1".into(),
+                    name: "Read".into(),
+                    input: serde_json::json!({"path": "a.rs"}),
+                    parent_tool_use_id: Some("p1".into()),
+                },
+            ),
+        );
+        apply_stream_event(
+            &mut msgs,
+            None,
+            &mut start_new,
+            &ev(
+                4,
+                StreamEventPayload::ToolResult {
+                    id: "c1".into(),
+                    output: "file content".into(),
+                    is_error: Some(false),
+                    parent_tool_use_id: Some("p1".into()),
+                },
+            ),
+        );
+
+        let m = &msgs[0];
+        let tools = m.tool_calls.as_ref().unwrap();
+        assert_eq!(tools.len(), 2);
+        assert_eq!(tools[1].parent_tool_use_id.as_deref(), Some("p1"));
+        assert_eq!(tools[1].status, ToolStatus::Done);
+        assert_eq!(tools[1].output.as_deref(), Some("file content"));
+        assert_eq!(
+            m.parts.as_ref().unwrap(),
+            &[MessagePart::Tool {
+                tool_id: "p1".into()
+            }]
+        );
+    }
+
+    #[tokio::test]
+    async fn activity_panel_keys_auto_collapse_and_delegation_events() {
+        let mut app = mk_app();
+        app.start_draft(AgentType::Claude, "/tmp/proj".into(), None);
+        let sid = "s-act".to_string();
+        app.active_session.as_mut().unwrap().session_id = sid.clone();
+        app.active_session.as_mut().unwrap().draft = false;
+
+        // No-op when empty.
+        app.focus = Focus::Chat;
+        app.handle_key(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::NONE));
+        assert!(!app.activity_panel_open);
+
+        // Start a delegation and a subagent via stream signals.
+        app.handle_stream_signal(StreamSignal::Event {
+            session_id: sid.clone(),
+            event: SequencedEvent {
+                seq: 1,
+                timestamp: "2026-12-24T12:00:00Z".into(),
+                event: StreamEventPayload::SubagentsUpdated {
+                    subagents: vec![SubagentInfo {
+                        id: "sub-1".into(),
+                        name: "Explore".into(),
+                        status: SubagentStatus::Running,
+                        kind: Some(ActivityKind::Subagent),
+                        engine: None,
+                        tool_use_id: Some("tu-1".into()),
+                        activity: Some("searching".into()),
+                        tool_count: Some(2),
+                        recent_tools: None,
+                        branch: None,
+                        changed_files: None,
+                        summary: None,
+                        error: None,
+                        started_at: "2026-12-24T12:00:00Z".into(),
+                        ended_at: None,
+                    }],
+                },
+            },
+        });
+        app.handle_stream_signal(StreamSignal::Event {
+            session_id: sid.clone(),
+            event: SequencedEvent {
+                seq: 2,
+                timestamp: "2026-12-24T12:00:01Z".into(),
+                event: StreamEventPayload::DelegationStarted {
+                    delegation_id: "del-1".into(),
+                    agent: "codex".into(),
+                    task: "Write unit tests".into(),
+                    branch: "feat/tests".into(),
+                    worktree_path: "/tmp/wt".into(),
+                    started_at: "2026-12-24T12:00:01Z".into(),
+                },
+            },
+        });
+        assert_eq!(app.running_activity_count(), 2);
+
+        // Alt+a toggles even in Composer INSERT mode.
+        app.focus = Focus::Composer;
+        app.composer_mode = ComposerMode::Insert;
+        app.handle_key(KeyEvent::new(KeyCode::Char('a'), KeyModifiers::ALT));
+        assert!(app.activity_panel_open);
+        app.handle_key(KeyEvent::new(KeyCode::Char('a'), KeyModifiers::ALT));
+        assert!(!app.activity_panel_open);
+
+        // Normal mode p opens, j/k navigate, Enter expands row, Esc closes.
+        app.focus = Focus::Chat;
+        app.handle_key(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::NONE));
+        assert!(app.activity_panel_open);
+        app.handle_key(KeyEvent::new(KeyCode::Char('j'), KeyModifiers::NONE));
+        assert_eq!(app.activity_selected, 1);
+        app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        assert!(app.activity_expanded_ids.contains("del-1"));
+        app.handle_key(KeyEvent::new(KeyCode::Char('k'), KeyModifiers::NONE));
+        assert_eq!(app.activity_selected, 0);
+
+        // Delegation progress & finish; auto-collapse only when running transitions >0 -> 0.
+        app.handle_stream_signal(StreamSignal::Event {
+            session_id: sid.clone(),
+            event: SequencedEvent {
+                seq: 3,
+                timestamp: "2026-12-24T12:00:05Z".into(),
+                event: StreamEventPayload::DelegationProgress {
+                    delegation_id: "del-1".into(),
+                    activity: "Running cargo test".into(),
+                },
+            },
+        });
+        assert_eq!(
+            app.active_session.as_ref().unwrap().subagents[1]
+                .activity
+                .as_deref(),
+            Some("Running cargo test")
+        );
+        app.handle_stream_signal(StreamSignal::Event {
+            session_id: sid.clone(),
+            event: SequencedEvent {
+                seq: 4,
+                timestamp: "2026-12-24T12:00:10Z".into(),
+                event: StreamEventPayload::DelegationFinished {
+                    delegation_id: "del-1".into(),
+                    status: DelegationFinishStatus::Done,
+                    summary: Some("All passed".into()),
+                    error: None,
+                    changed_files: vec!["src/lib.rs".into()],
+                    ended_at: "2026-12-24T12:00:10Z".into(),
+                },
+            },
+        });
+        assert!(app.activity_panel_open, "still 1 running");
+
+        app.handle_stream_signal(StreamSignal::Event {
+            session_id: sid.clone(),
+            event: SequencedEvent {
+                seq: 5,
+                timestamp: "2026-12-24T12:00:15Z".into(),
+                event: StreamEventPayload::SubagentsUpdated {
+                    subagents: vec![SubagentInfo {
+                        id: "sub-1".into(),
+                        name: "Explore".into(),
+                        status: SubagentStatus::Done,
+                        kind: Some(ActivityKind::Subagent),
+                        engine: None,
+                        tool_use_id: Some("tu-1".into()),
+                        activity: None,
+                        tool_count: Some(2),
+                        recent_tools: None,
+                        branch: None,
+                        changed_files: None,
+                        summary: Some("Done".into()),
+                        error: None,
+                        started_at: "2026-12-24T12:00:00Z".into(),
+                        ended_at: Some("2026-12-24T12:00:15Z".into()),
+                    }],
+                },
+            },
+        });
+        assert!(!app.activity_panel_open, "auto-collapsed when all finished");
+
+        // Stays re-openable while finished entries remain.
+        app.handle_key(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::NONE));
+        assert!(app.activity_panel_open);
+        app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        assert!(!app.activity_panel_open);
+
+        // Session switch resets activity panel state.
+        app.activity_panel_open = true;
+        app.activity_expanded_ids.insert("sub-1".into());
+        app.start_draft(AgentType::Agy, "/tmp/other".into(), None);
+        assert!(!app.activity_panel_open);
+        assert_eq!(app.activity_selected, 0);
+        assert!(app.activity_expanded_ids.is_empty());
     }
 }
