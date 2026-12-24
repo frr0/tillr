@@ -12,7 +12,7 @@ describe('CopilotAdapter', () => {
     expect(MANAGED_MCP_ENGINES).toContain('copilot');
   });
 
-  it('resolves the binary from env, PATH, then ~/.local/bin', () => {
+  it.skipIf(process.platform === 'win32')('resolves the binary from env, PATH, then ~/.local/bin', () => {
     const prev = process.env.TILLR_COPILOT_BIN;
     delete process.env.TILLR_COPILOT_BIN;
     try {

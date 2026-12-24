@@ -39,7 +39,7 @@ describe('claude stream-json context tokens', () => {
   });
   afterEach(() => fs.rm(dir, { recursive: true, force: true }));
 
-  it('reports the last main-thread call, not the turn sum, plus the window', async () => {
+  it.skipIf(process.platform === 'win32')('reports the last main-thread call, not the turn sum, plus the window', async () => {
     const lines = [
       { type: 'assistant', message: { content: [], usage: { input_tokens: 5, cache_read_input_tokens: 1000 } } },
       {

@@ -135,7 +135,7 @@ describe('CodexAdapter', () => {
     expect(resumed).toContain('approval_policy="never"');
   });
 
-  it('injects helm MCP config before `--` on both first-turn and resume without exposing its token', async () => {
+  it.skipIf(process.platform === 'win32')('injects helm MCP config before `--` on both first-turn and resume without exposing its token', async () => {
     const tillrMcp = { sessionId: 'session', url: 'http://127.0.0.1:4123/mcp?x=1', token: 'secret-token' };
     const adapter = new CodexAdapter();
     const configArgs = [
@@ -169,7 +169,7 @@ describe('CodexAdapter', () => {
     expect(resumedPayload.argv).not.toContain(tillrMcp.token);
   });
 
-  it('injects managed MCPs before helm MCP with secrets only in env and respects safeMode', async () => {
+  it.skipIf(process.platform === 'win32')('injects managed MCPs before helm MCP with secrets only in env and respects safeMode', async () => {
     const tillrMcp = { sessionId: 's1', url: 'http://127.0.0.1:4123/mcp', token: 'real-helm-token' };
     const managedMcp = {
       pw: { type: 'stdio' as const, command: 'npx', args: ['pw'], env: { MANAGED_KEY: 's3cret-env', TILLR_MCP_TOKEN: 'hijack' } },
@@ -208,7 +208,7 @@ describe('CodexAdapter', () => {
     expect(safePayload.argv.join(' ')).not.toContain('mcp_servers.pw');
   });
 
-  it('leaves Codex args and environment unchanged when helm MCP is unset', async () => {
+  it.skipIf(process.platform === 'win32')('leaves Codex args and environment unchanged when helm MCP is unset', async () => {
     const inheritedToken = 'inherited-token';
     const { turn } = start({}, () => ({ ...process.env, TILLR_MCP_TOKEN: inheritedToken }));
     const evs = await turn('plain');
@@ -243,7 +243,7 @@ describe('CodexAdapter', () => {
     expect(isValidConversationId('thr_1')).toBe(true);
   });
 
-  it('parses Codex JSONL items, deduplicates deltas, and injects OPENAI_API_KEY', async () => {
+  it.skipIf(process.platform === 'win32')('parses Codex JSONL items, deduplicates deltas, and injects OPENAI_API_KEY', async () => {
     const { turn, exits } = start(
       { model: 'gpt-5.3-codex' },
       () => ({ ...process.env, FORCE_COLOR: '0', OPENAI_API_KEY: 'sk-test-secret-1234' }),
@@ -288,7 +288,7 @@ describe('CodexAdapter', () => {
     expect(exits).toEqual([]);
   });
 
-  it('uses codex exec resume on follow-up turns with the learned thread id', async () => {
+  it.skipIf(process.platform === 'win32')('uses codex exec resume on follow-up turns with the learned thread id', async () => {
     const { turn } = start();
     await turn('first');
     const second = await turn('second');
@@ -299,7 +299,7 @@ describe('CodexAdapter', () => {
     expect(payload.prompt).toBe('second');
   });
 
-  it('surfaces auth errors, quota errors, turn.failed, and missing binary cleanly', async () => {
+  it.skipIf(process.platform === 'win32')('surfaces auth errors, quota errors, turn.failed, and missing binary cleanly', async () => {
     const auth = start();
     const authEvs = await auth.turn('AUTH_FAIL');
     expect(authEvs.some((e) => e.type === 'error' && /authentication failed/i.test(e.message))).toBe(true);

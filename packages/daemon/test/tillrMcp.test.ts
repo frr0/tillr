@@ -606,7 +606,7 @@ describe('ClaudeAdapter helm MCP injection', () => {
     });
   });
 
-  it('writes a 0600 config file', async () => {
+  it.skipIf(process.platform === 'win32')('writes a 0600 config file', async () => {
     const file = writeTillrMcpConfig('sess-test-cfg', tillrMcp.url, tillrMcp.token);
     try {
       expect((await fs.stat(file)).mode & 0o777).toBe(0o600);

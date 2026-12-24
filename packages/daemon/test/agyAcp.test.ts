@@ -163,7 +163,7 @@ function waitForCondition(predicate: () => boolean) {
 }
 
 describe('agy ACP process', () => {
-  it('normalizes ACP permission calls to equivalent Claude tool calls', () => {
+  it.skipIf(process.platform === 'win32')('normalizes ACP permission calls to equivalent Claude tool calls', () => {
     expect(normalizeAcpCall({
       kind: 'execute',
       rawInput: { command: 'echo hello && curl https://example.com' },

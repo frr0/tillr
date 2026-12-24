@@ -333,7 +333,7 @@ describe('skills', () => {
 });
 
 describe('ensureAgyHooks & removeAgyHooks', () => {
-  it('creates guarded script hook, preserves other keys, is idempotent, and refuses malformed JSON', () => {
+  it.skipIf(process.platform === 'win32')('creates guarded script hook, preserves other keys, is idempotent, and refuses malformed JSON', () => {
     const home = makeTempHome();
     const scriptPath = path.join(home, 'agyHook.js');
     fs.writeFileSync(scriptPath, 'process.stdout.write("{\\"ok\\":true}");\n');

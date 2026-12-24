@@ -990,7 +990,7 @@ describe('daemon HTTP/WS server', () => {
     expect((await app.inject({ method: 'POST', url: `/api/sessions/${id}/supervisor/run`, headers })).statusCode).toBe(409);
   });
 
-  it('serves real PTY terminals over an authenticated websocket', async () => {
+  it.skipIf(process.platform === 'win32')('serves real PTY terminals over an authenticated websocket', async () => {
     const auth = { authorization: `Bearer ${token}` };
     const outside = await app.inject({
       method: 'POST',

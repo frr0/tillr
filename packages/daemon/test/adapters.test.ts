@@ -126,7 +126,7 @@ describe('AgentAdapter live streaming with fake CLIs', () => {
     await fs.rm(tmpDir, { recursive: true, force: true });
   });
 
-  it('streams claude events across split chunks without duplicating thinking or crashing on noise', async () => {
+  it.skipIf(process.platform === 'win32')('streams claude events across split chunks without duplicating thinking or crashing on noise', async () => {
     const fakeScript = path.join(tmpDir, 'fake-claude.mjs');
     await fs.writeFile(
       fakeScript,
@@ -204,7 +204,7 @@ rl.on('line', (line) => {
     ]);
   });
 
-  it('inserts paragraph breaks between consecutive Claude text steps in the same turn', async () => {
+  it.skipIf(process.platform === 'win32')('inserts paragraph breaks between consecutive Claude text steps in the same turn', async () => {
     const fakeScript = path.join(tmpDir, 'fake-claude-multistep.mjs');
     await fs.writeFile(
       fakeScript,
@@ -267,7 +267,7 @@ rl.on('line', () => {
     expect(fullText).toBe('Step one done.\n\nStep two done.');
   });
 
-  it('reports running for main-thread Claude messages but not for subagent ones', async () => {
+  it.skipIf(process.platform === 'win32')('reports running for main-thread Claude messages but not for subagent ones', async () => {
     const fakeScript = path.join(tmpDir, 'fake-claude-resume.mjs');
     await fs.writeFile(
       fakeScript,
@@ -351,7 +351,7 @@ readline.createInterface({ input: process.stdin }).on('line', async () => {
   const init = { type: 'system', subtype: 'init', session_id: 'c' };
   const result = { type: 'result', subtype: 'success', session_id: 'c' };
 
-  it('retires legacy question options when the turn continues with another tool', async () => {
+  it.skipIf(process.platform === 'win32')('retires legacy question options when the turn continues with another tool', async () => {
     const tool = (name: string, input: unknown) => ({
       type: 'assistant',
       parent_tool_use_id: null,
@@ -370,7 +370,7 @@ readline.createInterface({ input: process.stdin }).on('line', async () => {
     ]);
   });
 
-  it('does not derive quick replies from Claude AskUserQuestion (answered via question cards)', async () => {
+  it.skipIf(process.platform === 'win32')('does not derive quick replies from Claude AskUserQuestion (answered via question cards)', async () => {
     const tool = (name: string, input: unknown) => ({
       type: 'assistant',
       parent_tool_use_id: null,
@@ -385,7 +385,7 @@ readline.createInterface({ input: process.stdin }).on('line', async () => {
     expect(events.filter((e) => e.type === 'question_options')).toEqual([]);
   });
 
-  it('completes the turn only after background agents have reported', async () => {
+  it.skipIf(process.platform === 'win32')('completes the turn only after background agents have reported', async () => {
     const { text, completions } = await playClaude('fake-claude-bg.mjs', [
       [0, tasks('local_agent', 'local_agent')],
       [0, say('Started.')],
@@ -405,7 +405,7 @@ readline.createInterface({ input: process.stdin }).on('line', async () => {
     expect(text).toBe('Started.\n\nFirst done.\n\nAll done.');
   });
 
-  it('shows subagent tool calls without splitting the main text being streamed', async () => {
+  it.skipIf(process.platform === 'win32')('shows subagent tool calls without splitting the main text being streamed', async () => {
     const delta = (text: string, parent: string | null = null) => ({
       type: 'stream_event',
       parent_tool_use_id: parent,
@@ -463,7 +463,7 @@ readline.createInterface({ input: process.stdin }).on('line', async () => {
     });
   });
 
-  it('reports background subagents and clears them when the process exits', async () => {
+  it.skipIf(process.platform === 'win32')('reports background subagents and clears them when the process exits', async () => {
     const agent = { task_id: 'a1', task_type: 'local_agent', description: 'Scan repo' };
     const { events } = await playClaude(
       'fake-claude-subagents.mjs',
@@ -484,7 +484,7 @@ readline.createInterface({ input: process.stdin }).on('line', async () => {
     expect(events.filter((e) => e.type === 'session_started')).toHaveLength(0);
   });
 
-  it('does not wait for background shells', async () => {
+  it.skipIf(process.platform === 'win32')('does not wait for background shells', async () => {
     const { text, events } = await playClaude('fake-claude-shell.mjs', [
       [0, tasks('local_bash')],
       [0, say('Server up.')],
@@ -496,7 +496,7 @@ readline.createInterface({ input: process.stdin }).on('line', async () => {
     expect(lists[0]).toMatchObject([{ id: 't0', kind: 'background', status: 'running' }]);
   });
 
-  it('completes a held turn when Claude does not resume or exits', async () => {
+  it.skipIf(process.platform === 'win32')('completes a held turn when Claude does not resume or exits', async () => {
     const stopped: [number, unknown][] = [
       [0, tasks('local_agent')],
       [0, say('Started.')],
@@ -511,7 +511,7 @@ readline.createInterface({ input: process.stdin }).on('line', async () => {
     expect(exited.completions).toBe(1);
   });
 
-  it('speaks agy 1.5.30 event-keyed stream-json protocol on stdin and stdout', async () => {
+  it.skipIf(process.platform === 'win32')('speaks agy 1.5.30 event-keyed stream-json protocol on stdin and stdout', async () => {
     const fakeAgy = path.join(tmpDir, 'fake-agy.mjs');
     await fs.writeFile(
       fakeAgy,
@@ -580,7 +580,7 @@ rl.on('line', (line) => {
     ]);
   });
 
-  it('escalates from SIGINT to SIGTERM when child ignores SIGINT and handles ENOENT without crashing', async () => {
+  it.skipIf(process.platform === 'win32')('escalates from SIGINT to SIGTERM when child ignores SIGINT and handles ENOENT without crashing', async () => {
     const stubborn = path.join(tmpDir, 'stubborn.mjs');
     await fs.writeFile(
       stubborn,

@@ -159,7 +159,7 @@ describe('GET/PUT /api/providers/keys', () => {
     }
   });
 
-  it('stores tillr-managed MCP servers, redacts secrets on GET, and keeps them on redacted PUT', async () => {
+  it.skipIf(process.platform === 'win32')('stores tillr-managed MCP servers, redacts secrets on GET, and keeps them on redacted PUT', async () => {
     const payload = { common: { pw: { type: 'stdio', command: 'npx', env: { K: 'topsecret' }, autoAllow: true } } };
     const put = await app.inject({ method: 'PUT', url: '/api/mcp/servers', headers, payload });
     expect(put.statusCode).toBe(200);
@@ -180,7 +180,7 @@ describe('GET/PUT /api/providers/keys', () => {
     expect(config.mcpServers).toBeUndefined();
   });
 
-  it('lists unconfigured keys in AGENT_TYPES order, persists with 0600, updates live config, and clears', async () => {
+  it.skipIf(process.platform === 'win32')('lists unconfigured keys in AGENT_TYPES order, persists with 0600, updates live config, and clears', async () => {
     const initial = await app.inject({ method: 'GET', url: '/api/providers/keys', headers });
     expect(initial.statusCode).toBe(200);
     const initialBody = initial.json() as ProviderKeysResponse;

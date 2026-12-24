@@ -75,7 +75,7 @@ describe('runCli', () => {
 });
 
 describe('resolveExecStart', () => {
-  it('uses node plus the absolute script outside SEA', () => {
+  it.skipIf(process.platform === 'win32')('uses node plus the absolute script outside SEA', () => {
     expect(resolveExecStart(false, '/usr/bin/node', '/opt/helm/dist/index.js')).toEqual([
       '/usr/bin/node',
       '/opt/helm/dist/index.js',

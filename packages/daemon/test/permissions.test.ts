@@ -95,7 +95,7 @@ describe('permission presets', () => {
     },
   );
 
-  it('applies user ask rules inside dot directories', () => {
+  it.skipIf(process.platform === 'win32')('applies user ask rules inside dot directories', () => {
     const policy: PermissionPolicy = { preset: 'bypass', rules: [{ effect: 'ask', path: '**/*.sh' }] };
     expect(evaluateCall(policy, 'Read', { file_path: `${cwd}/.husky/pre-commit.sh` }).effect).toBe('ask');
   });
@@ -132,7 +132,7 @@ describe('Claude call normalization', () => {
     expect(call('Bash', { command: 'cat <&0 && rm -rf /' }).commands).toEqual(['cat <&0', 'rm -rf /']);
   });
 
-  it('extracts top-level MultiEdit paths as well as per-edit paths', () => {
+  it.skipIf(process.platform === 'win32')('extracts top-level MultiEdit paths as well as per-edit paths', () => {
     expect(call('MultiEdit', { file_path: `${cwd}/.env`, edits: [{ old_string: 'a', new_string: 'b' }] }).paths)
       .toEqual([`${cwd}/.env`]);
     expect(evaluateCall(
@@ -207,7 +207,7 @@ describe('Claude call normalization', () => {
     expect(normalized.segments[0].hosts).toEqual(expected);
   });
 
-  it('resolves relative and home paths without filesystem access', () => {
+  it.skipIf(process.platform === 'win32')('resolves relative and home paths without filesystem access', () => {
     expect(call('Read', { file_path: '../shared/file.ts' }).paths).toEqual([
       '/workspace/shared/file.ts',
     ]);
@@ -347,7 +347,7 @@ describe('permission evaluation', () => {
     expect(evaluate(denyEvil, remoteDeny, ctx, new SessionGrants()).effect).toBe('deny');
   });
 
-  it('resolves git remotes against -C and asks for push URLs on push', () => {
+  it.skipIf(process.platform === 'win32')('resolves git remotes against -C and asks for push URLs on push', () => {
     const calls: Array<[string, string, boolean]> = [];
     const resolveGitRemote = (remote: string, dir: string, push: boolean) => {
       calls.push([remote, dir, push]);

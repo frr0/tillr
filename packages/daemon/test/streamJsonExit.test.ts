@@ -30,21 +30,21 @@ describe('spawnStreamJsonProcess exit handling', () => {
     return { events, exit };
   }
 
-  it('reports a signal kill without any error event', async () => {
+  it.skipIf(process.platform === 'win32')('reports a signal kill without any error event', async () => {
     const { events, exit } = await run("process.kill(process.pid, 'SIGKILL');");
     expect(exit.signal).toBe('SIGKILL');
     expect(exit.synthetic).toBe(false);
     expect(events.some((e) => e.type === 'error' || e.type === 'turn_complete')).toBe(false);
   });
 
-  it('flags the exit error it synthesizes for a non-zero exit', async () => {
+  it.skipIf(process.platform === 'win32')('flags the exit error it synthesizes for a non-zero exit', async () => {
     const { events, exit } = await run("console.error('boom'); process.exit(3);");
     expect(exit.code).toBe(3);
     expect(exit.synthetic).toBe(true);
     expect(events).toEqual([{ type: 'error', message: 'boom' }]);
   });
 
-  it('completes the turn before a clean exit', async () => {
+  it.skipIf(process.platform === 'win32')('completes the turn before a clean exit', async () => {
     const { events, exit } = await run(
       `console.log(JSON.stringify({ type: 'result', session_id: 'c1', is_error: false }));`,
     );

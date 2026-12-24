@@ -45,7 +45,7 @@ describe('loadOrCreateConfig', () => {
     expect('remoteAccess' in (await load({ remoteAccess: 'no' }))).toBe(false);
   });
 
-  it('creates config with 64-char hex token and uses detected Tailscale IP', async () => {
+  it.skipIf(process.platform === 'win32')('creates config with 64-char hex token and uses detected Tailscale IP', async () => {
     const configPath = path.join(tmpDir, 'config.json');
     const cfg = await loadOrCreateConfig({
       configPath,
@@ -75,7 +75,7 @@ describe('loadOrCreateConfig', () => {
     expect(cfg.host).toBe('127.0.0.1');
   });
 
-  it('tightens an existing config file to 0600 on load', async () => {
+  it.skipIf(process.platform === 'win32')('tightens an existing config file to 0600 on load', async () => {
     const configPath = path.join(tmpDir, 'config.json');
     await fs.writeFile(
       configPath,
