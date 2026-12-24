@@ -207,6 +207,8 @@ describe('SetupScreen', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Close settings' }));
     expect(onClose).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole('button', { name: 'Close settings' }).className).toContain('rounded-lg');
+    expect(screen.getByRole('button', { name: 'Close settings' }).className).not.toContain('rounded-full');
   });
 
   it('starts directly on Connection for first-time onboarding when onClose is omitted', () => {
@@ -243,7 +245,8 @@ describe('SetupScreen', () => {
     expect(opencodeRow).toHaveTextContent('OpenCode');
     expect(codexRow).toHaveTextContent('Codex');
     expect(codexRow).toHaveTextContent('ChatGPT / OpenAI');
-    expect(screen.getByRole('button', { name: 'Aggiorna' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Refresh' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Aggiorna' })).not.toBeInTheDocument();
 
     for (const [row, forbiddenClass] of [
       [agyRow, 'text-sky-300'],
@@ -256,12 +259,16 @@ describe('SetupScreen', () => {
       expect(iconBox?.className).not.toContain(forbiddenClass);
     }
 
-    await waitFor(() => expect(agyRow).toHaveTextContent('Ultra'));
+    await waitFor(() =>
+      expect(agyRow).toHaveTextContent('Google Antigravity · Gemini subscription · Ultra'),
+    );
+    expect(agyRow.innerHTML).not.toContain('rounded-full');
     expect(screen.queryByText('Gemini 3 Pro')).not.toBeInTheDocument();
     expect(screen.queryByTestId('provider-card-agy')).not.toBeInTheDocument();
 
     fireEvent.click(agyRow);
     const agyCard = screen.getByTestId('provider-card-agy');
+    expect(agyCard.className).not.toContain('bg-surface-card');
     expect(screen.getByRole('button', { name: 'Back to subscriptions' })).toHaveTextContent(
       'Antigravity',
     );
@@ -270,6 +277,14 @@ describe('SetupScreen', () => {
       expect(agyCard).toHaveTextContent('80%');
       expect(agyCard).toHaveTextContent('62%');
     });
+    expect(within(agyCard).getByRole('progressbar', { name: '5h quota remaining' })).toHaveAttribute(
+      'aria-valuenow',
+      '80',
+    );
+    expect(within(agyCard).getByRole('progressbar', { name: '7d quota remaining' })).toHaveAttribute(
+      'aria-valuenow',
+      '62',
+    );
 
     const toggle = within(agyCard).getByRole('button', { name: 'Models' });
     expect(toggle).toHaveAttribute('aria-expanded', 'false');
@@ -326,7 +341,7 @@ describe('SetupScreen', () => {
       expect(codexCard).toHaveTextContent('OPENAI_API_KEY');
     });
 
-    fireEvent.click(within(codexCard).getByRole('button', { name: 'Aggiungi API key' }));
+    fireEvent.click(within(codexCard).getByRole('button', { name: 'Add API key' }));
     const input = within(codexCard).getByLabelText('Codex API key') as HTMLInputElement;
     expect(input.type).toBe('password');
     fireEvent.change(input, { target: { value: 'sk-proj-secret1234' } });
@@ -338,6 +353,7 @@ describe('SetupScreen', () => {
       );
     });
     expect(within(codexCard).queryByLabelText('Codex API key')).not.toBeInTheDocument();
+    expect(within(codexCard).getByRole('button', { name: 'Edit' })).toBeInTheDocument();
 
     const putCall = fetchMock.mock.calls.find(
       ([url, init]) => String(url).endsWith('/api/providers/keys/codex') && init?.method === 'PUT',
@@ -441,7 +457,7 @@ describe('SetupScreen', () => {
     fireEvent.click(await screen.findByTestId('provider-row-codex'));
     const codexCard = screen.getByTestId('provider-card-codex');
 
-    fireEvent.click(within(codexCard).getByRole('button', { name: 'Aggiungi API key' }));
+    fireEvent.click(within(codexCard).getByRole('button', { name: 'Add API key' }));
     const input = within(codexCard).getByLabelText('Codex API key');
     fireEvent.change(input, { target: { value: 'sk-newkey5678' } });
     fireEvent.click(within(codexCard).getByRole('button', { name: 'Save' }));
@@ -488,6 +504,7 @@ describe('SetupScreen', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'System' }));
     const card = await screen.findByTestId('system-status-card');
+    expect(card.className).not.toContain('bg-[#17171a]');
     await waitFor(() => {
       expect(card).toHaveTextContent('17.5 W');
       expect(card).toHaveTextContent('€0.06');
@@ -497,8 +514,18 @@ describe('SetupScreen', () => {
       expect(card).toHaveTextContent('CPU 49°');
       expect(card).toHaveTextContent('2550 RPM');
     });
+    expect(within(card).getByRole('progressbar', { name: 'CPU usage' })).toHaveAttribute(
+      'aria-valuenow',
+      '28',
+    );
+    expect(within(card).getByRole('progressbar', { name: 'RAM usage' })).toHaveAttribute(
+      'aria-valuenow',
+      '38',
+    );
 
-    fireEvent.click(screen.getByRole('button', { name: 'Rate settings' }));
+    const rateBtn = screen.getByRole('button', { name: 'Rate settings' });
+    expect(rateBtn.className).toContain('underline');
+    fireEvent.click(rateBtn);
     const tariffInputs = screen.getAllByRole('textbox');
     const priceInput = tariffInputs.find((el) => (el as HTMLInputElement).value === '0.25')!;
     fireEvent.change(priceInput, { target: { value: '0.30' } });
@@ -599,7 +626,7 @@ describe('SetupScreen', () => {
 
     // The existing provider-key flow works for native and never shows the raw key.
     const keySection = within(card).getByTestId('provider-key-section-native');
-    fireEvent.click(within(keySection).getByRole('button', { name: 'Aggiungi API key' }));
+    fireEvent.click(within(keySection).getByRole('button', { name: 'Add API key' }));
     fireEvent.change(within(keySection).getByLabelText('Native API key'), {
       target: { value: 'sk-proj-secret9999' },
     });
@@ -625,6 +652,9 @@ describe('SetupScreen', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Remote access' }));
     expect(screen.getByRole('button', { name: 'Test & Connect' })).toBeInTheDocument();
+    expect(screen.getByText('Tailscale Agent Client').className).not.toContain('rounded-full');
+    expect(screen.getByRole('spinbutton').className).toContain('rounded-lg');
+    expect(screen.getByRole('spinbutton').className).not.toContain('rounded-full');
     fireEvent.click(screen.getByRole('button', { name: 'Back to settings' }));
 
     fireEvent.click(screen.getByRole('button', { name: 'Notifications' }));
@@ -634,6 +664,7 @@ describe('SetupScreen', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'App' }));
     const versionInfo = screen.getByTestId('version-info');
+    expect(versionInfo.className).not.toContain('bg-surface-card');
     expect(versionInfo).toHaveTextContent(/App v\d+\.\d+\.\d+/);
     expect(screen.getByRole('button', { name: 'Download Latest APK' })).toBeInTheDocument();
     await waitFor(() => {
@@ -665,7 +696,7 @@ describe('SetupScreen section order', () => {
 });
 
 describe('Models list', () => {
-  it('renders models as plain rows and marks the selected one with a check', async () => {
+  it('renders models inline and marks the selected one with aria-current', async () => {
     stubConnectedFetch(makeInitialKeys(), {
       billingMode: 'api-key',
       baseUrl: 'https://api.example.test/v1',
@@ -681,14 +712,13 @@ describe('Models list', () => {
     const card = screen.getByTestId('provider-card-native');
     fireEvent.click(await within(card).findByRole('button', { name: 'Models' }));
     const list = await within(card).findByTestId('models-list-native');
-    const row = within(list).getByText('GPT-4o').closest('li')!;
-    expect(row).not.toHaveAttribute('aria-current');
-    expect(within(list).queryByLabelText('Selected')).not.toBeInTheDocument();
+    expect(list.className).not.toContain('bg-[#0a0a0b]');
+    const item = within(list).getByText('GPT-4o');
+    expect(item).not.toHaveAttribute('aria-current');
     fireEvent.change(within(card).getByLabelText('Native API model'), {
       target: { value: 'gpt-4o' },
     });
-    expect(row).toHaveAttribute('aria-current', 'true');
-    expect(within(row).getByLabelText('Selected')).toBeInTheDocument();
+    expect(item).toHaveAttribute('aria-current', 'true');
   });
 
   it('compares against the local model when billing mode is local', async () => {
@@ -707,11 +737,12 @@ describe('Models list', () => {
     const card = screen.getByTestId('provider-card-native');
     fireEvent.click(await within(card).findByRole('button', { name: 'Models' }));
     const list = await within(card).findByTestId('models-list-native');
-    expect(within(list).queryByLabelText('Selected')).not.toBeInTheDocument();
+    const item = within(list).getByText('GPT-4o');
+    expect(item).not.toHaveAttribute('aria-current');
     fireEvent.change(within(card).getByLabelText('Native local model'), {
       target: { value: 'gpt-4o' },
     });
-    expect(within(list).getByLabelText('Selected')).toBeInTheDocument();
+    expect(item).toHaveAttribute('aria-current', 'true');
   });
 });
 

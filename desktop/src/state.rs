@@ -587,18 +587,16 @@ pub enum SettingsSection {
     System,
     RemoteAccess,
     Notifications,
-    App,
 }
 
 impl SettingsSection {
-    pub const ALL: [SettingsSection; 7] = [
+    pub const ALL: [SettingsSection; 6] = [
         SettingsSection::Models,
         SettingsSection::Extensions,
         SettingsSection::Handoff,
         SettingsSection::System,
         SettingsSection::RemoteAccess,
         SettingsSection::Notifications,
-        SettingsSection::App,
     ];
 
     pub fn label(&self) -> &'static str {
@@ -609,7 +607,6 @@ impl SettingsSection {
             SettingsSection::System => "System",
             SettingsSection::RemoteAccess => "Remote access",
             SettingsSection::Notifications => "Notifications",
-            SettingsSection::App => "App",
         }
     }
 }
@@ -800,8 +797,8 @@ pub enum AppAction {
         u64,
         Result<(crate::config::AppConfig, crate::connection::ClientSettings), String>,
     ),
-    HandoffConfigLoaded(Result<HandoffConfigInfo, String>),
-    HandoffConfigSaved(Result<HandoffConfigInfo, String>),
+    HandoffConfigLoaded(u64, Result<HandoffConfigInfo, String>),
+    HandoffConfigSaved(u64, Result<HandoffConfigInfo, String>),
     MessageSent(Result<(), String>),
     SessionUpdated(Result<SessionSettingsResponse, String>),
     TurnCancelled(Result<bool, String>),
@@ -1024,7 +1021,12 @@ pub struct TillrApp {
     pub handoff_error: Option<(String, String)>,
     pub handoff_config: Option<HandoffConfigInfo>,
     pub handoff_config_loading: bool,
+    pub handoff_config_saving: bool,
     pub handoff_config_error: Option<String>,
+    /// Invalidates stale GET/PUT responses when a newer request starts.
+    pub handoff_config_req_id: u64,
+    /// Snapshot kept for rollback if an optimistic save fails.
+    pub handoff_config_prev: Option<HandoffConfigInfo>,
     /// Threshold text field being edited (saved with the Save button).
     pub handoff_threshold_text: String,
     /// Last native config load error; cleared by the next attempt.
@@ -1166,7 +1168,10 @@ impl TillrApp {
             handoff_continued: None,
             handoff_config: None,
             handoff_config_loading: false,
+            handoff_config_saving: false,
             handoff_config_error: None,
+            handoff_config_req_id: 0,
+            handoff_config_prev: None,
             handoff_threshold_text: "75".to_string(),
             native_config_error: None,
             native_config_req_id: 0,
@@ -1696,7 +1701,6 @@ impl TillrApp {
             SettingsSection::Handoff => {
                 self.fetch_handoff_config();
             }
-            SettingsSection::App => {}
             SettingsSection::RemoteAccess => {
                 self.fetch_remote_access();
             }
@@ -2600,7 +2604,10 @@ impl TillrApp {
         self.handoff_error = None;
         self.handoff_config = None;
         self.handoff_config_loading = false;
+        self.handoff_config_saving = false;
         self.handoff_config_error = None;
+        self.handoff_config_req_id = self.handoff_config_req_id.wrapping_add(1);
+        self.handoff_config_prev = None;
         self.extensions_loading_agy = false;
         self.extensions_loading_claude = false;
         self.extensions_loading_opencode = false;
@@ -4139,22 +4146,46 @@ impl TillrApp {
     }
 
     pub fn fetch_handoff_config(&mut self) {
+        self.fetch_handoff_config_impl(true);
+    }
+
+    fn fetch_handoff_config_impl(&mut self, clear_error: bool) {
         if self.handoff_config_loading {
             return;
         }
         self.handoff_config_loading = true;
-        self.handoff_config_error = None;
+        if clear_error {
+            self.handoff_config_error = None;
+        }
+        let req_id = self.handoff_config_req_id.wrapping_add(1);
+        self.handoff_config_req_id = req_id;
         let client = self.client.clone();
         let tx = self.action_tx.clone();
         let repaint = self.repaint_ctx.clone();
         self.rt.spawn(async move {
             let res = client.get_handoff_config().await.map_err(|e| e.to_string());
-            Self::send_action(&tx, &repaint, AppAction::HandoffConfigLoaded(res));
+            Self::send_action(&tx, &repaint, AppAction::HandoffConfigLoaded(req_id, res));
         });
     }
 
     pub fn save_handoff_config(&mut self, req: UpdateHandoffConfigRequest) {
         self.handoff_config_error = None;
+        self.handoff_config_loading = false;
+        self.handoff_config_saving = true;
+        let req_id = self.handoff_config_req_id.wrapping_add(1);
+        self.handoff_config_req_id = req_id;
+        if let Some(ref mut cfg) = self.handoff_config {
+            if self.handoff_config_prev.is_none() {
+                self.handoff_config_prev = Some(cfg.clone());
+            }
+            if let Some(mode) = req.mode {
+                cfg.mode = mode;
+            }
+            if let Some(pct) = req.threshold_pct {
+                cfg.threshold_pct = pct as f64;
+                self.handoff_threshold_text = pct.to_string();
+            }
+        }
         let client = self.client.clone();
         let tx = self.action_tx.clone();
         let repaint = self.repaint_ctx.clone();
@@ -4163,7 +4194,7 @@ impl TillrApp {
                 .update_handoff_config(&req)
                 .await
                 .map_err(|e| e.to_string());
-            Self::send_action(&tx, &repaint, AppAction::HandoffConfigSaved(res));
+            Self::send_action(&tx, &repaint, AppAction::HandoffConfigSaved(req_id, res));
         });
     }
 
@@ -4592,20 +4623,33 @@ impl TillrApp {
                     }
                 }
             }
-            AppAction::HandoffConfigLoaded(result) => {
-                self.handoff_config_loading = false;
-                match result {
-                    Ok(cfg) => self.apply_handoff_config(cfg),
-                    Err(err) => self.handoff_config_error = Some(err),
+            AppAction::HandoffConfigLoaded(req_id, result) => {
+                if req_id == self.handoff_config_req_id {
+                    self.handoff_config_loading = false;
+                    match result {
+                        Ok(cfg) => self.apply_handoff_config(cfg),
+                        Err(err) => self.handoff_config_error = Some(err),
+                    }
                 }
             }
-            AppAction::HandoffConfigSaved(result) => match result {
-                Ok(cfg) => self.apply_handoff_config(cfg),
-                Err(err) => {
-                    self.handoff_config_error = Some(err);
-                    self.fetch_handoff_config();
+            AppAction::HandoffConfigSaved(req_id, result) => {
+                if req_id == self.handoff_config_req_id {
+                    self.handoff_config_saving = false;
+                    match result {
+                        Ok(cfg) => {
+                            self.handoff_config_prev = None;
+                            self.apply_handoff_config(cfg);
+                        }
+                        Err(err) => {
+                            if let Some(prev) = self.handoff_config_prev.take() {
+                                self.apply_handoff_config(prev);
+                            }
+                            self.handoff_config_error = Some(err);
+                            self.fetch_handoff_config_impl(false);
+                        }
+                    }
                 }
-            },
+            }
             AppAction::RetryReopen { req_id } => {
                 if req_id == self.open_req_id
                     && !self.opening_session
@@ -9701,7 +9745,7 @@ mod tests {
 
     #[test]
     fn settings_sections_order_and_labels() {
-        assert_eq!(SettingsSection::ALL.len(), 7);
+        assert_eq!(SettingsSection::ALL.len(), 6);
         let expected = [
             "Models",
             "Extensions",
@@ -9709,12 +9753,104 @@ mod tests {
             "System",
             "Remote access",
             "Notifications",
-            "App",
         ];
         for (section, exp) in SettingsSection::ALL.iter().zip(expected.iter()) {
             let lbl = section.label();
             assert_eq!(lbl, *exp);
         }
+    }
+
+    #[tokio::test]
+    async fn handoff_mode_optimistic_update_and_error_rollback() {
+        use crate::protocol::{HandoffConfigInfo, HandoffMode, UpdateHandoffConfigRequest};
+        let cfg = crate::config::AppConfig {
+            base_url: "http://127.0.0.1:1".into(),
+            auth_token: "test".into(),
+            projects_root: None,
+        };
+        let client = DaemonClient::new(&cfg).unwrap();
+        let mut app = TillrApp::new(
+            tokio::runtime::Handle::current(),
+            client,
+            "/tmp".into(),
+            None,
+            None,
+        );
+
+        let initial = HandoffConfigInfo {
+            mode: HandoffMode::Ask,
+            threshold_pct: 75.0,
+            vault_path: "/tmp/vault".into(),
+        };
+        app.apply_handoff_config(initial.clone());
+
+        // Optimistic mode switch updates displayed mode immediately.
+        app.save_handoff_config(UpdateHandoffConfigRequest {
+            mode: Some(HandoffMode::Off),
+            threshold_pct: None,
+        });
+        let first_req = app.handoff_config_req_id;
+        assert_eq!(app.handoff_config.as_ref().unwrap().mode, HandoffMode::Off);
+        assert!(app.handoff_config_saving);
+        assert_eq!(
+            app.handoff_config_prev.as_ref().unwrap().mode,
+            HandoffMode::Ask
+        );
+
+        // Switching again before the first reply preserves the original snapshot.
+        app.save_handoff_config(UpdateHandoffConfigRequest {
+            mode: Some(HandoffMode::Auto),
+            threshold_pct: None,
+        });
+        let second_req = app.handoff_config_req_id;
+        assert_ne!(second_req, first_req);
+        assert_eq!(
+            app.handoff_config.as_ref().unwrap().mode,
+            HandoffMode::Auto
+        );
+
+        // Stale response from the first request is ignored.
+        app.handle_action(AppAction::HandoffConfigSaved(
+            first_req,
+            Err("stale error".into()),
+        ));
+        assert_eq!(
+            app.handoff_config.as_ref().unwrap().mode,
+            HandoffMode::Auto
+        );
+        assert!(app.handoff_config_error.is_none());
+        assert!(app.handoff_config_saving);
+
+        // Error on the active request rolls back to Ask and records the error.
+        app.handle_action(AppAction::HandoffConfigSaved(
+            second_req,
+            Err("network down".into()),
+        ));
+        assert_eq!(app.handoff_config.as_ref().unwrap().mode, HandoffMode::Ask);
+        assert!(!app.handoff_config_saving);
+        assert!(app.handoff_config_prev.is_none());
+        assert_eq!(app.handoff_config_error.as_deref(), Some("network down"));
+
+        // Successful save commits the server config and clears saving/prev.
+        app.save_handoff_config(UpdateHandoffConfigRequest {
+            mode: Some(HandoffMode::Off),
+            threshold_pct: Some(80),
+        });
+        let third_req = app.handoff_config_req_id;
+        assert_eq!(app.handoff_threshold_text, "80");
+        app.handle_action(AppAction::HandoffConfigSaved(
+            third_req,
+            Ok(HandoffConfigInfo {
+                mode: HandoffMode::Off,
+                threshold_pct: 80.0,
+                vault_path: "/tmp/vault".into(),
+            }),
+        ));
+        assert_eq!(app.handoff_config.as_ref().unwrap().mode, HandoffMode::Off);
+        assert_eq!(app.handoff_config.as_ref().unwrap().threshold_pct, 80.0);
+        assert!(!app.handoff_config_saving);
+        assert!(app.handoff_config_prev.is_none());
+        assert!(app.handoff_config_error.is_none());
     }
 
     #[tokio::test]

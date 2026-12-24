@@ -210,7 +210,7 @@ export function SetupScreen({ initialConfig, onConnected, onClose, initialSectio
               type="button"
               onClick={onClose}
               aria-label="Close settings"
-              className="w-9 h-9 flex items-center justify-center rounded-full text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.06] active:scale-95 transition-all shrink-0"
+              className="w-9 h-9 flex items-center justify-center rounded-lg text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.06] active:scale-95 transition-all shrink-0"
             >
               <X className="w-5 h-5" />
             </button>
@@ -236,7 +236,7 @@ export function SetupScreen({ initialConfig, onConnected, onClose, initialSectio
                   {id === 'extensions' && mcpCount !== null && (
                     <span
                       aria-label={`${mcpCount} items`}
-                      className="text-[11px] px-1.5 py-0.5 rounded-full bg-white/[0.08] text-zinc-300"
+                      className="text-xs text-zinc-500"
                     >
                       {mcpCount}
                     </span>
@@ -266,15 +266,15 @@ export function SetupScreen({ initialConfig, onConnected, onClose, initialSectio
           (initialConfig?.host && initialConfig?.token ? (
             <SystemStatusCard config={initialConfig} />
           ) : (
-            <div className="rounded-xl bg-surface-card border border-white/[0.06] p-4 text-sm text-zinc-400">
+            <p className="text-sm text-zinc-400">
               Connect to your daemon to view system status and energy metrics.
-            </div>
+            </p>
           ))}
 
         {activeSection === 'remote' && (
           <div className="space-y-5">
             <div className="space-y-2">
-              <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-white/[0.1] text-zinc-100 text-xs font-medium ring-1 ring-inset ring-white/[0.16]">
+              <div className="inline-flex items-center gap-1.5 text-[11px] font-medium uppercase tracking-wider text-zinc-500">
                 <Wifi className="w-3.5 h-3.5" />
                 Tailscale Agent Client
               </div>
@@ -301,7 +301,7 @@ export function SetupScreen({ initialConfig, onConnected, onClose, initialSectio
                   value={pairingUri}
                   onChange={(e) => handlePairingPaste(e.target.value)}
                   placeholder="tillr://100.x.y.z:7890?token=..."
-                  className="w-full rounded-xl bg-[#141417] border border-zinc-800 px-3.5 py-3 text-sm text-zinc-100 placeholder:text-zinc-600 focus:outline-none focus:border-white/[0.2]"
+                  className="w-full rounded-lg bg-[#141417] border border-zinc-800 px-3.5 py-3 text-sm text-zinc-100 placeholder:text-zinc-600 focus:outline-none focus:border-white/[0.2]"
                 />
               </div>
 
@@ -316,7 +316,7 @@ export function SetupScreen({ initialConfig, onConnected, onClose, initialSectio
                     value={host}
                     onChange={(e) => setHost(e.target.value)}
                     placeholder="100.x.y.z or pc.tail.ts.net"
-                    className="w-full rounded-xl bg-[#141417] border border-zinc-800 px-3.5 py-3 text-sm text-zinc-100 placeholder:text-zinc-600 focus:outline-none focus:border-white/[0.2]"
+                    className="w-full rounded-lg bg-[#141417] border border-zinc-800 px-3.5 py-3 text-sm text-zinc-100 placeholder:text-zinc-600 focus:outline-none focus:border-white/[0.2]"
                   />
                 </div>
                 <div>
@@ -326,7 +326,7 @@ export function SetupScreen({ initialConfig, onConnected, onClose, initialSectio
                     required
                     value={port}
                     onChange={(e) => setPort(e.target.value)}
-                    className="w-full rounded-full bg-[#141417] border border-zinc-800 px-3.5 py-3 text-sm text-zinc-100 focus:outline-none focus:border-white/[0.2]"
+                    className="w-full rounded-lg bg-[#141417] border border-zinc-800 px-3.5 py-3 text-sm text-zinc-100 focus:outline-none focus:border-white/[0.2]"
                   />
                 </div>
               </div>
@@ -339,13 +339,13 @@ export function SetupScreen({ initialConfig, onConnected, onClose, initialSectio
                   value={token}
                   onChange={(e) => setToken(e.target.value)}
                   placeholder="64-char token from ~/.config/tillr/config.json"
-                  className="w-full rounded-xl bg-[#141417] border border-zinc-800 px-3.5 py-3 text-sm text-zinc-100 placeholder:text-zinc-600 focus:outline-none focus:border-white/[0.2]"
+                  className="w-full rounded-lg bg-[#141417] border border-zinc-800 px-3.5 py-3 text-sm text-zinc-100 placeholder:text-zinc-600 focus:outline-none focus:border-white/[0.2]"
                 />
               </div>
 
               {status && (
                 <div
-                  className={`flex items-center justify-center gap-2 rounded-xl px-3.5 py-2.5 text-sm text-center ${
+                  className={`flex items-center justify-center gap-2 rounded-lg px-3.5 py-2.5 text-sm text-center ${
                     status.ok
                       ? 'bg-emerald-500/10 text-emerald-300 border border-emerald-500/20'
                       : 'bg-red-500/10 text-red-300 border border-red-500/20'
@@ -363,7 +363,7 @@ export function SetupScreen({ initialConfig, onConnected, onClose, initialSectio
               <button
                 type="submit"
                 disabled={testing}
-                className="w-full rounded-xl bg-zinc-100 hover:bg-white active:scale-[0.99] disabled:opacity-50 py-3.5 text-sm font-semibold text-surface-base transition-all"
+                className="w-full rounded-lg bg-zinc-100 hover:bg-white active:scale-[0.99] disabled:opacity-50 py-3 text-sm font-semibold text-surface-base transition-all"
               >
                 {testing ? 'Connecting...' : 'Test & Connect'}
               </button>
@@ -372,17 +372,17 @@ export function SetupScreen({ initialConfig, onConnected, onClose, initialSectio
         )}
 
         {activeSection === 'notifications' && (
-          <div className="rounded-xl bg-surface-card border border-white/[0.06] p-4 space-y-2.5">
+          <div className="space-y-3">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <Bell className="w-4 h-4 text-zinc-300" />
                 <span className="text-sm font-medium text-[#f4f4f5]">Notifications</span>
-                <span className="text-[11px] font-mono text-zinc-400">({notifPerm})</span>
+                <span className="text-xs font-mono text-zinc-500">({notifPerm})</span>
               </div>
               <button
                 type="button"
                 onClick={handleTestNotification}
-                className="rounded-lg bg-[#222226] hover:bg-[#27272a] border border-white/[0.08] px-3 py-1.5 text-xs font-medium text-zinc-200"
+                className="rounded-lg bg-white/[0.06] hover:bg-white/[0.1] border border-white/[0.08] px-3 py-1.5 text-xs font-medium text-zinc-200 transition-colors"
               >
                 Test (3s)
               </button>
@@ -392,7 +392,7 @@ export function SetupScreen({ initialConfig, onConnected, onClose, initialSectio
                 {notifStatus.message}
               </p>
             )}
-            <p className="text-[11px] text-zinc-500">
+            <p className="text-xs text-zinc-500 border-t border-white/[0.06] pt-3">
               For background alerts when the screen is off, set tillr Battery usage to Unrestricted in
               Android Settings.
             </p>
@@ -406,7 +406,7 @@ export function SetupScreen({ initialConfig, onConnected, onClose, initialSectio
                 type="button"
                 disabled={downloadingApk}
                 onClick={handleDownloadApk}
-                className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-surface-card hover:bg-[#222226] disabled:opacity-50 border border-white/[0.08] py-3 text-sm font-medium text-zinc-200 transition-colors"
+                className="w-full inline-flex items-center justify-center gap-2 rounded-lg bg-white/[0.06] hover:bg-white/[0.1] disabled:opacity-50 border border-white/[0.08] py-3 text-sm font-medium text-zinc-200 transition-colors"
               >
                 <Download className="w-4 h-4 text-zinc-300" />
                 {downloadingApk ? 'Preparing APK download...' : 'Download Latest APK'}
@@ -414,7 +414,7 @@ export function SetupScreen({ initialConfig, onConnected, onClose, initialSectio
             )}
 
             {apkError && (
-              <div className="flex items-center justify-center gap-2 rounded-xl px-3.5 py-2.5 text-sm bg-red-500/10 text-red-300 border border-red-500/20">
+              <div className="flex items-center justify-center gap-2 rounded-lg px-3.5 py-2.5 text-sm bg-red-500/10 text-red-300 border border-red-500/20">
                 <AlertCircle className="w-4 h-4 shrink-0" />
                 <span>{apkError}</span>
               </div>
@@ -422,7 +422,7 @@ export function SetupScreen({ initialConfig, onConnected, onClose, initialSectio
 
             <div
               data-testid="version-info"
-              className="rounded-xl bg-surface-card border border-white/[0.06] p-4 flex flex-col items-center gap-1 text-xs font-mono text-zinc-400"
+              className="border-t border-white/[0.06] pt-4 flex flex-col items-center gap-1 text-xs font-mono text-zinc-400"
             >
               <span>App {formatAppVersion()}</span>
               {daemonVersion && <span className="text-zinc-500">Daemon v{daemonVersion}</span>}
