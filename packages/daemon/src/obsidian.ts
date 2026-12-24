@@ -3,6 +3,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import type { OpenObsidianRequest, OpenObsidianResponse } from '@tillr/shared';
+import { obsidianConfigDir } from './platformDirs.js';
 import type { DaemonConfig } from './config.js';
 
 export class ObsidianValidationError extends Error {
@@ -113,8 +114,8 @@ export async function resolveObsidianVault(
     };
   }
 
-  // 2. Discover from ~/.config/obsidian/obsidian.json
-  const obsidianConfigPath = path.join(os.homedir(), '.config', 'obsidian', 'obsidian.json');
+  // 2. Discover from obsidian.json (~/.config/obsidian, %APPDATA%\obsidian on Windows)
+  const obsidianConfigPath = path.join(obsidianConfigDir(), 'obsidian.json');
   try {
     const raw = await fs.readFile(obsidianConfigPath, 'utf8');
     const parsed = JSON.parse(raw) as ObsidianJsonConfig;

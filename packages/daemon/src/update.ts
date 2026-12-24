@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { binDir } from './platformDirs.js';
 import type { ServiceManager } from './platform/types.js';
 
 export const LATEST_RELEASE_URL = 'https://api.github.com/repos/frr0/tillr/releases/latest';
@@ -92,7 +93,7 @@ const realProbe: FsProbe = {
   },
 };
 
-/** Finds `tillr-update`: next to the running binary, `~/.local/bin`, then `PATH`. */
+/** Finds `tillr-update`: next to the running binary, `~/.local/bin` (`%LOCALAPPDATA%\\tillr\\bin` on Windows), then `PATH`. */
 export function resolveUpdaterPath(
   execPath: string = process.execPath,
   home: string = os.homedir(),
@@ -101,7 +102,7 @@ export function resolveUpdaterPath(
 ): string | null {
   const candidates = [
     path.join(path.dirname(execPath), UPDATER_NAME),
-    path.join(home, '.local', 'bin', UPDATER_NAME),
+    path.join(binDir({ home }), UPDATER_NAME),
     ...pathEnv.split(path.delimiter).filter(Boolean).map((d) => path.join(d, UPDATER_NAME)),
   ];
   return candidates.find((c) => probe.isExecutable(c)) ?? null;
