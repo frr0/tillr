@@ -9732,7 +9732,7 @@ fn draw_remote_access_card(ui: &mut Ui, app: &mut TillrApp) {
     }
 }
 
-/// One-line copyable value: label, middle-truncated monospace text (full value on hover) and a
+/// One-line copyable value: label, end-truncated monospace text (full value on hover) and a
 /// small Copy button. Returns true when Copy was clicked.
 fn draw_copy_row(ui: &mut Ui, label: &str, value: &str) -> bool {
     let mut clicked = false;
