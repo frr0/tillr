@@ -79,6 +79,7 @@ describe('fs tools', () => {
 });
 
 describe('Bash tool', () => {
+  // POSIX-only by nature: bash tool, process groups, O_NOFOLLOW symlinks
   it.skipIf(process.platform === 'win32')('runs in the workspace and reports exit code and streams', async () => {
     const r = await runBash(dir, { command: 'pwd; echo err >&2; exit 3' }, sig());
     expect(r.isError).toBe(true);
@@ -101,6 +102,7 @@ describe('Bash tool', () => {
     expect(r.output.length).toBeLessThan(MAX_BASH_OUTPUT_CHARS + 500);
   });
 
+  // POSIX-only by nature: bash tool, process groups, O_NOFOLLOW symlinks
   it.skipIf(process.platform === 'win32')('kills on timeout and on abort (whole process group)', async () => {
     const t = await runBash(dir, { command: 'sleep 30', timeout: 200 }, sig());
     expect(t.isError).toBe(true);
@@ -114,6 +116,7 @@ describe('Bash tool', () => {
 });
 
 describe('fs tool edge cases', () => {
+  // POSIX-only by nature: bash tool, process groups, O_NOFOLLOW symlinks
   it.skipIf(process.platform === 'win32')('Glob errors on a missing root; Edit/Read refuse a final symlink (O_NOFOLLOW)', async () => {
     expect((await runFsTool(dir, 'Glob', { pattern: '*', path: 'nope' }, sig())).isError).toBe(true);
     await fs.writeFile(path.join(dir, 't.txt'), 'x');

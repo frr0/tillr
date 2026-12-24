@@ -77,6 +77,7 @@ describe('CheckpointStore', () => {
     expect(commands).toHaveLength(1);
   });
 
+  // Windows gap (#178): git worktree/path handling assumes POSIX paths
   it.skipIf(process.platform === 'win32')('handles git command output larger than the default exec buffer', async () => {
     const many = path.join(cwd, 'many');
     await fs.mkdir(many);
@@ -166,6 +167,7 @@ describe('CheckpointStore', () => {
     }
   });
 
+  // Windows gap (#178): git worktree/path handling assumes POSIX paths
   it.skipIf(process.platform === 'win32')('creates an optional session worktree and branch', async () => {
     const process = {
       sendUserMessage() {}, cancel() {}, kill() {}, onEvent(_cb: (event: StreamEventPayload) => void) {}, onExit() {},
@@ -316,6 +318,7 @@ describe('CheckpointStore', () => {
     return { log, forkIds, spawnOpts, make, turn, userSeq, dispose };
   }
 
+  // Windows gap (#178): git worktree/path handling assumes POSIX paths
   it.skipIf(process.platform === 'win32')('keeps a native rewind fork and its checkpoints after a daemon restart', async () => {
     const { log, forkIds, spawnOpts, make, turn, userSeq, dispose } = nativeHarness('native-events');
     const manager = make();
@@ -621,6 +624,7 @@ describe('CheckpointStore', () => {
     }
   });
 
+  // Windows gap (#178): git worktree/path handling assumes POSIX paths
   it.skipIf(process.platform === 'win32')('restores file-directory type changes and prunes empty directories', async () => {
     await fs.writeFile(path.join(cwd, 'swap'), 'file version\n');
     const fileCheckpoint = await store.snapshot(cwd, 'session-types', 1);
@@ -644,6 +648,7 @@ describe('CheckpointStore', () => {
     expect(fileCheckpoint).not.toBeNull();
   });
 
+  // Windows gap (#178): git worktree/path handling assumes POSIX paths
   it.skipIf(process.platform === 'win32')('preserves leading and trailing whitespace in checkpoint paths', async () => {
     const name = ' leading and trailing ';
     await fs.writeFile(path.join(cwd, name), 'saved\n');

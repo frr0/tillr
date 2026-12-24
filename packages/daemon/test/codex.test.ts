@@ -135,6 +135,7 @@ describe('CodexAdapter', () => {
     expect(resumed).toContain('approval_policy="never"');
   });
 
+  // POSIX-only by nature: fake CLIs use shebang scripts, or the test asserts POSIX mode bits/bash/process groups/PTY
   it.skipIf(process.platform === 'win32')('injects helm MCP config before `--` on both first-turn and resume without exposing its token', async () => {
     const tillrMcp = { sessionId: 'session', url: 'http://127.0.0.1:4123/mcp?x=1', token: 'secret-token' };
     const adapter = new CodexAdapter();
@@ -169,6 +170,7 @@ describe('CodexAdapter', () => {
     expect(resumedPayload.argv).not.toContain(tillrMcp.token);
   });
 
+  // POSIX-only by nature: fake CLIs use shebang scripts, or the test asserts POSIX mode bits/bash/process groups/PTY
   it.skipIf(process.platform === 'win32')('injects managed MCPs before helm MCP with secrets only in env and respects safeMode', async () => {
     const tillrMcp = { sessionId: 's1', url: 'http://127.0.0.1:4123/mcp', token: 'real-helm-token' };
     const managedMcp = {
@@ -208,6 +210,7 @@ describe('CodexAdapter', () => {
     expect(safePayload.argv.join(' ')).not.toContain('mcp_servers.pw');
   });
 
+  // POSIX-only by nature: fake CLIs use shebang scripts, or the test asserts POSIX mode bits/bash/process groups/PTY
   it.skipIf(process.platform === 'win32')('leaves Codex args and environment unchanged when helm MCP is unset', async () => {
     const inheritedToken = 'inherited-token';
     const { turn } = start({}, () => ({ ...process.env, TILLR_MCP_TOKEN: inheritedToken }));
@@ -243,6 +246,7 @@ describe('CodexAdapter', () => {
     expect(isValidConversationId('thr_1')).toBe(true);
   });
 
+  // POSIX-only by nature: fake CLIs use shebang scripts, or the test asserts POSIX mode bits/bash/process groups/PTY
   it.skipIf(process.platform === 'win32')('parses Codex JSONL items, deduplicates deltas, and injects OPENAI_API_KEY', async () => {
     const { turn, exits } = start(
       { model: 'gpt-5.3-codex' },
@@ -288,6 +292,7 @@ describe('CodexAdapter', () => {
     expect(exits).toEqual([]);
   });
 
+  // POSIX-only by nature: fake CLIs use shebang scripts, or the test asserts POSIX mode bits/bash/process groups/PTY
   it.skipIf(process.platform === 'win32')('uses codex exec resume on follow-up turns with the learned thread id', async () => {
     const { turn } = start();
     await turn('first');
@@ -299,6 +304,7 @@ describe('CodexAdapter', () => {
     expect(payload.prompt).toBe('second');
   });
 
+  // POSIX-only by nature: fake CLIs use shebang scripts, or the test asserts POSIX mode bits/bash/process groups/PTY
   it.skipIf(process.platform === 'win32')('surfaces auth errors, quota errors, turn.failed, and missing binary cleanly', async () => {
     const auth = start();
     const authEvs = await auth.turn('AUTH_FAIL');

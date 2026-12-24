@@ -72,6 +72,7 @@ describe('SessionManager', () => {
     await fs.rm(tmpDir, { recursive: true, force: true });
   });
 
+  // Windows gap (#178): EBUSY removing the temp dir while the rewind is still running
   it.skipIf(process.platform === 'win32')('rejects sends while an asynchronous rewind is restoring the workspace', async () => {
     let markStarted!: () => void;
     let unlock!: () => void;

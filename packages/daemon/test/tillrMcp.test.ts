@@ -606,6 +606,7 @@ describe('ClaudeAdapter helm MCP injection', () => {
     });
   });
 
+  // POSIX-only by nature: asserts 0600 mode bits
   it.skipIf(process.platform === 'win32')('writes a 0600 config file', async () => {
     const file = writeTillrMcpConfig('sess-test-cfg', tillrMcp.url, tillrMcp.token);
     try {

@@ -12,6 +12,7 @@ describe('CopilotAdapter', () => {
     expect(MANAGED_MCP_ENGINES).toContain('copilot');
   });
 
+  // POSIX-only by nature: fake CLIs use shebang scripts, or the test asserts POSIX mode bits/bash/process groups/PTY
   it.skipIf(process.platform === 'win32')('resolves the binary from env, PATH, then ~/.local/bin', () => {
     const prev = process.env.TILLR_COPILOT_BIN;
     delete process.env.TILLR_COPILOT_BIN;

@@ -65,6 +65,7 @@ process.stdin.once('data', () => {
     expect(parseStopHookUsage('Stop says: remember to commit')).toBeUndefined();
   });
 
+  // POSIX-only by nature: fake CLIs use shebang scripts, or the test asserts POSIX mode bits/bash/process groups/PTY
   it.skipIf(process.platform === 'win32')('attaches the Claude Stop hook line to turn_complete', async () => {
     const seen = await runTurn('claude', [
       { type: 'system', subtype: 'informational', content: `Stop says: ${LINE}` },
@@ -76,6 +77,7 @@ process.stdin.once('data', () => {
     ]);
   });
 
+  // POSIX-only by nature: fake CLIs use shebang scripts, or the test asserts POSIX mode bits/bash/process groups/PTY
   it.skipIf(process.platform === 'win32')('records Claude limits as percentages', async () => {
     await recordClaudeLimits({ unifiedWindows: { five_hour: { utilization: 0.57, resetsAt: 9 } } });
     expect(JSON.parse(await fs.readFile(path.join(tmp, 'statusline.json'), 'utf8'))).toEqual({
@@ -83,6 +85,7 @@ process.stdin.once('data', () => {
     });
   });
 
+  // POSIX-only by nature: fake CLIs use shebang scripts, or the test asserts POSIX mode bits/bash/process groups/PTY
   it.skipIf(process.platform === 'win32').each([
     ['fresh', 60_000, 'agy neon 100% | 15K eq | agy 5h (24%)'],
     ['stale', -60_000, undefined],

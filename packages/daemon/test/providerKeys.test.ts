@@ -159,13 +159,13 @@ describe('GET/PUT /api/providers/keys', () => {
     }
   });
 
-  it.skipIf(process.platform === 'win32')('stores tillr-managed MCP servers, redacts secrets on GET, and keeps them on redacted PUT', async () => {
+  it('stores tillr-managed MCP servers, redacts secrets on GET, and keeps them on redacted PUT', async () => {
     const payload = { common: { pw: { type: 'stdio', command: 'npx', env: { K: 'topsecret' }, autoAllow: true } } };
     const put = await app.inject({ method: 'PUT', url: '/api/mcp/servers', headers, payload });
     expect(put.statusCode).toBe(200);
     expect(put.body).not.toContain('topsecret');
     expect(config.mcpServers?.common?.pw).toMatchObject({ env: { K: 'topsecret' } });
-    expect(((await fs.stat(configPath)).mode & 0o777)).toBe(0o600);
+    if (process.platform !== 'win32') expect(((await fs.stat(configPath)).mode & 0o777)).toBe(0o600);
     const got = await app.inject({ method: 'GET', url: '/api/mcp/servers', headers });
     expect(got.body).not.toContain('topsecret');
     const echoed = await app.inject({ method: 'PUT', url: '/api/mcp/servers', headers, payload: got.json() });
@@ -180,7 +180,7 @@ describe('GET/PUT /api/providers/keys', () => {
     expect(config.mcpServers).toBeUndefined();
   });
 
-  it.skipIf(process.platform === 'win32')('lists unconfigured keys in AGENT_TYPES order, persists with 0600, updates live config, and clears', async () => {
+  it('lists unconfigured keys in AGENT_TYPES order, persists with 0600, updates live config, and clears', async () => {
     const initial = await app.inject({ method: 'GET', url: '/api/providers/keys', headers });
     expect(initial.statusCode).toBe(200);
     const initialBody = initial.json() as ProviderKeysResponse;
@@ -210,9 +210,11 @@ describe('GET/PUT /api/providers/keys', () => {
 
     // Persisted atomically with 0700 dir and 0600 file, preserving existing config fields.
     const stat = await fs.stat(configPath);
-    expect(stat.mode & 0o777).toBe(0o600);
-    const dirStat = await fs.stat(path.dirname(configPath));
-    expect(dirStat.mode & 0o777).toBe(0o700);
+    if (process.platform !== 'win32') {
+      expect(stat.mode & 0o777).toBe(0o600);
+      const dirStat = await fs.stat(path.dirname(configPath));
+      expect(dirStat.mode & 0o777).toBe(0o700);
+    }
     const reloaded = await loadOrCreateConfigWithStatus({ configPath });
     expect(reloaded.created).toBe(false);
     expect(reloaded.config.authToken).toBe(token);

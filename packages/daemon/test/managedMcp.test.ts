@@ -117,6 +117,7 @@ describe('claude replace mode', () => {
     const args = new ClaudeAdapter().buildArgs({ cwd: '/x', tillrMcp, managedMcp: {} });
     expect(args).toContain('--strict-mcp-config');
   });
+  // POSIX-only by nature: asserts 0600 mode bits
   it.skipIf(process.platform === 'win32')('writes managed servers into the 0600 helm config and removes it', () => {
     const file = writeTillrMcpConfig('sess-mm', tillrMcp.url, tillrMcp.token, resolveManagedMcp(config, 'claude'));
     try {

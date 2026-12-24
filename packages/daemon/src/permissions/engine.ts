@@ -24,12 +24,16 @@ const PRIORITY: Record<PermissionEffect, number> = {
   deny: 3,
 };
 
-function expandPathPattern(pattern: string, ctx: EvaluationContext): string {
+// `~\` and `${workspace}\` are separators only on Windows; on POSIX they are filename characters.
+const win32Seps = () => process.platform === 'win32';
+const hasHomePrefix = (v: string) => v.startsWith('~/') || (win32Seps() && v.startsWith('~\\'));
+
+export function expandPathPattern(pattern: string, ctx: EvaluationContext): string {
   let expanded = pattern;
   if (expanded === '~') expanded = ctx.home;
-  else if (expanded.startsWith('~/') || expanded.startsWith('~\\')) expanded = path.join(ctx.home, expanded.slice(2));
+  else if (hasHomePrefix(expanded)) expanded = path.join(ctx.home, expanded.slice(2));
   if (expanded === '${workspace}') expanded = ctx.workspace;
-  else if (expanded.startsWith('${workspace}/')) {
+  else if (expanded.startsWith('${workspace}/') || (win32Seps() && expanded.startsWith('${workspace}\\'))) {
     expanded = path.join(ctx.workspace, expanded.slice('${workspace}/'.length));
   }
   return expanded;
@@ -50,7 +54,7 @@ export function toGlobPath(value: string, win32 = process.platform === 'win32'):
   return win32 ? value.replaceAll('\\', '/').toLowerCase() : value;
 }
 
-const DOT_PLACEHOLDER ='\uE000';
+const DOT_PLACEHOLDER = '\uE000';
 
 /** Replace the leading dot of hidden path segments so `*` and `**` can match them. */
 function revealDotSegments(value: string): string {

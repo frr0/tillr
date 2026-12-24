@@ -15,6 +15,7 @@ describe('TerminalManager (python PTY helper)', () => {
   const mgr = new TerminalManager({ shell: '/bin/sh', login: false });
   afterAll(() => mgr.shutdownAll());
 
+  // POSIX-only by nature: python PTY helper (ConPTY comes later in #178)
   it.skipIf(process.platform === 'win32')('runs commands in a real tty, resizes, replays output and reports exit', async () => {
     const info = mgr.create(os.tmpdir(), 100, 30);
     let out = '';

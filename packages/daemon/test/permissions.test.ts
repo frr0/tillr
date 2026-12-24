@@ -132,6 +132,7 @@ describe('Claude call normalization', () => {
     expect(call('Bash', { command: 'cat <&0 && rm -rf /' }).commands).toEqual(['cat <&0', 'rm -rf /']);
   });
 
+  // Windows gap (#178): expected values are written as POSIX paths; the Windows matching itself is covered by permissionsWin32.test.ts
   it.skipIf(process.platform === 'win32')('extracts top-level MultiEdit paths as well as per-edit paths', () => {
     expect(call('MultiEdit', { file_path: `${cwd}/.env`, edits: [{ old_string: 'a', new_string: 'b' }] }).paths)
       .toEqual([`${cwd}/.env`]);
@@ -207,6 +208,7 @@ describe('Claude call normalization', () => {
     expect(normalized.segments[0].hosts).toEqual(expected);
   });
 
+  // Windows gap (#178): expected values are written as POSIX paths; the Windows matching itself is covered by permissionsWin32.test.ts
   it.skipIf(process.platform === 'win32')('resolves relative and home paths without filesystem access', () => {
     expect(call('Read', { file_path: '../shared/file.ts' }).paths).toEqual([
       '/workspace/shared/file.ts',
@@ -347,6 +349,7 @@ describe('permission evaluation', () => {
     expect(evaluate(denyEvil, remoteDeny, ctx, new SessionGrants()).effect).toBe('deny');
   });
 
+  // Windows gap (#178): expected values are written as POSIX paths; the Windows matching itself is covered by permissionsWin32.test.ts
   it.skipIf(process.platform === 'win32')('resolves git remotes against -C and asks for push URLs on push', () => {
     const calls: Array<[string, string, boolean]> = [];
     const resolveGitRemote = (remote: string, dir: string, push: boolean) => {
