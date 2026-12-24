@@ -69,8 +69,8 @@ describe('runCli', () => {
   it('reports unsupported platforms with exit 1', async () => {
     const t = mk();
     const { getServiceManager } = await import('../src/platform/index.js');
-    expect(await runCli(['service', 'status'], { ...t.deps, serviceManager: () => getServiceManager('win32') })).toBe(1);
-    expect(t.err[0]).toMatch(/not supported yet on win32/);
+    expect(await runCli(['service', 'status'], { ...t.deps, serviceManager: () => getServiceManager('freebsd') })).toBe(1);
+    expect(t.err[0]).toMatch(/not supported yet on freebsd/);
   });
 });
 
