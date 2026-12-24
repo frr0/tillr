@@ -1,5 +1,5 @@
-import { describe, it, expect, vi } from 'vitest';
-import { render, screen, fireEvent } from '@testing-library/react';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import type { ChatMessage } from '@tillr/shared';
 import {
   MessageBubble,
@@ -135,7 +135,7 @@ describe('MessageBubble supervisor follow-ups', () => {
     expect(screen.getByText('🛡 Supervisor')).toBeInTheDocument();
     expect(screen.getByText('Verification failed (attempt 1/3):')).toBeInTheDocument();
     expect(screen.queryByText(/boom/)).not.toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: /rewind options/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /message options|rewind options/i })).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: /expand supervisor message/i }));
     expect(screen.getByText(/boom/)).toBeInTheDocument();
   });
@@ -146,5 +146,139 @@ describe('MessageBubble supervisor follow-ups', () => {
     rerender(<MessageBubble message={{ ...base, text: 'hello', source: 'user' }} />);
     expect(screen.queryByTestId('supervisor-message')).not.toBeInTheDocument();
     expect(screen.getByText('hello')).toBeInTheDocument();
+  });
+});
+
+describe('MessageBubble user message action menu', () => {
+  const userMessage = (text = 'Hello world'): ChatMessage => ({
+    id: 'u-1',
+    role: 'user',
+    source: 'user',
+    text,
+    createdAt: '2026-01-01T00:00:00.000Z',
+  });
+
+  let originalClipboard: PropertyDescriptor | undefined;
+
+  beforeEach(() => {
+    vi.restoreAllMocks();
+    originalClipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+  });
+
+  afterEach(() => {
+    if (originalClipboard) {
+      Object.defineProperty(navigator, 'clipboard', originalClipboard);
+    } else {
+      Reflect.deleteProperty(navigator, 'clipboard');
+    }
+  });
+
+  it('shows menu trigger with Copy only when there is no checkpoint', () => {
+    const { container } = render(<MessageBubble message={userMessage('Just text')} />);
+    const wrapper = container.firstElementChild as HTMLElement;
+    expect(wrapper.className).toContain('flex-col');
+    expect(wrapper.className).toContain('items-end');
+
+    const trigger = screen.getByRole('button', { name: 'Message options' });
+    fireEvent.click(trigger);
+
+    const menu = screen.getByRole('menu');
+    expect(menu.className).toContain('right-0');
+    expect(screen.getByRole('menuitem', { name: 'Copy' })).toBeInTheDocument();
+    expect(screen.queryByRole('menuitem', { name: /Rewind to here/i })).not.toBeInTheDocument();
+  });
+
+  it('shows Copy and Rewind to here with file count, respects rewindDisabled, and calls onRewind', () => {
+    const onRewind = vi.fn();
+    const checkpoint = { seq: 3, createdAt: '2026-01-01T00:00:00.000Z', filesChanged: ['a.ts', 'b.ts'] };
+    const { rerender } = render(
+      <MessageBubble message={userMessage('Check this')} checkpoint={checkpoint} rewindDisabled onRewind={onRewind} />,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Message options' }));
+    expect(screen.getByRole('menuitem', { name: 'Copy' })).toBeInTheDocument();
+    const disabledRewind = screen.getByRole('menuitem', { name: /Rewind to here/i });
+    expect(disabledRewind).toBeDisabled();
+    expect(screen.getByText('2 files changed')).toBeInTheDocument();
+    fireEvent.click(disabledRewind);
+    expect(onRewind).not.toHaveBeenCalled();
+
+    rerender(
+      <MessageBubble message={userMessage('Check this')} checkpoint={checkpoint} onRewind={onRewind} />,
+    );
+    const enabledRewind = screen.getByRole('menuitem', { name: /Rewind to here/i });
+    expect(enabledRewind).toBeEnabled();
+    fireEvent.click(enabledRewind);
+    expect(onRewind).toHaveBeenCalledWith(checkpoint);
+    expect(screen.queryByRole('menu')).not.toBeInTheDocument();
+  });
+
+  it('copies user message text and shows Copied feedback', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+    render(<MessageBubble message={userMessage('Copy me')} />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Message options' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Copy' }));
+
+    await waitFor(() => {
+      expect(writeText).toHaveBeenCalledWith('Copy me');
+      expect(screen.getByText('Copied')).toBeInTheDocument();
+    });
+    expect(screen.queryByRole('menu')).not.toBeInTheDocument();
+  });
+
+  it('closes the menu on Escape and outside pointerdown', () => {
+    render(<MessageBubble message={userMessage('Dismiss me')} />);
+    const trigger = screen.getByRole('button', { name: 'Message options' });
+
+    fireEvent.click(trigger);
+    expect(screen.getByRole('menu')).toBeInTheDocument();
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(screen.queryByRole('menu')).not.toBeInTheDocument();
+
+    fireEvent.click(trigger);
+    expect(screen.getByRole('menu')).toBeInTheDocument();
+    fireEvent.pointerDown(document.body);
+    expect(screen.queryByRole('menu')).not.toBeInTheDocument();
+  });
+
+  it('opens the menu upward (bottom-8) when near the bottom of its scroll container', () => {
+    render(
+      <div style={{ overflowY: 'auto' }} data-testid="scroll-parent">
+        <MessageBubble message={userMessage('Bottom message')} />
+      </div>,
+    );
+    const scrollParent = screen.getByTestId('scroll-parent');
+    const trigger = screen.getByRole('button', { name: 'Message options' });
+
+    vi.spyOn(scrollParent, 'getBoundingClientRect').mockReturnValue({
+      top: 0,
+      bottom: 500,
+      left: 0,
+      right: 390,
+      width: 390,
+      height: 500,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    });
+    vi.spyOn(trigger, 'getBoundingClientRect').mockReturnValue({
+      top: 440,
+      bottom: 468,
+      left: 340,
+      right: 368,
+      width: 28,
+      height: 28,
+      x: 340,
+      y: 440,
+      toJSON: () => ({}),
+    });
+
+    fireEvent.click(trigger);
+    const menu = screen.getByRole('menu');
+    expect(menu.className).toContain('bottom-8');
+    expect(menu.className).toContain('right-0');
+    expect(menu.className).not.toContain('top-8');
   });
 });

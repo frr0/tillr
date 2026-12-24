@@ -4,7 +4,7 @@ import remarkGfm from 'remark-gfm';
 import hljs from 'highlight.js';
 import { Clipboard } from '@capacitor/clipboard';
 import type { ChatMessage, CheckpointListItem, SubagentInfo, ToolCallBlock } from '@tillr/shared';
-import { Check, Copy, ChevronDown, ChevronRight, Brain, MoreHorizontal } from 'lucide-react';
+import { Check, Copy, ChevronDown, ChevronRight, Brain, MoreHorizontal, RotateCcw } from 'lucide-react';
 import { ToolCallCard, isSubagentToolName } from './ToolCallCard';
 import { isDelegateToolCovered, type DelegationEntry } from './DelegationCard';
 
@@ -305,6 +305,26 @@ function buildRenderGroups(message: ChatMessage): RenderGroup[] | null {
   return groups.length > 0 ? groups : null;
 }
 
+function getMenuPlacement(trigger: HTMLElement): 'top' | 'bottom' {
+  const triggerRect = trigger.getBoundingClientRect();
+  let containerTop = 0;
+  let containerBottom = window.innerHeight;
+  let parent = trigger.parentElement;
+  while (parent) {
+    const overflowY = window.getComputedStyle(parent).overflowY;
+    if (overflowY === 'auto' || overflowY === 'scroll') {
+      const rect = parent.getBoundingClientRect();
+      containerTop = rect.top;
+      containerBottom = rect.bottom;
+      break;
+    }
+    parent = parent.parentElement;
+  }
+  const spaceBelow = containerBottom - triggerRect.bottom;
+  const spaceAbove = triggerRect.top - containerTop;
+  return spaceBelow < 130 && spaceAbove > spaceBelow ? 'top' : 'bottom';
+}
+
 export function MessageBubble({
   message,
   onSelectOption,
@@ -318,16 +338,26 @@ export function MessageBubble({
 }: MessageBubbleProps) {
   const [showThinking, setShowThinking] = useState(false);
   const [copiedReply, setCopiedReply] = useState(false);
-  const [showRewindMenu, setShowRewindMenu] = useState(false);
-  const rewindMenuRef = useRef<HTMLDivElement>(null);
+  const [showMessageMenu, setShowMessageMenu] = useState(false);
+  const [menuPlacement, setMenuPlacement] = useState<'top' | 'bottom'>('bottom');
+  const messageMenuRef = useRef<HTMLDivElement>(null);
+  const copyTimeoutRef = useRef<number | null>(null);
 
   useEffect(() => {
-    if (!showRewindMenu) return;
+    return () => {
+      if (copyTimeoutRef.current !== null) {
+        window.clearTimeout(copyTimeoutRef.current);
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!showMessageMenu) return;
     const closeOnOutsideClick = (event: PointerEvent) => {
-      if (!rewindMenuRef.current?.contains(event.target as Node)) setShowRewindMenu(false);
+      if (!messageMenuRef.current?.contains(event.target as Node)) setShowMessageMenu(false);
     };
     const closeOnEscape = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setShowRewindMenu(false);
+      if (event.key === 'Escape') setShowMessageMenu(false);
     };
     document.addEventListener('pointerdown', closeOnOutsideClick);
     window.addEventListener('keydown', closeOnEscape);
@@ -335,55 +365,34 @@ export function MessageBubble({
       document.removeEventListener('pointerdown', closeOnOutsideClick);
       window.removeEventListener('keydown', closeOnEscape);
     };
-  }, [showRewindMenu]);
+  }, [showMessageMenu]);
 
   const handleCopyReply = async () => {
     if (!message.text.trim()) return;
-    await copyText(message.text);
+    try {
+      await copyText(message.text);
+    } catch {
+      return;
+    }
     setCopiedReply(true);
-    setTimeout(() => setCopiedReply(false), 1500);
+    if (copyTimeoutRef.current !== null) {
+      window.clearTimeout(copyTimeoutRef.current);
+    }
+    copyTimeoutRef.current = window.setTimeout(() => {
+      copyTimeoutRef.current = null;
+      setCopiedReply(false);
+    }, 1500);
   };
 
   if (isSupervisorMessage(message)) return <SupervisorMessage message={message} />;
 
   if (message.role === 'user') {
+    const canCopy = Boolean(message.text.trim());
+    const canRewind = Boolean(checkpoint && onRewind);
+    const hasActions = canCopy || canRewind;
+
     return (
-      <div className="flex justify-end items-start gap-1.5">
-        {checkpoint && onRewind && (
-          <div ref={rewindMenuRef} className="relative shrink-0 pt-1">
-            <button
-              type="button"
-              aria-label="Rewind options"
-              aria-haspopup="menu"
-              aria-expanded={showRewindMenu}
-              onClick={() => setShowRewindMenu((open) => !open)}
-              className="w-8 h-8 inline-flex items-center justify-center rounded-full text-zinc-500 hover:text-zinc-200 hover:bg-white/[0.06]"
-            >
-              <MoreHorizontal className="w-4 h-4" />
-            </button>
-            {showRewindMenu && (
-              <div role="menu" className="absolute right-0 top-9 z-30 min-w-44 rounded-xl border border-white/[0.1] bg-[#1b1b1e] p-1 shadow-xl">
-                <button
-                  type="button"
-                  role="menuitem"
-                  disabled={rewindDisabled}
-                  onClick={() => {
-                    setShowRewindMenu(false);
-                    onRewind(checkpoint);
-                  }}
-                  className="w-full rounded-lg px-3 py-2 text-left text-xs text-zinc-100 hover:bg-white/[0.06] disabled:opacity-40"
-                >
-                  <span className="block">Rewind to here</span>
-                  {checkpoint.filesChanged && (
-                    <span className="block mt-0.5 text-[10px] text-zinc-500">
-                      {checkpoint.filesChanged.length} {checkpoint.filesChanged.length === 1 ? 'file' : 'files'} changed
-                    </span>
-                  )}
-                </button>
-              </div>
-            )}
-          </div>
-        )}
+      <div className="flex flex-col items-end">
         <div className="max-w-[85%] space-y-2 rounded-[26px] bg-[#222226] border border-white/[0.06] text-[#f4f4f5] px-4 py-2.5 text-[15px] leading-relaxed whitespace-pre-wrap break-words shadow-xs">
           {message.images && message.images.length > 0 && (
             <div className="flex flex-wrap gap-1.5">
@@ -399,6 +408,75 @@ export function MessageBubble({
           )}
           {message.text && <div>{message.text}</div>}
         </div>
+        {hasActions && (
+          <div ref={messageMenuRef} className="relative mt-1 flex items-center gap-1.5">
+            {copiedReply && (
+              <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/50 bg-emerald-500/15 px-2 py-0.5 text-[11px] font-medium text-emerald-300">
+                <Check className="w-3 h-3 text-emerald-400" />
+                <span>Copied</span>
+              </span>
+            )}
+            <button
+              type="button"
+              aria-label="Message options"
+              aria-haspopup="menu"
+              aria-expanded={showMessageMenu}
+              onClick={(event) => {
+                if (!showMessageMenu) {
+                  setMenuPlacement(getMenuPlacement(event.currentTarget));
+                }
+                setShowMessageMenu((open) => !open);
+              }}
+              className="w-7 h-7 inline-flex items-center justify-center rounded-full border border-white/[0.08] bg-[#141417] text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.06] transition-colors active:scale-95"
+            >
+              <MoreHorizontal className="w-3.5 h-3.5" />
+            </button>
+            {showMessageMenu && (
+              <div
+                role="menu"
+                className={`absolute right-0 ${menuPlacement === 'top' ? 'bottom-8' : 'top-8'} z-30 min-w-44 rounded-xl border border-white/[0.1] bg-[#1b1b1e] p-1 shadow-xl`}
+              >
+                {canCopy && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setShowMessageMenu(false);
+                      void handleCopyReply();
+                    }}
+                    className="w-full flex items-center gap-2 rounded-lg px-3 py-2 text-left text-xs text-zinc-100 hover:bg-white/[0.06]"
+                  >
+                    <Copy className="w-3.5 h-3.5 shrink-0 text-zinc-400" />
+                    <span>Copy</span>
+                  </button>
+                )}
+                {checkpoint && onRewind && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    disabled={rewindDisabled}
+                    onClick={() => {
+                      setShowMessageMenu(false);
+                      onRewind(checkpoint);
+                    }}
+                    className="w-full flex items-start gap-2 rounded-lg px-3 py-2 text-left text-xs text-zinc-100 hover:bg-white/[0.06] disabled:opacity-40"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5 shrink-0 mt-0.5 text-zinc-400" />
+                    <span className="block">
+                      <span className="block">Rewind to here</span>
+                      {checkpoint.filesChanged && (
+                        <span className="block mt-0.5 text-[10px] text-zinc-500">
+                          {checkpoint.filesChanged.length}{' '}
+                          {checkpoint.filesChanged.length === 1 ? 'file' : 'files'} changed
+                        </span>
+                      )}
+                    </span>
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+        )}
       </div>
     );
   }
