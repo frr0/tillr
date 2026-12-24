@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { ToggleSwitch } from './ToggleSwitch';
 import {
   MANAGED_MCP_ENGINES,
   MANAGED_MCP_REDACTED,
@@ -462,15 +463,15 @@ export function McpServersSettingsCard({ config, onCountChange }: McpServersSett
         )}
 
         <div>
-          <label className="flex items-center justify-between gap-3 text-xs text-zinc-200">
-            Auto-allow tools
-            <input
-              type="checkbox"
-              role="switch"
+          <div className="flex items-center justify-between gap-3 text-xs text-zinc-200">
+            <span>Auto-allow tools</span>
+            <ToggleSwitch
               checked={draft.autoAllow}
-              onChange={(e) => patch({ autoAllow: e.target.checked })}
+              label="Auto-allow tools"
+              disabled={saving}
+              onClick={() => patch({ autoAllow: !draft.autoAllow })}
             />
-          </label>
+          </div>
           <p className="mt-1.5 text-[11px] text-zinc-500">
             Claude Code only; Antigravity, OpenCode, Codex, and delegated sessions still ask.
           </p>
