@@ -980,8 +980,8 @@ pub struct TillrApp {
     /// Whether the unified Activity panel above the composer is expanded.
     pub activity_panel_expanded: bool,
     /// Tracks whether the previous `subagents_updated` snapshot had any running item,
-    /// so we auto-collapse on `>0 -> 0` and re-expand on `0 -> >0` while respecting
-    /// manual toggles during the same running batch.
+    /// so we auto-collapse on `>0 -> 0` if the user manually expanded the panel.
+    /// The panel always defaults closed and never auto-expands.
     activity_panel_had_running: bool,
     /// Activity row ids expanded to show recent tools / delegation details.
     pub expanded_activity_ids: HashSet<String>,
@@ -3607,8 +3607,6 @@ impl TillrApp {
         let had_running = self.activity_panel_had_running;
         if !has_running && had_running {
             self.activity_panel_expanded = false;
-        } else if has_running && !had_running {
-            self.activity_panel_expanded = true;
         }
         self.activity_panel_had_running = has_running;
         self.subagents = subagents;
@@ -7659,28 +7657,27 @@ mod tests {
 
         // Initially collapsed
         assert!(!app.activity_panel_expanded);
-        // 0 -> 1 running expands
+        // 0 -> 1 running does NOT auto-expand
         app.set_subagents(vec![sub("a", SubagentStatus::Running)]);
-        assert!(app.activity_panel_expanded);
-        // Manual collapse respected during the same running batch
-        app.activity_panel_expanded = false;
+        assert!(!app.activity_panel_expanded);
+        // Manual expand is respected during the same running batch
+        app.activity_panel_expanded = true;
         app.set_subagents(vec![
             sub("a", SubagentStatus::Running),
             sub("b", SubagentStatus::Running),
         ]);
-        assert!(!app.activity_panel_expanded);
-        // 2 -> 0 auto-collapses
-        app.activity_panel_expanded = true;
+        assert!(app.activity_panel_expanded);
+        // 2 -> 0 auto-collapses a manually opened panel
         app.set_subagents(vec![sub("a", SubagentStatus::Done)]);
         assert!(!app.activity_panel_expanded);
-        // Manual expand while idle stays until next batch transition
+        // Manual expand while idle stays until next batch finish
         app.activity_panel_expanded = true;
         app.set_subagents(vec![sub("a", SubagentStatus::Done)]);
         assert!(app.activity_panel_expanded);
-        // New running batch (0 -> 1) resets to expanded
+        // New running batch (0 -> 1) stays collapsed and does NOT auto-expand
         app.activity_panel_expanded = false;
         app.set_subagents(vec![sub("c", SubagentStatus::Running)]);
-        assert!(app.activity_panel_expanded);
+        assert!(!app.activity_panel_expanded);
     }
 
     #[tokio::test]
