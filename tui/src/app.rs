@@ -2347,9 +2347,9 @@ impl App {
                 }
             }
             KeyCode::Enter
-                if !key
-                    .modifiers
-                    .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SHIFT) =>
+                if !key.modifiers.intersects(
+                    KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SHIFT,
+                ) =>
             {
                 if let Some(entry) = self.current_slash_entry() {
                     self.run_slash_entry(entry);
@@ -11870,23 +11870,27 @@ mod tests {
         app.modal = None;
 
         // Alt+p toggles Activity panel.
-        app.active_session.as_mut().unwrap().subagents.push(SubagentInfo {
-            id: "sub-1".into(),
-            name: "Worker".into(),
-            status: SubagentStatus::Running,
-            kind: Some(ActivityKind::Subagent),
-            engine: None,
-            tool_use_id: None,
-            activity: None,
-            tool_count: None,
-            recent_tools: None,
-            branch: None,
-            changed_files: None,
-            summary: None,
-            error: None,
-            started_at: "2026-12-25T10:00:00Z".into(),
-            ended_at: None,
-        });
+        app.active_session
+            .as_mut()
+            .unwrap()
+            .subagents
+            .push(SubagentInfo {
+                id: "sub-1".into(),
+                name: "Worker".into(),
+                status: SubagentStatus::Running,
+                kind: Some(ActivityKind::Subagent),
+                engine: None,
+                tool_use_id: None,
+                activity: None,
+                tool_count: None,
+                recent_tools: None,
+                branch: None,
+                changed_files: None,
+                summary: None,
+                error: None,
+                started_at: "2026-12-25T10:00:00Z".into(),
+                ended_at: None,
+            });
         app.handle_key(alt(KeyCode::Char('p')));
         assert!(app.activity_panel_open);
         app.handle_key(alt(KeyCode::Char('p')));
@@ -11922,7 +11926,10 @@ mod tests {
         assert_eq!(app.status_banner, "No assistant message to copy");
         app.status_banner.clear();
         app.handle_key(alt(KeyCode::Char('Y')));
-        assert_eq!(app.status_banner, "No code block found in assistant replies");
+        assert_eq!(
+            app.status_banner,
+            "No code block found in assistant replies"
+        );
 
         // Alt+c toggles Chrome (status banner updates, no char typed).
         app.status_banner.clear();

@@ -697,11 +697,8 @@ fn handle_alt_shortcuts(app: &mut TillrApp, ctx: &egui::Context, composer_focuse
                     egui::Event::Text(t) if !t.is_empty() => {
                         clear_pending = true;
                         if t == "g" && !i.modifiers.ctrl && !i.modifiers.command {
-                            matched = Some((
-                                AltAction::ChordGComplete,
-                                Some(Key::G),
-                                i.modifiers.alt,
-                            ));
+                            matched =
+                                Some((AltAction::ChordGComplete, Some(Key::G), i.modifiers.alt));
                             return;
                         }
                         break;
@@ -9788,7 +9785,10 @@ fn draw_modals(app: &mut TillrApp, ctx: &egui::Context) {
                             ("Alt+gg/Home · G/End", "Scroll chat to top / bottom"),
                             ("Alt+h / Alt+l", "Focus sidebar / move focus right"),
                             ("Alt+b / Alt+/ / Alt+?", "Toggle sidebar / search / help"),
-                            ("Alt+m / p / r · n / N", "Model / palette / refresh / new chat"),
+                            (
+                                "Alt+m / p / r · n / N",
+                                "Model / palette / refresh / new chat",
+                            ),
                             ("Alt+T / U · y / Y", "Details / quota / copy reply or code"),
                             ("Alt+c / x · Alt+1..9", "Chrome / cancel / quick replies"),
                         ],
@@ -14092,29 +14092,56 @@ mod tests {
             (Key::PageUp, false, None, 520.0),
         ];
         for (key, shift, text, expected_delta) in delta_cases {
-            let rem = run_keys_composer(&mut app, &ctx, composer_id, alt_key_events(key, shift, text));
-            assert!(rem.is_empty(), "expected events stripped for {key:?}, got {rem:?}");
+            let rem = run_keys_composer(
+                &mut app,
+                &ctx,
+                composer_id,
+                alt_key_events(key, shift, text),
+            );
+            assert!(
+                rem.is_empty(),
+                "expected events stripped for {key:?}, got {rem:?}"
+            );
             assert_eq!(app.chat_scroll_delta, expected_delta, "key {key:?}");
-            assert!(app.composer.is_empty(), "stray text leaked for {key:?}: {:?}", app.composer);
+            assert!(
+                app.composer.is_empty(),
+                "stray text leaked for {key:?}: {:?}",
+                app.composer
+            );
             assert!(ctx.memory(|m| m.has_focus(composer_id)));
             assert_eq!(app.focus, super::Focus::Composer);
             assert!(!app.composer_vim.is_normal());
         }
 
         // Alt+Home -> top
-        let rem = run_keys_composer(&mut app, &ctx, composer_id, alt_key_events(Key::Home, false, None));
+        let rem = run_keys_composer(
+            &mut app,
+            &ctx,
+            composer_id,
+            alt_key_events(Key::Home, false, None),
+        );
         assert!(rem.is_empty());
         assert!(app.scroll_to_top);
         app.scroll_to_top = false;
 
         // Alt+End -> bottom
-        let rem = run_keys_composer(&mut app, &ctx, composer_id, alt_key_events(Key::End, false, None));
+        let rem = run_keys_composer(
+            &mut app,
+            &ctx,
+            composer_id,
+            alt_key_events(Key::End, false, None),
+        );
         assert!(rem.is_empty());
         assert!(app.scroll_to_bottom);
         app.scroll_to_bottom = false;
 
         // Alt+Shift+G -> bottom, no 'G' leaked
-        let rem = run_keys_composer(&mut app, &ctx, composer_id, alt_key_events(Key::G, true, Some("G")));
+        let rem = run_keys_composer(
+            &mut app,
+            &ctx,
+            composer_id,
+            alt_key_events(Key::G, true, Some("G")),
+        );
         assert!(rem.is_empty());
         assert!(app.composer.is_empty());
         assert!(app.scroll_to_bottom);
@@ -14145,7 +14172,12 @@ mod tests {
         let (ctx, composer_id) = setup_composer_insert_ctx(&mut app);
 
         // Alt+g then Alt+g -> top
-        let rem = run_keys_composer(&mut app, &ctx, composer_id, alt_key_events(Key::G, false, Some("g")));
+        let rem = run_keys_composer(
+            &mut app,
+            &ctx,
+            composer_id,
+            alt_key_events(Key::G, false, Some("g")),
+        );
         assert!(rem.is_empty());
         assert!(app.composer.is_empty());
         assert_eq!(app.alt_pending_key, Some('g'));
@@ -14166,7 +14198,12 @@ mod tests {
         );
         assert_eq!(app.alt_pending_key, Some('g'));
 
-        let rem = run_keys_composer(&mut app, &ctx, composer_id, alt_key_events(Key::G, false, Some("g")));
+        let rem = run_keys_composer(
+            &mut app,
+            &ctx,
+            composer_id,
+            alt_key_events(Key::G, false, Some("g")),
+        );
         assert!(rem.is_empty());
         assert!(app.composer.is_empty());
         assert_eq!(app.alt_pending_key, None);
@@ -14176,7 +14213,12 @@ mod tests {
 
         // Alt+g then plain 'g' -> top without leaking 'g'
         app.scroll_to_top = false;
-        let _ = run_keys_composer(&mut app, &ctx, composer_id, alt_key_events(Key::G, false, Some("g")));
+        let _ = run_keys_composer(
+            &mut app,
+            &ctx,
+            composer_id,
+            alt_key_events(Key::G, false, Some("g")),
+        );
         assert_eq!(app.alt_pending_key, Some('g'));
         let rem = run_keys_composer(
             &mut app,
@@ -14194,14 +14236,23 @@ mod tests {
             ],
         );
         assert!(rem.is_empty(), "plain g should be stripped, got {rem:?}");
-        assert!(app.composer.is_empty(), "plain g leaked into composer: {:?}", app.composer);
+        assert!(
+            app.composer.is_empty(),
+            "plain g leaked into composer: {:?}",
+            app.composer
+        );
         assert_eq!(app.alt_pending_key, None);
         assert!(app.scroll_to_top);
         assert!(ctx.memory(|m| m.has_focus(composer_id)));
 
         // Alt+g then 'a' -> clears pending and leaves 'a' intact
         app.scroll_to_top = false;
-        let _ = run_keys_composer(&mut app, &ctx, composer_id, alt_key_events(Key::G, false, Some("g")));
+        let _ = run_keys_composer(
+            &mut app,
+            &ctx,
+            composer_id,
+            alt_key_events(Key::G, false, Some("g")),
+        );
         assert_eq!(app.alt_pending_key, Some('g'));
         let rem = run_keys_composer(
             &mut app,
@@ -14221,7 +14272,8 @@ mod tests {
         assert_eq!(app.alt_pending_key, None);
         assert!(!app.scroll_to_top);
         assert!(
-            rem.iter().any(|ev| matches!(ev, Event::Text(t) if t == "a")),
+            rem.iter()
+                .any(|ev| matches!(ev, Event::Text(t) if t == "a")),
             "expected 'a' to remain intact, got {rem:?}"
         );
         assert_eq!(app.composer, "a");
@@ -14234,12 +14286,24 @@ mod tests {
         let (ctx, composer_id) = setup_composer_insert_ctx(&mut app);
 
         // Alt+q must NOT quit and (on non-macOS) must NOT leak 'q' into composer
-        let rem = run_keys_composer(&mut app, &ctx, composer_id, alt_key_events(Key::Q, false, Some("q")));
+        let rem = run_keys_composer(
+            &mut app,
+            &ctx,
+            composer_id,
+            alt_key_events(Key::Q, false, Some("q")),
+        );
         assert!(!app.should_quit);
         #[cfg(not(target_os = "macos"))]
         {
-            assert!(rem.is_empty(), "expected unmapped Alt+q stripped, got {rem:?}");
-            assert!(app.composer.is_empty(), "expected no stray 'q' in composer, got {:?}", app.composer);
+            assert!(
+                rem.is_empty(),
+                "expected unmapped Alt+q stripped, got {rem:?}"
+            );
+            assert!(
+                app.composer.is_empty(),
+                "expected no stray 'q' in composer, got {:?}",
+                app.composer
+            );
         }
         #[cfg(target_os = "macos")]
         {
@@ -14251,20 +14315,47 @@ mod tests {
         // (preserves TextEdit word navigation)
         #[cfg(not(target_os = "macos"))]
         {
-            let rem = run_keys_composer(&mut app, &ctx, composer_id, alt_key_events(Key::ArrowLeft, false, None));
+            let rem = run_keys_composer(
+                &mut app,
+                &ctx,
+                composer_id,
+                alt_key_events(Key::ArrowLeft, false, None),
+            );
             assert!(
-                rem.iter().any(|ev| matches!(ev, egui::Event::Key { key: Key::ArrowLeft, .. })),
+                rem.iter().any(|ev| matches!(
+                    ev,
+                    egui::Event::Key {
+                        key: Key::ArrowLeft,
+                        ..
+                    }
+                )),
                 "expected Alt+ArrowLeft preserved in composer, got {rem:?}"
             );
-            let rem = run_keys_composer(&mut app, &ctx, composer_id, alt_key_events(Key::ArrowRight, false, None));
+            let rem = run_keys_composer(
+                &mut app,
+                &ctx,
+                composer_id,
+                alt_key_events(Key::ArrowRight, false, None),
+            );
             assert!(
-                rem.iter().any(|ev| matches!(ev, egui::Event::Key { key: Key::ArrowRight, .. })),
+                rem.iter().any(|ev| matches!(
+                    ev,
+                    egui::Event::Key {
+                        key: Key::ArrowRight,
+                        ..
+                    }
+                )),
                 "expected Alt+ArrowRight preserved in composer, got {rem:?}"
             );
         }
 
         // Alt+Shift+T toggles details (NOT terminal) and stays in INSERT
-        let rem = run_keys_composer(&mut app, &ctx, composer_id, alt_key_events(Key::T, true, Some("T")));
+        let rem = run_keys_composer(
+            &mut app,
+            &ctx,
+            composer_id,
+            alt_key_events(Key::T, true, Some("T")),
+        );
         assert!(rem.is_empty());
         assert!(app.composer.is_empty());
         assert!(app.show_all_details);
@@ -14273,25 +14364,45 @@ mod tests {
         assert!(ctx.memory(|m| m.has_focus(composer_id)));
 
         // Alt+t toggles terminal (preserved)
-        let rem = run_keys_composer(&mut app, &ctx, composer_id, alt_key_events(Key::T, false, Some("t")));
+        let rem = run_keys_composer(
+            &mut app,
+            &ctx,
+            composer_id,
+            alt_key_events(Key::T, false, Some("t")),
+        );
         assert!(rem.is_empty());
         assert!(app.show_terminal);
         app.show_terminal = false;
 
         // Alt+s toggles right sidebar (preserved)
-        let rem = run_keys_composer(&mut app, &ctx, composer_id, alt_key_events(Key::S, false, Some("s")));
+        let rem = run_keys_composer(
+            &mut app,
+            &ctx,
+            composer_id,
+            alt_key_events(Key::S, false, Some("s")),
+        );
         assert!(rem.is_empty());
         assert!(app.show_right_sidebar);
         app.show_right_sidebar = false;
 
         // Alt+e toggles left sidebar (preserved)
-        let rem = run_keys_composer(&mut app, &ctx, composer_id, alt_key_events(Key::E, false, Some("e")));
+        let rem = run_keys_composer(
+            &mut app,
+            &ctx,
+            composer_id,
+            alt_key_events(Key::E, false, Some("e")),
+        );
         assert!(rem.is_empty());
         assert!(app.show_sidebar);
 
         // Re-focus composer insert with sidebar open to test Alt+h / Alt+l / Alt+b
         let (ctx, composer_id) = setup_composer_insert_ctx(&mut app);
-        let rem = run_keys_composer(&mut app, &ctx, composer_id, alt_key_events(Key::H, false, Some("h")));
+        let rem = run_keys_composer(
+            &mut app,
+            &ctx,
+            composer_id,
+            alt_key_events(Key::H, false, Some("h")),
+        );
         assert!(rem.is_empty());
         assert_eq!(app.focus, super::Focus::Sidebar);
         assert!(!ctx.memory(|m| m.has_focus(composer_id)));
@@ -14305,37 +14416,72 @@ mod tests {
 
         // Re-focus composer and test Alt+b closes sidebar
         let (ctx, composer_id) = setup_composer_insert_ctx(&mut app);
-        let rem = run_keys_composer(&mut app, &ctx, composer_id, alt_key_events(Key::B, false, Some("b")));
+        let rem = run_keys_composer(
+            &mut app,
+            &ctx,
+            composer_id,
+            alt_key_events(Key::B, false, Some("b")),
+        );
         assert!(rem.is_empty());
         assert!(!app.show_sidebar);
 
         // Alt+h with sidebar closed does nothing
         let (ctx, composer_id) = setup_composer_insert_ctx(&mut app);
-        let _ = run_keys_composer(&mut app, &ctx, composer_id, alt_key_events(Key::H, false, Some("h")));
+        let _ = run_keys_composer(
+            &mut app,
+            &ctx,
+            composer_id,
+            alt_key_events(Key::H, false, Some("h")),
+        );
         assert_eq!(app.focus, super::Focus::Composer);
         assert!(ctx.memory(|m| m.has_focus(composer_id)));
 
         // Alt+y / Alt+Shift+Y / Alt+c / Alt+x / Alt+r / Alt+1 stay in INSERT
-        let rem = run_keys_composer(&mut app, &ctx, composer_id, alt_key_events(Key::Y, false, Some("y")));
+        let rem = run_keys_composer(
+            &mut app,
+            &ctx,
+            composer_id,
+            alt_key_events(Key::Y, false, Some("y")),
+        );
         assert!(rem.is_empty());
         assert_eq!(app.status_text, "No assistant message to copy");
         assert!(ctx.memory(|m| m.has_focus(composer_id)));
 
-        let rem = run_keys_composer(&mut app, &ctx, composer_id, alt_key_events(Key::Y, true, Some("Y")));
+        let rem = run_keys_composer(
+            &mut app,
+            &ctx,
+            composer_id,
+            alt_key_events(Key::Y, true, Some("Y")),
+        );
         assert!(rem.is_empty());
         assert_eq!(app.status_text, "No code block found in assistant replies");
         assert!(ctx.memory(|m| m.has_focus(composer_id)));
 
-        let rem = run_keys_composer(&mut app, &ctx, composer_id, alt_key_events(Key::C, false, Some("c")));
+        let rem = run_keys_composer(
+            &mut app,
+            &ctx,
+            composer_id,
+            alt_key_events(Key::C, false, Some("c")),
+        );
         assert!(rem.is_empty());
         assert!(ctx.memory(|m| m.has_focus(composer_id)));
 
-        let rem = run_keys_composer(&mut app, &ctx, composer_id, alt_key_events(Key::X, false, Some("x")));
+        let rem = run_keys_composer(
+            &mut app,
+            &ctx,
+            composer_id,
+            alt_key_events(Key::X, false, Some("x")),
+        );
         assert!(rem.is_empty());
         assert_eq!(app.status_text, "Cancelling turn...");
         assert!(ctx.memory(|m| m.has_focus(composer_id)));
 
-        let rem = run_keys_composer(&mut app, &ctx, composer_id, alt_key_events(Key::R, false, Some("r")));
+        let rem = run_keys_composer(
+            &mut app,
+            &ctx,
+            composer_id,
+            alt_key_events(Key::R, false, Some("r")),
+        );
         assert!(rem.is_empty());
         assert_eq!(app.status_text, "Refreshing...");
         assert!(ctx.memory(|m| m.has_focus(composer_id)));
@@ -14355,21 +14501,41 @@ mod tests {
             usage: None,
             created_at: String::new(),
         });
-        let rem = run_keys_composer(&mut app, &ctx, composer_id, alt_key_events(Key::Num1, false, Some("1")));
+        let rem = run_keys_composer(
+            &mut app,
+            &ctx,
+            composer_id,
+            alt_key_events(Key::Num1, false, Some("1")),
+        );
         assert!(rem.is_empty());
         assert!(app.composer.is_empty());
         assert!(ctx.memory(|m| m.has_focus(composer_id)));
 
         // Alt+m / Alt+p / Alt+? / Alt+Shift+U / Alt+n / Alt+Shift+N
-        let _ = run_keys_composer(&mut app, &ctx, composer_id, alt_key_events(Key::M, false, Some("m")));
+        let _ = run_keys_composer(
+            &mut app,
+            &ctx,
+            composer_id,
+            alt_key_events(Key::M, false, Some("m")),
+        );
         assert!(matches!(app.modal, Some(super::Modal::ModelPicker(_))));
         app.modal = None;
 
-        let _ = run_keys_composer(&mut app, &ctx, composer_id, alt_key_events(Key::P, false, Some("p")));
+        let _ = run_keys_composer(
+            &mut app,
+            &ctx,
+            composer_id,
+            alt_key_events(Key::P, false, Some("p")),
+        );
         assert!(matches!(app.modal, Some(super::Modal::CommandPalette(_))));
         app.modal = None;
 
-        let _ = run_keys_composer(&mut app, &ctx, composer_id, alt_key_events(Key::Slash, true, Some("?")));
+        let _ = run_keys_composer(
+            &mut app,
+            &ctx,
+            composer_id,
+            alt_key_events(Key::Slash, true, Some("?")),
+        );
         assert!(matches!(app.modal, Some(super::Modal::Help)));
         app.modal = None;
 
@@ -14400,15 +14566,30 @@ mod tests {
         app.show_sidebar = false;
         let (ctx, composer_id) = setup_composer_insert_ctx(&mut app);
 
-        let _ = run_keys_composer(&mut app, &ctx, composer_id, alt_key_events(Key::U, true, Some("U")));
+        let _ = run_keys_composer(
+            &mut app,
+            &ctx,
+            composer_id,
+            alt_key_events(Key::U, true, Some("U")),
+        );
         assert!(matches!(app.modal, Some(super::Modal::QuotaDetail)));
         app.modal = None;
 
-        let _ = run_keys_composer(&mut app, &ctx, composer_id, alt_key_events(Key::N, false, Some("n")));
+        let _ = run_keys_composer(
+            &mut app,
+            &ctx,
+            composer_id,
+            alt_key_events(Key::N, false, Some("n")),
+        );
         assert!(app.active_session.is_none());
 
         app.active_session = make_alt_test_app().active_session;
-        let _ = run_keys_composer(&mut app, &ctx, composer_id, alt_key_events(Key::N, true, Some("N")));
+        let _ = run_keys_composer(
+            &mut app,
+            &ctx,
+            composer_id,
+            alt_key_events(Key::N, true, Some("N")),
+        );
         assert!(app.active_session.is_none());
     }
 
@@ -14428,12 +14609,7 @@ mod tests {
                 resp.request_focus();
             });
         });
-        for (k, t) in [
-            (Key::J, "j"),
-            (Key::G, "g"),
-            (Key::S, "s"),
-            (Key::E, "e"),
-        ] {
+        for (k, t) in [(Key::J, "j"), (Key::G, "g"), (Key::S, "s"), (Key::E, "e")] {
             let rem = run_keys_with_widget(
                 &mut app,
                 &ctx,
@@ -14460,9 +14636,24 @@ mod tests {
         // 2. Modal open: Alt+ chat shortcuts NOT triggered
         app.modal = Some(super::Modal::Help);
         let (ctx, composer_id) = setup_composer_insert_ctx(&mut app);
-        let _ = run_keys_composer(&mut app, &ctx, composer_id, alt_key_events(Key::J, false, Some("j")));
-        let _ = run_keys_composer(&mut app, &ctx, composer_id, alt_key_events(Key::G, false, Some("g")));
-        let _ = run_keys_composer(&mut app, &ctx, composer_id, alt_key_events(Key::T, true, Some("T")));
+        let _ = run_keys_composer(
+            &mut app,
+            &ctx,
+            composer_id,
+            alt_key_events(Key::J, false, Some("j")),
+        );
+        let _ = run_keys_composer(
+            &mut app,
+            &ctx,
+            composer_id,
+            alt_key_events(Key::G, false, Some("g")),
+        );
+        let _ = run_keys_composer(
+            &mut app,
+            &ctx,
+            composer_id,
+            alt_key_events(Key::T, true, Some("T")),
+        );
         assert_eq!(app.chat_scroll_delta, 0.0);
         assert_eq!(app.alt_pending_key, None);
         assert!(!app.show_all_details);
@@ -14485,7 +14676,10 @@ mod tests {
             alt_key_events(Key::J, false, Some("j")),
             Some(search_id),
         );
-        assert!(rem.iter().any(|ev| matches!(ev, Event::Text(s) if s == "j")));
+        assert!(
+            rem.iter()
+                .any(|ev| matches!(ev, Event::Text(s) if s == "j"))
+        );
         assert_eq!(app.chat_scroll_delta, 0.0);
         let rem = run_keys_with_widget(
             &mut app,

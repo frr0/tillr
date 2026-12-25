@@ -3094,7 +3094,9 @@ fn draw_help_modal(frame: &mut Frame) -> Rect {
                 .add_modifier(Modifier::BOLD),
         )),
         Line::from("   Alt+j/k · Alt+Up/Down   Scroll chat down / up"),
-        Line::from("   Alt+d/u · Alt+f/PgDn/Up Half / full page down / up (Alt+d dismisses handoff)"),
+        Line::from(
+            "   Alt+d/u · Alt+f/PgDn/Up Half / full page down / up (Alt+d dismisses handoff)",
+        ),
         Line::from("   Alt+gg / Alt+Home       Jump to top (Alt+g then g also works)"),
         Line::from("   Alt+G / Alt+End         Jump to bottom · Alt+]/[  Prev / next item"),
         Line::from("   Alt+b / Alt+/ / Alt+e   Switch chat · Alt+p / Alt+a  Activity panel"),
