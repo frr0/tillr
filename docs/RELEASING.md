@@ -32,7 +32,7 @@ In the GitHub repo settings create the Environment `release` and restrict
 level): `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`,
 `ANDROID_KEY_PASSWORD`.
 
-npm publishing is **paused** (`publish-jobs` in `dist-workspace.toml` lists only `homebrew`); the npm package tarball is still attached to releases. To re-enable it, add `"npm"` to `publish-jobs`, run `dist generate`, and add a repository secret `NPM_TOKEN`
+npm publishing (job `publish-npm`, stable tags only) needs a repository secret `NPM_TOKEN`
 (an npm automation token with publish rights on the `tillr` package; the name must be free
 on npm, see #193). Without it the job fails after the GitHub Release is already created.
 
