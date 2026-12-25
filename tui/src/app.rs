@@ -6135,7 +6135,10 @@ pub fn is_same_or_subpath(child: &str, parent: &str) -> bool {
     }
     if is_windows_drive_root(&p) {
         return c.len() > p.len()
-            && c[..2].eq_ignore_ascii_case(&p[..2])
+            && matches!(
+                (c.as_bytes().get(..2), p.as_bytes().get(..2)),
+                (Some(cb), Some(pb)) if cb.eq_ignore_ascii_case(pb)
+            )
             && c.as_bytes()
                 .get(2)
                 .is_some_and(|b| *b == b'/' || *b == b'\\');
