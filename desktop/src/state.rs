@@ -940,6 +940,7 @@ pub struct TillrApp {
     pub should_quit: bool,
     pub focus: Focus,
     pub pending_key: Option<char>,
+    pub alt_pending_key: Option<char>,
 
     pub show_sidebar: bool,
     pub show_right_sidebar: bool,
@@ -1118,6 +1119,7 @@ impl TillrApp {
             should_quit: false,
             focus: Focus::Chat,
             pending_key: None,
+            alt_pending_key: None,
             show_sidebar: false,
             show_right_sidebar: false,
             settings_section: None,
