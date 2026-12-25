@@ -19,6 +19,10 @@ npm run build:daemon-bin
 cargo build --release --locked --manifest-path desktop/Cargo.toml
 cargo build --release --locked --manifest-path tui/Cargo.toml
 
-install -m755 desktop/target/release/tillr "$out/tillr"
-install -m755 tui/target/release/lazytillr "$out/lazytillr"
-install -m755 packages/daemon/dist-bin/tillr-daemon "$out/tillr-daemon"
+# Windows binaries carry an .exe suffix (dist expects the same in packaging/).
+exe=""
+case "$(uname -s)" in MINGW* | MSYS* | CYGWIN*) exe=".exe" ;; esac
+
+install -m755 "desktop/target/release/tillr$exe" "$out/tillr$exe"
+install -m755 "tui/target/release/lazytillr$exe" "$out/lazytillr$exe"
+install -m755 "packages/daemon/dist-bin/tillr-daemon$exe" "$out/tillr-daemon$exe"

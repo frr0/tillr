@@ -1,13 +1,14 @@
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
-import path from 'node:path';
-import { binDir } from './platformDirs.js';
+import { binDir, pathFor } from './platformDirs.js';
 import type { ServiceManager } from './platform/types.js';
 
 export const LATEST_RELEASE_URL = 'https://api.github.com/repos/frr0/tillr/releases/latest';
 export const INSTALLER_COMMAND =
   "curl --proto '=https' --tlsv1.2 -LsSf https://github.com/frr0/tillr/releases/latest/download/tillr-installer.sh | sh";
+export const WINDOWS_INSTALLER_COMMAND =
+  'powershell -ExecutionPolicy Bypass -c "irm https://github.com/frr0/tillr/releases/latest/download/tillr-installer.ps1 | iex"';
 export const NPM_COMMAND = 'npm i -g tillr';
 export const UPDATER_NAME = 'tillr-update';
 
@@ -93,17 +94,20 @@ const realProbe: FsProbe = {
   },
 };
 
-/** Finds `tillr-update`: next to the running binary, `~/.local/bin` (`%LOCALAPPDATA%\\tillr\\bin` on Windows), then `PATH`. */
+/** Finds `tillr-update`: next to the running binary, `~/.local/bin` (`%USERPROFILE%\\.local\\bin` on Windows), then `PATH`. */
 export function resolveUpdaterPath(
   execPath: string = process.execPath,
   home: string = os.homedir(),
   pathEnv: string = process.env.PATH ?? '',
   probe: FsProbe = realProbe,
+  platform: NodeJS.Platform = process.platform,
 ): string | null {
+  const p = pathFor(platform);
+  const name = platform === 'win32' ? `${UPDATER_NAME}.exe` : UPDATER_NAME;
   const candidates = [
-    path.join(path.dirname(execPath), UPDATER_NAME),
-    path.join(binDir({ home }), UPDATER_NAME),
-    ...pathEnv.split(path.delimiter).filter(Boolean).map((d) => path.join(d, UPDATER_NAME)),
+    p.join(p.dirname(execPath), name),
+    p.join(binDir({ home, platform }), name),
+    ...pathEnv.split(p.delimiter).filter(Boolean).map((d) => p.join(d, name)),
   ];
   return candidates.find((c) => probe.isExecutable(c)) ?? null;
 }
@@ -113,10 +117,10 @@ export function isNpmInstall(execPath: string = process.execPath): boolean {
   return execPath.split(/[\\/]/).includes('node_modules');
 }
 
-export function manualUpdateHint(execPath: string = process.execPath): string {
+export function manualUpdateHint(execPath: string = process.execPath, platform: NodeJS.Platform = process.platform): string {
   return isNpmInstall(execPath)
     ? `Installed via npm. Update with: ${NPM_COMMAND}`
-    : `${UPDATER_NAME} not found. Re-run the installer to update:\n  ${INSTALLER_COMMAND}`;
+    : `${UPDATER_NAME} not found. Re-run the installer to update:\n  ${platform === 'win32' ? WINDOWS_INSTALLER_COMMAND : INSTALLER_COMMAND}`;
 }
 
 export type SpawnUpdater = (cmd: string) => Promise<number>;
@@ -137,6 +141,7 @@ export interface UpdateDeps {
   home?: string;
   pathEnv?: string;
   probe?: FsProbe;
+  platform?: NodeJS.Platform;
   spawnUpdater?: SpawnUpdater;
   serviceManager: () => ServiceManager;
   /** True when the service unit exists (defaults to checking the unit file). */
@@ -158,9 +163,9 @@ export async function runUpdate(opts: { check: boolean }, deps: UpdateDeps): Pro
     }
   }
   const execPath = deps.execPath ?? process.execPath;
-  const updater = isNpmInstall(execPath) ? null : resolveUpdaterPath(execPath, deps.home, deps.pathEnv, deps.probe);
+  const updater = isNpmInstall(execPath) ? null : resolveUpdaterPath(execPath, deps.home, deps.pathEnv, deps.probe, deps.platform);
   if (!updater) {
-    err(manualUpdateHint(execPath));
+    err(manualUpdateHint(execPath, deps.platform));
     return 1;
   }
   let code: number;

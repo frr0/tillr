@@ -10,7 +10,7 @@ describe('platformDirs', () => {
     expect(configBase(win)).toBe('C:\\R');
     expect(dataBase(win)).toBe('C:\\L');
     expect(cacheBase(win)).toBe('C:\\L\\tillr\\cache');
-    expect(binDir(win)).toBe('C:\\L\\tillr\\bin');
+    expect(binDir(win)).toBe('C:\\Users\\u\\.local\\bin');
     expect(obsidianConfigDir(win)).toBe('C:\\R\\obsidian');
   });
   it('falls back to home\\AppData on win32', () => {
