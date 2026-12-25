@@ -1,4 +1,4 @@
-use crate::app::{App, ComposerMode, Focus, Modal};
+use crate::app::{App, ComposerMode, Modal};
 use crate::items::{
     BodyLine, ItemKey, Segment, collect_child_tools, cut_end, cut_start, has_thinking,
     is_delegate_tool_name, is_expanded, is_subagent_tool_name, segments, shorten_home,
@@ -96,12 +96,10 @@ fn draw_chat_area(frame: &mut Frame, app: &mut App, area: Rect) {
         .filter(|p| p.cursor == app.composer_cursor && p.len == app.composer.len());
     let composer_scroll = if let Some(pin) = app.composer_pin {
         pin.scroll.min(composer_max_scroll)
-    } else if app.focus == Focus::Composer {
+    } else {
         let inner_w = (area.width as usize).saturating_sub(2).max(1);
         let (cursor_row, _) = composer_cursor_row_col(app, inner_w);
         composer_scroll_for(cursor_row, composer_lines, visible_composer_lines)
-    } else {
-        composer_max_scroll
     };
     app.composer_scroll = composer_scroll;
     app.composer_max_scroll = composer_max_scroll;
@@ -198,7 +196,7 @@ fn draw_chat_area(frame: &mut Frame, app: &mut App, area: Rect) {
     let cursor_row = composer_cursor_row_col(app, (area.width as usize).saturating_sub(2)).0;
     let cursor_shown =
         (composer_scroll..composer_scroll + visible_composer_lines).contains(&cursor_row);
-    if app.focus == Focus::Composer && app.modal.is_none() && cursor_shown {
+    if app.modal.is_none() && cursor_shown {
         let (cx, cy) = compute_composer_cursor_pos(app, chunks[2], composer_scroll);
         frame.set_cursor_position(Position::new(cx, cy));
     }
@@ -742,7 +740,7 @@ fn build_chat_lines(v: &ChatView) -> (Vec<Line<'static>>, Option<usize>) {
                 {
                     push_block_gap(&mut lines);
                     lines.push(Line::from(Span::styled(
-                        " Quick replies (press 1..9):",
+                        " Quick replies (Alt+1..9):",
                         Style::default().fg(theme::AMBER_SOFT),
                     )));
                     for (idx, opt) in opts.iter().take(9).enumerate() {
@@ -1026,7 +1024,7 @@ fn context_extra(
 struct StatusInfo {
     /// Working directory, already shortened with `~`.
     folder: String,
-    /// Chat title ("new chat" for drafts, "no chat — press n" without a session).
+    /// Chat title ("new chat" for drafts, "no chat — press Alt+n" without a session).
     title: String,
     /// Claude Chrome integration enabled for the session.
     chrome: bool,
@@ -1318,7 +1316,7 @@ fn draw_statusline(frame: &mut Frame, app: &App, area: Rect) -> (Rect, Rect) {
         title: match session {
             Some(s) if s.draft => "new chat".to_string(),
             Some(s) => s.title.clone(),
-            None => "no chat — press n".to_string(),
+            None => "no chat — press Alt+n".to_string(),
         },
         chrome: session.is_some_and(|s| s.chrome),
         online: app.daemon_online,
@@ -1356,7 +1354,6 @@ fn draw_statusline(frame: &mut Frame, app: &App, area: Rect) -> (Rect, Rect) {
 }
 
 fn build_composer_paragraph(app: &App, width: u16) -> (Paragraph<'static>, usize) {
-    let is_focused = app.focus == Focus::Composer;
     let mut content: Vec<Line<'static>> = Vec::new();
     if !app.pending_images.is_empty() {
         let mut chip_spans = vec![Span::raw("  ")];
@@ -1374,7 +1371,7 @@ fn build_composer_paragraph(app: &App, width: u16) -> (Paragraph<'static>, usize
     }
 
     const QUEUE_HINT: &str = "Enter queue · Ctrl+Enter / Alt+Shift+S send now · /queue manage";
-    if app.composer.is_empty() && is_focused && app.can_queue() && app.pending_images.is_empty() {
+    if app.composer.is_empty() && app.can_queue() && app.pending_images.is_empty() {
         let inner = (width as usize).saturating_sub(2);
         let gap = inner.saturating_sub(QUEUE_HINT.chars().count());
         let mut spans = Vec::new();
@@ -1386,25 +1383,16 @@ fn build_composer_paragraph(app: &App, width: u16) -> (Paragraph<'static>, usize
             ));
         }
         content.push(Line::from(spans));
-    } else if app.composer.is_empty() && !is_focused {
+    } else if app.composer.is_empty() && app.composer_mode == ComposerMode::Normal {
         content.push(Line::from(Span::styled(
             "i to type…",
             Style::default().fg(theme::TEXT_DIM),
         )));
     } else {
-        let text_color = if is_focused {
-            theme::TEXT_PRIMARY
-        } else {
-            theme::TEXT_BODY
-        };
         let inner_w = (width as usize).saturating_sub(2).max(1);
-        let base = Style::default().fg(text_color);
+        let base = Style::default().fg(theme::TEXT_PRIMARY);
         let layout = composer_layout(&app.composer, inner_w);
-        let sel = if is_focused {
-            app.composer_selection()
-        } else {
-            None
-        };
+        let sel = app.composer_selection();
         // Char index of the first char of each row (rows hold exactly their chars,
         // separated by one char for a hard newline).
         let mut idx = 0usize;
@@ -1434,23 +1422,22 @@ fn build_composer_paragraph(app: &App, width: u16) -> (Paragraph<'static>, usize
         }
     }
 
-    // Three modes, three colors: NORMAL (chat focus), EDIT (composer vim), INSERT.
-    let border_color = if !is_focused {
-        theme::SLATE_MUTED
-    } else if app.composer_mode == ComposerMode::Insert {
-        theme::AMBER_MUTED
-    } else {
-        theme::GRAY_MODE
+    // The mode is only worth showing when vim offers two of them.
+    let (border_color, mode_label) = match app.composer_mode {
+        ComposerMode::Insert => (theme::AMBER_MUTED, " INSERT "),
+        ComposerMode::Normal => (theme::GRAY_MODE, " NORMAL "),
     };
     // Rows are pre-wrapped by `composer_layout`, so one `Line` is one screen row.
     let content_lines = content.len().max(1);
-    let para = Paragraph::new(content).block(
-        Block::default()
-            .borders(Borders::TOP | Borders::BOTTOM)
-            .border_style(Style::default().fg(border_color))
-            .padding(Padding::horizontal(1))
-            .style(Style::default().bg(theme::BG_BASE)),
-    );
+    let mut block = Block::default()
+        .borders(Borders::TOP | Borders::BOTTOM)
+        .border_style(Style::default().fg(border_color))
+        .padding(Padding::horizontal(1))
+        .style(Style::default().bg(theme::BG_BASE));
+    if app.vim_mode {
+        block = block.title(mode_label);
+    }
+    let para = Paragraph::new(content).block(block);
     (para, content_lines)
 }
 
@@ -2267,7 +2254,7 @@ fn activity_panel_lines(
 
     // Expanded view: static header (ZERO braille spinner).
     let header_left = format!(" {}", format_activity_header(agents));
-    let header_hint = "  [j/k Enter p]";
+    let header_hint = "  [↑/↓ Enter Esc]";
     let header_style = Style::default()
         .fg(theme::TEXT_PRIMARY)
         .add_modifier(Modifier::BOLD);
@@ -2598,9 +2585,9 @@ fn draw_question_overlay(frame: &mut Frame, app: &App, m: &crate::app::QuestionM
     let hint = if m.typing.is_some() {
         " ⏎ send  Esc back "
     } else if q.multi_select {
-        " j/k move  Space/1-9 toggle  ⏎ send  Esc later (Q reopens) "
+        " j/k move  Space/1-9 toggle  ⏎ send  Esc later (Alt+Q reopens) "
     } else {
-        " j/k·1-9 choose  ⏎ send  Esc later (Q reopens) "
+        " j/k·1-9 choose  ⏎ send  Esc later (Alt+Q reopens) "
     };
     let block = Block::default()
         .title_bottom(hint)
@@ -3109,37 +3096,33 @@ fn draw_help_modal(frame: &mut Frame, vim: bool, scroll: &mut usize) -> Rect {
         ))
     };
     let mut lines = vec![
-        heading(" Navigation"),
-        Line::from("   Tab · Ctrl+w h/j/k/l    Switch panes (Chat / Composer)"),
-        Line::from("   j / k · Down / Up       Move selection / scroll chat"),
-        Line::from("   Ctrl+d / Ctrl+u         Half-page down / up"),
-        Line::from("   PgDn/PgUp · Ctrl+f/b    Full-page down / up"),
-        Line::from("   gg/G · Home/End         Jump to top / bottom"),
+        heading(" Chat"),
+        Line::from("   Alt+j/k · Alt+Up/Down   Scroll chat down / up"),
+        Line::from("   PgDn / PgUp             Full page down / up (also with Alt, or Alt+f)"),
+        Line::from("   Alt+d / Alt+u           Half page down / up (Alt+d dismisses handoff)"),
+        Line::from("   Alt+gg / Alt+Home       Jump to top (Alt+g then g also works)"),
+        Line::from("   Alt+G / Alt+End         Jump to bottom"),
         Line::from(
-            "   ] / [ · Enter / Space   Select next / previous tool or thinking · expand / collapse it",
+            "   Alt+] / Alt+[ · Alt+v   Select tool or thinking block · expand / collapse it",
         ),
-        Line::from("   /                       Filter sessions (Esc to clear)"),
         Line::from(""),
         heading(" Composer"),
-        Line::from("   i / a / I / A / o       Type in the composer"),
+        Line::from("   Typing                  Always goes to the composer"),
+        Line::from("   Esc                     Close popup/menu, else clear the selection"),
     ];
     if vim {
         lines.extend([
-            Line::from("   e (in chat)             Vim NORMAL mode in the composer"),
-            Line::from("   Esc (in INSERT)         Vim NORMAL mode"),
-            Line::from(
-                "   Esc (in NORMAL)         Cancel a pending d/y/g first, then back to chat",
-            ),
-            Line::from("   h/l/w/b/e/0/$           Move cursor in NORMAL mode"),
+            Line::from("   Esc (in INSERT)         Vim NORMAL mode (after closing any popup)"),
+            Line::from("   Esc (in NORMAL)         Cancel a pending d/y/g, selection or item"),
+            Line::from("   i / a / I / A / o / O   Back to INSERT mode (or click the prompt)"),
+            Line::from("   h/j/k/l/w/b/e/0/$       Move cursor in NORMAL mode"),
             Line::from("   x / dd / D / C          Delete char / line / delete or change to end"),
-        ]);
-    } else {
-        lines.extend([
-            Line::from("   e (in chat)             Type in the composer"),
-            Line::from("   Esc (in composer)       Back to chat (commands: n p b r ...)"),
         ]);
     }
     lines.extend([
+        Line::from("   Ctrl+a                  Select all"),
+        Line::from("   Ctrl+z / Ctrl+y         Undo / redo (also Ctrl+Shift+z)"),
+        Line::from("   Ctrl+Home / Ctrl+End    Start / end of the text"),
         Line::from("   Ctrl+w / Ctrl+u         Delete word / clear to start "),
         Line::from("   Ctrl+v / Ctrl+x         Paste image from clipboard / remove last image"),
         Line::from("   Enter                   Send (queue while the agent is running)"),
@@ -3148,50 +3131,27 @@ fn draw_help_modal(frame: &mut Frame, vim: bool, scroll: &mut usize) -> Rect {
         Line::from("   Up / Down               Move lines · ↑/↓ history at top/bottom"),
         Line::from("   /queue  /resume         Manage queued messages / continue"),
         Line::from(""),
-        Line::from(Span::styled(
-            " Mouse & Actions",
-            Style::default()
-                .fg(theme::ACCENT)
-                .add_modifier(Modifier::BOLD),
-        )),
-        Line::from("   /  (outside composer)   Switch chat (type to search) · also b / Alt+e"),
+        heading(" Commands & Mouse"),
         Line::from(
-            "   / (in composer)         Commands: /model /sub /handoff /copy /chats /new /new-in /system /help /cancel /quit",
+            "   /                       Commands: /model /sub /handoff /copy /chats /new /new-in /system /help /cancel /quit",
         ),
         Line::from(
             "                           Agent commands (/compact, /plan...) are sent to the agent",
         ),
         Line::from("   Up/Down · Tab · Enter   Autocomplete: move / complete / run (Esc closes)"),
-        Line::from("   y / Y                   Copy last reply / last code block to clipboard"),
-        Line::from("   Drag                    Select text in chat or composer and copy it"),
-        Line::from("   Click / Scroll          Focus panes, place cursor, scroll, close modals"),
-        Line::from("   M · Alt+M               Toggle mouse capture (off: terminal selection)"),
+        Line::from("   Alt+b / Alt+/ / Alt+e   Switch chat (type to search)"),
+        Line::from("   Alt+n / Alt+N           New chat / in folder"),
+        Line::from("   Alt+m  Model · Alt+c  Chrome · Alt+t  Expand/collapse all"),
+        Line::from("   Alt+y / Alt+Y           Copy last reply / last code block to clipboard"),
         Line::from(
-            "   n  New chat · N  New chat in folder · m  Model · c  Chrome · t  Expand/collapse all",
+            "   Alt+p / Alt+a           Activity panel (↑/↓ move · Enter/Space details · Esc close)",
         ),
-        Line::from(
-            "   p (chat) / Alt+a        Toggle Activity panel (j/k move · Enter details · Esc close)",
-        ),
-        Line::from("   1..9  Quick replies · s / Alt+s  System/Energy"),
-        Line::from("   x / Ctrl+C  Cancel turn · r  Refresh · q / ZZ  Quit"),
-        Line::from(""),
-        Line::from(Span::styled(
-            " Composer (Alt+ shortcuts)",
-            Style::default()
-                .fg(theme::ACCENT)
-                .add_modifier(Modifier::BOLD),
-        )),
-        Line::from("   Alt+j/k · Alt+Up/Down   Scroll chat down / up"),
-        Line::from(
-            "   Alt+d/u · Alt+f/PgDn/Up Half / full page down / up (Alt+d dismisses handoff)",
-        ),
-        Line::from("   Alt+gg / Alt+Home       Jump to top (Alt+g then g also works)"),
-        Line::from("   Alt+G / Alt+End         Jump to bottom · Alt+]/[  Prev / next item"),
-        Line::from("   Alt+b / Alt+/ / Alt+e   Switch chat · Alt+p / Alt+a  Activity panel"),
-        Line::from("   Alt+n/N  New chat / in folder · Alt+m  Model · Alt+M  Mouse capture"),
-        Line::from("   Alt+y/Y  Yank reply / code · Alt+t  Details · Alt+r  Refresh"),
-        Line::from("   Alt+c  Chrome · Alt+x  Cancel turn · Alt+s  System · Alt+?  Help"),
         Line::from("   Alt+Q  Reopen question · Alt+1..9  Quick replies"),
+        Line::from("   Alt+s  System/Energy · Alt+r  Refresh · Alt+?  Help"),
+        Line::from("   Alt+x  Cancel turn · Ctrl+C  Cancel turn or quit"),
+        Line::from("   Drag                    Select text in chat or composer and copy it"),
+        Line::from("   Click / Scroll          Place cursor, scroll under the pointer, close modals"),
+        Line::from("   Alt+M                   Toggle mouse capture (off: terminal selection)"),
     ]);
 
     let max = lines
@@ -3652,7 +3612,7 @@ mod tests {
     }
 
     #[test]
-    fn statusline_hides_mode_pills_in_normal_insert_and_chat_focus() {
+    fn statusline_hides_mode_pills_in_normal_and_insert() {
         let cfg = crate::config::TuiConfig {
             base_url: "http://127.0.0.1:7890".into(),
             auth_token: "test".into(),
@@ -3662,13 +3622,7 @@ mod tests {
         let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
         let (stx, _srx) = tokio::sync::mpsc::unbounded_channel();
         let mut app = crate::app::App::new(client, tx, stx, String::new(), None);
-        let cases = [
-            (Focus::Composer, ComposerMode::Insert),
-            (Focus::Composer, ComposerMode::Normal),
-            (Focus::Chat, ComposerMode::Normal),
-        ];
-        for (focus, mode) in cases {
-            app.focus = focus;
+        for mode in [ComposerMode::Insert, ComposerMode::Normal] {
             app.composer_mode = mode;
             let mut term = Terminal::new(TestBackend::new(80, 1)).unwrap();
             term.draw(|f| {
@@ -3679,7 +3633,7 @@ mod tests {
             for forbidden in ["INSERT", "NORMAL", "CHAT"] {
                 assert!(
                     !line.contains(forbidden),
-                    "unexpected mode pill {forbidden:?} in {line:?} ({focus:?}/{mode:?})"
+                    "unexpected mode pill {forbidden:?} in {line:?} ({mode:?})"
                 );
             }
         }

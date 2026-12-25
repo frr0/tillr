@@ -229,11 +229,8 @@ pub fn settings_popup(d: &SettingsData) -> Popup {
         None,
         vec![
             info("Projects folder", d.projects_root.unwrap_or("unknown")),
-            PopupItem::action("Vim mode in prompt", "app:vim").with_value(if d.vim_mode {
-                "On"
-            } else {
-                "Off"
-            }),
+            PopupItem::action("Vim mode in prompt (Esc: NORMAL)", "app:vim")
+                .with_value(if d.vim_mode { "On" } else { "Off" }),
         ],
     );
     let notifications = submenu(

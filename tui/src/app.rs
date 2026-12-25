@@ -29,15 +29,36 @@ pub struct LayoutAreas {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Focus {
-    Chat,
-    Composer,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ComposerMode {
     Normal,
     Insert,
+}
+
+/// Entries kept in each composer undo/redo stack.
+const UNDO_LIMIT: usize = 200;
+
+/// Composer snapshots (text and cursor) for undo/redo, reset on send.
+#[derive(Debug, Default)]
+pub struct UndoHistory {
+    undo: Vec<(String, usize)>,
+    redo: Vec<(String, usize)>,
+    /// Bumped on reset, so the edit that sent the message is not recorded.
+    epoch: u64,
+}
+
+impl UndoHistory {
+    fn push(stack: &mut Vec<(String, usize)>, snapshot: (String, usize)) {
+        if stack.len() == UNDO_LIMIT {
+            stack.remove(0);
+        }
+        stack.push(snapshot);
+    }
+
+    fn reset(&mut self) {
+        self.undo.clear();
+        self.redo.clear();
+        self.epoch += 1;
+    }
 }
 
 /// Left-button gesture in progress.
@@ -544,7 +565,6 @@ pub struct App {
     pub activity_area: Rect,
     /// Scroll offset of the help and system modals.
     pub modal_scroll: usize,
-    pub focus: Focus,
     pub modal: Option<Modal>,
 
     pub daemon_online: bool,
@@ -600,6 +620,7 @@ pub struct App {
     pub composer: String,
     pub composer_cursor: usize,
     pub composer_mode: ComposerMode,
+    pub composer_undo: UndoHistory,
     /// Submitted composer commands/prompts, oldest first (persisted in state.json).
     pub composer_history: Vec<String>,
     /// Index into `composer_history` currently being browsed, if any.
@@ -698,7 +719,6 @@ impl App {
             slash_area: Rect::default(),
             activity_area: Rect::default(),
             modal_scroll: 0,
-            focus: Focus::Composer,
             modal: None,
             daemon_online: false,
             daemon_version: None,
@@ -731,6 +751,7 @@ impl App {
             composer: String::new(),
             composer_cursor: 0,
             composer_mode: ComposerMode::Insert,
+            composer_undo: UndoHistory::default(),
             composer_history: Vec::new(),
             composer_history_index: None,
             composer_history_draft: None,
@@ -864,7 +885,6 @@ impl App {
         self.start_new_assistant = true;
         self.auto_scroll = true;
         self.chat_scroll = 0;
-        self.focus = Focus::Composer;
         self.composer_mode = ComposerMode::Insert;
         self.status_banner = format!("New {} chat", agent.label());
     }
@@ -975,7 +995,7 @@ impl App {
     /// handoff target picker in a started chat.
     pub fn open_subscription_change(&mut self) {
         if self.active_session.is_none() {
-            self.status_banner = "Start a chat first (press 'n')".to_string();
+            self.status_banner = "Start a chat first (press Alt+n)".to_string();
         } else if self.is_draft() {
             self.open_sub_popup();
         } else {
@@ -993,7 +1013,7 @@ impl App {
             self.status_banner = if self.active_session.is_some() {
                 "Subscription is locked once a chat has started: use /handoff or 'n'".to_string()
             } else {
-                "Start a new chat first (press 'n')".to_string()
+                "Start a new chat first (press Alt+n)".to_string()
             };
             return;
         }
@@ -1027,7 +1047,7 @@ impl App {
 
     fn open_handoff_picker(&mut self, daemon: bool) {
         let Some(session) = self.active_session.as_ref() else {
-            self.status_banner = "Start a chat first (press 'n')".to_string();
+            self.status_banner = "Start a chat first (press Alt+n)".to_string();
             return;
         };
         if session.draft && session.status == SessionStatus::Running {
@@ -1313,7 +1333,6 @@ impl App {
         self.chat_scroll = 0;
         self.fetch_checkpoints();
         self.connect_stream(session_id, 0);
-        self.focus = Focus::Composer;
         self.composer_mode = ComposerMode::Insert;
     }
 
@@ -1622,6 +1641,7 @@ impl App {
             return;
         }
         self.record_composer_history(&text);
+        self.composer_undo.reset();
         self.composer.clear();
         self.composer_cursor = 0;
         self.slash_dismissed_for = None;
@@ -1645,7 +1665,7 @@ impl App {
 
     pub fn send_text_and_images(&mut self, text: String, images: Option<Vec<ImageAttachment>>) {
         let Some(ref mut session) = self.active_session else {
-            self.status_banner = "Select or create a session first (press 'n')".to_string();
+            self.status_banner = "Select or create a session first (press Alt+n)".to_string();
             return;
         };
         if session.status == SessionStatus::Running && session.draft {
@@ -1726,7 +1746,6 @@ impl App {
         let kb = (bytes_len as f64 / 1024.0).max(0.1);
         self.status_banner = format!("Attached {} ({:.1} KB)", attachment.name, kb);
         self.pending_images.push((attachment, bytes_len));
-        self.focus = Focus::Composer;
         self.composer_mode = ComposerMode::Insert;
     }
 
@@ -1740,18 +1759,13 @@ impl App {
                 self.attach_image(attachment, bytes_len);
             }
             Ok(ClipboardContent::Text(text)) => {
-                if self.focus == Focus::Composer {
-                    self.reset_composer_history_browse();
-                    self.delete_composer_selection();
-                    for c in text.chars() {
-                        self.insert_composer_char(c);
-                    }
-                    if self.composer_mode == ComposerMode::Normal {
-                        self.clamp_normal_cursor();
-                    }
-                } else {
-                    self.status_banner =
-                        "Clipboard has text (focus the composer to paste it)".to_string();
+                self.reset_composer_history_browse();
+                self.delete_composer_selection();
+                for c in text.chars() {
+                    self.insert_composer_char(c);
+                }
+                if self.composer_mode == ComposerMode::Normal {
+                    self.clamp_normal_cursor();
                 }
             }
             Err(err) => {
@@ -1782,14 +1796,14 @@ impl App {
             self.attach_image(attachment, bytes_len);
             return;
         }
-        if self.focus == Focus::Composer {
-            self.composer_mode = ComposerMode::Insert;
-            self.reset_composer_history_browse();
-            self.delete_composer_selection();
-            for c in text.replace("\r\n", "\n").replace('\r', "\n").chars() {
-                self.insert_composer_char(c);
-            }
+        let before = self.undo_snapshot();
+        self.composer_mode = ComposerMode::Insert;
+        self.reset_composer_history_browse();
+        self.delete_composer_selection();
+        for c in text.replace("\r\n", "\n").replace('\r', "\n").chars() {
+            self.insert_composer_char(c);
         }
+        self.record_undo(before);
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1822,11 +1836,9 @@ impl App {
             draft: None,
         });
         if self.modal.is_none() {
-            // Keys must reach the overlay, not the composer.
-            self.focus = Focus::Chat;
             self.open_question_modal();
         } else if was_empty {
-            self.status_banner = "Agent question pending (Esc, then Q to answer)".to_string();
+            self.status_banner = "Agent question pending (Alt+Q to answer)".to_string();
         }
     }
 
@@ -1959,7 +1971,7 @@ impl App {
         }
         match key.code {
             KeyCode::Esc => {
-                self.status_banner = "Question hidden (Q to answer)".to_string();
+                self.status_banner = "Question hidden (Alt+Q to answer)".to_string();
                 return;
             }
             KeyCode::Down | KeyCode::Char('j') => m.selected = (m.selected + 1).min(n),
@@ -2107,6 +2119,7 @@ impl App {
         let images: Vec<ImageAttachment> =
             self.pending_images.drain(..).map(|(img, _)| img).collect();
         self.record_composer_history(&text);
+        self.composer_undo.reset();
         self.composer.clear();
         self.composer_cursor = 0;
         self.slash_dismissed_for = None;
@@ -2426,8 +2439,7 @@ impl App {
     }
 
     pub fn slash_active(&self) -> bool {
-        self.focus == Focus::Composer
-            && self.composer_mode == ComposerMode::Insert
+        self.composer_mode == ComposerMode::Insert
             && self.modal.is_none()
             && self.composer_history_index.is_none()
             && self.composer.starts_with('/')
@@ -3252,28 +3264,15 @@ impl App {
         self.refresh_settings_popup();
     }
 
-    /// Normal mode never outlives the composer focus or the vim setting.
+    /// Normal mode never outlives the vim setting.
     fn settle_composer_mode(&mut self) {
-        if self.composer_mode == ComposerMode::Normal
-            && (!self.vim_mode || self.focus != Focus::Composer)
-        {
+        if self.composer_mode == ComposerMode::Normal && !self.vim_mode {
             self.composer_mode = ComposerMode::Insert;
             self.pending_key = None;
             self.composer_anchor = None;
         }
         if self.modal.is_none() {
             self.modal_scroll = 0;
-        }
-    }
-
-    /// Focuses the composer in vim Normal mode, or plain insert when vim is off.
-    fn focus_composer_normal(&mut self) {
-        self.focus = Focus::Composer;
-        if self.vim_mode {
-            self.composer_mode = ComposerMode::Normal;
-            self.clamp_normal_cursor();
-        } else {
-            self.composer_mode = ComposerMode::Insert;
         }
     }
 
@@ -3647,7 +3646,6 @@ impl App {
             PopupKind::Chats => {
                 if let Some(conv) = self.conversations.iter().find(|c| c.id == id).cloned() {
                     self.open_conversation(&conv);
-                    self.focus = Focus::Composer;
                     self.composer_mode = ComposerMode::Insert;
                 }
             }
@@ -3762,7 +3760,6 @@ impl App {
         self.reset_activity_state();
         self.fetch_checkpoints();
         self.connect_stream(session_id, since_seq);
-        self.focus = Focus::Composer;
         self.composer_mode = ComposerMode::Insert;
     }
 
@@ -4745,7 +4742,6 @@ impl App {
                     self.fetch_system();
                     self.modal = Some(Modal::SystemDetail);
                 } else if self.layout.chat.contains(pos) {
-                    self.focus = Focus::Chat;
                     if let Some(at) = self.chat_point(pos) {
                         self.selection = Some(Selection::new(at));
                         self.drag = Some(Drag::Chat);
@@ -4776,7 +4772,6 @@ impl App {
     }
 
     fn press_composer(&mut self, pos: Position) {
-        self.focus = Focus::Composer;
         self.composer_mode = ComposerMode::Insert;
         self.pending_key = None;
         self.composer_anchor = None;
@@ -4920,7 +4915,12 @@ impl App {
     }
 
     pub fn handle_key(&mut self, key: KeyEvent) {
+        let is_history_step = self.modal.is_none() && undo_direction(key).is_some();
+        let before = self.undo_snapshot();
         self.apply_key(key);
+        if !is_history_step {
+            self.record_undo(before);
+        }
         self.settle_composer_mode();
     }
 
@@ -4950,21 +4950,21 @@ impl App {
             return;
         }
 
-        // Alt+M toggles mouse capture from any pane or composer mode.
+        // Alt+M toggles mouse capture from any composer mode.
         if is_alt_upper(key, 'M') {
             self.alt_pending_key = None;
             self.toggle_mouse_capture();
             return;
         }
 
-        // Global Ctrl+V: paste image from clipboard (or text into the focused composer)
+        // Global Ctrl+V: paste an image or text from the clipboard into the composer
         if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('v') {
             self.alt_pending_key = None;
             self.paste_from_clipboard();
             return;
         }
 
-        // Global Alt+e: open the chat switcher from any pane/mode (including Composer INSERT)
+        // Global Alt+e: open the chat switcher from any composer mode
         if key.modifiers.contains(KeyModifiers::ALT)
             && matches!(key.code, KeyCode::Char('e') | KeyCode::Char('E'))
         {
@@ -4974,7 +4974,7 @@ impl App {
             return;
         }
 
-        // Global Alt+a: toggle unified Activity panel from any pane/mode
+        // Global Alt+a: toggle unified Activity panel from any composer mode
         if key.modifiers.contains(KeyModifiers::ALT)
             && matches!(key.code, KeyCode::Char('a') | KeyCode::Char('A'))
         {
@@ -4984,7 +4984,7 @@ impl App {
             return;
         }
 
-        // Global Alt+s: open System/Settings modal from any pane/mode (Desktop parity).
+        // Global Alt+s: open System/Settings modal from any composer mode (Desktop parity).
         if is_alt_lower(key, 's') {
             self.pending_key = None;
             self.alt_pending_key = None;
@@ -5026,235 +5026,120 @@ impl App {
             }
         }
 
-        // Vim window-switch chord: Ctrl+w followed by h/j/k/l/w
-        if self.pending_key == Some('w') {
-            self.pending_key = None;
+        if key.code == KeyCode::Esc {
+            self.handle_escape(key);
+            return;
+        }
+
+        // Plain PgUp/PgDn scroll the chat in every mode.
+        if !key.modifiers.contains(KeyModifiers::ALT) {
             match key.code {
-                KeyCode::Char('h') | KeyCode::Left => {}
-                KeyCode::Char('l') | KeyCode::Right => self.focus = Focus::Chat,
-                KeyCode::Char('j') | KeyCode::Down => self.focus_composer_normal(),
-                KeyCode::Char('k') | KeyCode::Up => self.focus = Focus::Chat,
-                KeyCode::Char('w') => {
-                    self.focus = match self.focus {
-                        Focus::Chat => Focus::Composer,
-                        Focus::Composer => Focus::Chat,
-                    };
+                KeyCode::PageUp => {
+                    self.scroll_chat_keys(-24);
+                    return;
+                }
+                KeyCode::PageDown => {
+                    self.scroll_chat_keys(24);
+                    return;
                 }
                 _ => {}
             }
+        }
+
+        if self.activity_panel_open && self.handle_activity_key(key) {
             return;
         }
 
-        if key.modifiers.contains(KeyModifiers::CONTROL)
-            && key.code == KeyCode::Char('w')
-            && !(self.focus == Focus::Composer && self.composer_mode == ComposerMode::Insert)
-        {
-            self.pending_key = Some('w');
+        self.handle_composer_key(key);
+    }
+
+    /// Esc closes what is on top, then leaves INSERT (vim) or drops selections.
+    fn handle_escape(&mut self, key: KeyEvent) {
+        self.alt_pending_key = None;
+        if self.handle_slash_key(key) {
             return;
         }
-
-        let in_insert = self.focus == Focus::Composer && self.composer_mode == ComposerMode::Insert;
-        if !in_insert {
-            self.alt_pending_key = None;
-            if self.pending_key == Some('Z') {
-                self.pending_key = None;
-                if key.code == KeyCode::Char('Z') {
-                    self.should_quit = true;
-                    return;
-                }
-            }
-            if key.code == KeyCode::Char('Z') {
-                self.pending_key = Some('Z');
-                return;
-            }
-        }
-
-        // Outside composer INSERT mode `Q` reopens a hidden agent question.
-        if !in_insert && key.code == KeyCode::Char('Q') && self.current_question().is_some() {
-            self.open_question_modal();
+        if self.activity_panel_open {
+            self.activity_panel_open = false;
             return;
         }
-
-        // Outside composer INSERT mode `/` opens the chat switcher with search.
-        if !in_insert && key.code == KeyCode::Char('/') && key.modifiers == KeyModifiers::NONE {
-            self.open_chats_popup();
+        self.selection = None;
+        self.composer_anchor = None;
+        if self.vim_mode && self.composer_mode == ComposerMode::Insert {
+            self.composer_mode = ComposerMode::Normal;
+            self.clamp_normal_cursor();
             return;
         }
-
-        // When the Activity panel is open outside the composer, handle navigation/toggle/close.
-        if self.focus != Focus::Composer && self.activity_panel_open {
-            let len = self.activity_count();
-            if len == 0 {
-                self.activity_panel_open = false;
-            } else {
-                match (key.code, key.modifiers) {
-                    (KeyCode::Esc, _) | (KeyCode::Char('p'), KeyModifiers::NONE) => {
-                        self.activity_panel_open = false;
-                        return;
-                    }
-                    (KeyCode::Down, _) | (KeyCode::Char('j'), KeyModifiers::NONE) => {
-                        self.activity_selected = (self.activity_selected + 1).min(len - 1);
-                        return;
-                    }
-                    (KeyCode::Up, _) | (KeyCode::Char('k'), KeyModifiers::NONE) => {
-                        self.activity_selected = self.activity_selected.saturating_sub(1);
-                        return;
-                    }
-                    (KeyCode::Enter, _) | (KeyCode::Char(' '), KeyModifiers::NONE) => {
-                        self.toggle_selected_activity_row();
-                        return;
-                    }
-                    _ => {}
-                }
-            }
-        }
-
-        if self.focus == Focus::Composer {
-            self.handle_composer_key(key);
-            return;
-        }
-
-        // Handle pending 'g' chord (gg -> jump to top)
-        if self.pending_key == Some('g') {
-            self.pending_key = None;
-            if key.code == KeyCode::Char('g') {
-                match self.focus {
-                    Focus::Chat => {
-                        self.auto_scroll = false;
-                        self.chat_scroll = 0;
-                    }
-                    Focus::Composer => {}
-                }
-                return;
-            }
-        }
-
-        match (key.code, key.modifiers) {
-            (KeyCode::Char('q'), KeyModifiers::NONE) => self.should_quit = true,
-            (KeyCode::Char('?'), _) => self.modal = Some(Modal::Help),
-            (KeyCode::Tab, _) => {
-                self.focus = match self.focus {
-                    Focus::Chat => Focus::Composer,
-                    Focus::Composer => Focus::Chat,
-                };
-            }
-            (KeyCode::BackTab, _) => {
-                self.focus = match self.focus {
-                    Focus::Chat => Focus::Composer,
-                    Focus::Composer => Focus::Chat,
-                };
-            }
-            (KeyCode::Char('b'), KeyModifiers::NONE) => self.open_chats_popup(),
-            // Vim insert-mode entry into Composer
-            (KeyCode::Char('i'), KeyModifiers::NONE) => {
-                self.focus = Focus::Composer;
-                self.composer_mode = ComposerMode::Insert;
-            }
-            (KeyCode::Char('a'), KeyModifiers::NONE) => {
-                self.focus = Focus::Composer;
-                self.composer_mode = ComposerMode::Insert;
-                let len = self.composer.chars().count();
-                self.composer_cursor = (self.composer_cursor + 1).min(len);
-            }
-            (KeyCode::Char('I'), _) => {
-                self.focus = Focus::Composer;
-                self.composer_mode = ComposerMode::Insert;
-                self.composer_cursor = 0;
-            }
-            (KeyCode::Char('A'), _) => {
-                self.focus = Focus::Composer;
-                self.composer_mode = ComposerMode::Insert;
-                self.composer_cursor = self.composer.chars().count();
-            }
-            (KeyCode::Char('o'), KeyModifiers::NONE) => {
-                self.focus = Focus::Composer;
-                self.composer_mode = ComposerMode::Insert;
-                if !self.composer.is_empty() && !self.composer.ends_with('\n') {
-                    self.composer.push('\n');
-                    self.reset_composer_history_browse();
-                }
-                self.composer_cursor = self.composer.chars().count();
-            }
-            (KeyCode::Esc, _) if self.focus == Focus::Chat && self.item_cursor.is_some() => {
-                self.item_cursor = None;
-            }
-            (KeyCode::Char('r'), KeyModifiers::NONE) => self.refresh_all(),
-            (KeyCode::Char('t'), KeyModifiers::NONE) => self.toggle_details(),
-            (KeyCode::Char('n'), KeyModifiers::NONE) => self.start_default_draft(),
-            (KeyCode::Char('N'), _) => self.open_new_chat_modal(),
-            (KeyCode::Char('m'), KeyModifiers::NONE) => self.open_model_picker(),
-            (KeyCode::Char('M'), _) => self.toggle_mouse_capture(),
-            (KeyCode::Char('y'), KeyModifiers::NONE) => self.yank_last_assistant_message(),
-            (KeyCode::Char('Y'), _) => self.yank_last_code_block(),
-            (KeyCode::Char('p'), KeyModifiers::NONE) => self.toggle_activity_panel(),
-            (KeyCode::Char('c'), KeyModifiers::NONE) => self.toggle_claude_chrome(),
-            (KeyCode::Char('x'), KeyModifiers::NONE) => self.cancel_active_turn(),
-            (KeyCode::Char('s'), KeyModifiers::NONE) => self.open_system_modal(),
-            (KeyCode::Char(d), KeyModifiers::NONE) if ('1'..='9').contains(&d) => {
-                self.trigger_quick_reply(d);
-            }
-            _ => match self.focus {
-                Focus::Chat => self.handle_chat_key(key),
-                Focus::Composer => {}
-            },
+        // In NORMAL a pending operator is cancelled on its own.
+        if self.pending_key.take().is_none() {
+            self.item_cursor = None;
         }
     }
 
-    fn handle_chat_key(&mut self, key: KeyEvent) {
-        match (key.code, key.modifiers) {
-            (KeyCode::Down, _) | (KeyCode::Char('j'), KeyModifiers::NONE) => {
-                self.auto_scroll = false;
-                self.chat_scroll = self.chat_scroll.saturating_add(2);
-            }
-            (KeyCode::Up, _) | (KeyCode::Char('k'), KeyModifiers::NONE) => {
-                self.auto_scroll = false;
-                self.chat_scroll = self.chat_scroll.saturating_sub(2);
-            }
-            (KeyCode::Char('d'), m) if m.contains(KeyModifiers::CONTROL) => {
-                self.auto_scroll = false;
-                self.chat_scroll = self.chat_scroll.saturating_add(12);
-            }
-            (KeyCode::Char('u'), m) if m.contains(KeyModifiers::CONTROL) => {
-                self.auto_scroll = false;
-                self.chat_scroll = self.chat_scroll.saturating_sub(12);
-            }
-            (KeyCode::PageDown, _) | (KeyCode::Char('f'), KeyModifiers::CONTROL) => {
-                self.auto_scroll = false;
-                self.chat_scroll = self.chat_scroll.saturating_add(24);
-            }
-            (KeyCode::PageUp, _) | (KeyCode::Char('b'), KeyModifiers::CONTROL) => {
-                self.auto_scroll = false;
-                self.chat_scroll = self.chat_scroll.saturating_sub(24);
-            }
-            (KeyCode::Char('G'), _) => {
-                self.auto_scroll = true;
-            }
-            (KeyCode::Char('g'), KeyModifiers::NONE) => {
-                self.pending_key = Some('g');
-            }
-            (KeyCode::Char('e'), KeyModifiers::NONE) => self.focus_composer_normal(),
-            (KeyCode::Home, _) => {
-                self.auto_scroll = false;
-                self.chat_scroll = 0;
-            }
-            (KeyCode::End, _) => {
-                self.auto_scroll = true;
-            }
-            (KeyCode::Char(']'), KeyModifiers::NONE) => self.move_item_cursor(true),
-            (KeyCode::Char('['), KeyModifiers::NONE) => self.move_item_cursor(false),
-            (KeyCode::Char(' '), KeyModifiers::NONE) => {
-                self.toggle_selected_item();
-            }
-            (KeyCode::Enter, _) => {
-                // Enter only toggles while an item is selected; otherwise it
-                // keeps its original meaning (jump into the composer).
-                if !self.toggle_selected_item() {
-                    self.focus = Focus::Composer;
-                    self.composer_mode = ComposerMode::Insert;
-                }
-            }
-            _ => {}
+    /// Keys the open Activity panel takes over; everything else reaches the composer.
+    fn handle_activity_key(&mut self, key: KeyEvent) -> bool {
+        let len = self.activity_count();
+        if len == 0 {
+            self.activity_panel_open = false;
+            return false;
         }
+        if key.modifiers != KeyModifiers::NONE {
+            return false;
+        }
+        match key.code {
+            KeyCode::Down => {
+                self.activity_selected = (self.activity_selected + 1).min(len - 1);
+            }
+            KeyCode::Up => {
+                self.activity_selected = self.activity_selected.saturating_sub(1);
+            }
+            // With a draft in the composer, Enter sends it and Space types.
+            KeyCode::Enter | KeyCode::Char(' ') if self.composer.is_empty() => {
+                self.toggle_selected_activity_row();
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    fn scroll_chat_keys(&mut self, delta: isize) {
+        self.auto_scroll = false;
+        self.chat_scroll = self.chat_scroll.saturating_add_signed(delta);
+    }
+
+    fn undo_snapshot(&self) -> (u64, String, usize) {
+        (
+            self.composer_undo.epoch,
+            self.composer.clone(),
+            self.composer_cursor,
+        )
+    }
+
+    /// Stores the pre-edit snapshot when the text changed without being sent.
+    fn record_undo(&mut self, (epoch, text, cursor): (u64, String, usize)) {
+        if epoch != self.composer_undo.epoch || text == self.composer {
+            return;
+        }
+        UndoHistory::push(&mut self.composer_undo.undo, (text, cursor));
+        self.composer_undo.redo.clear();
+    }
+
+    fn step_undo(&mut self, redo: bool) {
+        let history = &mut self.composer_undo;
+        let (from, to) = if redo {
+            (&mut history.redo, &mut history.undo)
+        } else {
+            (&mut history.undo, &mut history.redo)
+        };
+        let Some((text, cursor)) = from.pop() else {
+            return;
+        };
+        let current = std::mem::replace(&mut self.composer, text);
+        UndoHistory::push(to, (current, self.composer_cursor));
+        self.composer_cursor = cursor;
+        self.composer_anchor = None;
+        self.slash_dismissed_for = None;
+        self.reset_composer_history_browse();
     }
 
     fn reset_item_state(&mut self) {
@@ -5351,6 +5236,10 @@ impl App {
     }
 
     fn handle_composer_key(&mut self, key: KeyEvent) {
+        if self.handle_alt_insert_key(key) {
+            self.pending_key = None;
+            return;
+        }
         match self.composer_mode {
             ComposerMode::Insert => self.handle_composer_insert_key(key),
             ComposerMode::Normal => self.handle_composer_normal_key(key),
@@ -5374,8 +5263,7 @@ impl App {
         self.status_banner = if self.mouse_captured {
             "Mouse capture ON (drag to select and copy)".to_string()
         } else {
-            "Mouse capture OFF (free text selection enabled — press M or Alt+M to restore)"
-                .to_string()
+            "Mouse capture OFF (free text selection enabled — press Alt+M to restore)".to_string()
         };
     }
 
@@ -5399,7 +5287,7 @@ impl App {
         }
     }
 
-    /// Handles `Alt+` vim navigation and Normal-mode shortcuts in Composer INSERT mode.
+    /// Handles the `Alt+` shortcuts, identical in INSERT and NORMAL mode.
     /// Returns true when the key was consumed.
     fn handle_alt_insert_key(&mut self, key: KeyEvent) -> bool {
         if self.alt_pending_key.take() == Some('g')
@@ -5503,6 +5391,11 @@ impl App {
             KeyCode::Char('[') => self.move_item_cursor(false),
             KeyCode::Char('b') | KeyCode::Char('/') => self.open_chats_popup(),
             KeyCode::Char('p') => self.toggle_activity_panel(),
+            KeyCode::Char('v') => {
+                if !self.toggle_selected_item() {
+                    self.status_banner = "Select an item first (Alt+[ / Alt+])".to_string();
+                }
+            }
             KeyCode::Char('t') => self.toggle_details(),
             KeyCode::Char('r') => self.refresh_all(),
             KeyCode::Char('c') => self.toggle_claude_chrome(),
@@ -5518,9 +5411,6 @@ impl App {
     }
 
     fn handle_composer_insert_key(&mut self, key: KeyEvent) {
-        if self.handle_alt_insert_key(key) {
-            return;
-        }
         if self.handle_slash_key(key) {
             return;
         }
@@ -5541,25 +5431,19 @@ impl App {
     }
 
     fn handle_composer_insert_key_inner(&mut self, key: KeyEvent) {
+        if let Some(redo) = undo_direction(key) {
+            self.step_undo(redo);
+            return;
+        }
+        if key.modifiers == KeyModifiers::CONTROL && key.code == KeyCode::Char('a') {
+            self.composer_anchor = Some(0);
+            self.composer_cursor = self.composer.chars().count();
+            return;
+        }
         if self.handle_composer_edit_key(key) {
             return;
         }
         match (key.code, key.modifiers) {
-            (KeyCode::Esc, _) => {
-                // Vim: INSERT -> NORMAL. Otherwise leave the composer.
-                self.alt_pending_key = None;
-                if self.vim_mode {
-                    self.composer_anchor = None;
-                    self.composer_mode = ComposerMode::Normal;
-                    self.clamp_normal_cursor();
-                } else {
-                    self.focus = Focus::Chat;
-                }
-            }
-            (KeyCode::Tab, _) => {
-                self.alt_pending_key = None;
-                self.focus = Focus::Chat;
-            }
             (KeyCode::Char('s'), m) if m.contains(KeyModifiers::CONTROL) => {
                 self.send_composer_message();
             }
@@ -5642,7 +5526,6 @@ impl App {
 
     fn handle_composer_normal_key_inner(&mut self, key: KeyEvent) {
         self.composer_anchor = None;
-        let had_pending = self.pending_key.is_some();
         if let Some(p) = self.pending_key.take() {
             match (p, key.code) {
                 ('d', KeyCode::Char('d')) => {
@@ -5665,12 +5548,6 @@ impl App {
 
         let len = self.composer.chars().count();
         match (key.code, key.modifiers) {
-            // Esc cancels a pending operator; otherwise NORMAL -> chat.
-            (KeyCode::Esc, _) => {
-                if !had_pending {
-                    self.focus = Focus::Chat;
-                }
-            }
             (KeyCode::Char('g'), KeyModifiers::NONE) => {
                 self.pending_key = Some('g');
             }
@@ -5685,7 +5562,6 @@ impl App {
                 self.move_composer_line(-1);
                 self.clamp_normal_cursor();
             }
-            (KeyCode::Tab, _) => self.focus = Focus::Chat,
             (KeyCode::Char('i'), KeyModifiers::NONE) => {
                 self.composer_mode = ComposerMode::Insert;
             }
@@ -5927,6 +5803,8 @@ impl App {
                 Some((_, e)) if !shift => e,
                 _ => (cur + 1).min(len),
             }),
+            KeyCode::Home if m.contains(KeyModifiers::CONTROL) => Some(0),
+            KeyCode::End if m.contains(KeyModifiers::CONTROL) => Some(len),
             KeyCode::Home => Some(line_bounds(&self.composer, cur).0),
             KeyCode::End => Some(line_bounds(&self.composer, cur).1),
             KeyCode::Up | KeyCode::Down => None,
@@ -6747,6 +6625,19 @@ fn next_word_start(s: &str, cursor: usize) -> usize {
         i += 1;
     }
     i.min(len - 1)
+}
+
+/// `Some(false)` for undo (Ctrl+Z), `Some(true)` for redo (Ctrl+Y, Ctrl+Shift+Z).
+fn undo_direction(key: KeyEvent) -> Option<bool> {
+    let m = key.modifiers;
+    if !m.contains(KeyModifiers::CONTROL) || m.contains(KeyModifiers::ALT) {
+        return None;
+    }
+    match key.code {
+        KeyCode::Char('z') => Some(m.contains(KeyModifiers::SHIFT)),
+        KeyCode::Char('Z' | 'y') => Some(true),
+        _ => None,
+    }
 }
 
 fn is_alt(m: KeyModifiers) -> bool {
@@ -7696,7 +7587,6 @@ mod tests {
 
     fn app_with_collapsible_items() -> App {
         let mut app = mk_app();
-        app.focus = Focus::Chat;
         app.messages = vec![ChatMessage {
             id: "m1".into(),
             role: MessageRole::Assistant,
@@ -7722,32 +7612,39 @@ mod tests {
     }
 
     #[test]
-    fn bracket_keys_select_items_and_enter_space_toggle_them() {
-        let mut app = app_with_collapsible_items();
-        app.handle_key(key(KeyCode::Char(']')));
-        assert_eq!(app.item_cursor, Some(crate::items::ItemKey::thinking("m1")));
-        app.handle_key(key(KeyCode::Char(']')));
-        assert_eq!(app.item_cursor, Some(crate::items::ItemKey::tool("m1", 0)));
-        app.handle_key(key(KeyCode::Char('[')));
-        assert_eq!(app.item_cursor, Some(crate::items::ItemKey::thinking("m1")));
+    fn alt_bracket_keys_select_items_and_alt_v_toggles_them() {
+        for mode in [ComposerMode::Insert, ComposerMode::Normal] {
+            let mut app = app_with_collapsible_items();
+            app.vim_mode = true;
+            app.composer_mode = mode;
+            app.handle_key(alt(']'));
+            assert_eq!(app.item_cursor, Some(crate::items::ItemKey::thinking("m1")));
+            app.handle_key(alt(']'));
+            assert_eq!(app.item_cursor, Some(crate::items::ItemKey::tool("m1", 0)));
+            app.handle_key(alt('['));
+            assert_eq!(app.item_cursor, Some(crate::items::ItemKey::thinking("m1")));
 
-        app.handle_key(key(KeyCode::Enter));
-        assert!(
-            app.toggled_items
-                .contains(&crate::items::ItemKey::thinking("m1"))
-        );
-        assert_eq!(
-            app.focus,
-            Focus::Chat,
-            "Enter toggles instead of entering the composer"
-        );
-        app.handle_key(key(KeyCode::Char(' ')));
-        assert!(app.toggled_items.is_empty());
+            app.handle_key(alt('v'));
+            assert!(
+                app.toggled_items
+                    .contains(&crate::items::ItemKey::thinking("m1"))
+            );
+            app.handle_key(alt('v'));
+            assert!(app.toggled_items.is_empty());
 
-        // `t` resets per-item toggles and flips the global flag.
-        app.handle_key(key(KeyCode::Enter));
-        app.handle_key(key(KeyCode::Char('t')));
-        assert!(app.show_details && app.toggled_items.is_empty());
+            // Alt+t resets per-item toggles and flips the global flag.
+            app.handle_key(alt('v'));
+            app.handle_key(alt('t'));
+            assert!(app.show_details && app.toggled_items.is_empty());
+            assert!(app.composer.is_empty());
+
+            // Esc (twice from vim INSERT) drops the item cursor.
+            app.handle_key(key(KeyCode::Esc));
+            if mode == ComposerMode::Insert {
+                app.handle_key(key(KeyCode::Esc));
+            }
+            assert_eq!(app.item_cursor, None);
+        }
     }
 
     #[test]
@@ -7757,72 +7654,60 @@ mod tests {
         app.handle_key(key(KeyCode::Esc));
         assert_eq!(app.item_cursor, None);
         app.handle_key(key(KeyCode::Enter));
-        assert_eq!(app.focus, Focus::Composer);
     }
 
     #[test]
     fn v_no_longer_changes_mode() {
         for mode in [ComposerMode::Normal, ComposerMode::Insert] {
             let mut app = app_with_collapsible_items();
-            app.focus = Focus::Composer;
             app.composer_mode = mode;
             app.handle_key(key(KeyCode::Char('v')));
-            assert_eq!(app.focus, Focus::Composer);
             assert_eq!(app.item_cursor, None);
         }
-        // In NORMAL (chat focus) `v` is unbound too.
-        let mut app = app_with_collapsible_items();
-        app.handle_key(key(KeyCode::Char('v')));
-        assert_eq!(app.focus, Focus::Chat);
     }
 
     #[test]
-    fn esc_in_edit_returns_to_normal_chat_focus() {
+    fn esc_in_normal_stays_in_normal() {
         let mut app = app_with_collapsible_items();
-        app.focus = Focus::Composer;
+        app.vim_mode = true;
         app.composer_mode = ComposerMode::Normal;
         app.handle_key(key(KeyCode::Esc));
-        assert_eq!(app.focus, Focus::Chat);
+        assert_eq!(app.composer_mode, ComposerMode::Normal);
     }
 
     #[test]
-    fn esc_after_pending_operator_stays_in_edit() {
+    fn esc_cancels_pending_operator_before_the_item_cursor() {
         for op in ['d', 'y', 'g'] {
             let mut app = app_with_collapsible_items();
             app.vim_mode = true;
-            app.focus = Focus::Composer;
             app.composer_mode = ComposerMode::Normal;
+            app.item_cursor = Some(crate::items::ItemKey::thinking("m1"));
             app.handle_key(key(KeyCode::Char(op)));
             app.handle_key(key(KeyCode::Esc));
-            assert_eq!(app.focus, Focus::Composer, "{op} Esc");
             assert_eq!(app.composer_mode, ComposerMode::Normal);
             assert_eq!(app.pending_key, None);
-            // A second Esc leaves EDIT.
+            assert!(app.item_cursor.is_some());
             app.handle_key(key(KeyCode::Esc));
-            assert_eq!(app.focus, Focus::Chat);
+            assert_eq!(app.composer_mode, ComposerMode::Normal);
+            assert_eq!(app.item_cursor, None);
         }
     }
 
     #[test]
-    fn esc_from_insert_then_n_starts_draft() {
+    fn esc_then_alt_n_starts_draft() {
         let mut app = mk_app();
-        app.focus = Focus::Composer;
-        app.composer_mode = ComposerMode::Insert;
         app.handle_key(key(KeyCode::Esc));
-        assert_eq!(app.focus, Focus::Chat);
-        app.handle_key(key(KeyCode::Char('n')));
+        app.handle_key(alt('n'));
         assert!(app.active_session.is_some());
     }
 
     fn typed_abc_then_esc() -> App {
         let mut app = mk_app();
-        app.focus = Focus::Composer;
         app.composer_mode = ComposerMode::Insert;
         for ch in "abc".chars() {
             app.handle_key(key(KeyCode::Char(ch)));
         }
         app.handle_key(key(KeyCode::Esc));
-        assert_eq!(app.focus, Focus::Chat);
         app
     }
 
@@ -7837,9 +7722,11 @@ mod tests {
     #[test]
     fn esc_then_i_then_type_appends_at_old_cursor() {
         let mut app = typed_abc_then_esc();
+        app.vim_mode = true;
+        app.handle_key(key(KeyCode::Esc));
         app.handle_key(key(KeyCode::Char('i')));
         app.handle_key(key(KeyCode::Char('X')));
-        assert_eq!(app.composer, "abcX");
+        assert_eq!(app.composer, "abXc");
     }
 
     #[test]
@@ -7867,22 +7754,19 @@ mod tests {
                 started_at: "2026-12-24T12:00:00Z".into(),
                 ended_at: None,
             });
-        app.focus = Focus::Composer;
         app.composer_mode = ComposerMode::Insert;
         app.handle_key(key(KeyCode::Esc));
         assert!(!app.activity_panel_open);
-        app.handle_key(key(KeyCode::Char('p')));
+        app.handle_key(alt('p'));
         assert!(app.activity_panel_open);
     }
 
     #[test]
-    fn e_in_normal_enters_edit_and_p_puts_register() {
+    fn p_in_normal_mode_puts_register() {
         let mut app = mk_app();
         app.vim_mode = true;
         app.yank_register = Some("abc".into());
-        app.focus = Focus::Chat;
-        app.handle_key(key(KeyCode::Char('e')));
-        assert_eq!(app.focus, Focus::Composer);
+        app.handle_key(key(KeyCode::Esc));
         assert_eq!(app.composer_mode, ComposerMode::Normal);
         app.handle_key(key(KeyCode::Char('p')));
         assert!(app.composer.contains("abc"));
@@ -7891,21 +7775,13 @@ mod tests {
     #[test]
     fn starting_a_draft_resets_item_state() {
         let mut app = app_with_collapsible_items();
-        app.handle_key(key(KeyCode::Char(']')));
-        app.handle_key(key(KeyCode::Enter));
+        app.handle_key(alt(']'));
+        app.handle_key(alt('v'));
         assert!(!app.toggled_items.is_empty());
         app.start_draft(AgentType::Claude, String::new(), None);
         assert!(app.toggled_items.is_empty());
         assert_eq!(app.item_cursor, None);
         assert!(!app.reveal_item_cursor);
-    }
-
-    #[test]
-    fn enter_without_selected_item_still_focuses_composer() {
-        let mut app = app_with_collapsible_items();
-        app.handle_key(key(KeyCode::Enter));
-        assert_eq!(app.focus, Focus::Composer);
-        assert_eq!(app.composer_mode, ComposerMode::Insert);
     }
 
     fn mk_app() -> App {
@@ -7921,15 +7797,13 @@ mod tests {
         let client = DaemonClient::new(&cfg).unwrap();
         let (tx, _rx) = mpsc::unbounded_channel();
         let (stx, _srx) = mpsc::unbounded_channel();
-        let mut app = App::new(
+        App::new(
             client,
             tx,
             stx,
             launch_cwd.to_string(),
             projects_root.map(str::to_string),
-        );
-        app.focus = Focus::Chat;
-        app
+        )
     }
 
     /// App pointed at a closed port so remote-access requests can never reach a real daemon.
@@ -8188,14 +8062,12 @@ mod tests {
             String::new(),
             None,
         );
-        assert_eq!(app.focus, Focus::Composer);
         assert_eq!(app.composer_mode, ComposerMode::Insert);
     }
 
     #[test]
     fn slash_autocomplete_navigates_completes_and_closes() {
         let mut app = mk_app();
-        app.focus = Focus::Composer;
         app.active_session = Some(mk_session());
         type_text(&mut app, "/");
         assert!(app.slash_active());
@@ -8232,7 +8104,6 @@ mod tests {
     #[test]
     fn slash_dismissal_does_not_stick_after_clearing_composer() {
         let mut app = mk_app();
-        app.focus = Focus::Composer;
         type_text(&mut app, "/c");
         app.handle_key(key(KeyCode::Esc));
         assert!(!app.slash_active());
@@ -8304,14 +8175,12 @@ mod tests {
     #[test]
     fn slash_enter_runs_tillr_command_locally() {
         let mut app = mk_app();
-        app.focus = Focus::Composer;
         type_text(&mut app, "/qu");
         app.handle_key(key(KeyCode::Enter));
         assert!(app.should_quit);
         assert!(app.composer.is_empty());
 
         let mut app = mk_app();
-        app.focus = Focus::Composer;
         type_text(&mut app, "/copy");
         app.handle_key(key(KeyCode::Esc)); // close popup
         app.handle_key(key(KeyCode::Enter)); // submit typed text
@@ -8327,7 +8196,6 @@ mod tests {
     #[test]
     fn slash_enter_inserts_agent_insert_command() {
         let mut app = mk_app();
-        app.focus = Focus::Composer;
         app.active_session = Some(mk_session());
         type_text(&mut app, "/pla");
         app.handle_key(key(KeyCode::Enter));
@@ -8339,7 +8207,6 @@ mod tests {
     #[test]
     fn slash_inactive_in_normal_mode_or_with_space() {
         let mut app = mk_app();
-        app.focus = Focus::Composer;
         app.composer = "/model x".into();
         assert!(!app.slash_active());
         app.composer = "/model".into();
@@ -8409,58 +8276,39 @@ mod tests {
     }
 
     #[test]
-    fn vim_pane_and_list_navigation() {
-        let mut app = mk_app();
-        app.vim_mode = true;
-        for i in 0..5 {
-            app.conversations.push(ConversationSummary {
-                id: format!("c{i}"),
-                agent: AgentType::Agy,
-                title: format!("Conv {i}"),
-                cwd: "/tmp".into(),
-                updated_at: String::new(),
-                running: false,
-                running_subagents: 0,
-                automated: false,
-            });
+    fn tab_and_ctrl_w_never_change_vim_mode() {
+        let mut app = vim_app("abc", ComposerMode::Insert);
+        for mode in [ComposerMode::Insert, ComposerMode::Normal] {
+            app.composer_mode = mode;
+            for k in [
+                key(KeyCode::Tab),
+                key(KeyCode::BackTab),
+                ctrl('w'),
+                key(KeyCode::Char('j')),
+            ] {
+                app.handle_key(k);
+                assert_eq!(app.composer_mode, mode);
+            }
         }
-
-        // Tab cycles Chat -> Composer -> Chat
-        assert_eq!(app.focus, Focus::Chat);
-        app.handle_key(key(KeyCode::Tab));
-        assert_eq!(app.focus, Focus::Composer);
-        app.composer_mode = ComposerMode::Normal;
-        app.handle_key(key(KeyCode::Tab));
-        assert_eq!(app.focus, Focus::Chat);
-        app.handle_key(key(KeyCode::BackTab));
-        assert_eq!(app.focus, Focus::Composer);
-        app.focus = Focus::Chat;
-
-        // Ctrl+w j moves to Composer (Normal)
-        app.handle_key(ctrl('w'));
-        app.handle_key(key(KeyCode::Char('j')));
-        assert_eq!(app.focus, Focus::Composer);
-        assert_eq!(app.composer_mode, ComposerMode::Normal);
     }
 
     #[test]
     fn chat_transcript_scroll_keys() {
         let mut app = mk_app();
-        app.focus = Focus::Chat;
         app.chat_scroll = 100;
-        app.handle_key(key(KeyCode::Char('j')));
+        app.handle_key(alt('j'));
         assert_eq!(app.chat_scroll, 102);
-        app.handle_key(key(KeyCode::Char('k')));
+        app.handle_key(alt('k'));
         assert_eq!(app.chat_scroll, 100);
         app.handle_key(key(KeyCode::PageDown));
         assert_eq!(app.chat_scroll, 124);
         app.handle_key(key(KeyCode::PageUp));
         assert_eq!(app.chat_scroll, 100);
-        app.handle_key(key(KeyCode::Char('g')));
-        app.handle_key(key(KeyCode::Char('g')));
+        app.handle_key(alt('g'));
+        app.handle_key(alt('g'));
         assert_eq!(app.chat_scroll, 0);
         assert!(!app.auto_scroll);
-        app.handle_key(key(KeyCode::Char('G')));
+        app.handle_key(alt('G'));
         assert!(app.auto_scroll);
     }
 
@@ -8468,8 +8316,6 @@ mod tests {
     fn vim_composer_editing_motions() {
         let mut app = mk_app();
         app.vim_mode = true;
-        app.handle_key(key(KeyCode::Char('i')));
-        assert_eq!(app.focus, Focus::Composer);
         assert_eq!(app.composer_mode, ComposerMode::Insert);
 
         for ch in "hello world test".chars() {
@@ -8500,24 +8346,17 @@ mod tests {
         app.handle_key(key(KeyCode::Char('q')));
         assert!(!app.should_quit);
 
-        // ZZ also quits from Composer NORMAL mode (and Sidebar/Chat), but not INSERT
-        app.should_quit = false;
-        app.handle_key(KeyEvent::new(KeyCode::Char('Z'), KeyModifiers::SHIFT));
-        assert!(!app.should_quit);
-        app.handle_key(KeyEvent::new(KeyCode::Char('Z'), KeyModifiers::SHIFT));
-        assert!(app.should_quit);
-
-        // In INSERT mode, ZZ types "ZZ" instead of quitting
-        app.should_quit = false;
-        app.composer_mode = ComposerMode::Insert;
-        app.handle_key(KeyEvent::new(KeyCode::Char('Z'), KeyModifiers::SHIFT));
-        app.handle_key(KeyEvent::new(KeyCode::Char('Z'), KeyModifiers::SHIFT));
-        assert!(!app.should_quit);
+        // ZZ no longer quits from NORMAL, and types "ZZ" in INSERT
+        for mode in [ComposerMode::Normal, ComposerMode::Insert] {
+            app.composer_mode = mode;
+            app.handle_key(KeyEvent::new(KeyCode::Char('Z'), KeyModifiers::SHIFT));
+            app.handle_key(KeyEvent::new(KeyCode::Char('Z'), KeyModifiers::SHIFT));
+            assert!(!app.should_quit);
+        }
         assert_eq!(app.composer, "ZZ");
 
         // Alt+e opens the Chats popup even from Composer INSERT mode without typing 'e'
         app.conversations.push(sample_conv("c1", "Alpha", "/tmp/a"));
-        app.focus = Focus::Composer;
         app.handle_key(KeyEvent::new(KeyCode::Char('e'), KeyModifiers::ALT));
         assert!(matches!(&app.modal, Some(Modal::Popup(st)) if st.kind == PopupKind::Chats));
         assert_eq!(app.composer, "ZZ");
@@ -8545,7 +8384,6 @@ mod tests {
             row: 20,
             modifiers: KeyModifiers::NONE,
         });
-        assert_eq!(app.focus, Focus::Composer);
         assert_eq!(app.composer_mode, ComposerMode::Insert);
 
         // Scroll up on chat decreases chat_scroll
@@ -8557,14 +8395,16 @@ mod tests {
         });
         assert_eq!(app.chat_scroll, 12);
 
-        // Click on chat focuses Chat
+        // Clicking the chat keeps the composer typing
         app.handle_mouse(MouseEvent {
             kind: MouseEventKind::Down(MouseButton::Left),
             column: 50,
             row: 10,
             modifiers: KeyModifiers::NONE,
         });
-        assert_eq!(app.focus, Focus::Chat);
+        assert_eq!(app.composer_mode, ComposerMode::Insert);
+        app.handle_key(key(KeyCode::Char('x')));
+        assert_eq!(app.composer, "x");
 
         // Clicking outside an open modal closes it
         app.modal = Some(Modal::Help);
@@ -8582,7 +8422,7 @@ mod tests {
     async fn new_chat_modal_shows_all_agent_pills_at_80_cols() {
         let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
         let mut app = mk_app();
-        app.handle_key(key(KeyCode::Char('N')));
+        app.handle_key(alt('N'));
         term.draw(|f| crate::ui::draw(f, &mut app)).unwrap();
         let buf = term.backend().buffer().clone();
         let text: String = (0..buf.area.height)
@@ -8832,14 +8672,13 @@ mod tests {
         assert_eq!(s.agent, AgentType::Codex);
         assert_eq!(s.cwd, "/tmp/proj");
         assert_eq!(s.title, "New (proj)");
-        assert_eq!(app.focus, Focus::Composer);
     }
 
     #[test]
     fn n_creates_draft_with_last_agent_not_a_modal() {
         let mut app = mk_app_with_cwd("/tmp/proj", None);
         app.last_agent = AgentType::Opencode;
-        app.handle_key(key(KeyCode::Char('n')));
+        app.handle_key(alt('n'));
         assert!(app.modal.is_none());
         let s = app.active_session.as_ref().unwrap();
         assert!(s.draft);
@@ -8855,7 +8694,7 @@ mod tests {
             name: "other".into(),
             path: "/tmp/other".into(),
         }];
-        app.handle_key(key(KeyCode::Char('N')));
+        app.handle_key(alt('N'));
         match &app.modal {
             Some(Modal::NewChat(m)) => assert_eq!(m.agent, AgentType::Claude),
             other => panic!("expected NewChat, got {other:?}"),
@@ -9384,7 +9223,7 @@ mod tests {
         ];
 
         // Pressing 'N' pre-selects shellgui (index 1)
-        app.handle_key(key(KeyCode::Char('N')));
+        app.handle_key(alt('N'));
         match &app.modal {
             Some(Modal::NewChat(m)) => {
                 assert_eq!(m.project_idx, 1);
@@ -9488,14 +9327,13 @@ mod tests {
     }
 
     #[test]
-    fn slash_outside_insert_opens_chats_popup_with_live_filter() {
+    fn alt_slash_opens_chats_popup_with_live_filter() {
         let mut app = mk_app_with_cwd("", None);
         app.conversations = vec![
             sample_conv("c1", "Alpha work", "/tmp/alpha"),
             sample_conv("c2", "Beta work", "/tmp/beta"),
         ];
-        app.focus = Focus::Chat;
-        app.handle_key(key(KeyCode::Char('/')));
+        app.handle_key(alt('/'));
         assert_eq!(chats_popup(&app).visible_items().len(), 2);
         assert_eq!(chats_popup(&app).filter(), Some(""));
         // j/k are typeable, matching is case-insensitive on title/folder/agent
@@ -9520,7 +9358,7 @@ mod tests {
             sample_conv("c1", "Alpha work", "/tmp/alpha"),
             sample_conv("c2", "Beta work", "/tmp/beta"),
         ];
-        app.handle_key(key(KeyCode::Char('b')));
+        app.handle_key(alt('b'));
         type_text(&mut app, "beta");
         let outcome = match &mut app.modal {
             Some(Modal::Popup(st)) => st.popup.handle_key(key(KeyCode::Enter)),
@@ -9533,7 +9371,6 @@ mod tests {
     fn slash_in_composer_insert_does_not_open_chats_popup() {
         let mut app = mk_app_with_cwd("", None);
         app.conversations = vec![sample_conv("c1", "Alpha", "/tmp/alpha")];
-        app.focus = Focus::Composer;
         app.composer_mode = ComposerMode::Insert;
         app.handle_key(key(KeyCode::Char('/')));
         assert!(app.modal.is_none());
@@ -9543,7 +9380,7 @@ mod tests {
     #[test]
     fn new_chat_modal_tab_cycles_agents_including_opencode_and_codex() {
         let mut app = mk_app();
-        app.handle_key(key(KeyCode::Char('N')));
+        app.handle_key(alt('N'));
         let agent = |app: &App| match app.modal {
             Some(Modal::NewChat(ref m)) => m.agent,
             _ => panic!("expected new chat modal"),
@@ -10090,7 +9927,6 @@ mod tests {
             status,
             ..mk_session()
         });
-        app.focus = Focus::Composer;
         app.composer_mode = ComposerMode::Insert;
         app
     }
@@ -10888,7 +10724,6 @@ mod tests {
         let mut app = rewind_app(AgentType::Claude);
         app.active_session.as_mut().unwrap().status = SessionStatus::Running;
         assert!(app.can_queue());
-        app.focus = Focus::Composer;
         app.composer_mode = ComposerMode::Insert;
         app.composer.clear();
         app.composer_cursor = 0;
@@ -10902,7 +10737,6 @@ mod tests {
     #[test]
     fn composer_up_down_move_between_lines_keeping_column() {
         let mut app = mk_app();
-        app.focus = Focus::Composer;
         app.composer_mode = ComposerMode::Insert;
         app.composer = "abcd\nef\ngh".into();
         app.composer_cursor = 9; // col 1 of "gh"
@@ -10923,14 +10757,12 @@ mod tests {
     #[test]
     fn composer_paste_normalizes_line_endings() {
         let mut app = mk_app();
-        app.focus = Focus::Composer;
         app.handle_paste("a\r\nb\rc".into());
         assert_eq!(app.composer, "a\nb\nc");
     }
 
     fn composer_app(text: &str, mode: ComposerMode) -> App {
         let mut app = mk_app();
-        app.focus = Focus::Composer;
         app.vim_mode = mode == ComposerMode::Normal;
         app.composer_mode = mode;
         app.composer = text.to_string();
@@ -10959,7 +10791,6 @@ mod tests {
         assert_eq!(app.composer_cursor, 6);
         type_text(&mut app, "kk");
         assert_eq!(app.composer_cursor, 1);
-        assert_eq!(app.focus, Focus::Composer);
         app.handle_key(key(KeyCode::Down));
         assert_eq!(app.composer_cursor, 6);
         app.handle_key(key(KeyCode::Up));
@@ -11152,6 +10983,10 @@ mod tests {
         assert_eq!(app.composer_cursor, 10);
     }
 
+    fn alt(c: char) -> KeyEvent {
+        keym(KeyCode::Char(c), KeyModifiers::ALT)
+    }
+
     fn vim_app(text: &str, mode: ComposerMode) -> App {
         let mut app = composer_app(text, mode);
         app.vim_mode = true;
@@ -11217,20 +11052,11 @@ mod tests {
     }
 
     #[test]
-    fn mouse_capture_ignores_focus_and_composer_mode() {
+    fn mouse_capture_ignores_composer_mode() {
         let mut app = vim_app("", ComposerMode::Insert);
-        for (focus, mode) in [
-            (Focus::Composer, ComposerMode::Insert),
-            (Focus::Composer, ComposerMode::Normal),
-            (Focus::Chat, ComposerMode::Insert),
-        ] {
-            app.focus = focus;
-            app.composer_mode = mode;
-            assert!(app.wants_mouse_capture());
-        }
-        app.focus = Focus::Composer;
         for mode in [ComposerMode::Insert, ComposerMode::Normal] {
             app.composer_mode = mode;
+            assert!(app.wants_mouse_capture());
             app.handle_key(keym(KeyCode::Char('M'), KeyModifiers::ALT));
             assert!(!app.wants_mouse_capture());
             app.handle_key(keym(KeyCode::Char('M'), KeyModifiers::ALT));
@@ -11239,37 +11065,33 @@ mod tests {
     }
 
     #[test]
-    fn esc_in_vim_mode_goes_insert_normal_chat() {
+    fn esc_in_vim_mode_goes_insert_then_stays_normal() {
         let mut app = vim_app("abc", ComposerMode::Insert);
         app.composer_cursor = 3;
         app.handle_key(key(KeyCode::Esc));
-        assert_eq!(app.focus, Focus::Composer);
         assert_eq!(app.composer_mode, ComposerMode::Normal);
         assert_eq!(app.composer_cursor, 2);
         app.handle_key(key(KeyCode::Char('d')));
         app.handle_key(key(KeyCode::Esc));
-        assert_eq!(app.focus, Focus::Composer);
         app.handle_key(key(KeyCode::Char('q')));
         assert!(!app.should_quit);
         app.handle_key(key(KeyCode::Esc));
-        assert_eq!(app.focus, Focus::Chat);
+        assert_eq!(app.composer_mode, ComposerMode::Normal);
+        app.handle_key(key(KeyCode::Char('i')));
         assert_eq!(app.composer_mode, ComposerMode::Insert);
         assert_eq!(app.composer, "abc");
     }
 
     #[test]
-    fn normal_mode_is_unreachable_without_vim() {
+    fn esc_without_vim_keeps_typing() {
         let mut app = composer_app("abc", ComposerMode::Insert);
+        app.composer_cursor = 3;
         app.handle_key(key(KeyCode::Esc));
-        assert_eq!(app.focus, Focus::Chat);
-        app.handle_key(key(KeyCode::Char('e')));
-        assert_eq!(app.focus, Focus::Composer);
+        app.handle_key(key(KeyCode::Esc));
         assert_eq!(app.composer_mode, ComposerMode::Insert);
-        app.focus = Focus::Chat;
-        app.handle_key(ctrl('w'));
-        app.handle_key(key(KeyCode::Char('j')));
-        assert_eq!(app.focus, Focus::Composer);
-        assert_eq!(app.composer_mode, ComposerMode::Insert);
+        app.handle_key(key(KeyCode::Char('q')));
+        assert_eq!(app.composer, "abcq");
+        assert!(!app.should_quit);
     }
 
     #[test]
@@ -11297,12 +11119,12 @@ mod tests {
     }
 
     #[test]
-    fn chat_home_and_end_match_gg_and_g() {
+    fn alt_home_and_end_scroll_the_chat() {
         let mut app = mk_app();
         app.chat_scroll = 9;
-        app.handle_key(key(KeyCode::Home));
+        app.handle_key(keym(KeyCode::Home, KeyModifiers::ALT));
         assert_eq!((app.chat_scroll, app.auto_scroll), (0, false));
-        app.handle_key(key(KeyCode::End));
+        app.handle_key(keym(KeyCode::End, KeyModifiers::ALT));
         assert!(app.auto_scroll);
     }
 
@@ -11392,7 +11214,6 @@ mod tests {
     #[test]
     fn click_on_slash_overlay_does_not_reach_the_chat() {
         let mut app = chat_app("hello");
-        app.focus = Focus::Composer;
         app.composer = "/".into();
         app.composer_cursor = 1;
         render(&mut app);
@@ -11404,7 +11225,6 @@ mod tests {
             area.x + 2,
             area.y + 1,
         );
-        assert_eq!(app.focus, Focus::Composer);
         assert!(app.selection.is_none());
     }
 
@@ -11439,7 +11259,6 @@ mod tests {
 
         app.composer = body.join("\n");
         app.composer_cursor = app.composer.chars().count();
-        app.focus = Focus::Composer;
         render(&mut app);
         let before = app.composer_scroll;
         let y = app.layout.composer.y + 1;
@@ -11618,13 +11437,12 @@ mod tests {
     }
 
     #[test]
-    fn question_esc_hides_and_q_reopens() {
+    fn question_esc_hides_and_alt_q_reopens() {
         let mut app = app_with_question(&["a"]);
         app.handle_key(key(KeyCode::Esc));
         assert!(app.modal.is_none());
         assert!(app.current_question().is_some());
-        app.focus = Focus::Chat;
-        app.handle_key(KeyEvent::new(KeyCode::Char('Q'), KeyModifiers::SHIFT));
+        app.handle_key(keym(KeyCode::Char('Q'), KeyModifiers::ALT));
         assert!(matches!(app.modal, Some(Modal::Question(_))));
     }
 
@@ -11670,7 +11488,6 @@ mod tests {
         let mut app = mk_app();
         app.start_default_draft();
         app.active_session.as_mut().unwrap().session_id = "s1".into();
-        app.focus = Focus::Composer;
         app.composer_mode = ComposerMode::Insert;
         app.on_user_question(
             "s1",
@@ -11682,7 +11499,6 @@ mod tests {
             None,
         );
         assert!(matches!(app.modal, Some(Modal::Question(_))));
-        assert_eq!(app.focus, Focus::Chat);
         arm_question(&mut app);
         app.handle_key(key(KeyCode::Char('2')));
         assert!(app.current_question().is_none());
@@ -11841,8 +11657,7 @@ mod tests {
         app.handle_key(key(KeyCode::Char('h')));
         app.handle_key(key(KeyCode::Esc));
         app.handle_key(key(KeyCode::Esc));
-        app.focus = Focus::Chat;
-        app.handle_key(KeyEvent::new(KeyCode::Char('Q'), KeyModifiers::SHIFT));
+        app.handle_key(keym(KeyCode::Char('Q'), KeyModifiers::ALT));
         app.handle_key(key(KeyCode::Tab));
         assert!(matches!(&app.modal, Some(Modal::Question(m)) if m.typing.as_deref() == Some("h")));
     }
@@ -11872,7 +11687,6 @@ mod tests {
             context_window: None,
             created_at: Utc::now().to_rfc3339(),
         });
-        app.focus = Focus::Chat;
         app
     }
 
@@ -11902,7 +11716,7 @@ mod tests {
         assert!(app.latest_question_options().is_none());
         app.modal = None;
         let before = app.messages.len();
-        app.handle_key(key(KeyCode::Char('1')));
+        app.handle_key(alt('1'));
         assert_eq!(app.messages.len(), before);
         assert!(matches!(app.modal, Some(Modal::Question(_))));
     }
@@ -12195,8 +12009,7 @@ mod tests {
         app.active_session.as_mut().unwrap().draft = false;
 
         // No-op when empty.
-        app.focus = Focus::Chat;
-        app.handle_key(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::NONE));
+        app.handle_key(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::ALT));
         assert!(!app.activity_panel_open);
 
         // Start a delegation and a subagent via stream signals.
@@ -12244,37 +12057,49 @@ mod tests {
         assert_eq!(app.running_activity_count(), 2);
 
         // Alt+a toggles even in Composer INSERT mode.
-        app.focus = Focus::Composer;
         app.composer_mode = ComposerMode::Insert;
         app.handle_key(KeyEvent::new(KeyCode::Char('a'), KeyModifiers::ALT));
         assert!(app.activity_panel_open);
         app.handle_key(KeyEvent::new(KeyCode::Char('a'), KeyModifiers::ALT));
         assert!(!app.activity_panel_open);
 
-        // Normal mode p opens, j/k navigate, Enter expands row, Esc closes.
-        app.focus = Focus::Chat;
-        app.handle_key(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::NONE));
-        assert!(app.activity_panel_open);
-
-        // In Composer Normal mode, p/j/k/Esc are NOT intercepted by the Activity panel.
-        app.focus = Focus::Composer;
-        app.composer_mode = ComposerMode::Normal;
-        app.composer = "a".into();
-        app.composer_cursor = 0;
-        app.yank_register = Some("bc".into());
-        app.handle_key(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::NONE));
-        assert!(app.activity_panel_open);
-        assert_eq!(app.composer, "a\nbc");
-        app.handle_key(KeyEvent::new(KeyCode::Char('j'), KeyModifiers::NONE));
-        assert_eq!(app.activity_selected, 0);
-
-        app.focus = Focus::Chat;
-        app.handle_key(KeyEvent::new(KeyCode::Char('j'), KeyModifiers::NONE));
+        // Arrows navigate, Enter/Space expand, everything else reaches the composer.
+        app.handle_key(KeyEvent::new(KeyCode::Char('a'), KeyModifiers::ALT));
+        app.handle_key(key(KeyCode::Down));
         assert_eq!(app.activity_selected, 1);
-        app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        app.handle_key(key(KeyCode::Enter));
         assert!(app.activity_expanded_ids.contains("del-1"));
-        app.handle_key(KeyEvent::new(KeyCode::Char('k'), KeyModifiers::NONE));
+        app.handle_key(key(KeyCode::Char(' ')));
+        assert!(app.activity_expanded_ids.is_empty());
+        app.handle_key(key(KeyCode::Up));
         assert_eq!(app.activity_selected, 0);
+        for c in "pj k".chars() {
+            app.handle_key(key(KeyCode::Char(c)));
+        }
+        assert_eq!(app.composer, "pj k");
+        assert!(app.activity_panel_open);
+        assert!(app.activity_expanded_ids.is_empty());
+
+        // Vim NORMAL: letters stay composer commands while the panel is open.
+        app.vim_mode = true;
+        app.composer_mode = ComposerMode::Normal;
+        app.composer_cursor = 0;
+        app.handle_key(key(KeyCode::Char('x')));
+        assert_eq!(app.composer, "j k");
+        app.handle_key(key(KeyCode::Esc));
+        assert!(!app.activity_panel_open);
+        app.handle_key(key(KeyCode::Char('i')));
+        app.handle_key(KeyEvent::new(KeyCode::Char('a'), KeyModifiers::ALT));
+        app.handle_key(key(KeyCode::Esc));
+        assert!(!app.activity_panel_open);
+        assert_eq!(
+            app.composer_mode,
+            ComposerMode::Insert,
+            "Esc closes the panel first"
+        );
+        app.composer.clear();
+        app.composer_cursor = 0;
+        app.activity_panel_open = true;
 
         // Delegation progress & finish; auto-collapse only when running transitions >0 -> 0.
         app.handle_stream_signal(StreamSignal::Event {
@@ -12340,7 +12165,7 @@ mod tests {
         assert!(!app.activity_panel_open, "auto-collapsed when all finished");
 
         // Stays re-openable while finished entries remain.
-        app.handle_key(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::NONE));
+        app.handle_key(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::ALT));
         assert!(app.activity_panel_open);
         app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
         assert!(!app.activity_panel_open);
@@ -12412,7 +12237,6 @@ mod tests {
     #[test]
     fn alt_insert_scroll_and_chord_keep_composer_insert_and_text() {
         let mut app = mk_app();
-        app.focus = Focus::Composer;
         app.composer_mode = ComposerMode::Insert;
         app.composer = "hello world".into();
         app.composer_cursor = 11;
@@ -12484,21 +12308,19 @@ mod tests {
         assert_eq!(app.alt_pending_key, None);
         assert_eq!(app.composer, "hello worlda");
 
-        // Alt+g + Esc clears pending and leaves INSERT mode.
+        // Alt+g + Esc clears pending and, without vim, stays in INSERT mode.
         app.handle_key(alt(KeyCode::Char('g')));
         assert_eq!(app.alt_pending_key, Some('g'));
         app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
         assert_eq!(app.alt_pending_key, None);
-        assert_eq!(app.focus, Focus::Chat);
+        assert_eq!(app.composer_mode, ComposerMode::Insert);
 
-        // Return to INSERT and verify unhandled Alt+z and Alt+q don't leak or quit.
-        app.focus = Focus::Composer;
+        // Verify unhandled Alt+z and Alt+q don't leak or quit.
         app.composer_mode = ComposerMode::Insert;
         app.handle_key(alt(KeyCode::Char('z')));
         app.handle_key(alt(KeyCode::Char('q')));
         assert!(!app.should_quit);
         assert_eq!(app.composer, "hello worlda");
-        assert_eq!(app.focus, Focus::Composer);
         assert_eq!(app.composer_mode, ComposerMode::Insert);
 
         // Existing Alt+Left / Alt+Right word nav and Alt+Enter newline preserved.
@@ -12527,7 +12349,6 @@ mod tests {
     #[tokio::test]
     async fn alt_insert_normal_shortcuts_dispatch_without_typing() {
         let mut app = queue_app(SessionStatus::Idle);
-        app.focus = Focus::Composer;
         app.composer_mode = ComposerMode::Insert;
         app.composer = "draft".into();
         app.composer_cursor = 5;
@@ -12612,7 +12433,6 @@ mod tests {
 
         // Alt+x cancels active turn (when idle, reports no active turn or leaves state intact).
         app.handle_key(alt(KeyCode::Char('x')));
-        assert_eq!(app.focus, Focus::Composer);
         assert_eq!(app.composer_mode, ComposerMode::Insert);
 
         // Alt+? opens Help modal (both Char('?')+ALT|SHIFT and Kitty Char('/')+ALT|SHIFT).
@@ -12664,14 +12484,12 @@ mod tests {
         assert_eq!(app.composer, "draft");
         app.handle_key(alt(KeyCode::Char('n')));
         assert!(app.active_session.as_ref().is_some_and(|s| s.draft));
-        assert_eq!(app.focus, Focus::Composer);
         assert_eq!(app.composer_mode, ComposerMode::Insert);
     }
 
     #[tokio::test]
     async fn alt_nav_and_ctrl_enter_bypass_slash_autocomplete() {
         let mut app = queue_app(SessionStatus::Running);
-        app.focus = Focus::Composer;
         app.composer_mode = ComposerMode::Insert;
         app.composer = "/".into();
         app.composer_cursor = 1;
@@ -12801,7 +12619,6 @@ mod tests {
     #[test]
     fn composer_history_cycles_clamps_restores_draft_and_clears_anchor() {
         let mut app = mk_app();
-        app.focus = Focus::Composer;
         app.composer_mode = ComposerMode::Insert;
         app.composer_history = vec!["first café".into(), "second".into()];
         app.composer = "wip".into();
@@ -12841,7 +12658,6 @@ mod tests {
     #[test]
     fn composer_history_edit_resets_browse_without_mutating_history() {
         let mut app = mk_app();
-        app.focus = Focus::Composer;
         app.composer_mode = ComposerMode::Insert;
         app.composer_history = vec!["one".into(), "two".into()];
         app.composer = "draft".into();
@@ -12875,14 +12691,15 @@ mod tests {
         assert_eq!(app.composer_history_draft, None);
         assert_eq!(app.composer_history, vec!["one", "two"]);
 
-        // Opening a new line with `o` from chat focus resets history browsing.
+        // Opening a new line with vim `o` resets history browsing.
         app.composer_mode = ComposerMode::Insert;
         app.composer = "draft".into();
         app.composer_cursor = 5;
         app.handle_key(key(KeyCode::Up));
         assert_eq!(app.composer, "two");
         assert_eq!(app.composer_history_index, Some(1));
-        app.focus = Focus::Chat;
+        app.vim_mode = true;
+        app.composer_mode = ComposerMode::Normal;
         app.handle_key(key(KeyCode::Char('o')));
         assert_eq!(app.composer, "two\n");
         assert_eq!(app.composer_history_index, None);
@@ -12894,7 +12711,6 @@ mod tests {
     #[test]
     fn composer_history_slash_entry_does_not_trap_arrow_keys() {
         let mut app = mk_app();
-        app.focus = Focus::Composer;
         app.composer_mode = ComposerMode::Insert;
         app.composer_history = vec!["older".into(), "/help".into()];
         app.composer = "draft".into();
@@ -12930,7 +12746,6 @@ mod tests {
     #[test]
     fn composer_history_multiline_navigation_and_modifier_arrows() {
         let mut app = mk_app();
-        app.focus = Focus::Composer;
         app.composer_mode = ComposerMode::Insert;
         app.composer_history = vec!["older".into(), "line1\nline2".into()];
         app.composer = "top\nbottom".into();
@@ -12971,5 +12786,121 @@ mod tests {
         app.handle_key(key(KeyCode::Down));
         assert_eq!(app.composer_history_index, None);
         assert_eq!(app.composer, "top\nbottom");
+    }
+
+    #[test]
+    fn chat_scroll_keys_work_in_insert_and_normal() {
+        for mode in [ComposerMode::Insert, ComposerMode::Normal] {
+            let mut app = vim_app("abc", mode);
+            app.chat_scroll = 50;
+            for (code, mods, expected) in [
+                (KeyCode::Char('j'), KeyModifiers::ALT, 52),
+                (KeyCode::Char('k'), KeyModifiers::ALT, 50),
+                (KeyCode::Down, KeyModifiers::ALT, 52),
+                (KeyCode::Up, KeyModifiers::ALT, 50),
+                (KeyCode::PageDown, KeyModifiers::NONE, 74),
+                (KeyCode::PageUp, KeyModifiers::NONE, 50),
+                (KeyCode::PageDown, KeyModifiers::ALT, 74),
+                (KeyCode::PageUp, KeyModifiers::ALT, 50),
+            ] {
+                app.handle_key(keym(code, mods));
+                assert_eq!(app.chat_scroll, expected, "{mode:?} {code:?} {mods:?}");
+            }
+            assert_eq!(app.composer_mode, mode);
+            assert_eq!(app.composer, "abc");
+        }
+    }
+
+    #[test]
+    fn selecting_in_the_chat_keeps_vim_mode_and_typing() {
+        for mode in [ComposerMode::Insert, ComposerMode::Normal] {
+            let mut app = chat_app("hello");
+            app.vim_mode = true;
+            app.composer_mode = mode;
+            let term = render(&mut app);
+            let (x, y) = find(&term, "hello");
+            mouse(&mut app, MouseEventKind::Down(MouseButton::Left), x, y);
+            mouse(&mut app, MouseEventKind::Drag(MouseButton::Left), x + 3, y);
+            mouse(&mut app, MouseEventKind::Up(MouseButton::Left), x + 3, y);
+            assert_eq!(app.composer_mode, mode);
+            assert!(app.selection.is_some());
+            app.handle_key(key(KeyCode::Char('i')));
+            if mode == ComposerMode::Insert {
+                assert_eq!(app.composer, "i");
+            } else {
+                assert_eq!(app.composer_mode, ComposerMode::Insert);
+            }
+        }
+    }
+
+    #[test]
+    fn mode_label_is_shown_only_with_vim() {
+        let screen = |app: &mut App| {
+            let term = render(app);
+            let cells = term.backend().buffer().content();
+            cells.iter().map(|c| c.symbol()).collect::<String>()
+        };
+        let mut app = composer_app("", ComposerMode::Insert);
+        assert!(!screen(&mut app).contains("INSERT"));
+        app.vim_mode = true;
+        assert!(screen(&mut app).contains("INSERT"));
+        app.composer_mode = ComposerMode::Normal;
+        assert!(screen(&mut app).contains("NORMAL"));
+    }
+
+    #[test]
+    fn ctrl_a_selects_all_and_ctrl_home_end_jump() {
+        let mut app = composer_app("one\ntwo", ComposerMode::Insert);
+        app.composer_cursor = 5;
+        app.handle_key(keym(KeyCode::Home, KeyModifiers::CONTROL));
+        assert_eq!(app.composer_cursor, 0);
+        app.handle_key(keym(KeyCode::End, KeyModifiers::CONTROL));
+        assert_eq!(app.composer_cursor, 7);
+        app.handle_key(ctrl('a'));
+        assert_eq!(app.composer_selection(), Some((0, 7)));
+        app.handle_key(key(KeyCode::Char('x')));
+        assert_eq!(app.composer, "x");
+    }
+
+    #[test]
+    fn undo_redo_walk_composer_edits() {
+        let mut app = composer_app("", ComposerMode::Insert);
+        app.handle_key(key(KeyCode::Char('a')));
+        app.handle_key(key(KeyCode::Char('b')));
+        app.handle_paste("cd".into());
+        assert_eq!(app.composer, "abcd");
+        app.handle_key(ctrl('z'));
+        assert_eq!((app.composer.as_str(), app.composer_cursor), ("ab", 2));
+        app.handle_key(ctrl('z'));
+        app.handle_key(ctrl('z'));
+        app.handle_key(ctrl('z'));
+        assert_eq!(app.composer, "");
+        app.handle_key(ctrl('y'));
+        app.handle_key(keym(
+            KeyCode::Char('Z'),
+            KeyModifiers::CONTROL | KeyModifiers::SHIFT,
+        ));
+        assert_eq!(app.composer, "ab");
+        // A new edit drops the redo branch.
+        app.handle_key(key(KeyCode::Char('!')));
+        app.handle_key(ctrl('y'));
+        assert_eq!(app.composer, "ab!");
+    }
+
+    #[test]
+    fn undo_history_is_bounded_and_reset_on_send() {
+        let mut app = composer_app("", ComposerMode::Insert);
+        for _ in 0..UNDO_LIMIT + 5 {
+            app.handle_key(key(KeyCode::Char('a')));
+        }
+        for _ in 0..UNDO_LIMIT + 5 {
+            app.handle_key(ctrl('z'));
+        }
+        assert_eq!(app.composer.len(), 5);
+        app.handle_key(key(KeyCode::Enter));
+        assert!(app.composer.is_empty());
+        app.handle_key(ctrl('z'));
+        app.handle_key(ctrl('y'));
+        assert!(app.composer.is_empty());
     }
 }
