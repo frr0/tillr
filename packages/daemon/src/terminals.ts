@@ -194,11 +194,14 @@ function nativeShellArgs(shell: string, login: boolean): string[] {
   const name = path.basename(shell.replace(/\\/g, '/')).toLowerCase().replace(/\.exe$/, '');
   if (name === 'powershell' || name === 'pwsh') return ['-NoLogo'];
   if (name === 'cmd') return [];
-  return login ? ['--login', '-i'] : ['-i'];
+  return login ? ['-l', '-i'] : ['-i'];
 }
 
 const clampDim = (n: number, fallback: number, max: number): number =>
   Number.isFinite(n) && n >= 1 ? Math.min(Math.floor(n), max) : fallback;
+
+/** Stays well below the helper's 1 MiB frame limit. */
+const MAX_DATA_FRAME = 64 * 1024;
 
 function frame(type: 'D' | 'R', payload: Buffer): Buffer {
   const head = Buffer.alloc(5);
@@ -326,7 +329,14 @@ export class TerminalManager {
     return {
       write: (data: string) => {
         if (entry.info.exited) return;
-        entry.child.stdin?.write(entry.native ? frame('D', Buffer.from(data, 'utf8')) : data);
+        if (!entry.native) {
+          entry.child.stdin?.write(data);
+          return;
+        }
+        const bytes = Buffer.from(data, 'utf8');
+        for (let i = 0; i < bytes.length; i += MAX_DATA_FRAME) {
+          entry.child.stdin?.write(frame('D', bytes.subarray(i, i + MAX_DATA_FRAME)));
+        }
       },
       resize: (cols: number, rows: number) => {
         const c = clampDim(cols, 80, 500);

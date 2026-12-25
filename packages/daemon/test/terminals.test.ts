@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { resolveShell } from '../src/platform/shell.js';
 import { TerminalManager } from '../src/terminals.js';
 
 const waitFor = async (pred: () => boolean, timeoutMs = 8000) => {
@@ -25,13 +26,13 @@ function findNativeHelper(): string | undefined {
 
 const nativeHelper = findNativeHelper();
 
-describe('TerminalManager (python PTY helper)', () => {
+describe.skipIf(process.platform === 'win32')('TerminalManager (python PTY helper)', () => {
   // Plain sh, not a login shell: the user's rc files may exec tmux or print banners.
-  const mgr = new TerminalManager({ shell: '/bin/sh', login: false });
+  const mgr = new TerminalManager({ backend: 'python', shell: '/bin/sh', login: false });
   afterAll(() => mgr.shutdownAll());
 
   // POSIX-only by nature: python PTY helper (Windows uses the native backend below)
-  it.skipIf(process.platform === 'win32')('runs commands in a real tty, resizes, replays output and reports exit', async () => {
+  it('runs commands in a real tty, resizes, replays output and reports exit', async () => {
     const info = mgr.create(os.tmpdir(), 100, 30);
     let out = '';
     let exitCode: number | null | undefined;
@@ -82,6 +83,7 @@ describe('TerminalManager (python PTY helper)', () => {
 
 describe.skipIf(!nativeHelper)('TerminalManager (native tillr-pty helper)', () => {
   const win = process.platform === 'win32';
+  const isBash = !win || /bash/i.test(resolveShell().command);
   const mgr = new TerminalManager({
     backend: 'native',
     helperPath: nativeHelper,
@@ -102,7 +104,7 @@ describe.skipIf(!nativeHelper)('TerminalManager (native tillr-pty helper)', () =
         exitCode = c;
       },
     })!;
-    a.write('echo marker-$((40+2))\r');
+    a.write(win && !isBash ? 'echo ("marker-" + 42)\r' : 'echo marker-$((40+2))\r');
     await waitFor(() => out.includes('marker-42'));
     a.resize(120, 40);
     a.write('echo after-resize\r');
@@ -111,6 +113,15 @@ describe.skipIf(!nativeHelper)('TerminalManager (native tillr-pty helper)', () =
     await waitFor(() => exitCode !== undefined, 15000);
     expect(exitCode).toBe(3);
     expect(mgr.kill(info.id)).toBe(true);
+  });
+
+  it('survives a write larger than one frame', async () => {
+    const info = mgr.create(os.tmpdir(), 80, 24);
+    let out = '';
+    const a = mgr.attach(info.id, { onData: (c) => (out += c.toString('utf8')), onExit: () => {} })!;
+    a.write(`${' '.repeat(1.5 * 1024 * 1024)}${win && !isBash ? 'echo ("big-" + "ok")' : 'echo big-ok'}\r`);
+    await waitFor(() => out.includes('big-ok'), 15000);
+    mgr.kill(info.id);
   });
 
   it('kill ends a running shell', async () => {

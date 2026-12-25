@@ -21,7 +21,8 @@ enum Frame {
     Unknown,
 }
 
-/// Reads one frame; `Ok(None)` on clean EOF at a frame boundary.
+/// Reads one frame; `Ok(None)` on EOF while reading the header (clean or partial: either way the
+/// peer is gone). A truncated payload is an error.
 fn read_frame<R: Read>(r: &mut R) -> std::io::Result<Option<Frame>> {
     let mut head = [0u8; 5];
     match r.read_exact(&mut head) {
@@ -72,7 +73,9 @@ fn parse_args(argv: &[String]) -> Result<Args, String> {
                 command,
             });
         }
-        let val = argv.get(i + 1).ok_or(format!("{flag} needs a value"))?;
+        let val = argv
+            .get(i + 1)
+            .ok_or_else(|| format!("{flag} needs a value"))?;
         match flag {
             "--cols" => cols = val.parse().map_err(|_| "invalid --cols")?,
             "--rows" => rows = val.parse().map_err(|_| "invalid --rows")?,
@@ -113,9 +116,16 @@ fn run() -> Result<i32, Box<dyn std::error::Error>> {
     std::thread::spawn(move || {
         let mut out = std::io::stdout().lock();
         let mut buf = [0u8; 16384];
-        while let Ok(n) = reader.read(&mut buf) {
-            if n == 0 || out.write_all(&buf[..n]).is_err() || out.flush().is_err() {
-                break;
+        loop {
+            match reader.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => {
+                    if out.write_all(&buf[..n]).is_err() || out.flush().is_err() {
+                        break;
+                    }
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(_) => break,
             }
         }
         let _ = done_tx.send(());
@@ -211,6 +221,6 @@ mod tests {
         assert_eq!(ok.command, ["sh", "-i"]);
         assert!(a(&["--cols", "x", "--", "sh"]).is_err());
         assert!(a(&["--cols", "80"]).is_err());
-        assert!(a(&["--",]).is_err());
+        assert!(a(&["--"]).is_err());
     }
 }
