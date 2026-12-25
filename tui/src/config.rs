@@ -66,6 +66,9 @@ fn legacy_state_path(path: &Path) -> Option<PathBuf> {
 /// Maximum number of submitted composer commands kept in `state.json`.
 pub const MAX_COMMAND_HISTORY: usize = 200;
 
+/// Maximum UTF-8 byte length of a single command history entry.
+pub const MAX_COMMAND_HISTORY_ENTRY_BYTES: usize = 16 * 1024;
+
 #[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StateFile {
@@ -81,12 +84,29 @@ pub struct StateFile {
     pub command_history: Vec<String>,
 }
 
-/// Drops oldest entries from the front when history exceeds `MAX_COMMAND_HISTORY`.
+/// Drops oversized entries and trims oldest items past `MAX_COMMAND_HISTORY`.
 pub fn truncate_command_history(history: &mut Vec<String>) {
+    history.retain(|entry| entry.len() <= MAX_COMMAND_HISTORY_ENTRY_BYTES);
     if history.len() > MAX_COMMAND_HISTORY {
         let excess = history.len() - MAX_COMMAND_HISTORY;
         history.drain(..excess);
     }
+}
+
+/// Appends a trimmed non-empty entry within `MAX_COMMAND_HISTORY_ENTRY_BYTES`,
+/// skipping consecutive duplicates and enforcing `MAX_COMMAND_HISTORY`.
+/// Returns `true` when the history was modified.
+pub fn push_command_history(history: &mut Vec<String>, text: &str) -> bool {
+    let entry = text.trim();
+    if entry.is_empty() || entry.len() > MAX_COMMAND_HISTORY_ENTRY_BYTES {
+        return false;
+    }
+    if history.last().map(String::as_str) == Some(entry) {
+        return false;
+    }
+    history.push(entry.to_string());
+    truncate_command_history(history);
+    true
 }
 
 /// The whole state file; missing or unreadable files yield the defaults.
@@ -145,13 +165,14 @@ pub fn save_last_agent(path: &Path, agent: AgentType) -> Result<()> {
     save_state(path, &state)
 }
 
-/// Persists composer command history, keeping the rest of the state (best effort).
-pub fn save_command_history(path: &Path, history: &[String]) -> Result<()> {
+/// Appends a command to the on-disk history by merging with the latest `state.json`,
+/// preserving entries written by concurrent instances and returning the synced list.
+pub fn append_command_history(path: &Path, entry: &str) -> Result<Vec<String>> {
     let mut state = load_state(path);
-    let mut trimmed = history.to_vec();
-    truncate_command_history(&mut trimmed);
-    state.command_history = trimmed;
-    save_state(path, &state)
+    if push_command_history(&mut state.command_history, entry) {
+        save_state(path, &state)?;
+    }
+    Ok(state.command_history)
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -414,14 +435,30 @@ mod tests {
         assert_eq!(legacy.remote_url, "http://x");
         assert!(legacy.command_history.is_empty());
 
-        // Saving command history preserves other fields.
+        // Appending command history preserves other fields and returns synced list.
+        assert_eq!(
+            append_command_history(&path, "first").unwrap(),
+            vec!["first"]
+        );
+        assert_eq!(
+            append_command_history(&path, "  /help  ").unwrap(),
+            vec!["first", "/help"]
+        );
+        // Consecutive duplicate is skipped.
+        assert_eq!(
+            append_command_history(&path, "/help").unwrap(),
+            vec!["first", "/help"]
+        );
         let history = vec!["first".to_string(), "/help".to_string()];
-        save_command_history(&path, &history).unwrap();
         let loaded = load_state(&path);
         assert_eq!(loaded.last_agent, Some(AgentType::Claude));
         assert_eq!(loaded.remote_url, "http://x");
         assert_eq!(loaded.remote_token, "tok");
         assert_eq!(loaded.command_history, history);
+
+        // Oversized entry is skipped on append and dropped on load.
+        let huge = "x".repeat(MAX_COMMAND_HISTORY_ENTRY_BYTES + 1);
+        assert_eq!(append_command_history(&path, &huge).unwrap(), history);
 
         // Saving last agent preserves command history.
         save_last_agent(&path, AgentType::Opencode).unwrap();
@@ -429,19 +466,11 @@ mod tests {
         assert_eq!(loaded.last_agent, Some(AgentType::Opencode));
         assert_eq!(loaded.command_history, history);
 
-        // Oversized history is truncated from the front on both save and load.
-        let oversized: Vec<String> = (0..(MAX_COMMAND_HISTORY + 25))
+        // Oversized history is truncated from the front on load and on append.
+        let mut oversized: Vec<String> = (0..(MAX_COMMAND_HISTORY + 25))
             .map(|i| format!("cmd-{i}"))
             .collect();
-        save_command_history(&path, &oversized).unwrap();
-        let loaded = load_state(&path);
-        assert_eq!(loaded.command_history.len(), MAX_COMMAND_HISTORY);
-        assert_eq!(loaded.command_history[0], "cmd-25");
-        assert_eq!(
-            loaded.command_history.last().map(String::as_str),
-            Some("cmd-224")
-        );
-
+        oversized.push(huge);
         let raw_oversized = serde_json::to_string(&StateFile {
             command_history: oversized,
             ..Default::default()
@@ -451,6 +480,26 @@ mod tests {
         let loaded = load_state(&path);
         assert_eq!(loaded.command_history.len(), MAX_COMMAND_HISTORY);
         assert_eq!(loaded.command_history[0], "cmd-25");
+        assert_eq!(
+            loaded.command_history.last().map(String::as_str),
+            Some("cmd-224")
+        );
+
+        let appended = append_command_history(&path, "cmd-225").unwrap();
+        assert_eq!(appended.len(), MAX_COMMAND_HISTORY);
+        assert_eq!(appended[0], "cmd-26");
+        assert_eq!(appended.last().map(String::as_str), Some("cmd-225"));
+
+        // Concurrent instance write on disk is preserved on next append.
+        let mut external = load_state(&path);
+        external.command_history.push("from-other-instance".into());
+        save_state(&path, &external).unwrap();
+        let synced = append_command_history(&path, "from-this-instance").unwrap();
+        assert_eq!(synced.len(), MAX_COMMAND_HISTORY);
+        assert_eq!(
+            synced[synced.len() - 2..],
+            ["from-other-instance", "from-this-instance"]
+        );
 
         let _ = fs::remove_dir_all(&dir);
     }

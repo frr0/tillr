@@ -852,19 +852,21 @@ impl App {
     fn record_composer_history(&mut self, text: &str) {
         self.reset_composer_history_browse();
         let entry = text.trim();
-        if entry.is_empty() {
+        if entry.is_empty() || entry.len() > crate::config::MAX_COMMAND_HISTORY_ENTRY_BYTES {
             return;
         }
-        if self.composer_history.last().map(String::as_str) == Some(entry) {
-            return;
+        if let Some(ref path) = self.state_path {
+            match crate::config::append_command_history(path, entry) {
+                Ok(updated) => {
+                    self.composer_history = updated;
+                    return;
+                }
+                Err(err) => {
+                    self.status_banner = format!("Could not save command history: {err}");
+                }
+            }
         }
-        self.composer_history.push(entry.to_string());
-        crate::config::truncate_command_history(&mut self.composer_history);
-        if let Some(ref path) = self.state_path
-            && let Err(err) = crate::config::save_command_history(path, &self.composer_history)
-        {
-            self.status_banner = format!("Could not save command history: {err}");
-        }
+        crate::config::push_command_history(&mut self.composer_history, entry);
     }
 
     fn composer_on_first_line(&self) -> bool {
@@ -4918,6 +4920,7 @@ impl App {
                 self.composer_mode = ComposerMode::Insert;
                 if !self.composer.is_empty() && !self.composer.ends_with('\n') {
                     self.composer.push('\n');
+                    self.reset_composer_history_browse();
                 }
                 self.composer_cursor = self.composer.chars().count();
             }
@@ -12194,19 +12197,48 @@ mod tests {
             vec!["hello world", "/help", "hello world", "again"]
         );
 
-        // Cap eviction keeps newest MAX_COMMAND_HISTORY entries.
-        for i in 0..crate::config::MAX_COMMAND_HISTORY {
-            app.composer = format!("msg-{i}");
-            app.send_composer_message();
-        }
+        // Oversized entry (> MAX_COMMAND_HISTORY_ENTRY_BYTES) is skipped.
+        app.composer = "x".repeat(crate::config::MAX_COMMAND_HISTORY_ENTRY_BYTES + 1);
+        app.send_composer_message();
+        assert_eq!(
+            app.composer_history,
+            vec!["hello world", "/help", "hello world", "again"]
+        );
+
+        // Concurrent write from another instance on disk is preserved and synced.
+        crate::config::append_command_history(&path, "from-other-instance").unwrap();
+        app.composer = "from-this-instance".into();
+        app.send_composer_message();
+        assert_eq!(
+            app.composer_history,
+            vec![
+                "hello world",
+                "/help",
+                "hello world",
+                "again",
+                "from-other-instance",
+                "from-this-instance",
+            ]
+        );
+
+        // Cap eviction keeps newest MAX_COMMAND_HISTORY entries without 200 fsyncs.
+        let mut prefill = crate::config::load_state(&path);
+        prefill.command_history = (0..crate::config::MAX_COMMAND_HISTORY)
+            .map(|i| format!("msg-{i}"))
+            .collect();
+        crate::config::save_state(&path, &prefill).unwrap();
+        app.composer = "overflow-1".into();
+        app.send_composer_message();
+        app.composer = "overflow-2".into();
+        app.send_composer_message();
         assert_eq!(
             app.composer_history.len(),
             crate::config::MAX_COMMAND_HISTORY
         );
-        assert_eq!(app.composer_history[0], "msg-0");
+        assert_eq!(app.composer_history[0], "msg-2");
         assert_eq!(
             app.composer_history.last().map(String::as_str),
-            Some("msg-199")
+            Some("overflow-2")
         );
 
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
@@ -12288,6 +12320,21 @@ mod tests {
         assert_eq!(app.composer_history_index, None);
         assert_eq!(app.composer_history_draft, None);
         assert_eq!(app.composer_history, vec!["one", "two"]);
+
+        // Opening a new line with `o` from chat focus resets history browsing.
+        app.composer_mode = ComposerMode::Insert;
+        app.composer = "draft".into();
+        app.composer_cursor = 5;
+        app.handle_key(key(KeyCode::Up));
+        assert_eq!(app.composer, "two");
+        assert_eq!(app.composer_history_index, Some(1));
+        app.focus = Focus::Chat;
+        app.handle_key(key(KeyCode::Char('o')));
+        assert_eq!(app.composer, "two\n");
+        assert_eq!(app.composer_history_index, None);
+        assert_eq!(app.composer_history_draft, None);
+        app.handle_key(key(KeyCode::Down));
+        assert_eq!(app.composer, "two\n");
     }
 
     #[test]
