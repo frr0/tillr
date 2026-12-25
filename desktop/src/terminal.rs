@@ -64,10 +64,58 @@ fn nz(v: u16) -> NonZeroU16 {
     NonZeroU16::new(v.max(1)).unwrap_or(NonZeroU16::MIN)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DsrQuery {
+    /// `ESC [ 5 n` — Operating Status Report; reply `ESC [ 0 n`.
+    Status,
+    /// `ESC [ 6 n` — Cursor Position Report; reply `ESC [ row ; col R` (1-indexed).
+    CursorPosition,
+}
+
+#[derive(Default, Clone, Copy)]
+enum DsrState {
+    #[default]
+    Idle,
+    Esc,
+    Csi,
+    Csi5,
+    Csi6,
+}
+
+/// Scans PTY output for Device Status Report queries across chunk boundaries.
+#[derive(Default)]
+struct DsrScanner {
+    state: DsrState,
+}
+
+impl DsrScanner {
+    fn feed(&mut self, bytes: &[u8]) -> Vec<DsrQuery> {
+        let mut out = Vec::new();
+        for &b in bytes {
+            self.state = match (self.state, b) {
+                (_, 0x1b) => DsrState::Esc,
+                (DsrState::Esc, b'[') => DsrState::Csi,
+                (DsrState::Csi, b'5') => DsrState::Csi5,
+                (DsrState::Csi, b'6') => DsrState::Csi6,
+                (DsrState::Csi5, b'n') => {
+                    out.push(DsrQuery::Status);
+                    DsrState::Idle
+                }
+                (DsrState::Csi6, b'n') => {
+                    out.push(DsrQuery::CursorPosition);
+                    DsrState::Idle
+                }
+                _ => DsrState::Idle,
+            };
+        }
+        out
+    }
+}
+
 /// A running shell inside a PTY plus its emulated screen.
 struct PtyShell {
     parser: Arc<Mutex<vt100::Parser>>,
-    writer: Box<dyn Write + Send>,
+    writer: Arc<Mutex<Box<dyn Write + Send>>>,
     master: Box<dyn MasterPty + Send>,
     child: Box<dyn Child + Send + Sync>,
     exited: Arc<AtomicBool>,
@@ -97,9 +145,7 @@ impl PtyShell {
         let dir = if Path::new(cwd).is_dir() {
             cwd.to_string()
         } else {
-            dirs::home_dir()
-                .map(|p| p.to_string_lossy().to_string())
-                .unwrap_or_else(|| "/".to_string())
+            fallback_cwd()
         };
         cmd.cwd(&dir);
         cmd.env("TERM", "xterm-256color");
@@ -115,21 +161,54 @@ impl PtyShell {
         )));
         let exited = Arc::new(AtomicBool::new(false));
         let mut reader = pair.master.try_clone_reader()?;
-        let writer = pair.master.take_writer()?;
+        let writer = Arc::new(Mutex::new(pair.master.take_writer()?));
 
         {
             let parser = parser.clone();
+            let writer = writer.clone();
             let exited = exited.clone();
             std::thread::Builder::new()
                 .name("tillr-pty-reader".into())
                 .spawn(move || {
                     let mut buf = [0u8; 16 * 1024];
+                    let mut dsr = DsrScanner::default();
                     loop {
                         match reader.read(&mut buf) {
                             Ok(0) | Err(_) => break,
                             Ok(n) => {
-                                if let Ok(mut p) = parser.lock() {
-                                    p.process(&buf[..n]);
+                                let chunk = &buf[..n];
+                                let queries = dsr.feed(chunk);
+                                // Read cursor position under the parser lock, then drop it before
+                                // locking the writer to avoid nested locks.
+                                let cursor_pos = if let Ok(mut p) = parser.lock() {
+                                    p.process(chunk);
+                                    queries
+                                        .contains(&DsrQuery::CursorPosition)
+                                        .then(|| p.screen().cursor_position())
+                                } else {
+                                    None
+                                };
+                                if !queries.is_empty()
+                                    && let Ok(mut w) = writer.lock()
+                                {
+                                    for q in queries {
+                                        match q {
+                                            DsrQuery::Status => {
+                                                let _ = w.write_all(b"\x1b[0n");
+                                            }
+                                            DsrQuery::CursorPosition => {
+                                                if let Some((row, col)) = cursor_pos {
+                                                    let _ = write!(
+                                                        w,
+                                                        "\x1b[{};{}R",
+                                                        u32::from(row) + 1,
+                                                        u32::from(col) + 1
+                                                    );
+                                                }
+                                            }
+                                        }
+                                    }
+                                    let _ = w.flush();
                                 }
                                 ctx.request_repaint();
                             }
@@ -154,8 +233,10 @@ impl PtyShell {
         if bytes.is_empty() {
             return;
         }
-        let _ = self.writer.write_all(bytes);
-        let _ = self.writer.flush();
+        if let Ok(mut w) = self.writer.lock() {
+            let _ = w.write_all(bytes);
+            let _ = w.flush();
+        }
     }
 
     fn resize(&mut self, rows: u16, cols: u16) {
@@ -180,16 +261,36 @@ impl PtyShell {
 
     /// Working directory of the foreground process (falls back to the shell itself).
     fn current_dir(&self) -> Option<String> {
+        #[cfg(unix)]
         let pid = self
             .master
             .process_group_leader()
             .map(|p| p as u32)
             .or_else(|| self.child.process_id())?;
+        #[cfg(not(unix))]
+        let pid = self.child.process_id()?;
         process_cwd(pid)
     }
 }
 
-/// Current working directory of `pid`: `/proc` on Linux, `lsof` elsewhere (macOS).
+fn fallback_cwd() -> String {
+    dirs::home_dir()
+        .or_else(|| std::env::current_dir().ok())
+        .map(|p| p.to_string_lossy().to_string())
+        .unwrap_or_else(|| {
+            #[cfg(windows)]
+            {
+                "C:\\".to_string()
+            }
+            #[cfg(not(windows))]
+            {
+                "/".to_string()
+            }
+        })
+}
+
+/// Current working directory of `pid`: `/proc` on Linux, `lsof` on other Unixes (macOS),
+/// unavailable on Windows.
 fn process_cwd(pid: u32) -> Option<String> {
     #[cfg(target_os = "linux")]
     {
@@ -197,7 +298,12 @@ fn process_cwd(pid: u32) -> Option<String> {
             .ok()
             .map(|p| p.to_string_lossy().to_string())
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "windows")]
+    {
+        let _ = pid;
+        None
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
     {
         let out = std::process::Command::new("lsof")
             .args(["-a", "-d", "cwd", "-Fn", "-p"])
@@ -212,7 +318,7 @@ fn process_cwd(pid: u32) -> Option<String> {
 }
 
 /// Extracts the path from `lsof -Fn` output (the line prefixed with `n`).
-#[cfg_attr(target_os = "linux", allow(dead_code))]
+#[cfg_attr(any(target_os = "linux", target_os = "windows"), allow(dead_code))]
 fn parse_lsof_cwd(out: &str) -> Option<String> {
     out.lines()
         .find_map(|l| l.strip_prefix('n'))
@@ -1040,10 +1146,20 @@ mod tests {
     #[test]
     fn pty_shell_runs_command() {
         let ctx = egui::Context::default();
-        // Plain `sh`: the user's login shell rc may exec tmux or print banners.
-        let cmd = CommandBuilder::new("sh");
-        let mut sh = PtyShell::spawn_cmd(cmd, "/tmp", 10, 60, ctx).expect("spawn shell");
-        sh.write(b"echo tillr-pty-$((40+2))\r");
+        let cwd = std::env::temp_dir();
+        let cwd = cwd.to_string_lossy();
+        #[cfg(windows)]
+        let (cmd, input): (CommandBuilder, &[u8]) = {
+            // `^` escapes `4` so the echoed command line does not already contain `tillr-pty-42`.
+            (CommandBuilder::new("cmd.exe"), b"echo tillr-pty-^42\r")
+        };
+        #[cfg(not(windows))]
+        let (cmd, input): (CommandBuilder, &[u8]) = {
+            // Plain `sh`: the user's login shell rc may exec tmux or print banners.
+            (CommandBuilder::new("sh"), b"echo tillr-pty-$((40+2))\r")
+        };
+        let mut sh = PtyShell::spawn_cmd(cmd, &cwd, 10, 60, ctx).expect("spawn shell");
+        sh.write(input);
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
             let found = sh
@@ -1054,9 +1170,35 @@ mod tests {
             if found {
                 break;
             }
-            assert!(Instant::now() < deadline, "shell output not seen");
+            if Instant::now() >= deadline {
+                let screen = sh
+                    .parser
+                    .lock()
+                    .map(|p| p.screen().contents())
+                    .unwrap_or_default();
+                let exited = sh.has_exited();
+                panic!("shell output not seen (exited={exited}); screen:\n{screen}");
+            }
             std::thread::sleep(Duration::from_millis(50));
         }
+    }
+
+    #[test]
+    fn dsr_scanner_handles_split_and_multiple_queries() {
+        let mut s = DsrScanner::default();
+        assert_eq!(s.feed(b"hello\x1b["), Vec::<DsrQuery>::new());
+        assert_eq!(s.feed(b"6"), Vec::<DsrQuery>::new());
+        assert_eq!(s.feed(b"n!"), vec![DsrQuery::CursorPosition]);
+        assert_eq!(s.feed(b"\x1b[6m\x1b[5"), Vec::<DsrQuery>::new());
+        assert_eq!(s.feed(b"n"), vec![DsrQuery::Status]);
+        assert_eq!(
+            s.feed(b"a\x1b\x1b[6nb\x1b[5nc\x1b[6n"),
+            vec![
+                DsrQuery::CursorPosition,
+                DsrQuery::Status,
+                DsrQuery::CursorPosition
+            ]
+        );
     }
 }
 

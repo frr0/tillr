@@ -162,10 +162,9 @@ jobs:
           cargo test --locked
 
   # Not part of PR CI and not a required check: Windows runs only after merge to main
-  # (and on demand), like macOS. Node workspaces only for now; Rust/SEA come with the
-  # installer work.
+  # (and on demand), like macOS.
   windows:
-    name: Windows (build + daemon test)
+    name: Windows (daemon test + SEA, Rust clippy/test)
     if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
     runs-on: windows-latest
     timeout-minutes: 30
@@ -177,7 +176,31 @@ jobs:
         with:
           node-version: lts/*
           cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            desktop
+            tui
       - run: npm ci
       - run: npm run build
       - run: npm test -w @tillr/shared
       - run: npm test -w @tillr/daemon
+      - name: Build single-file daemon binary (Node SEA)
+        run: npm run build:daemon-bin
+      - name: Smoke-test daemon SEA binary
+        run: npm test -w @tillr/daemon -- seaBinary
+      - name: desktop (clippy)
+        working-directory: desktop
+        run: cargo clippy --all-targets --locked -- -D warnings
+      - name: desktop (test)
+        working-directory: desktop
+        run: cargo test --locked
+      - name: tui (clippy)
+        working-directory: tui
+        run: cargo clippy --all-targets --locked -- -D warnings
+      - name: tui (test)
+        working-directory: tui
+        run: cargo test --locked

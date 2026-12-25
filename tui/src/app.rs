@@ -6090,12 +6090,35 @@ pub fn fire_desktop_notification(item: &NotificationItem) {
     let _ = crate::sys_notify::send(&title, &item.preview, urgency, Some(&item.id.to_string()));
 }
 
+fn is_path_sep(c: char) -> bool {
+    c == '/' || c == '\\'
+}
+
+fn is_windows_drive_root(p: &str) -> bool {
+    let b = p.as_bytes();
+    b.len() == 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && (b[2] == b'/' || b[2] == b'\\')
+}
+
 fn normalize_path(p: &str) -> String {
     let trimmed = p.trim();
-    if trimmed == "/" {
-        return "/".to_string();
+    if trimmed == "/" || trimmed == "\\" || is_windows_drive_root(trimmed) {
+        return trimmed.to_string();
     }
-    trimmed.trim_end_matches('/').to_string()
+    let stripped = trimmed.trim_end_matches(is_path_sep);
+    // Preserve drive root separator (e.g. `C:\` instead of `C:`).
+    if stripped.len() == 2
+        && stripped.as_bytes()[0].is_ascii_alphabetic()
+        && stripped.as_bytes()[1] == b':'
+        && let Some(sep) = trimmed.chars().nth(2).filter(|&c| is_path_sep(c))
+    {
+        return format!("{stripped}{sep}");
+    }
+    if stripped.is_empty()
+        && let Some(sep) = trimmed.chars().next().filter(|&c| is_path_sep(c))
+    {
+        return sep.to_string();
+    }
+    stripped.to_string()
 }
 
 pub fn is_same_or_subpath(child: &str, parent: &str) -> bool {
@@ -6107,10 +6130,21 @@ pub fn is_same_or_subpath(child: &str, parent: &str) -> bool {
     if c == p {
         return true;
     }
-    if p == "/" {
-        return c.starts_with('/');
+    if p == "/" || p == "\\" {
+        return c.starts_with(is_path_sep);
     }
-    c.starts_with(&format!("{p}/"))
+    if is_windows_drive_root(&p) {
+        return c.len() > p.len()
+            && matches!(
+                (c.as_bytes().get(..2), p.as_bytes().get(..2)),
+                (Some(cb), Some(pb)) if cb.eq_ignore_ascii_case(pb)
+            )
+            && c.as_bytes()
+                .get(2)
+                .is_some_and(|b| *b == b'/' || *b == b'\\');
+    }
+    c.strip_prefix(&p)
+        .is_some_and(|r| r.starts_with(is_path_sep))
 }
 
 /// Char range `[start, end)` of the logical line containing `cursor`.

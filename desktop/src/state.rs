@@ -5449,12 +5449,39 @@ pub fn fire_desktop_notification(item: &NotificationItem) {
     let _ = crate::sys_notify::send(&title, &item.preview, urgency, Some(&item.id.to_string()));
 }
 
+fn is_path_sep(c: char) -> bool {
+    c == '/' || c == '\\'
+}
+
+fn is_windows_drive_path(p: &str) -> bool {
+    let b = p.as_bytes();
+    b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && (b[2] == b'/' || b[2] == b'\\')
+}
+
+fn is_windows_drive_root(p: &str) -> bool {
+    p.len() == 3 && is_windows_drive_path(p)
+}
+
 fn normalize_path(p: &str) -> String {
     let trimmed = p.trim();
-    if trimmed == "/" {
-        return "/".to_string();
+    if trimmed == "/" || trimmed == "\\" || is_windows_drive_root(trimmed) {
+        return trimmed.to_string();
     }
-    trimmed.trim_end_matches('/').to_string()
+    let stripped = trimmed.trim_end_matches(is_path_sep);
+    // Preserve drive root separator (e.g. `C:\` instead of `C:`).
+    if stripped.len() == 2
+        && stripped.as_bytes()[0].is_ascii_alphabetic()
+        && stripped.as_bytes()[1] == b':'
+        && let Some(sep) = trimmed.chars().nth(2).filter(|&c| is_path_sep(c))
+    {
+        return format!("{stripped}{sep}");
+    }
+    if stripped.is_empty()
+        && let Some(sep) = trimmed.chars().next().filter(|&c| is_path_sep(c))
+    {
+        return sep.to_string();
+    }
+    stripped.to_string()
 }
 
 /// Like `is_same_or_subpath` for already normalized paths.
@@ -5462,27 +5489,28 @@ fn path_within(c: &str, p: &str) -> bool {
     if p.is_empty() || c.is_empty() {
         return false;
     }
-    c == p
-        || if p == "/" {
-            c.starts_with('/')
-        } else {
-            c.strip_prefix(p).is_some_and(|r| r.starts_with('/'))
-        }
-}
-
-pub fn is_same_or_subpath(child: &str, parent: &str) -> bool {
-    let c = normalize_path(child);
-    let p = normalize_path(parent);
-    if p.is_empty() || c.is_empty() {
-        return false;
-    }
     if c == p {
         return true;
     }
-    if p == "/" {
-        return c.starts_with('/');
+    if p == "/" || p == "\\" {
+        return c.starts_with(is_path_sep);
     }
-    c.starts_with(&format!("{p}/"))
+    if is_windows_drive_root(p) {
+        return c.len() > p.len()
+            && matches!(
+                (c.as_bytes().get(..2), p.as_bytes().get(..2)),
+                (Some(cb), Some(pb)) if cb.eq_ignore_ascii_case(pb)
+            )
+            && c.as_bytes()
+                .get(2)
+                .is_some_and(|b| *b == b'/' || *b == b'\\');
+    }
+    c.strip_prefix(p)
+        .is_some_and(|r| r.starts_with(is_path_sep))
+}
+
+pub fn is_same_or_subpath(child: &str, parent: &str) -> bool {
+    path_within(&normalize_path(child), &normalize_path(parent))
 }
 
 fn normalize_user_text_for_dedup(text: &str) -> String {
@@ -5995,7 +6023,7 @@ pub fn resolve_markdown_file_link(url: &str, base_cwd: Option<&str>) -> Option<S
     if let Some(rest) = strip_file_scheme_ci(without_fragment) {
         return has_markdown_extension(rest).then(|| trimmed.to_string());
     }
-    if without_fragment.starts_with('/') {
+    if without_fragment.starts_with('/') || is_windows_drive_path(without_fragment) {
         let decoded = percent_decode_utf8(without_fragment);
         if !has_markdown_extension(&decoded) {
             return None;
@@ -6016,17 +6044,49 @@ pub fn resolve_markdown_file_link(url: &str, base_cwd: Option<&str>) -> Option<S
     if cwd.is_empty() {
         return None;
     }
-    let joined = std::path::Path::new(cwd).join(decoded);
-    Some(joined.to_string_lossy().into_owned())
+    let joined = if cwd.starts_with('/') {
+        let base = cwd.trim_end_matches('/');
+        let rel = decoded.trim_start_matches('/');
+        if base.is_empty() {
+            format!("/{rel}")
+        } else {
+            format!("{base}/{rel}")
+        }
+    } else if cwd.contains('\\') {
+        let base = cwd.trim_end_matches(['\\', '/']);
+        let rel = decoded.trim_start_matches(['\\', '/']).replace('/', "\\");
+        format!("{base}\\{rel}")
+    } else {
+        std::path::Path::new(cwd)
+            .join(decoded)
+            .to_string_lossy()
+            .into_owned()
+    };
+    Some(joined)
 }
 
 fn open_external_uri(uri: &str) -> std::io::Result<()> {
     #[cfg(target_os = "macos")]
-    let cmd = "open";
-    #[cfg(not(target_os = "macos"))]
-    let cmd = "xdg-open";
-    let mut child = std::process::Command::new(cmd)
-        .arg(uri)
+    let mut command = {
+        let mut c = std::process::Command::new("open");
+        c.arg(uri);
+        c
+    };
+    #[cfg(target_os = "windows")]
+    let mut command = {
+        let mut c = std::process::Command::new("rundll32.exe");
+        // Percent-encode spaces so rundll32 does not split on them.
+        let encoded = uri.replace(' ', "%20");
+        c.args(["url.dll,FileProtocolHandler", &encoded]);
+        c
+    };
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    let mut command = {
+        let mut c = std::process::Command::new("xdg-open");
+        c.arg(uri);
+        c
+    };
+    let mut child = command
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
@@ -9649,6 +9709,26 @@ mod tests {
     }
 
     #[test]
+    fn is_same_or_subpath_handles_windows_paths() {
+        assert!(is_same_or_subpath(
+            r"C:\Users\runneradmin\some-folder",
+            r"C:\Users\runneradmin"
+        ));
+        assert!(is_same_or_subpath(
+            r"C:\Users\runneradmin\sub",
+            r"C:\Users\runneradmin\"
+        ));
+        assert!(is_same_or_subpath(r"C:\Users\me", r"C:\"));
+        assert!(is_same_or_subpath(r"C:\Users\me", r"c:\"));
+        assert!(!is_same_or_subpath(r"C:\Users\me2", r"C:\Users\me"));
+        assert!(!is_same_or_subpath(r"D:\Users\me", r"C:\"));
+        assert!(is_same_or_subpath("/a/b", "/a/"));
+        assert!(is_same_or_subpath("///", "/"));
+        assert!(!is_same_or_subpath("Ü/foo", r"C:\"));
+        assert!(!is_same_or_subpath("/é", r"C:\"));
+    }
+
+    #[test]
     fn resolve_markdown_file_link_enforces_allowlist_and_resolves_relative_paths() {
         assert_eq!(
             resolve_markdown_file_link("file:///home/user/plan.md", None),
@@ -9670,6 +9750,14 @@ mod tests {
         assert_eq!(
             resolve_markdown_file_link("docs/plan.md#overview", Some("/repo/project")),
             Some("/repo/project/docs/plan.md".to_string())
+        );
+        assert_eq!(
+            resolve_markdown_file_link("docs/plan.md", Some(r"C:\repo\project")),
+            Some(r"C:\repo\project\docs\plan.md".to_string())
+        );
+        assert_eq!(
+            resolve_markdown_file_link(r"C:\repo\plan.md#L10", None),
+            Some(r"C:\repo\plan.md#L10".to_string())
         );
         assert_eq!(
             resolve_markdown_file_link("docs/my%20plan.md", Some("/repo/project")),
