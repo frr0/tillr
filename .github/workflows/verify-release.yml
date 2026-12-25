@@ -87,8 +87,8 @@ jobs:
           ok=""
           for i in $(seq 1 40); do
             if [ -f "$cfg" ]; then
-              token="$(node -e 'console.log(JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).authToken)' "$cfg")"
-              if curl -fsS -H "Authorization: Bearer $token" http://127.0.0.1:17890/api/health | tee "$RUNNER_TEMP/health.json" | grep -q '"ok":true'; then ok=1; break; fi
+              token="$(node -e 'console.log(JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).authToken)' "$cfg" 2>/dev/null || true)"
+              if [ -n "$token" ] && curl -fsS -H "Authorization: Bearer $token" http://127.0.0.1:17890/api/health | tee "$RUNNER_TEMP/health.json" | grep -q '"ok":true'; then ok=1; break; fi
             fi
             sleep 1
           done
