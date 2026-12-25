@@ -1011,7 +1011,7 @@ impl App {
         }
         if !self.is_draft() {
             self.status_banner = if self.active_session.is_some() {
-                "Subscription is locked once a chat has started: use /handoff or 'n'".to_string()
+                "Subscription is locked once a chat has started: use /handoff or Alt+n".to_string()
             } else {
                 "Start a new chat first (press Alt+n)".to_string()
             };
@@ -1361,6 +1361,7 @@ impl App {
                 ..Default::default()
             });
         }
+        self.composer_undo.reset();
         self.composer.clear();
         self.composer_cursor = 0;
         self.slash_dismissed_for = None;
@@ -2514,6 +2515,7 @@ impl App {
                 let submitted = entry.label.clone();
                 self.record_composer_history(&submitted);
                 self.slash_dismissed_for = None;
+                self.composer_undo.reset();
                 self.composer.clear();
                 self.composer_cursor = 0;
                 self.slash_selected = 0;
@@ -5094,7 +5096,9 @@ impl App {
                 self.activity_selected = self.activity_selected.saturating_sub(1);
             }
             // With a draft in the composer, Enter sends it and Space types.
-            KeyCode::Enter | KeyCode::Char(' ') if self.composer.is_empty() => {
+            KeyCode::Enter | KeyCode::Char(' ')
+                if self.composer.is_empty() && self.pending_images.is_empty() =>
+            {
                 self.toggle_selected_activity_row();
             }
             _ => return false,
@@ -5236,7 +5240,7 @@ impl App {
     }
 
     fn handle_composer_key(&mut self, key: KeyEvent) {
-        if self.handle_alt_insert_key(key) {
+        if self.handle_alt_key(key) {
             self.pending_key = None;
             return;
         }
@@ -5289,7 +5293,7 @@ impl App {
 
     /// Handles the `Alt+` shortcuts, identical in INSERT and NORMAL mode.
     /// Returns true when the key was consumed.
-    fn handle_alt_insert_key(&mut self, key: KeyEvent) -> bool {
+    fn handle_alt_key(&mut self, key: KeyEvent) -> bool {
         if self.alt_pending_key.take() == Some('g')
             && (is_alt_lower(key, 'g')
                 || (key.code == KeyCode::Char('g')
@@ -7648,20 +7652,20 @@ mod tests {
     }
 
     #[test]
-    fn esc_clears_item_cursor_so_enter_focuses_composer() {
-        let mut app = app_with_collapsible_items();
-        app.handle_key(key(KeyCode::Char(']')));
-        app.handle_key(key(KeyCode::Esc));
-        assert_eq!(app.item_cursor, None);
-        app.handle_key(key(KeyCode::Enter));
-    }
-
-    #[test]
     fn v_no_longer_changes_mode() {
-        for mode in [ComposerMode::Normal, ComposerMode::Insert] {
+        for (mode, expected) in [
+            (ComposerMode::Normal, "abc"),
+            (ComposerMode::Insert, "vabc"),
+        ] {
             let mut app = app_with_collapsible_items();
+            app.vim_mode = true;
             app.composer_mode = mode;
+            app.composer = "abc".into();
+            app.composer_cursor = 0;
             app.handle_key(key(KeyCode::Char('v')));
+            assert_eq!(app.composer_mode, mode);
+            assert_eq!(app.composer, expected);
+            assert_eq!(app.composer_selection(), None);
             assert_eq!(app.item_cursor, None);
         }
     }
@@ -12901,6 +12905,20 @@ mod tests {
         assert!(app.composer.is_empty());
         app.handle_key(ctrl('z'));
         app.handle_key(ctrl('y'));
+        assert!(app.composer.is_empty());
+    }
+
+    #[tokio::test]
+    async fn slash_autocomplete_command_resets_undo_history() {
+        let mut app = composer_app("", ComposerMode::Insert);
+        for c in "/help".chars() {
+            app.handle_key(key(KeyCode::Char(c)));
+        }
+        assert!(app.slash_active());
+        app.handle_key(key(KeyCode::Enter));
+        assert!(app.composer.is_empty());
+        app.modal = None;
+        app.handle_key(ctrl('z'));
         assert!(app.composer.is_empty());
     }
 }

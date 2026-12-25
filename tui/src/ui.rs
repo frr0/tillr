@@ -1210,7 +1210,7 @@ fn status_right(info: &StatusInfo, show: StatusShow) -> Vec<Span<'static>> {
         ));
     }
     if show.keys {
-        spans.push(Span::styled("   ? keys", dim));
+        spans.push(Span::styled("   Alt+? keys", dim));
     }
     spans.push(Span::raw(" "));
     spans
@@ -2165,7 +2165,7 @@ fn activity_status_text(a: &SubagentInfo) -> String {
 /// Renders the unified Activity panel above the composer.
 /// - Empty `agents`: returns no lines.
 /// - Collapsed (`!open`): 1 summary line with 1 spinner if any running (else ✓/✗),
-///   grouped counts, active name/elapsed, and `[p]`.
+///   grouped counts, active name/elapsed, and `[Alt+p]`.
 /// - Expanded (`open`): STATIC header (zero spinner), rows with spinner only on `Running`
 ///   entries, expanded row details for ids in `expanded_ids`, bounded to `max_height`.
 #[allow(clippy::too_many_arguments)]
@@ -2201,7 +2201,7 @@ fn activity_panel_lines(
         } else {
             ("✓", theme::EMERALD)
         };
-        let hint = "  [p]";
+        let hint = "  [Alt+p]";
         let hint_w = hint.chars().count();
         let show_hint = width > hint_w + 8;
         let avail_total = if show_hint { width - hint_w } else { width };
@@ -3370,7 +3370,7 @@ mod tests {
         assert_eq!(lines.len(), 1);
         let text = render_line(lines[0].clone(), 80);
         assert!(text.contains("✓ 1 subagent · 9s"), "{text:?}");
-        assert!(text.contains("[p]"), "{text:?}");
+        assert!(text.contains("[Alt+p]"), "{text:?}");
         assert!(!SPINNER_FRAMES.iter().any(|f| text.contains(f)));
     }
 
@@ -3396,7 +3396,7 @@ mod tests {
             "{text:?}"
         );
         assert!(text.contains("Explore 12s"), "{text:?}");
-        assert!(text.contains("[p]"), "{text:?}");
+        assert!(text.contains("[Alt+p]"), "{text:?}");
         let spinner_count: usize = SPINNER_FRAMES.iter().map(|f| text.matches(f).count()).sum();
         assert_eq!(spinner_count, 1, "{text:?}");
     }
@@ -3563,7 +3563,7 @@ mod tests {
             "{r:?}"
         );
         assert!(r.contains("claude · Opus 5.5 · high · auto"), "{r:?}");
-        assert!(r.trim_end().ends_with("? keys"), "{r:?}");
+        assert!(r.trim_end().ends_with("Alt+? keys"), "{r:?}");
         assert!(!r.contains("CPU") && !r.contains('€') && !r.contains('●'));
     }
 
@@ -3735,7 +3735,7 @@ mod tests {
         assert_eq!(r.chars().count(), 160);
         assert!(r.contains("Copied last reply"), "{r:?}");
         assert!(!r.contains("⠹") && r.contains("✉ 3"), "{r:?}");
-        assert!(r.trim_end().ends_with("auto   ? keys"), "{r:?}");
+        assert!(r.trim_end().ends_with("auto   Alt+? keys"), "{r:?}");
     }
 
     #[test]
@@ -4436,7 +4436,10 @@ mod tests {
         let buf = term.backend().buffer().clone();
         assert!(!row(&buf, 0).contains("tillr  "), "{:?}", row(&buf, 0));
         let last = row(&buf, 19);
-        assert!(last.contains("idle") && last.contains("? keys"), "{last:?}");
+        assert!(
+            last.contains("idle") && last.contains("Alt+? keys"),
+            "{last:?}"
+        );
         // Composer: rule above and below, no prompt glyph.
         assert_eq!(app.layout.composer.height, 3);
         assert_eq!(app.layout.composer.y + 3, 19);
