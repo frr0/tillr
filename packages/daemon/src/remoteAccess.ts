@@ -80,8 +80,10 @@ export interface RemoteAccessDeps {
   apkPath?: string;
   apkAvailable?: () => boolean;
   makeQr?: (uri: string) => Promise<{ png: string; text: string }>;
-  /** Terminates this process shortly after the HTTP response (default: SIGTERM to self). */
+  /** Terminates this process shortly after the HTTP response (default: `onExit`, else `process.exit(0)` on Windows or SIGTERM on POSIX). */
   scheduleExit?: () => void;
+  /** Graceful shutdown hook used by the default `scheduleExit` (avoids abrupt SIGTERM termination on Windows). */
+  onExit?: () => void;
   /** Seconds before the detached restart job fires. Must exceed the exit delay. */
   detachedDelaySec?: number;
 }
@@ -128,7 +130,14 @@ export function createRemoteAccessController(deps: RemoteAccessDeps): RemoteAcce
   const apkPath = deps.apkPath ?? DEFAULT_APK;
   const apkAvailable = deps.apkAvailable ?? (() => fs.existsSync(apkPath));
   const makeQr = deps.makeQr ?? defaultQr;
-  const scheduleExit = deps.scheduleExit ?? (() => void setTimeout(() => process.kill(process.pid, 'SIGTERM'), 1000));
+  const scheduleExit =
+    deps.scheduleExit ??
+    (() =>
+      void setTimeout(() => {
+        if (deps.onExit) deps.onExit();
+        else if (platform === 'win32') process.exit(0);
+        else process.kill(process.pid, 'SIGTERM');
+      }, 1000));
   const delay = deps.detachedDelaySec ?? 4;
   const supported = platform === 'linux' || platform === 'darwin' || platform === 'win32';
 

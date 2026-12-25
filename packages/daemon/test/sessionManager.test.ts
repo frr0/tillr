@@ -115,7 +115,7 @@ describe('SessionManager', () => {
     let releaseFirst!: () => void;
     let markFirstStarted!: () => void;
     let markFirstFinished!: () => void;
-    let pendingSnapshot: Promise<unknown> | undefined;
+    let pendingSnapshot: ReturnType<CheckpointStore['snapshot']> | undefined;
     const firstStarted = new Promise<void>((resolve) => { markFirstStarted = resolve; });
     const gate = new Promise<void>((resolve) => { releaseFirst = resolve; });
     const firstFinished = new Promise<void>((resolve) => { markFirstFinished = resolve; });
@@ -129,7 +129,7 @@ describe('SessionManager', () => {
           pendingSnapshot = super.snapshot(cwd, key, seq, label, refSuffix);
           const result = await pendingSnapshot;
           markFirstFinished();
-          return result as Awaited<ReturnType<CheckpointStore['snapshot']>>;
+          return result;
         }
         return super.snapshot(cwd, key, seq, label, refSuffix);
       }

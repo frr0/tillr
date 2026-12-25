@@ -118,8 +118,9 @@ export async function serve(options: ServeOptions): Promise<void> {
   const systemMonitor = new SystemMonitor();
   systemMonitor.start();
 
+  let shutdown: () => Promise<void> = async () => {};
   const localOnly = options.localOnly || config.remoteAccess === false;
-  const server = buildServer({ config, configPath, sessionManager, systemMonitor, modelService, harnessLog, tillrMcp, quotaService, delegationManager, handoffManager, localOnly });
+  const server = buildServer({ config, configPath, sessionManager, systemMonitor, modelService, harnessLog, tillrMcp, quotaService, delegationManager, handoffManager, localOnly, onExit: () => void shutdown() });
   const bind = selectBindHosts(config.host, localOnly);
   await server.listen({ host: bind.primary, port: config.port });
   const extra = bind.extra ? listenExtraWithRetry(server.server, bind.extra, config.port) : undefined;
@@ -138,7 +139,10 @@ export async function serve(options: ServeOptions): Promise<void> {
     console.log(`Config loaded: ${configPath} (pass --show-pairing to print Pairing URI)`);
   }
 
-  const shutdown = async () => {
+  let shuttingDown = false;
+  shutdown = async () => {
+    if (shuttingDown) return;
+    shuttingDown = true;
     delegationManager?.cancelAll();
     await server.close();
     await extra?.close();

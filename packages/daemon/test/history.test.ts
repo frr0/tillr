@@ -344,15 +344,26 @@ describe('conversation history readers', () => {
     expect(list.find((c) => c.id === 'agy-conv-1')?.cwd).toBe(`${root}/shellgui`);
   });
 
-  it('matches JSON-escaped Windows backslashes when inferring the General folder', async () => {
+  it('matches JSON-escaped Windows backslashes when inferring project and General folders', async () => {
+    const winRoot = 'C:\\Users\\demo\\projects';
     const winGeneral = 'C:\\Users\\demo\\AppData\\Local\\tillr\\General';
-    const logs = path.join(brainDir, 'agy-general-win', '.system_generated', 'logs');
-    await fs.mkdir(logs, { recursive: true });
+    const generalLogs = path.join(brainDir, 'agy-general-win', '.system_generated', 'logs');
+    await fs.mkdir(generalLogs, { recursive: true });
     await fs.writeFile(
-      path.join(logs, 'transcript.jsonl'),
+      path.join(generalLogs, 'transcript.jsonl'),
       JSON.stringify({ type: 'USER_INPUT', content: `List the files in ${winGeneral}` }) + '\n',
     );
-    const list = await listAgyConversations(brainDir, new Set(), '/home/user/projects', winGeneral);
+    const projLogs = path.join(brainDir, 'agy-proj-win', '.system_generated', 'logs');
+    await fs.mkdir(projLogs, { recursive: true });
+    await fs.writeFile(
+      path.join(projLogs, 'transcript.jsonl'),
+      [
+        JSON.stringify({ type: 'USER_INPUT', content: `Check ${winRoot}\\my-app\\src\\index.ts and ${winRoot}\\my-app\\README.md` }),
+        JSON.stringify({ type: 'USER_INPUT', content: `Also mention ${winGeneral}` }),
+      ].join('\n') + '\n',
+    );
+    const list = await listAgyConversations(brainDir, new Set(), winRoot, winGeneral);
     expect(list.find((c) => c.id === 'agy-general-win')?.cwd).toBe(winGeneral);
+    expect(list.find((c) => c.id === 'agy-proj-win')?.cwd).toBe('C:\\Users\\demo\\projects\\my-app');
   });
 });

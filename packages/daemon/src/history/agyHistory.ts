@@ -53,13 +53,21 @@ function inferCwdFromRawTranscript(
   generalDir?: string,
 ): string {
   if (!projectsRoot) return '';
-  const root = projectsRoot.replace(/\/+$/, '');
-  const escaped = root.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const regex = new RegExp(`${escaped}/([a-zA-Z0-9._-]+)`, 'g');
+  const isWinRoot = /^[A-Za-z]:[\\/]|^\\\\/.test(projectsRoot);
+  const p = isWinRoot ? path.win32 : path.posix;
+  const root = projectsRoot.replace(/[\\/]+$/, '');
+  const rootVariants = new Set([root]);
+  const rootJson = JSON.stringify(root).slice(1, -1);
+  if (rootJson !== root) rootVariants.add(rootJson);
+  const sepPattern = isWinRoot ? '(?:\\\\\\\\|\\\\|/)' : '/';
   const counts = new Map<string, number>();
-  for (const m of raw.matchAll(regex)) {
-    const project = m[1];
-    counts.set(project, (counts.get(project) ?? 0) + 1);
+  for (const variant of rootVariants) {
+    const escaped = variant.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const regex = new RegExp(`${escaped}${sepPattern}([a-zA-Z0-9._-]+)`, 'g');
+    for (const m of raw.matchAll(regex)) {
+      const project = m[1];
+      counts.set(project, (counts.get(project) ?? 0) + 1);
+    }
   }
   // Most-mentioned folder wins; the General folder competes like any project.
   let best = '';
@@ -78,7 +86,7 @@ function inferCwdFromRawTranscript(
     );
     if (generalCount > bestCount) return generalDir;
   }
-  return best ? `${root}/${best}` : '';
+  return best ? p.join(root, best) : '';
 }
 
 interface AgySummaryCacheEntry {

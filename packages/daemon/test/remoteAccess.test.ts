@@ -410,6 +410,31 @@ describe('remote access on Windows (Task Scheduler)', () => {
     await svc.ctl.disable();
     expect(svc.exit).not.toHaveBeenCalled();
   });
+
+  it('uses graceful onExit instead of process.kill(pid, SIGTERM) on win32', async () => {
+    vi.useFakeTimers();
+    const killSpy = vi.spyOn(process, 'kill').mockImplementation(() => true);
+    const exitSpy = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
+    try {
+      const onExit = vi.fn();
+      const withHook = win({ xml: null, scheduleExit: undefined, onExit });
+      await withHook.ctl.enable();
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(onExit).toHaveBeenCalledOnce();
+      expect(killSpy).not.toHaveBeenCalled();
+      expect(exitSpy).not.toHaveBeenCalled();
+
+      const withoutHook = win({ xml: null, scheduleExit: undefined, onExit: undefined });
+      await withoutHook.ctl.enable();
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(exitSpy).toHaveBeenCalledWith(0);
+      expect(killSpy).not.toHaveBeenCalled();
+    } finally {
+      killSpy.mockRestore();
+      exitSpy.mockRestore();
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe('tailscale CLI resolution', () => {
@@ -426,7 +451,11 @@ describe('tailscale CLI resolution', () => {
     expect(resolveTailscaleBin('win32', { PATH: 'C:\\bin;D:\\ts' }, only('D:\\ts\\tailscale.exe'))).toBe('tailscale');
     expect(resolveTailscaleBin('win32', { Path: 'C:\\bin' }, only('C:\\bin\\tailscale'))).toBe('tailscale');
     expect(
-      resolveTailscaleBin('win32', { PATH: 'C:\\bin' }, only('C:\\Program Files\\Tailscale\\tailscale.exe')),
+      resolveTailscaleBin(
+        'win32',
+        { PATH: 'C:\\bin', ProgramFiles: undefined },
+        only('C:\\Program Files\\Tailscale\\tailscale.exe'),
+      ),
     ).toBe('C:\\Program Files\\Tailscale\\tailscale.exe');
     expect(
       resolveTailscaleBin(

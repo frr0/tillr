@@ -85,6 +85,7 @@ export function resolveTailscaleBin(
   exists: (p: string) => boolean = isFile,
 ): string {
   const p = pathFor(platform);
+  // Windows process.env is case-insensitive, while plain test env objects may use PATH or Path.
   const pathVal = platform === 'win32' ? (env.PATH ?? env.Path ?? '') : (env.PATH ?? '');
   const names = platform === 'win32' ? ['tailscale.exe', 'tailscale'] : ['tailscale'];
   const onPath = pathVal
