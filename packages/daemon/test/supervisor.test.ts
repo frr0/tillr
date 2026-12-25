@@ -45,14 +45,16 @@ async function setup(runCheck: CheckRunner, maxRetries = 3, agent: SessionEventC
 }
 
 async function until(cond: () => boolean, timeoutMs = 5000) {
-  const start = Date.now();
+  const start = performance.now();
   while (!cond()) {
-    if (Date.now() - start > timeoutMs) throw new Error('until: condition not met in time');
-    await new Promise((resolve) => setTimeout(resolve, 5));
+    if (performance.now() - start > timeoutMs) throw new Error('until: condition not met in time');
+    await new Promise<void>((resolve) => setImmediate(resolve));
   }
 }
 
-async function flush() { await new Promise((resolve) => setTimeout(resolve, 40)); }
+async function flush() {
+  for (let i = 0; i < 10; i++) await new Promise<void>((resolve) => setImmediate(resolve));
+}
 
 afterEach(() => vi.useRealTimers());
 
@@ -62,12 +64,12 @@ describe('Supervisor', () => {
     const f = await setup(run);
     try {
       f.manager.emit({ type: 'turn_complete' });
-      await flush();
+      await until(() => f.manager.events.some((e) => e.type === 'verification' && e.phase === 'passed'));
       expect(f.manager.events).toContainEqual(expect.objectContaining({ type: 'verification', phase: 'passed' }));
       f.manager.events.length = 0;
       f.manager.changes = [];
       f.manager.emit({ type: 'turn_complete' });
-      await flush();
+      await until(() => f.manager.events.some((e) => e.type === 'verification' && e.phase === 'skipped'));
       expect(f.manager.events).toContainEqual(expect.objectContaining({ type: 'verification', phase: 'skipped' }));
     } finally { f.supervisor.dispose(); await fs.rm(f.root, { recursive: true, force: true }); }
   });
@@ -79,14 +81,14 @@ describe('Supervisor', () => {
       : { exitCode: 0, durationMs: 1, outputTail: '' });
     try {
       f.manager.emit({ type: 'turn_complete' });
-      await flush();
+      await until(() => f.manager.followups.length === 1);
       expect(f.manager.followups).toEqual([{
         source: 'supervisor',
         text: 'Verification failed (attempt 1/3):\n$ npm test (exit 1)\ntest failed\nFix the errors and keep the change minimal.',
       }]);
       f.manager.emit({ type: 'user_message', text: 'fix it', source: 'supervisor' });
       f.manager.emit({ type: 'turn_complete' });
-      await flush();
+      await until(() => f.manager.events.some((e) => e.type === 'verification' && e.phase === 'passed'));
       expect(f.manager.events).toContainEqual(expect.objectContaining({ type: 'verification', phase: 'passed', attempt: 1 }));
       expect(f.notifications).toEqual(['Verification passed after retry']);
     } finally { f.supervisor.dispose(); await fs.rm(f.root, { recursive: true, force: true }); }
@@ -102,7 +104,7 @@ describe('Supervisor', () => {
       await expect(f.supervisor.runNow('s1')).rejects.toBeInstanceOf(SupervisorConflictError);
       f.manager.running = false;
       await f.supervisor.runNow('s1');
-      await flush();
+      await until(() => signalSeen !== undefined);
       expect(f.manager.events).toContainEqual(expect.objectContaining({ type: 'verification', phase: 'running', attempt: 0 }));
       await expect(f.supervisor.runNow('s1')).rejects.toBeInstanceOf(SupervisorConflictError);
       expect(f.supervisor.cancelChecks('s1')).toBe(true);
@@ -126,12 +128,12 @@ describe('Supervisor', () => {
     const limited = await setup(async () => ({ exitCode: 1, durationMs: 1, outputTail: `error ${++n}` }), 1);
     try {
       limited.manager.emit({ type: 'turn_complete' });
-      await flush();
+      await until(() => limited.manager.followups.length === 1);
       expect(limited.manager.followups).toHaveLength(1);
       expect(limited.manager.followups[0].text).toContain('attempt 1/1');
       limited.manager.emit({ type: 'user_message', text: 'fix', source: 'supervisor' });
       limited.manager.emit({ type: 'turn_complete' });
-      await flush();
+      await until(() => limited.manager.events.some((e) => e.type === 'verification' && e.phase === 'gave_up'));
       expect(limited.manager.followups).toHaveLength(1);
       expect(limited.manager.events).toContainEqual(expect.objectContaining({ type: 'verification', phase: 'gave_up', reason: 'max_retries' }));
     } finally { limited.supervisor.dispose(); await fs.rm(limited.root, { recursive: true, force: true }); }
@@ -152,7 +154,7 @@ describe('Supervisor', () => {
     expect((await store.get(root)).checks).toHaveLength(1);
     try {
       manager.emit({ type: 'turn_complete' });
-      await flush();
+      await until(() => manager.events.some((e) => e.type === 'verification' && e.phase === 'gave_up'));
       expect(manager.events).toContainEqual(expect.objectContaining({ type: 'verification', phase: 'gave_up', reason: 'quota_10_below_15' }));
     } finally { supervisor.dispose(); await fs.rm(root, { recursive: true, force: true }); }
   });
@@ -161,19 +163,21 @@ describe('Supervisor', () => {
     const noChanges = await setup(async () => ({ exitCode: 1, durationMs: 1, outputTail: 'first failure' }));
     try {
       noChanges.manager.emit({ type: 'turn_complete' });
-      await flush();
+      await until(() => noChanges.manager.followups.length === 1);
       noChanges.manager.changes = [];
       noChanges.manager.emit({ type: 'user_message', text: 'fix', source: 'supervisor' });
       noChanges.manager.emit({ type: 'turn_complete' });
-      await flush();
+      await until(() => noChanges.manager.events.some((e) => e.type === 'verification' && e.phase === 'gave_up'));
       expect(noChanges.manager.events).toContainEqual(expect.objectContaining({ type: 'verification', phase: 'gave_up', reason: 'stall_no_file_changes' }));
     } finally { noChanges.supervisor.dispose(); await fs.rm(noChanges.root, { recursive: true, force: true }); }
 
-    const watchdog = await setup(async () => ({ exitCode: 1, durationMs: 1, outputTail: 'wait for fix' }), 3, 'opencode', 10);
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const watchdog = await setup(async () => ({ exitCode: 1, durationMs: 1, outputTail: 'wait for fix' }), 3, 'opencode', 100);
     try {
       watchdog.manager.emit({ type: 'turn_complete' });
-      await flush();
-      await new Promise((resolve) => setTimeout(resolve, 20));
+      await until(() => watchdog.manager.followups.length === 1);
+      expect(watchdog.manager.events.some((e) => e.type === 'verification' && e.phase === 'gave_up')).toBe(false);
+      await vi.advanceTimersByTimeAsync(100);
       expect(watchdog.manager.events).toContainEqual(expect.objectContaining({ type: 'verification', phase: 'gave_up', reason: 'stall_no_activity' }));
     } finally { watchdog.supervisor.dispose(); await fs.rm(watchdog.root, { recursive: true, force: true }); }
   });
@@ -185,15 +189,23 @@ describe('Supervisor', () => {
     try {
       const check = runVerificationCommand(`sleep 30 & echo $! > '${pidFile}'; wait`, root, controller.signal);
       let childPid = 0;
-      for (let i = 0; i < 100 && !childPid; i++) {
-        await new Promise((resolve) => setTimeout(resolve, 50));
+      await vi.waitFor(async () => {
         childPid = Number(await fs.readFile(pidFile, 'utf8').catch(() => '')) || 0;
-      }
-      expect(childPid).toBeGreaterThan(0);
+        expect(childPid).toBeGreaterThan(0);
+      }, { timeout: 5000, interval: 25 });
       controller.abort();
       expect(await check).toMatchObject({ exitCode: 130 });
-      await new Promise((resolve) => setTimeout(resolve, 50));
-      expect(() => process.kill(childPid, 0)).toThrow();
+      await vi.waitFor(async () => {
+        try {
+          process.kill(childPid, 0);
+        } catch {
+          return;
+        }
+        // In containers whose PID 1 does not reap orphans, a SIGKILLed grandchild remains a zombie (state Z).
+        const stat = process.platform === 'linux' ? await fs.readFile(`/proc/${childPid}/stat`, 'utf8').catch(() => '') : '';
+        const state = stat.slice(stat.lastIndexOf(') ') + 2, stat.lastIndexOf(') ') + 3);
+        expect(state).toBe('Z');
+      }, { timeout: 2000, interval: 20 });
     } finally { controller.abort(); await fs.rm(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 }); }
   });
 
@@ -219,14 +231,16 @@ describe('Supervisor', () => {
 
   it('aborts a running check on Stop and ignores a turn while rewinding', async () => {
     let aborted = false;
+    let started = false;
     const f = await setup((_command, _cwd, signal) => new Promise((resolve) => {
+      started = true;
       signal.addEventListener('abort', () => { aborted = true; resolve({ exitCode: 130, durationMs: 1, outputTail: '' }); }, { once: true });
     }));
     try {
       f.manager.emit({ type: 'turn_complete' });
-      await flush();
+      await until(() => started);
       f.supervisor.cancel('s1');
-      await flush();
+      await until(() => aborted);
       expect(aborted).toBe(true);
       expect(f.manager.events.filter((e) => e.type === 'verification' && e.phase !== 'running')).toEqual([]);
 
@@ -242,19 +256,21 @@ describe('Supervisor', () => {
     const f = await setup(async () => ({ exitCode: 1, durationMs: 1, outputTail: 'same   error' }));
     try {
       f.manager.emit({ type: 'turn_complete' });
-      await flush();
+      await until(() => f.manager.followups.length === 1);
       f.manager.emit({ type: 'user_message', text: 'supervisor follow-up', source: 'supervisor' });
       f.manager.emit({ type: 'turn_complete' });
-      await flush();
+      await until(() => f.manager.events.some((e) => e.type === 'verification' && e.phase === 'gave_up'));
       expect(f.manager.events).toContainEqual(expect.objectContaining({ type: 'verification', phase: 'gave_up', reason: 'stall_repeated_failure' }));
     } finally { f.supervisor.dispose(); await fs.rm(f.root, { recursive: true, force: true }); }
 
+    let started = false;
     const g = await setup((_command, _cwd, signal) => new Promise((resolve) => {
+      started = true;
       signal.addEventListener('abort', () => resolve({ exitCode: 130, durationMs: 1, outputTail: '' }), { once: true });
     }));
     try {
       g.manager.emit({ type: 'turn_complete' });
-      await flush();
+      await until(() => started);
       g.manager.emit({ type: 'user_message', text: 'cancel now', source: 'user' });
       await flush();
       expect(g.manager.events).not.toContainEqual(expect.objectContaining({ type: 'verification', phase: 'failed' }));
@@ -285,17 +301,18 @@ describe('Supervisor', () => {
     try {
       f.manager.changes = undefined;
       f.manager.emit({ type: 'turn_complete' });
-      await flush();
+      await until(() => run.mock.calls.length === 1);
       expect(run).toHaveBeenCalledTimes(1);
       f.manager.changesError = true;
       f.manager.emit({ type: 'turn_complete' });
-      await flush();
+      await until(() => run.mock.calls.length === 2);
       expect(run).toHaveBeenCalledTimes(2);
       expect(f.manager.events.some((e) => e.type === 'verification' && e.phase === 'skipped')).toBe(false);
     } finally { f.supervisor.dispose(); await fs.rm(f.root, { recursive: true, force: true }); }
   });
 
   it('does not run the watchdog while checks execute or after checks become empty', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     let release: (() => void) | undefined;
     let calls = 0;
     const f = await setup(async () => {
@@ -305,12 +322,12 @@ describe('Supervisor', () => {
     }, 3, 'opencode', 100);
     try {
       f.manager.emit({ type: 'turn_complete' });
-      await until(() => f.manager.events.some((e) => e.type === 'verification' && e.phase === 'failed'));
+      await until(() => f.manager.followups.length === 1);
       f.manager.emit({ type: 'user_message', text: 'fix', source: 'supervisor' });
       f.manager.emit({ type: 'turn_complete' });
       // The second check run is blocked on `release`; wait until it actually started, then outlive the watchdog.
       await until(() => release !== undefined);
-      await new Promise((resolve) => setTimeout(resolve, 300));
+      await vi.advanceTimersByTimeAsync(300);
       expect(f.manager.events.some((e) => e.type === 'verification' && e.phase === 'gave_up')).toBe(false);
       release?.();
       await until(() => f.manager.events.some((e) => e.type === 'verification' && e.phase === 'passed'));
@@ -320,25 +337,30 @@ describe('Supervisor', () => {
     const g = await setup(async () => ({ exitCode: 1, durationMs: 1, outputTail: 'e' }), 3, 'opencode', 100);
     try {
       g.manager.emit({ type: 'turn_complete' });
-      await until(() => g.manager.events.some((e) => e.type === 'verification' && e.phase === 'failed'));
+      await until(() => g.manager.followups.length === 1);
       await g.store.set(g.root, { checks: [], defaultEnabled: true });
+      const getSpy = vi.spyOn(g.store, 'get');
       g.manager.emit({ type: 'user_message', text: 'fix', source: 'supervisor' });
       g.manager.emit({ type: 'turn_complete' });
-      await new Promise((resolve) => setTimeout(resolve, 300));
+      await until(() => getSpy.mock.calls.length > 0);
+      // Wait for verifyStore.get() and the microtask continuation of handleTurn before advancing the watchdog timer.
+      await getSpy.mock.results[0].value;
+      await vi.advanceTimersByTimeAsync(300);
       expect(g.manager.events.some((e) => e.type === 'verification' && e.phase === 'gave_up')).toBe(false);
     } finally { g.supervisor.dispose(); await fs.rm(g.root, { recursive: true, force: true }); }
   });
 
   it('gives up with reason interrupted when a fix turn is interrupted', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     const f = await setup(async () => ({ exitCode: 1, durationMs: 1, outputTail: 'e' }), 3, 'opencode', 100);
     try {
       f.manager.emit({ type: 'turn_complete' });
-      await flush();
+      await until(() => f.manager.followups.length === 1);
       f.manager.emit({ type: 'user_message', text: 'fix', source: 'supervisor' });
       f.manager.emit({ type: 'turn_interrupted', reason: 'process_exit', at: new Date().toISOString() } as StreamEventPayload);
       expect(f.manager.events).toContainEqual(expect.objectContaining({ type: 'verification', phase: 'gave_up', reason: 'interrupted' }));
       f.manager.events.length = 0;
-      await new Promise((resolve) => setTimeout(resolve, 300));
+      await vi.advanceTimersByTimeAsync(300);
       expect(f.manager.events).toEqual([]);
     } finally { f.supervisor.dispose(); await fs.rm(f.root, { recursive: true, force: true }); }
   });
