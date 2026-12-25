@@ -1,3 +1,4 @@
+use crate::selection::soft_marker;
 use crate::theme::*;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
@@ -617,29 +618,43 @@ fn wrap_styled_spans(
     let flush_line = |lines: &mut Vec<Line<'static>>,
                       current: &mut Vec<Span<'static>>,
                       cont_prefix: &[Span<'static>],
-                      used: &mut usize| {
+                      used: &mut usize,
+                      spaced: bool| {
         lines.push(Line::from(std::mem::take(current)));
         current.extend(cont_prefix.iter().cloned());
+        current.push(soft_marker(spaced));
         *used = 0;
+    };
+    let ends_spaced = |current: &[Span<'static>]| {
+        current
+            .last()
+            .is_some_and(|s| s.content.ends_with(char::is_whitespace))
     };
 
     for (tok, style, is_ws) in tokens {
         let tlen = tok.chars().count();
         if is_ws {
             if used == 0 {
+                // A hard break that turns out to precede whitespace joins with a space.
+                if let Some(last) = current.last_mut()
+                    && *last == soft_marker(false)
+                {
+                    *last = soft_marker(true);
+                }
                 continue; // Don't start wrapped lines with leading spaces
             }
             if used + tlen <= avail {
                 current.push(Span::styled(tok, style));
                 used += tlen;
             } else {
-                flush_line(&mut lines, &mut current, &cont_prefix, &mut used);
+                flush_line(&mut lines, &mut current, &cont_prefix, &mut used, true);
             }
             continue;
         }
 
         if used > 0 && used + tlen > avail {
-            flush_line(&mut lines, &mut current, &cont_prefix, &mut used);
+            let spaced = ends_spaced(&current);
+            flush_line(&mut lines, &mut current, &cont_prefix, &mut used, spaced);
         }
 
         if tlen <= avail {
@@ -650,14 +665,15 @@ fn wrap_styled_spans(
             let chars: Vec<char> = tok.chars().collect();
             for chunk in chars.chunks(avail) {
                 if used > 0 {
-                    flush_line(&mut lines, &mut current, &cont_prefix, &mut used);
+                    let spaced = ends_spaced(&current);
+                    flush_line(&mut lines, &mut current, &cont_prefix, &mut used, spaced);
                 }
                 let piece: String = chunk.iter().collect();
                 let plen = chunk.len();
                 current.push(Span::styled(piece, style));
                 used += plen;
                 if used >= avail {
-                    flush_line(&mut lines, &mut current, &cont_prefix, &mut used);
+                    flush_line(&mut lines, &mut current, &cont_prefix, &mut used, false);
                 }
             }
         }
@@ -672,6 +688,19 @@ fn wrap_styled_spans(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exact_multiple_overlong_word_keeps_the_following_space() {
+        let body = vec![Span::raw(format!("{} tail", "a".repeat(24)))];
+        let lines = wrap_styled_spans(Vec::new(), Vec::new(), body, 12);
+        let text = crate::selection::ChatText::new(lines, 40);
+        let start = crate::selection::Point { row: 0, col: 0 };
+        let end = crate::selection::Point {
+            row: text.rows(),
+            col: 0,
+        };
+        assert_eq!(text.extract(start, end), format!("{} tail", "a".repeat(24)));
+    }
 
     #[test]
     fn renders_headings_lists_inline_and_code_blocks() {

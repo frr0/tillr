@@ -18,6 +18,7 @@ use ratatui::widgets::{
 };
 use std::collections::HashSet;
 
+use crate::selection::{ChatText, wrap_markers};
 use crate::theme;
 
 pub fn draw(frame: &mut Frame, app: &mut App) {
@@ -54,7 +55,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
             ),
             Modal::Popup(ref st) => draw_popup_modal(frame, &st.popup),
             Modal::SystemDetail => draw_system_modal(frame, app),
-            Modal::Help => draw_help_modal(frame),
+            Modal::Help => draw_help_modal(frame, app.vim_mode, &mut app.modal_scroll),
             Modal::Handoff(ref m) => draw_handoff_modal(frame, m),
             Modal::Input(ref m) => draw_input_modal(frame, m),
             Modal::Rewind(ref m) => draw_rewind_modal(frame, m),
@@ -88,13 +89,22 @@ fn draw_chat_area(frame: &mut Frame, app: &mut App, area: Rect) {
     let max_composer = (area.height.saturating_sub(6) as usize).clamp(1, 8);
     let visible_composer_lines = composer_lines.clamp(1, max_composer);
     let composer_height = (visible_composer_lines + 2) as u16; // +2 for top and bottom rules
-    let composer_scroll = if app.focus == Focus::Composer {
+    let composer_max_scroll = composer_lines.saturating_sub(visible_composer_lines);
+    // A view pinned by the wheel or a click holds until the text or cursor changes.
+    app.composer_pin = app
+        .composer_pin
+        .filter(|p| p.cursor == app.composer_cursor && p.len == app.composer.len());
+    let composer_scroll = if let Some(pin) = app.composer_pin {
+        pin.scroll.min(composer_max_scroll)
+    } else if app.focus == Focus::Composer {
         let inner_w = (area.width as usize).saturating_sub(2).max(1);
         let (cursor_row, _) = composer_cursor_row_col(app, inner_w);
         composer_scroll_for(cursor_row, composer_lines, visible_composer_lines)
     } else {
-        composer_lines.saturating_sub(visible_composer_lines)
+        composer_max_scroll
     };
+    app.composer_scroll = composer_scroll;
+    app.composer_max_scroll = composer_max_scroll;
 
     // Queued / interrupted banners sit between the messages and the composer; the
     // messages always keep at least 4 rows.
@@ -160,6 +170,11 @@ fn draw_chat_area(frame: &mut Frame, app: &mut App, area: Rect) {
 
     app.layout.chat = chunks[0];
     app.layout.composer = chunks[2];
+    app.activity_area = if app.activity_panel_open {
+        chunks[3]
+    } else {
+        Rect::default()
+    };
 
     draw_messages(frame, app, chunks[0]);
     if banner_height > 0 {
@@ -177,10 +192,13 @@ fn draw_chat_area(frame: &mut Frame, app: &mut App, area: Rect) {
     let scroll_y = composer_scroll.min(u16::MAX as usize) as u16;
     frame.render_widget(composer_para.scroll((scroll_y, 0)), chunks[2]);
 
-    draw_slash_autocomplete(frame, app, chunks[0], chunks[2]);
+    app.slash_area = draw_slash_autocomplete(frame, app, chunks[0], chunks[2]);
 
     // Position the real hardware terminal cursor inside the composer (no fake inserted char!)
-    if app.focus == Focus::Composer && app.modal.is_none() {
+    let cursor_row = composer_cursor_row_col(app, (area.width as usize).saturating_sub(2)).0;
+    let cursor_shown =
+        (composer_scroll..composer_scroll + visible_composer_lines).contains(&cursor_row);
+    if app.focus == Focus::Composer && app.modal.is_none() && cursor_shown {
         let (cx, cy) = compute_composer_cursor_pos(app, chunks[2], composer_scroll);
         frame.set_cursor_position(Position::new(cx, cy));
     }
@@ -445,10 +463,15 @@ fn render_error(lines: &mut Vec<Line<'static>>, err: &str, width: usize) {
             } else {
                 wrap_w
             };
-            for w in wrap_line(l, w_here) {
+            let rows = wrap_line(l, w_here);
+            let markers = wrap_markers(l, &rows);
+            for (w, marker) in rows.into_iter().zip(markers) {
                 let lead = if first { " Error: " } else { "   " };
                 first = false;
-                lines.push(Line::from(Span::styled(format!("{lead}{w}"), red)));
+                let mut spans = vec![Span::styled(lead, red)];
+                spans.extend(marker);
+                spans.push(Span::styled(w, red));
+                lines.push(Line::from(spans));
             }
         }
         if first {
@@ -581,11 +604,13 @@ fn build_chat_lines(v: &ChatView) -> (Vec<Line<'static>>, Option<usize>) {
                         text_lines.push(Line::from(lead(&mut first)));
                         continue;
                     }
-                    for wrapped in wrap_line(l, user_wrap_width) {
-                        text_lines.push(Line::from(vec![
-                            lead(&mut first),
-                            Span::styled(wrapped, user_style),
-                        ]));
+                    let rows = wrap_line(l, user_wrap_width);
+                    let markers = wrap_markers(l, &rows);
+                    for (wrapped, marker) in rows.into_iter().zip(markers) {
+                        let mut spans = vec![lead(&mut first)];
+                        spans.extend(marker);
+                        spans.push(Span::styled(wrapped, user_style));
+                        text_lines.push(Line::from(spans));
                     }
                 }
                 if text_lines.is_empty() && first {
@@ -611,10 +636,14 @@ fn build_chat_lines(v: &ChatView) -> (Vec<Line<'static>>, Option<usize>) {
                         .fg(theme::TEXT_DIM)
                         .add_modifier(Modifier::ITALIC);
                     let wrap_w = width.saturating_sub(4).max(10);
-                    let mut rows: Vec<String> = thinking
+                    let mut rows: Vec<(String, Option<Span<'static>>)> = thinking
                         .lines()
-                        .flat_map(|l| wrap_line(l, wrap_w))
-                        .filter(|l| !l.trim().is_empty())
+                        .flat_map(|l| {
+                            let rows = wrap_line(l, wrap_w);
+                            let markers = wrap_markers(l, &rows);
+                            rows.into_iter().zip(markers)
+                        })
+                        .filter(|(l, _)| !l.trim().is_empty())
                         .collect();
                     if !rows.is_empty() {
                         push_block_gap(&mut lines);
@@ -623,8 +652,10 @@ fn build_chat_lines(v: &ChatView) -> (Vec<Line<'static>>, Option<usize>) {
                             rows.truncate(2);
                         }
                         let n = rows.len();
-                        for (i, row) in rows.into_iter().enumerate() {
-                            let mut spans = vec![Span::raw(" "), Span::styled(row, style)];
+                        for (i, (row, marker)) in rows.into_iter().enumerate() {
+                            let mut spans = vec![Span::raw(" ")];
+                            spans.extend(marker);
+                            spans.push(Span::styled(row, style));
                             if truncated && i + 1 == n {
                                 spans
                                     .push(Span::styled(" …", Style::default().fg(theme::TEXT_DIM)));
@@ -699,10 +730,10 @@ fn build_chat_lines(v: &ChatView) -> (Vec<Line<'static>>, Option<usize>) {
                     let usage = usage.trim();
                     let w = usage.chars().count();
                     let pad = if w + 4 <= width { width - w } else { 4 };
-                    lines.push(Line::from(Span::styled(
-                        format!("{}{usage}", " ".repeat(pad)),
-                        Style::default().fg(theme::TEXT_DIM),
-                    )));
+                    lines.push(Line::from(vec![
+                        Span::raw(" ".repeat(pad)),
+                        Span::styled(usage.to_string(), Style::default().fg(theme::TEXT_DIM)),
+                    ]));
                 }
 
                 if let Some(ref opts) = msg.question_options
@@ -838,6 +869,8 @@ fn draw_messages(frame: &mut Frame, app: &mut App, area: Rect) {
     {
         app.chat_max_scroll = 0;
         app.chat_scroll = 0;
+        app.chat_text = ChatText::default();
+        app.selection = None;
         draw_empty_wordmark(frame, area);
         return;
     }
@@ -876,6 +909,7 @@ fn draw_messages(frame: &mut Frame, app: &mut App, area: Rect) {
         .padding(Padding::horizontal(1))
         .style(Style::default().bg(theme::BG_BASE));
 
+    app.chat_text = ChatText::new(lines.clone(), inner_width);
     let paragraph = Paragraph::new(lines)
         .block(block)
         .wrap(Wrap { trim: false });
@@ -907,6 +941,21 @@ fn draw_messages(frame: &mut Frame, app: &mut App, area: Rect) {
 
     let scroll_y = app.chat_scroll.min(u16::MAX as usize) as u16;
     frame.render_widget(paragraph.scroll((scroll_y, 0)), area);
+
+    if let Some(sel) = app.selection.as_ref().filter(|s| s.dragged) {
+        let (start, end) = sel.range();
+        if app.chat_text.extract(start, end) != sel.text {
+            app.selection = None;
+            return;
+        }
+        let text_area = Rect {
+            x: area.x + 1,
+            width: inner_width,
+            ..area
+        };
+        app.chat_text
+            .highlight(frame.buffer_mut(), text_area, app.chat_scroll, start, end);
+    }
 }
 
 /// Compact token count for the context indicator: `850`, `1.2k`, `45k`, `1M`.
@@ -1456,6 +1505,30 @@ fn composer_cursor_row_col(app: &App, inner_w: usize) -> (usize, usize) {
     (r + img_rows, c)
 }
 
+/// Char index of the composer text shown at a screen cell (clamped to the text).
+pub(crate) fn composer_index_at(app: &App, x: u16, y: u16) -> usize {
+    let area = app.layout.composer;
+    let inner_w = area.width.saturating_sub(2).max(1) as usize;
+    let layout = composer_layout(&app.composer, inner_w);
+    let img_rows = usize::from(!app.pending_images.is_empty());
+    let max_y = area.y + area.height.saturating_sub(2);
+    let shown = y.clamp(area.y + 1, max_y.max(area.y + 1)) - area.y - 1;
+    let Some(row) = (shown as usize + app.composer_scroll).checked_sub(img_rows) else {
+        return 0;
+    };
+    let col = x.saturating_sub(area.x + 1) as usize;
+    let len = layout.positions.len() - 1;
+    if row > layout.positions[len].0 {
+        return len;
+    }
+    layout
+        .positions
+        .iter()
+        .rposition(|&(r, c)| r == row && c <= col)
+        .or_else(|| layout.positions.iter().position(|&(r, _)| r == row))
+        .unwrap_or(len)
+}
+
 /// First visible composer row so the cursor row stays on screen.
 fn composer_scroll_for(cursor_row: usize, total: usize, visible: usize) -> usize {
     let max_scroll = total.saturating_sub(visible);
@@ -1762,10 +1835,10 @@ fn draw_model_picker_modal(
 }
 
 /// Inline slash-command autocomplete, drawn just above the composer.
-fn draw_slash_autocomplete(frame: &mut Frame, app: &App, chat: Rect, composer: Rect) {
+fn draw_slash_autocomplete(frame: &mut Frame, app: &App, chat: Rect, composer: Rect) -> Rect {
     let groups = app.slash_entries();
     if groups.is_empty() {
-        return;
+        return Rect::default();
     }
     let mut rows: Vec<Line> = Vec::new();
     let mut sel_row = 0usize;
@@ -1827,6 +1900,7 @@ fn draw_slash_autocomplete(frame: &mut Frame, app: &App, chat: Rect, composer: R
         ),
         area,
     );
+    area
 }
 
 /// Maximum visible item rows in a popup before it scrolls.
@@ -2909,7 +2983,7 @@ fn draw_rewind_modal(frame: &mut Frame, m: &crate::app::RewindModal) -> Rect {
     area
 }
 
-fn draw_system_modal(frame: &mut Frame, app: &App) -> Rect {
+fn draw_system_modal(frame: &mut Frame, app: &mut App) -> Rect {
     let area = centered_rect(65, 65, frame.area());
     frame.render_widget(Clear, area);
 
@@ -3011,54 +3085,67 @@ fn draw_system_modal(frame: &mut Frame, app: &App) -> Rect {
         )),
     ]);
 
-    frame.render_widget(
-        Paragraph::new(lines)
-            .block(block)
-            .wrap(Wrap { trim: false }),
-        area,
-    );
+    let paragraph = Paragraph::new(lines).wrap(Wrap { trim: false });
+    let inner = block.inner(area);
+    let max = paragraph
+        .line_count(inner.width)
+        .saturating_sub(inner.height as usize);
+    app.modal_scroll = app.modal_scroll.min(max);
+    frame.render_widget(block, area);
+    frame.render_widget(paragraph.scroll((app.modal_scroll as u16, 0)), inner);
     area
 }
 
-fn draw_help_modal(frame: &mut Frame) -> Rect {
+fn draw_help_modal(frame: &mut Frame, vim: bool, scroll: &mut usize) -> Rect {
     let area = centered_rect(68, 84, frame.area());
     frame.render_widget(Clear, area);
 
-    let lines = vec![
+    let heading = |title: &'static str| {
         Line::from(Span::styled(
-            " Vim Navigation",
+            title,
             Style::default()
                 .fg(theme::ACCENT)
                 .add_modifier(Modifier::BOLD),
-        )),
+        ))
+    };
+    let mut lines = vec![
+        heading(" Navigation"),
         Line::from("   Tab · Ctrl+w h/j/k/l    Switch panes (Chat / Composer)"),
-        Line::from("   j / k                   Move selection / scroll chat"),
+        Line::from("   j / k · Down / Up       Move selection / scroll chat"),
         Line::from("   Ctrl+d / Ctrl+u         Half-page down / up"),
-        Line::from("   Ctrl+f / Ctrl+b         Full-page down / up"),
-        Line::from("   gg / G                  Jump to top / bottom"),
+        Line::from("   PgDn/PgUp · Ctrl+f/b    Full-page down / up"),
+        Line::from("   gg/G · Home/End         Jump to top / bottom"),
         Line::from(
             "   ] / [ · Enter / Space   Select next / previous tool or thinking · expand / collapse it",
         ),
         Line::from("   /                       Filter sessions (Esc to clear)"),
         Line::from(""),
-        Line::from(Span::styled(
-            " Vim Composer",
-            Style::default()
-                .fg(theme::ACCENT)
-                .add_modifier(Modifier::BOLD),
-        )),
-        Line::from("   i / a / I / A / o       NORMAL -> INSERT (type in the composer)"),
-        Line::from("   Esc (in INSERT / EDIT)  Back to NORMAL (chat commands: n p b r ...)"),
-        Line::from("   e (in NORMAL)           EDIT the composer with vim keys"),
-        Line::from("   Esc (in EDIT)           Cancel a pending d/y/g first, then back to NORMAL"),
-        Line::from("   h/l/w/b/e/0/$           Move cursor in EDIT mode"),
-        Line::from("   x / dd / D / C          Delete char / clear / delete or change to end"),
-        Line::from("   Ctrl+w / Ctrl+u         Delete word / clear to start (INSERT)"),
+        heading(" Composer"),
+        Line::from("   i / a / I / A / o       Type in the composer"),
+    ];
+    if vim {
+        lines.extend([
+            Line::from("   e (in chat)             Vim NORMAL mode in the composer"),
+            Line::from("   Esc (in INSERT)         Vim NORMAL mode"),
+            Line::from(
+                "   Esc (in NORMAL)         Cancel a pending d/y/g first, then back to chat",
+            ),
+            Line::from("   h/l/w/b/e/0/$           Move cursor in NORMAL mode"),
+            Line::from("   x / dd / D / C          Delete char / line / delete or change to end"),
+        ]);
+    } else {
+        lines.extend([
+            Line::from("   e (in chat)             Type in the composer"),
+            Line::from("   Esc (in composer)       Back to chat (commands: n p b r ...)"),
+        ]);
+    }
+    lines.extend([
+        Line::from("   Ctrl+w / Ctrl+u         Delete word / clear to start "),
         Line::from("   Ctrl+v / Ctrl+x         Paste image from clipboard / remove last image"),
         Line::from("   Enter                   Send (queue while the agent is running)"),
         Line::from("   Ctrl+Enter / Alt+Shift+S Send now, interrupting the running turn"),
         Line::from("   Shift/Alt+Enter, Ctrl+j Insert newline"),
-        Line::from("   Up / Down (INSERT)      Move lines · ↑/↓ history at top/bottom"),
+        Line::from("   Up / Down               Move lines · ↑/↓ history at top/bottom"),
         Line::from("   /queue  /resume         Manage queued messages / continue"),
         Line::from(""),
         Line::from(Span::styled(
@@ -3067,7 +3154,7 @@ fn draw_help_modal(frame: &mut Frame) -> Rect {
                 .fg(theme::ACCENT)
                 .add_modifier(Modifier::BOLD),
         )),
-        Line::from("   /  (outside insert)     Switch chat (type to search) · also b / Alt+e"),
+        Line::from("   /  (outside composer)   Switch chat (type to search) · also b / Alt+e"),
         Line::from(
             "   / (in composer)         Commands: /model /sub /handoff /copy /chats /new /new-in /system /help /cancel /quit",
         ),
@@ -3076,8 +3163,9 @@ fn draw_help_modal(frame: &mut Frame) -> Rect {
         ),
         Line::from("   Up/Down · Tab · Enter   Autocomplete: move / complete / run (Esc closes)"),
         Line::from("   y / Y                   Copy last reply / last code block to clipboard"),
-        Line::from("   M · Shift+Drag          Toggle mouse capture / select text directly"),
-        Line::from("   Click / Scroll          Focus panes, scroll chat, close modals"),
+        Line::from("   Drag                    Select text in chat or composer and copy it"),
+        Line::from("   Click / Scroll          Focus panes, place cursor, scroll, close modals"),
+        Line::from("   M · Alt+M               Toggle mouse capture (off: terminal selection)"),
         Line::from(
             "   n  New chat · N  New chat in folder · m  Model · c  Chrome · t  Expand/collapse all",
         ),
@@ -3088,7 +3176,7 @@ fn draw_help_modal(frame: &mut Frame) -> Rect {
         Line::from("   x / Ctrl+C  Cancel turn · r  Refresh · q / ZZ  Quit"),
         Line::from(""),
         Line::from(Span::styled(
-            " INSERT Mode (Alt+ shortcuts)",
+            " Composer (Alt+ shortcuts)",
             Style::default()
                 .fg(theme::ACCENT)
                 .add_modifier(Modifier::BOLD),
@@ -3104,9 +3192,13 @@ fn draw_help_modal(frame: &mut Frame) -> Rect {
         Line::from("   Alt+y/Y  Yank reply / code · Alt+t  Details · Alt+r  Refresh"),
         Line::from("   Alt+c  Chrome · Alt+x  Cancel turn · Alt+s  System · Alt+?  Help"),
         Line::from("   Alt+Q  Reopen question · Alt+1..9  Quick replies"),
-    ];
+    ]);
 
-    let p = Paragraph::new(lines).block(
+    let max = lines
+        .len()
+        .saturating_sub(area.height.saturating_sub(2) as usize);
+    *scroll = (*scroll).min(max);
+    let p = Paragraph::new(lines).scroll((*scroll as u16, 0)).block(
         Block::default()
             .title(" lazytillr Keybindings (Esc / q to close) ")
             .borders(Borders::ALL)

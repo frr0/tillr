@@ -9,6 +9,7 @@ use crate::commands::{
 use crate::extensions;
 use crate::popup::{ItemKind, Popup, PopupItem, PopupOutcome};
 use crate::protocol::*;
+use crate::selection::{ChatText, Point, Selection};
 use crate::settings::{self, InputKind, InputModal, InputOutcome, InputSubmit, SettingsData};
 use chrono::Utc;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
@@ -37,6 +38,22 @@ pub enum Focus {
 pub enum ComposerMode {
     Normal,
     Insert,
+}
+
+/// Left-button gesture in progress.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Drag {
+    Chat,
+    /// Char index under the press.
+    Composer(usize),
+}
+
+/// Composer scroll position held while the cursor and text length are unchanged.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ComposerPin {
+    pub scroll: usize,
+    pub cursor: usize,
+    pub len: usize,
 }
 
 /// How many times a chat lost to a daemon restart is reopened before giving up.
@@ -512,6 +529,21 @@ pub struct App {
 
     pub should_quit: bool,
     pub mouse_captured: bool,
+    /// Vim keys in the composer (persisted); off means plain insert only.
+    pub vim_mode: bool,
+    /// Transcript as last drawn, and the mouse selection over it.
+    pub chat_text: ChatText,
+    pub selection: Option<Selection>,
+    drag: Option<Drag>,
+    pub clipboard_writer: fn(&str) -> anyhow::Result<()>,
+    pub composer_scroll: usize,
+    pub composer_max_scroll: usize,
+    pub composer_pin: Option<ComposerPin>,
+    /// Areas of the slash autocomplete and the open Activity panel, for the wheel.
+    pub slash_area: Rect,
+    pub activity_area: Rect,
+    /// Scroll offset of the help and system modals.
+    pub modal_scroll: usize,
     pub focus: Focus,
     pub modal: Option<Modal>,
 
@@ -655,6 +687,17 @@ impl App {
             ),
             should_quit: false,
             mouse_captured: true,
+            vim_mode: false,
+            chat_text: ChatText::default(),
+            selection: None,
+            drag: None,
+            clipboard_writer: copy_to_clipboard,
+            composer_scroll: 0,
+            composer_max_scroll: 0,
+            composer_pin: None,
+            slash_area: Rect::default(),
+            activity_area: Rect::default(),
+            modal_scroll: 0,
             focus: Focus::Composer,
             modal: None,
             daemon_online: false,
@@ -840,6 +883,7 @@ impl App {
                 self.last_agent = agent;
             }
             self.composer_history = state.command_history;
+            self.vim_mode = state.vim_mode;
         }
         self.state_path = path;
     }
@@ -1696,14 +1740,18 @@ impl App {
                 self.attach_image(attachment, bytes_len);
             }
             Ok(ClipboardContent::Text(text)) => {
-                if self.focus == Focus::Composer && self.composer_mode == ComposerMode::Insert {
+                if self.focus == Focus::Composer {
+                    self.reset_composer_history_browse();
+                    self.delete_composer_selection();
                     for c in text.chars() {
                         self.insert_composer_char(c);
                     }
+                    if self.composer_mode == ComposerMode::Normal {
+                        self.clamp_normal_cursor();
+                    }
                 } else {
                     self.status_banner =
-                        "Clipboard has text (focus Composer in INSERT mode to paste text)"
-                            .to_string();
+                        "Clipboard has text (focus the composer to paste it)".to_string();
                 }
             }
             Err(err) => {
@@ -2822,6 +2870,7 @@ impl App {
             handoff: self.handoff_config.as_ref(),
             remote: self.remote_access.as_ref(),
             conn: &self.connection,
+            vim_mode: self.vim_mode,
             ext: extensions::ExtensionsData {
                 agent: self.ext_agent,
                 catalog: self.ext_catalog.as_ref(),
@@ -3127,6 +3176,7 @@ impl App {
                 )));
             }
             "ext:agent" => self.cycle_ext_agent(),
+            "app:vim" => self.toggle_vim_mode(),
             "conn:test" => self.test_connection(),
             "conn:apply" => self.apply_connection(),
             "conn:mode" | "conn:url" | "conn:token" | "conn:pair" if self.connection.busy => {}
@@ -3189,6 +3239,46 @@ impl App {
                 }
             }
         }
+    }
+
+    fn toggle_vim_mode(&mut self) {
+        self.vim_mode = !self.vim_mode;
+        self.settle_composer_mode();
+        if let Some(path) = self.state_path.as_deref()
+            && let Err(err) = crate::config::save_vim_mode(path, self.vim_mode)
+        {
+            self.status_banner = format!("Could not save setting: {err}");
+        }
+        self.refresh_settings_popup();
+    }
+
+    /// Normal mode never outlives the composer focus or the vim setting.
+    fn settle_composer_mode(&mut self) {
+        if self.composer_mode == ComposerMode::Normal
+            && (!self.vim_mode || self.focus != Focus::Composer)
+        {
+            self.composer_mode = ComposerMode::Insert;
+            self.pending_key = None;
+            self.composer_anchor = None;
+        }
+        if self.modal.is_none() {
+            self.modal_scroll = 0;
+        }
+    }
+
+    /// Focuses the composer in vim Normal mode, or plain insert when vim is off.
+    fn focus_composer_normal(&mut self) {
+        self.focus = Focus::Composer;
+        if self.vim_mode {
+            self.composer_mode = ComposerMode::Normal;
+            self.clamp_normal_cursor();
+        } else {
+            self.composer_mode = ComposerMode::Insert;
+        }
+    }
+
+    pub fn wants_mouse_capture(&self) -> bool {
+        self.mouse_captured
     }
 
     fn open_mcp_input(
@@ -3558,6 +3648,7 @@ impl App {
                 if let Some(conv) = self.conversations.iter().find(|c| c.id == id).cloned() {
                     self.open_conversation(&conv);
                     self.focus = Focus::Composer;
+                    self.composer_mode = ComposerMode::Insert;
                 }
             }
         }
@@ -3687,6 +3778,11 @@ impl App {
     }
 
     pub fn handle_action(&mut self, action: AppAction) {
+        self.apply_action(action);
+        self.settle_composer_mode();
+    }
+
+    fn apply_action(&mut self, action: AppAction) {
         match action {
             AppAction::HealthLoaded(Ok(h)) => {
                 self.daemon_online = h.ok;
@@ -4471,6 +4567,11 @@ impl App {
     }
 
     pub fn handle_stream_signal(&mut self, signal: StreamSignal) {
+        self.apply_stream_signal(signal);
+        self.settle_composer_mode();
+    }
+
+    fn apply_stream_signal(&mut self, signal: StreamSignal) {
         match signal {
             StreamSignal::Connected { session_id } => {
                 if self.is_active_stream(&session_id) && !self.daemon_online {
@@ -4593,61 +4694,47 @@ impl App {
     }
 
     pub fn handle_mouse(&mut self, mouse: MouseEvent) {
+        self.apply_mouse(mouse);
+        self.settle_composer_mode();
+    }
+
+    fn apply_mouse(&mut self, mouse: MouseEvent) {
         let pos = Position::new(mouse.column, mouse.row);
+        let wheel = match mouse.kind {
+            MouseEventKind::ScrollDown => Some(1),
+            MouseEventKind::ScrollUp => Some(-1),
+            _ => None,
+        };
 
         // If a modal is open, handle click-outside to close and scroll inside modal
         if self.modal.is_some() {
-            let area = self.handoff_area();
-            match mouse.kind {
-                MouseEventKind::Down(MouseButton::Left) => {
-                    if let Some(modal_rect) = self.layout.modal
-                        && !modal_rect.contains(pos)
-                    {
-                        if let Some(Modal::Handoff(m)) = self.modal.take() {
-                            self.save_handoff_request(&m);
-                        }
-                        self.modal = None;
-                    }
+            self.drag = None;
+            let inside = self.layout.modal.is_none_or(|r| r.contains(pos));
+            if let Some(dir) = wheel {
+                if inside {
+                    self.scroll_modal(dir);
                 }
-                MouseEventKind::ScrollDown => match self.modal {
-                    Some(Modal::NewChat(ref mut m)) => {
-                        let len = self
-                            .projects
-                            .iter()
-                            .filter(|p| {
-                                let q = m.query.trim().to_lowercase();
-                                q.is_empty()
-                                    || p.name.to_lowercase().contains(&q)
-                                    || p.path.to_lowercase().contains(&q)
-                            })
-                            .count();
-                        if len > 0 {
-                            m.project_idx = (m.project_idx + 1).min(len - 1);
-                        }
-                    }
-                    Some(Modal::ModelPicker(ref mut p)) if !p.models.is_empty() => {
-                        p.selected = (p.selected + 1).min(p.models.len() - 1);
-                    }
-                    Some(Modal::Handoff(ref mut m)) => m.scroll_by(3, area),
-                    _ => {}
-                },
-                MouseEventKind::ScrollUp => match self.modal {
-                    Some(Modal::NewChat(ref mut m)) => {
-                        m.project_idx = m.project_idx.saturating_sub(1);
-                    }
-                    Some(Modal::ModelPicker(ref mut p)) => {
-                        p.selected = p.selected.saturating_sub(1);
-                    }
-                    Some(Modal::Handoff(ref mut m)) => m.scroll_by(-3, area),
-                    _ => {}
-                },
-                _ => {}
+            } else if mouse.kind == MouseEventKind::Down(MouseButton::Left) && !inside {
+                if let Some(Modal::Handoff(m)) = self.modal.take() {
+                    self.save_handoff_request(&m);
+                }
+                self.modal = None;
             }
             return;
         }
 
+        if let Some(dir) = wheel {
+            self.scroll_under(pos, dir);
+            return;
+        }
+
         match mouse.kind {
+            // The autocomplete overlays the chat: its clicks must not reach it.
+            MouseEventKind::Down(MouseButton::Left)
+                if self.slash_active() && self.slash_area.contains(pos) => {}
             MouseEventKind::Down(MouseButton::Left) => {
+                self.drag = None;
+                self.selection = None;
                 if self.layout.session_agent.contains(pos) {
                     self.open_subscription_change();
                 } else if self.layout.session_bar.contains(pos) {
@@ -4659,25 +4746,185 @@ impl App {
                     self.modal = Some(Modal::SystemDetail);
                 } else if self.layout.chat.contains(pos) {
                     self.focus = Focus::Chat;
+                    if let Some(at) = self.chat_point(pos) {
+                        self.selection = Some(Selection::new(at));
+                        self.drag = Some(Drag::Chat);
+                    }
                 } else if self.layout.composer.contains(pos) {
-                    self.focus = Focus::Composer;
-                    self.composer_mode = ComposerMode::Insert;
-                    self.composer_cursor = self.composer.chars().count();
+                    self.press_composer(pos);
                 }
             }
-            MouseEventKind::ScrollDown if self.layout.chat.contains(pos) => {
-                self.chat_scroll = self.chat_scroll.saturating_add(3).min(self.chat_max_scroll);
-                self.auto_scroll = self.chat_scroll >= self.chat_max_scroll;
+            MouseEventKind::Drag(MouseButton::Left) => self.drag_to(pos),
+            MouseEventKind::Up(MouseButton::Left) => self.release_drag(),
+            _ => {}
+        }
+    }
+
+    /// Transcript cell under a screen position, clamped to the chat text area.
+    fn chat_point(&self, pos: Position) -> Option<Point> {
+        let area = self.layout.chat;
+        let rows = self.chat_text.rows();
+        if rows == 0 || area.height == 0 {
+            return None;
+        }
+        let y = pos.y.clamp(area.y, area.bottom() - 1) - area.y;
+        let col = pos.x.saturating_sub(area.x + 1);
+        Some(Point {
+            row: (self.chat_scroll + y as usize).min(rows - 1),
+            col: col.min(self.chat_text.width().saturating_sub(1)),
+        })
+    }
+
+    fn press_composer(&mut self, pos: Position) {
+        self.focus = Focus::Composer;
+        self.composer_mode = ComposerMode::Insert;
+        self.pending_key = None;
+        self.composer_anchor = None;
+        let index = crate::ui::composer_index_at(self, pos.x, pos.y);
+        self.composer_cursor = index;
+        self.pin_composer(self.composer_scroll);
+        self.drag = Some(Drag::Composer(index));
+    }
+
+    fn pin_composer(&mut self, scroll: usize) {
+        self.composer_scroll = scroll;
+        self.composer_pin = Some(ComposerPin {
+            scroll,
+            cursor: self.composer_cursor,
+            len: self.composer.len(),
+        });
+    }
+
+    fn scroll_chat(&mut self, delta: isize) {
+        self.chat_scroll = self
+            .chat_scroll
+            .saturating_add_signed(delta)
+            .min(self.chat_max_scroll);
+        self.auto_scroll = delta > 0 && self.chat_scroll >= self.chat_max_scroll;
+    }
+
+    fn drag_to(&mut self, pos: Position) {
+        match self.drag {
+            Some(Drag::Chat) => {
+                let area = self.layout.chat;
+                if pos.y <= area.y {
+                    self.scroll_chat(-1);
+                } else if pos.y >= area.bottom() {
+                    self.scroll_chat(1);
+                }
+                let Some(at) = self.chat_point(pos) else {
+                    return;
+                };
+                let Some(sel) = self.selection.as_mut() else {
+                    return;
+                };
+                sel.dragged |= at != sel.anchor;
+                sel.head = at;
+                if sel.dragged {
+                    let (start, end) = sel.range();
+                    sel.text = self.chat_text.extract(start, end);
+                }
             }
-            MouseEventKind::ScrollUp if self.layout.chat.contains(pos) => {
-                self.auto_scroll = false;
-                self.chat_scroll = self.chat_scroll.saturating_sub(3);
+            Some(Drag::Composer(anchor)) => {
+                let area = self.layout.composer;
+                let mut scroll = self.composer_scroll;
+                if pos.y <= area.y {
+                    scroll = scroll.saturating_sub(1);
+                } else if pos.y + 1 >= area.bottom() {
+                    scroll = (scroll + 1).min(self.composer_max_scroll);
+                }
+                self.composer_scroll = scroll;
+                let index = crate::ui::composer_index_at(self, pos.x, pos.y);
+                let len = self.composer.chars().count();
+                // Both end cells are part of the selection, as in the chat.
+                if index == anchor {
+                    self.composer_anchor = None;
+                    self.composer_cursor = index;
+                } else if index > anchor {
+                    self.composer_anchor = Some(anchor);
+                    self.composer_cursor = (index + 1).min(len);
+                } else {
+                    self.composer_anchor = Some((anchor + 1).min(len));
+                    self.composer_cursor = index;
+                }
+                self.pin_composer(scroll);
             }
+            None => {}
+        }
+    }
+
+    fn release_drag(&mut self) {
+        let text = match self.drag.take() {
+            Some(Drag::Chat) => match &self.selection {
+                Some(sel) if sel.dragged => sel.text.clone(),
+                _ => {
+                    self.selection = None;
+                    return;
+                }
+            },
+            Some(Drag::Composer(_)) => match self.composer_selection() {
+                Some((s, e)) => self.composer.chars().skip(s).take(e - s).collect(),
+                None => return,
+            },
+            None => return,
+        };
+        if text.is_empty() {
+            return;
+        }
+        self.status_banner = match (self.clipboard_writer)(&text) {
+            Ok(()) => format!("Copied selection ({} chars)", text.chars().count()),
+            Err(err) => format!("Copy failed: {err}"),
+        };
+    }
+
+    /// Wheel without a modal: scrolls what is under the pointer.
+    fn scroll_under(&mut self, pos: Position, dir: isize) {
+        if self.slash_area.contains(pos) && self.slash_active() {
+            let count: usize = self.slash_entries().iter().map(|g| g.entries.len()).sum();
+            self.slash_selected = self
+                .slash_selected
+                .saturating_add_signed(dir)
+                .min(count.saturating_sub(1));
+        } else if self.activity_panel_open && self.activity_area.contains(pos) {
+            self.activity_selected = self
+                .activity_selected
+                .saturating_add_signed(dir)
+                .min(self.activity_count().saturating_sub(1));
+        } else if self.layout.chat.contains(pos) {
+            self.scroll_chat(3 * dir);
+        } else if self.layout.composer.contains(pos) && self.composer_max_scroll > 0 {
+            let scroll = self.composer_scroll.saturating_add_signed(dir);
+            self.pin_composer(scroll.min(self.composer_max_scroll));
+        }
+    }
+
+    fn scroll_modal(&mut self, dir: isize) {
+        let area = self.handoff_area();
+        let code = if dir > 0 { KeyCode::Down } else { KeyCode::Up };
+        let arrow = KeyEvent::new(code, KeyModifiers::NONE);
+        match self.modal {
+            Some(Modal::Help | Modal::SystemDetail) => {
+                self.modal_scroll = self.modal_scroll.saturating_add_signed(dir);
+            }
+            Some(Modal::Handoff(ref mut m)) if !m.list_open => m.scroll_by(3 * dir, area),
+            Some(Modal::Question(ref m)) if m.typing.is_some() => {}
+            Some(
+                Modal::Popup(_)
+                | Modal::Question(_)
+                | Modal::NewChat(_)
+                | Modal::ModelPicker(_)
+                | Modal::Handoff(_),
+            ) => self.handle_modal_key(arrow),
             _ => {}
         }
     }
 
     pub fn handle_key(&mut self, key: KeyEvent) {
+        self.apply_key(key);
+        self.settle_composer_mode();
+    }
+
+    fn apply_key(&mut self, key: KeyEvent) {
         self.sync_question();
         // Global Ctrl+C: cancel active turn if running, otherwise quit
         if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
@@ -4703,7 +4950,14 @@ impl App {
             return;
         }
 
-        // Global Ctrl+V: paste image from clipboard (or text if in Composer INSERT mode)
+        // Alt+M toggles mouse capture from any pane or composer mode.
+        if is_alt_upper(key, 'M') {
+            self.alt_pending_key = None;
+            self.toggle_mouse_capture();
+            return;
+        }
+
+        // Global Ctrl+V: paste image from clipboard (or text into the focused composer)
         if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('v') {
             self.alt_pending_key = None;
             self.paste_from_clipboard();
@@ -4778,10 +5032,7 @@ impl App {
             match key.code {
                 KeyCode::Char('h') | KeyCode::Left => {}
                 KeyCode::Char('l') | KeyCode::Right => self.focus = Focus::Chat,
-                KeyCode::Char('j') | KeyCode::Down => {
-                    self.focus = Focus::Composer;
-                    self.composer_mode = ComposerMode::Normal;
-                }
+                KeyCode::Char('j') | KeyCode::Down => self.focus_composer_normal(),
                 KeyCode::Char('k') | KeyCode::Up => self.focus = Focus::Chat,
                 KeyCode::Char('w') => {
                     self.focus = match self.focus {
@@ -4981,11 +5232,13 @@ impl App {
             (KeyCode::Char('g'), KeyModifiers::NONE) => {
                 self.pending_key = Some('g');
             }
-            // NORMAL -> EDIT (vim-style composer editing).
-            (KeyCode::Char('e'), KeyModifiers::NONE) => {
-                self.focus = Focus::Composer;
-                self.composer_mode = ComposerMode::Normal;
-                self.clamp_normal_cursor();
+            (KeyCode::Char('e'), KeyModifiers::NONE) => self.focus_composer_normal(),
+            (KeyCode::Home, _) => {
+                self.auto_scroll = false;
+                self.chat_scroll = 0;
+            }
+            (KeyCode::End, _) => {
+                self.auto_scroll = true;
             }
             (KeyCode::Char(']'), KeyModifiers::NONE) => self.move_item_cursor(true),
             (KeyCode::Char('['), KeyModifiers::NONE) => self.move_item_cursor(false),
@@ -5097,13 +5350,6 @@ impl App {
         true
     }
 
-    /// True while the user is typing in the composer (no modal open).
-    pub fn composer_insert_active(&self) -> bool {
-        self.focus == Focus::Composer
-            && self.composer_mode == ComposerMode::Insert
-            && self.modal.is_none()
-    }
-
     fn handle_composer_key(&mut self, key: KeyEvent) {
         match self.composer_mode {
             ComposerMode::Insert => self.handle_composer_insert_key(key),
@@ -5126,7 +5372,7 @@ impl App {
     fn toggle_mouse_capture(&mut self) {
         self.mouse_captured = !self.mouse_captured;
         self.status_banner = if self.mouse_captured {
-            "Mouse capture ON (hold Shift+drag to select text)".to_string()
+            "Mouse capture ON (drag to select and copy)".to_string()
         } else {
             "Mouse capture OFF (free text selection enabled — press M or Alt+M to restore)"
                 .to_string()
@@ -5186,10 +5432,6 @@ impl App {
         }
         if is_alt_lower(key, 'n') {
             self.start_default_draft();
-            return true;
-        }
-        if is_alt_upper(key, 'M') {
-            self.toggle_mouse_capture();
             return true;
         }
         if is_alt_lower(key, 'm') {
@@ -5304,10 +5546,15 @@ impl App {
         }
         match (key.code, key.modifiers) {
             (KeyCode::Esc, _) => {
-                // INSERT -> NORMAL (chat focus). `composer_mode` stays Insert so
-                // that Tab/`i` back into the composer resumes typing.
+                // Vim: INSERT -> NORMAL. Otherwise leave the composer.
                 self.alt_pending_key = None;
-                self.focus = Focus::Chat;
+                if self.vim_mode {
+                    self.composer_anchor = None;
+                    self.composer_mode = ComposerMode::Normal;
+                    self.clamp_normal_cursor();
+                } else {
+                    self.focus = Focus::Chat;
+                }
             }
             (KeyCode::Tab, _) => {
                 self.alt_pending_key = None;
@@ -5418,10 +5665,7 @@ impl App {
 
         let len = self.composer.chars().count();
         match (key.code, key.modifiers) {
-            (KeyCode::Char('q'), KeyModifiers::NONE) => {
-                self.should_quit = true;
-            }
-            // Esc cancels a pending operator; otherwise EDIT -> NORMAL (chat focus).
+            // Esc cancels a pending operator; otherwise NORMAL -> chat.
             (KeyCode::Esc, _) => {
                 if !had_pending {
                     self.focus = Focus::Chat;
@@ -5872,6 +6116,24 @@ impl App {
                 if key.code == KeyCode::Char('q') || key.code == KeyCode::Enter {
                     return;
                 }
+                match key.code {
+                    KeyCode::Down | KeyCode::Char('j') => {
+                        self.modal_scroll = self.modal_scroll.saturating_add(1);
+                    }
+                    KeyCode::Up | KeyCode::Char('k') => {
+                        self.modal_scroll = self.modal_scroll.saturating_sub(1);
+                    }
+                    KeyCode::PageDown => {
+                        self.modal_scroll = self.modal_scroll.saturating_add(10);
+                    }
+                    KeyCode::PageUp => {
+                        self.modal_scroll = self.modal_scroll.saturating_sub(10);
+                    }
+                    // Clamped to the content on draw.
+                    KeyCode::End => self.modal_scroll = usize::from(u16::MAX),
+                    KeyCode::Home => self.modal_scroll = 0,
+                    _ => {}
+                }
                 if matches!(modal, Modal::SystemDetail) && key.code == KeyCode::Char('r') {
                     self.fetch_system();
                 }
@@ -5963,10 +6225,10 @@ impl App {
                     (KeyCode::Up, _) | (KeyCode::Char('k'), KeyModifiers::NONE) => {
                         m.project_idx = m.project_idx.saturating_sub(1);
                     }
-                    (KeyCode::Char('g'), KeyModifiers::NONE) => {
+                    (KeyCode::Home, _) | (KeyCode::Char('g'), KeyModifiers::NONE) => {
                         m.project_idx = 0;
                     }
-                    (KeyCode::Char('G'), _) => {
+                    (KeyCode::End, _) | (KeyCode::Char('G'), _) => {
                         if filtered_len > 0 {
                             m.project_idx = filtered_len - 1;
                         }
@@ -6009,10 +6271,10 @@ impl App {
                     (KeyCode::Up, _) | (KeyCode::Char('k'), KeyModifiers::NONE) => {
                         picker.selected = picker.selected.saturating_sub(1);
                     }
-                    (KeyCode::Char('g'), KeyModifiers::NONE) => {
+                    (KeyCode::Home, _) | (KeyCode::Char('g'), KeyModifiers::NONE) => {
                         picker.selected = 0;
                     }
-                    (KeyCode::Char('G'), _) => {
+                    (KeyCode::End, _) | (KeyCode::Char('G'), _) => {
                         if !picker.models.is_empty() {
                             picker.selected = picker.models.len() - 1;
                         }
@@ -6469,12 +6731,6 @@ fn word_right(s: &str, cursor: usize) -> usize {
         i += 1;
     }
     i
-}
-
-/// Mouse capture actually wanted: the user toggle, suspended while typing in the
-/// composer so the terminal's native text selection works.
-pub fn effective_mouse_capture(user_toggle: bool, composer_insert: bool) -> bool {
-    user_toggle && !composer_insert
 }
 
 fn next_word_start(s: &str, cursor: usize) -> usize {
@@ -7533,6 +7789,7 @@ mod tests {
     fn esc_after_pending_operator_stays_in_edit() {
         for op in ['d', 'y', 'g'] {
             let mut app = app_with_collapsible_items();
+            app.vim_mode = true;
             app.focus = Focus::Composer;
             app.composer_mode = ComposerMode::Normal;
             app.handle_key(key(KeyCode::Char(op)));
@@ -7621,6 +7878,7 @@ mod tests {
     #[test]
     fn e_in_normal_enters_edit_and_p_puts_register() {
         let mut app = mk_app();
+        app.vim_mode = true;
         app.yank_register = Some("abc".into());
         app.focus = Focus::Chat;
         app.handle_key(key(KeyCode::Char('e')));
@@ -8153,6 +8411,7 @@ mod tests {
     #[test]
     fn vim_pane_and_list_navigation() {
         let mut app = mk_app();
+        app.vim_mode = true;
         for i in 0..5 {
             app.conversations.push(ConversationSummary {
                 id: format!("c{i}"),
@@ -8208,6 +8467,7 @@ mod tests {
     #[test]
     fn vim_composer_editing_motions() {
         let mut app = mk_app();
+        app.vim_mode = true;
         app.handle_key(key(KeyCode::Char('i')));
         assert_eq!(app.focus, Focus::Composer);
         assert_eq!(app.composer_mode, ComposerMode::Insert);
@@ -8217,10 +8477,8 @@ mod tests {
         }
         assert_eq!(app.composer, "hello world test");
 
-        // Esc -> NORMAL, e -> EDIT, b -> start of "test", C -> change to end
+        // Esc -> vim NORMAL, b -> start of "test", C -> change to end
         app.handle_key(key(KeyCode::Esc));
-        assert_eq!(app.focus, Focus::Chat);
-        app.handle_key(key(KeyCode::Char('e')));
         assert_eq!(app.composer_mode, ComposerMode::Normal);
         app.handle_key(key(KeyCode::Char('b')));
         app.handle_key(KeyEvent::new(KeyCode::Char('C'), KeyModifiers::SHIFT));
@@ -8232,17 +8490,15 @@ mod tests {
         }
         assert_eq!(app.composer, "hello world vim");
 
-        // Esc -> NORMAL, e -> EDIT, dd clears composer
+        // Esc -> vim NORMAL, dd clears composer
         app.handle_key(key(KeyCode::Esc));
-        app.handle_key(key(KeyCode::Char('e')));
         app.handle_key(key(KeyCode::Char('d')));
         app.handle_key(key(KeyCode::Char('d')));
         assert!(app.composer.is_empty());
 
-        // q quits from Composer NORMAL mode
-        assert!(!app.should_quit);
+        // q does not quit from Composer NORMAL mode
         app.handle_key(key(KeyCode::Char('q')));
-        assert!(app.should_quit);
+        assert!(!app.should_quit);
 
         // ZZ also quits from Composer NORMAL mode (and Sidebar/Chat), but not INSERT
         app.should_quit = false;
@@ -10675,6 +10931,7 @@ mod tests {
     fn composer_app(text: &str, mode: ComposerMode) -> App {
         let mut app = mk_app();
         app.focus = Focus::Composer;
+        app.vim_mode = mode == ComposerMode::Normal;
         app.composer_mode = mode;
         app.composer = text.to_string();
         app.composer_cursor = 0;
@@ -10895,19 +11152,316 @@ mod tests {
         assert_eq!(app.composer_cursor, 10);
     }
 
+    fn vim_app(text: &str, mode: ComposerMode) -> App {
+        let mut app = composer_app(text, mode);
+        app.vim_mode = true;
+        app
+    }
+
+    fn mouse(app: &mut App, kind: MouseEventKind, column: u16, row: u16) {
+        app.handle_mouse(MouseEvent {
+            kind,
+            column,
+            row,
+            modifiers: KeyModifiers::NONE,
+        });
+    }
+
+    fn render(app: &mut App) -> ratatui::Terminal<ratatui::backend::TestBackend> {
+        let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(30, 24)).unwrap();
+        term.draw(|f| crate::ui::draw(f, app)).unwrap();
+        term
+    }
+
+    thread_local! {
+        static COPIED: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
+    }
+
+    fn fake_clipboard(text: &str) -> anyhow::Result<()> {
+        COPIED.with(|c| *c.borrow_mut() = text.to_string());
+        Ok(())
+    }
+
+    fn chat_app(text: &str) -> App {
+        let mut app = mk_app();
+        app.clipboard_writer = fake_clipboard;
+        app.messages.push(ChatMessage {
+            id: "u1".into(),
+            role: MessageRole::User,
+            text: text.into(),
+            tool_calls: None,
+            parts: None,
+            images: None,
+            thinking: None,
+            usage: None,
+            question_options: None,
+            created_at: String::new(),
+            context_tokens: None,
+            context_window: None,
+        });
+        app
+    }
+
+    /// Screen cell of the first occurrence of `needle` in the last drawn frame.
+    fn find(term: &ratatui::Terminal<ratatui::backend::TestBackend>, needle: &str) -> (u16, u16) {
+        let buf = term.backend().buffer();
+        for y in 0..buf.area.height {
+            let row: Vec<&str> = (0..buf.area.width).map(|x| buf[(x, y)].symbol()).collect();
+            for x in 0..row.len() {
+                if row[x..].concat().starts_with(needle) {
+                    return (x as u16, y);
+                }
+            }
+        }
+        panic!("{needle:?} not on screen");
+    }
+
     #[test]
-    fn mouse_capture_decision() {
-        assert!(effective_mouse_capture(true, false));
-        assert!(!effective_mouse_capture(true, true));
-        assert!(!effective_mouse_capture(false, false));
-        assert!(!effective_mouse_capture(false, true));
-        let mut app = composer_app("", ComposerMode::Insert);
-        assert!(app.composer_insert_active());
-        app.composer_mode = ComposerMode::Normal;
-        assert!(!app.composer_insert_active());
-        app.composer_mode = ComposerMode::Insert;
+    fn mouse_capture_ignores_focus_and_composer_mode() {
+        let mut app = vim_app("", ComposerMode::Insert);
+        for (focus, mode) in [
+            (Focus::Composer, ComposerMode::Insert),
+            (Focus::Composer, ComposerMode::Normal),
+            (Focus::Chat, ComposerMode::Insert),
+        ] {
+            app.focus = focus;
+            app.composer_mode = mode;
+            assert!(app.wants_mouse_capture());
+        }
+        app.focus = Focus::Composer;
+        for mode in [ComposerMode::Insert, ComposerMode::Normal] {
+            app.composer_mode = mode;
+            app.handle_key(keym(KeyCode::Char('M'), KeyModifiers::ALT));
+            assert!(!app.wants_mouse_capture());
+            app.handle_key(keym(KeyCode::Char('M'), KeyModifiers::ALT));
+            assert!(app.wants_mouse_capture());
+        }
+    }
+
+    #[test]
+    fn esc_in_vim_mode_goes_insert_normal_chat() {
+        let mut app = vim_app("abc", ComposerMode::Insert);
+        app.composer_cursor = 3;
+        app.handle_key(key(KeyCode::Esc));
+        assert_eq!(app.focus, Focus::Composer);
+        assert_eq!(app.composer_mode, ComposerMode::Normal);
+        assert_eq!(app.composer_cursor, 2);
+        app.handle_key(key(KeyCode::Char('d')));
+        app.handle_key(key(KeyCode::Esc));
+        assert_eq!(app.focus, Focus::Composer);
+        app.handle_key(key(KeyCode::Char('q')));
+        assert!(!app.should_quit);
+        app.handle_key(key(KeyCode::Esc));
+        assert_eq!(app.focus, Focus::Chat);
+        assert_eq!(app.composer_mode, ComposerMode::Insert);
+        assert_eq!(app.composer, "abc");
+    }
+
+    #[test]
+    fn normal_mode_is_unreachable_without_vim() {
+        let mut app = composer_app("abc", ComposerMode::Insert);
+        app.handle_key(key(KeyCode::Esc));
+        assert_eq!(app.focus, Focus::Chat);
+        app.handle_key(key(KeyCode::Char('e')));
+        assert_eq!(app.focus, Focus::Composer);
+        assert_eq!(app.composer_mode, ComposerMode::Insert);
         app.focus = Focus::Chat;
-        assert!(!app.composer_insert_active());
+        app.handle_key(ctrl('w'));
+        app.handle_key(key(KeyCode::Char('j')));
+        assert_eq!(app.focus, Focus::Composer);
+        assert_eq!(app.composer_mode, ComposerMode::Insert);
+    }
+
+    #[test]
+    fn turning_vim_off_leaves_normal_mode() {
+        let mut app = vim_app("abc", ComposerMode::Normal);
+        app.pending_key = Some('d');
+        app.run_settings_action("app:vim");
+        assert!(!app.vim_mode);
+        assert_eq!(app.composer_mode, ComposerMode::Insert);
+        assert_eq!(app.pending_key, None);
+    }
+
+    #[test]
+    fn vim_setting_is_persisted() {
+        let dir = std::env::temp_dir().join(format!("lazytillr-vim-{}", std::process::id()));
+        let path = dir.join("state.json");
+        let mut app = mk_app();
+        app.set_state_path(Some(path.clone()));
+        assert!(!app.vim_mode);
+        app.run_settings_action("app:vim");
+        let mut reloaded = mk_app();
+        reloaded.set_state_path(Some(path.clone()));
+        assert!(reloaded.vim_mode);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn chat_home_and_end_match_gg_and_g() {
+        let mut app = mk_app();
+        app.chat_scroll = 9;
+        app.handle_key(key(KeyCode::Home));
+        assert_eq!((app.chat_scroll, app.auto_scroll), (0, false));
+        app.handle_key(key(KeyCode::End));
+        assert!(app.auto_scroll);
+    }
+
+    #[test]
+    fn drag_copies_wrapped_and_wide_chat_text() {
+        let body = "alpha beta gamma delta epsilon zeta 漢字 end";
+        let mut app = chat_app(body);
+        let term = render(&mut app);
+        let (x, y) = find(&term, "alpha");
+        let (ex, ey) = find(&term, "end");
+        assert!(ey > y, "the message must wrap");
+        mouse(&mut app, MouseEventKind::Down(MouseButton::Left), x, y);
+        mouse(
+            &mut app,
+            MouseEventKind::Drag(MouseButton::Left),
+            ex + 2,
+            ey,
+        );
+        let term = render(&mut app);
+        assert!(
+            term.backend().buffer()[(x, y)]
+                .modifier
+                .contains(ratatui::style::Modifier::REVERSED)
+        );
+        mouse(&mut app, MouseEventKind::Up(MouseButton::Left), ex + 2, ey);
+        assert_eq!(COPIED.with(|c| c.borrow().clone()), body);
+        assert!(app.status_banner.starts_with("Copied selection"));
+
+        // A plain click clears the selection and copies nothing.
+        mouse(&mut app, MouseEventKind::Down(MouseButton::Left), x, y);
+        mouse(&mut app, MouseEventKind::Up(MouseButton::Left), x, y);
+        assert!(app.selection.is_none());
+    }
+
+    #[test]
+    fn selection_follows_scrolled_content_and_drops_when_it_changes() {
+        let body: Vec<String> = (0..60).map(|i| format!("line{i:02}")).collect();
+        let mut app = chat_app(&body.join("\n"));
+        let term = render(&mut app);
+        let (x, y) = find(&term, "line50");
+        mouse(&mut app, MouseEventKind::Down(MouseButton::Left), x, y);
+        mouse(
+            &mut app,
+            MouseEventKind::Drag(MouseButton::Left),
+            x + 5,
+            y + 1,
+        );
+        mouse(&mut app, MouseEventKind::ScrollUp, x, y);
+        render(&mut app);
+        assert_eq!(app.selection.as_ref().unwrap().text, "line50\nline51");
+        mouse(
+            &mut app,
+            MouseEventKind::Up(MouseButton::Left),
+            x + 5,
+            y + 1,
+        );
+        assert_eq!(COPIED.with(|c| c.borrow().clone()), "line50\nline51");
+
+        app.messages[0].text = "replaced".into();
+        render(&mut app);
+        assert!(app.selection.is_none());
+    }
+
+    #[test]
+    fn composer_click_places_cursor_and_drag_selects() {
+        let mut app = vim_app("hello\nworld", ComposerMode::Normal);
+        app.clipboard_writer = fake_clipboard;
+        let term = render(&mut app);
+        let (x, y) = find(&term, "world");
+        mouse(&mut app, MouseEventKind::Down(MouseButton::Left), x + 2, y);
+        assert_eq!(app.composer_mode, ComposerMode::Insert);
+        assert_eq!(app.composer_cursor, 8);
+        mouse(&mut app, MouseEventKind::Drag(MouseButton::Left), x + 3, y);
+        mouse(&mut app, MouseEventKind::Up(MouseButton::Left), x + 3, y);
+        assert_eq!(app.composer_selection(), Some((8, 10)));
+        assert_eq!(COPIED.with(|c| c.borrow().clone()), "rl");
+        // Past the end of a line the cursor lands on its end.
+        mouse(
+            &mut app,
+            MouseEventKind::Down(MouseButton::Left),
+            x + 20,
+            y - 1,
+        );
+        assert_eq!(app.composer_cursor, 5);
+    }
+
+    #[test]
+    fn click_on_slash_overlay_does_not_reach_the_chat() {
+        let mut app = chat_app("hello");
+        app.focus = Focus::Composer;
+        app.composer = "/".into();
+        app.composer_cursor = 1;
+        render(&mut app);
+        let area = app.slash_area;
+        assert!(area.height > 0);
+        mouse(
+            &mut app,
+            MouseEventKind::Down(MouseButton::Left),
+            area.x + 2,
+            area.y + 1,
+        );
+        assert_eq!(app.focus, Focus::Composer);
+        assert!(app.selection.is_none());
+    }
+
+    #[test]
+    fn help_scroll_keys_saturate() {
+        let mut app = mk_app();
+        app.modal = Some(Modal::Help);
+        app.modal_scroll = usize::MAX;
+        app.handle_key(key(KeyCode::Down));
+        app.handle_key(key(KeyCode::PageDown));
+        assert_eq!(app.modal_scroll, usize::MAX);
+    }
+
+    #[tokio::test]
+    async fn wheel_scrolls_the_area_under_the_pointer() {
+        let body: Vec<String> = (0..60).map(|i| format!("line{i}")).collect();
+        let mut app = chat_app(&body.join("\n"));
+        app.composer_history = vec!["old".into()];
+        app.composer = "short".into();
+        render(&mut app);
+        let (chat, composer) = (app.layout.chat, app.layout.composer);
+        let bottom = app.chat_scroll;
+        mouse(&mut app, MouseEventKind::ScrollUp, 5, chat.y + 1);
+        assert_eq!(app.chat_scroll, bottom - 3);
+        // A composer that fits ignores the wheel.
+        mouse(&mut app, MouseEventKind::ScrollUp, 5, composer.y + 1);
+        assert_eq!(
+            (app.chat_scroll, app.composer.as_str()),
+            (bottom - 3, "short")
+        );
+        assert!(app.composer_pin.is_none());
+
+        app.composer = body.join("\n");
+        app.composer_cursor = app.composer.chars().count();
+        app.focus = Focus::Composer;
+        render(&mut app);
+        let before = app.composer_scroll;
+        let y = app.layout.composer.y + 1;
+        mouse(&mut app, MouseEventKind::ScrollUp, 5, y);
+        render(&mut app);
+        assert_eq!(app.composer_scroll, before - 1);
+
+        app.modal = Some(Modal::Help);
+        render(&mut app);
+        let (x, y) = (
+            app.layout.modal.unwrap().x + 1,
+            app.layout.modal.unwrap().y + 1,
+        );
+        mouse(&mut app, MouseEventKind::ScrollDown, x, y);
+        assert_eq!(app.modal_scroll, 1);
+
+        app.modal = None;
+        app.open_settings_popup();
+        render(&mut app);
+        let y = app.layout.modal.unwrap().y + 1;
+        mouse(&mut app, MouseEventKind::ScrollDown, x, y);
+        assert!(matches!(&app.modal, Some(Modal::Popup(st)) if st.popup.selected == 1));
     }
 
     #[test]
