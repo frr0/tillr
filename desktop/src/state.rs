@@ -16,8 +16,9 @@ use tokio::task::JoinHandle;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Focus {
+    /// Transient state: the sidebar list is being navigated with the keyboard.
     Sidebar,
-    Chat,
+    /// The default: typing goes to the prompt.
     Composer,
 }
 
@@ -939,7 +940,6 @@ pub struct TillrApp {
 
     pub should_quit: bool,
     pub focus: Focus,
-    pub pending_key: Option<char>,
     pub alt_pending_key: Option<char>,
 
     pub show_sidebar: bool,
@@ -1117,8 +1117,7 @@ impl TillrApp {
             launch_cwd,
             status_text: "Connecting to tillr-daemon...".to_string(),
             should_quit: false,
-            focus: Focus::Chat,
-            pending_key: None,
+            focus: Focus::Composer,
             alt_pending_key: None,
             show_sidebar: false,
             show_right_sidebar: false,
@@ -2017,6 +2016,7 @@ impl TillrApp {
         if keep_view {
             self.status_text = format!("Reconnecting {} ({})...", conv.title, conv.agent.label());
         } else {
+            self.return_to_prompt();
             self.stash_active_queue();
             self.reset_handoff_state();
             self.rewind.reset();
@@ -2662,7 +2662,14 @@ impl TillrApp {
         self.status_text = format!("Connected to {}", self.client.base_url());
     }
 
+    /// Makes the prompt the typing target again, in insert mode.
+    pub fn return_to_prompt(&mut self) {
+        self.focus = Focus::Composer;
+        self.composer_vim.enter_insert();
+    }
+
     pub fn go_home(&mut self) {
+        self.return_to_prompt();
         self.stash_active_queue();
         self.rewind.reset();
         self.open_req_id = self.open_req_id.wrapping_add(1);
@@ -3664,8 +3671,8 @@ impl TillrApp {
         self.show_sidebar = !self.show_sidebar;
         if self.show_sidebar {
             self.focus = Focus::Sidebar;
-        } else if self.focus == Focus::Sidebar {
-            self.focus = Focus::Chat;
+        } else {
+            self.focus = Focus::Composer;
         }
     }
 
@@ -3677,7 +3684,6 @@ impl TillrApp {
             .cloned();
         if let Some(conv) = conv {
             self.open_conversation(&conv);
-            self.focus = Focus::Chat;
         }
     }
 

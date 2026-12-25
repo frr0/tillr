@@ -173,6 +173,7 @@ impl Vim {
     }
 
     /// True while an operator (`d`, `y`, `g`...) waits for its second key.
+    #[cfg(test)]
     pub fn has_pending(&self) -> bool {
         self.pending.is_some()
     }
