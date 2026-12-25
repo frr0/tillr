@@ -1324,7 +1324,7 @@ fn build_composer_paragraph(app: &App, width: u16) -> (Paragraph<'static>, usize
         content.push(Line::from(chip_spans));
     }
 
-    const QUEUE_HINT: &str = "Enter queue · Alt+S send now · /queue manage";
+    const QUEUE_HINT: &str = "Enter queue · Ctrl+Enter send now · /queue manage";
     if app.composer.is_empty() && is_focused && app.can_queue() && app.pending_images.is_empty() {
         let inner = (width as usize).saturating_sub(2);
         let gap = inner.saturating_sub(QUEUE_HINT.chars().count());
@@ -3021,7 +3021,7 @@ fn draw_system_modal(frame: &mut Frame, app: &App) -> Rect {
 }
 
 fn draw_help_modal(frame: &mut Frame) -> Rect {
-    let area = centered_rect(64, 72, frame.area());
+    let area = centered_rect(68, 84, frame.area());
     frame.render_widget(Clear, area);
 
     let lines = vec![
@@ -3056,7 +3056,7 @@ fn draw_help_modal(frame: &mut Frame) -> Rect {
         Line::from("   Ctrl+w / Ctrl+u         Delete word / clear to start (INSERT)"),
         Line::from("   Ctrl+v / Ctrl+x         Paste image from clipboard / remove last image"),
         Line::from("   Enter                   Send (queue while the agent is running)"),
-        Line::from("   Alt+s                   Send now, interrupting the running turn"),
+        Line::from("   Ctrl+Enter              Send now, interrupting the running turn"),
         Line::from("   Shift/Alt+Enter, Ctrl+j Insert newline"),
         Line::from("   Up / Down (INSERT)      Move between composer lines"),
         Line::from("   /queue  /resume         Manage queued messages / continue"),
@@ -3084,8 +3084,24 @@ fn draw_help_modal(frame: &mut Frame) -> Rect {
         Line::from(
             "   p (chat) / Alt+a        Toggle Activity panel (j/k move · Enter details · Esc close)",
         ),
-        Line::from("   1..9  Quick replies · s  System/Energy"),
+        Line::from("   1..9  Quick replies · s / Alt+s  System/Energy"),
         Line::from("   x / Ctrl+C  Cancel turn · r  Refresh · q / ZZ  Quit"),
+        Line::from(""),
+        Line::from(Span::styled(
+            " INSERT Mode (Alt+ shortcuts)",
+            Style::default()
+                .fg(theme::ACCENT)
+                .add_modifier(Modifier::BOLD),
+        )),
+        Line::from("   Alt+j/k · Alt+Up/Down   Scroll chat down / up"),
+        Line::from("   Alt+d/u · Alt+f/PgDn/Up Half / full page down / up (Alt+d dismisses handoff)"),
+        Line::from("   Alt+gg / Alt+Home       Jump to top (Alt+g then g also works)"),
+        Line::from("   Alt+G / Alt+End         Jump to bottom · Alt+]/[  Prev / next item"),
+        Line::from("   Alt+b / Alt+/ / Alt+e   Switch chat · Alt+p / Alt+a  Activity panel"),
+        Line::from("   Alt+n/N  New chat / in folder · Alt+m  Model · Alt+M  Mouse capture"),
+        Line::from("   Alt+y/Y  Yank reply / code · Alt+t  Details · Alt+r  Refresh"),
+        Line::from("   Alt+c  Chrome · Alt+x  Cancel turn · Alt+s  System · Alt+?  Help"),
+        Line::from("   Alt+Q  Reopen question · Alt+1..9  Quick replies"),
     ];
 
     let p = Paragraph::new(lines).block(

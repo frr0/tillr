@@ -187,6 +187,7 @@ fn handle_keyboard(app: &mut TillrApp, ctx: &egui::Context) {
         && app.modal.is_none()
         && ctx.memory(|m| m.has_focus(crate::terminal::surface_id()))
     {
+        app.alt_pending_key = None;
         let alt_t = ctx.input_mut(|i| {
             let hit = i.events.iter().any(|ev| {
                 matches!(
@@ -197,6 +198,9 @@ fn handle_keyboard(app: &mut TillrApp, ctx: &egui::Context) {
                         modifiers,
                         ..
                     } if modifiers.alt
+                        && !modifiers.shift
+                        && !modifiers.ctrl
+                        && !modifiers.command
                 )
             });
             if hit {
@@ -217,6 +221,16 @@ fn handle_keyboard(app: &mut TillrApp, ctx: &egui::Context) {
     }
 
     let wants_text = ctx.wants_keyboard_input();
+    let sidebar_search_focused = ctx
+        .data(|d| d.get_temp::<egui::Id>(egui::Id::new("tillr_sidebar_search_id")))
+        .is_some_and(|id| ctx.memory(|m| m.has_focus(id)));
+    let composer_focused = app.focus == Focus::Composer
+        && ctx
+            .data(|d| d.get_temp::<egui::Id>(egui::Id::new("tillr_composer_id")))
+            .is_some_and(|id| ctx.memory(|m| m.has_focus(id)));
+    if app.modal.is_some() {
+        app.alt_pending_key = None;
+    }
 
     // Always-active Ctrl/Alt global shortcuts (except when modal handles them)
     let mut toggle_sidebar = false;
@@ -281,7 +295,13 @@ fn handle_keyboard(app: &mut TillrApp, ctx: &egui::Context) {
                     pressed: true,
                     modifiers,
                     ..
-                } if modifiers.alt || i.modifiers.alt
+                } if (modifiers.alt || i.modifiers.alt)
+                    && !modifiers.shift
+                    && !i.modifiers.shift
+                    && !modifiers.ctrl
+                    && !i.modifiers.ctrl
+                    && !modifiers.command
+                    && !i.modifiers.command
             )
         });
         let ctrl_b = i.modifiers.command && i.key_pressed(Key::B);
@@ -307,7 +327,13 @@ fn handle_keyboard(app: &mut TillrApp, ctx: &egui::Context) {
                     pressed: true,
                     modifiers,
                     ..
-                } if modifiers.alt || i.modifiers.alt
+                } if (modifiers.alt || i.modifiers.alt)
+                    && !modifiers.shift
+                    && !i.modifiers.shift
+                    && !modifiers.ctrl
+                    && !i.modifiers.ctrl
+                    && !modifiers.command
+                    && !i.modifiers.command
             )
         });
         if alt_s && app.modal.is_none() {
@@ -327,7 +353,13 @@ fn handle_keyboard(app: &mut TillrApp, ctx: &egui::Context) {
                     pressed: true,
                     modifiers,
                     ..
-                } if modifiers.alt || i.modifiers.alt
+                } if (modifiers.alt || i.modifiers.alt)
+                    && !modifiers.shift
+                    && !i.modifiers.shift
+                    && !modifiers.ctrl
+                    && !i.modifiers.ctrl
+                    && !modifiers.command
+                    && !i.modifiers.command
             )
         });
         if alt_t && app.modal.is_none() {
@@ -374,6 +406,7 @@ fn handle_keyboard(app: &mut TillrApp, ctx: &egui::Context) {
     }
 
     if toggle_sidebar && app.modal.is_none() {
+        app.alt_pending_key = None;
         app.toggle_sidebar();
         if app.show_sidebar {
             ctx.memory_mut(|m| {
@@ -387,6 +420,7 @@ fn handle_keyboard(app: &mut TillrApp, ctx: &egui::Context) {
     }
 
     if toggle_terminal && app.modal.is_none() {
+        app.alt_pending_key = None;
         app.toggle_terminal();
         if !app.show_terminal {
             ctx.memory_mut(|m| {
@@ -398,30 +432,37 @@ fn handle_keyboard(app: &mut TillrApp, ctx: &egui::Context) {
         return;
     }
     if toggle_right_sidebar && app.modal.is_none() {
+        app.alt_pending_key = None;
         app.toggle_right_sidebar();
         return;
     }
     if open_new_here {
+        app.alt_pending_key = None;
         app.new_chat_here();
         return;
     }
     if open_new {
+        app.alt_pending_key = None;
         app.go_home();
         return;
     }
     if open_palette {
+        app.alt_pending_key = None;
         app.open_command_palette();
         return;
     }
     if open_model {
+        app.alt_pending_key = None;
         app.open_model_picker();
         return;
     }
     if open_options && app.modal.is_none() {
+        app.alt_pending_key = None;
         app.open_options_modal(app.active_session.is_none());
         return;
     }
     if refresh && app.modal.is_none() {
+        app.alt_pending_key = None;
         app.status_text = "Refreshing...".to_string();
         app.fetch_conversations();
         app.fetch_quota(true);
@@ -444,6 +485,7 @@ fn handle_keyboard(app: &mut TillrApp, ctx: &egui::Context) {
         ctx.data(|d| d.get_temp::<bool>(slash_id().with("open")).unwrap_or(false));
     if escape && app.modal.is_none() && !app.home_folder_popup_was_open && !slash_popup_open {
         app.pending_key = None;
+        app.alt_pending_key = None;
         // Esc in the focused composer enters vim normal mode; in normal mode it is a
         // no-op (the pending operator is cleared). `v` leaves the composer for the chat.
         if wants_text && app.focus == Focus::Composer {
@@ -478,6 +520,20 @@ fn handle_keyboard(app: &mut TillrApp, ctx: &egui::Context) {
             app.close_right_sidebar();
             return;
         }
+    }
+
+    // Alt+ vim navigation & Normal-mode shortcuts (work in Composer INSERT/NORMAL,
+    // Chat, and Sidebar when no modal or sidebar search input has focus).
+    if app.modal.is_none()
+        && !app.home_folder_popup_was_open
+        && !sidebar_search_focused
+        && (!wants_text || composer_focused)
+    {
+        if handle_alt_shortcuts(app, ctx) {
+            return;
+        }
+    } else {
+        app.alt_pending_key = None;
     }
 
     // Allow scrolling the chat with PageUp/PageDown (and ArrowUp/ArrowDown when composer is empty)
@@ -605,6 +661,332 @@ fn handle_keyboard(app: &mut TillrApp, ctx: &egui::Context) {
                 .retain(|ev| !matches!(ev, egui::Event::Text(t) if t == "/"));
         });
     }
+}
+
+/// Handles `Alt+` vim navigation and Normal-mode shortcuts while keeping Composer INSERT
+/// focus intact for in-place actions. Returns `true` when an event was consumed and the
+/// caller should stop processing keyboard input for this frame.
+fn handle_alt_shortcuts(app: &mut TillrApp, ctx: &egui::Context) -> bool {
+    #[derive(Clone, Copy)]
+    enum AltAction {
+        ChordGComplete,
+        ChordGStart,
+        ScrollDelta(f32),
+        ScrollTop,
+        ScrollBottom,
+        FocusLeft,
+        FocusRight,
+        ToggleSidebar,
+        Search,
+        Help,
+        ModelPicker,
+        GoHome,
+        NewChatHere,
+        Palette,
+        Refresh,
+        ToggleDetails,
+        YankReply,
+        YankCode,
+        ToggleChrome,
+        CancelTurn,
+        QuotaDetail,
+        QuickReply(usize),
+    }
+
+    let mut matched: Option<(AltAction, Option<Key>, bool)> = None;
+    let mut clear_pending = false;
+    let pending_g = app.alt_pending_key == Some('g');
+
+    ctx.input_mut(|i| {
+        let frame_alt_only = i.modifiers.alt && !i.modifiers.ctrl && !i.modifiers.command;
+
+        // 1. Resolve pending `Alt+g` chord first.
+        if pending_g {
+            for ev in &i.events {
+                match ev {
+                    egui::Event::Key {
+                        key,
+                        pressed: true,
+                        modifiers,
+                        ..
+                    } => {
+                        let shift = modifiers.shift || i.modifiers.shift;
+                        let ctrl = modifiers.ctrl || i.modifiers.ctrl;
+                        let command = modifiers.command || i.modifiers.command;
+                        let alt = modifiers.alt || i.modifiers.alt;
+                        clear_pending = true;
+                        if *key == Key::G && !shift && !ctrl && !command {
+                            matched = Some((AltAction::ChordGComplete, Some(Key::G), alt));
+                            return;
+                        }
+                        break;
+                    }
+                    egui::Event::Text(t) if !t.is_empty() => {
+                        clear_pending = true;
+                        if t == "g" && !i.modifiers.ctrl && !i.modifiers.command {
+                            matched = Some((
+                                AltAction::ChordGComplete,
+                                Some(Key::G),
+                                i.modifiers.alt,
+                            ));
+                            return;
+                        }
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        // 2. Match single-step `Alt+` shortcuts (never with Ctrl/Cmd).
+        for ev in &i.events {
+            match ev {
+                egui::Event::Key {
+                    key,
+                    pressed: true,
+                    modifiers,
+                    ..
+                } => {
+                    let ctrl = modifiers.ctrl || i.modifiers.ctrl;
+                    let command = modifiers.command || i.modifiers.command;
+                    let alt = modifiers.alt || i.modifiers.alt;
+                    if !alt || ctrl || command {
+                        continue;
+                    }
+                    let shift = modifiers.shift || i.modifiers.shift;
+                    let action = match (key, shift) {
+                        (Key::J | Key::ArrowDown, false) => Some(AltAction::ScrollDelta(64.0)),
+                        (Key::K | Key::ArrowUp, false) => Some(AltAction::ScrollDelta(-64.0)),
+                        (Key::D, false) => Some(AltAction::ScrollDelta(280.0)),
+                        (Key::U, false) => Some(AltAction::ScrollDelta(-280.0)),
+                        (Key::U, true) => Some(AltAction::QuotaDetail),
+                        (Key::PageDown, false) | (Key::F, false) => {
+                            Some(AltAction::ScrollDelta(520.0))
+                        }
+                        (Key::PageUp, false) => Some(AltAction::ScrollDelta(-520.0)),
+                        (Key::Home, false) => Some(AltAction::ScrollTop),
+                        (Key::End, false) | (Key::G, true) => Some(AltAction::ScrollBottom),
+                        (Key::G, false) => Some(AltAction::ChordGStart),
+                        (Key::H, false) => Some(AltAction::FocusLeft),
+                        #[cfg(not(target_os = "macos"))]
+                        (Key::ArrowLeft, false) => Some(AltAction::FocusLeft),
+                        (Key::L, false) => Some(AltAction::FocusRight),
+                        #[cfg(not(target_os = "macos"))]
+                        (Key::ArrowRight, false) => Some(AltAction::FocusRight),
+                        (Key::B, false) => Some(AltAction::ToggleSidebar),
+                        (Key::Slash, false) => Some(AltAction::Search),
+                        (Key::Slash, true) | (Key::Questionmark, _) => Some(AltAction::Help),
+                        (Key::M, false) => Some(AltAction::ModelPicker),
+                        (Key::N, false) => Some(AltAction::GoHome),
+                        (Key::N, true) => Some(AltAction::NewChatHere),
+                        (Key::P, false) => Some(AltAction::Palette),
+                        (Key::R, false) => Some(AltAction::Refresh),
+                        (Key::T, true) => Some(AltAction::ToggleDetails),
+                        (Key::Y, false) => Some(AltAction::YankReply),
+                        (Key::Y, true) => Some(AltAction::YankCode),
+                        (Key::C, false) => Some(AltAction::ToggleChrome),
+                        (Key::X, false) => Some(AltAction::CancelTurn),
+                        (Key::Num1, false) => Some(AltAction::QuickReply(0)),
+                        (Key::Num2, false) => Some(AltAction::QuickReply(1)),
+                        (Key::Num3, false) => Some(AltAction::QuickReply(2)),
+                        (Key::Num4, false) => Some(AltAction::QuickReply(3)),
+                        (Key::Num5, false) => Some(AltAction::QuickReply(4)),
+                        (Key::Num6, false) => Some(AltAction::QuickReply(5)),
+                        (Key::Num7, false) => Some(AltAction::QuickReply(6)),
+                        (Key::Num8, false) => Some(AltAction::QuickReply(7)),
+                        (Key::Num9, false) => Some(AltAction::QuickReply(8)),
+                        _ => None,
+                    };
+                    if let Some(act) = action {
+                        matched = Some((act, Some(*key), true));
+                        return;
+                    }
+                }
+                egui::Event::Text(t) if frame_alt_only => {
+                    if t == "/" {
+                        matched = Some((AltAction::Search, Some(Key::Slash), true));
+                        return;
+                    }
+                    if t == "?" {
+                        matched = Some((AltAction::Help, Some(Key::Questionmark), true));
+                        return;
+                    }
+                }
+                _ => {}
+            }
+        }
+    });
+
+    if clear_pending {
+        app.alt_pending_key = None;
+    }
+
+    let Some((action, strip_key, strip_all_text)) = matched else {
+        return false;
+    };
+
+    ctx.input_mut(|i| {
+        i.events.retain(|ev| match ev {
+            egui::Event::Key { key, .. } if strip_key == Some(*key) => false,
+            egui::Event::Text(t) => {
+                if strip_all_text {
+                    false
+                } else if matches!(action, AltAction::ChordGComplete) {
+                    t != "g"
+                } else {
+                    true
+                }
+            }
+            _ => true,
+        });
+    });
+
+    match action {
+        AltAction::ChordGStart => {
+            app.alt_pending_key = Some('g');
+        }
+        AltAction::ChordGComplete => {
+            app.alt_pending_key = None;
+            app.scroll_to_top = true;
+            ctx.request_repaint();
+        }
+        AltAction::ScrollDelta(delta) => {
+            app.alt_pending_key = None;
+            app.chat_scroll_delta += delta;
+            ctx.request_repaint();
+        }
+        AltAction::ScrollTop => {
+            app.alt_pending_key = None;
+            app.scroll_to_top = true;
+            ctx.request_repaint();
+        }
+        AltAction::ScrollBottom => {
+            app.alt_pending_key = None;
+            app.scroll_to_bottom = true;
+            ctx.request_repaint();
+        }
+        AltAction::FocusLeft => {
+            app.alt_pending_key = None;
+            if app.show_sidebar && app.focus != Focus::Sidebar {
+                app.focus = Focus::Sidebar;
+                app.unfocus_composer = true;
+                ctx.memory_mut(|m| {
+                    if let Some(id) = m.focused() {
+                        m.surrender_focus(id);
+                    }
+                });
+            }
+        }
+        AltAction::FocusRight => {
+            app.alt_pending_key = None;
+            match app.focus {
+                Focus::Sidebar => app.focus = Focus::Chat,
+                Focus::Chat => {
+                    app.focus = Focus::Composer;
+                    app.focus_composer = true;
+                }
+                Focus::Composer => {}
+            }
+        }
+        AltAction::ToggleSidebar => {
+            app.alt_pending_key = None;
+            app.toggle_sidebar();
+            if app.show_sidebar {
+                ctx.memory_mut(|m| {
+                    if let Some(id) = m.focused() {
+                        m.surrender_focus(id);
+                    }
+                });
+                app.unfocus_composer = true;
+            }
+        }
+        AltAction::Search => {
+            app.alt_pending_key = None;
+            if app.focus == Focus::Sidebar {
+                app.show_sidebar = true;
+                app.focus_sidebar_search = true;
+            } else if app.active_session.is_none() {
+                app.open_home_folder_popup = true;
+            } else {
+                app.show_sidebar = true;
+                app.focus = Focus::Sidebar;
+                app.focus_sidebar_search = true;
+            }
+            ctx.memory_mut(|m| {
+                if let Some(id) = m.focused() {
+                    m.surrender_focus(id);
+                }
+            });
+            app.unfocus_composer = true;
+        }
+        AltAction::Help => {
+            app.alt_pending_key = None;
+            app.modal = Some(Modal::Help);
+        }
+        AltAction::ModelPicker => {
+            app.alt_pending_key = None;
+            app.open_model_picker();
+        }
+        AltAction::GoHome => {
+            app.alt_pending_key = None;
+            app.go_home();
+        }
+        AltAction::NewChatHere => {
+            app.alt_pending_key = None;
+            app.new_chat_here();
+        }
+        AltAction::Palette => {
+            app.alt_pending_key = None;
+            app.open_command_palette();
+        }
+        AltAction::Refresh => {
+            app.alt_pending_key = None;
+            app.status_text = "Refreshing...".to_string();
+            app.fetch_conversations();
+            app.fetch_quota(true);
+            app.fetch_system();
+        }
+        AltAction::ToggleDetails => {
+            app.alt_pending_key = None;
+            app.show_all_details = !app.show_all_details;
+            app.status_text = if app.show_all_details {
+                "Expanded all details (press t to collapse)".to_string()
+            } else {
+                "Collapsed details".to_string()
+            };
+        }
+        AltAction::YankReply => {
+            app.alt_pending_key = None;
+            app.yank_last_assistant_message();
+        }
+        AltAction::YankCode => {
+            app.alt_pending_key = None;
+            app.yank_last_code_block();
+        }
+        AltAction::ToggleChrome => {
+            app.alt_pending_key = None;
+            app.toggle_claude_chrome();
+        }
+        AltAction::CancelTurn => {
+            app.alt_pending_key = None;
+            app.cancel_active_turn();
+        }
+        AltAction::QuotaDetail => {
+            app.alt_pending_key = None;
+            app.fetch_quota(false);
+            app.modal = Some(Modal::QuotaDetail);
+        }
+        AltAction::QuickReply(idx) => {
+            app.alt_pending_key = None;
+            if app.questions.current().is_none()
+                && let Some(opt) = app.latest_question_options().and_then(|o| o.get(idx))
+            {
+                let val = opt.value.clone();
+                app.send_text_and_images(val, None);
+            }
+        }
+    }
+    true
 }
 
 fn handle_normal_key(app: &mut TillrApp, key: Key, mods: egui::Modifiers) {
@@ -988,6 +1370,8 @@ fn draw_sidebar(app: &mut TillrApp, ui: &mut Ui) {
 
     // Tillr APK-style rounded-2xl Search Input
     let search_id = ui.make_persistent_id("sidebar_search_input");
+    ui.ctx()
+        .data_mut(|d| d.insert_temp(egui::Id::new("tillr_sidebar_search_id"), search_id));
     let search_focused = ui.memory(|m| m.has_focus(search_id));
     // Search bar with a round "New chat" button (n / Ctrl+N) of the same height on its right.
     let row_h = (ui.text_style_height(&egui::TextStyle::Body) + 4.0).max(22.0);
@@ -9400,6 +9784,21 @@ fn draw_modals(app: &mut TillrApp, ctx: &egui::Context) {
                             ("q / ZZ", "Quit tillr"),
                         ],
                     );
+
+                    section(
+                        ui,
+                        "ALT+ (INSERT MODE)",
+                        &[
+                            ("Alt+j/k · Up/Down", "Scroll chat down / up"),
+                            ("Alt+d/u · f/PgDn/Up", "Half- / full-page scroll chat"),
+                            ("Alt+gg/Home · G/End", "Scroll chat to top / bottom"),
+                            ("Alt+h / Alt+l", "Focus sidebar / move focus right"),
+                            ("Alt+b / Alt+/ / Alt+?", "Toggle sidebar / search / help"),
+                            ("Alt+m / p / r · n / N", "Model / palette / refresh / new chat"),
+                            ("Alt+T / U · y / Y", "Details / quota / copy reply or code"),
+                            ("Alt+c / x · Alt+1..9", "Chrome / cancel / quick replies"),
+                        ],
+                    );
                 });
 
             if close {
@@ -13559,6 +13958,496 @@ mod tests {
         assert!(app.scroll_to_top);
         handle_normal_key(&mut app, Key::G, Modifiers::SHIFT);
         assert!(app.scroll_to_bottom);
+    }
+
+    fn make_alt_test_app() -> super::TillrApp {
+        let cfg = crate::config::AppConfig {
+            base_url: "http://127.0.0.1:7890".into(),
+            auth_token: "test".into(),
+            projects_root: None,
+        };
+        let client = crate::client::DaemonClient::new(&cfg).unwrap();
+        let mut app = super::TillrApp::new(
+            tokio::runtime::Handle::current(),
+            client,
+            "/tmp".into(),
+            None,
+            None,
+        );
+        app.active_session = Some(crate::state::ActiveSession {
+            session_id: "sess-1".into(),
+            agent: crate::protocol::AgentType::Claude,
+            cwd: "/tmp/proj".into(),
+            conversation_id: Some("conv-1".into()),
+            title: "Test".into(),
+            status: crate::protocol::SessionStatus::Idle,
+            model: None,
+            chrome: false,
+            effort: None,
+            disable_skills: false,
+            safe_mode: false,
+            enabled_mcps: None,
+            billing_mode: None,
+            last_seq: 0,
+            resume_user_seq: None,
+        });
+        app
+    }
+
+    fn setup_composer_insert_ctx(app: &mut super::TillrApp) -> (egui::Context, egui::Id) {
+        let ctx = egui::Context::default();
+        let composer_id = egui::Id::new("test_composer_input");
+        app.focus = super::Focus::Composer;
+        app.composer_vim.enter_insert();
+        ctx.data_mut(|d| d.insert_temp(egui::Id::new("tillr_composer_id"), composer_id));
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let resp = ui.add(egui::TextEdit::multiline(&mut app.composer).id(composer_id));
+                resp.request_focus();
+            });
+        });
+        (ctx, composer_id)
+    }
+
+    fn run_keys(
+        app: &mut super::TillrApp,
+        ctx: &egui::Context,
+        events: Vec<egui::Event>,
+    ) -> Vec<egui::Event> {
+        run_keys_with_widget(app, ctx, events, None)
+    }
+
+    fn run_keys_with_widget(
+        app: &mut super::TillrApp,
+        ctx: &egui::Context,
+        events: Vec<egui::Event>,
+        widget_id: Option<egui::Id>,
+    ) -> Vec<egui::Event> {
+        let mut remaining = Vec::new();
+        let raw = egui::RawInput {
+            events,
+            ..Default::default()
+        };
+        let _ = ctx.run(raw, |ctx| {
+            super::handle_keyboard(app, ctx);
+            remaining = ctx.input(|i| i.events.clone());
+            if let Some(id) = widget_id {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let mut dummy = String::new();
+                    ui.add(egui::TextEdit::singleline(&mut dummy).id(id));
+                });
+            }
+        });
+        remaining
+    }
+
+    fn run_keys_composer(
+        app: &mut super::TillrApp,
+        ctx: &egui::Context,
+        composer_id: egui::Id,
+        events: Vec<egui::Event>,
+    ) -> Vec<egui::Event> {
+        let mut remaining = Vec::new();
+        let raw = egui::RawInput {
+            events,
+            ..Default::default()
+        };
+        let _ = ctx.run(raw, |ctx| {
+            super::handle_keyboard(app, ctx);
+            remaining = ctx.input(|i| i.events.clone());
+            egui::CentralPanel::default().show(ctx, |ui| {
+                ui.add(egui::TextEdit::multiline(&mut app.composer).id(composer_id));
+            });
+        });
+        remaining
+    }
+
+    fn alt_key_events(key: egui::Key, shift: bool, text: Option<&str>) -> Vec<egui::Event> {
+        let mut modifiers = egui::Modifiers::ALT;
+        if shift {
+            modifiers.shift = true;
+        }
+        let mut evs = vec![egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers,
+        }];
+        if let Some(t) = text {
+            evs.push(egui::Event::Text(t.to_string()));
+        }
+        evs
+    }
+
+    #[tokio::test]
+    async fn alt_scroll_shortcuts_stay_in_composer_insert_and_strip_events() {
+        use egui::{Key, Modifiers};
+        let mut app = make_alt_test_app();
+        let (ctx, composer_id) = setup_composer_insert_ctx(&mut app);
+
+        let delta_cases = [
+            (Key::J, false, Some("j"), 64.0),
+            (Key::K, false, Some("k"), 0.0),
+            (Key::ArrowDown, false, None, 64.0),
+            (Key::ArrowUp, false, None, 0.0),
+            (Key::D, false, Some("d"), 280.0),
+            (Key::U, false, Some("u"), 0.0),
+            (Key::F, false, Some("f"), 520.0),
+            (Key::PageDown, false, None, 1040.0),
+            (Key::PageUp, false, None, 520.0),
+        ];
+        for (key, shift, text, expected_delta) in delta_cases {
+            let rem = run_keys_composer(&mut app, &ctx, composer_id, alt_key_events(key, shift, text));
+            assert!(rem.is_empty(), "expected events stripped for {key:?}, got {rem:?}");
+            assert_eq!(app.chat_scroll_delta, expected_delta, "key {key:?}");
+            assert!(app.composer.is_empty(), "stray text leaked for {key:?}: {:?}", app.composer);
+            assert!(ctx.memory(|m| m.has_focus(composer_id)));
+            assert_eq!(app.focus, super::Focus::Composer);
+            assert!(!app.composer_vim.is_normal());
+        }
+
+        // Alt+Home -> top
+        let rem = run_keys_composer(&mut app, &ctx, composer_id, alt_key_events(Key::Home, false, None));
+        assert!(rem.is_empty());
+        assert!(app.scroll_to_top);
+        app.scroll_to_top = false;
+
+        // Alt+End -> bottom
+        let rem = run_keys_composer(&mut app, &ctx, composer_id, alt_key_events(Key::End, false, None));
+        assert!(rem.is_empty());
+        assert!(app.scroll_to_bottom);
+        app.scroll_to_bottom = false;
+
+        // Alt+Shift+G -> bottom, no 'G' leaked
+        let rem = run_keys_composer(&mut app, &ctx, composer_id, alt_key_events(Key::G, true, Some("G")));
+        assert!(rem.is_empty());
+        assert!(app.composer.is_empty());
+        assert!(app.scroll_to_bottom);
+        assert!(ctx.memory(|m| m.has_focus(composer_id)));
+        assert!(!app.composer_vim.is_normal());
+
+        // Ctrl+Alt+j must NOT trigger scroll
+        app.chat_scroll_delta = 0.0;
+        let _ = run_keys_composer(
+            &mut app,
+            &ctx,
+            composer_id,
+            vec![egui::Event::Key {
+                key: Key::J,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Modifiers::CTRL | Modifiers::ALT,
+            }],
+        );
+        assert_eq!(app.chat_scroll_delta, 0.0);
+    }
+
+    #[tokio::test]
+    async fn alt_g_chord_and_cancel_in_composer_insert() {
+        use egui::{Event, Key, Modifiers};
+        let mut app = make_alt_test_app();
+        let (ctx, composer_id) = setup_composer_insert_ctx(&mut app);
+
+        // Alt+g then Alt+g -> top
+        let rem = run_keys_composer(&mut app, &ctx, composer_id, alt_key_events(Key::G, false, Some("g")));
+        assert!(rem.is_empty());
+        assert!(app.composer.is_empty());
+        assert_eq!(app.alt_pending_key, Some('g'));
+        assert!(!app.scroll_to_top);
+
+        // Key release must NOT clear pending chord
+        let _ = run_keys_composer(
+            &mut app,
+            &ctx,
+            composer_id,
+            vec![Event::Key {
+                key: Key::G,
+                physical_key: None,
+                pressed: false,
+                repeat: false,
+                modifiers: Modifiers::ALT,
+            }],
+        );
+        assert_eq!(app.alt_pending_key, Some('g'));
+
+        let rem = run_keys_composer(&mut app, &ctx, composer_id, alt_key_events(Key::G, false, Some("g")));
+        assert!(rem.is_empty());
+        assert!(app.composer.is_empty());
+        assert_eq!(app.alt_pending_key, None);
+        assert!(app.scroll_to_top);
+        assert!(ctx.memory(|m| m.has_focus(composer_id)));
+        assert!(!app.composer_vim.is_normal());
+
+        // Alt+g then plain 'g' -> top without leaking 'g'
+        app.scroll_to_top = false;
+        let _ = run_keys_composer(&mut app, &ctx, composer_id, alt_key_events(Key::G, false, Some("g")));
+        assert_eq!(app.alt_pending_key, Some('g'));
+        let rem = run_keys_composer(
+            &mut app,
+            &ctx,
+            composer_id,
+            vec![
+                Event::Key {
+                    key: Key::G,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: Modifiers::NONE,
+                },
+                Event::Text("g".into()),
+            ],
+        );
+        assert!(rem.is_empty(), "plain g should be stripped, got {rem:?}");
+        assert!(app.composer.is_empty(), "plain g leaked into composer: {:?}", app.composer);
+        assert_eq!(app.alt_pending_key, None);
+        assert!(app.scroll_to_top);
+        assert!(ctx.memory(|m| m.has_focus(composer_id)));
+
+        // Alt+g then 'a' -> clears pending and leaves 'a' intact
+        app.scroll_to_top = false;
+        let _ = run_keys_composer(&mut app, &ctx, composer_id, alt_key_events(Key::G, false, Some("g")));
+        assert_eq!(app.alt_pending_key, Some('g'));
+        let rem = run_keys_composer(
+            &mut app,
+            &ctx,
+            composer_id,
+            vec![
+                Event::Key {
+                    key: Key::A,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: Modifiers::NONE,
+                },
+                Event::Text("a".into()),
+            ],
+        );
+        assert_eq!(app.alt_pending_key, None);
+        assert!(!app.scroll_to_top);
+        assert!(
+            rem.iter().any(|ev| matches!(ev, Event::Text(t) if t == "a")),
+            "expected 'a' to remain intact, got {rem:?}"
+        );
+        assert_eq!(app.composer, "a");
+    }
+
+    #[tokio::test]
+    async fn alt_action_shortcuts_from_composer_insert() {
+        use egui::Key;
+        let mut app = make_alt_test_app();
+        let (ctx, composer_id) = setup_composer_insert_ctx(&mut app);
+
+        // Alt+q must NOT quit
+        let _ = run_keys_composer(&mut app, &ctx, composer_id, alt_key_events(Key::Q, false, Some("q")));
+        assert!(!app.should_quit);
+
+        // Alt+Shift+T toggles details (NOT terminal) and stays in INSERT
+        app.composer.clear();
+        let rem = run_keys_composer(&mut app, &ctx, composer_id, alt_key_events(Key::T, true, Some("T")));
+        assert!(rem.is_empty());
+        assert!(app.composer.is_empty());
+        assert!(app.show_all_details);
+        assert!(!app.show_terminal);
+        assert!(ctx.memory(|m| m.has_focus(composer_id)));
+
+        // Alt+t toggles terminal (preserved)
+        let rem = run_keys_composer(&mut app, &ctx, composer_id, alt_key_events(Key::T, false, Some("t")));
+        assert!(rem.is_empty());
+        assert!(app.show_terminal);
+        app.show_terminal = false;
+
+        // Alt+s toggles right sidebar (preserved)
+        let rem = run_keys_composer(&mut app, &ctx, composer_id, alt_key_events(Key::S, false, Some("s")));
+        assert!(rem.is_empty());
+        assert!(app.show_right_sidebar);
+        app.show_right_sidebar = false;
+
+        // Alt+e toggles left sidebar (preserved)
+        let rem = run_keys_composer(&mut app, &ctx, composer_id, alt_key_events(Key::E, false, Some("e")));
+        assert!(rem.is_empty());
+        assert!(app.show_sidebar);
+
+        // Re-focus composer insert with sidebar open to test Alt+h / Alt+l / Alt+b
+        let (ctx, composer_id) = setup_composer_insert_ctx(&mut app);
+        let rem = run_keys_composer(&mut app, &ctx, composer_id, alt_key_events(Key::H, false, Some("h")));
+        assert!(rem.is_empty());
+        assert_eq!(app.focus, super::Focus::Sidebar);
+        assert!(!ctx.memory(|m| m.has_focus(composer_id)));
+
+        let rem = run_keys(&mut app, &ctx, alt_key_events(Key::L, false, Some("l")));
+        assert!(rem.is_empty());
+        assert_eq!(app.focus, super::Focus::Chat);
+        let rem = run_keys(&mut app, &ctx, alt_key_events(Key::L, false, Some("l")));
+        assert!(rem.is_empty());
+        assert_eq!(app.focus, super::Focus::Composer);
+
+        // Re-focus composer and test Alt+b closes sidebar
+        let (ctx, composer_id) = setup_composer_insert_ctx(&mut app);
+        let rem = run_keys_composer(&mut app, &ctx, composer_id, alt_key_events(Key::B, false, Some("b")));
+        assert!(rem.is_empty());
+        assert!(!app.show_sidebar);
+
+        // Alt+h with sidebar closed does nothing
+        let (ctx, composer_id) = setup_composer_insert_ctx(&mut app);
+        let _ = run_keys_composer(&mut app, &ctx, composer_id, alt_key_events(Key::H, false, Some("h")));
+        assert_eq!(app.focus, super::Focus::Composer);
+        assert!(ctx.memory(|m| m.has_focus(composer_id)));
+
+        // Alt+y / Alt+Shift+Y / Alt+c / Alt+x / Alt+r / Alt+1 stay in INSERT
+        let rem = run_keys_composer(&mut app, &ctx, composer_id, alt_key_events(Key::Y, false, Some("y")));
+        assert!(rem.is_empty());
+        assert_eq!(app.status_text, "No assistant message to copy");
+        assert!(ctx.memory(|m| m.has_focus(composer_id)));
+
+        let rem = run_keys_composer(&mut app, &ctx, composer_id, alt_key_events(Key::Y, true, Some("Y")));
+        assert!(rem.is_empty());
+        assert_eq!(app.status_text, "No code block found in assistant replies");
+        assert!(ctx.memory(|m| m.has_focus(composer_id)));
+
+        let rem = run_keys_composer(&mut app, &ctx, composer_id, alt_key_events(Key::C, false, Some("c")));
+        assert!(rem.is_empty());
+        assert!(ctx.memory(|m| m.has_focus(composer_id)));
+
+        let rem = run_keys_composer(&mut app, &ctx, composer_id, alt_key_events(Key::X, false, Some("x")));
+        assert!(rem.is_empty());
+        assert_eq!(app.status_text, "Cancelling turn...");
+        assert!(ctx.memory(|m| m.has_focus(composer_id)));
+
+        let rem = run_keys_composer(&mut app, &ctx, composer_id, alt_key_events(Key::R, false, Some("r")));
+        assert!(rem.is_empty());
+        assert_eq!(app.status_text, "Refreshing...");
+        assert!(ctx.memory(|m| m.has_focus(composer_id)));
+
+        app.messages.push(crate::protocol::ChatMessage {
+            id: "m1".into(),
+            role: crate::protocol::MessageRole::Assistant,
+            text: "Pick one".into(),
+            images: None,
+            thinking: None,
+            tool_calls: None,
+            parts: None,
+            question_options: Some(vec![crate::protocol::QuestionOption {
+                label: "Option 1".into(),
+                value: "first choice".into(),
+            }]),
+            usage: None,
+            created_at: String::new(),
+        });
+        let rem = run_keys_composer(&mut app, &ctx, composer_id, alt_key_events(Key::Num1, false, Some("1")));
+        assert!(rem.is_empty());
+        assert!(app.composer.is_empty());
+        assert!(ctx.memory(|m| m.has_focus(composer_id)));
+
+        // Alt+m / Alt+p / Alt+? / Alt+Shift+U / Alt+n / Alt+Shift+N
+        let _ = run_keys_composer(&mut app, &ctx, composer_id, alt_key_events(Key::M, false, Some("m")));
+        assert!(matches!(app.modal, Some(super::Modal::ModelPicker(_))));
+        app.modal = None;
+
+        let _ = run_keys_composer(&mut app, &ctx, composer_id, alt_key_events(Key::P, false, Some("p")));
+        assert!(matches!(app.modal, Some(super::Modal::CommandPalette(_))));
+        app.modal = None;
+
+        let _ = run_keys_composer(&mut app, &ctx, composer_id, alt_key_events(Key::Slash, true, Some("?")));
+        assert!(matches!(app.modal, Some(super::Modal::Help)));
+        app.modal = None;
+
+        let _ = run_keys_composer(&mut app, &ctx, composer_id, alt_key_events(Key::U, true, Some("U")));
+        assert!(matches!(app.modal, Some(super::Modal::QuotaDetail)));
+        app.modal = None;
+
+        let _ = run_keys_composer(&mut app, &ctx, composer_id, alt_key_events(Key::N, false, Some("n")));
+        assert!(app.active_session.is_none());
+
+        app.active_session = make_alt_test_app().active_session;
+        let _ = run_keys_composer(&mut app, &ctx, composer_id, alt_key_events(Key::N, true, Some("N")));
+        assert!(app.active_session.is_none());
+    }
+
+    #[tokio::test]
+    async fn alt_shortcuts_respect_terminal_modal_and_sidebar_search_guards() {
+        use egui::{Event, Key};
+        let mut app = make_alt_test_app();
+        let ctx = egui::Context::default();
+
+        // 1. Terminal focused: only Alt+t toggles terminal; Alt+j/g/s/e NOT intercepted
+        app.show_terminal = true;
+        let term_id = crate::terminal::surface_id();
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let mut text = String::new();
+                let resp = ui.add(egui::TextEdit::singleline(&mut text).id(term_id));
+                resp.request_focus();
+            });
+        });
+        for (k, t) in [
+            (Key::J, "j"),
+            (Key::G, "g"),
+            (Key::S, "s"),
+            (Key::E, "e"),
+        ] {
+            let rem = run_keys_with_widget(
+                &mut app,
+                &ctx,
+                alt_key_events(k, false, Some(t)),
+                Some(term_id),
+            );
+            assert!(
+                rem.iter().any(|ev| matches!(ev, Event::Text(s) if s == t)),
+                "expected {t} to pass through to terminal, got {rem:?}"
+            );
+        }
+        assert_eq!(app.chat_scroll_delta, 0.0);
+        assert_eq!(app.alt_pending_key, None);
+        assert!(!app.show_right_sidebar);
+        assert!(!app.show_sidebar);
+        let _ = run_keys_with_widget(
+            &mut app,
+            &ctx,
+            alt_key_events(Key::T, false, Some("t")),
+            Some(term_id),
+        );
+        assert!(!app.show_terminal);
+
+        // 2. Modal open: Alt+ chat shortcuts NOT triggered
+        app.modal = Some(super::Modal::Help);
+        let (ctx, composer_id) = setup_composer_insert_ctx(&mut app);
+        let _ = run_keys_composer(&mut app, &ctx, composer_id, alt_key_events(Key::J, false, Some("j")));
+        let _ = run_keys_composer(&mut app, &ctx, composer_id, alt_key_events(Key::G, false, Some("g")));
+        let _ = run_keys_composer(&mut app, &ctx, composer_id, alt_key_events(Key::T, true, Some("T")));
+        assert_eq!(app.chat_scroll_delta, 0.0);
+        assert_eq!(app.alt_pending_key, None);
+        assert!(!app.show_all_details);
+        app.modal = None;
+
+        // 3. Sidebar search focused: Alt+j is NOT intercepted, Alt+s still fires
+        let ctx = egui::Context::default();
+        let search_id = egui::Id::new("test_sidebar_search");
+        ctx.data_mut(|d| d.insert_temp(egui::Id::new("tillr_sidebar_search_id"), search_id));
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let mut text = String::new();
+                let resp = ui.add(egui::TextEdit::singleline(&mut text).id(search_id));
+                resp.request_focus();
+            });
+        });
+        let rem = run_keys_with_widget(
+            &mut app,
+            &ctx,
+            alt_key_events(Key::J, false, Some("j")),
+            Some(search_id),
+        );
+        assert!(rem.iter().any(|ev| matches!(ev, Event::Text(s) if s == "j")));
+        assert_eq!(app.chat_scroll_delta, 0.0);
+        let rem = run_keys_with_widget(
+            &mut app,
+            &ctx,
+            alt_key_events(Key::S, false, Some("s")),
+            Some(search_id),
+        );
+        assert!(rem.is_empty());
+        assert!(app.show_right_sidebar);
     }
 
     #[test]

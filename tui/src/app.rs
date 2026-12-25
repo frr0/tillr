@@ -380,7 +380,7 @@ pub enum QueueOp {
     Delete,
     /// Send-now of a queued item (remove, then interrupt-and-send).
     SendNow,
-    /// Alt+S interrupt-and-send of the draft.
+    /// Ctrl+Enter interrupt-and-send of the draft.
     InterruptSend,
     /// The item was already dispatched by the daemon before we could remove it.
     AlreadySent,
@@ -577,6 +577,7 @@ pub struct App {
     pending_seq: u64,
 
     pending_key: Option<char>,
+    alt_pending_key: Option<char>,
     /// Selection anchor (char index) in the composer; the cursor is the other end.
     pub composer_anchor: Option<usize>,
     /// Linewise vim register (yy / dd / p / P).
@@ -689,6 +690,7 @@ impl App {
             pending_images: Vec::new(),
             pending_seq: 0,
             pending_key: None,
+            alt_pending_key: None,
             composer_anchor: None,
             yank_register: None,
             layout: LayoutAreas::default(),
@@ -1952,7 +1954,7 @@ impl App {
         });
     }
 
-    /// Alt+S: cancel the running turn and send the draft (or the first queued item).
+    /// Ctrl+Enter: cancel the running turn and send the draft (or the first queued item).
     pub fn interrupt_and_send_now(&mut self) {
         if !self.can_queue() {
             return;
@@ -2314,6 +2316,9 @@ impl App {
         if len == 0 {
             return false;
         }
+        if key.modifiers.contains(KeyModifiers::ALT) {
+            return false;
+        }
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         match key.code {
             KeyCode::Up => {
@@ -2344,7 +2349,7 @@ impl App {
             KeyCode::Enter
                 if !key
                     .modifiers
-                    .intersects(KeyModifiers::ALT | KeyModifiers::SHIFT) =>
+                    .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SHIFT) =>
             {
                 if let Some(entry) = self.current_slash_entry() {
                     self.run_slash_entry(entry);
@@ -4584,6 +4589,7 @@ impl App {
         // Global Ctrl+C: cancel active turn if running, otherwise quit
         if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
             self.pending_key = None;
+            self.alt_pending_key = None;
             if self
                 .active_session
                 .as_ref()
@@ -4599,12 +4605,14 @@ impl App {
 
         if self.modal.is_some() {
             self.pending_key = None;
+            self.alt_pending_key = None;
             self.handle_modal_key(key);
             return;
         }
 
         // Global Ctrl+V: paste image from clipboard (or text if in Composer INSERT mode)
         if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('v') {
+            self.alt_pending_key = None;
             self.paste_from_clipboard();
             return;
         }
@@ -4614,6 +4622,7 @@ impl App {
             && matches!(key.code, KeyCode::Char('e') | KeyCode::Char('E'))
         {
             self.pending_key = None;
+            self.alt_pending_key = None;
             self.open_chats_popup();
             return;
         }
@@ -4623,7 +4632,16 @@ impl App {
             && matches!(key.code, KeyCode::Char('a') | KeyCode::Char('A'))
         {
             self.pending_key = None;
+            self.alt_pending_key = None;
             self.toggle_activity_panel();
+            return;
+        }
+
+        // Global Alt+s: open System/Settings modal from any pane/mode (Desktop parity).
+        if is_alt(key.modifiers) && matches!(key.code, KeyCode::Char('s' | 'S')) {
+            self.pending_key = None;
+            self.alt_pending_key = None;
+            self.open_system_modal();
             return;
         }
 
@@ -4633,6 +4651,7 @@ impl App {
             && let Some(target) = self.handoff_continued.take()
         {
             self.pending_key = None;
+            self.alt_pending_key = None;
             self.switch_to_handoff_session(target);
             return;
         }
@@ -4645,11 +4664,13 @@ impl App {
             match c.to_ascii_lowercase() {
                 'h' if self.handoff_suggestion.is_some() => {
                     self.pending_key = None;
+                    self.alt_pending_key = None;
                     self.open_daemon_handoff_popup();
                     return;
                 }
                 'd' => {
                     self.pending_key = None;
+                    self.alt_pending_key = None;
                     self.handoff_suggestion = None;
                     self.handoff_continued = None;
                     return;
@@ -4690,6 +4711,7 @@ impl App {
 
         let in_insert = self.focus == Focus::Composer && self.composer_mode == ComposerMode::Insert;
         if !in_insert {
+            self.alt_pending_key = None;
             if self.pending_key == Some('Z') {
                 self.pending_key = None;
                 if key.code == KeyCode::Char('Z') {
@@ -4811,50 +4833,20 @@ impl App {
             (KeyCode::Esc, _) if self.focus == Focus::Chat && self.item_cursor.is_some() => {
                 self.item_cursor = None;
             }
-            (KeyCode::Char('r'), KeyModifiers::NONE) => {
-                self.status_banner = "Refreshing...".to_string();
-                self.fetch_conversations();
-                self.fetch_quota(true);
-                self.fetch_system();
-            }
-            (KeyCode::Char('t'), KeyModifiers::NONE) => {
-                self.show_details = !self.show_details;
-                self.toggled_items.clear();
-            }
+            (KeyCode::Char('r'), KeyModifiers::NONE) => self.refresh_all(),
+            (KeyCode::Char('t'), KeyModifiers::NONE) => self.toggle_details(),
             (KeyCode::Char('n'), KeyModifiers::NONE) => self.start_default_draft(),
             (KeyCode::Char('N'), _) => self.open_new_chat_modal(),
             (KeyCode::Char('m'), KeyModifiers::NONE) => self.open_model_picker(),
-            (KeyCode::Char('M'), _) => {
-                self.mouse_captured = !self.mouse_captured;
-                self.status_banner = if self.mouse_captured {
-                    "Mouse capture ON (hold Shift+drag to select text)".to_string()
-                } else {
-                    "Mouse capture OFF (free text selection enabled — press M to restore)"
-                        .to_string()
-                };
-            }
+            (KeyCode::Char('M'), _) => self.toggle_mouse_capture(),
             (KeyCode::Char('y'), KeyModifiers::NONE) => self.yank_last_assistant_message(),
             (KeyCode::Char('Y'), _) => self.yank_last_code_block(),
             (KeyCode::Char('p'), KeyModifiers::NONE) => self.toggle_activity_panel(),
             (KeyCode::Char('c'), KeyModifiers::NONE) => self.toggle_claude_chrome(),
             (KeyCode::Char('x'), KeyModifiers::NONE) => self.cancel_active_turn(),
-            (KeyCode::Char('s'), KeyModifiers::NONE) => {
-                self.fetch_system();
-                self.modal = Some(Modal::SystemDetail);
-            }
+            (KeyCode::Char('s'), KeyModifiers::NONE) => self.open_system_modal(),
             (KeyCode::Char(d), KeyModifiers::NONE) if ('1'..='9').contains(&d) => {
-                if self.current_question().is_some() {
-                    // A structured question owns the digit keys; never fall through.
-                    if self.modal.is_none() {
-                        self.open_question_modal();
-                    }
-                    return;
-                }
-                let idx = (d as u8 - b'1') as usize;
-                if let Some(opt) = self.latest_question_options().and_then(|o| o.get(idx)) {
-                    let value = opt.value.clone();
-                    self.send_text_message(value);
-                }
+                self.trigger_quick_reply(d);
             }
             _ => match self.focus {
                 Focus::Chat => self.handle_chat_key(key),
@@ -5025,7 +5017,156 @@ impl App {
         }
     }
 
+    fn refresh_all(&mut self) {
+        self.status_banner = "Refreshing...".to_string();
+        self.fetch_conversations();
+        self.fetch_quota(true);
+        self.fetch_system();
+    }
+
+    fn toggle_details(&mut self) {
+        self.show_details = !self.show_details;
+        self.toggled_items.clear();
+    }
+
+    fn toggle_mouse_capture(&mut self) {
+        self.mouse_captured = !self.mouse_captured;
+        self.status_banner = if self.mouse_captured {
+            "Mouse capture ON (hold Shift+drag to select text)".to_string()
+        } else {
+            "Mouse capture OFF (free text selection enabled — press M to restore)".to_string()
+        };
+    }
+
+    fn open_system_modal(&mut self) {
+        self.fetch_system();
+        self.modal = Some(Modal::SystemDetail);
+    }
+
+    fn trigger_quick_reply(&mut self, digit: char) {
+        if self.current_question().is_some() {
+            // A structured question owns the digit keys; never fall through.
+            if self.modal.is_none() {
+                self.open_question_modal();
+            }
+            return;
+        }
+        let idx = (digit as u8 - b'1') as usize;
+        if let Some(opt) = self.latest_question_options().and_then(|o| o.get(idx)) {
+            let value = opt.value.clone();
+            self.send_text_message(value);
+        }
+    }
+
+    /// Handles `Alt+` vim navigation and Normal-mode shortcuts in Composer INSERT mode.
+    /// Returns true when the key was consumed.
+    fn handle_alt_insert_key(&mut self, key: KeyEvent) -> bool {
+        if self.alt_pending_key.take() == Some('g')
+            && (is_alt_lower(key, 'g')
+                || (key.code == KeyCode::Char('g')
+                    && !key.modifiers.intersects(
+                        KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SHIFT,
+                    )))
+        {
+            self.auto_scroll = false;
+            self.chat_scroll = 0;
+            return true;
+        }
+
+        if !is_alt(key.modifiers) {
+            return false;
+        }
+
+        if is_alt_lower(key, 'g') {
+            self.alt_pending_key = Some('g');
+            return true;
+        }
+        if is_alt_upper(key, 'G') {
+            self.auto_scroll = true;
+            return true;
+        }
+        if is_alt_upper(key, 'N') {
+            self.open_new_chat_modal();
+            return true;
+        }
+        if is_alt_lower(key, 'n') {
+            self.start_default_draft();
+            return true;
+        }
+        if is_alt_upper(key, 'M') {
+            self.toggle_mouse_capture();
+            return true;
+        }
+        if is_alt_lower(key, 'm') {
+            self.open_model_picker();
+            return true;
+        }
+        if is_alt_upper(key, 'Y') {
+            self.yank_last_code_block();
+            return true;
+        }
+        if is_alt_lower(key, 'y') {
+            self.yank_last_assistant_message();
+            return true;
+        }
+        if is_alt_upper(key, 'Q') {
+            if self.current_question().is_some() {
+                self.open_question_modal();
+            }
+            return true;
+        }
+
+        match key.code {
+            KeyCode::Char('j') | KeyCode::Down => {
+                self.auto_scroll = false;
+                self.chat_scroll = self.chat_scroll.saturating_add(2);
+            }
+            KeyCode::Char('k') | KeyCode::Up => {
+                self.auto_scroll = false;
+                self.chat_scroll = self.chat_scroll.saturating_sub(2);
+            }
+            KeyCode::Char('d') => {
+                self.auto_scroll = false;
+                self.chat_scroll = self.chat_scroll.saturating_add(12);
+            }
+            KeyCode::Char('u') => {
+                self.auto_scroll = false;
+                self.chat_scroll = self.chat_scroll.saturating_sub(12);
+            }
+            KeyCode::PageDown | KeyCode::Char('f') => {
+                self.auto_scroll = false;
+                self.chat_scroll = self.chat_scroll.saturating_add(24);
+            }
+            KeyCode::PageUp => {
+                self.auto_scroll = false;
+                self.chat_scroll = self.chat_scroll.saturating_sub(24);
+            }
+            KeyCode::Home => {
+                self.auto_scroll = false;
+                self.chat_scroll = 0;
+            }
+            KeyCode::End => {
+                self.auto_scroll = true;
+            }
+            KeyCode::Char(']') => self.move_item_cursor(true),
+            KeyCode::Char('[') => self.move_item_cursor(false),
+            KeyCode::Char('b') | KeyCode::Char('/') => self.open_chats_popup(),
+            KeyCode::Char('p') => self.toggle_activity_panel(),
+            KeyCode::Char('t') => self.toggle_details(),
+            KeyCode::Char('r') => self.refresh_all(),
+            KeyCode::Char('c') => self.toggle_claude_chrome(),
+            KeyCode::Char('x') => self.cancel_active_turn(),
+            KeyCode::Char('?') => self.modal = Some(Modal::Help),
+            KeyCode::Char(d) if ('1'..='9').contains(&d) => self.trigger_quick_reply(d),
+            _ => return false,
+        }
+        true
+    }
+
     fn handle_composer_insert_key(&mut self, key: KeyEvent) {
+        if self.handle_alt_insert_key(key) {
+            return;
+        }
         if self.handle_slash_key(key) {
             return;
         }
@@ -5045,9 +5186,11 @@ impl App {
             (KeyCode::Esc, _) => {
                 // INSERT -> NORMAL (chat focus). `composer_mode` stays Insert so
                 // that Tab/`i` back into the composer resumes typing.
+                self.alt_pending_key = None;
                 self.focus = Focus::Chat;
             }
             (KeyCode::Tab, _) => {
+                self.alt_pending_key = None;
                 self.focus = Focus::Chat;
             }
             (KeyCode::Char('s'), m) if m.contains(KeyModifiers::CONTROL) => {
@@ -5061,8 +5204,8 @@ impl App {
                 self.composer.drain(..byte_idx);
                 self.composer_cursor = 0;
             }
-            // Alt+S never types a character: it only acts while a turn can be interrupted.
-            (KeyCode::Char('s'), m) if m.contains(KeyModifiers::ALT) => {
+            // Ctrl+Enter interrupts the running turn and sends immediately (Desktop parity).
+            (KeyCode::Enter, m) if m.contains(KeyModifiers::CONTROL) => {
                 if self.can_queue() {
                     self.interrupt_and_send_now();
                 }
@@ -5113,7 +5256,9 @@ impl App {
                     self.composer.remove(byte_idx);
                 }
             }
-            (KeyCode::Char(c), m) if !m.contains(KeyModifiers::CONTROL) => {
+            (KeyCode::Char(c), m)
+                if !m.contains(KeyModifiers::CONTROL) && !m.contains(KeyModifiers::ALT) =>
+            {
                 self.insert_composer_char(c);
             }
             _ => {}
@@ -6208,6 +6353,25 @@ fn next_word_start(s: &str, cursor: usize) -> usize {
         i += 1;
     }
     i.min(len - 1)
+}
+
+fn is_alt(m: KeyModifiers) -> bool {
+    m.contains(KeyModifiers::ALT) && !m.contains(KeyModifiers::CONTROL)
+}
+
+fn is_alt_lower(key: KeyEvent, ch: char) -> bool {
+    is_alt(key.modifiers)
+        && !key.modifiers.contains(KeyModifiers::SHIFT)
+        && key.code == KeyCode::Char(ch)
+}
+
+fn is_alt_upper(key: KeyEvent, upper: char) -> bool {
+    let lower = upper.to_ascii_lowercase();
+    is_alt(key.modifiers)
+        && matches!(
+            key.code,
+            KeyCode::Char(c) if c == upper || (c == lower && key.modifiers.contains(KeyModifiers::SHIFT))
+        )
 }
 
 fn prev_word_start(s: &str, cursor: usize) -> usize {
@@ -9682,19 +9846,35 @@ mod tests {
         KeyEvent::new(KeyCode::Enter, KeyModifiers::ALT)
     }
 
+    fn ctrl_enter() -> KeyEvent {
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::CONTROL)
+    }
+
     fn alt_s() -> KeyEvent {
         KeyEvent::new(KeyCode::Char('s'), KeyModifiers::ALT)
     }
 
     #[tokio::test]
-    async fn alt_enter_is_newline_and_alt_s_interrupts_when_running() {
+    async fn alt_enter_is_newline_ctrl_enter_interrupts_and_alt_s_opens_system() {
         let mut app = queue_app(SessionStatus::Idle);
         app.composer = "a".into();
         app.composer_cursor = 1;
         app.handle_key(alt_enter());
         assert_eq!(app.composer, "a\n");
-        // Idle Alt+S is a no-op: it must not type an 's'.
+        // Idle Ctrl+Enter is a no-op: it must not type anything.
+        app.handle_key(ctrl_enter());
+        assert_eq!(app.composer, "a\n");
+        // Alt+s opens SystemDetail without inserting 's'.
         app.handle_key(alt_s());
+        assert!(matches!(app.modal, Some(Modal::SystemDetail)));
+        assert_eq!(app.composer, "a\n");
+        app.modal = None;
+        // Alt+S also opens SystemDetail.
+        app.handle_key(KeyEvent::new(
+            KeyCode::Char('S'),
+            KeyModifiers::ALT | KeyModifiers::SHIFT,
+        ));
+        assert!(matches!(app.modal, Some(Modal::SystemDetail)));
         assert_eq!(app.composer, "a\n");
 
         let mut app = queue_app(SessionStatus::Running);
@@ -9704,12 +9884,12 @@ mod tests {
         assert_eq!(app.composer, "now\n");
         app.composer = "now".into();
         app.composer_cursor = 3;
-        app.handle_key(alt_s());
+        app.handle_key(ctrl_enter());
         assert!(app.composer.is_empty());
         assert_eq!(app.status_banner, "Interrupting turn...");
 
         // Empty draft and empty queue: nothing to send.
-        app.handle_key(alt_s());
+        app.handle_key(ctrl_enter());
         assert_eq!(app.status_banner, "Nothing to send");
         // Empty draft with a queue flushes its first item.
         app.active_session
@@ -9717,7 +9897,7 @@ mod tests {
             .unwrap()
             .queue
             .push(qitem("q", "z"));
-        app.handle_key(alt_s());
+        app.handle_key(ctrl_enter());
         assert_eq!(app.status_banner, "Interrupting turn...");
     }
 
@@ -11519,5 +11699,269 @@ mod tests {
             result: Err("boom".into()),
         });
         assert_eq!(app.status_banner, before);
+    }
+
+    #[test]
+    fn alt_insert_scroll_and_chord_keep_composer_insert_and_text() {
+        let mut app = mk_app();
+        app.focus = Focus::Composer;
+        app.composer_mode = ComposerMode::Insert;
+        app.composer = "hello world".into();
+        app.composer_cursor = 11;
+        app.auto_scroll = true;
+        app.chat_scroll = 10;
+
+        let alt = |code| KeyEvent::new(code, KeyModifiers::ALT);
+
+        app.handle_key(alt(KeyCode::Char('j')));
+        assert_eq!(app.chat_scroll, 12);
+        assert!(!app.auto_scroll);
+        app.handle_key(alt(KeyCode::Down));
+        assert_eq!(app.chat_scroll, 14);
+        app.handle_key(alt(KeyCode::Char('k')));
+        assert_eq!(app.chat_scroll, 12);
+        app.handle_key(alt(KeyCode::Up));
+        assert_eq!(app.chat_scroll, 10);
+        app.handle_key(alt(KeyCode::Char('d')));
+        assert_eq!(app.chat_scroll, 22);
+        app.handle_key(alt(KeyCode::Char('u')));
+        assert_eq!(app.chat_scroll, 10);
+        app.handle_key(alt(KeyCode::Char('f')));
+        assert_eq!(app.chat_scroll, 34);
+        app.handle_key(alt(KeyCode::PageDown));
+        assert_eq!(app.chat_scroll, 58);
+        app.handle_key(alt(KeyCode::PageUp));
+        assert_eq!(app.chat_scroll, 34);
+        app.handle_key(alt(KeyCode::Home));
+        assert_eq!(app.chat_scroll, 0);
+        assert!(!app.auto_scroll);
+        app.handle_key(alt(KeyCode::End));
+        assert!(app.auto_scroll);
+
+        // Alt+G (both Char('G')+ALT and Char('g')+ALT|SHIFT) jumps to bottom.
+        app.auto_scroll = false;
+        app.handle_key(KeyEvent::new(KeyCode::Char('G'), KeyModifiers::ALT));
+        assert!(app.auto_scroll);
+        app.auto_scroll = false;
+        app.handle_key(KeyEvent::new(
+            KeyCode::Char('g'),
+            KeyModifiers::ALT | KeyModifiers::SHIFT,
+        ));
+        assert!(app.auto_scroll);
+
+        // Alt+g + Alt+g jumps to top.
+        app.chat_scroll = 20;
+        app.auto_scroll = true;
+        app.handle_key(alt(KeyCode::Char('g')));
+        assert_eq!(app.alt_pending_key, Some('g'));
+        assert_eq!(app.composer, "hello world");
+        app.handle_key(alt(KeyCode::Char('g')));
+        assert_eq!(app.alt_pending_key, None);
+        assert_eq!(app.chat_scroll, 0);
+        assert!(!app.auto_scroll);
+
+        // Alt+g + plain g jumps to top without inserting 'g'.
+        app.chat_scroll = 20;
+        app.auto_scroll = true;
+        app.handle_key(alt(KeyCode::Char('g')));
+        app.handle_key(KeyEvent::new(KeyCode::Char('g'), KeyModifiers::NONE));
+        assert_eq!(app.alt_pending_key, None);
+        assert_eq!(app.chat_scroll, 0);
+        assert!(!app.auto_scroll);
+        assert_eq!(app.composer, "hello world");
+
+        // Alt+g + 'a' clears pending and inserts 'a'.
+        app.handle_key(alt(KeyCode::Char('g')));
+        app.handle_key(KeyEvent::new(KeyCode::Char('a'), KeyModifiers::NONE));
+        assert_eq!(app.alt_pending_key, None);
+        assert_eq!(app.composer, "hello worlda");
+
+        // Alt+g + Esc clears pending and leaves INSERT mode.
+        app.handle_key(alt(KeyCode::Char('g')));
+        assert_eq!(app.alt_pending_key, Some('g'));
+        app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        assert_eq!(app.alt_pending_key, None);
+        assert_eq!(app.focus, Focus::Chat);
+
+        // Return to INSERT and verify unhandled Alt+z and Alt+q don't leak or quit.
+        app.focus = Focus::Composer;
+        app.composer_mode = ComposerMode::Insert;
+        app.handle_key(alt(KeyCode::Char('z')));
+        app.handle_key(alt(KeyCode::Char('q')));
+        assert!(!app.should_quit);
+        assert_eq!(app.composer, "hello worlda");
+        assert_eq!(app.focus, Focus::Composer);
+        assert_eq!(app.composer_mode, ComposerMode::Insert);
+
+        // Existing Alt+Left / Alt+Right word nav and Alt+Enter newline preserved.
+        app.composer_cursor = app.composer.chars().count();
+        app.handle_key(alt(KeyCode::Left));
+        assert_eq!(app.composer_cursor, 6);
+        app.handle_key(alt(KeyCode::Right));
+        assert_eq!(app.composer_cursor, 12);
+        app.handle_key(alt(KeyCode::Enter));
+        assert_eq!(app.composer, "hello worlda\n");
+
+        // Handoff banner precedence: Alt+d dismisses instead of scrolling.
+        app.chat_scroll = 10;
+        app.handoff_suggestion = Some(HandoffSuggestion {
+            reason: HandoffReason::Context,
+            context_pct: Some(80.0),
+        });
+        app.handle_key(alt(KeyCode::Char('d')));
+        assert!(app.handoff_suggestion.is_none());
+        assert_eq!(app.chat_scroll, 10);
+        // Once dismissed, Alt+d scrolls half-page down again.
+        app.handle_key(alt(KeyCode::Char('d')));
+        assert_eq!(app.chat_scroll, 22);
+    }
+
+    #[tokio::test]
+    async fn alt_insert_normal_shortcuts_dispatch_without_typing() {
+        let mut app = queue_app(SessionStatus::Idle);
+        app.focus = Focus::Composer;
+        app.composer_mode = ComposerMode::Insert;
+        app.composer = "draft".into();
+        app.composer_cursor = 5;
+
+        let alt = |code| KeyEvent::new(code, KeyModifiers::ALT);
+
+        // Alt+b / Alt+/ open chat switcher.
+        app.conversations.push(mk_conv("c1", "/tmp/proj"));
+        app.handle_key(alt(KeyCode::Char('b')));
+        assert!(matches!(&app.modal, Some(Modal::Popup(p)) if p.kind == PopupKind::Chats));
+        app.modal = None;
+        app.handle_key(alt(KeyCode::Char('/')));
+        assert!(matches!(&app.modal, Some(Modal::Popup(p)) if p.kind == PopupKind::Chats));
+        app.modal = None;
+
+        // Alt+p toggles Activity panel.
+        app.active_session.as_mut().unwrap().subagents.push(SubagentInfo {
+            id: "sub-1".into(),
+            name: "Worker".into(),
+            status: SubagentStatus::Running,
+            kind: Some(ActivityKind::Subagent),
+            engine: None,
+            tool_use_id: None,
+            activity: None,
+            tool_count: None,
+            recent_tools: None,
+            branch: None,
+            changed_files: None,
+            summary: None,
+            error: None,
+            started_at: "2026-12-25T10:00:00Z".into(),
+            ended_at: None,
+        });
+        app.handle_key(alt(KeyCode::Char('p')));
+        assert!(app.activity_panel_open);
+        app.handle_key(alt(KeyCode::Char('p')));
+        assert!(!app.activity_panel_open);
+
+        // Alt+t toggles details.
+        let prev_details = app.show_details;
+        app.handle_key(alt(KeyCode::Char('t')));
+        assert_eq!(app.show_details, !prev_details);
+
+        // Alt+r refreshes.
+        app.handle_key(alt(KeyCode::Char('r')));
+        assert_eq!(app.status_banner, "Refreshing...");
+
+        // Alt+M toggles mouse capture (both Char('M')+ALT and Char('m')+ALT|SHIFT).
+        let prev_mouse = app.mouse_captured;
+        app.handle_key(alt(KeyCode::Char('M')));
+        assert_eq!(app.mouse_captured, !prev_mouse);
+        app.handle_key(KeyEvent::new(
+            KeyCode::Char('m'),
+            KeyModifiers::ALT | KeyModifiers::SHIFT,
+        ));
+        assert_eq!(app.mouse_captured, prev_mouse);
+
+        // Alt+m opens model picker.
+        app.handle_key(alt(KeyCode::Char('m')));
+        assert!(app.modal.is_some());
+        app.modal = None;
+
+        // Alt+y / Alt+Y yank without inserting characters.
+        app.status_banner.clear();
+        app.handle_key(alt(KeyCode::Char('y')));
+        assert_eq!(app.status_banner, "No assistant message to copy");
+        app.status_banner.clear();
+        app.handle_key(alt(KeyCode::Char('Y')));
+        assert_eq!(app.status_banner, "No code block found in assistant replies");
+
+        // Alt+c toggles Chrome (status banner updates, no char typed).
+        app.status_banner.clear();
+        app.handle_key(alt(KeyCode::Char('c')));
+        assert!(!app.status_banner.is_empty());
+
+        // Alt+x cancels active turn (when idle, reports no active turn or leaves state intact).
+        app.handle_key(alt(KeyCode::Char('x')));
+        assert_eq!(app.focus, Focus::Composer);
+        assert_eq!(app.composer_mode, ComposerMode::Insert);
+
+        // Alt+? opens Help modal.
+        app.handle_key(KeyEvent::new(
+            KeyCode::Char('?'),
+            KeyModifiers::ALT | KeyModifiers::SHIFT,
+        ));
+        assert!(matches!(app.modal, Some(Modal::Help)));
+        app.modal = None;
+
+        // Alt+] / Alt+[ move item cursor (no collapsible items -> banner set).
+        app.status_banner.clear();
+        app.handle_key(alt(KeyCode::Char(']')));
+        assert_eq!(app.status_banner, "Nothing to expand yet");
+        app.status_banner.clear();
+        app.handle_key(alt(KeyCode::Char('[')));
+        assert_eq!(app.status_banner, "Nothing to expand yet");
+
+        // Alt+1 with a pending question opens the question modal; Alt+Q reopens it.
+        app.pending_questions.push_back(pq(&["yes", "no"]));
+        app.handle_key(alt(KeyCode::Char('1')));
+        assert!(matches!(app.modal, Some(Modal::Question(_))));
+        app.modal = None;
+        app.handle_key(alt(KeyCode::Char('Q')));
+        assert!(matches!(app.modal, Some(Modal::Question(_))));
+        app.modal = None;
+        app.pending_questions.clear();
+
+        // Alt+N opens new chat modal.
+        app.handle_key(alt(KeyCode::Char('N')));
+        assert!(matches!(app.modal, Some(Modal::NewChat(_))));
+        app.modal = None;
+
+        // Alt+n starts a new default draft (do last since it replaces active_session/composer).
+        assert_eq!(app.composer, "draft");
+        app.handle_key(alt(KeyCode::Char('n')));
+        assert!(app.active_session.as_ref().is_some_and(|s| s.draft));
+        assert_eq!(app.focus, Focus::Composer);
+        assert_eq!(app.composer_mode, ComposerMode::Insert);
+    }
+
+    #[tokio::test]
+    async fn alt_nav_and_ctrl_enter_bypass_slash_autocomplete() {
+        let mut app = queue_app(SessionStatus::Running);
+        app.focus = Focus::Composer;
+        app.composer_mode = ComposerMode::Insert;
+        app.composer = "/".into();
+        app.composer_cursor = 1;
+        app.slash_selected = 1;
+        app.auto_scroll = true;
+        app.chat_scroll = 10;
+
+        assert!(app.slash_active());
+        app.handle_key(KeyEvent::new(KeyCode::Up, KeyModifiers::ALT));
+        assert_eq!(app.chat_scroll, 8);
+        assert_eq!(app.slash_selected, 1);
+
+        app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::ALT));
+        assert_eq!(app.chat_scroll, 10);
+        assert_eq!(app.slash_selected, 1);
+
+        // Ctrl+Enter interrupts and sends instead of executing the highlighted slash entry.
+        app.handle_key(ctrl_enter());
+        assert_eq!(app.status_banner, "Interrupting turn...");
+        assert!(app.composer.is_empty());
     }
 }
