@@ -343,6 +343,7 @@ describe('Supervisor', () => {
       g.manager.emit({ type: 'user_message', text: 'fix', source: 'supervisor' });
       g.manager.emit({ type: 'turn_complete' });
       await until(() => getSpy.mock.calls.length > 0);
+      // Wait for verifyStore.get() and the microtask continuation of handleTurn before advancing the watchdog timer.
       await getSpy.mock.results[0].value;
       await vi.advanceTimersByTimeAsync(300);
       expect(g.manager.events.some((e) => e.type === 'verification' && e.phase === 'gave_up')).toBe(false);

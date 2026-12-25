@@ -72,10 +72,6 @@ async function setup(handoff?: { mode: 'off' | 'ask' | 'auto'; thresholdPct: num
   return { vault, manager, hm, config };
 }
 const complete = (pct: number): StreamEventPayload => ({ type: 'turn_complete', contextTokens: pct * 10, contextWindow: 1000 });
-const flushMicrotasks = async () => {
-  await new Promise<void>((resolve) => setImmediate(resolve));
-  await new Promise<void>((resolve) => setImmediate(resolve));
-};
 
 afterEach(async () => {
   await Promise.all(dirs.splice(0).map((d) => fs.rm(d, { recursive: true, force: true })));
@@ -134,6 +130,7 @@ describe('HandoffManager thresholds', () => {
 
   it('auto mode runs the handoff', async () => {
     const f = await setup({ mode: 'auto', thresholdPct: 50 });
+    const handoffSpy = vi.spyOn(f.hm, 'handoff');
     f.manager.fire(complete(80));
     await vi.waitFor(() => {
       expect(f.manager.created).toHaveLength(1);
@@ -142,7 +139,8 @@ describe('HandoffManager thresholds', () => {
     // A handed-off session never suggests or hands off again.
     f.manager.fire(complete(80));
     f.manager.fire(complete(90));
-    await flushMicrotasks();
+    await Promise.allSettled(handoffSpy.mock.results.map((r) => r.value));
+    expect(handoffSpy).toHaveBeenCalledTimes(1);
     expect(f.manager.created).toHaveLength(1);
     expect(f.manager.kinds()).toEqual(['handoff_completed']);
   });

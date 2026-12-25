@@ -17,6 +17,7 @@ async function git(cwd: string, ...args: string[]): Promise<string> {
   return stdout.trim();
 }
 
+// Slow git process spawns on loaded Windows/macOS CI runners can exceed the default 5s timeout.
 describe('CheckpointStore', { timeout: 15_000 }, () => {
   let templateRoot: string;
   let templateRepo: string;
@@ -487,9 +488,12 @@ describe('CheckpointStore', { timeout: 15_000 }, () => {
       await manager.rewindSession(session.sessionId, 1);
       expect(forkCalls).toHaveLength(1);
       manager.sendMessage(session.sessionId, 'resume');
+      const rehomeSpy = vi.spyOn(manager as unknown as { rehomeHarnessLog: (...args: unknown[]) => void }, 'rehomeHarnessLog');
       processes[1].emit({ type: 'session_started', sessionId: 'same-conv', conversationId: 'same-conv' });
-      await new Promise<void>((resolve) => setImmediate(resolve));
+      const activeRehome = (manager as unknown as { sessions: Map<string, { harnessRehome?: { done: Promise<void> } }> }).sessions.get(session.sessionId)?.harnessRehome;
+      if (activeRehome) await activeRehome.done;
       await log.flush();
+      expect(rehomeSpy).not.toHaveBeenCalled();
       expect(forkCalls).toHaveLength(1);
     } finally {
       manager.shutdownAll();
