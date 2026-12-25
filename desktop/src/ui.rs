@@ -565,6 +565,8 @@ fn handle_keyboard(app: &mut TillrApp, ctx: &egui::Context) {
     if app.modal.is_none()
         && !app.home_folder_popup_was_open
         && app.focus == Focus::Composer
+        && (composer_focused || !wants_text)
+        && !popup_open(app, ctx)
         && app.active_session.is_some()
     {
         let mut scroll_delta = 0.0_f32;
@@ -642,8 +644,8 @@ fn handle_keyboard(app: &mut TillrApp, ctx: &egui::Context) {
     let mut handled = Vec::new();
     for (idx, ev) in events.iter().enumerate() {
         match ev {
-            // A printable character goes back to the prompt, which receives it this frame.
-            egui::Event::Text(t) if !t.is_empty() => {
+            // Typed or pasted text goes back to the prompt, which receives it this frame.
+            egui::Event::Text(t) | egui::Event::Paste(t) if !t.is_empty() => {
                 app.composer_vim.enter_insert();
                 focus_prompt(app, ctx);
                 break;
@@ -2737,7 +2739,7 @@ fn draw_session_header(app: &mut TillrApp, ui: &mut Ui) {
                     ui,
                     30.0,
                     theme::BG_ELEVATED,
-                    "New chat here: same folder and agent (N / Ctrl+Shift+N)",
+                    "New chat here: same folder and agent (Ctrl+Shift+N / Alt+N)",
                     icons::paint_plus,
                     theme::TEXT_MUTED,
                     theme::TEXT_PRIMARY,
@@ -6284,7 +6286,7 @@ fn draw_home_model_chip(
         // Reset lives in the picker ("Default model (auto)"), so no clear (x) pill here.
         false,
         ChipKind::Menu,
-        "Select model (Ctrl+M)",
+        "Switch model (Ctrl+M / Alt+M)",
     );
     if cleared {
         *clear_launch_model = true;
@@ -11227,7 +11229,7 @@ fn draw_unified_options_body(
                             );
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                 ui.spacing_mut().item_spacing.x = 7.0;
-                                if draw_toggle_switch(ui, chrome_on, "Toggle Chrome MCP (c)")
+                                if draw_toggle_switch(ui, chrome_on, "Toggle Chrome MCP (Alt+C)")
                                     .clicked()
                                 {
                                     out.action = Some(SessionOptionsAction::ToggleChrome);
@@ -13982,6 +13984,73 @@ mod tests {
             assert_eq!(t.app.focus, super::Focus::Composer);
             assert!(t.composer_focused());
             assert_eq!(t.app.composer, "j", "Enter must not send or edit the draft");
+        }
+    }
+
+    /// Runs only the keyboard handler and returns the events it left for the widgets.
+    fn keys_left(t: &mut Ui2, key: egui::Key) -> usize {
+        let raw = egui::RawInput {
+            events: vec![key_event(key, egui::Modifiers::NONE)],
+            ..Default::default()
+        };
+        let mut left = 0;
+        let app = &mut t.app;
+        let _ = t.ctx.run(raw, |ctx| {
+            super::handle_keyboard(app, ctx);
+            left = ctx.input(|i| i.events.len());
+        });
+        left
+    }
+
+    const SCROLL_KEYS: [egui::Key; 4] = [
+        egui::Key::PageUp,
+        egui::Key::PageDown,
+        egui::Key::ArrowUp,
+        egui::Key::ArrowDown,
+    ];
+
+    #[tokio::test]
+    async fn scroll_keys_are_left_to_another_text_field() {
+        for key in SCROLL_KEYS {
+            let mut t = Ui2::new(false);
+            t.app.show_sidebar = true;
+            t.app.focus_sidebar_search = true;
+            for _ in 0..3 {
+                t.frame(vec![]);
+            }
+            assert_eq!(t.app.focus, super::Focus::Composer);
+            assert_eq!(keys_left(&mut t, key), 1, "{key:?}");
+            assert_eq!(t.app.chat_scroll_delta, 0.0, "{key:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn scroll_keys_are_left_to_an_open_popup() {
+        for key in SCROLL_KEYS {
+            let mut t = Ui2::new(false);
+            t.ctx
+                .memory_mut(|m| m.open_popup(egui::Id::new("test_popup")));
+            assert!(t.composer_focused());
+            assert_eq!(keys_left(&mut t, key), 1, "{key:?}");
+            assert_eq!(t.app.chat_scroll_delta, 0.0, "{key:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn paste_from_the_sidebar_returns_to_the_prompt() {
+        for vim_mode in [false, true] {
+            let mut t = Ui2::new(vim_mode);
+            if vim_mode {
+                t.esc();
+            }
+            t.key(egui::Key::E, egui::Modifiers::ALT);
+            assert_eq!(t.app.focus, super::Focus::Sidebar);
+            assert!(!t.composer_focused());
+            t.frame(vec![egui::Event::Paste("pasted".into())]);
+            t.frame(vec![]);
+            assert_eq!(t.app.composer, "pasted");
+            assert_eq!(t.app.focus, super::Focus::Composer);
+            assert!(t.composer_focused());
         }
     }
 
