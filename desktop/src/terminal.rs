@@ -64,10 +64,58 @@ fn nz(v: u16) -> NonZeroU16 {
     NonZeroU16::new(v.max(1)).unwrap_or(NonZeroU16::MIN)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DsrQuery {
+    /// `ESC [ 5 n` — Operating Status Report; reply `ESC [ 0 n`.
+    Status,
+    /// `ESC [ 6 n` — Cursor Position Report; reply `ESC [ row ; col R` (1-indexed).
+    CursorPosition,
+}
+
+#[derive(Default, Clone, Copy)]
+enum DsrState {
+    #[default]
+    Idle,
+    Esc,
+    Csi,
+    Csi5,
+    Csi6,
+}
+
+/// Scans PTY output for Device Status Report queries across chunk boundaries.
+#[derive(Default)]
+struct DsrScanner {
+    state: DsrState,
+}
+
+impl DsrScanner {
+    fn feed(&mut self, bytes: &[u8]) -> Vec<DsrQuery> {
+        let mut out = Vec::new();
+        for &b in bytes {
+            self.state = match (self.state, b) {
+                (_, 0x1b) => DsrState::Esc,
+                (DsrState::Esc, b'[') => DsrState::Csi,
+                (DsrState::Csi, b'5') => DsrState::Csi5,
+                (DsrState::Csi, b'6') => DsrState::Csi6,
+                (DsrState::Csi5, b'n') => {
+                    out.push(DsrQuery::Status);
+                    DsrState::Idle
+                }
+                (DsrState::Csi6, b'n') => {
+                    out.push(DsrQuery::CursorPosition);
+                    DsrState::Idle
+                }
+                _ => DsrState::Idle,
+            };
+        }
+        out
+    }
+}
+
 /// A running shell inside a PTY plus its emulated screen.
 struct PtyShell {
     parser: Arc<Mutex<vt100::Parser>>,
-    writer: Box<dyn Write + Send>,
+    writer: Arc<Mutex<Box<dyn Write + Send>>>,
     master: Box<dyn MasterPty + Send>,
     child: Box<dyn Child + Send + Sync>,
     exited: Arc<AtomicBool>,
@@ -113,21 +161,54 @@ impl PtyShell {
         )));
         let exited = Arc::new(AtomicBool::new(false));
         let mut reader = pair.master.try_clone_reader()?;
-        let writer = pair.master.take_writer()?;
+        let writer = Arc::new(Mutex::new(pair.master.take_writer()?));
 
         {
             let parser = parser.clone();
+            let writer = writer.clone();
             let exited = exited.clone();
             std::thread::Builder::new()
                 .name("tillr-pty-reader".into())
                 .spawn(move || {
                     let mut buf = [0u8; 16 * 1024];
+                    let mut dsr = DsrScanner::default();
                     loop {
                         match reader.read(&mut buf) {
                             Ok(0) | Err(_) => break,
                             Ok(n) => {
-                                if let Ok(mut p) = parser.lock() {
-                                    p.process(&buf[..n]);
+                                let chunk = &buf[..n];
+                                let queries = dsr.feed(chunk);
+                                // Read cursor position under the parser lock, then drop it before
+                                // locking the writer to avoid nested locks.
+                                let cursor_pos = if let Ok(mut p) = parser.lock() {
+                                    p.process(chunk);
+                                    queries
+                                        .contains(&DsrQuery::CursorPosition)
+                                        .then(|| p.screen().cursor_position())
+                                } else {
+                                    None
+                                };
+                                if !queries.is_empty()
+                                    && let Ok(mut w) = writer.lock()
+                                {
+                                    for q in queries {
+                                        match q {
+                                            DsrQuery::Status => {
+                                                let _ = w.write_all(b"\x1b[0n");
+                                            }
+                                            DsrQuery::CursorPosition => {
+                                                if let Some((row, col)) = cursor_pos {
+                                                    let _ = write!(
+                                                        w,
+                                                        "\x1b[{};{}R",
+                                                        u32::from(row) + 1,
+                                                        u32::from(col) + 1
+                                                    );
+                                                }
+                                            }
+                                        }
+                                    }
+                                    let _ = w.flush();
                                 }
                                 ctx.request_repaint();
                             }
@@ -152,8 +233,10 @@ impl PtyShell {
         if bytes.is_empty() {
             return;
         }
-        let _ = self.writer.write_all(bytes);
-        let _ = self.writer.flush();
+        if let Ok(mut w) = self.writer.lock() {
+            let _ = w.write_all(bytes);
+            let _ = w.flush();
+        }
     }
 
     fn resize(&mut self, rows: u16, cols: u16) {
@@ -1093,10 +1176,29 @@ mod tests {
                     .lock()
                     .map(|p| p.screen().contents())
                     .unwrap_or_default();
-                panic!("shell output not seen; screen:\n{screen}");
+                let exited = sh.has_exited();
+                panic!("shell output not seen (exited={exited}); screen:\n{screen}");
             }
             std::thread::sleep(Duration::from_millis(50));
         }
+    }
+
+    #[test]
+    fn dsr_scanner_handles_split_and_multiple_queries() {
+        let mut s = DsrScanner::default();
+        assert_eq!(s.feed(b"hello\x1b["), Vec::<DsrQuery>::new());
+        assert_eq!(s.feed(b"6"), Vec::<DsrQuery>::new());
+        assert_eq!(s.feed(b"n!"), vec![DsrQuery::CursorPosition]);
+        assert_eq!(s.feed(b"\x1b[6m\x1b[5"), Vec::<DsrQuery>::new());
+        assert_eq!(s.feed(b"n"), vec![DsrQuery::Status]);
+        assert_eq!(
+            s.feed(b"a\x1b\x1b[6nb\x1b[5nc\x1b[6n"),
+            vec![
+                DsrQuery::CursorPosition,
+                DsrQuery::Status,
+                DsrQuery::CursorPosition
+            ]
+        );
     }
 }
 
