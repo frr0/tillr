@@ -8,7 +8,6 @@ Mobile Android APK + Linux PC daemon to control `agy`, `claude` and `opencode` A
 | --- | --- |
 | Linux (x86_64, aarch64) | `curl --proto '=https' --tlsv1.2 -LsSf https://github.com/frr0/tillr/releases/latest/download/tillr-installer.sh \| sh` (or `wget -qO- <same URL> \| sh`) |
 | Linux, macOS with Node | `npx tillr` or `npm i -g tillr` (prebuilt binaries) |
-| Linux, via binstall | `cargo binstall --git https://github.com/frr0/tillr tillr` (installs only the `tillr` desktop client; use the shell installer for `lazytillr` and `tillr-daemon`) |
 | Android | Download the signed APK from the [latest release](https://github.com/frr0/tillr/releases/latest), or add `https://github.com/frr0/tillr` in [Obtainium](https://github.com/ImranR98/Obtainium) to get updates |
 | macOS (Apple Silicon, Intel) | Same shell installer as Linux, or `brew install frr0/tillr/tillr` |
 | macOS app | Download `Tillr-<version>-arm64.app.zip` (Apple Silicon) or `-x86_64.app.zip` (Intel) from the [latest release](https://github.com/frr0/tillr/releases/latest), unzip and move `Tillr.app` to Applications. Builds are ad-hoc signed, not notarized: clear the quarantine flag once with `xattr -dr com.apple.quarantine /Applications/Tillr.app` (or right-click > Open). The app bundles the daemon and imports your login shell `PATH` so it finds `claude`, `agy` and `opencode`. |

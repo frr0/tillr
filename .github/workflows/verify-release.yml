@@ -124,19 +124,3 @@ jobs:
           for i in 1 2 3 4 5 6; do npm i -g "tillr@${TAG#v}" && ok=1 && break; sleep 30; done
           [ "${ok:-}" = 1 ]
           tillr-daemon --version | grep -qF "${TAG#v}"
-
-  binstall:
-    name: cargo binstall
-    if: ${{ !contains(github.event.release.tag_name || inputs.tag, '-') }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - uses: cargo-bins/cargo-binstall@main
-      - name: Install the release archive (compiling from source is disabled)
-        run: |
-          for i in 1 2 3 4 5 6; do
-            cargo binstall --no-confirm --disable-strategies compile --git https://github.com/frr0/tillr tillr --version "${TAG#v}" && ok=1 && break
-            sleep 30
-          done
-          [ "${ok:-}" = 1 ]
-          test -x "$HOME/.cargo/bin/tillr"
