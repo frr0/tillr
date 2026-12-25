@@ -39,8 +39,15 @@ $toast = [Windows.UI.Notifications.ToastNotification]::new($xml); \
 const WINDOWS_TITLE_ENV: &str = "TILLR_NOTIFY_TITLE";
 const WINDOWS_BODY_ENV: &str = "TILLR_NOTIFY_BODY";
 
+fn strip_xml_illegal_controls(s: &str) -> String {
+    s.chars()
+        .filter(|&c| !c.is_control() || matches!(c, '\t' | '\n' | '\r'))
+        .collect()
+}
+
 /// Builds `(program, args, envs)` for a desktop notification on the given platform.
-/// `sync_id` replaces an earlier notification with the same id (Linux only).
+/// `sync_id` replaces an earlier notification with the same id (Linux only);
+/// `urgency` and `sync_id` are ignored on macOS and Windows.
 pub fn build_command(
     platform: Platform,
     title: &str,
@@ -75,8 +82,8 @@ pub fn build_command(
                 WINDOWS_TOAST_SCRIPT.to_string(),
             ];
             let envs = vec![
-                (WINDOWS_TITLE_ENV, title.to_string()),
-                (WINDOWS_BODY_ENV, body.to_string()),
+                (WINDOWS_TITLE_ENV, strip_xml_illegal_controls(title)),
+                (WINDOWS_BODY_ENV, strip_xml_illegal_controls(body)),
             ];
             ("powershell.exe", args, envs)
         }
@@ -198,6 +205,24 @@ mod tests {
             [
                 (WINDOWS_TITLE_ENV, evil_title.to_string()),
                 (WINDOWS_BODY_ENV, evil_body.to_string()),
+            ]
+        );
+    }
+
+    #[test]
+    fn windows_strips_xml_illegal_control_chars() {
+        let (_, _, envs) = build_command(
+            Platform::Windows,
+            "a\x00b\x1bc\x7fd",
+            "ok\tline1\r\nline2\x07!",
+            "critical",
+            Some("3"),
+        );
+        assert_eq!(
+            envs,
+            [
+                (WINDOWS_TITLE_ENV, "abcd".to_string()),
+                (WINDOWS_BODY_ENV, "ok\tline1\r\nline2!".to_string()),
             ]
         );
     }

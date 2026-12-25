@@ -35,8 +35,14 @@ enum Backend {
     Linux,
 }
 
-const WINDOWS_READ_SCRIPT: &str = "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; $t = Get-Clipboard -Raw; if ($null -ne $t) { [Console]::Out.Write($t) }";
-const WINDOWS_WRITE_SCRIPT: &str = "[Console]::InputEncoding = [System.Text.Encoding]::UTF8; Set-Clipboard -Value ([Console]::In.ReadToEnd())";
+const WINDOWS_READ_SCRIPT: &str = "[Console]::OutputEncoding = (New-Object System.Text.UTF8Encoding $false); $t = Get-Clipboard -Raw; if ($null -ne $t) { [Console]::Out.Write($t) }";
+const WINDOWS_WRITE_SCRIPT: &str = "[Console]::InputEncoding = (New-Object System.Text.UTF8Encoding $false); Set-Clipboard -Value ([Console]::In.ReadToEnd())";
+
+fn normalize_windows_clipboard_text(raw: &str) -> String {
+    raw.strip_prefix('\u{FEFF}')
+        .unwrap_or(raw)
+        .replace("\r\n", "\n")
+}
 
 fn backend_for(macos: bool, windows: bool) -> Backend {
     if macos {
@@ -90,7 +96,7 @@ fn read_windows_text() -> Result<ClipboardContent> {
     if !out.status.success() {
         return Err(anyhow!("Get-Clipboard failed ({})", out.status));
     }
-    let text = String::from_utf8_lossy(&out.stdout).to_string();
+    let text = normalize_windows_clipboard_text(&String::from_utf8_lossy(&out.stdout));
     if let Some((attachment, bytes_len)) = try_load_image_from_text(&text) {
         return Ok(ClipboardContent::Image {
             attachment,
@@ -125,7 +131,7 @@ fn read_mac_text() -> Result<ClipboardContent> {
     if !out.status.success() {
         return Err(anyhow!("pbpaste failed ({})", out.status));
     }
-    let text = String::from_utf8_lossy(&out.stdout).to_string();
+    let text = normalize_windows_clipboard_text(&String::from_utf8_lossy(&out.stdout));
     if let Some((attachment, bytes_len)) = try_load_image_from_text(&text) {
         return Ok(ClipboardContent::Image {
             attachment,
@@ -500,7 +506,7 @@ mod backend_tests {
                 WINDOWS_READ_SCRIPT
             ]
         );
-        assert!(WINDOWS_READ_SCRIPT.contains("[System.Text.Encoding]::UTF8"));
+        assert!(WINDOWS_READ_SCRIPT.contains("(New-Object System.Text.UTF8Encoding $false)"));
         assert!(WINDOWS_READ_SCRIPT.contains("Get-Clipboard -Raw"));
     }
 
@@ -518,7 +524,17 @@ mod backend_tests {
                 WINDOWS_WRITE_SCRIPT
             ]
         );
-        assert!(WINDOWS_WRITE_SCRIPT.contains("[System.Text.Encoding]::UTF8"));
+        assert!(WINDOWS_WRITE_SCRIPT.contains("(New-Object System.Text.UTF8Encoding $false)"));
         assert!(WINDOWS_WRITE_SCRIPT.contains("Set-Clipboard -Value ([Console]::In.ReadToEnd())"));
+    }
+
+    #[test]
+    fn normalizes_windows_clipboard_bom_and_crlf() {
+        assert_eq!(
+            normalize_windows_clipboard_text("\u{FEFF}line1\r\nline2\nline3\r\n"),
+            "line1\nline2\nline3\n"
+        );
+        assert_eq!(normalize_windows_clipboard_text("\u{FEFF}"), "");
+        assert_eq!(normalize_windows_clipboard_text("plain"), "plain");
     }
 }
