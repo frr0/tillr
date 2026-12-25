@@ -1,12 +1,12 @@
 import { execFile } from 'node:child_process';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import type { AgentType, ImageAttachment, QuestionOption, StreamEventPayload } from '@tillr/shared';
 import { NdjsonLineSplitter } from './ndjsonLineSplitter.js';
 import type { AgentProcess } from './types.js';
 import { SubagentTracker } from './subagentTracker.js';
 import { parseStopHookUsage, readAgyUsage, recordClaudeLimits } from '../usageLine.js';
+import { uploadsDir } from '../platformDirs.js';
 import { resolveSpawnTarget, spawnCommand } from '../platform/spawnCommand.js';
 import { killChild } from '../platform/shell.js';
 
@@ -606,7 +606,7 @@ export function spawnStreamJsonProcess(
   };
 
   const saveImagesToTmp = (images: ImageAttachment[]): string[] => {
-    const dir = path.join(os.homedir(), '.cache', 'tillr', 'uploads');
+    const dir = uploadsDir();
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
     pruneOldUploads(dir);
     return images.map((img, idx) => {

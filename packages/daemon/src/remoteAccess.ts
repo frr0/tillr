@@ -9,13 +9,14 @@ import { defaultRunner, defaultSpawnDetached } from './platform/runner.js';
 import type { CommandRunner, DetachedSpawner, ServiceManager } from './platform/types.js';
 import type { DarwinServiceOptions } from './platform/darwin.js';
 import type { LinuxServiceOptions } from './platform/linux.js';
+import { decodeText, type Win32ServiceOptions } from './platform/win32.js';
 
 export type RemoteServiceState = 'not-installed' | 'active' | 'inactive' | 'external';
 
 export interface RemoteAccessStatus {
-  /** False on platforms without service management (anything but Linux and macOS). */
+  /** False on platforms without service management (anything but Linux, macOS, and Windows). */
   supported: boolean;
-  /** `external` = a tillr-daemon.service (or legacy helm-daemon.service) or the macOS LaunchAgent plist exists that tillr did not write; it is never touched. */
+  /** `external` = a tillr-daemon.service (or legacy helm-daemon.service), macOS LaunchAgent plist, or Windows Task Scheduler XML exists that tillr did not write; it is never touched. */
   service: RemoteServiceState;
   /** A tillr-managed unit is installed and enabled. */
   enabled: boolean;
@@ -65,12 +66,12 @@ export interface RemoteAccessDeps {
   platform?: NodeJS.Platform;
   detectTailscaleIp?: () => string | null | Promise<string | null>;
   run?: CommandRunner;
-  /** Unit file (Linux) or plist (macOS) path override. */
+  /** Unit file (Linux), plist (macOS), or task XML (Windows) path override. */
   unitPath?: string;
   /** Starts detached helper scripts on macOS. */
   spawnDetached?: DetachedSpawner;
   /** Extra service-manager options (home, uid, env) for tests. */
-  serviceOptions?: LinuxServiceOptions & DarwinServiceOptions;
+  serviceOptions?: LinuxServiceOptions & DarwinServiceOptions & Win32ServiceOptions;
   readUnit?: (unitPath: string) => string | null;
   saveConfig?: (configPath: string, config: DaemonConfig) => void;
   /** Writes (without starting) the tillr unit. Defaults to the platform service manager. */
@@ -99,7 +100,7 @@ async function defaultQr(uri: string): Promise<{ png: string; text: string }> {
 
 function readUnitFile(unitPath: string): string | null {
   try {
-    return fs.readFileSync(unitPath, 'utf8');
+    return decodeText(fs.readFileSync(unitPath));
   } catch {
     return null;
   }
@@ -129,7 +130,7 @@ export function createRemoteAccessController(deps: RemoteAccessDeps): RemoteAcce
   const makeQr = deps.makeQr ?? defaultQr;
   const scheduleExit = deps.scheduleExit ?? (() => void setTimeout(() => process.kill(process.pid, 'SIGTERM'), 1000));
   const delay = deps.detachedDelaySec ?? 4;
-  const supported = platform === 'linux' || platform === 'darwin';
+  const supported = platform === 'linux' || platform === 'darwin' || platform === 'win32';
 
   const persist = (): void => {
     if (deps.configPath) save(deps.configPath, config);
@@ -187,7 +188,7 @@ export function createRemoteAccessController(deps: RemoteAccessDeps): RemoteAcce
     },
 
     enable: () => exclusive(async () => {
-      if (!supported) throw new RemoteAccessError('unsupported-platform', 'Remote access setup is only supported on Linux and macOS.');
+      if (!supported) throw new RemoteAccessError('unsupported-platform', 'Remote access setup is only supported on Linux, macOS, and Windows.');
       const { svc, SERVICE_NAME, unitPath } = resolveUnit();
       const ip = await detect();
       if (!ip) throw new RemoteAccessError('tailscale-not-detected', 'Tailscale is not running or has no IPv4 address on this machine.');
@@ -213,7 +214,7 @@ export function createRemoteAccessController(deps: RemoteAccessDeps): RemoteAcce
     }),
 
     disable: () => exclusive(async () => {
-      if (!supported) throw new RemoteAccessError('unsupported-platform', 'Remote access setup is only supported on Linux and macOS.');
+      if (!supported) throw new RemoteAccessError('unsupported-platform', 'Remote access setup is only supported on Linux, macOS, and Windows.');
       const { svc, SERVICE_NAME, unitPath } = resolveUnit();
       const { state } = unitState(svc, unitPath);
       if (state === 'external') {

@@ -1,3 +1,4 @@
+import path from 'node:path';
 import { describe, it, expect, vi } from 'vitest';
 import { parseArgs, resolveExecStart, runCli } from '../src/cli.js';
 import { DAEMON_VERSION } from '../src/version.js';
@@ -75,11 +76,10 @@ describe('runCli', () => {
 });
 
 describe('resolveExecStart', () => {
-  // Windows gap (#178): expected ExecStart is a POSIX path
-  it.skipIf(process.platform === 'win32')('uses node plus the absolute script outside SEA', () => {
+  it('uses node plus the absolute script outside SEA', () => {
     expect(resolveExecStart(false, '/usr/bin/node', '/opt/helm/dist/index.js')).toEqual([
       '/usr/bin/node',
-      '/opt/helm/dist/index.js',
+      path.resolve('/opt/helm/dist/index.js'),
       'serve',
     ]);
   });

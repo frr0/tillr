@@ -330,8 +330,7 @@ describe('conversation history readers', () => {
     expect(childTool).toMatchObject({ id: 'child-1', parentToolUseId: 'main-1', output: 'ok', status: 'done' });
   });
 
-  // Windows gap (#178): path inference assumes '/' separators
-  it.skipIf(process.platform === 'win32')('infers the General folder for agy chats that mention it more than any project', async () => {
+  it('infers the General folder for agy chats that mention it more than any project', async () => {
     const general = path.join(tmpDir, 'General');
     const logs = path.join(brainDir, 'agy-general', '.system_generated', 'logs');
     await fs.mkdir(logs, { recursive: true });
@@ -343,5 +342,17 @@ describe('conversation history readers', () => {
     const list = await listAgyConversations(brainDir, new Set(), root, general);
     expect(list.find((c) => c.id === 'agy-general')?.cwd).toBe(general);
     expect(list.find((c) => c.id === 'agy-conv-1')?.cwd).toBe(`${root}/shellgui`);
+  });
+
+  it('matches JSON-escaped Windows backslashes when inferring the General folder', async () => {
+    const winGeneral = 'C:\\Users\\demo\\AppData\\Local\\tillr\\General';
+    const logs = path.join(brainDir, 'agy-general-win', '.system_generated', 'logs');
+    await fs.mkdir(logs, { recursive: true });
+    await fs.writeFile(
+      path.join(logs, 'transcript.jsonl'),
+      JSON.stringify({ type: 'USER_INPUT', content: `List the files in ${winGeneral}` }) + '\n',
+    );
+    const list = await listAgyConversations(brainDir, new Set(), '/home/user/projects', winGeneral);
+    expect(list.find((c) => c.id === 'agy-general-win')?.cwd).toBe(winGeneral);
   });
 });

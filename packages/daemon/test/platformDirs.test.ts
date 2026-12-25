@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { binDir, cacheBase, configBase, dataBase, obsidianConfigDir } from '../src/platformDirs.js';
+import { binDir, cacheBase, configBase, dataBase, obsidianConfigDir, uploadsDir } from '../src/platformDirs.js';
 import { migrateLegacyConfigDir, tillrConfigDir, tillrDataDir, tillrWorktreesDir } from '../src/legacy.js';
 
 const win = { platform: 'win32' as const, home: 'C:\\Users\\u', env: { APPDATA: 'C:\\R', LOCALAPPDATA: 'C:\\L' } };
@@ -10,6 +10,7 @@ describe('platformDirs', () => {
     expect(configBase(win)).toBe('C:\\R');
     expect(dataBase(win)).toBe('C:\\L');
     expect(cacheBase(win)).toBe('C:\\L\\tillr\\cache');
+    expect(uploadsDir(win)).toBe('C:\\L\\tillr\\cache\\uploads');
     expect(binDir(win)).toBe('C:\\Users\\u\\.local\\bin');
     expect(obsidianConfigDir(win)).toBe('C:\\R\\obsidian');
   });
@@ -17,6 +18,7 @@ describe('platformDirs', () => {
     expect(configBase(winFallback)).toBe('C:\\Users\\u\\AppData\\Roaming');
     expect(dataBase(winFallback)).toBe('C:\\Users\\u\\AppData\\Local');
     expect(cacheBase(winFallback)).toBe('C:\\Users\\u\\AppData\\Local\\tillr\\cache');
+    expect(uploadsDir(winFallback)).toBe('C:\\Users\\u\\AppData\\Local\\tillr\\cache\\uploads');
   });
   for (const platform of ['linux', 'darwin'] as const) {
     it(`keeps POSIX paths on ${platform}`, () => {
@@ -25,6 +27,8 @@ describe('platformDirs', () => {
       expect(dataBase(o)).toBe('/home/u/.local/share');
       expect(cacheBase(o)).toBe('/home/u/.cache');
       expect(cacheBase({ ...o, env: { XDG_CACHE_HOME: '/x' } })).toBe('/x');
+      expect(uploadsDir(o)).toBe('/home/u/.cache/tillr/uploads');
+      expect(uploadsDir({ ...o, env: { XDG_CACHE_HOME: '/x' } })).toBe('/x/tillr/uploads');
       expect(binDir(o)).toBe('/home/u/.local/bin');
       expect(obsidianConfigDir(o)).toBe('/home/u/.config/obsidian');
     });

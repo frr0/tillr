@@ -69,11 +69,10 @@ describe('SessionManager', () => {
   });
 
   afterEach(async () => {
-    await fs.rm(tmpDir, { recursive: true, force: true });
+    await fs.rm(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   });
 
-  // Windows gap (#178): EBUSY removing the temp dir while the rewind is still running
-  it.skipIf(process.platform === 'win32')('rejects sends while an asynchronous rewind is restoring the workspace', async () => {
+  it('rejects sends while an asynchronous rewind is restoring the workspace', async () => {
     let markStarted!: () => void;
     let unlock!: () => void;
     const started = new Promise<void>((resolve) => { markStarted = resolve; });
@@ -90,9 +89,10 @@ describe('SessionManager', () => {
       { claude: adapter, agy: adapter, opencode: adapter, codex: adapter },
       { checkpoints: new PausedCheckpointStore() },
     );
+    let rewind: Promise<unknown> | undefined;
     try {
       const session = await manager.createSession({ agent: 'codex', cwd: tmpDir });
-      const rewind = manager.rewindSession(session.sessionId, 1);
+      rewind = manager.rewindSession(session.sessionId, 1);
       await started;
       expect(() => manager.sendMessage(session.sessionId, 'racing send')).toThrow(SessionBusyError);
       unlock();
@@ -100,12 +100,12 @@ describe('SessionManager', () => {
       expect(() => manager.sendMessage(session.sessionId, 'after rewind')).not.toThrow();
     } finally {
       unlock();
+      await rewind?.catch(() => {});
       manager.shutdownAll();
     }
   });
 
-  // Windows gap (#178): timing/EBUSY on temp dir cleanup with the fake agent process
-  it.skipIf(process.platform === 'win32')('ignores a stale snapshot after a cancelled turn starts a newer turn', async () => {
+  it('ignores a stale snapshot after a cancelled turn starts a newer turn', async () => {
     execFileSync('git', ['init', '-q'], { cwd: tmpDir });
     execFileSync('git', ['config', 'user.name', 'Test User'], { cwd: tmpDir });
     execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: tmpDir });
@@ -115,6 +115,7 @@ describe('SessionManager', () => {
     let releaseFirst!: () => void;
     let markFirstStarted!: () => void;
     let markFirstFinished!: () => void;
+    let pendingSnapshot: Promise<unknown> | undefined;
     const firstStarted = new Promise<void>((resolve) => { markFirstStarted = resolve; });
     const gate = new Promise<void>((resolve) => { releaseFirst = resolve; });
     const firstFinished = new Promise<void>((resolve) => { markFirstFinished = resolve; });
@@ -125,9 +126,10 @@ describe('SessionManager', () => {
         if (this.calls === 1) {
           markFirstStarted();
           await gate;
-          const result = await super.snapshot(cwd, key, seq, label, refSuffix);
+          pendingSnapshot = super.snapshot(cwd, key, seq, label, refSuffix);
+          const result = await pendingSnapshot;
           markFirstFinished();
-          return result;
+          return result as Awaited<ReturnType<CheckpointStore['snapshot']>>;
         }
         return super.snapshot(cwd, key, seq, label, refSuffix);
       }
@@ -161,6 +163,7 @@ describe('SessionManager', () => {
       expect(firstProcess.sentMessages).toEqual([]);
     } finally {
       releaseFirst();
+      await pendingSnapshot?.catch(() => {});
       manager.shutdownAll();
     }
   });

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type { DaemonConfig } from '../src/config.js';
@@ -7,6 +7,7 @@ import { createRemoteAccessController, RemoteAccessError, type RemoteAccessDeps 
 import { resolveTailscaleBin, MAC_TAILSCALE_APP_CLI } from '../src/config.js';
 import { renderPlist } from '../src/platform/darwin.js';
 import { isTillrManagedUnit, renderUnit, UNIT_MARKER } from '../src/platform/linux.js';
+import { encodeUtf16, renderTaskXml } from '../src/platform/win32.js';
 import { buildServer } from '../src/server.js';
 import { SessionManager } from '../src/sessions/sessionManager.js';
 
@@ -84,8 +85,8 @@ describe('remote access status', () => {
     expect((await setup({ unit: EXTERNAL_UNIT }).ctl.status())).toMatchObject({ service: 'external', enabled: false });
   });
 
-  it('is unsupported off Linux and macOS', async () => {
-    const { ctl, run } = setup({ platform: 'win32' });
+  it('is unsupported off Linux, macOS, and Windows', async () => {
+    const { ctl, run } = setup({ platform: 'freebsd' });
     expect(await ctl.status()).toMatchObject({ supported: false, service: 'not-installed' });
     expect(run).not.toHaveBeenCalled();
   });
@@ -93,7 +94,7 @@ describe('remote access status', () => {
 
 describe('remote access enable', () => {
   it('rejects unsupported platforms, missing tailscale and external units with 409 codes', async () => {
-    await expect(setup({ platform: 'win32' }).ctl.enable()).rejects.toMatchObject({ status: 409, code: 'unsupported-platform' });
+    await expect(setup({ platform: 'freebsd' }).ctl.enable()).rejects.toMatchObject({ status: 409, code: 'unsupported-platform' });
     await expect(setup({ detectTailscaleIp: () => null }).ctl.enable()).rejects.toMatchObject({ code: 'tailscale-not-detected' });
     const ext = setup({ unit: EXTERNAL_UNIT });
     await expect(ext.ctl.enable()).rejects.toBeInstanceOf(RemoteAccessError);
@@ -318,6 +319,99 @@ describe('remote access on macOS (launchd)', () => {
   });
 });
 
+describe('remote access on Windows (Task Scheduler)', () => {
+  const TASK_XML = renderTaskXml('C:\\Users\\u\\AppData\\Local\\tillr\\tillr-daemon.cmd', 'WORK\\u');
+  const EXTERNAL_XML = '<?xml version="1.0" encoding="UTF-16"?><Task/>';
+  const decodeHelper = (calls: string[][]): string => {
+    const ps = calls.find((c) => c[0] === 'powershell.exe' && c.join(' ').includes('Win32_Process'));
+    const m = ps?.join(' ').match(/-EncodedCommand ([A-Za-z0-9+/=]+)/);
+    return m ? Buffer.from(m[1], 'base64').toString('utf16le') : '';
+  };
+  const win = (
+    over: Partial<RemoteAccessDeps> & { xml?: string | null; taskState?: string; exists?: boolean; isService?: boolean } = {},
+  ) => {
+    const t = setup({
+      platform: 'win32',
+      unitPath: 'C:\\Users\\u\\AppData\\Local\\tillr\\tillr-daemon.xml',
+      unit: over.xml === undefined ? null : over.xml,
+      serviceOptions: {
+        env: {
+          USERNAME: 'u',
+          USERDOMAIN: 'WORK',
+          TILLR_SERVICE: over.isService ? 'schtasks' : undefined,
+        },
+      },
+      ...over,
+    });
+    t.run.mockImplementation(async (cmd: string, args: string[]) => {
+      t.calls.push([cmd, ...args]);
+      if (cmd === 'powershell.exe' && args.join(' ').includes('Get-ScheduledTask')) {
+        if (over.exists === false) return { code: 1, stdout: '', stderr: 'not found' };
+        return { code: 0, stdout: `${over.taskState ?? 'Ready'}\r\n`, stderr: '' };
+      }
+      return { code: 0, stdout: '', stderr: '' };
+    });
+    return t;
+  };
+
+  it('is supported and reports service state through Task Scheduler', async () => {
+    expect(await win({ xml: null }).ctl.status()).toMatchObject({ supported: true, service: 'not-installed' });
+    expect(await win({ xml: TASK_XML, taskState: 'Running' }).ctl.status()).toMatchObject({ service: 'active', enabled: true });
+    expect(await win({ xml: TASK_XML, taskState: 'Ready' }).ctl.status()).toMatchObject({ service: 'inactive', enabled: true });
+    expect(await win({ xml: TASK_XML, taskState: 'Disabled' }).ctl.status()).toMatchObject({ service: 'inactive', enabled: false });
+    expect(await win({ xml: TASK_XML, exists: false }).ctl.status()).toMatchObject({ service: 'inactive', enabled: false });
+    expect(await win({ xml: EXTERNAL_XML }).ctl.status()).toMatchObject({ service: 'external', enabled: false });
+  });
+
+  it('reads UTF-16 LE task XML files from disk to detect managed marker', async () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), 'tillr-ra-win-'));
+    try {
+      const xmlPath = path.join(dir, 'tillr-daemon.xml');
+      writeFileSync(xmlPath, encodeUtf16(TASK_XML));
+      const t = win({ unitPath: xmlPath, readUnit: undefined, taskState: 'Running' });
+      expect(await t.ctl.status()).toMatchObject({ supported: true, service: 'active', enabled: true });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('enable installs, persists, schedules a detached start and exits when not the service', async () => {
+    const t = win({ xml: null });
+    expect(await t.ctl.enable()).toEqual({ accepted: true, enabled: true });
+    expect(t.install).toHaveBeenCalledWith(['/usr/bin/helm-daemon', 'serve']);
+    expect(t.config).toMatchObject({ host: '100.64.0.5', remoteAccess: true });
+    expect(t.save).toHaveBeenCalledWith('/cfg.json', t.config);
+    expect(decodeHelper(t.calls)).toContain('schtasks /Run /TN tillr-daemon');
+    expect(t.exit).toHaveBeenCalledOnce();
+  });
+
+  it('enable schedules a detached restart without exiting when running as the task', async () => {
+    const t = win({ xml: TASK_XML, isService: true });
+    await t.ctl.enable();
+    const helper = decodeHelper(t.calls);
+    expect(helper).toContain('schtasks /End /TN tillr-daemon');
+    expect(helper).toContain('schtasks /Run /TN tillr-daemon');
+    expect(t.exit).not.toHaveBeenCalled();
+  });
+
+  it('disable deletes the task and files via detached helper and respects service mode', async () => {
+    const ext = win({ xml: EXTERNAL_XML });
+    await expect(ext.ctl.disable()).rejects.toMatchObject({ status: 409, code: 'managed-externally' });
+
+    const manual = win({ xml: TASK_XML });
+    expect(await manual.ctl.disable()).toEqual({ accepted: true, enabled: false });
+    expect(manual.config.remoteAccess).toBe(false);
+    const helper = decodeHelper(manual.calls);
+    expect(helper).toContain('schtasks /Delete /TN tillr-daemon /F');
+    expect(helper).toContain('Remove-Item -Force -LiteralPath');
+    expect(manual.exit).toHaveBeenCalledOnce();
+
+    const svc = win({ xml: TASK_XML, isService: true });
+    await svc.ctl.disable();
+    expect(svc.exit).not.toHaveBeenCalled();
+  });
+});
+
 describe('tailscale CLI resolution', () => {
   it('prefers PATH, falls back to the macOS app bundle only on darwin', () => {
     const only = (p: string) => (x: string) => x === p;
@@ -325,5 +419,32 @@ describe('tailscale CLI resolution', () => {
     expect(resolveTailscaleBin('darwin', { PATH: '/usr/bin' }, only(MAC_TAILSCALE_APP_CLI))).toBe(MAC_TAILSCALE_APP_CLI);
     expect(resolveTailscaleBin('linux', { PATH: '/usr/bin' }, only(MAC_TAILSCALE_APP_CLI))).toBe('tailscale');
     expect(resolveTailscaleBin('darwin', { PATH: '/usr/bin' }, () => false)).toBe('tailscale');
+  });
+
+  it('checks tailscale.exe/tailscale on PATH and falls back to Program Files on win32', () => {
+    const only = (...ps: string[]) => (x: string) => ps.includes(x);
+    expect(resolveTailscaleBin('win32', { PATH: 'C:\\bin;D:\\ts' }, only('D:\\ts\\tailscale.exe'))).toBe('tailscale');
+    expect(resolveTailscaleBin('win32', { Path: 'C:\\bin' }, only('C:\\bin\\tailscale'))).toBe('tailscale');
+    expect(
+      resolveTailscaleBin('win32', { PATH: 'C:\\bin' }, only('C:\\Program Files\\Tailscale\\tailscale.exe')),
+    ).toBe('C:\\Program Files\\Tailscale\\tailscale.exe');
+    expect(
+      resolveTailscaleBin(
+        'win32',
+        { PATH: 'C:\\bin', ProgramFiles: 'D:\\Apps' },
+        only('D:\\Apps\\Tailscale\\tailscale.exe'),
+      ),
+    ).toBe('D:\\Apps\\Tailscale\\tailscale.exe');
+    expect(
+      resolveTailscaleBin(
+        'win32',
+        { PATH: 'C:\\bin', 'ProgramFiles(x86)': 'C:\\Program Files (x86)' },
+        only('C:\\Program Files (x86)\\Tailscale\\tailscale.exe'),
+      ),
+    ).toBe('C:\\Program Files (x86)\\Tailscale\\tailscale.exe');
+    expect(
+      resolveTailscaleBin('linux', { PATH: '/usr/bin' }, only('C:\\Program Files\\Tailscale\\tailscale.exe')),
+    ).toBe('tailscale');
+    expect(resolveTailscaleBin('win32', { PATH: 'C:\\bin' }, () => false)).toBe('tailscale');
   });
 });

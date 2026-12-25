@@ -70,7 +70,14 @@ function inferCwdFromRawTranscript(
       bestCount = count;
     }
   }
-  if (generalDir && raw.split(generalDir).length - 1 > bestCount) return generalDir;
+  if (generalDir) {
+    const generalJson = JSON.stringify(generalDir).slice(1, -1);
+    const generalCount = Math.max(
+      raw.split(generalDir).length - 1,
+      generalJson !== generalDir ? raw.split(generalJson).length - 1 : 0,
+    );
+    if (generalCount > bestCount) return generalDir;
+  }
   return best ? `${root}/${best}` : '';
 }
 
