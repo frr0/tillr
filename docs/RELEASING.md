@@ -86,7 +86,8 @@ Tester instructions (replace the tag):
 - Linux: `curl --proto '=https' --tlsv1.2 -LsSf https://github.com/frr0/tillr/releases/download/vX.Y.Z-beta.N/tillr-installer.sh | sh`
 - Android: download `tillr-X.Y.Z-beta.N.apk` from the pre-release, or enable pre-releases for the
   repo in Obtainium.
-- macOS: the same installer script works (Apple Silicon and Intel). Windows (x86_64): `irm https://github.com/frr0/tillr/releases/latest/download/tillr-installer.ps1 | iex` (installs to `%USERPROFILE%\.local\bin`).
+- macOS: the same installer script works (Apple Silicon and Intel).
+- Windows (x86_64): `powershell -ExecutionPolicy Bypass -c "irm https://github.com/frr0/tillr/releases/download/vX.Y.Z-beta.N/tillr-installer.ps1 | iex"` (installs to `%USERPROFILE%\.local\bin`).
 
 ## How users update
 
