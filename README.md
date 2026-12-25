@@ -12,11 +12,11 @@ Mobile Android APK + Linux PC daemon to control `agy`, `claude` and `opencode` A
 | Android | Download the signed APK from the [latest release](https://github.com/frr0/tillr/releases/latest), or add `https://github.com/frr0/tillr` in [Obtainium](https://github.com/ImranR98/Obtainium) to get updates |
 | macOS (Apple Silicon, Intel) | Same shell installer as Linux, or `brew install frr0/tillr/tillr` |
 | macOS app | Download `Tillr-<version>-arm64.app.zip` (Apple Silicon) or `-x86_64.app.zip` (Intel) from the [latest release](https://github.com/frr0/tillr/releases/latest), unzip and move `Tillr.app` to Applications. Builds are ad-hoc signed, not notarized: clear the quarantine flag once with `xattr -dr com.apple.quarantine /Applications/Tillr.app` (or right-click > Open). The app bundles the daemon and imports your login shell `PATH` so it finds `claude`, `agy` and `opencode`. |
-| Windows | Coming soon (#178) |
+| Windows (x86_64) | `powershell -ExecutionPolicy Bypass -c "irm https://github.com/frr0/tillr/releases/latest/download/tillr-installer.ps1 \| iex"` |
 
-The installers put `tillr`, `lazytillr` and `tillr-daemon` in `~/.local/bin`. Plain `cargo install` is not supported: it builds from source and cannot ship the bundled daemon. Prereleases (`vX.Y.Z-beta.N`) are on the [releases page](https://github.com/frr0/tillr/releases); see `docs/RELEASING.md`.
+The installers put `tillr`, `lazytillr` and `tillr-daemon` in `~/.local/bin` (`%USERPROFILE%\.local\bin` on Windows, added to your user `PATH`). Plain `cargo install` is not supported: it builds from source and cannot ship the bundled daemon. Prereleases (`vX.Y.Z-beta.N`) are on the [releases page](https://github.com/frr0/tillr/releases); see `docs/RELEASING.md`.
 
-**Updating:** shell-installer installs ship a `tillr-update` binary (run `tillr-update`), and `tillr-daemon update` runs it and restarts the background service if installed. `tillr-daemon update --check` only compares with the latest stable release (exit 0 up to date, 10 update available, 1 on error). npm installs update with `npm i -g tillr`.
+**Updating:** shell- and PowerShell-installer installs ship a `tillr-update` binary (run `tillr-update`), and `tillr-daemon update` runs it and restarts the background service if installed. `tillr-daemon update --check` only compares with the latest stable release (exit 0 up to date, 10 update available, 1 on error). npm installs update with `npm i -g tillr`.
 
 ## 1. Start the PC Daemon
 

@@ -54,6 +54,14 @@ describe('resolveUpdaterPath / isNpmInstall', () => {
     expect(resolveUpdaterPath('/opt/x/tillr-daemon', '/home/u', '/bin:/usr/bin', probe(all.slice(2)))).toBe('/usr/bin/tillr-update');
     expect(resolveUpdaterPath('/opt/x/tillr-daemon', '/home/u', '/usr/bin', probe([]))).toBeNull();
   });
+  it('looks for tillr-update.exe on Windows (the dist PowerShell installer ships an .exe)', () => {
+    const seen: string[] = [];
+    const probe = { isExecutable: (p: string) => (seen.push(p), false) };
+    expect(resolveUpdaterPath('C:\\\\x\\tillr-daemon.exe', 'C:\\Users\\u', 'C:\\bin', probe, 'win32')).toBeNull();
+    expect(seen.length).toBeGreaterThan(1);
+    expect(seen.every((p) => p.endsWith('tillr-update.exe'))).toBe(true);
+    expect(seen.some((p) => p.includes('.local') && p.includes('bin'))).toBe(true);
+  });
   it('detects npm installs', () => {
     expect(isNpmInstall('/usr/lib/node_modules/tillr/node_modules/.bin/tillr-daemon')).toBe(true);
     expect(isNpmInstall('/home/u/.local/bin/tillr-daemon')).toBe(false);

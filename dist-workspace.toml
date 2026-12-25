@@ -8,9 +8,9 @@ cargo-dist-version = "0.33.1"
 # CI backends to support
 ci = "github"
 # The installers to generate for each app
-installers = ["shell", "npm", "homebrew"]
+installers = ["shell", "powershell", "npm", "homebrew"]
 # Target platforms to build apps for (Rust target-triple syntax)
-targets = ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu", "aarch64-apple-darwin", "x86_64-apple-darwin"]
+targets = ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu", "aarch64-apple-darwin", "x86_64-apple-darwin", "x86_64-pc-windows-msvc"]
 # Homebrew formula is pushed to this tap (needs the HOMEBREW_TAP_TOKEN secret).
 tap = "frr0/homebrew-tillr"
 # Publish the Homebrew formula (needs the HOMEBREW_TAP_TOKEN secret, see docs/RELEASING.md).
@@ -21,7 +21,8 @@ publish-jobs = ["homebrew"]
 global-artifacts-jobs = ["./build-apk", "./build-macos-app"]
 # Extra steps run before `dist build` (Node toolchain for the daemon)
 github-build-setup = "../build-setup.yml"
-# Path that installers should place binaries in
+# Path that installers should place binaries in (also on Windows: %USERPROFILE%\.local\bin;
+# packages/daemon/src/platformDirs.ts binDir() must match)
 install-path = "~/.local/bin"
 # Whether to install an updater program
 install-updater = true
@@ -38,3 +39,6 @@ runner = "macos-latest"
 
 [dist.github-custom-runners.x86_64-apple-darwin]
 runner = "macos-15-intel"
+
+[dist.github-custom-runners.x86_64-pc-windows-msvc]
+runner = "windows-latest"

@@ -46,10 +46,9 @@ export function cacheBase(opts?: DirOptions): string {
   return r.env.XDG_CACHE_HOME || r.p.join(r.home, '.cache');
 }
 
-/** Where the installer / self-update puts binaries: `%LOCALAPPDATA%\tillr\bin` on Windows, `~/.local/bin` elsewhere. */
+/** Where the dist installers / self-update put binaries (`install-path = "~/.local/bin"` in dist-workspace.toml), on every OS. */
 export function binDir(opts?: DirOptions): string {
   const r = resolve(opts);
-  if (r.platform === 'win32') return r.p.join(dataBase(opts), 'tillr', 'bin');
   return r.p.join(r.home, '.local', 'bin');
 }
 

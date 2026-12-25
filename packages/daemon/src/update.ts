@@ -8,6 +8,8 @@ import type { ServiceManager } from './platform/types.js';
 export const LATEST_RELEASE_URL = 'https://api.github.com/repos/frr0/tillr/releases/latest';
 export const INSTALLER_COMMAND =
   "curl --proto '=https' --tlsv1.2 -LsSf https://github.com/frr0/tillr/releases/latest/download/tillr-installer.sh | sh";
+export const WINDOWS_INSTALLER_COMMAND =
+  'powershell -ExecutionPolicy Bypass -c "irm https://github.com/frr0/tillr/releases/latest/download/tillr-installer.ps1 | iex"';
 export const NPM_COMMAND = 'npm i -g tillr';
 export const UPDATER_NAME = 'tillr-update';
 
@@ -93,17 +95,19 @@ const realProbe: FsProbe = {
   },
 };
 
-/** Finds `tillr-update`: next to the running binary, `~/.local/bin` (`%LOCALAPPDATA%\\tillr\\bin` on Windows), then `PATH`. */
+/** Finds `tillr-update`: next to the running binary, `~/.local/bin` (`%USERPROFILE%\\.local\\bin` on Windows), then `PATH`. */
 export function resolveUpdaterPath(
   execPath: string = process.execPath,
   home: string = os.homedir(),
   pathEnv: string = process.env.PATH ?? '',
   probe: FsProbe = realProbe,
+  platform: NodeJS.Platform = process.platform,
 ): string | null {
+  const name = platform === 'win32' ? `${UPDATER_NAME}.exe` : UPDATER_NAME;
   const candidates = [
-    path.join(path.dirname(execPath), UPDATER_NAME),
-    path.join(binDir({ home }), UPDATER_NAME),
-    ...pathEnv.split(path.delimiter).filter(Boolean).map((d) => path.join(d, UPDATER_NAME)),
+    path.join(path.dirname(execPath), name),
+    path.join(binDir({ home, platform }), name),
+    ...pathEnv.split(path.delimiter).filter(Boolean).map((d) => path.join(d, name)),
   ];
   return candidates.find((c) => probe.isExecutable(c)) ?? null;
 }
@@ -116,7 +120,7 @@ export function isNpmInstall(execPath: string = process.execPath): boolean {
 export function manualUpdateHint(execPath: string = process.execPath): string {
   return isNpmInstall(execPath)
     ? `Installed via npm. Update with: ${NPM_COMMAND}`
-    : `${UPDATER_NAME} not found. Re-run the installer to update:\n  ${INSTALLER_COMMAND}`;
+    : `${UPDATER_NAME} not found. Re-run the installer to update:\n  ${process.platform === 'win32' ? WINDOWS_INSTALLER_COMMAND : INSTALLER_COMMAND}`;
 }
 
 export type SpawnUpdater = (cmd: string) => Promise<number>;
