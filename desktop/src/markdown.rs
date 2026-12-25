@@ -658,9 +658,16 @@ fn render_inline_label(ui: &mut Ui, mut job: LayoutJob, links: &[LinkSpan]) -> O
     }
     job.wrap.max_width = ui.available_width().max(1.0);
     let galley = ui.fonts(|f| f.layout_job(job));
-    let (rect, resp) = ui.allocate_exact_size(galley.size(), Sense::click());
-    ui.painter()
-        .galley(rect.min, galley.clone(), theme::TEXT_BODY);
+    // Click opens links, drag selects the text like any other paragraph.
+    let (rect, resp) = ui.allocate_exact_size(galley.size(), Sense::click_and_drag());
+    egui::text_selection::LabelSelectionState::label_text_selection(
+        ui,
+        &resp,
+        rect.min,
+        galley.clone(),
+        theme::TEXT_BODY,
+        egui::Stroke::NONE,
+    );
 
     let link_at = |pos: Pos2| {
         let local = pos - rect.min;
