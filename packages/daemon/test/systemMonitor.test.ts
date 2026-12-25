@@ -6,6 +6,7 @@ import {
   SystemMonitor,
   parseCpuStatLine,
   parseMemInfo,
+  cpuTimesFromOs,
   readLinuxHardwareSnapshot,
   type HardwareSnapshot,
 } from '../src/systemMonitor.js';
@@ -132,6 +133,47 @@ describe('Linux proc/sys parsers', () => {
       capacityPercent: 62,
       powerWatts: 28.5,
     });
+  });
+});
+
+describe('portable (no /proc) snapshot', () => {
+  const cpu = (user: number, idle: number) =>
+    ({ model: 'x', speed: 1, times: { user, nice: 0, sys: 0, idle, irq: 0 } }) as os.CpuInfo;
+
+  it('computes CPU usage from os.cpus() deltas when /proc is missing', async () => {
+    const root = await makeTempDir();
+    let prev: { total: number; idle: number } | null = null;
+    const read = (cpus: os.CpuInfo[]) =>
+      readLinuxHardwareSnapshot({
+        procDir: path.join(root, 'no-proc'),
+        hwmonDir: path.join(root, 'no-hwmon'),
+        powerSupplyDir: path.join(root, 'no-ps'),
+        cpus: () => cpus,
+        prevCpuTimes: prev,
+        onCpuTimes: (t) => {
+          prev = t;
+        },
+      });
+    const first = await read([cpu(100, 900), cpu(100, 900)]);
+    expect(first.cpu.usagePercent).toBeNull();
+    const second = await read([cpu(150, 950), cpu(150, 950)]);
+    expect(second.cpu.usagePercent).toBe(50);
+    expect(second.memory.totalBytes).toBe(os.totalmem());
+    expect(second.battery.present).toBe(false);
+  });
+
+  it('degrades to null CPU usage when os.cpus() fails or is empty', async () => {
+    const root = await makeTempDir();
+    const snap = await readLinuxHardwareSnapshot({
+      procDir: path.join(root, 'no-proc'),
+      hwmonDir: path.join(root, 'no-hwmon'),
+      powerSupplyDir: path.join(root, 'no-ps'),
+      cpus: () => {
+        throw new Error('boom');
+      },
+    });
+    expect(snap.cpu.usagePercent).toBeNull();
+    expect(cpuTimesFromOs([])).toBeNull();
   });
 });
 
