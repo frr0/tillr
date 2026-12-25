@@ -63,6 +63,9 @@ fn legacy_state_path(path: &Path) -> Option<PathBuf> {
     Some(dir.with_file_name("lazyhelm").join(path.file_name()?))
 }
 
+/// Maximum number of submitted composer commands kept in `state.json`.
+pub const MAX_COMMAND_HISTORY: usize = 200;
+
 #[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StateFile {
@@ -74,18 +77,30 @@ pub struct StateFile {
     pub remote_url: String,
     #[serde(default)]
     pub remote_token: String,
+    #[serde(default)]
+    pub command_history: Vec<String>,
+}
+
+/// Drops oldest entries from the front when history exceeds `MAX_COMMAND_HISTORY`.
+pub fn truncate_command_history(history: &mut Vec<String>) {
+    if history.len() > MAX_COMMAND_HISTORY {
+        let excess = history.len() - MAX_COMMAND_HISTORY;
+        history.drain(..excess);
+    }
 }
 
 /// The whole state file; missing or unreadable files yield the defaults.
 pub fn load_state(path: &Path) -> StateFile {
-    fs::read_to_string(path)
+    let mut state: StateFile = fs::read_to_string(path)
         .or_else(|e| match legacy_state_path(path) {
             Some(legacy) => fs::read_to_string(legacy),
             None => Err(e),
         })
         .ok()
         .and_then(|raw| serde_json::from_str(&raw).ok())
-        .unwrap_or_default()
+        .unwrap_or_default();
+    truncate_command_history(&mut state.command_history);
+    state
 }
 
 /// Atomically writes the state file (0600 temp file, then rename).
@@ -118,6 +133,7 @@ pub fn save_state(path: &Path, state: &StateFile) -> Result<()> {
 }
 
 /// Last used subscription; `None` when the file is missing or unreadable.
+#[cfg(test)]
 pub fn load_last_agent(path: &Path) -> Option<AgentType> {
     load_state(path).last_agent
 }
@@ -126,6 +142,15 @@ pub fn load_last_agent(path: &Path) -> Option<AgentType> {
 pub fn save_last_agent(path: &Path, agent: AgentType) -> Result<()> {
     let mut state = load_state(path);
     state.last_agent = Some(agent);
+    save_state(path, &state)
+}
+
+/// Persists composer command history, keeping the rest of the state (best effort).
+pub fn save_command_history(path: &Path, history: &[String]) -> Result<()> {
+    let mut state = load_state(path);
+    let mut trimmed = history.to_vec();
+    truncate_command_history(&mut trimmed);
+    state.command_history = trimmed;
     save_state(path, &state)
 }
 
@@ -364,6 +389,70 @@ mod tests {
         assert_eq!(CliArgs::try_parse_from(["lazyhelm"]).unwrap().agent, None);
         let err = CliArgs::try_parse_from(["lazyhelm", "-a", "gpt"]).unwrap_err();
         assert!(err.to_string().contains("unknown agent 'gpt'"));
+    }
+
+    #[test]
+    fn command_history_persists_truncates_and_loads_legacy_state() {
+        let dir = std::env::temp_dir().join(format!(
+            "lazytillr-history-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let path = dir.join("state.json");
+        fs::create_dir_all(&dir).unwrap();
+
+        // Legacy state.json lacking commandHistory deserializes cleanly.
+        fs::write(
+            &path,
+            r#"{"lastAgent":"claude","mode":"remote","remoteUrl":"http://x","remoteToken":"tok"}"#,
+        )
+        .unwrap();
+        let legacy = load_state(&path);
+        assert_eq!(legacy.last_agent, Some(AgentType::Claude));
+        assert_eq!(legacy.remote_url, "http://x");
+        assert!(legacy.command_history.is_empty());
+
+        // Saving command history preserves other fields.
+        let history = vec!["first".to_string(), "/help".to_string()];
+        save_command_history(&path, &history).unwrap();
+        let loaded = load_state(&path);
+        assert_eq!(loaded.last_agent, Some(AgentType::Claude));
+        assert_eq!(loaded.remote_url, "http://x");
+        assert_eq!(loaded.remote_token, "tok");
+        assert_eq!(loaded.command_history, history);
+
+        // Saving last agent preserves command history.
+        save_last_agent(&path, AgentType::Opencode).unwrap();
+        let loaded = load_state(&path);
+        assert_eq!(loaded.last_agent, Some(AgentType::Opencode));
+        assert_eq!(loaded.command_history, history);
+
+        // Oversized history is truncated from the front on both save and load.
+        let oversized: Vec<String> = (0..(MAX_COMMAND_HISTORY + 25))
+            .map(|i| format!("cmd-{i}"))
+            .collect();
+        save_command_history(&path, &oversized).unwrap();
+        let loaded = load_state(&path);
+        assert_eq!(loaded.command_history.len(), MAX_COMMAND_HISTORY);
+        assert_eq!(loaded.command_history[0], "cmd-25");
+        assert_eq!(
+            loaded.command_history.last().map(String::as_str),
+            Some("cmd-224")
+        );
+
+        let raw_oversized = serde_json::to_string(&StateFile {
+            command_history: oversized,
+            ..Default::default()
+        })
+        .unwrap();
+        fs::write(&path, raw_oversized).unwrap();
+        let loaded = load_state(&path);
+        assert_eq!(loaded.command_history.len(), MAX_COMMAND_HISTORY);
+        assert_eq!(loaded.command_history[0], "cmd-25");
+
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -3058,7 +3058,7 @@ fn draw_help_modal(frame: &mut Frame) -> Rect {
         Line::from("   Enter                   Send (queue while the agent is running)"),
         Line::from("   Ctrl+Enter / Alt+Shift+S Send now, interrupting the running turn"),
         Line::from("   Shift/Alt+Enter, Ctrl+j Insert newline"),
-        Line::from("   Up / Down (INSERT)      Move between composer lines"),
+        Line::from("   Up / Down (INSERT)      Move lines · ↑/↓ history at top/bottom"),
         Line::from("   /queue  /resume         Manage queued messages / continue"),
         Line::from(""),
         Line::from(Span::styled(
